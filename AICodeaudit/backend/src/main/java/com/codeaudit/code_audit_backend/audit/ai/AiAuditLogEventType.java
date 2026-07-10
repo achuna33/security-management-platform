@@ -1,0 +1,42 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+/**
+ * AI 审计日志事件类型与状态常量。
+ */
+public final class AiAuditLogEventType {
+
+    private AiAuditLogEventType() {
+    }
+
+    public static final String BATCH_START = "BATCH_START";
+    public static final String BATCH_COMPLETE = "BATCH_COMPLETE";
+    public static final String BATCH_JOB_CREATED = "BATCH_JOB_CREATED";
+    public static final String BATCH_JOB_CANCELLED = "BATCH_JOB_CANCELLED";
+
+    public static final String DEFECT_AUDIT_START = "DEFECT_AUDIT_START";
+    public static final String DEFECT_AUDIT_COMPLETE = "DEFECT_AUDIT_COMPLETE";
+    public static final String DEFECT_AUDIT_FAILED = "DEFECT_AUDIT_FAILED";
+    public static final String DEFECT_AUDIT_SKIPPED = "DEFECT_AUDIT_SKIPPED";
+
+    public static final String CHAT_REQUEST = "CHAT_REQUEST";
+    public static final String STREAM_CHAT = "STREAM_CHAT";
+    public static final String HIT_DEFECTS_SSE = "HIT_DEFECTS_SSE";
+
+    public static final String DIFY_STREAM_COMPLETE = "DIFY_STREAM_COMPLETE";
+    public static final String DIFY_STREAM_FAILED = "DIFY_STREAM_FAILED";
+
+    public static final String WORKFLOW_ENSURE = "WORKFLOW_ENSURE";
+    public static final String TEST_DIFY = "TEST_DIFY";
+
+    public static final String RAG_BUILD_START = "RAG_BUILD_START";
+    public static final String RAG_BUILD_COMPLETE = "RAG_BUILD_COMPLETE";
+    public static final String RAG_BUILD_FAILED = "RAG_BUILD_FAILED";
+
+    public static final String CHAT_HISTORY_CLEAR = "CHAT_HISTORY_CLEAR";
+
+    public static final String STATUS_SUCCESS = "success";
+    public static final String STATUS_FAILED = "failed";
+    public static final String STATUS_SKIPPED = "skipped";
+    public static final String STATUS_CANCELLED = "cancelled";
+    public static final String STATUS_RUNNING = "running";
+}

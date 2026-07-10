@@ -1,0 +1,2 @@
+org.springframework.boot.env.EnvironmentPostProcessor=\
+com.codeaudit.code_audit_backend.config.LogDirectoryEnvironmentPostProcessor

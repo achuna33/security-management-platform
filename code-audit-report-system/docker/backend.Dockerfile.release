@@ -1,0 +1,22 @@
+# 发布包用：仅 COPY 预构建 JAR，不包含 backend-java 源码
+FROM eclipse-temurin:8-jre-jammy
+WORKDIR /app
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -u 1001 -m -s /bin/sh appuser
+
+COPY artifacts/vuln-ops-backend/vuln-ops-backend.jar /app/app.jar
+RUN mkdir -p /app/uploads && chown -R appuser:appuser /app
+
+USER appuser
+ENV SPRING_PROFILES_ACTIVE=docker
+EXPOSE 8881
+
+HEALTHCHECK --interval=15s --timeout=5s --retries=20 --start-period=120s \
+  CMD curl -fsS http://127.0.0.1:8881/ >/dev/null || exit 1
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

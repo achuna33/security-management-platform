@@ -1,0 +1,323 @@
+package com.codeaudit.code_audit_backend.component;
+
+import com.codeaudit.code_audit_backend.config.ScaRuntimeConfig;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class DependencyExtractor {
+
+    private final JavaBuildManifestParser javaBuildManifestParser;
+    private final JarManifestDependencyParser jarManifestDependencyParser;
+    private final NpmLockParser npmLockParser;
+    private final BunLockParser bunLockParser;
+    private final PolyglotManifestParser polyglotManifestParser;
+    private final SyftCliScanner syftCliScanner;
+    private final ScaRuntimeConfig scaRuntimeConfig;
+
+    public DependencyExtractionResult extract(Path artifactPath) {
+        DependencyExtractionResult result = new DependencyExtractionResult();
+        if (artifactPath == null || !Files.exists(artifactPath)) {
+            result.getWarnings().add("制品路径不存在");
+            return result;
+        }
+        Map<String, ResolvedDependency> merged = new LinkedHashMap<String, ResolvedDependency>();
+        try {
+            if (Files.isDirectory(artifactPath)) {
+                extractFromDirectory(artifactPath, artifactPath, merged, result);
+            } else {
+                extractFromFile(artifactPath, merged, result);
+            }
+            if (scaRuntimeConfig.isSyftEnabled()) {
+                mergeDeps(syftCliScanner.scan(artifactPath, result.getWarnings()), merged, "sbom");
+            }
+        } catch (Exception ex) {
+            log.warn("Dependency extraction failed for {}: {}", artifactPath, ex.getMessage());
+            result.getWarnings().add("依赖提取失败: " + ex.getMessage());
+        }
+        List<ResolvedDependency> deps = new ArrayList<ResolvedDependency>(merged.values());
+        int maxPackages = scaRuntimeConfig.getMaxPackages();
+        if (deps.size() > maxPackages) {
+            result.setTruncated(true);
+            result.getWarnings().add("组件数量超过 " + maxPackages + "，已截断");
+            deps = new ArrayList<ResolvedDependency>(deps.subList(0, maxPackages));
+        }
+        result.setDependencies(deps);
+        if (deps.isEmpty()) {
+            result.getWarnings().add(
+                    "未识别到受支持的多语言依赖（Java/Maven、Node、Python、PHP、Go、Rust、Ruby、.NET 等锁文件与 SBOM）");
+        }
+        return result;
+    }
+
+    private void extractFromFile(Path artifactPath, Map<String, ResolvedDependency> merged,
+                                 DependencyExtractionResult result) throws IOException {
+        try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(artifactPath)) {
+            Path effective = handle.getEffectivePath();
+            if (isJavaArchive(effective.getFileName().toString())) {
+                try (InputStream in = Files.newInputStream(effective)) {
+                    mergeDeps(jarManifestDependencyParser.parseFromArchive(in, effective.getFileName().toString()),
+                            merged, "runtime-lib");
+                }
+                return;
+            }
+            try (InputStream in = Files.newInputStream(effective)) {
+                extractFromZipStream(in, merged, result);
+            }
+        }
+    }
+
+    private void extractFromDirectory(Path root, Path current, Map<String, ResolvedDependency> merged,
+                                      DependencyExtractionResult result) throws IOException {
+        ScaExtractionContext context = ScaExtractionContext.forDirectory(root);
+        List<Path> files = new ArrayList<Path>();
+        try (Stream<Path> paths = Files.walk(current)) {
+            for (Path path : paths.filter(Files::isRegularFile).toArray(Path[]::new)) {
+                files.add(path);
+            }
+        }
+        for (Path path : files) {
+            String relative = root.relativize(path).toString().replace('\\', '/');
+            String fileName = path.getFileName().toString();
+            byte[] bytes = Files.readAllBytes(path);
+            if (ScaExtractionContext.isGradleCatalogFile(relative)) {
+                context.ingestGradleCatalog(bytes);
+            }
+            if (ScaExtractionContext.isGradleSettingsFile(fileName)) {
+                context.ingestGradleSettings(bytes);
+            }
+            if (ScaExtractionContext.isGradleBuildFile(fileName)) {
+                context.cacheGradleBuildFile(relative, bytes);
+            }
+            if (ScaExtractionContext.isCargoTomlFile(fileName) && new String(bytes, java.nio.charset.StandardCharsets.UTF_8).contains("[workspace")) {
+                context.ingestCargoWorkspace(bytes);
+            }
+        }
+        for (Path path : files) {
+            String fileName = path.getFileName().toString();
+            String relative = root.relativize(path).toString().replace('\\', '/');
+            parseManifestFile(path, fileName, relative, merged, result, context);
+        }
+    }
+
+    private void parseManifestFile(
+            Path path,
+            String fileName,
+            String relative,
+            Map<String, ResolvedDependency> merged,
+            DependencyExtractionResult result,
+            ScaExtractionContext context) throws IOException {
+        byte[] bytes = Files.readAllBytes(path);
+        if (isNpmLockFile(fileName)) {
+            mergeDeps(npmLockParser.parse(bytes, relative), merged, "lock");
+            return;
+        }
+        if (isBunLockFile(fileName)) {
+            mergeDeps(bunLockParser.parse(bytes, relative), merged, "lock");
+            return;
+        }
+        if ("bun.lockb".equalsIgnoreCase(fileName)) {
+            result.getWarnings().add(relative + ": bun.lockb 二进制锁文件暂不支持，请迁移为 bun.lock");
+            return;
+        }
+        if (polyglotManifestParser.handles(fileName)) {
+            List<ResolvedDependency> parsed = polyglotManifestParser.parse(bytes, fileName, relative, context);
+            if (parsed.isEmpty() && "manifest".equals(polyglotManifestParser.preferredSource(fileName))) {
+                result.getWarnings().add(relative + ": 未发现精确版本依赖，请提供 lock 文件");
+            }
+            mergeDeps(parsed, merged, polyglotManifestParser.preferredSource(fileName));
+            return;
+        }
+        if (isJavaArchive(fileName)) {
+            try (InputStream in = Files.newInputStream(path)) {
+                mergeDeps(jarManifestDependencyParser.parseFromArchive(in, relative), merged, "runtime-lib");
+            } catch (Exception ex) {
+                result.getWarnings().add("解析 JAR 失败: " + relative);
+            }
+            return;
+        }
+        String preferred = javaBuildManifestParser.preferredSource(fileName, relative);
+        mergeDeps(javaBuildManifestParser.parse(bytes, fileName, relative, context), merged, preferred);
+    }
+
+    private void extractFromZipStream(InputStream in, Map<String, ResolvedDependency> merged,
+                                      DependencyExtractionResult result) throws IOException {
+        java.util.LinkedHashMap<String, byte[]> entries = new java.util.LinkedHashMap<String, byte[]>();
+        try (ZipInputStream zis = new ZipInputStream(in)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName().replace('\\', '/');
+                entries.put(name, readEntryBytes(zis));
+                zis.closeEntry();
+            }
+        }
+        ScaExtractionContext context = ScaExtractionContext.none();
+        for (Map.Entry<String, byte[]> item : entries.entrySet()) {
+            String name = item.getKey();
+            byte[] value = item.getValue();
+            String fileName = name.contains("/") ? name.substring(name.lastIndexOf('/') + 1) : name;
+            if (ScaExtractionContext.isGradleCatalogFile(name)) {
+                context.ingestGradleCatalog(value);
+            }
+            if (ScaExtractionContext.isGradleSettingsFile(fileName)) {
+                context.ingestGradleSettings(value);
+            }
+            if (ScaExtractionContext.isGradleBuildFile(fileName)) {
+                context.cacheGradleBuildFile(name, value);
+            }
+            if (ScaExtractionContext.isCargoTomlFile(fileName)
+                    && new String(value, java.nio.charset.StandardCharsets.UTF_8).contains("[workspace")) {
+                context.ingestCargoWorkspace(value);
+            }
+        }
+        for (Map.Entry<String, byte[]> item : entries.entrySet()) {
+            parseZipEntry(item.getKey(), item.getValue(), merged, result, context);
+        }
+    }
+
+    private void parseZipEntry(
+            String name,
+            byte[] bytes,
+            Map<String, ResolvedDependency> merged,
+            DependencyExtractionResult result,
+            ScaExtractionContext context) {
+        String fileName = name.contains("/") ? name.substring(name.lastIndexOf('/') + 1) : name;
+        if (isNpmLockFile(fileName)) {
+            mergeDeps(npmLockParser.parse(bytes, name), merged, "lock");
+            return;
+        }
+        if (isBunLockFile(fileName)) {
+            mergeDeps(bunLockParser.parse(bytes, name), merged, "lock");
+            return;
+        }
+        if ("bun.lockb".equalsIgnoreCase(fileName)) {
+            result.getWarnings().add(name + ": bun.lockb 二进制锁文件暂不支持，请迁移为 bun.lock");
+            return;
+        }
+        if (polyglotManifestParser.handles(fileName)) {
+            List<ResolvedDependency> parsed = polyglotManifestParser.parse(bytes, fileName, name, context);
+            if (parsed.isEmpty() && "manifest".equals(polyglotManifestParser.preferredSource(fileName))) {
+                result.getWarnings().add(name + ": 未发现精确版本依赖，请提供 lock 文件");
+            }
+            mergeDeps(parsed, merged, polyglotManifestParser.preferredSource(fileName));
+            return;
+        }
+        if (isJavaArchive(fileName)) {
+            try {
+                mergeDeps(jarManifestDependencyParser.parseFromArchive(
+                        new java.io.ByteArrayInputStream(bytes), name), merged, "runtime-lib");
+            } catch (Exception ex) {
+                result.getWarnings().add("解析归档内 JAR 失败: " + name);
+            }
+            return;
+        }
+        String preferred = javaBuildManifestParser.preferredSource(fileName, name);
+        mergeDeps(javaBuildManifestParser.parse(bytes, fileName, name, context), merged, preferred);
+    }
+
+    private static boolean isBunLockFile(String fileName) {
+        return "bun.lock".equalsIgnoreCase(fileName);
+    }
+
+    private static boolean isNpmLockFile(String fileName) {
+        if (!StringUtils.hasText(fileName)) {
+            return false;
+        }
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        return "package-lock.json".equals(lower) || "npm-shrinkwrap.json".equals(lower);
+    }
+
+    private static boolean isJavaArchive(String fileName) {
+        if (!StringUtils.hasText(fileName)) {
+            return false;
+        }
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        return ArchiveTypeUtil.detectByFilename(fileName) != com.codeaudit.code_audit_backend.utils.archive.ArchiveFormat.UNKNOWN
+                && (lower.endsWith(".jar") || lower.endsWith(".war") || lower.endsWith(".ear")
+                || lower.endsWith(".aar"));
+    }
+
+    private byte[] readEntryBytes(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = in.read(chunk)) != -1) {
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    private void mergeDeps(List<ResolvedDependency> incoming, Map<String, ResolvedDependency> merged, String preferredSource) {
+        for (ResolvedDependency dep : incoming) {
+            if (dep == null || !StringUtils.hasText(dep.getPackageName())) {
+                continue;
+            }
+            String key = dep.dedupeKey();
+            ResolvedDependency existing = merged.get(key);
+            if (existing == null || prefer(dep, existing, preferredSource)) {
+                merged.put(key, dep);
+            }
+        }
+    }
+
+    private boolean prefer(ResolvedDependency candidate, ResolvedDependency existing, String preferredSource) {
+        int candidateRank = sourceRank(candidate.getResolutionSource(), preferredSource);
+        int existingRank = sourceRank(existing.getResolutionSource(), null);
+        if (candidateRank > existingRank) {
+            return true;
+        }
+        if ("high".equals(candidate.getResolutionConfidence())
+                && !"high".equals(existing.getResolutionConfidence())) {
+            return true;
+        }
+        if (candidate.isVersionResolved() && !existing.isVersionResolved()) {
+            return true;
+        }
+        if (candidate.getPackageName().contains(":") && !existing.getPackageName().contains(":")) {
+            return true;
+        }
+        return false;
+    }
+
+    private static int sourceRank(String source, String preferredSource) {
+        if (source == null) {
+            return 0;
+        }
+        if ("lock".equals(source)) {
+            return 40;
+        }
+        if ("sbom".equals(source)) {
+            return preferredSource != null && "sbom".equals(preferredSource) ? 35 : 30;
+        }
+        if ("runtime-lib".equals(source)) {
+            return 25;
+        }
+        if ("manifest".equals(source)) {
+            return 10;
+        }
+        return 5;
+    }
+}

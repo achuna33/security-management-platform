@@ -1,0 +1,53 @@
+package com.audit.model;
+
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import org.springframework.data.annotation.CreatedDate;
+import org.springframework.data.annotation.LastModifiedDate;
+import javax.persistence.*;
+import javax.validation.constraints.Size;
+import java.util.Date;
+
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+@Entity
+@Table(name = "systems")
+public class System {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    
+    @Column(name = "system_name", nullable = false)
+    private String systemName;
+    
+    @Column(name = "system_abbreviation", nullable = false)
+    private String systemAbbreviation;
+    
+    @Column(name = "system_owner", nullable = false)
+    private String systemOwner;
+    
+    @Column(name = "business_line", nullable = false)
+    private String businessLine;
+
+    @Column(name = "business_line_id")
+    private Long businessLineId;
+
+    /** AICodeaudit SAST 系统 ID，用于跨系统映射 */
+    @Column(name = "sast_system_id")
+    private Long sastSystemId;
+    
+    @Column(name = "repository_url")
+    private String repositoryUrl;
+    
+    @Size(max = 600, message = "测试信息长度不能超过600个字符")
+    @Column(name = "test_info", length = 600)
+    private String testInfo;
+    
+    @CreatedDate
+    private Date createdAt;
+    
+    @LastModifiedDate
+    private Date updatedAt;
+}

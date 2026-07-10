@@ -1,0 +1,576 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Layout,
+  Typography,
+  Button,
+  Table,
+  Form,
+  Input,
+  Select,
+  message,
+  Modal,
+  Popconfirm,
+  Tabs,
+  Tag,
+  Tooltip,
+  Space,
+  DatePicker,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import type { Dayjs } from 'dayjs';
+import { UserOutlined, PlusOutlined, EditOutlined, DeleteOutlined, LockOutlined, UnlockOutlined, SearchOutlined, ReloadOutlined } from '@ant-design/icons';
+import { get, post, put, del } from '../utils/api';
+import { hasPermission } from '../utils/authz';
+import { useThemeTokens } from '../hooks/useThemeTokens';
+
+const { Content } = Layout;
+const { Title } = Typography;
+const { Option } = Select;
+const { RangePicker } = DatePicker;
+
+interface User {
+  id: number;
+  username: string;
+  email: string;
+  role: string;
+  status: string;
+  createTime: string;
+  updateTime: string;
+}
+
+interface LoginLog {
+  id: number;
+  username: string;
+  userId: number | null;
+  result: string;
+  failureReason: string | null;
+  clientIp: string | null;
+  userAgent: string | null;
+  loginTime: string;
+}
+
+interface LoginLogPageResult {
+  content: LoginLog[];
+  totalElements: number;
+  totalPages: number;
+  currentPage: number;
+  size: number;
+}
+
+const FAILURE_REASON_LABEL: Record<string, string> = {
+  USER_NOT_FOUND: '用户不存在',
+  INVALID_PASSWORD: '密码错误',
+  ACCOUNT_INACTIVE: '账号未启用',
+  UNKNOWN: '未知',
+};
+
+const UserManagement: React.FC = () => {
+  const tokens = useThemeTokens();
+  const [activeTab, setActiveTab] = useState<string>('users');
+  const [users, setUsers] = useState<User[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [open, setOpen] = useState<boolean>(false);
+  const [editingUser, setEditingUser] = useState<User | null>(null);
+  const [form] = Form.useForm();
+  const [confirmLoading, setConfirmLoading] = useState<boolean>(false);
+
+  const [logLoading, setLogLoading] = useState(false);
+  const [loginLogs, setLoginLogs] = useState<LoginLog[]>([]);
+  const [logTotal, setLogTotal] = useState(0);
+  const [logPage, setLogPage] = useState(0);
+  const [logPageSize, setLogPageSize] = useState(20);
+  const [logUsername, setLogUsername] = useState('');
+  const [logResult, setLogResult] = useState<string | undefined>(undefined);
+  const [logFailureReason, setLogFailureReason] = useState<string | undefined>(undefined);
+  const [logDateRange, setLogDateRange] = useState<[Dayjs, Dayjs] | null>(null);
+  const [logsLoaded, setLogsLoaded] = useState(false);
+
+  const fetchUsers = async () => {
+    try {
+      setLoading(true);
+      const data = await get('/api/users');
+      setUsers(data);
+    } catch {
+      message.error('获取用户列表失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchLoginLogs = useCallback(async (page = logPage, size = logPageSize) => {
+    try {
+      setLogLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        size: String(size),
+        sortBy: 'loginTime',
+        sortDir: 'desc',
+      });
+      if (logUsername.trim()) {
+        params.set('username', logUsername.trim());
+      }
+      if (logResult) {
+        params.set('result', logResult);
+      }
+      if (logFailureReason) {
+        params.set('failureReason', logFailureReason);
+      }
+      if (logDateRange && logDateRange[0]) {
+        params.set('startTime', logDateRange[0].startOf('day').format('YYYY-MM-DDTHH:mm:ss'));
+      }
+      if (logDateRange && logDateRange[1]) {
+        params.set('endTime', logDateRange[1].endOf('day').format('YYYY-MM-DDTHH:mm:ss'));
+      }
+      const data: LoginLogPageResult = await get(`/api/login-logs?${params.toString()}`);
+      setLoginLogs(data.content || []);
+      setLogTotal(data.totalElements || 0);
+      setLogPage(data.currentPage ?? page);
+      setLogsLoaded(true);
+    } catch {
+      message.error('获取登录日志失败');
+    } finally {
+      setLogLoading(false);
+    }
+  }, [logPage, logPageSize, logUsername, logResult, logFailureReason, logDateRange]);
+
+  useEffect(() => {
+    fetchUsers();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'login-logs' && !logsLoaded) {
+      fetchLoginLogs(0, logPageSize);
+    }
+  }, [activeTab, logsLoaded, fetchLoginLogs, logPageSize]);
+
+  const handleAdd = () => {
+    setEditingUser(null);
+    form.resetFields();
+    setOpen(true);
+  };
+
+  const handleEdit = (user: User) => {
+    setEditingUser(user);
+    form.setFieldsValue({
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+    });
+    setOpen(true);
+  };
+
+  const handleSave = async () => {
+    try {
+      const values = await form.validateFields();
+      setConfirmLoading(true);
+
+      if (editingUser) {
+        await put(`/api/users/${editingUser.id}`, values);
+      } else {
+        await post('/api/users', values);
+      }
+
+      message.success(editingUser ? '更新成功' : '创建成功');
+      setOpen(false);
+      fetchUsers();
+    } catch {
+      message.error(editingUser ? '更新失败' : '创建失败');
+    } finally {
+      setConfirmLoading(false);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await del(`/api/users/${id}`);
+      message.success('删除成功');
+      fetchUsers();
+    } catch {
+      message.error('删除失败');
+    }
+  };
+
+  const handleActivate = async (id: number) => {
+    try {
+      await put(`/api/users/${id}/activate`, {});
+      message.success('激活成功');
+      fetchUsers();
+    } catch {
+      message.error('激活失败');
+    }
+  };
+
+  const handleDeactivate = async (id: number) => {
+    try {
+      await put(`/api/users/${id}/deactivate`, {});
+      message.success('禁用成功');
+      fetchUsers();
+    } catch {
+      message.error('禁用失败');
+    }
+  };
+
+  const handleLogSearch = () => {
+    setLogPage(0);
+    fetchLoginLogs(0, logPageSize);
+  };
+
+  const handleLogReset = () => {
+    setLogUsername('');
+    setLogResult(undefined);
+    setLogFailureReason(undefined);
+    setLogDateRange(null);
+    setLogPage(0);
+    setLogsLoaded(true);
+    const params = new URLSearchParams({
+      page: '0',
+      size: String(logPageSize),
+      sortBy: 'loginTime',
+      sortDir: 'desc',
+    });
+    setLogLoading(true);
+    get(`/api/login-logs?${params.toString()}`)
+      .then((data: LoginLogPageResult) => {
+        setLoginLogs(data.content || []);
+        setLogTotal(data.totalElements || 0);
+        setLogPage(0);
+      })
+      .catch(() => message.error('获取登录日志失败'))
+      .finally(() => setLogLoading(false));
+  };
+
+  const getRoleLabel = (role: string) => {
+    if (role === 'super_admin') return '超级管理员';
+    if (role === 'admin') return '管理员';
+    if (role === 'user') return '普通用户';
+    return role || '-';
+  };
+
+  const loginLogColumns: ColumnsType<LoginLog> = [
+    {
+      title: '登录时间',
+      dataIndex: 'loginTime',
+      key: 'loginTime',
+      width: 180,
+      render: (t: string) => (t ? new Date(t).toLocaleString() : '-'),
+    },
+    {
+      title: '用户名',
+      dataIndex: 'username',
+      key: 'username',
+      width: 120,
+    },
+    {
+      title: '登录 IP',
+      dataIndex: 'clientIp',
+      key: 'clientIp',
+      width: 140,
+      render: (_: string | null, record: LoginLog) => {
+        const ip = record.clientIp ?? (record as LoginLog & { client_ip?: string }).client_ip;
+        return ip && ip.trim() ? ip : '-';
+      },
+    },
+    {
+      title: '结果',
+      dataIndex: 'result',
+      key: 'result',
+      width: 90,
+      render: (result: string) =>
+        result === 'SUCCESS' ? (
+          <Tag color="success">成功</Tag>
+        ) : (
+          <Tag color="error">失败</Tag>
+        ),
+    },
+    {
+      title: '失败原因',
+      dataIndex: 'failureReason',
+      key: 'failureReason',
+      width: 120,
+      render: (reason: string | null) =>
+        reason ? FAILURE_REASON_LABEL[reason] || reason : '-',
+    },
+    {
+      title: '用户 ID',
+      dataIndex: 'userId',
+      key: 'userId',
+      width: 80,
+      render: (id: number | null) => (id != null ? id : '-'),
+    },
+    {
+      title: 'User-Agent',
+      dataIndex: 'userAgent',
+      key: 'userAgent',
+      ellipsis: true,
+      render: (ua: string | null) =>
+        ua ? (
+          <Tooltip title={ua}>
+            <span>{ua}</span>
+          </Tooltip>
+        ) : (
+          '-'
+        ),
+    },
+  ];
+
+  const userListTab = (
+    <Table
+      dataSource={users}
+      loading={loading}
+      rowKey="id"
+      pagination={{ pageSize: 10 }}
+      columns={[
+        { title: 'ID', dataIndex: 'id', key: 'id' },
+        { title: '用户名', dataIndex: 'username', key: 'username' },
+        { title: '邮箱', dataIndex: 'email', key: 'email' },
+        {
+          title: '角色',
+          dataIndex: 'role',
+          key: 'role',
+          render: (role: string) => getRoleLabel(role),
+        },
+        {
+          title: '状态',
+          dataIndex: 'status',
+          key: 'status',
+          render: (status: string) => (
+            <span
+              style={{
+                color: status === 'active' ? tokens.color.status.success : tokens.color.status.error,
+                fontWeight: 'bold',
+              }}
+            >
+              {status === 'active' ? '活跃' : '禁用'}
+            </span>
+          ),
+        },
+        { title: '创建时间', dataIndex: 'createTime', key: 'createTime' },
+        {
+          title: '操作',
+          key: 'action',
+          render: (_: unknown, user: User) => (
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                size="small"
+                disabled={!hasPermission('user:update')}
+                onClick={() => handleEdit(user)}
+              >
+                编辑
+              </Button>
+              {user.status === 'active' ? (
+                <Button
+                  icon={<LockOutlined />}
+                  size="small"
+                  disabled={!hasPermission('user:status')}
+                  onClick={() => handleDeactivate(user.id)}
+                >
+                  禁用
+                </Button>
+              ) : (
+                <Button
+                  icon={<UnlockOutlined />}
+                  size="small"
+                  disabled={!hasPermission('user:status')}
+                  onClick={() => handleActivate(user.id)}
+                >
+                  激活
+                </Button>
+              )}
+              {hasPermission('user:delete') && (
+                <Popconfirm
+                  title="确定要删除这个用户吗？"
+                  onConfirm={() => handleDelete(user.id)}
+                  okText="确定"
+                  cancelText="取消"
+                >
+                  <Button danger icon={<DeleteOutlined />} size="small">
+                    删除
+                  </Button>
+                </Popconfirm>
+              )}
+            </div>
+          ),
+        },
+      ]}
+    />
+  );
+
+  const loginLogsTab = (
+    <>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Input
+          placeholder="用户名"
+          value={logUsername}
+          onChange={(e) => setLogUsername(e.target.value)}
+          style={{ width: 160 }}
+          allowClear
+        />
+        <Select
+          placeholder="结果"
+          value={logResult}
+          onChange={(v) => {
+            setLogResult(v);
+            if (v !== 'FAILURE') {
+              setLogFailureReason(undefined);
+            }
+          }}
+          allowClear
+          style={{ width: 120 }}
+        >
+          <Option value="SUCCESS">成功</Option>
+          <Option value="FAILURE">失败</Option>
+        </Select>
+        <Select
+          placeholder="失败原因"
+          value={logFailureReason}
+          onChange={setLogFailureReason}
+          allowClear
+          disabled={logResult !== 'FAILURE'}
+          style={{ width: 140 }}
+        >
+          <Option value="USER_NOT_FOUND">用户不存在</Option>
+          <Option value="INVALID_PASSWORD">密码错误</Option>
+          <Option value="ACCOUNT_INACTIVE">账号未启用</Option>
+          <Option value="UNKNOWN">未知</Option>
+        </Select>
+        <RangePicker
+          value={logDateRange}
+          onChange={(dates) => setLogDateRange(dates as [Dayjs, Dayjs] | null)}
+        />
+        <Button type="primary" icon={<SearchOutlined />} onClick={handleLogSearch}>
+          查询
+        </Button>
+        <Button icon={<ReloadOutlined />} onClick={handleLogReset}>
+          重置
+        </Button>
+      </Space>
+      <Table
+        dataSource={loginLogs}
+        loading={logLoading}
+        rowKey="id"
+        columns={loginLogColumns}
+        pagination={{
+          current: logPage + 1,
+          pageSize: logPageSize,
+          total: logTotal,
+          showSizeChanger: true,
+          showTotal: (total) => `共 ${total} 条`,
+          onChange: (page, size) => {
+            const newPage = page - 1;
+            setLogPage(newPage);
+            setLogPageSize(size);
+            fetchLoginLogs(newPage, size);
+          },
+        }}
+      />
+    </>
+  );
+
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      <Content style={{ padding: '24px' }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: '24px',
+          }}
+        >
+          <Title level={2} style={{ margin: 0 }}>
+            <UserOutlined /> 用户管理
+          </Title>
+          {activeTab === 'users' && hasPermission('user:create') && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+              添加用户
+            </Button>
+          )}
+        </div>
+
+        <Tabs
+          activeKey={activeTab}
+          onChange={(key) => {
+            setActiveTab(key);
+            if (key === 'login-logs') {
+              setLogsLoaded(false);
+            }
+          }}
+          items={[
+            { key: 'users', label: '用户列表', children: userListTab },
+            { key: 'login-logs', label: '登录日志', children: loginLogsTab },
+          ]}
+        />
+
+        <Modal
+          title={editingUser ? '编辑用户' : '添加用户'}
+          open={open}
+          onOk={handleSave}
+          confirmLoading={confirmLoading}
+          onCancel={() => setOpen(false)}
+          width={600}
+        >
+          <Form
+            form={form}
+            layout="vertical"
+            initialValues={{ role: 'user', status: 'active' }}
+          >
+            <Form.Item
+              name="username"
+              label="用户名"
+              rules={[{ required: true, message: '请输入用户名' }]}
+            >
+              <Input placeholder="请输入用户名" />
+            </Form.Item>
+
+            <Form.Item
+              name="email"
+              label="邮箱"
+              rules={[
+                { required: true, message: '请输入邮箱' },
+                { type: 'email', message: '请输入有效的邮箱地址' },
+              ]}
+            >
+              <Input placeholder="请输入邮箱" />
+            </Form.Item>
+
+            <Form.Item
+              name="password"
+              label="密码"
+              rules={editingUser ? [] : [{ required: true, message: '请输入密码' }]}
+            >
+              <Input.Password placeholder={editingUser ? '留空表示不修改密码' : '请输入密码'} />
+            </Form.Item>
+
+            <Form.Item
+              name="role"
+              label="角色"
+              rules={[{ required: true, message: '请选择角色' }]}
+            >
+              <Select placeholder="请选择角色">
+                <Option value="user">普通用户</Option>
+                <Option value="admin">管理员</Option>
+                <Option value="super_admin">超级管理员</Option>
+              </Select>
+            </Form.Item>
+
+            <Form.Item
+              name="status"
+              label="状态"
+              rules={[{ required: true, message: '请选择状态' }]}
+            >
+              <Select placeholder="请选择状态">
+                <Option value="active">活跃</Option>
+                <Option value="inactive">禁用</Option>
+              </Select>
+            </Form.Item>
+          </Form>
+        </Modal>
+      </Content>
+    </Layout>
+  );
+};
+
+export default UserManagement;

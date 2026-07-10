@@ -1,0 +1,667 @@
+package com.codeaudit.code_audit_backend.audit.detector;
+
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class MyBatisSqlInjectionDetectorTest {
+    private final MyBatisSqlInjectionDetector detector = new MyBatisSqlInjectionDetector();
+
+    @Test
+    void detectsDollarPlaceholderInMapperXml() {
+        String code = "<mapper namespace=\"demo.UserMapper\">\n"
+                + "  <select id=\"listUsers\">select * from users order by ${sort}</select>\n"
+                + "</mapper>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "src/main/resources/mapper/UserMapper.xml"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("2", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresHashPlaceholderInMapperXml() {
+        String code = "<mapper namespace=\"demo.UserMapper\">\n"
+                + "  <select id=\"getUser\">select * from users where id = #{id}</select>\n"
+                + "</mapper>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "src/main/resources/mapper/UserMapper.xml"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsDollarPlaceholderInMapperAnnotation() {
+        String code = "import org.apache.ibatis.annotations.Mapper;\n"
+                + "import org.apache.ibatis.annotations.Select;\n"
+                + "@Mapper\n"
+                + "public interface UserMapper {\n"
+                + "    @Select({\"<script>\", \"select * from users order by ${sort}\", \"</script>\"})\n"
+                + "    java.util.List<String> list(String sort);\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserMapper.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("5", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsProviderMethodConcatenatingOrderByParameter() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        return \"select * from users order by \" + sort;\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("3", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsProviderSqlBuilderUsingDynamicOrderBy() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String orderBy) {\n"
+                + "        return new org.apache.ibatis.jdbc.SQL() {{\n"
+                + "            SELECT(\"*\");\n"
+                + "            FROM(\"users\");\n"
+                + "            ORDER_BY(orderBy);\n"
+                + "        }}.toString();\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("6", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsDtoGetterFlowIntoStructuralSql() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(UserQuery query) {\n"
+                + "        String sort = query.getSort();\n"
+                + "        return \"select * from users order by \" + sort;\n"
+                + "    }\n"
+                + "    static class UserQuery { String getSort() { return null; } }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsDirectMapAccessInSqlBuilder() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(java.util.Map<String, Object> params) {\n"
+                + "        return new org.apache.ibatis.jdbc.SQL() {{\n"
+                + "            SELECT(\"*\");\n"
+                + "            FROM(\"users\");\n"
+                + "            ORDER_BY((String) params.get(\"sort\"));\n"
+                + "        }}.toString();\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("6", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresWhitelistedOrderByParameter() {
+        String code = "public class UserSqlProvider {\n"
+                + "    private static final java.util.Set<String> ALLOWED_SORT_COLUMNS = new java.util.HashSet<String>();\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        if (ALLOWED_SORT_COLUMNS.contains(sort)) {\n"
+                + "            return \"select * from users order by \" + sort;\n"
+                + "        }\n"
+                + "        return \"select * from users\";\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsHelperMethodReturningTaintedSortParameter() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = resolveSort(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    private String resolveSort(String sort) {\n"
+                + "        return sort;\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresHelperMethodUsingSwitchWhitelist() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = resolveSort(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    private String resolveSort(String sort) {\n"
+                + "        switch (sort) {\n"
+                + "            case \"name\": return \"user_name\";\n"
+                + "            case \"created\": return \"created_at\";\n"
+                + "            default: return \"id\";\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void ignoresHelperMethodUsingEnumValidation() {
+        String code = "public class UserSqlProvider {\n"
+                + "    enum SortField { NAME, CREATED }\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = resolveSort(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    private String resolveSort(String sort) {\n"
+                + "        SortField field = SortField.valueOf(sort);\n"
+                + "        if (field == SortField.NAME) {\n"
+                + "            return \"user_name\";\n"
+                + "        }\n"
+                + "        return \"created_at\";\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsSameFileHelperClassReturningTaintedParameter() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    static class SortHelper {\n"
+                + "        static String resolve(String sort) {\n"
+                + "            return sort;\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresSameFileHelperClassUsingWhitelistSwitch() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    static class SortHelper {\n"
+                + "        static String resolve(String sort) {\n"
+                + "            switch (sort) {\n"
+                + "                case \"name\": return \"user_name\";\n"
+                + "                case \"created\": return \"created_at\";\n"
+                + "                default: return \"id\";\n"
+                + "            }\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsScopedHelperCallWithCastArgument() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(java.util.Map<String, Object> params) {\n"
+                + "        String column = SortHelper.resolve((String) params.get(\"sort\"));\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    static class SortHelper {\n"
+                + "        static String resolve(String sort) {\n"
+                + "            return sort;\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsNestedScopedHelperCall() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = Outer.SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    static class Outer {\n"
+                + "        static class SortHelper {\n"
+                + "            static String resolve(String sort) {\n"
+                + "                return sort;\n"
+                + "            }\n"
+                + "        }\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresHelperMethodUsingInlineAllowlist() {
+        String code = "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = resolveSort(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "    private String resolveSort(String sort) {\n"
+                + "        if (java.util.Arrays.asList(\"name\", \"created\").contains(sort)) {\n"
+                + "            return sort;\n"
+                + "        }\n"
+                + "        return \"id\";\n"
+                + "    }\n"
+                + "}";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "java",
+                "src/main/java/demo/UserSqlProvider.java"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsCrossFileProviderMethod() throws IOException {
+        Path sourceRoot = Files.createTempDirectory("mybatis-provider-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java")
+                .resolve("demo");
+        Files.createDirectories(sourceRoot);
+
+        Path mapperPath = sourceRoot.resolve("UserMapper.java");
+        Path providerPath = sourceRoot.resolve("UserSqlProvider.java");
+
+        String mapperCode = "package demo;\n"
+                + "import org.apache.ibatis.annotations.SelectProvider;\n"
+                + "public interface UserMapper {\n"
+                + "    @SelectProvider(type = UserSqlProvider.class, method = \"buildListSql\")\n"
+                + "    java.util.List<String> list(String sort);\n"
+                + "}\n";
+        String providerCode = "package demo;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        return \"select * from users order by \" + sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(mapperPath, mapperCode);
+        writeJavaFile(providerPath, providerCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                mapperCode,
+                "java",
+                mapperPath.toString()
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals(providerPath.toString(), findings.get(0).getFile());
+        assertEquals("4", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsCrossFileHelperMethod() throws IOException {
+        Path sourceRoot = Files.createTempDirectory("mybatis-helper-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java")
+                .resolve("demo");
+        Files.createDirectories(sourceRoot);
+
+        Path providerPath = sourceRoot.resolve("UserSqlProvider.java");
+        Path helperPath = sourceRoot.resolve("SortHelper.java");
+
+        String providerCode = "package demo;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "}\n";
+        String helperCode = "package demo;\n"
+                + "public class SortHelper {\n"
+                + "    public static String resolve(String sort) {\n"
+                + "        return sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(providerPath, providerCode);
+        writeJavaFile(helperPath, helperCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                providerCode,
+                "java",
+                providerPath.toString()
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals(providerPath.toString(), findings.get(0).getFile());
+        assertEquals("5", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresCrossFileHelperWhitelistMethod() throws IOException {
+        Path sourceRoot = Files.createTempDirectory("mybatis-helper-whitelist-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java")
+                .resolve("demo");
+        Files.createDirectories(sourceRoot);
+
+        Path providerPath = sourceRoot.resolve("UserSqlProvider.java");
+        Path helperPath = sourceRoot.resolve("SortHelper.java");
+
+        String providerCode = "package demo;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "}\n";
+        String helperCode = "package demo;\n"
+                + "public class SortHelper {\n"
+                + "    public static String resolve(String sort) {\n"
+                + "        switch (sort) {\n"
+                + "            case \"name\": return \"user_name\";\n"
+                + "            case \"created\": return \"created_at\";\n"
+                + "            default: return \"id\";\n"
+                + "        }\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(providerPath, providerCode);
+        writeJavaFile(helperPath, helperCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                providerCode,
+                "java",
+                providerPath.toString()
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsCrossFileHelperViaWildcardImport() throws IOException {
+        Path baseRoot = Files.createTempDirectory("mybatis-helper-wildcard-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java");
+        Path providerDir = baseRoot.resolve("demo");
+        Path helperDir = baseRoot.resolve("demo").resolve("helper");
+        Files.createDirectories(providerDir);
+        Files.createDirectories(helperDir);
+
+        Path providerPath = providerDir.resolve("UserSqlProvider.java");
+        Path helperPath = helperDir.resolve("SortHelper.java");
+
+        String providerCode = "package demo;\n"
+                + "import demo.helper.*;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = SortHelper.resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "}\n";
+        String helperCode = "package demo.helper;\n"
+                + "public class SortHelper {\n"
+                + "    public static String resolve(String sort) {\n"
+                + "        return sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(providerPath, providerCode);
+        writeJavaFile(helperPath, helperCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                providerCode,
+                "java",
+                providerPath.toString()
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals(providerPath.toString(), findings.get(0).getFile());
+        assertEquals("6", findings.get(0).getLine());
+    }
+
+    @Test
+    void ignoresUnboundProviderMethodInSameProviderClass() throws IOException {
+        Path sourceRoot = Files.createTempDirectory("mybatis-provider-binding-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java")
+                .resolve("demo");
+        Files.createDirectories(sourceRoot);
+
+        Path mapperPath = sourceRoot.resolve("UserMapper.java");
+        Path providerPath = sourceRoot.resolve("UserSqlProvider.java");
+
+        String mapperCode = "package demo;\n"
+                + "import org.apache.ibatis.annotations.SelectProvider;\n"
+                + "public interface UserMapper {\n"
+                + "    @SelectProvider(type = UserSqlProvider.class, method = \"safeSql\")\n"
+                + "    java.util.List<String> list(String sort);\n"
+                + "}\n";
+        String providerCode = "package demo;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String safeSql(String sort) {\n"
+                + "        return \"select * from users\";\n"
+                + "    }\n"
+                + "    public String dangerousSql(String sort) {\n"
+                + "        return \"select * from users order by \" + sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(mapperPath, mapperCode);
+        writeJavaFile(providerPath, providerCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                mapperCode,
+                "java",
+                mapperPath.toString()
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void detectsCrossFileHelperViaStaticImport() throws IOException {
+        Path baseRoot = Files.createTempDirectory("mybatis-helper-static-import-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java");
+        Path providerDir = baseRoot.resolve("demo");
+        Path helperDir = baseRoot.resolve("demo").resolve("helper");
+        Files.createDirectories(providerDir);
+        Files.createDirectories(helperDir);
+
+        Path providerPath = providerDir.resolve("UserSqlProvider.java");
+        Path helperPath = helperDir.resolve("SortHelper.java");
+
+        String providerCode = "package demo;\n"
+                + "import static demo.helper.SortHelper.resolve;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(String sort) {\n"
+                + "        String column = resolve(sort);\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "}\n";
+        String helperCode = "package demo.helper;\n"
+                + "public class SortHelper {\n"
+                + "    public static String resolve(String sort) {\n"
+                + "        return sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(providerPath, providerCode);
+        writeJavaFile(helperPath, helperCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                providerCode,
+                "java",
+                providerPath.toString()
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals(providerPath.toString(), findings.get(0).getFile());
+        assertEquals("6", findings.get(0).getLine());
+    }
+
+    @Test
+    void detectsOverloadedCrossFileHelperMethodByCastType() throws IOException {
+        Path baseRoot = Files.createTempDirectory("mybatis-helper-overload-test")
+                .resolve("src")
+                .resolve("main")
+                .resolve("java");
+        Path providerDir = baseRoot.resolve("demo");
+        Path helperDir = baseRoot.resolve("demo").resolve("helper");
+        Files.createDirectories(providerDir);
+        Files.createDirectories(helperDir);
+
+        Path providerPath = providerDir.resolve("UserSqlProvider.java");
+        Path helperPath = helperDir.resolve("SortHelper.java");
+
+        String providerCode = "package demo;\n"
+                + "import demo.helper.SortHelper;\n"
+                + "public class UserSqlProvider {\n"
+                + "    public String buildListSql(java.util.Map<String, Object> params) {\n"
+                + "        String column = SortHelper.resolve((String) params.get(\"sort\"));\n"
+                + "        return \"select * from users order by \" + column;\n"
+                + "    }\n"
+                + "}\n";
+        String helperCode = "package demo.helper;\n"
+                + "public class SortHelper {\n"
+                + "    public static String resolve(Integer sort) {\n"
+                + "        return \"id\";\n"
+                + "    }\n"
+                + "    public static String resolve(String sort) {\n"
+                + "        return sort;\n"
+                + "    }\n"
+                + "}\n";
+
+        writeJavaFile(providerPath, providerCode);
+        writeJavaFile(helperPath, helperCode);
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                providerCode,
+                "java",
+                providerPath.toString()
+        );
+
+        assertFalse(findings.isEmpty());
+        assertEquals(providerPath.toString(), findings.get(0).getFile());
+        assertEquals("6", findings.get(0).getLine());
+    }
+
+    private void writeJavaFile(Path path, String content) throws IOException {
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+    }
+}

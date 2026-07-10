@@ -1,0 +1,81 @@
+# =============================================================================
+# 安全综合管理平台 — 本地 Git 忽略清单
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 环境与密钥（切勿提交）
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+!.env.example
+**/application-local.properties
+**/application-*.local.properties
+**/.mysql-install.env
+**/.neo4j-install.env
+**/.install-ai-enabled
+
+# License 私钥与客户授权
+**/license-generator/keys/*.pem
+**/license-generator/keys/private.pem
+*.lic
+!**/*.license.example
+
+# -----------------------------------------------------------------------------
+# 大体积二进制 / 第三方包（本地安装，不入库）
+# -----------------------------------------------------------------------------
+AICodeaudit/tools/codeql/
+AICodeaudit/third-party/*.zip
+AICodeaudit/third-party/*.tar.gz
+AICodeaudit/third-party/*.7z
+AICodeaudit/codeql-codeql-cli-v*/
+AICodeaudit/Releases/*
+!AICodeaudit/Releases/README.md
+!AICodeaudit/Releases/.gitkeep
+!AICodeaudit/Releases/latest.txt
+AICodeaudit/Releases/dist/
+dist/
+
+# -----------------------------------------------------------------------------
+# 构建产物与依赖
+# -----------------------------------------------------------------------------
+**/target/
+**/.m2-repo/
+**/node_modules/
+**/dist/
+**/dist-ssr/
+*.class
+*.jar
+*.war
+!**/maven-wrapper.jar
+
+# -----------------------------------------------------------------------------
+# 运行时数据与日志
+# -----------------------------------------------------------------------------
+**/uploads/*
+!**/uploads/.gitkeep
+**/logs/
+*.log
+**/*.db
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite3
+
+# -----------------------------------------------------------------------------
+# IDE / 系统 / 本地备份
+# -----------------------------------------------------------------------------
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+!.vscode/extensions.json
+.cursor/
+.trae/
+.claude/
+.integrated-dev/
+.DS_Store
+Thumbs.db
+*.bak
+.git.bak/
+**/.git.bak/

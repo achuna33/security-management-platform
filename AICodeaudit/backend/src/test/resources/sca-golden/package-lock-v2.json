@@ -1,0 +1,12 @@
+{
+  "lockfileVersion": 2,
+  "packages": {
+    "": {
+      "name": "sca-golden-demo"
+    },
+    "node_modules/org.apache.logging.log4j/log4j-core": {
+      "version": "2.14.1",
+      "name": "log4j-core"
+    }
+  }
+}

@@ -1,0 +1,912 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Button,
+  Card,
+  Col,
+  DatePicker,
+  Descriptions,
+  Divider,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Row,
+  Select,
+  Space,
+  Spin,
+  Table,
+  Tabs,
+  Typography,
+  message,
+} from 'antd';
+import dayjs from 'dayjs';
+import type { Dayjs } from 'dayjs';
+import { createAuthHeaders, del, get, post, put } from '../utils/api';
+import WebhookSettings from './settings/WebhookSettings';
+import LicenseSettings from './settings/LicenseSettings';
+import ScaSettingsPanel from './settings/ScaSettings';
+import SastSettingsPanel from './settings/SastSettings';
+import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
+import AiModelSettingsPanel from './settings/AiModelSettings';
+import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
+import SystemAppearanceSettings from '../components/SystemAppearanceSettings';
+import SystemInfoSettings from '../components/SystemInfoSettings';
+import { useThemeTokens } from '../hooks/useThemeTokens';
+
+const { useMessage } = message;
+const { Title, Text, Paragraph } = Typography;
+
+type CredentialKind = 'PASSWORD' | 'KEY';
+
+type LogType = 'error' | 'audit' | 'info' | 'codeql' | 'scan' | 'vulnintel' | 'ai';
+
+interface SystemLogView {
+  content: string;
+  resolvedFiles: string[];
+  message?: string | null;
+}
+
+interface Credential {
+  id: number;
+  purpose: string;
+  kind: CredentialKind;
+  username?: string | null;
+  password?: string | null;
+  accessKey?: string | null;
+  defaultRepositoryUrl?: string | null;
+  createTime?: string;
+  updateTime?: string;
+}
+
+interface CodeQlStatus {
+  runnerMode?: string;
+  configuredCliPath?: string;
+  expectedToolsPath?: string;
+  repoRoot?: string;
+  localModeHint?: string;
+  cliExists?: boolean;
+  cliVersion?: string | null;
+  cliVersionError?: string | null;
+  dockerAvailable?: boolean;
+  dockerProbeError?: string | null;
+  dockerVersionSnippet?: string | null;
+}
+
+// 系统设置页面组件
+const SETTINGS_TAB_KEYS = [
+  'neo4j',
+  'codeql',
+  'credentials',
+  'system-info',
+  'appearance',
+  'license',
+  'sca',
+  'sast',
+  'vuln-ops',
+  'ai-model',
+  'webhooks',
+  'logs',
+  'ai-logs',
+] as const;
+
+const Settings: React.FC = () => {
+  const tokens = useThemeTokens();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabFromUrl = searchParams.get('tab');
+  const initialTab = SETTINGS_TAB_KEYS.includes(tabFromUrl as (typeof SETTINGS_TAB_KEYS)[number])
+    ? (tabFromUrl as (typeof SETTINGS_TAB_KEYS)[number])
+    : 'neo4j';
+  const [loading, setLoading] = useState(false);
+  const [credentialLoading, setCredentialLoading] = useState(false);
+  const [messageApi, messageHolder] = useMessage();
+  const [credentials, setCredentials] = useState<Credential[]>([]);
+  const [editingCredential, setEditingCredential] = useState<Credential | null>(null);
+  const [credentialFormVisible, setCredentialFormVisible] = useState(false);
+  const [kind, setKind] = useState<CredentialKind>('PASSWORD');
+  const [purposeKeyword, setPurposeKeyword] = useState('');
+  const [form] = Form.useForm();
+
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [logType, setLogType] = useState<LogType>('error');
+  const [logDate, setLogDate] = useState<Dayjs>(() => dayjs());
+  const [lineCount, setLineCount] = useState<100 | 500 | 1000 | 5000>(500);
+  const [logContent, setLogContent] = useState('');
+  const [resolvedLogFiles, setResolvedLogFiles] = useState<string[]>([]);
+  const [logLoading, setLogLoading] = useState(false);
+
+  const [codeqlStatus, setCodeqlStatus] = useState<CodeQlStatus | null>(null);
+  const [codeqlLoading, setCodeqlLoading] = useState(false);
+  const [codeqlZipPath, setCodeqlZipPath] = useState('');
+  const [installLogModalOpen, setInstallLogModalOpen] = useState(false);
+  const [installLogText, setInstallLogText] = useState('');
+
+  const loadCodeQlStatus = useCallback(async () => {
+    setCodeqlLoading(true);
+    try {
+      const res = await fetch('/api/system/codeql/status', {
+        headers: createAuthHeaders(),
+      });
+      const data = (await res.json()) as CodeQlStatus;
+      if (!res.ok) {
+        messageApi.error('加载 CodeQL 状态失败');
+        setCodeqlStatus(null);
+        return;
+      }
+      setCodeqlStatus(data);
+    } catch {
+      messageApi.error('加载 CodeQL 状态失败');
+      setCodeqlStatus(null);
+    } finally {
+      setCodeqlLoading(false);
+    }
+  }, [messageApi]);
+
+  const handleCodeQlInstall = async () => {
+    setCodeqlLoading(true);
+    try {
+      const body: { zipPath?: string } = {};
+      if (codeqlZipPath.trim()) {
+        body.zipPath = codeqlZipPath.trim();
+      }
+      const res = await fetch('/api/system/codeql/install', {
+        method: 'POST',
+        headers: createAuthHeaders(),
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { success?: boolean; message?: string; log?: string };
+      setInstallLogText((data.log ?? '') || (data.message ?? ''));
+      setInstallLogModalOpen(true);
+      if (data.success) {
+        messageApi.success(data.message || '安装完成');
+        void loadCodeQlStatus();
+      } else {
+        messageApi.error(data.message || '安装失败');
+      }
+    } catch {
+      messageApi.error('安装请求失败');
+    } finally {
+      setCodeqlLoading(false);
+    }
+  };
+
+  const loadLogs = useCallback(async () => {
+    setLogLoading(true);
+    try {
+      const params = new URLSearchParams({
+        type: logType,
+        date: logDate.format('YYYY-MM-DD'),
+        lines: String(lineCount),
+      });
+      const res = await fetch(`/api/system/logs?${params.toString()}`, {
+        headers: createAuthHeaders(),
+      });
+      const data = (await res.json()) as SystemLogView;
+      if (!res.ok) {
+        messageApi.error(data.message || `请求失败 (${res.status})`);
+        setLogContent('');
+        setResolvedLogFiles([]);
+        return;
+      }
+      if (data.message) {
+        messageApi.error(data.message);
+        setLogContent('');
+        setResolvedLogFiles([]);
+        return;
+      }
+      setLogContent(data.content ?? '');
+      setResolvedLogFiles(data.resolvedFiles ?? []);
+    } catch {
+      messageApi.error('加载日志失败');
+      setLogContent('');
+      setResolvedLogFiles([]);
+    } finally {
+      setLogLoading(false);
+    }
+  }, [logType, logDate, lineCount, messageApi]);
+
+  useEffect(() => {
+    if (SETTINGS_TAB_KEYS.includes(tabFromUrl as (typeof SETTINGS_TAB_KEYS)[number])) {
+      setActiveTab(tabFromUrl as (typeof SETTINGS_TAB_KEYS)[number]);
+    }
+  }, [tabFromUrl]);
+
+  useEffect(() => {
+    if (activeTab === 'logs') {
+      void loadLogs();
+    }
+    // 仅在切换到「系统日志」时拉取；筛选条件变更由「刷新」触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadLogs 依赖会误触发重复请求
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'codeql') {
+      void loadCodeQlStatus();
+    }
+  }, [activeTab, loadCodeQlStatus]);
+
+  const maskValue = (value?: string | null) => {
+    if (!value) return '-';
+    if (value.length <= 6) return '******';
+    return `${value.slice(0, 2)}******${value.slice(-2)}`;
+  };
+
+  const loadCredentials = async () => {
+    setCredentialLoading(true);
+    try {
+      const data = await get<Credential[]>('/api/credentials');
+      setCredentials(data || []);
+    } catch (error) {
+      messageApi.error('加载凭证失败');
+    } finally {
+      setCredentialLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCredentials();
+  }, []);
+
+  const resetCredentialForm = () => {
+    setEditingCredential(null);
+    setKind('PASSWORD');
+    form.resetFields();
+    form.setFieldsValue({ kind: 'PASSWORD' });
+    setCredentialFormVisible(false);
+  };
+
+  const showCreateCredentialForm = () => {
+    setEditingCredential(null);
+    setKind('PASSWORD');
+    form.resetFields();
+    form.setFieldsValue({ kind: 'PASSWORD' });
+    setCredentialFormVisible(true);
+  };
+
+  const handleEditCredential = (record: Credential) => {
+    setEditingCredential(record);
+    setKind(record.kind);
+    setCredentialFormVisible(true);
+    form.setFieldsValue({
+      purpose: record.purpose,
+      kind: record.kind,
+      username: record.username || '',
+      password: '',
+      accessKey: '',
+      defaultRepositoryUrl: record.defaultRepositoryUrl || '',
+    });
+  };
+
+  const handleDeleteCredential = async (id: number) => {
+    try {
+      await del(`/api/credentials/${id}`);
+      messageApi.success('凭证删除成功');
+      await loadCredentials();
+      if (editingCredential?.id === id) {
+        resetCredentialForm();
+      }
+    } catch (error) {
+      messageApi.error('删除凭证失败');
+    }
+  };
+
+  const handleSubmitCredential = async (values: any) => {
+    const payload: any = {
+      purpose: values.purpose,
+      kind: values.kind,
+      username: values.kind === 'PASSWORD' ? values.username : null,
+      password: values.kind === 'PASSWORD' ? values.password : null,
+      accessKey: values.kind === 'KEY' ? values.accessKey : null,
+      defaultRepositoryUrl: values.defaultRepositoryUrl || null,
+    };
+
+    try {
+      if (editingCredential) {
+        // 编辑时密码凭证不回显明文，若未输入新密码则保持旧值
+        if (payload.kind === 'PASSWORD' && !payload.password) {
+          payload.password = editingCredential.password || '';
+        }
+        if (payload.kind === 'KEY' && !payload.accessKey) {
+          payload.accessKey = editingCredential.accessKey || '';
+        }
+        await put(`/api/credentials/${editingCredential.id}`, payload);
+        messageApi.success('凭证更新成功');
+      } else {
+        await post('/api/credentials', payload);
+        messageApi.success('凭证新增成功');
+      }
+      resetCredentialForm();
+      await loadCredentials();
+    } catch (error) {
+      messageApi.error('保存凭证失败，请检查输入');
+    }
+  };
+
+  const handleTestCredential = async (record: Credential) => {
+    let repositoryUrl = record.defaultRepositoryUrl || '';
+    if (!repositoryUrl) {
+      repositoryUrl = window.prompt('请输入要测试的 Git 仓库地址（例如 https://github.com/org/repo.git）', '') || '';
+      if (!repositoryUrl) return;
+    }
+    try {
+      const result = await post<{ success: boolean; message: string }>(
+        `/api/credentials/${record.id}/test-git-connection`,
+        { repositoryUrl }
+      );
+      if (result.success) {
+        messageApi.success(result.message || 'Git 连接测试成功');
+      } else {
+        messageApi.error(result.message || 'Git 连接测试失败');
+      }
+    } catch (error) {
+      messageApi.error('测试连接失败，请检查仓库地址和凭证');
+    }
+  };
+
+  const filteredCredentials = useMemo(() => {
+    const key = purposeKeyword.trim().toLowerCase();
+    if (!key) return credentials;
+    return credentials.filter((item) => (item.purpose || '').toLowerCase().includes(key));
+  }, [credentials, purposeKeyword]);
+
+  const credentialColumns = useMemo(
+    () => [
+      {
+        title: '凭证用途',
+        dataIndex: 'purpose',
+        key: 'purpose',
+      },
+      {
+        title: '凭证种类',
+        dataIndex: 'kind',
+        key: 'kind',
+        render: (value: CredentialKind) => (value === 'PASSWORD' ? '密码凭证' : 'Key凭证'),
+      },
+      {
+        title: '用户名',
+        key: 'username',
+        render: (_: unknown, record: Credential) => (record.kind === 'PASSWORD' ? record.username || '-' : '-'),
+      },
+      {
+        title: '密钥摘要',
+        key: 'secret',
+        render: (_: unknown, record: Credential) =>
+          record.kind === 'PASSWORD' ? maskValue(record.password) : maskValue(record.accessKey),
+      },
+      {
+        title: '操作',
+        key: 'actions',
+        render: (_: unknown, record: Credential) => (
+          <Space>
+            <Button size="small" onClick={() => handleEditCredential(record)}>
+              编辑
+            </Button>
+            <Button size="small" onClick={() => handleTestCredential(record)}>
+              测试连接
+            </Button>
+            <Popconfirm
+              title="确认删除该凭证？"
+              onConfirm={() => handleDeleteCredential(record.id)}
+              okText="确认"
+              cancelText="取消"
+            >
+              <Button size="small" danger>
+                删除
+              </Button>
+            </Popconfirm>
+          </Space>
+        ),
+      },
+    ],
+    [editingCredential, handleTestCredential]
+  );
+
+  const requestClearDatabase = async (type: 'neo4j' | 'mysql' | 'all') => {
+    const response = await fetch(`/api/system-settings/clear-database?type=${type}`, {
+      method: 'DELETE',
+      headers: createAuthHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`API请求失败: ${response.status}`);
+    }
+    return response.json();
+  };
+
+  // 处理清除 Neo4j 数据库特定项目数据
+  const handleClearNeo4jProject = async () => {
+    try {
+      setLoading(true);
+      // 注意：当前后端未实现按项目ID清除的功能，暂时调用清除所有Neo4j数据
+      const data = await requestClearDatabase('neo4j');
+      if (data.success) {
+        messageApi.success('Neo4j 项目数据清除成功');
+      } else {
+        messageApi.error(data.message || 'Neo4j 项目数据清除失败');
+      }
+    } catch (error) {
+      messageApi.error('操作失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 处理清除所有 Neo4j 数据库数据
+  const handleClearAllNeo4j = async () => {
+    try {
+      setLoading(true);
+      const data = await requestClearDatabase('neo4j');
+      if (data.success) {
+        messageApi.success('所有 Neo4j 数据清除成功');
+      } else {
+        messageApi.error(data.message || '所有 Neo4j 数据清除失败');
+      }
+    } catch (error) {
+      messageApi.error('操作失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 处理清除所有审计任务数据
+  const handleClearAuditTasks = async () => {
+    try {
+      setLoading(true);
+      const data = await requestClearDatabase('mysql');
+      if (data.success) {
+        messageApi.success('审计任务数据清除成功');
+      } else {
+        messageApi.error(data.message || '审计任务数据清除失败');
+      }
+    } catch (error) {
+      messageApi.error('操作失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 处理清除所有数据库数据（谨慎使用）
+  const handleClearAllData = async () => {
+    try {
+      setLoading(true);
+      const data = await requestClearDatabase('all');
+      if (data.success) {
+        messageApi.success('所有数据库数据清除成功');
+      } else {
+        messageApi.error(data.message || '所有数据库数据清除失败');
+      }
+    } catch (error) {
+      messageApi.error('操作失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ padding: '20px' }}>
+      {messageHolder}
+      <Title level={2} style={{ fontWeight: 700, marginBottom: '24px' }}>
+        系统设置
+      </Title>
+
+      <Tabs
+        activeKey={activeTab}
+        onChange={(key) => {
+          setActiveTab(key);
+          setSearchParams(key === 'neo4j' ? {} : { tab: key }, { replace: true });
+        }}
+        items={[
+          {
+            key: 'neo4j',
+            label: 'Neo4j设置',
+            children: (
+              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>数据库管理</Text>}>
+                <Paragraph type="secondary" style={{ marginBottom: '24px' }}>
+                  以下操作将清除数据库中的数据，请谨慎使用。
+                </Paragraph>
+
+                <Divider titlePlacement="left">Neo4j 数据库管理</Divider>
+
+                <div style={{ marginBottom: '24px' }}>
+                  <Text style={{ marginRight: '16px' }}>清除特定项目的方法调用关系数据：</Text>
+                  <Popconfirm
+                    title="确认清除"
+                    description="确定要清除 Neo4j 数据库中特定项目的方法调用关系数据吗？此操作不可恢复。"
+                    onConfirm={handleClearNeo4jProject}
+                    okText="确认"
+                    cancelText="取消"
+                  >
+                    <Button danger disabled={loading} icon={loading ? <Spin size="small" /> : null}>
+                      清除项目数据
+                    </Button>
+                  </Popconfirm>
+                </div>
+
+                <div style={{ marginBottom: '24px' }}>
+                  <Text style={{ marginRight: '16px' }}>清除所有项目的方法调用关系数据：</Text>
+                  <Popconfirm
+                    title="确认清除"
+                    description="确定要清除 Neo4j 数据库中所有项目的方法调用关系数据吗？此操作不可恢复。"
+                    onConfirm={handleClearAllNeo4j}
+                    okText="确认"
+                    cancelText="取消"
+                  >
+                    <Button danger disabled={loading} icon={loading ? <Spin size="small" /> : null}>
+                      清除所有 Neo4j 数据
+                    </Button>
+                  </Popconfirm>
+                </div>
+
+                <Divider titlePlacement="left">其他数据管理</Divider>
+
+                <div style={{ marginBottom: '24px' }}>
+                  <Text style={{ marginRight: '16px' }}>清除所有审计任务和关联的漏洞数据：</Text>
+                  <Popconfirm
+                    title="确认清除"
+                    description="确定要清除所有审计任务和关联的漏洞数据吗？此操作不可恢复。"
+                    onConfirm={handleClearAuditTasks}
+                    okText="确认"
+                    cancelText="取消"
+                  >
+                    <Button danger disabled={loading} icon={loading ? <Spin size="small" /> : null}>
+                      清除审计任务数据
+                    </Button>
+                  </Popconfirm>
+                </div>
+
+                <div style={{ marginBottom: '16px' }}>
+                  <Text style={{ marginRight: '16px' }}>清除所有数据库数据（谨慎使用）：</Text>
+                  <Popconfirm
+                    title="危险操作"
+                    description="确定要清除所有数据库数据吗？此操作不可恢复，将删除所有项目、审计任务和方法调用关系数据。"
+                    onConfirm={handleClearAllData}
+                    okText="确认清除"
+                    cancelText="取消"
+                    okType="danger"
+                  >
+                    <Button type="primary" danger disabled={loading} icon={loading ? <Spin size="small" /> : null}>
+                      清除所有数据
+                    </Button>
+                  </Popconfirm>
+                </div>
+              </Card>
+            ),
+          },
+          {
+            key: 'codeql',
+            label: 'CodeQL 引擎',
+            children: (
+              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>CodeQL CLI（本机安装）</Text>}>
+                <Spin spinning={codeqlLoading}>
+                  <Paragraph type="secondary" style={{ marginBottom: 16 }}>
+                    将官方 CLI 压缩包（如 codeql-osx64.zip）放到服务器{' '}
+                    <Text code>third-party/codeql-cli.zip</Text>（或下方填写绝对路径），点击安装解压到{' '}
+                    <Text code>tools/codeql/</Text>。使用本机扫描时请在{' '}
+                    <Text code>application.properties</Text> 中设置 <Text code>codeql.runner.mode=local</Text>。
+                  </Paragraph>
+                  <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+                    <Descriptions bordered size="small" column={1}>
+                      <Descriptions.Item label="当前运行模式">{codeqlStatus?.runnerMode ?? '-'}</Descriptions.Item>
+                      <Descriptions.Item label="配置的 CLI 路径">{codeqlStatus?.configuredCliPath ?? '-'}</Descriptions.Item>
+                      <Descriptions.Item label="期望工具路径">{codeqlStatus?.expectedToolsPath ?? '-'}</Descriptions.Item>
+                      <Descriptions.Item label="仓库根目录（解析）">{codeqlStatus?.repoRoot ?? '-'}</Descriptions.Item>
+                      <Descriptions.Item label="CLI 已就绪">
+                        {codeqlStatus?.cliExists === true ? '是' : codeqlStatus?.cliExists === false ? '否' : '-'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="CLI 版本">
+                        <Input.TextArea
+                          readOnly
+                          autoSize={{ minRows: 2, maxRows: 8 }}
+                          value={codeqlStatus?.cliVersion || codeqlStatus?.cliVersionError || '-'}
+                          style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
+                        />
+                      </Descriptions.Item>
+                      <Descriptions.Item label="Docker 可用">
+                        {codeqlStatus?.dockerAvailable === true ? '是' : codeqlStatus?.dockerAvailable === false ? '否' : '-'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="提示">{codeqlStatus?.localModeHint ?? '-'}</Descriptions.Item>
+                    </Descriptions>
+                    <div>
+                      <Text style={{ display: 'block', marginBottom: 8 }}>ZIP 路径（可选，留空使用默认）</Text>
+                      <Input
+                        placeholder="例如：/opt/codeql-osx64.zip 或 third-party/codeql-cli.zip"
+                        value={codeqlZipPath}
+                        onChange={(e) => setCodeqlZipPath(e.target.value)}
+                        style={{ maxWidth: 720 }}
+                      />
+                    </div>
+                    <Space wrap>
+                      <Button type="primary" onClick={() => void loadCodeQlStatus()}>
+                        检查状态
+                      </Button>
+                      <Button type="default" onClick={() => void handleCodeQlInstall()}>
+                        安装 / 更新 CLI
+                      </Button>
+                    </Space>
+                  </Space>
+                </Spin>
+              </Card>
+            ),
+          },
+          {
+            key: 'credentials',
+            label: '凭证设置',
+            children: (
+              <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>凭证管理</Text>}>
+                  {credentialFormVisible ? (
+                    <Form
+                      form={form}
+                      layout="vertical"
+                      onFinish={handleSubmitCredential}
+                      initialValues={{ kind: 'PASSWORD' }}
+                    >
+                      <Row gutter={16}>
+                        <Col span={8}>
+                          <Form.Item
+                            label="凭证用途"
+                            name="purpose"
+                            rules={[{ required: true, message: '请输入凭证用途' }]}
+                          >
+                            <Input placeholder="例如：Git仓库拉取、第三方API调用" />
+                          </Form.Item>
+                        </Col>
+                        <Col span={8}>
+                          <Form.Item
+                            label="凭证种类"
+                            name="kind"
+                            rules={[{ required: true, message: '请选择凭证种类' }]}
+                          >
+                            <Select
+                              onChange={(value: CredentialKind) => {
+                                setKind(value);
+                                if (value === 'PASSWORD') {
+                                  form.setFieldValue('accessKey', '');
+                                } else {
+                                  form.setFieldValue('username', '');
+                                  form.setFieldValue('password', '');
+                                }
+                              }}
+                              options={[
+                                { label: '密码凭证', value: 'PASSWORD' },
+                                { label: 'Key凭证', value: 'KEY' },
+                              ]}
+                            />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+                      <Row gutter={16}>
+                        <Col span={16}>
+                          <Form.Item
+                            label="默认仓库地址（可选）"
+                            name="defaultRepositoryUrl"
+                          >
+                            <Input placeholder="例如：https://github.com/org/repo.git" />
+                          </Form.Item>
+                        </Col>
+                      </Row>
+
+                      {kind === 'PASSWORD' ? (
+                        <Row gutter={16}>
+                          <Col span={8}>
+                            <Form.Item
+                              label="用户名"
+                              name="username"
+                              rules={[{ required: true, message: '请输入用户名' }]}
+                            >
+                              <Input placeholder="请输入用户名" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={8}>
+                            <Form.Item
+                              label={editingCredential ? '密码（留空则保持原值）' : '密码'}
+                              name="password"
+                              rules={editingCredential ? [] : [{ required: true, message: '请输入密码' }]}
+                            >
+                              <Input.Password placeholder={editingCredential ? '留空则保持原值' : '请输入密码'} />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      ) : (
+                        <Row gutter={16}>
+                          <Col span={8}>
+                            <Form.Item
+                              label={editingCredential ? 'Key（留空则保持原值）' : 'Key'}
+                              name="accessKey"
+                              rules={editingCredential ? [] : [{ required: true, message: '请输入Key' }]}
+                            >
+                              <Input.Password placeholder={editingCredential ? '留空则保持原值' : '请输入Key'} />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      )}
+
+                      <Space>
+                        <Button type="primary" htmlType="submit">
+                          {editingCredential ? '更新凭证' : '新增凭证'}
+                        </Button>
+                        <Button onClick={resetCredentialForm}>取消</Button>
+                      </Space>
+                    </Form>
+                  ) : (
+                    <Button type="primary" onClick={showCreateCredentialForm}>
+                      添加凭证
+                    </Button>
+                  )}
+                </Card>
+
+                <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>凭证列表</Text>}>
+                  <Space style={{ marginBottom: 12 }}>
+                    <Input
+                      allowClear
+                      placeholder="按凭证用途搜索"
+                      value={purposeKeyword}
+                      onChange={(e) => setPurposeKeyword(e.target.value)}
+                      style={{ width: 260 }}
+                    />
+                  </Space>
+                  <Table
+                    rowKey="id"
+                    loading={credentialLoading}
+                    dataSource={filteredCredentials}
+                    columns={credentialColumns}
+                    pagination={{ pageSize: 8 }}
+                  />
+                </Card>
+              </Space>
+            ),
+          },
+          {
+            key: 'system-info',
+            label: '系统信息设置',
+            children: <SystemInfoSettings />,
+          },
+          {
+            key: 'appearance',
+            label: '界面外观',
+            children: <SystemAppearanceSettings />,
+          },
+          {
+            key: 'license',
+            label: '授权许可',
+            children: <LicenseSettings />,
+          },
+          {
+            key: 'sca',
+            label: 'SCA 设置',
+            children: <ScaSettingsPanel />,
+          },
+          {
+            key: 'sast',
+            label: 'SAST 设置',
+            children: <SastSettingsPanel />,
+          },
+          {
+            key: 'vuln-ops',
+            label: '漏洞运营集成',
+            children: <VulnOpsSettingsPanel />,
+          },
+          {
+            key: 'ai-model',
+            label: 'AI 模型配置',
+            children: <AiModelSettingsPanel />,
+          },
+          {
+            key: 'webhooks',
+            label: 'Webhook 通知',
+            children: <WebhookSettings />,
+          },
+          {
+            key: 'ai-logs',
+            label: 'AI日志',
+            children: <AiAuditLogsPanel />,
+          },
+          {
+            key: 'logs',
+            label: '系统日志',
+            children: (
+              <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>日志查看</Text>}>
+                <Paragraph type="secondary" style={{ marginBottom: 16 }}>
+                  按类型与日期查看服务器 <code>logs</code> 目录下的日志尾部；其中「info.log」对应实际文件{' '}
+                  <Text code>system.log</Text>。Docker 部署默认启用 JSON 结构化日志（每行一条 JSON，含{' '}
+                  <Text code>@timestamp</Text>、<Text code>level</Text>、<Text code>requestId</Text> 等字段）。
+                </Paragraph>
+                <Space wrap align="center" style={{ marginBottom: 16 }}>
+                  <span>
+                    <Text>类型</Text>
+                    <Select<LogType>
+                      style={{ width: 220, marginLeft: 8 }}
+                      value={logType}
+                      onChange={setLogType}
+                      options={[
+                        { label: 'error.log', value: 'error' },
+                        { label: 'info.log（system.log）', value: 'info' },
+                        { label: 'audit.log', value: 'audit' },
+                        { label: 'ai.log', value: 'ai' },
+                        { label: 'codeql.log', value: 'codeql' },
+                        { label: 'scan.log', value: 'scan' },
+                        { label: 'vulnintel.log', value: 'vulnintel' },
+                      ]}
+                    />
+                  </span>
+                  <span>
+                    <Text>日期</Text>
+                    <DatePicker
+                      style={{ marginLeft: 8 }}
+                      value={logDate}
+                      onChange={(d) => setLogDate(d || dayjs())}
+                      format="YYYY-MM-DD"
+                      allowClear={false}
+                    />
+                  </span>
+                  <span>
+                    <Text>行数</Text>
+                    <Select<100 | 500 | 1000 | 5000>
+                      style={{ width: 100, marginLeft: 8 }}
+                      value={lineCount}
+                      onChange={setLineCount}
+                      options={[
+                        { label: '100', value: 100 },
+                        { label: '500', value: 500 },
+                        { label: '1000', value: 1000 },
+                        { label: '5000', value: 5000 },
+                      ]}
+                    />
+                  </span>
+                  <Button type="primary" onClick={() => void loadLogs()} loading={logLoading}>
+                    刷新
+                  </Button>
+                </Space>
+                {resolvedLogFiles.length > 0 && (
+                  <Paragraph type="secondary" style={{ marginBottom: 8, fontSize: 12 }}>
+                    已读文件：{resolvedLogFiles.join(', ')}
+                  </Paragraph>
+                )}
+                <Spin spinning={logLoading}>
+                  <Input.TextArea
+                    readOnly
+                    value={logContent}
+                    placeholder={logLoading ? '加载中…' : '暂无内容'}
+                    style={{
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                      fontSize: 12,
+                      lineHeight: 1.5,
+                      minHeight: 'min(70vh, 600px)',
+                      background: tokens.code.bg,
+                      color: tokens.color.text.primary,
+                      resize: 'vertical',
+                    }}
+                  />
+                </Spin>
+              </Card>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        title="安装日志"
+        open={installLogModalOpen}
+        onCancel={() => setInstallLogModalOpen(false)}
+        footer={[
+          <Button key="close" type="primary" onClick={() => setInstallLogModalOpen(false)}>
+            关闭
+          </Button>,
+        ]}
+        width={840}
+      >
+        <Input.TextArea
+          readOnly
+          value={installLogText}
+          placeholder="无输出"
+          style={{
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            fontSize: 12,
+            minHeight: 280,
+          }}
+        />
+      </Modal>
+    </div>
+  );
+};
+
+export default Settings;

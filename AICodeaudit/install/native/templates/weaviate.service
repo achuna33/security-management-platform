@@ -1,0 +1,13 @@
+[Unit]
+Description=Weaviate Vector Database
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/weaviate/weaviate --host 0.0.0.0 --port 8080 --scheme http
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

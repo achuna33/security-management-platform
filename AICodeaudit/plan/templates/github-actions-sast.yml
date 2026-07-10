@@ -1,0 +1,135 @@
+# GitHub Actions SAST 模板（Phase 2）
+#
+# 使用前：
+#   1. 复制到仓库 .github/workflows/aicodeaudit-sast.yml
+#   2. 认证二选一：
+#      - JWT：Secrets 配置 AUDIT_USER、AUDIT_PASS
+#      - CI Token（推荐）：Secrets 配置 AICODEAUDIT_TOKEN=aica_sk_...
+#   3. 在 env 或 Secrets 中设置 AICODEAUDIT_URL、AICODEAUDIT_PROJECT_ID
+#
+# 说明：请使用 POST /api/scan-tasks/ingest（异步），禁止使用 auto-audit（已 deprecated）。
+# 详见 docs/ci-integration.md
+
+name: AICodeaudit SAST
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+env:
+  AICODEAUDIT_URL: https://audit.example.com
+  AICODEAUDIT_PROJECT_ID: "42"
+
+jobs:
+  sast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package source for scan
+        run: |
+          zip -r source.zip . -x ".git/*" "node_modules/*" "target/*" "dist/*"
+
+      - name: Resolve auth token
+        id: auth
+        env:
+          CI_TOKEN: ${{ secrets.AICODEAUDIT_TOKEN }}
+          AUDIT_USER: ${{ secrets.AUDIT_USER }}
+          AUDIT_PASS: ${{ secrets.AUDIT_PASS }}
+        run: |
+          if [ -n "$CI_TOKEN" ]; then
+            echo "token=$CI_TOKEN" >> "$GITHUB_OUTPUT"
+            echo "Using CI Service Token"
+          else
+            TOKEN=$(curl -sf -X POST "$AICODEAUDIT_URL/api/auth/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"username\":\"${AUDIT_USER}\",\"password\":\"${AUDIT_PASS}\"}" \
+              | jq -r '.token')
+            test -n "$TOKEN" && test "$TOKEN" != "null"
+            echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+            echo "Using JWT login"
+          fi
+
+      - name: Ingest & create scan task
+        id: task
+        run: |
+          SHA="${{ github.sha }}"
+          RESP=$(curl -sf -X POST "$AICODEAUDIT_URL/api/scan-tasks/ingest" \
+            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}" \
+            -F "file=@source.zip" \
+            -F "projectId=${{ env.AICODEAUDIT_PROJECT_ID }}" \
+            -F "revision=${SHA}" \
+            -F "engine=CODEQL" \
+            -F "name=CI-${SHA:0:8}" \
+            -F "overwrite=false")
+          echo "$RESP" | jq .
+          TASK_ID=$(echo "$RESP" | jq -r '.taskId')
+          test -n "$TASK_ID" && test "$TASK_ID" != "null"
+          echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for scan completion
+        run: |
+          TOKEN="${{ steps.auth.outputs.token }}"
+          TASK_ID="${{ steps.task.outputs.task_id }}"
+          for i in $(seq 1 120); do
+            BODY=$(curl -sf "$AICODEAUDIT_URL/api/audit-tasks/$TASK_ID" \
+              -H "Authorization: Bearer $TOKEN")
+            STATUS=$(echo "$BODY" | jq -r '.status')
+            PCT=$(echo "$BODY" | jq -r '.progressPercent // 0')
+            STAGE=$(echo "$BODY" | jq -r '.progressStage // ""')
+            echo "Attempt $i: status=$STATUS progress=$PCT% stage=$STAGE"
+            case "$STATUS" in
+              success) exit 0 ;;
+              failed|cancelled|timeout)
+                echo "Scan failed: $STATUS"
+                echo "$BODY" | jq -r '.errorMessage // empty'
+                exit 1 ;;
+            esac
+            sleep 30
+          done
+          echo "Scan timed out waiting for task"
+          exit 1
+
+      - name: Quality gate (Gate API)
+        run: |
+          TOKEN="${{ steps.auth.outputs.token }}"
+          TASK_ID="${{ steps.task.outputs.task_id }}"
+          PROJECT_ID="${{ env.AICODEAUDIT_PROJECT_ID }}"
+          HTTP_CODE=$(curl -s -o gate.json -w "%{http_code}" \
+            -X POST "$AICODEAUDIT_URL/api/projects/${PROJECT_ID}/gate/evaluate" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"taskId\": ${TASK_ID}, \"policy\": {\"maxCritical\": 0, \"maxHigh\": 0}}")
+          cat gate.json | jq .
+          case "$HTTP_CODE" in
+            200) echo "Gate passed" ;;
+            422) echo "Gate failed"; exit 1 ;;
+            *) echo "Unexpected gate response: $HTTP_CODE"; exit 1 ;;
+          esac
+
+      - name: Export SARIF (optional, for GitHub Code Scanning)
+        if: always()
+        continue-on-error: true
+        run: |
+          TOKEN="${{ steps.auth.outputs.token }}"
+          TASK_ID="${{ steps.task.outputs.task_id }}"
+          curl -sf "$AICODEAUDIT_URL/api/vulnerabilities/export?taskId=${TASK_ID}&format=sarif" \
+            -H "Authorization: Bearer $TOKEN" \
+            -o results.sarif.json || true
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: results.sarif.json
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-report-${{ github.sha }}
+          path: gate.json
+          if-no-files-found: ignore

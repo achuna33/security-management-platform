@@ -1,0 +1,152 @@
+# Standalone: AICodeaudit + 漏洞运营子系统（同机部署，不含 Dify）
+# 用法: ./install.sh --standalone
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-aicodeaudit}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init-vuln-ops-db.sql:/docker-entrypoint-initdb.d/02-vuln-ops.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  neo4j:
+    image: neo4j:5.26-community
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-change_this_password}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 256m
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile.standalone
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      vuln-ops-backend:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx1g}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-aicodeaudit}
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      NEO4J_HOST: neo4j
+      NEO4J_PORT: "7687"
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
+      UPLOAD_FILE_PATH: /app/uploads/
+      CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-docker}
+      DIFY_API_URL: ${DIFY_API_URL:-http://host.docker.internal:5001/v1/chat-messages}
+      JWT_SECRET: ${JWT_SECRET}
+      INTEGRATION_SYNC_TOKEN: ${INTEGRATION_SYNC_TOKEN}
+      VULN_OPS_API_BASE_URL: http://vuln-ops-backend:8881
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      LICENSE_ENFORCEMENT: "true"
+      AICODEAUDIT_DEPLOYMENT_MODE: production
+      LICENSE_BOOTSTRAP_SECRET: ${LICENSE_BOOTSTRAP_SECRET}
+    volumes:
+      - uploads_data:/app/uploads
+      - ./third-party:/app/third-party:ro
+      - ./tools:/app/tools:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "8082"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8082/api/license/status >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile.standalone
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      vuln-ops-backend:
+        condition: service_healthy
+      vuln-ops-frontend:
+        condition: service_started
+    ports:
+      - "${APP_PORT:-8081}:8080"
+
+  vuln-ops-backend:
+    build:
+      context: ../code-audit-report-system
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      VULN_OPS_MYSQL_DATABASE: audit-report-system
+      JWT_SECRET: ${JWT_SECRET}
+      INTEGRATION_SYNC_TOKEN: ${INTEGRATION_SYNC_TOKEN}
+      CORS_ALLOWED_ORIGINS: http://localhost:${APP_PORT:-8081},http://127.0.0.1:${APP_PORT:-8081}
+    volumes:
+      - vuln_ops_uploads:/app/uploads
+    expose:
+      - "8881"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s --connect-timeout 3 http://127.0.0.1:8881/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+
+  vuln-ops-frontend:
+    build:
+      context: ../code-audit-report-system
+      dockerfile: docker/frontend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      vuln-ops-backend:
+        condition: service_healthy
+    expose:
+      - "8080"
+
+volumes:
+  mysql_data:
+  neo4j_data:
+  uploads_data:
+  vuln_ops_uploads:

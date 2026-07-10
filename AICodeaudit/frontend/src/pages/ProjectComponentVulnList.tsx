@@ -1,0 +1,754 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  Alert,
+  Card,
+  Table,
+  Tag,
+  Typography,
+  Button,
+  Space,
+  message,
+  Collapse,
+  Empty,
+  Modal,
+  Select,
+  Tabs,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import {
+  AlertOutlined,
+  DownloadOutlined,
+  ExclamationCircleOutlined,
+  InfoCircleOutlined,
+  LinkOutlined,
+  ReloadOutlined,
+  SafetyOutlined,
+  SwapOutlined,
+} from '@ant-design/icons';
+import { getAiConclusionTagPropsFromRecord } from '../hooks/useHitDefectsAudit';
+import { get, getToken, post, put } from '../utils/api';
+import { useThemeTokens } from '../hooks/useThemeTokens';
+import { useVulnIntelSync } from '../contexts/VulnIntelSyncContext';
+import {
+  vulnerabilityStatusLabel,
+  vulnerabilityStatusTagColor,
+} from '../utils/vulnerabilityStatus';
+
+const { Title, Text } = Typography;
+const { Panel } = Collapse;
+
+type ComponentFinding = {
+  id?: number;
+  vulnId: string;
+  severity?: string;
+  summary?: string;
+  cvssScore?: number;
+  detailsUrl?: string;
+  dataSource?: string;
+  matchConfidence?: string;
+  status?: string;
+  reachable?: boolean | null;
+  aiAuditConclusion?: string;
+  aiAuditResult?: string;
+  findingId?: number;
+  aiSuggestedStatus?: string;
+};
+
+type DiffRow = {
+  id?: number;
+  vulnId: string;
+  severity?: string;
+  packageName?: string;
+  version?: string;
+  summary?: string;
+  status?: string;
+};
+
+type DiffApiResponse = {
+  baseTaskId: number;
+  targetTaskId: number;
+  addedCount: number;
+  fixedCount: number;
+  unchangedCount: number;
+  added: DiffRow[];
+  fixed: DiffRow[];
+};
+
+type AuditTaskOption = {
+  id: number;
+  status: string;
+  endTime?: string | null;
+  revision?: string;
+};
+
+type ProjectComponent = {
+  id: number;
+  ecosystem: string;
+  packageName: string;
+  version: string;
+  scope?: string;
+  sourcePath?: string;
+  direct?: boolean;
+  versionResolved?: boolean;
+  resolutionConfidence?: string;
+  resolutionSource?: string;
+  vulnCount: number;
+  reachable?: boolean | null;
+  findings: ComponentFinding[];
+};
+
+type ComponentsApiResponse = {
+  projectId: number;
+  taskId?: number;
+  total: number;
+  vulnerableCount: number;
+  vulnCount: number;
+  components: ProjectComponent[];
+  warnings?: string[];
+  intelSnapshot?: {
+    stale?: boolean;
+    totalEntries?: number;
+    daysSinceLastSuccessSync?: number | null;
+    staleThresholdDays?: number;
+  };
+};
+
+const getSeverityColor = (severity?: string) => {
+  const s = (severity || '').toUpperCase();
+  if (s === 'CRITICAL' || s === 'HIGH') return 'red';
+  if (s === 'MEDIUM') return 'orange';
+  if (s === 'LOW') return 'blue';
+  return 'default';
+};
+
+const getSeverityIcon = (severity?: string) => {
+  const s = (severity || '').toUpperCase();
+  if (s === 'CRITICAL' || s === 'HIGH') {
+    return <ExclamationCircleOutlined style={{ marginRight: 4 }} />;
+  }
+  if (s === 'MEDIUM') {
+    return <AlertOutlined style={{ marginRight: 4 }} />;
+  }
+  return <InfoCircleOutlined style={{ marginRight: 4 }} />;
+};
+
+const ProjectComponentVulnList: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const tokens = useThemeTokens();
+  const { status: intelStatus } = useVulnIntelSync();
+
+  const projectId = useMemo(() => {
+    return (id ? String(id) : null) || searchParams.get('projectId');
+  }, [id, searchParams]);
+
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<ComponentsApiResponse | null>(null);
+  const [showVulnerableOnly, setShowVulnerableOnly] = useState(false);
+  const [ecosystemFilter, setEcosystemFilter] = useState<string>('all');
+  const [auditTasks, setAuditTasks] = useState<AuditTaskOption[]>([]);
+  const [baseTaskId, setBaseTaskId] = useState<number | undefined>();
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<DiffApiResponse | null>(null);
+
+  const fetchComponents = useCallback(async () => {
+    if (!projectId) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const response = (await get(
+        `/api/projects/${projectId}/components`
+      )) as ComponentsApiResponse;
+      setData(response);
+    } catch (err) {
+      console.error('获取组件漏洞数据失败:', err);
+      message.error('获取组件漏洞数据失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    fetchComponents();
+  }, [fetchComponents]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    get<AuditTaskOption[]>(`/api/audit-tasks?projectId=${projectId}`)
+      .then((tasks) => {
+        const successTasks = (tasks || [])
+          .filter((t) => t.status === 'success')
+          .sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+        setAuditTasks(successTasks);
+        if (successTasks.length >= 2 && data?.taskId) {
+          const prev = successTasks.find((t) => t.id !== data.taskId);
+          if (prev) setBaseTaskId(prev.id);
+        }
+      })
+      .catch(() => setAuditTasks([]));
+  }, [projectId, data?.taskId]);
+
+  const fetchDiff = async () => {
+    if (!projectId || !data?.taskId || !baseTaskId) {
+      message.warning('请选择基准任务，且当前任务需有扫描结果');
+      return;
+    }
+    setDiffLoading(true);
+    try {
+      const result = await get<DiffApiResponse>(
+        `/api/projects/${projectId}/components/diff?baseTaskId=${baseTaskId}&targetTaskId=${data.taskId}`
+      );
+      setDiffData(result);
+      setDiffOpen(true);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '对比失败');
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const reachableTag = (reachable?: boolean | null) => {
+    if (reachable === true) {
+      return <Tag color="orange" style={{ fontSize: 10 }}>可达</Tag>;
+    }
+    if (reachable === false) {
+      return <Tag style={{ fontSize: 10 }}>未引用</Tag>;
+    }
+    return <Tag color="default" style={{ fontSize: 10 }}>未分析</Tag>;
+  };
+
+  const diffColumns: ColumnsType<DiffRow> = [
+    { title: 'CVE', dataIndex: 'vulnId', key: 'vulnId', width: 140 },
+    { title: '包名', dataIndex: 'packageName', key: 'packageName', ellipsis: true },
+    { title: '版本', dataIndex: 'version', key: 'version', width: 100 },
+    { title: '严重度', dataIndex: 'severity', key: 'severity', width: 90 },
+    { title: '摘要', dataIndex: 'summary', key: 'summary', ellipsis: true },
+  ];
+
+  const exportCsv = async () => {
+    if (!projectId) return;
+    try {
+      const token = getToken();
+      const taskQuery = data?.taskId ? `&taskId=${data.taskId}` : '';
+      const ecoQuery = ecosystemFilter !== 'all' ? `&ecosystem=${encodeURIComponent(ecosystemFilter)}` : '';
+      const response = await fetch(
+        `/api/projects/${projectId}/components/export?format=csv${taskQuery}${ecoQuery}`,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+      if (!response.ok) {
+        throw new Error('导出失败');
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `component-vulns-${projectId}${ecosystemFilter !== 'all' ? '-' + ecosystemFilter : ''}.csv`;
+      anchor.click();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导出 CSV 失败');
+    }
+  };
+
+  const buildComponentRiskLink = (record: ProjectComponent) => {
+    const params = new URLSearchParams();
+    params.set('keyword', record.packageName);
+    if (record.ecosystem) params.set('ecosystem', record.ecosystem);
+    if (record.version) params.set('version', record.version);
+    return `/component-risk?${params.toString()}`;
+  };
+
+  const updateFindingStatus = async (findingId: number, status: string) => {
+    if (!projectId) return;
+    try {
+      await put(`/api/projects/${projectId}/component-vulnerabilities/${findingId}/status`, { status });
+      message.success('状态已更新');
+      fetchComponents();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '更新状态失败');
+    }
+  };
+
+  const acceptAiSuggestion = async (registryFindingId: number) => {
+    if (!projectId) return;
+    try {
+      await post(`/api/projects/${projectId}/findings/${registryFindingId}/accept-ai-suggestion`, {});
+      message.success('已接受 AI 建议状态');
+      fetchComponents();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '接受 AI 建议失败');
+    }
+  };
+
+  const statusLabel = (status?: string) => vulnerabilityStatusLabel(status);
+
+  const intelAlert = useMemo(() => {
+    const snapshot = data?.intelSnapshot;
+    const stale = snapshot?.stale ?? intelStatus?.stale;
+    const totalEntries = snapshot?.totalEntries ?? intelStatus?.totalEntries;
+    if (totalEntries === 0) {
+      return {
+        type: 'warning' as const,
+        message: '本地漏洞库为空',
+        description: '组件 CVE 匹配可能不完整，请先在系统设置 → SCA 设置中同步多生态 OSV 漏洞库。',
+      };
+    }
+    if (stale) {
+      const days = snapshot?.daysSinceLastSuccessSync ?? intelStatus?.daysSinceLastSuccessSync;
+      const threshold = snapshot?.staleThresholdDays ?? intelStatus?.staleThresholdDays ?? 7;
+      return {
+        type: 'warning' as const,
+        message: days != null ? `漏洞库已 ${days} 天未更新` : '漏洞库尚未成功更新',
+        description: `超过 ${threshold} 天未同步时，SCA 结果可信度会下降。`,
+      };
+    }
+    return null;
+  }, [data, intelStatus]);
+
+  const ecosystemSummary = useMemo(() => {
+    const rows = data?.components ?? [];
+    const counts = new Map<string, { total: number; vulnerable: number }>();
+    for (const row of rows) {
+      const eco = row.ecosystem || 'unknown';
+      const cur = counts.get(eco) ?? { total: 0, vulnerable: 0 };
+      cur.total += 1;
+      if ((row.vulnCount ?? 0) > 0) {
+        cur.vulnerable += 1;
+      }
+      counts.set(eco, cur);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1].total - a[1].total);
+  }, [data]);
+
+  const tableData = useMemo(() => {
+    let rows = data?.components ?? [];
+    if (ecosystemFilter !== 'all') {
+      rows = rows.filter((row) => row.ecosystem === ecosystemFilter);
+    }
+    if (showVulnerableOnly) {
+      rows = rows.filter((row) => (row.vulnCount ?? 0) > 0);
+    }
+    return rows;
+  }, [data, showVulnerableOnly, ecosystemFilter]);
+
+  const findingColumns: ColumnsType<ComponentFinding> = [
+    {
+      title: 'CVE / ID',
+      dataIndex: 'vulnId',
+      key: 'vulnId',
+      width: 140,
+      render: (vulnId: string, record) =>
+        record.detailsUrl ? (
+          <a href={record.detailsUrl} target="_blank" rel="noopener noreferrer">
+            {vulnId} <LinkOutlined />
+          </a>
+        ) : (
+          vulnId
+        ),
+    },
+    {
+      title: '严重度',
+      dataIndex: 'severity',
+      key: 'severity',
+      width: 100,
+      render: (severity: string) => (
+        <Tag color={getSeverityColor(severity)} style={{ fontSize: 11 }}>
+          {getSeverityIcon(severity)}
+          {severity || 'UNKNOWN'}
+        </Tag>
+      ),
+    },
+    {
+      title: 'CVSS',
+      dataIndex: 'cvssScore',
+      key: 'cvssScore',
+      width: 70,
+      render: (score?: number) => (score != null ? score.toFixed(1) : '—'),
+    },
+    {
+      title: '摘要',
+      dataIndex: 'summary',
+      key: 'summary',
+      ellipsis: true,
+    },
+    {
+      title: '来源',
+      dataIndex: 'dataSource',
+      key: 'dataSource',
+      width: 90,
+      render: (src?: string) => src || '—',
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 90,
+      render: (status?: string) => (
+        <Tag color={vulnerabilityStatusTagColor(status)} style={{ fontSize: 11 }}>
+          {statusLabel(status)}
+        </Tag>
+      ),
+    },
+    {
+      title: '建议状态',
+      key: 'aiSuggestedStatus',
+      width: 110,
+      render: (_: unknown, record: ComponentFinding) => {
+        if (!record.aiSuggestedStatus || record.aiSuggestedStatus === record.status) {
+          return <Text type="secondary">—</Text>;
+        }
+        return (
+          <Space size={4} direction="vertical">
+            <Tag color="purple" style={{ fontSize: 11, margin: 0 }}>
+              {statusLabel(record.aiSuggestedStatus)}
+            </Tag>
+            {record.findingId ? (
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                onClick={() => acceptAiSuggestion(record.findingId!)}
+              >
+                一键确认
+              </Button>
+            ) : null}
+          </Space>
+        );
+      },
+    },
+    {
+      title: 'AI 结论',
+      key: 'aiAuditConclusion',
+      width: 100,
+      render: (_: unknown, record: ComponentFinding) => {
+        const resolved = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
+        return (
+          <Tag color={resolved.color} style={{ fontSize: 11 }}>
+            {resolved.label}
+          </Tag>
+        );
+      },
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 220,
+      render: (_: unknown, record: ComponentFinding) =>
+        record.id ? (
+          <Space size={4} wrap>
+            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'false_positive')}>
+              误报
+            </Button>
+            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'risk_accepted')}>
+              接受
+            </Button>
+            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'fixed')}>
+              已修复
+            </Button>
+            <Button size="small" type="link" onClick={() => updateFindingStatus(record.id!, 'open')}>
+              重开
+            </Button>
+          </Space>
+        ) : null,
+    },
+  ];
+
+  const columns: ColumnsType<ProjectComponent> = [
+    {
+      title: '生态',
+      dataIndex: 'ecosystem',
+      key: 'ecosystem',
+      width: 80,
+    },
+    {
+      title: '包名',
+      dataIndex: 'packageName',
+      key: 'packageName',
+      ellipsis: true,
+      render: (name: string, record) => (
+        <Space size={4}>
+          <Text style={{ fontFamily: 'monospace', fontSize: 12 }}>{name}</Text>
+          <Link to={buildComponentRiskLink(record)} title="在组件风险页查看">
+            <LinkOutlined style={{ fontSize: 11 }} />
+          </Link>
+        </Space>
+      ),
+    },
+    {
+      title: '版本',
+      dataIndex: 'version',
+      key: 'version',
+      width: 120,
+      render: (version: string, record) => (
+        <Space size={4}>
+          <Text style={{ fontFamily: 'monospace', fontSize: 12 }}>{version}</Text>
+          {!record.versionResolved && (
+            <Tag color="default" style={{ fontSize: 10 }}>
+              未解析
+            </Tag>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'resolutionSource',
+      key: 'resolutionSource',
+      width: 90,
+      render: (src?: string) => {
+        const label =
+          src === 'lock'
+            ? 'lock'
+            : src === 'runtime-lib'
+              ? '运行时'
+              : src === 'manifest'
+                ? 'manifest'
+                : src === 'sbom'
+                  ? 'SBOM'
+                  : src || '—';
+        return <Tag style={{ fontSize: 11 }}>{label}</Tag>;
+      },
+    },
+    {
+      title: '直接依赖',
+      dataIndex: 'direct',
+      key: 'direct',
+      width: 80,
+      render: (direct?: boolean) => (direct ? '是' : '否'),
+    },
+    {
+      title: '漏洞数',
+      dataIndex: 'vulnCount',
+      key: 'vulnCount',
+      width: 80,
+      render: (count: number) =>
+        count > 0 ? (
+          <Tag color="red" style={{ fontSize: 11 }}>
+            {count}
+          </Tag>
+        ) : (
+          <Tag style={{ fontSize: 11 }}>0</Tag>
+        ),
+    },
+    {
+      title: '可达性',
+      dataIndex: 'reachable',
+      key: 'reachable',
+      width: 80,
+      render: (reachable?: boolean | null) => reachableTag(reachable),
+    },
+    {
+      title: '文件路径',
+      dataIndex: 'sourcePath',
+      key: 'sourcePath',
+      ellipsis: true,
+      render: (path?: string) => (
+        <Text type="secondary" style={{ fontSize: 11 }} ellipsis={{ tooltip: path }}>
+          {path || '—'}
+        </Text>
+      ),
+    },
+  ];
+
+  if (!projectId) {
+    return (
+      <Card>
+        <Empty description="缺少项目 ID，请从项目详情或缺陷审计页进入" />
+      </Card>
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <Title level={5} style={{ margin: 0 }}>
+            <SafetyOutlined style={{ marginRight: 8, color: tokens.color.primary }} />
+            组件漏洞
+          </Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            基于最新成功扫描任务的 SCA 结果
+            {data?.taskId ? `（任务 #${data.taskId}）` : ''}
+          </Text>
+        </div>
+        <Space wrap>
+          {auditTasks.length >= 2 && (
+            <>
+              <Select
+                size="small"
+                style={{ width: 160 }}
+                placeholder="基准任务"
+                value={baseTaskId}
+                onChange={(v) => setBaseTaskId(v)}
+                options={auditTasks
+                  .filter((t) => t.id !== data?.taskId)
+                  .map((t) => ({
+                    value: t.id,
+                    label: `#${t.id}${t.revision ? ` (${t.revision.slice(0, 8)})` : ''}`,
+                  }))}
+              />
+              <Button
+                size="small"
+                icon={<SwapOutlined />}
+                loading={diffLoading}
+                onClick={fetchDiff}
+                disabled={!baseTaskId || !data?.taskId}
+              >
+                对比变更
+              </Button>
+            </>
+          )}
+          <Button
+            size="small"
+            type={showVulnerableOnly ? 'primary' : 'default'}
+            onClick={() => setShowVulnerableOnly((v) => !v)}
+          >
+            {showVulnerableOnly ? '显示全部' : '仅有漏洞'}
+          </Button>
+          <Button size="small" icon={<DownloadOutlined />} onClick={exportCsv} disabled={!data?.total}>
+            导出 CSV
+          </Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={fetchComponents} loading={loading}>
+            刷新
+          </Button>
+        </Space>
+      </div>
+
+      {intelAlert && (
+        <Alert
+          type={intelAlert.type}
+          message={intelAlert.message}
+          description={intelAlert.description}
+          showIcon
+          style={{ marginBottom: 12 }}
+        />
+      )}
+
+      <Card size="small" style={{ marginBottom: 16 }}>
+        <Space size={32}>
+          <span>
+            组件总数：<Text strong>{data?.total ?? 0}</Text>
+          </span>
+          <span>
+            有漏洞组件：<Text strong style={{ color: tokens.color.status.error }}>
+              {data?.vulnerableCount ?? 0}
+            </Text>
+          </span>
+          <span>
+            漏洞条目：<Text strong>{data?.vulnCount ?? 0}</Text>
+          </span>
+        </Space>
+      </Card>
+
+      {data?.warnings && data.warnings.length > 0 && (
+        <Collapse ghost style={{ marginBottom: 12 }}>
+          <Panel header={`扫描警告 (${data.warnings.length})`} key="warnings">
+            <ul style={{ margin: 0, paddingLeft: 20 }}>
+              {data.warnings.map((w, i) => (
+                <li key={i}>
+                  <Text type="secondary">{w}</Text>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Collapse>
+      )}
+
+      {ecosystemSummary.length > 0 && (
+        <Tabs
+          style={{ marginBottom: 12 }}
+          activeKey={ecosystemFilter}
+          onChange={setEcosystemFilter}
+          items={[
+            {
+              key: 'all',
+              label: `全部 (${data?.total ?? 0})`,
+            },
+            ...ecosystemSummary.map(([eco, stat]) => ({
+              key: eco,
+              label: `${eco} (${stat.total}${stat.vulnerable > 0 ? ` · ${stat.vulnerable} 漏洞` : ''})`,
+            })),
+          ]}
+        />
+      )}
+
+      <Table<ProjectComponent>
+        rowKey="id"
+        loading={loading}
+        columns={columns}
+        dataSource={tableData}
+        pagination={{ pageSize: 15, showSizeChanger: true, showTotal: (t) => `共 ${t} 个组件` }}
+        expandable={{
+          expandedRowRender: (record) =>
+            record.findings?.length ? (
+              <Table<ComponentFinding>
+                rowKey={(row) => String(row.id ?? row.vulnId)}
+                size="small"
+                columns={findingColumns}
+                dataSource={record.findings}
+                pagination={false}
+              />
+            ) : (
+              <Text type="secondary">暂无已知漏洞</Text>
+            ),
+          rowExpandable: (record) => true,
+        }}
+        locale={{ emptyText: loading ? '加载中…' : '暂无组件扫描结果，请先完成项目扫描' }}
+      />
+
+      <Modal
+        title="组件漏洞变更对比"
+        open={diffOpen}
+        onCancel={() => setDiffOpen(false)}
+        footer={null}
+        width={900}
+      >
+        {diffData && (
+          <>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+              基准任务 #{diffData.baseTaskId} → 当前任务 #{diffData.targetTaskId} ·
+              新增 {diffData.addedCount} · 修复 {diffData.fixedCount} · 未变 {diffData.unchangedCount}
+            </Text>
+            <Tabs
+              items={[
+                {
+                  key: 'added',
+                  label: `新增 (${diffData.addedCount})`,
+                  children: (
+                    <Table<DiffRow>
+                      rowKey={(r) => `${r.vulnId}-${r.packageName}-${r.version}`}
+                      size="small"
+                      columns={diffColumns}
+                      dataSource={diffData.added}
+                      pagination={{ pageSize: 8 }}
+                      locale={{ emptyText: '无新增漏洞' }}
+                    />
+                  ),
+                },
+                {
+                  key: 'fixed',
+                  label: `已修复 (${diffData.fixedCount})`,
+                  children: (
+                    <Table<DiffRow>
+                      rowKey={(r) => `${r.vulnId}-${r.packageName}-${r.version}`}
+                      size="small"
+                      columns={diffColumns}
+                      dataSource={diffData.fixed}
+                      pagination={{ pageSize: 8 }}
+                      locale={{ emptyText: '无修复项' }}
+                    />
+                  ),
+                },
+              ]}
+            />
+          </>
+        )}
+      </Modal>
+    </div>
+  );
+};
+
+export default ProjectComponentVulnList;

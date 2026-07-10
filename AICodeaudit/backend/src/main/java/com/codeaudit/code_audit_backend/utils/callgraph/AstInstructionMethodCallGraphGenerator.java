@@ -1,0 +1,922 @@
+package com.codeaudit.code_audit_backend.utils.callgraph;
+
+import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
+import com.codeaudit.code_audit_backend.utils.callgraph.JavaImportContext;
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParseResult;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.BinaryExpr;
+import com.github.javaparser.ast.expr.BooleanLiteralExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.CharLiteralExpr;
+import com.github.javaparser.ast.expr.DoubleLiteralExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.IntegerLiteralExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.LongLiteralExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.NullLiteralExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.expr.SuperExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
+import com.github.javaparser.ast.stmt.CatchClause;
+import lombok.extern.slf4j.Slf4j;
+
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * AST 指令式调用图算法（增强版）。
+ *
+ * <p>相比初版，本版本增加：
+ * <ol>
+ *   <li>隐式 java.lang / java.io / java.util 类型自动解析（无需显式 import）</li>
+ *   <li>本地变量类型追踪：参数、局部变量声明、catch 子句变量 → FQN 映射</li>
+ *   <li>链式方法调用 owner 正确解析（如 {@code output.append(x).append(y)}）</li>
+ *   <li>构造器和方法调用参数类型精确推断（字面量、变量引用、new 表达式、方法返回值）</li>
+ * </ol>
+ * </p>
+ */
+@Slf4j
+public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGenerator {
+
+    private static final int MAX_IMPLEMENTATION_EDGE_TARGETS = 5;
+
+    /**
+     * 当前正在解析的文件所属包名（如 {@code com.example.vuln.service}）。
+     * 用于解析同包内未 import 的类名（如字段类型 {@code CommandExecutor} → {@code com.example.vuln.service.CommandExecutor}）。
+     */
+    private String currentPackageName = "";
+    private JavaImportContext currentImportContext;
+    private final AtomicInteger lambdaCounter = new AtomicInteger(0);
+
+    public AstInstructionMethodCallGraphGenerator(Map<String, String> sharedGlobalIndex) {
+        super(sharedGlobalIndex);
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 入口重写
+    // ══════════════════════════════════════════════════════════════════════
+
+    @Override
+    public Map<String, Set<String>> analyzeFile(byte[] fileBytes, String className) {
+        return analyzeJavaSourceAst(fileBytes, className);
+    }
+
+    private Map<String, Set<String>> analyzeJavaSourceAst(byte[] javaBytes, String hintClassName) {
+        Map<String, Set<String>> result = new LinkedHashMap<>();
+        try {
+            String sourceCode = new String(javaBytes, StandardCharsets.UTF_8);
+            ParseResult<CompilationUnit> parseResult = new JavaParser().parse(sourceCode);
+            if (!parseResult.isSuccessful() || !parseResult.getResult().isPresent()) {
+                log.warn("[AST-CallGraph] JavaParser 解析失败 class={} problems={}",
+                        hintClassName, parseResult.getProblems());
+                return result;
+            }
+            CompilationUnit cu = parseResult.getResult().get();
+            String packageName = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
+            this.currentPackageName = packageName;
+            this.currentImportContext = JavaImportContext.from(cu);
+            Map<String, String> importMap = currentImportContext.getTypeImports();
+
+            for (TypeDeclaration<?> typeDecl : cu.getTypes()) {
+                String classFqn = packageName.isEmpty()
+                        ? typeDecl.getNameAsString()
+                        : packageName + "." + typeDecl.getNameAsString();
+                collectTypeCalls(typeDecl, classFqn, importMap, result);
+            }
+        } catch (Exception e) {
+            log.warn("[AST-CallGraph] 跳过 class={}: {}", hintClassName, e.getMessage());
+        }
+        return result;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 核心遍历
+    // ══════════════════════════════════════════════════════════════════════
+
+    private void collectTypeCalls(TypeDeclaration<?> typeDecl,
+                                  String classFqn,
+                                  Map<String, String> importMap,
+                                  Map<String, Set<String>> callGraph) {
+        // 类字段类型映射：字段名 → FQN（作为所有方法 localTypeMap 的公共基础）
+        Map<String, String> fieldTypeMap = buildFieldTypeMap(typeDecl, importMap);
+        Map<String, String> staticStringFields =
+                ReflectionCallGraphEnhancer.collectStaticStringFieldsForType(typeDecl);
+        ReflectionClassContext classContext = ReflectionClassContext.collect(
+                typeDecl, classFqn, currentPackageName, importMap, staticStringFields);
+
+        // ── 普通方法 ──────────────────────────────────────────────────────
+        for (MethodDeclaration md : typeDecl.getMethods()) {
+            String caller = buildMethodId(classFqn, md.getNameAsString(),
+                    md.getParameters(), md.getType().asString(), importMap);
+            Set<String> callees = callGraph.computeIfAbsent(caller, k -> new HashSet<>());
+
+            Map<String, String> local = buildLocalTypeMap(md.getParameters(), md, importMap, fieldTypeMap);
+            collectCallExprs(md, caller, classFqn, importMap, local, callees, classContext, callGraph, null);
+        }
+
+        // ── 构造器 ────────────────────────────────────────────────────────
+        for (ConstructorDeclaration cd : typeDecl.getConstructors()) {
+            String caller = buildMethodId(classFqn, "<init>", cd.getParameters(), "void", importMap);
+            Set<String> callees = callGraph.computeIfAbsent(caller, k -> new HashSet<>());
+
+            Map<String, String> local = buildLocalTypeMap(cd.getParameters(), cd, importMap, fieldTypeMap);
+            collectCallExprs(cd, caller, classFqn, importMap, local, callees, classContext, callGraph, null);
+
+            // 无显式 super() 时补默认父类构造
+            if (!cd.findFirst(SuperExpr.class).isPresent()) {
+                callees.add("java.lang.Object.<init>()");
+            }
+        }
+
+        // ── 嵌套类递归 ───────────────────────────────────────────────────
+        typeDecl.getMembers().forEach(member -> {
+            if (member instanceof TypeDeclaration) {
+                TypeDeclaration<?> nested = (TypeDeclaration<?>) member;
+                collectTypeCalls(nested, classFqn + "$" + nested.getNameAsString(), importMap, callGraph);
+            }
+        });
+    }
+
+    /** 从 AST 节点中收集所有方法调用和构造器调用，写入 callees。 */
+    private void collectCallExprs(Node node,
+                                  String callerKey,
+                                  String currentClass,
+                                  Map<String, String> importMap,
+                                  Map<String, String> localTypeMap,
+                                  Set<String> callees,
+                                  ReflectionClassContext classContext,
+                                  Map<String, Set<String>> callGraph,
+                                  LambdaExpr lambdaBoundary) {
+        for (MethodCallExpr callExpr : node.findAll(MethodCallExpr.class)) {
+            if (isInsideOtherLambda(callExpr, lambdaBoundary)) {
+                continue;
+            }
+            String owner = resolveOwner(callExpr, currentClass, importMap, localTypeMap);
+            String desc  = inferCallDescriptor(callExpr, importMap, localTypeMap);
+            callees.add(owner + "." + callExpr.getNameAsString() + desc);
+            addImplementationTargets(owner, callExpr, desc, callees);
+        }
+        for (ObjectCreationExpr ctorExpr : node.findAll(ObjectCreationExpr.class)) {
+            if (isInsideOtherLambda(ctorExpr, lambdaBoundary)) {
+                continue;
+            }
+            String owner = resolveTypeFqn(ctorExpr.getType().getNameAsString(), importMap);
+            String desc  = inferCtorDescriptor(ctorExpr, importMap, localTypeMap);
+            callees.add(owner + ".<init>" + desc);
+        }
+        for (LambdaExpr lambdaExpr : node.findAll(LambdaExpr.class)) {
+            if (isNestedOutsideBoundary(lambdaExpr, lambdaBoundary)) {
+                continue;
+            }
+            Map<String, String> lambdaLocal = buildLambdaLocalTypeMap(lambdaExpr, importMap, localTypeMap);
+            String lambdaKey = buildLambdaMethodId(currentClass, lambdaExpr, lambdaLocal);
+            callees.add(lambdaKey);
+            Set<String> lambdaCallees = callGraph.computeIfAbsent(lambdaKey, k -> new HashSet<>());
+            collectCallExprs(lambdaExpr.getBody(), lambdaKey, currentClass, importMap, lambdaLocal,
+                    lambdaCallees, classContext, callGraph, lambdaExpr);
+        }
+
+        ReflectionCallGraphEnhancer.enhance(
+                node,
+                callerKey,
+                currentClass,
+                currentPackageName,
+                importMap,
+                getGlobalDeclarationIndex(),
+                callees,
+                classContext);
+    }
+
+    private static boolean isInsideOtherLambda(Node node, LambdaExpr lambdaBoundary) {
+        LambdaExpr nearest = nearestLambda(node);
+        if (lambdaBoundary == null) {
+            return nearest != null;
+        }
+        return nearest != null && nearest != lambdaBoundary;
+    }
+
+    private static boolean isNestedOutsideBoundary(LambdaExpr lambdaExpr, LambdaExpr lambdaBoundary) {
+        LambdaExpr parentLambda = nearestParentLambda(lambdaExpr);
+        return parentLambda != lambdaBoundary;
+    }
+
+    private static LambdaExpr nearestLambda(Node node) {
+        Node current = node;
+        while (current != null) {
+            if (current instanceof LambdaExpr) {
+                return (LambdaExpr) current;
+            }
+            current = current.getParentNode().orElse(null);
+        }
+        return null;
+    }
+
+    private static LambdaExpr nearestParentLambda(LambdaExpr lambdaExpr) {
+        Node current = lambdaExpr.getParentNode().orElse(null);
+        while (current != null) {
+            if (current instanceof LambdaExpr) {
+                return (LambdaExpr) current;
+            }
+            current = current.getParentNode().orElse(null);
+        }
+        return null;
+    }
+
+    private Map<String, String> buildLambdaLocalTypeMap(LambdaExpr lambdaExpr,
+                                                         Map<String, String> importMap,
+                                                         Map<String, String> parentLocalTypeMap) {
+        Map<String, String> local = new HashMap<String, String>();
+        if (parentLocalTypeMap != null) {
+            local.putAll(parentLocalTypeMap);
+        }
+        lambdaExpr.getParameters().forEach(parameter -> {
+            String type = parameter.getType().asString();
+            if (type != null && !type.trim().isEmpty() && !"var".equals(type)) {
+                local.put(parameter.getNameAsString(), resolveTypeFqn(type, importMap));
+            }
+        });
+        return local;
+    }
+
+    private String buildLambdaMethodId(String currentClass,
+                                       LambdaExpr lambdaExpr,
+                                       Map<String, String> lambdaLocalTypeMap) {
+        int line = lambdaExpr.getBegin().map(pos -> pos.line).orElse(0);
+        StringBuilder desc = new StringBuilder("(");
+        Set<String> lambdaParamNames = new HashSet<String>();
+        lambdaExpr.getParameters().forEach(parameter -> lambdaParamNames.add(parameter.getNameAsString()));
+        Set<String> capturedNames = new LinkedHashSet<String>();
+        lambdaExpr.getBody().findAll(NameExpr.class).forEach(nameExpr -> {
+            String name = nameExpr.getNameAsString();
+            if (!lambdaParamNames.contains(name)
+                    && lambdaLocalTypeMap != null
+                    && lambdaLocalTypeMap.containsKey(name)) {
+                capturedNames.add(name);
+            }
+        });
+        for (String captured : capturedNames) {
+            desc.append(toJvmDesc(lambdaLocalTypeMap.get(captured)));
+        }
+        lambdaExpr.getParameters().forEach(parameter -> {
+            String type = lambdaLocalTypeMap != null ? lambdaLocalTypeMap.get(parameter.getNameAsString()) : null;
+            desc.append(toJvmDesc(type != null ? type : "java.lang.Object"));
+        });
+        desc.append(")");
+        return currentClass + ".lambda$" + line + "$" + lambdaCounter.incrementAndGet() + desc;
+    }
+
+    private static String toJvmDesc(String fqn) {
+        if (fqn == null || fqn.trim().isEmpty()) {
+            return "Ljava/lang/Object;";
+        }
+        String type = fqn.trim();
+        if ("void".equals(type)) return "V";
+        if ("boolean".equals(type)) return "Z";
+        if ("byte".equals(type)) return "B";
+        if ("char".equals(type)) return "C";
+        if ("short".equals(type)) return "S";
+        if ("int".equals(type)) return "I";
+        if ("long".equals(type)) return "J";
+        if ("float".equals(type)) return "F";
+        if ("double".equals(type)) return "D";
+        return "L" + type.replace('.', '/') + ";";
+    }
+
+    private void addImplementationTargets(String owner,
+                                          MethodCallExpr callExpr,
+                                          String astDescriptor,
+                                          Set<String> callees) {
+        for (String target : MethodCallGraphGenerator.findImplementationMethodTargets(
+                getGlobalDeclarationIndex(),
+                owner,
+                callExpr.getNameAsString(),
+                callExpr.getArguments().size(),
+                MAX_IMPLEMENTATION_EDGE_TARGETS)) {
+            callees.add(toAstMethodId(target, astDescriptor));
+        }
+    }
+
+    private static String toAstMethodId(String exactMethodId, String astDescriptor) {
+        if (exactMethodId == null || astDescriptor == null) {
+            return exactMethodId;
+        }
+        int descStart = exactMethodId.indexOf('(');
+        if (descStart < 0) {
+            return exactMethodId;
+        }
+        int descEnd = exactMethodId.indexOf(')', descStart);
+        if (descEnd < 0) {
+            return exactMethodId;
+        }
+        return exactMethodId.substring(0, descStart) + astDescriptor;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 方法 ID 构建
+    // ══════════════════════════════════════════════════════════════════════
+
+    private String buildMethodId(String ownerClass,
+                                 String methodName,
+                                 Iterable<Parameter> params,
+                                 String returnType,
+                                 Map<String, String> importMap) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(ownerClass).append('.').append(methodName).append('(');
+        for (Parameter p : params) {
+            String type = p.getType().asString() + (p.isVarArgs() ? "[]" : "");
+            sb.append(toJvmDesc(type, importMap));
+        }
+        // 不追加返回类型：AST 解析无法可靠确定返回类型，省略以避免产生误导性的 Ljava/lang/Object; 占位符。
+        sb.append(')');
+        return sb.toString();
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // Owner 解析（核心修复）
+    // ══════════════════════════════════════════════════════════════════════
+
+    /**
+     * 解析方法调用的 owner 全限定类名。
+     *
+     * <p>解析优先级：
+     * <ol>
+     *   <li>this / super → currentClass</li>
+     *   <li>NameExpr（变量名）→ localTypeMap → importMap → resolveJavaLangFqn</li>
+     *   <li>MethodCallExpr（链式）→ 递归获取内层 owner，再 inferMethodReturnType</li>
+     *   <li>复杂表达式 → 取字符串首段 identifier → 同 NameExpr 路径</li>
+     * </ol>
+     */
+    private String resolveOwner(MethodCallExpr callExpr,
+                                 String currentClass,
+                                 Map<String, String> importMap,
+                                 Map<String, String> localTypeMap) {
+        Optional<Expression> scopeOpt = callExpr.getScope();
+        if (!scopeOpt.isPresent()) {
+            String methodName = callExpr.getNameAsString();
+            int argCount = callExpr.getArguments().size();
+            String globalKey = currentClass + "." + methodName + "#" + argCount;
+            Map<String, String> globalIdx = getGlobalDeclarationIndex();
+            if (globalIdx.containsKey(globalKey) && globalIdx.get(globalKey) != null) {
+                return currentClass;
+            }
+            if (currentImportContext != null) {
+                String staticOwner = currentImportContext.resolveStaticCallOwner(methodName);
+                if (staticOwner != null) {
+                    return staticOwner;
+                }
+            }
+            return currentClass;
+        }
+
+        Expression scope = scopeOpt.get();
+
+        if (scope instanceof ThisExpr || scope instanceof SuperExpr) return currentClass;
+
+        // 变量名 / 静态类名
+        if (scope instanceof NameExpr) {
+            String name = ((NameExpr) scope).getNameAsString();
+            return resolveNameToFqn(name, currentClass, importMap, localTypeMap);
+        }
+
+        // 链式调用：scope 本身是 MethodCallExpr
+        if (scope instanceof MethodCallExpr) {
+            MethodCallExpr inner = (MethodCallExpr) scope;
+            String innerOwner = resolveOwner(inner, currentClass, importMap, localTypeMap);
+            return inferMethodReturnType(innerOwner, inner.getNameAsString(), importMap);
+        }
+
+        // 括号表达式
+        if (scope instanceof EnclosedExpr) {
+            Expression inner = ((EnclosedExpr) scope).getInner();
+            if (inner instanceof NameExpr) {
+                return resolveNameToFqn(((NameExpr) inner).getNameAsString(),
+                        currentClass, importMap, localTypeMap);
+            }
+        }
+
+        // 其余复杂表达式：取字符串化后第一个 identifier（变量名 / 类名）
+        String raw = scope.toString().trim();
+        int lt = raw.indexOf('<'); if (lt != -1) raw = raw.substring(0, lt).trim();
+        // 若含 "." 则取第一段（防止 "output.append(line)" 被整体当 owner）
+        int dot = raw.indexOf('.');
+        String firstPart = (dot > 0) ? raw.substring(0, dot).trim() : raw;
+        return resolveNameToFqn(firstPart, currentClass, importMap, localTypeMap);
+    }
+
+    /**
+     * 将一个简单名（变量名或类名）解析为 FQN，找不到时回退 currentClass。
+     *
+     * <p>解析优先级：localTypeMap → importMap → resolveJavaLangFqn → 同包类名 → currentClass。
+     * 同包推断：名称首字母大写（类名约定）且 currentPackageName 非空时，尝试 {@code packageName.Name}。
+     */
+    private String resolveNameToFqn(String name,
+                                    String currentClass,
+                                    Map<String, String> importMap,
+                                    Map<String, String> localTypeMap) {
+        if (localTypeMap != null && localTypeMap.containsKey(name)) return localTypeMap.get(name);
+        if (importMap.containsKey(name))                             return importMap.get(name);
+        String known = resolveJavaLangFqn(name);
+        if (known != null) return known;
+        // 同包静态/实例类名（PascalCase）：补全 FQN
+        if (!currentPackageName.isEmpty() && !name.isEmpty() && Character.isUpperCase(name.charAt(0))) {
+            return currentPackageName + "." + name;
+        }
+        return currentClass;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 方法返回类型推断（启发式，用于链式调用）
+    // ══════════════════════════════════════════════════════════════════════
+
+    private String inferMethodReturnType(String ownerFqn,
+                                          String methodName,
+                                          Map<String, String> importMap) {
+        if (ownerFqn == null || ownerFqn.isEmpty()) return "java.lang.Object";
+        String s = ownerFqn.contains(".")
+                ? ownerFqn.substring(ownerFqn.lastIndexOf('.') + 1)
+                : ownerFqn;
+
+        switch (methodName) {
+            // ── Builder 模式（返回自身）──────────────────────────────────
+            case "append": case "insert": case "delete": case "deleteCharAt":
+            case "replace": case "reverse": case "setLength":
+                if ("StringBuilder".equals(s) || "StringBuffer".equals(s)) return ownerFqn;
+                break;
+            // ── java.lang.Object / toString / hashCode ───────────────────
+            case "toString":
+                return "java.lang.String";
+            // ── java.lang.Runtime ────────────────────────────────────────
+            case "getRuntime":
+                if ("Runtime".equals(s)) return "java.lang.Runtime";
+                break;
+            case "exec":
+                if ("Runtime".equals(s)) return "java.lang.Process";
+                break;
+            // ── java.lang.Process ────────────────────────────────────────
+            case "getInputStream":
+                return "java.io.InputStream";
+            case "getErrorStream":
+                return "java.io.InputStream";
+            case "getOutputStream":
+                return "java.io.OutputStream";
+            // ── java.io.Reader/Stream ────────────────────────────────────
+            case "readLine":
+                return "java.lang.String";
+            // ── java.lang.String ─────────────────────────────────────────
+            case "substring": case "trim": case "strip": case "stripLeading":
+            case "stripTrailing": case "toLowerCase": case "toUpperCase":
+            case "concat": case "intern": case "replaceAll": case "replaceFirst":
+                if ("String".equals(s)) return "java.lang.String";
+                break;
+            case "split":
+                if ("String".equals(s)) return "java.lang.String[]";
+                break;
+            // ── java.util.Optional ───────────────────────────────────────
+            case "of": case "ofNullable": case "empty":
+                if ("Optional".equals(s)) return "java.util.Optional";
+                break;
+            case "orElse": case "orElseGet": case "get":
+                if ("Optional".equals(s)) return "java.lang.Object";
+                break;
+            case "map": case "flatMap": case "filter":
+                if ("Optional".equals(s)) return "java.util.Optional";
+                return "java.util.stream.Stream";     // Stream 的 map/filter
+            // ── java.util.Collection/Map ─────────────────────────────────
+            case "iterator": return "java.util.Iterator";
+            case "keySet": case "entrySet": return "java.util.Set";
+            case "values": return "java.util.Collection";
+            case "stream": return "java.util.stream.Stream";
+            case "parallelStream": return "java.util.stream.Stream";
+            // ── java.util.stream.Stream ──────────────────────────────────
+            case "collect": return "java.lang.Object";
+            case "sorted": case "distinct": case "limit": case "skip": case "peek":
+                return "java.util.stream.Stream";
+            case "findFirst": case "findAny": return "java.util.Optional";
+            // ── ResponseEntity / Spring ──────────────────────────────────
+            case "ok": case "badRequest": case "notFound":
+                return "org.springframework.http.ResponseEntity";
+            case "body": case "header":
+                return "org.springframework.http.ResponseEntity";
+        }
+        return ownerFqn;   // 找不到时保守返回 ownerFqn（不变类型）
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 本地变量类型映射构建
+    // ══════════════════════════════════════════════════════════════════════
+
+    /**
+     * 构建类字段的类型映射：字段名 → FQN。
+     * 覆盖普通字段、@Autowired 注入字段、@Value 注入字段等所有字段声明。
+     * 作为每个方法 localTypeMap 的公共基础，解决 "字段被当作当前类方法" 的 bug。
+     */
+    private Map<String, String> buildFieldTypeMap(TypeDeclaration<?> typeDecl,
+                                                   Map<String, String> importMap) {
+        Map<String, String> fieldMap = new HashMap<>();
+        typeDecl.getFields().forEach(field -> {
+            String fieldType = field.getElementType().asString();
+            int lt = fieldType.indexOf('<'); if (lt != -1) fieldType = fieldType.substring(0, lt).trim();
+            String resolved = resolveTypeFqn(fieldType, importMap);
+            field.getVariables().forEach(v -> fieldMap.put(v.getNameAsString(), resolved));
+        });
+        return fieldMap;
+    }
+
+    /**
+     * 构建方法/构造器作用域的局部变量类型映射：varName → FQN。
+     * 来源（优先级从低到高）：类字段 → 方法参数 → 方法体局部变量声明 → catch 子句参数。
+     * 高优先级条目会覆盖低优先级（如局部变量遮蔽同名字段）。
+     */
+    private Map<String, String> buildLocalTypeMap(Iterable<Parameter> params,
+                                                   Node bodyNode,
+                                                   Map<String, String> importMap,
+                                                   Map<String, String> fieldTypeMap) {
+        // 以字段映射为基础，局部声明可覆盖同名字段
+        Map<String, String> local = new HashMap<>(fieldTypeMap);
+
+        // 1. 方法 / 构造器参数（覆盖同名字段）
+        for (Parameter p : params) {
+            String type = p.getType().asString() + (p.isVarArgs() ? "[]" : "");
+            int lt = type.indexOf('<'); if (lt != -1) type = type.substring(0, lt).trim();
+            local.put(p.getNameAsString(), resolveTypeFqn(type, importMap));
+        }
+
+        // 2. 局部变量声明（putIfAbsent：参数优先，避免被同名局部变量覆盖）
+        bodyNode.findAll(VariableDeclarationExpr.class).forEach(varDecl -> {
+            String varType = varDecl.getElementType().asString();
+            int lt = varType.indexOf('<'); if (lt != -1) varType = varType.substring(0, lt).trim();
+            String resolved = resolveTypeFqn(varType, importMap);
+            varDecl.getVariables().forEach(v -> local.putIfAbsent(v.getNameAsString(), resolved));
+        });
+
+        // 3. catch 子句参数（多 catch 取第一个类型）
+        bodyNode.findAll(CatchClause.class).forEach(cc -> {
+            String type = cc.getParameter().getType().asString();
+            int pipe = type.indexOf('|'); if (pipe != -1) type = type.substring(0, pipe).trim();
+            int lt   = type.indexOf('<'); if (lt   != -1) type = type.substring(0, lt).trim();
+            local.putIfAbsent(cc.getParameter().getNameAsString(),
+                    resolveTypeFqn(type, importMap));
+        });
+
+        return local;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 描述符推断
+    // ══════════════════════════════════════════════════════════════════════
+
+    private String inferCallDescriptor(MethodCallExpr callExpr,
+                                        Map<String, String> importMap,
+                                        Map<String, String> localTypeMap) {
+        StringBuilder sb = new StringBuilder("(");
+        callExpr.getArguments().forEach(arg ->
+                sb.append(inferArgType(arg, importMap, localTypeMap)));
+        sb.append(")");   // 不追加返回类型（AST 无法可靠推断）
+        return sb.toString();
+    }
+
+    private String inferCtorDescriptor(ObjectCreationExpr ctorExpr,
+                                        Map<String, String> importMap,
+                                        Map<String, String> localTypeMap) {
+        StringBuilder sb = new StringBuilder("(");
+        ctorExpr.getArguments().forEach(arg ->
+                sb.append(inferArgType(arg, importMap, localTypeMap)));
+        sb.append(")");   // 构造器同样省略返回类型，保持格式一致
+        return sb.toString();
+    }
+
+    /**
+     * 推断单个表达式作为方法参数时的 JVM 类型描述符。
+     * 覆盖场景：字面量、变量引用、new 表达式、方法返回值、Cast、括号、二元表达式。
+     */
+    private String inferArgType(Expression arg,
+                                 Map<String, String> importMap,
+                                 Map<String, String> localTypeMap) {
+        if (arg instanceof StringLiteralExpr)  return "Ljava/lang/String;";
+        if (arg instanceof IntegerLiteralExpr) return "I";
+        if (arg instanceof LongLiteralExpr)    return "J";
+        if (arg instanceof DoubleLiteralExpr)  return "D";
+        if (arg instanceof CharLiteralExpr)    return "C";
+        if (arg instanceof BooleanLiteralExpr) return "Z";
+        if (arg instanceof NullLiteralExpr)    return "Ljava/lang/Object;";
+
+        // 变量引用 → localTypeMap → importMap → resolveJavaLangFqn
+        if (arg instanceof NameExpr) {
+            String name = ((NameExpr) arg).getNameAsString();
+            String type = (localTypeMap != null) ? localTypeMap.get(name) : null;
+            if (type != null) return "L" + type.replace('.', '/') + ";";
+            String known = resolveJavaLangFqn(name);
+            if (known != null) return "L" + known.replace('.', '/') + ";";
+            if (importMap.containsKey(name))
+                return "L" + importMap.get(name).replace('.', '/') + ";";
+            return "Ljava/lang/Object;";
+        }
+
+        // Cast → 目标类型
+        if (arg instanceof CastExpr) {
+            return toJvmDesc(((CastExpr) arg).getType().asString(), importMap);
+        }
+
+        // new Foo(...) → Foo 的 JVM 类型
+        if (arg instanceof ObjectCreationExpr) {
+            return toJvmDesc(((ObjectCreationExpr) arg).getType().getNameAsString(), importMap);
+        }
+
+        // 方法调用 → 推断返回类型
+        if (arg instanceof MethodCallExpr) {
+            MethodCallExpr mce = (MethodCallExpr) arg;
+            String owner = resolveOwner(mce, "", importMap, localTypeMap);
+            String ret   = inferMethodReturnType(owner, mce.getNameAsString(), importMap);
+            if (ret.endsWith("[]")) {
+                return "[L" + ret.substring(0, ret.length() - 2).replace('.', '/') + ";";
+            }
+            if (!ret.contains("/") && !ret.contains(".")) return "Ljava/lang/Object;";
+            return "L" + ret.replace('.', '/') + ";";
+        }
+
+        // 括号透传
+        if (arg instanceof EnclosedExpr) {
+            return inferArgType(((EnclosedExpr) arg).getInner(), importMap, localTypeMap);
+        }
+
+        // 二元表达式（+号通常是字符串拼接）→ String
+        if (arg instanceof BinaryExpr) return "Ljava/lang/String;";
+
+        return "Ljava/lang/Object;";
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 类型解析辅助
+    // ══════════════════════════════════════════════════════════════════════
+
+    /**
+     * 将简单类型名解析为 FQN（不带 L/; 包装）。
+     * 优先级：直接含 "." → importMap → resolveJavaLangFqn → 同包推断 → 原样返回。
+     *
+     * <p>同包推断：若类型名首字母大写且当前包名非空，则补全为 {@code packageName.TypeName}，
+     * 解决同包内未显式 import 的类（如字段类型 {@code CommandExecutor}）无法识别的问题。
+     */
+    private String resolveTypeFqn(String typeName, Map<String, String> importMap) {
+        if (typeName == null || typeName.isEmpty()) return "java.lang.Object";
+        String raw = typeName.trim();
+        int lt = raw.indexOf('<'); if (lt != -1) raw = raw.substring(0, lt).trim();
+        if (raw.contains(".")) return raw;
+        String fromImport = importMap.get(raw);
+        if (fromImport != null) return fromImport;
+        String known = resolveJavaLangFqn(raw);
+        if (known != null) return known;
+        // 同包类：首字母大写 + 有包名 → 补全 FQN
+        if (!currentPackageName.isEmpty() && !raw.isEmpty() && Character.isUpperCase(raw.charAt(0))) {
+            return currentPackageName + "." + raw;
+        }
+        return raw;
+    }
+
+    /**
+     * 将 Java 类型（含泛型、数组）转换为 JVM 描述符。
+     * 相比旧版，default 分支先查 resolveJavaLangFqn，避免 String/StringBuilder 等被
+     * 错误映射为 Ljava/lang/Object;。
+     */
+    private String toJvmDesc(String javaType, Map<String, String> importMap) {
+        String type = (javaType == null) ? "java.lang.Object" : javaType.trim();
+        // 处理数组维度
+        int arr = 0;
+        while (type.endsWith("[]")) { arr++; type = type.substring(0, type.length() - 2); }
+        // 去泛型
+        int lt = type.indexOf('<'); if (lt != -1) type = type.substring(0, lt).trim();
+        if (type.endsWith("...")) {
+            arr++;
+            type = type.substring(0, type.length() - 3).trim();
+        }
+
+        String base;
+        switch (type) {
+            case "void":    base = "V"; break;
+            case "boolean": base = "Z"; break;
+            case "byte":    base = "B"; break;
+            case "char":    base = "C"; break;
+            case "short":   base = "S"; break;
+            case "int":     base = "I"; break;
+            case "long":    base = "J"; break;
+            case "float":   base = "F"; break;
+            case "double":  base = "D"; break;
+            default: {
+                String fqn;
+                if (type.contains(".")) {
+                    fqn = type;
+                } else {
+                    String fromImport = importMap.get(type);
+                    if (fromImport != null) {
+                        fqn = fromImport;
+                    } else {
+                        String known = resolveJavaLangFqn(type);
+                        fqn = (known != null) ? known : type;  // 未知则保留简单名
+                    }
+                }
+                base = "L" + fqn.replace('.', '/') + ";";
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr; i++) sb.append('[');
+        sb.append(base);
+        return sb.toString();
+    }
+
+    // ══════════════════════════════════════════════════════════════════════
+    // 隐式 java.* 类型表（无需 import，自动解析）
+    // ══════════════════════════════════════════════════════════════════════
+
+    /**
+     * 将常用 Java 类的简单名解析为 FQN。
+     * 覆盖 java.lang / java.io / java.util / java.net / java.nio / javax / Spring 常用类。
+     * 不需要出现在 import 语句中。
+     *
+     * @return FQN 字符串，或 null（未知类型）
+     */
+    private static String resolveJavaLangFqn(String simpleName) {
+        switch (simpleName) {
+            // ── java.lang ─────────────────────────────────────────────────
+            case "Object":                   return "java.lang.Object";
+            case "String":                   return "java.lang.String";
+            case "StringBuilder":            return "java.lang.StringBuilder";
+            case "StringBuffer":             return "java.lang.StringBuffer";
+            case "Integer":                  return "java.lang.Integer";
+            case "Long":                     return "java.lang.Long";
+            case "Double":                   return "java.lang.Double";
+            case "Float":                    return "java.lang.Float";
+            case "Boolean":                  return "java.lang.Boolean";
+            case "Byte":                     return "java.lang.Byte";
+            case "Short":                    return "java.lang.Short";
+            case "Character":                return "java.lang.Character";
+            case "Number":                   return "java.lang.Number";
+            case "Void":                     return "java.lang.Void";
+            case "Math":                     return "java.lang.Math";
+            case "System":                   return "java.lang.System";
+            case "Runtime":                  return "java.lang.Runtime";
+            case "Process":                  return "java.lang.Process";
+            case "ProcessBuilder":           return "java.lang.ProcessBuilder";
+            case "Thread":                   return "java.lang.Thread";
+            case "Runnable":                 return "java.lang.Runnable";
+            case "Class":                    return "java.lang.Class";
+            case "Enum":                     return "java.lang.Enum";
+            case "Comparable":               return "java.lang.Comparable";
+            case "Iterable":                 return "java.lang.Iterable";
+            case "Cloneable":                return "java.lang.Cloneable";
+            case "AutoCloseable":            return "java.lang.AutoCloseable";
+            case "Exception":                return "java.lang.Exception";
+            case "RuntimeException":         return "java.lang.RuntimeException";
+            case "Throwable":                return "java.lang.Throwable";
+            case "Error":                    return "java.lang.Error";
+            case "NullPointerException":     return "java.lang.NullPointerException";
+            case "IllegalArgumentException": return "java.lang.IllegalArgumentException";
+            case "IllegalStateException":    return "java.lang.IllegalStateException";
+            case "UnsupportedOperationException": return "java.lang.UnsupportedOperationException";
+            case "IndexOutOfBoundsException": return "java.lang.IndexOutOfBoundsException";
+            case "ArrayIndexOutOfBoundsException": return "java.lang.ArrayIndexOutOfBoundsException";
+            case "ClassCastException":       return "java.lang.ClassCastException";
+            case "NumberFormatException":    return "java.lang.NumberFormatException";
+            case "ArithmeticException":      return "java.lang.ArithmeticException";
+            case "StackOverflowError":       return "java.lang.StackOverflowError";
+            case "OutOfMemoryError":         return "java.lang.OutOfMemoryError";
+            case "InterruptedException":     return "java.lang.InterruptedException";
+            case "CloneNotSupportedException": return "java.lang.CloneNotSupportedException";
+            // ── java.io ───────────────────────────────────────────────────
+            case "InputStream":              return "java.io.InputStream";
+            case "OutputStream":             return "java.io.OutputStream";
+            case "Reader":                   return "java.io.Reader";
+            case "Writer":                   return "java.io.Writer";
+            case "InputStreamReader":        return "java.io.InputStreamReader";
+            case "OutputStreamWriter":       return "java.io.OutputStreamWriter";
+            case "BufferedReader":           return "java.io.BufferedReader";
+            case "BufferedWriter":           return "java.io.BufferedWriter";
+            case "BufferedInputStream":      return "java.io.BufferedInputStream";
+            case "BufferedOutputStream":     return "java.io.BufferedOutputStream";
+            case "PrintWriter":              return "java.io.PrintWriter";
+            case "PrintStream":              return "java.io.PrintStream";
+            case "File":                     return "java.io.File";
+            case "FileInputStream":          return "java.io.FileInputStream";
+            case "FileOutputStream":         return "java.io.FileOutputStream";
+            case "FileReader":               return "java.io.FileReader";
+            case "FileWriter":               return "java.io.FileWriter";
+            case "ByteArrayInputStream":     return "java.io.ByteArrayInputStream";
+            case "ByteArrayOutputStream":    return "java.io.ByteArrayOutputStream";
+            case "StringWriter":             return "java.io.StringWriter";
+            case "StringReader":             return "java.io.StringReader";
+            case "DataInputStream":          return "java.io.DataInputStream";
+            case "DataOutputStream":         return "java.io.DataOutputStream";
+            case "ObjectInputStream":        return "java.io.ObjectInputStream";
+            case "ObjectOutputStream":       return "java.io.ObjectOutputStream";
+            case "IOException":              return "java.io.IOException";
+            case "FileNotFoundException":    return "java.io.FileNotFoundException";
+            case "Serializable":             return "java.io.Serializable";
+            // ── java.util ─────────────────────────────────────────────────
+            case "List":                     return "java.util.List";
+            case "ArrayList":                return "java.util.ArrayList";
+            case "LinkedList":               return "java.util.LinkedList";
+            case "Set":                      return "java.util.Set";
+            case "HashSet":                  return "java.util.HashSet";
+            case "TreeSet":                  return "java.util.TreeSet";
+            case "LinkedHashSet":            return "java.util.LinkedHashSet";
+            case "Map":                      return "java.util.Map";
+            case "HashMap":                  return "java.util.HashMap";
+            case "TreeMap":                  return "java.util.TreeMap";
+            case "LinkedHashMap":            return "java.util.LinkedHashMap";
+            case "EnumMap":                  return "java.util.EnumMap";
+            case "Collection":               return "java.util.Collection";
+            case "Collections":              return "java.util.Collections";
+            case "Arrays":                   return "java.util.Arrays";
+            case "Iterator":                 return "java.util.Iterator";
+            case "ListIterator":             return "java.util.ListIterator";
+            case "Optional":                 return "java.util.Optional";
+            case "Date":                     return "java.util.Date";
+            case "Calendar":                 return "java.util.Calendar";
+            case "UUID":                     return "java.util.UUID";
+            case "Queue":                    return "java.util.Queue";
+            case "Deque":                    return "java.util.Deque";
+            case "PriorityQueue":            return "java.util.PriorityQueue";
+            case "ArrayDeque":               return "java.util.ArrayDeque";
+            case "Stack":                    return "java.util.Stack";
+            case "Vector":                   return "java.util.Vector";
+            case "Scanner":                  return "java.util.Scanner";
+            case "Properties":               return "java.util.Properties";
+            case "Random":                   return "java.util.Random";
+            case "Objects":                  return "java.util.Objects";
+            case "StringJoiner":             return "java.util.StringJoiner";
+            case "StringTokenizer":          return "java.util.StringTokenizer";
+            // ── java.util.stream ──────────────────────────────────────────
+            case "Stream":                   return "java.util.stream.Stream";
+            case "Collectors":               return "java.util.stream.Collectors";
+            case "IntStream":                return "java.util.stream.IntStream";
+            case "LongStream":               return "java.util.stream.LongStream";
+            // ── java.util.concurrent ──────────────────────────────────────
+            case "Callable":                 return "java.util.concurrent.Callable";
+            case "Future":                   return "java.util.concurrent.Future";
+            case "CompletableFuture":        return "java.util.concurrent.CompletableFuture";
+            case "ExecutorService":          return "java.util.concurrent.ExecutorService";
+            case "Executors":                return "java.util.concurrent.Executors";
+            case "ThreadPoolExecutor":       return "java.util.concurrent.ThreadPoolExecutor";
+            case "CountDownLatch":           return "java.util.concurrent.CountDownLatch";
+            case "Semaphore":                return "java.util.concurrent.Semaphore";
+            case "CyclicBarrier":            return "java.util.concurrent.CyclicBarrier";
+            case "ConcurrentHashMap":        return "java.util.concurrent.ConcurrentHashMap";
+            case "AtomicInteger":            return "java.util.concurrent.atomic.AtomicInteger";
+            case "AtomicLong":               return "java.util.concurrent.atomic.AtomicLong";
+            case "AtomicBoolean":            return "java.util.concurrent.atomic.AtomicBoolean";
+            case "AtomicReference":          return "java.util.concurrent.atomic.AtomicReference";
+            // ── java.net ──────────────────────────────────────────────────
+            case "URL":                      return "java.net.URL";
+            case "URI":                      return "java.net.URI";
+            case "URLConnection":            return "java.net.URLConnection";
+            case "HttpURLConnection":        return "java.net.HttpURLConnection";
+            case "Socket":                   return "java.net.Socket";
+            case "ServerSocket":             return "java.net.ServerSocket";
+            case "InetAddress":              return "java.net.InetAddress";
+            // ── java.nio ──────────────────────────────────────────────────
+            case "Path":                     return "java.nio.file.Path";
+            case "Paths":                    return "java.nio.file.Paths";
+            case "Files":                    return "java.nio.file.Files";
+            case "ByteBuffer":               return "java.nio.ByteBuffer";
+            case "CharBuffer":               return "java.nio.CharBuffer";
+            case "Charset":                  return "java.nio.charset.Charset";
+            case "StandardCharsets":         return "java.nio.charset.StandardCharsets";
+            // ── java.time ─────────────────────────────────────────────────
+            case "LocalDate":                return "java.time.LocalDate";
+            case "LocalTime":                return "java.time.LocalTime";
+            case "LocalDateTime":            return "java.time.LocalDateTime";
+            case "ZonedDateTime":            return "java.time.ZonedDateTime";
+            case "Instant":                  return "java.time.Instant";
+            case "Duration":                 return "java.time.Duration";
+            case "Period":                   return "java.time.Period";
+            // ── javax / jakarta ───────────────────────────────────────────
+            case "HttpServletRequest":       return "javax.servlet.http.HttpServletRequest";
+            case "HttpServletResponse":      return "javax.servlet.http.HttpServletResponse";
+            case "HttpSession":              return "javax.servlet.http.HttpSession";
+            case "ServletContext":           return "javax.servlet.ServletContext";
+            // ── Spring 常用 ───────────────────────────────────────────────
+            case "ResponseEntity":           return "org.springframework.http.ResponseEntity";
+            case "HttpStatus":               return "org.springframework.http.HttpStatus";
+            case "ModelAndView":             return "org.springframework.web.servlet.ModelAndView";
+            case "RestTemplate":             return "org.springframework.web.client.RestTemplate";
+            case "ObjectMapper":             return "com.fasterxml.jackson.databind.ObjectMapper";
+            default: return null;
+        }
+    }
+}

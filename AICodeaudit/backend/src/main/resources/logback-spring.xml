@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <springProperty scope="context" name="LOG_DIR"
+                    source="AICODEAUDIT_LOG_DIR"
+                    defaultValue="logs"/>
+    <springProperty scope="context" name="LOG_FORMAT"
+                    source="app.logging.format"
+                    defaultValue="text"/>
+    <springProperty scope="context" name="APP_NAME"
+                    source="spring.application.name"
+                    defaultValue="code-audit-backend"/>
+
+    <!-- app.logging.format=json 时输出 JSON 行；默认 text 便于本地阅读 -->
+    <if condition='property("LOG_FORMAT").equalsIgnoreCase("json")'>
+        <then>
+            <include resource="logback-config-json.xml"/>
+        </then>
+        <else>
+            <include resource="logback-config-text.xml"/>
+        </else>
+    </if>
+</configuration>

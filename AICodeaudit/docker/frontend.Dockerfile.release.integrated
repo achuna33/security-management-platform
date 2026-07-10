@@ -1,0 +1,13 @@
+# 发布包用（Standalone 集成）：预构建静态资源 + 漏洞运营反代 nginx 配置
+FROM nginx:1.27-alpine
+
+RUN sed -i '/^user /d' /etc/nginx/nginx.conf \
+    && chown -R nginx:nginx /var/cache/nginx /var/log/nginx /usr/share/nginx/html \
+    && touch /var/run/nginx.pid \
+    && chown nginx:nginx /var/run/nginx.pid
+
+COPY docker/nginx/default.integrated.conf /etc/nginx/conf.d/default.conf
+COPY artifacts/frontend /usr/share/nginx/html
+
+USER nginx
+EXPOSE 8080

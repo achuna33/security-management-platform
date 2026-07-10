@@ -1,0 +1,189 @@
+package com.codeaudit.code_audit_backend.service;
+
+import com.codeaudit.code_audit_backend.config.ScaRuntimeConfig;
+import com.codeaudit.code_audit_backend.config.ScaSettingsDefaults;
+import com.codeaudit.code_audit_backend.dto.ScaSettingsDTO;
+import com.codeaudit.code_audit_backend.dto.ScaSettingsUpdateDTO;
+import com.codeaudit.code_audit_backend.entity.SystemSetting;
+import com.codeaudit.code_audit_backend.repository.SystemSettingRepository;
+import com.codeaudit.code_audit_backend.vulnintel.VulnIntelAdminService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import javax.annotation.PostConstruct;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+
+@Service
+@RequiredArgsConstructor
+public class ScaSettingsService {
+
+    private static final String SETTING_TYPE = "sca";
+
+    private final ScaRuntimeConfig runtimeConfig;
+    private final SystemSettingRepository systemSettingRepository;
+    private final VulnIntelAdminService vulnIntelAdminService;
+
+    @PostConstruct
+    public void loadPersistedSettings() {
+        ScaSettingsUpdateDTO overlay = new ScaSettingsUpdateDTO();
+        overlay.setScanEnabled(readBoolean("sca.scan.enabled"));
+        overlay.setFailSoft(readBoolean("sca.scan.fail-soft"));
+        overlay.setMaxPackages(readInteger("sca.scan.max-packages"));
+        overlay.setJarUnpackMaxDepth(readInteger("sca.scan.jar-unpack-max-depth"));
+        overlay.setIncludeTestScope(readBoolean("sca.scan.include-test-scope"));
+        overlay.setRequireResolvedVersion(readBoolean("sca.scan.require-resolved-version"));
+        overlay.setReachabilityEnabled(readBoolean("sca.scan.reachability-enabled"));
+        overlay.setSyncToAiQueue(readBoolean("sca.scan.sync-to-ai-queue"));
+        overlay.setVulnIntelEnabled(readBoolean("sca.intel.enabled"));
+        overlay.setLocalFirst(readBoolean("sca.intel.local-first"));
+        overlay.setOnlineFallback(readBoolean("sca.intel.online-fallback"));
+        overlay.setSyftEnabled(readBoolean("sca.syft.enabled"));
+        overlay.setSyftBinary(readString("sca.syft.binary"));
+        overlay.setSyftTimeoutSeconds(readInteger("sca.syft.timeout-seconds"));
+        runtimeConfig.apply(overlay);
+    }
+
+    public ScaSettingsDTO getSettings() {
+        ScaSettingsDTO dto = runtimeConfig.toDto();
+        dto.setIntelStatus(vulnIntelAdminService.getStatus());
+        return dto;
+    }
+
+    public ScaSettingsDTO getRecommendedDefaults() {
+        return ScaSettingsDefaults.toDto();
+    }
+
+    @Transactional
+    public ScaSettingsDTO resetToRecommendedDefaults() {
+        return updateSettings(ScaSettingsDefaults.toUpdateDto());
+    }
+
+    @Transactional
+    public ScaSettingsDTO updateSettings(ScaSettingsUpdateDTO update) {
+        if (update == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        if (update.getMaxPackages() != null) {
+            update.setMaxPackages(ScaRuntimeConfig.normalizeMaxPackages(update.getMaxPackages()));
+        }
+        if (update.getJarUnpackMaxDepth() != null) {
+            update.setJarUnpackMaxDepth(ScaRuntimeConfig.normalizeJarUnpackMaxDepth(update.getJarUnpackMaxDepth()));
+        }
+        if (update.getSyftTimeoutSeconds() != null) {
+            update.setSyftTimeoutSeconds(ScaRuntimeConfig.normalizeSyftTimeoutSeconds(update.getSyftTimeoutSeconds()));
+        }
+        if (update.getSyftBinary() != null) {
+            update.setSyftBinary(ScaRuntimeConfig.normalizeSyftBinary(update.getSyftBinary()));
+        }
+        runtimeConfig.apply(update);
+        if (!runtimeConfig.isLocalFirst() && !runtimeConfig.isOnlineFallback()) {
+            throw new IllegalArgumentException("至少需要启用「本地库优先」或「在线 OSV 回退」之一");
+        }
+        persistCurrent();
+        return getSettings();
+    }
+
+    private void persistCurrent() {
+        ScaSettingsDTO current = runtimeConfig.toDto();
+        Map<String, String> values = new LinkedHashMap<String, String>();
+        values.put("sca.scan.enabled", bool(current.isScanEnabled()));
+        values.put("sca.scan.fail-soft", bool(current.isFailSoft()));
+        values.put("sca.scan.max-packages", String.valueOf(current.getMaxPackages()));
+        values.put("sca.scan.jar-unpack-max-depth", String.valueOf(current.getJarUnpackMaxDepth()));
+        values.put("sca.scan.include-test-scope", bool(current.isIncludeTestScope()));
+        values.put("sca.scan.require-resolved-version", bool(current.isRequireResolvedVersion()));
+        values.put("sca.scan.reachability-enabled", bool(current.isReachabilityEnabled()));
+        values.put("sca.scan.sync-to-ai-queue", bool(current.isSyncToAiQueue()));
+        values.put("sca.intel.enabled", bool(current.isVulnIntelEnabled()));
+        values.put("sca.intel.local-first", bool(current.isLocalFirst()));
+        values.put("sca.intel.online-fallback", bool(current.isOnlineFallback()));
+        values.put("sca.syft.enabled", bool(current.isSyftEnabled()));
+        values.put("sca.syft.binary", current.getSyftBinary());
+        values.put("sca.syft.timeout-seconds", String.valueOf(current.getSyftTimeoutSeconds()));
+
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            upsertSetting(entry.getKey(), entry.getValue(), describe(entry.getKey()));
+        }
+    }
+
+    private void upsertSetting(String key, String value, String description) {
+        SystemSetting setting = systemSettingRepository.findBySettingKey(key).orElseGet(SystemSetting::new);
+        setting.setSettingKey(key);
+        setting.setSettingValue(value);
+        setting.setDescription(description);
+        setting.setSettingType(SETTING_TYPE);
+        setting.setEnabled(true);
+        systemSettingRepository.save(setting);
+    }
+
+    private Boolean readBoolean(String key) {
+        Optional<SystemSetting> setting = systemSettingRepository.findBySettingKey(key);
+        if (!setting.isPresent() || !StringUtils.hasText(setting.get().getSettingValue())) {
+            return null;
+        }
+        return Boolean.parseBoolean(setting.get().getSettingValue().trim());
+    }
+
+    private Integer readInteger(String key) {
+        Optional<SystemSetting> setting = systemSettingRepository.findBySettingKey(key);
+        if (!setting.isPresent() || !StringUtils.hasText(setting.get().getSettingValue())) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(setting.get().getSettingValue().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private String readString(String key) {
+        Optional<SystemSetting> setting = systemSettingRepository.findBySettingKey(key);
+        if (!setting.isPresent() || !StringUtils.hasText(setting.get().getSettingValue())) {
+            return null;
+        }
+        return setting.get().getSettingValue().trim();
+    }
+
+    private static String bool(boolean value) {
+        return value ? "true" : "false";
+    }
+
+    private static String describe(String key) {
+        switch (key) {
+            case "sca.scan.enabled":
+                return "启用项目扫描中的 SCA 组件漏洞检测";
+            case "sca.scan.fail-soft":
+                return "SCA 失败时不中断整次扫描任务";
+            case "sca.scan.max-packages":
+                return "单次扫描最多识别的组件数量";
+            case "sca.scan.jar-unpack-max-depth":
+                return "SCA 递归解包 JAR/WAR/EAR 内嵌依赖的最大层数";
+            case "sca.scan.include-test-scope":
+                return "包含 test scope 依赖";
+            case "sca.scan.require-resolved-version":
+                return "跳过无可靠版本号的组件";
+            case "sca.scan.reachability-enabled":
+                return "结合调用图标注组件漏洞可达性";
+            case "sca.scan.sync-to-ai-queue":
+                return "将 SCA 漏洞同步到 AI 审计队列";
+            case "sca.intel.enabled":
+                return "启用本地漏洞情报库";
+            case "sca.intel.local-first":
+                return "SCA 优先查询本地 OSV 库";
+            case "sca.intel.online-fallback":
+                return "本地未命中时在线查询 OSV";
+            case "sca.syft.enabled":
+                return "启用 Syft CLI 补充 SCA 扫描";
+            case "sca.syft.binary":
+                return "Syft 可执行文件路径";
+            case "sca.syft.timeout-seconds":
+                return "Syft 扫描超时秒数";
+            default:
+                return "SCA 设置";
+        }
+    }
+}

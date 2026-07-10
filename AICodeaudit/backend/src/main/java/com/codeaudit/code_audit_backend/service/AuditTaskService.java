@@ -1,0 +1,24 @@
+package com.codeaudit.code_audit_backend.service;
+
+import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
+import com.codeaudit.code_audit_backend.model.AuditTask;
+import java.util.List;
+import java.util.Map;
+
+public interface AuditTaskService {
+    List<AuditTaskDTO> getAllAuditTasks();
+    List<AuditTaskDTO> getAuditTasksByProjectId(Long projectId);
+    List<AuditTaskDTO> getAuditTasksByProjectIdAndRevision(Long projectId, String revision);
+    AuditTaskDTO getAuditTaskById(Long id);
+    AuditTaskDTO createAuditTask(AuditTaskDTO auditTaskDTO);
+    void deleteAuditTask(Long id);
+    void deleteAllAuditTasks();
+    AuditTask getAuditTaskEntityById(Long id);
+    AuditTaskDTO startAuditTask(Long id);
+    AuditTaskDTO completeAuditTask(Long id, String resultSummary);
+    AuditTaskDTO failAuditTask(Long id, String errorMessage);
+    AuditTaskDTO cancelAuditTask(Long id);
+    AuditTaskDTO retryAuditTask(Long id);
+    Map<String, Object> getTaskProgress(Long id);
+    Map<String, Object> getTaskSystemMetrics();
+}
