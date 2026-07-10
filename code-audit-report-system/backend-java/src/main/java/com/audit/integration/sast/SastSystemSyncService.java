@@ -81,6 +81,7 @@ public class SastSystemSyncService {
         created.setSystemOwner(request.getSystemOwner().trim());
         created.setBusinessLineId(businessLine.getId());
         created.setBusinessLine(businessLine.getName());
+        applyOptionalFields(created, request);
         created.setCreatedAt(new Date());
         created.setUpdatedAt(new Date());
         System saved = systemRepository.save(created);
@@ -107,6 +108,7 @@ public class SastSystemSyncService {
         existing.setBusinessLineId(businessLine.getId());
         existing.setBusinessLine(businessLine.getName());
         existing.setSastSystemId(request.getSastSystemId());
+        applyOptionalFields(existing, request);
         existing.setUpdatedAt(new Date());
         System saved = systemRepository.save(existing);
         projectService.ensureProjectForSystem(saved);
@@ -157,6 +159,19 @@ public class SastSystemSyncService {
         }
         String name = request.getSystemName().trim();
         return name.length() <= 20 ? name : name.substring(0, 20);
+    }
+
+    /** 同步侧可选字段：仓库地址、是否面向互联网（缺省否）。测试信息由漏洞平台侧维护，不覆盖。 */
+    private void applyOptionalFields(System system, SastSystemUpsertRequestDto request) {
+        if (request.getRepositoryUrl() != null) {
+            String url = request.getRepositoryUrl().trim();
+            system.setRepositoryUrl(url.isEmpty() ? null : url);
+        }
+        if (request.getInternetFacing() != null) {
+            system.setInternetFacing(request.getInternetFacing());
+        } else if (system.getInternetFacing() == null) {
+            system.setInternetFacing(Boolean.FALSE);
+        }
     }
 
     private void validateRequest(SastSystemUpsertRequestDto request) {

@@ -576,15 +576,6 @@ const ProjectFindingsBoard: React.FC = () => {
     }
   }, [loadData, projectId]);
 
-  const handleManualSnapshotSync = useCallback(async () => {
-    try {
-      await syncFromSnapshots();
-      await loadData(false);
-    } catch {
-      // 错误提示已在 syncFromSnapshots 中展示
-    }
-  }, [syncFromSnapshots, loadData]);
-
   useEffect(() => {
     loadData();
   }, [loadData]);
@@ -908,10 +899,7 @@ const ProjectFindingsBoard: React.FC = () => {
                   { label: '看板', value: 'board', icon: <AppstoreOutlined /> },
                 ]}
               />
-              <Button icon={<SyncOutlined />} loading={syncing} onClick={handleManualSnapshotSync}>
-                同步
-              </Button>
-              <Button icon={<ReloadOutlined />} onClick={() => loadData(false)}>
+              <Button icon={<ReloadOutlined />} loading={loading || syncing} onClick={() => loadData(true)}>
                 刷新
               </Button>
             </Space>

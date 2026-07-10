@@ -55,11 +55,11 @@
 			<artifactId>spring-boot-starter-web</artifactId>
 		</dependency>
 
-			<!-- Apache Commons IO -->
+			<!-- Apache Commons IO（POI 5.2+ 需要 >= 2.12，含 UnsynchronizedByteArrayOutputStream.builder） -->
 			<dependency>
 				<groupId>commons-io</groupId>
 				<artifactId>commons-io</artifactId>
-				<version>2.11.0</version> <!-- 请检查最新版本 -->
+				<version>2.15.1</version>
 			</dependency>
 
 		<dependency>
@@ -103,6 +103,11 @@
 			<groupId>net.sf.sevenzipjbinding</groupId>
 			<artifactId>sevenzipjbinding-all-platforms</artifactId>
 			<version>16.02-2.01</version>
+		</dependency>
+		<dependency>
+			<groupId>org.apache.poi</groupId>
+			<artifactId>poi-ooxml</artifactId>
+			<version>5.2.5</version>
 		</dependency>
 		<dependency>
 			<groupId>com.mysql</groupId>

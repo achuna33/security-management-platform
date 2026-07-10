@@ -469,6 +469,9 @@ const SystemOverview: React.FC = () => {
           ) : '-'}
         </Descriptions.Item>
         <Descriptions.Item label="测试信息" span={2}>{system.testInfo || '-'}</Descriptions.Item>
+        <Descriptions.Item label="是否面向互联网">
+          {system.internetFacing ? '是' : '否'}
+        </Descriptions.Item>
         <Descriptions.Item label="创建时间">{formatDateTime(system.createdAt)}</Descriptions.Item>
         <Descriptions.Item label="更新时间">{formatDateTime(system.updatedAt)}</Descriptions.Item>
         <Descriptions.Item label="关联项目">

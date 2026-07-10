@@ -7,6 +7,7 @@ import com.audit.model.RequirementReview;
 import com.audit.model.Report;
 import com.audit.model.System;
 import com.audit.model.User;
+import com.audit.model.UserBusinessLineOverride;
 import com.audit.model.Vulnerability;
 import com.audit.repository.FileRepository;
 import com.audit.repository.ProjectRepository;
@@ -14,6 +15,7 @@ import com.audit.repository.ReportRepository;
 import com.audit.repository.RequirementRepository;
 import com.audit.repository.RequirementReviewRepository;
 import com.audit.repository.SystemRepository;
+import com.audit.repository.UserBusinessLineOverrideRepository;
 import com.audit.repository.VulnerabilityRepository;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -22,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
@@ -30,6 +33,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -47,6 +51,9 @@ public class SystemService {
 
     @Autowired
     private BusinessLineService businessLineService;
+
+    @Autowired
+    private UserBusinessLineOverrideRepository userBusinessLineOverrideRepository;
 
     @Autowired
     private VulnerabilityRepository vulnerabilityRepository;
@@ -69,6 +76,7 @@ public class SystemService {
     // 创建系统（校验业务线权限）
     public System createSystem(System system, User user) {
         bindBusinessLine(system, user);
+        validateRequiredFields(system);
         logger.info("Creating new system: {}", system.getSystemName());
         System savedSystem = systemRepository.save(system);
         bindLinkedProject(savedSystem);
@@ -113,6 +121,8 @@ public class SystemService {
         existingSystem.setBusinessLineId(system.getBusinessLineId());
         existingSystem.setRepositoryUrl(system.getRepositoryUrl());
         existingSystem.setTestInfo(system.getTestInfo());
+        existingSystem.setInternetFacing(system.getInternetFacing());
+        validateRequiredFields(existingSystem);
         
         // 保存更新后的系统
         return systemRepository.save(existingSystem);
@@ -354,38 +364,43 @@ public class SystemService {
     }
 
     public byte[] buildImportTemplate() throws IOException {
-        String[] headers = {"系统名称", "系统简称", "系统负责人", "归属业务线", "仓库信息", "测试信息"};
-        String[] example = {"核心交易系统", "核心交易", "张三", "核心业务线", "https://git.example.com/core-trade", "测试环境：test.example.com"};
+        String[] headers = {"系统名称", "系统简称", "系统负责人", "归属业务线", "仓库信息", "测试信息", "是否面向互联网"};
 
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet("系统导入");
             Row headerRow = sheet.createRow(0);
             for (int i = 0; i < headers.length; i++) {
                 headerRow.createCell(i).setCellValue(headers[i]);
-                sheet.setColumnWidth(i, 20 * 256);
-            }
-            Row exampleRow = sheet.createRow(1);
-            for (int i = 0; i < example.length; i++) {
-                exampleRow.createCell(i).setCellValue(example[i]);
+                sheet.setColumnWidth(i, 22 * 256);
             }
 
             Sheet guideSheet = workbook.createSheet("填写说明");
             String[][] guide = {
-                    {"字段", "是否必填", "说明"},
-                    {"系统名称", "是", "系统全称，建议唯一"},
-                    {"系统简称", "是", "系统简称或缩写"},
-                    {"系统负责人", "是", "负责人姓名"},
-                    {"归属业务线", "是", "须与「业务线管理」中已启用业务线名称一致"},
-                    {"仓库信息", "否", "代码仓库地址"},
-                    {"测试信息", "否", "测试环境或测试说明"},
+                    {"字段", "是否必填", "说明", "示例"},
+                    {"系统名称", "是", "系统全称，建议唯一", "核心交易系统"},
+                    {"系统简称", "是", "系统简称或缩写", "核心交易"},
+                    {"系统负责人", "是", "负责人姓名", "张三"},
+                    {"归属业务线", "是", "不存在时将自动创建业务线", "核心业务线"},
+                    {"仓库信息", "否", "唯一可留空字段，代码仓库地址", "https://git.example.com/core-trade"},
+                    {"测试信息", "是", "测试环境或测试说明", "测试环境：test.example.com"},
+                    {"是否面向互联网", "是", "必须填写「是」或「否」", "否"},
+                    {"", "", "", ""},
+                    {"使用说明", "", "", ""},
+                    {"1", "第 1 行必须是表头，请勿改列名或列顺序", "", ""},
+                    {"2", "从第 2 行起填写真实数据，每行一条系统", "", ""},
+                    {"3", "归属业务线若不存在会自动创建", "", ""},
+                    {"4", "除仓库信息外，其余字段均必填", "", ""},
             };
             for (int r = 0; r < guide.length; r++) {
                 Row row = guideSheet.createRow(r);
                 for (int c = 0; c < guide[r].length; c++) {
                     row.createCell(c).setCellValue(guide[r][c]);
-                    guideSheet.setColumnWidth(c, 24 * 256);
                 }
             }
+            guideSheet.setColumnWidth(0, 18 * 256);
+            guideSheet.setColumnWidth(1, 12 * 256);
+            guideSheet.setColumnWidth(2, 40 * 256);
+            guideSheet.setColumnWidth(3, 36 * 256);
 
             workbook.write(out);
             return out.toByteArray();
@@ -419,47 +434,66 @@ public class SystemService {
                         logger.warn("Skipping row {}: systemName is required", i + 1);
                         continue;
                     }
-                    system.setSystemName(systemNameCell.getStringCellValue());
+                    system.setSystemName(getCellString(systemNameCell));
+                    if (!StringUtils.hasText(system.getSystemName())) {
+                        logger.warn("Skipping row {}: systemName is blank", i + 1);
+                        continue;
+                    }
                     
                     // 系统简称（必填）
                     Cell systemAbbreviationCell = row.getCell(1);
-                    if (systemAbbreviationCell == null) {
+                    if (systemAbbreviationCell == null || !StringUtils.hasText(getCellString(systemAbbreviationCell))) {
                         logger.warn("Skipping row {}: systemAbbreviation is required", i + 1);
                         continue;
                     }
-                    system.setSystemAbbreviation(systemAbbreviationCell.getStringCellValue());
+                    system.setSystemAbbreviation(getCellString(systemAbbreviationCell));
                     
                     // 系统负责人（必填）
                     Cell systemOwnerCell = row.getCell(2);
-                    if (systemOwnerCell == null) {
+                    if (systemOwnerCell == null || !StringUtils.hasText(getCellString(systemOwnerCell))) {
                         logger.warn("Skipping row {}: systemOwner is required", i + 1);
                         continue;
                     }
-                    system.setSystemOwner(systemOwnerCell.getStringCellValue());
+                    system.setSystemOwner(getCellString(systemOwnerCell));
                     
-                    // 归属业务线（必填）
+                    // 归属业务线（必填；不存在则自动创建）
                     Cell businessLineCell = row.getCell(3);
-                    if (businessLineCell == null) {
+                    if (businessLineCell == null || !StringUtils.hasText(getCellString(businessLineCell))) {
                         logger.warn("Skipping row {}: businessLine is required", i + 1);
                         continue;
                     }
-                    String businessLine = businessLineCell.getStringCellValue();
-                    com.audit.model.BusinessLine bl = businessLineService.requireEnabledBusinessLineByName(businessLine);
+                    String businessLineName = getCellString(businessLineCell).trim();
+                    boolean createdNew = !businessLineService.existsByName(businessLineName);
+                    com.audit.model.BusinessLine bl = businessLineService.findOrCreateEnabledByName(businessLineName);
+                    if (createdNew) {
+                        grantBusinessLineAccessIfNeeded(user, bl.getName());
+                        logger.info("Auto-created business line on system import: {}", bl.getName());
+                    }
                     businessLineAccessService.assertBusinessLineAccessible(user, bl.getName());
                     system.setBusinessLineId(bl.getId());
                     system.setBusinessLine(bl.getName());
                     
-                    // 仓库信息（选填）
+                    // 仓库信息（选填，唯一可留空）
                     Cell repositoryUrlCell = row.getCell(4);
                     if (repositoryUrlCell != null) {
-                        system.setRepositoryUrl(repositoryUrlCell.getStringCellValue());
+                        String url = getCellString(repositoryUrlCell);
+                        if (StringUtils.hasText(url)) {
+                            system.setRepositoryUrl(url);
+                        }
                     }
-                    
-                    // 测试信息（选填）
+
+                    // 测试信息（必填）
                     Cell testInfoCell = row.getCell(5);
-                    if (testInfoCell != null) {
-                        system.setTestInfo(testInfoCell.getStringCellValue());
+                    String testInfo = testInfoCell != null ? getCellString(testInfoCell) : "";
+                    if (!StringUtils.hasText(testInfo)) {
+                        throw new IllegalArgumentException("测试信息不能为空");
                     }
+                    system.setTestInfo(testInfo);
+
+                    // 是否面向互联网（必填）
+                    Cell internetFacingCell = row.getCell(6);
+                    system.setInternetFacing(parseInternetFacing(
+                            internetFacingCell != null ? getCellString(internetFacingCell) : ""));
                     
                     // 保存系统
                     systemRepository.save(system);
@@ -473,6 +507,71 @@ public class SystemService {
             
             workbook.close();
             logger.info("System import completed successfully");
+        }
+    }
+
+    private void grantBusinessLineAccessIfNeeded(User user, String businessLineName) {
+        if (user == null || businessLineAccessService.hasAllAccess(user)) {
+            return;
+        }
+        boolean alreadyGranted = userBusinessLineOverrideRepository.findByUserId(user.getId()).stream()
+                .anyMatch(o -> businessLineName.equals(o.getBusinessLine())
+                        && UserBusinessLineOverride.GRANT.equals(o.getOverrideType()));
+        if (alreadyGranted) {
+            return;
+        }
+        UserBusinessLineOverride assignment = new UserBusinessLineOverride();
+        assignment.setUser(user);
+        assignment.setBusinessLine(businessLineName);
+        assignment.setOverrideType(UserBusinessLineOverride.GRANT);
+        assignment.setCreatedAt(new Date());
+        userBusinessLineOverrideRepository.save(assignment);
+    }
+
+    private static String getCellString(Cell cell) {
+        if (cell == null) {
+            return "";
+        }
+        DataFormatter formatter = new DataFormatter();
+        return formatter.formatCellValue(cell).trim();
+    }
+
+    private static Boolean parseInternetFacing(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            throw new IllegalArgumentException("是否面向互联网不能为空，请填写「是」或「否」");
+        }
+        String trimmed = raw.trim();
+        String v = trimmed.toLowerCase();
+        if ("是".equals(trimmed) || "true".equals(v) || "1".equals(v) || "y".equals(v) || "yes".equals(v)) {
+            return Boolean.TRUE;
+        }
+        if ("否".equals(trimmed) || "false".equals(v) || "0".equals(v) || "n".equals(v) || "no".equals(v)) {
+            return Boolean.FALSE;
+        }
+        throw new IllegalArgumentException("是否面向互联网仅支持填写「是」或「否」，当前值: " + trimmed);
+    }
+
+    private void validateRequiredFields(System system) {
+        if (system == null) {
+            throw new IllegalArgumentException("系统信息不能为空");
+        }
+        if (!StringUtils.hasText(system.getSystemName())) {
+            throw new IllegalArgumentException("系统名称不能为空");
+        }
+        if (!StringUtils.hasText(system.getSystemAbbreviation())) {
+            throw new IllegalArgumentException("系统简称不能为空");
+        }
+        if (!StringUtils.hasText(system.getSystemOwner())) {
+            throw new IllegalArgumentException("系统负责人不能为空");
+        }
+        if (!StringUtils.hasText(system.getBusinessLine()) && system.getBusinessLineId() == null) {
+            throw new IllegalArgumentException("归属业务线不能为空");
+        }
+        if (!StringUtils.hasText(system.getTestInfo())) {
+            throw new IllegalArgumentException("测试信息不能为空");
+        }
+        if (system.getInternetFacing() == null) {
+            throw new IllegalArgumentException("请选择是否面向互联网");
         }
     }
 

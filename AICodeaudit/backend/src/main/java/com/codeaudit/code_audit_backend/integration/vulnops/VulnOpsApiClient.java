@@ -51,6 +51,26 @@ public class VulnOpsApiClient {
         return Arrays.asList(body);
     }
 
+    /**
+     * @return remote system if mapped; empty if 404 / not found
+     */
+    public java.util.Optional<VulnOpsSystemListItem> findSystemBySastId(Long sastSystemId) {
+        if (sastSystemId == null) {
+            return java.util.Optional.empty();
+        }
+        String url = baseUrl() + "/api/integrations/sast/systems/by-sast-id/" + sastSystemId;
+        try {
+            ResponseEntity<VulnOpsSystemListItem> response = restTemplate.exchange(
+                    url, HttpMethod.GET, authEntity(null), VulnOpsSystemListItem.class);
+            return java.util.Optional.ofNullable(response.getBody());
+        } catch (HttpStatusCodeException ex) {
+            if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
+                return java.util.Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
     public VulnOpsSystemUpsertResponse upsertSystem(VulnOpsSystemUpsertRequest request) {
         String url = baseUrl() + "/api/integrations/sast/systems/upsert";
         ResponseEntity<VulnOpsSystemUpsertResponse> response = restTemplate.exchange(

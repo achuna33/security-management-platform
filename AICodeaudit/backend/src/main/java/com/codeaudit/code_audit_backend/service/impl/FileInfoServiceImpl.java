@@ -68,8 +68,9 @@ public class FileInfoServiceImpl implements FileInfoService {
         for (FileInfo fileInfo : fileInfos) {
             deletePhysicalAtPath(fileInfo.getFilePath());
         }
+        // 已加载到持久化上下文的实体用 deleteAll，避免再走 bulk deleteByProjectId 导致 StaleState
         if (!fileInfos.isEmpty()) {
-            fileInfoRepository.deleteByProjectId(projectId);
+            fileInfoRepository.deleteAll(fileInfos);
         }
     }
 

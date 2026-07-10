@@ -12,6 +12,8 @@ public class SastSystemUpsertRequestDto {
     private String systemAbbreviation;
     private String businessLineName;
     private String systemOwner;
+    private String repositoryUrl;
+    private Boolean internetFacing;
     /** SAST project versions under this system (informational) */
     private List<String> versions = new ArrayList<>();
 }

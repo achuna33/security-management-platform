@@ -36,6 +36,8 @@ interface System {
   systemShortName: string;
   businessLine: string;
   systemOwner: string;
+  repositoryUrl?: string;
+  internetFacing?: boolean;
   createTime: string;
   updateTime: string;
 }
@@ -404,7 +406,7 @@ const SystemProjects: React.FC = () => {
         >
           <div>
             <Text style={{ fontSize: '0.7rem', color: tokens.color.text.tertiary, display: 'block', marginBottom: 2 }}>
-              系统简称
+              子系统名称
             </Text>
             <Text style={{ fontSize: '0.875rem', fontWeight: 500, color: tokens.color.text.primary }}>
               {system.systemShortName}
@@ -422,7 +424,7 @@ const SystemProjects: React.FC = () => {
           <div style={{ width: 1, height: 28, background: tokens.color.border.subtle }} />
           <div>
             <Text style={{ fontSize: '0.7rem', color: tokens.color.text.tertiary, display: 'block', marginBottom: 2 }}>
-              归属业务线
+              战队名称
             </Text>
             <Tag
               style={{
@@ -438,6 +440,36 @@ const SystemProjects: React.FC = () => {
               }}
             >
               {system.businessLine}
+            </Tag>
+          </div>
+          {system.repositoryUrl && (
+            <>
+              <div style={{ width: 1, height: 28, background: tokens.color.border.subtle }} />
+              <div>
+                <Text style={{ fontSize: '0.7rem', color: tokens.color.text.tertiary, display: 'block', marginBottom: 2 }}>
+                  源码仓库地址
+                </Text>
+                <a
+                  href={system.repositoryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontSize: '0.875rem', fontWeight: 500 }}
+                >
+                  {system.repositoryUrl}
+                </a>
+              </div>
+            </>
+          )}
+          <div style={{ width: 1, height: 28, background: tokens.color.border.subtle }} />
+          <div>
+            <Text style={{ fontSize: '0.7rem', color: tokens.color.text.tertiary, display: 'block', marginBottom: 2 }}>
+              是否面向互联网
+            </Text>
+            <Tag
+              color={system.internetFacing ? 'orange' : 'default'}
+              style={{ margin: 0, fontSize: '0.75rem' }}
+            >
+              {system.internetFacing ? '是' : '否'}
             </Tag>
           </div>
           <div style={{ marginLeft: 'auto' }}>

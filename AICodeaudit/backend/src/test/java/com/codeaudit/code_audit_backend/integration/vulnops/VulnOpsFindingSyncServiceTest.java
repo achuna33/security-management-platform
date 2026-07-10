@@ -24,6 +24,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.LocalDateTime;
 import java.util.Collections;
@@ -61,6 +62,8 @@ class VulnOpsFindingSyncServiceTest {
     private SystemRepository systemRepository;
     @Mock
     private VulnNumberAssignService vulnNumberAssignService;
+    @Mock
+    private ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider;
 
     private VulnOpsFindingSyncService service;
 
@@ -75,9 +78,11 @@ class VulnOpsFindingSyncServiceTest {
                 componentVulnerabilityRepository,
                 vulnerabilityRepository,
                 systemRepository,
-                vulnNumberAssignService);
+                vulnNumberAssignService,
+                systemSyncServiceProvider);
 
         lenient().when(apiClient.isConfigured()).thenReturn(true);
+        lenient().when(systemSyncServiceProvider.getIfAvailable()).thenReturn(null);
         lenient().when(properties.getSyncFindingStatusSet())
                 .thenReturn(FindingSyncEligibility.DEFAULT_SYNC_STATUSES);
         lenient().when(properties.getFindingBatchSize()).thenReturn(200);

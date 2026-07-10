@@ -170,6 +170,7 @@ public class SystemOverviewService {
         system.getBusinessLineId(),
         system.getRepositoryUrl(),
         system.getTestInfo(),
+        system.getInternetFacing() != null ? system.getInternetFacing() : Boolean.FALSE,
         system.getCreatedAt(),
         system.getUpdatedAt(),
         activeVulnCount,

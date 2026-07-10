@@ -5,9 +5,12 @@ import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
+import com.codeaudit.code_audit_backend.repository.FindingActivityLogRepository;
+import com.codeaudit.code_audit_backend.repository.FindingCommentRepository;
 import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectComponentRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.ScanResultRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
@@ -35,6 +38,9 @@ public class ProjectServiceImpl implements ProjectService {
     private final VulnerabilityRepository vulnerabilityRepository;
     private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
     private final ProjectComponentRepository projectComponentRepository;
+    private final ProjectFindingRepository projectFindingRepository;
+    private final FindingActivityLogRepository findingActivityLogRepository;
+    private final FindingCommentRepository findingCommentRepository;
     private final ObjectProvider<VulnOpsSystemSyncService> vulnOpsSystemSyncServiceProvider;
 
     @Override
@@ -89,7 +95,10 @@ public class ProjectServiceImpl implements ProjectService {
     public void deleteProject(Long id) {
         Project project = getProjectEntityById(id);
         Long systemId = project.getSystemId();
-        // MySQL：先删子表再删 audit_tasks（Hibernate 生成的 FK 通常无 ON DELETE CASCADE）
+        // MySQL：先删子表再删 projects（Hibernate 生成的 FK 通常无 ON DELETE CASCADE）
+        findingActivityLogRepository.deleteByProjectId(id);
+        findingCommentRepository.deleteByProjectId(id);
+        projectFindingRepository.deleteByProjectId(id);
         scanResultRepository.deleteByProjectId(id);
         vulnerabilityRepository.deleteByProjectId(id);
         componentVulnerabilityRepository.deleteByProject_Id(id);

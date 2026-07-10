@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Table,
   Button,
@@ -14,11 +14,22 @@ import {
   Spin,
   message,
   Switch,
+  Upload,
+  Collapse,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FilterOutlined, SyncOutlined, LinkOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined,
+  EditOutlined,
+  DeleteOutlined,
+  FilterOutlined,
+  SyncOutlined,
+  LinkOutlined,
+  UploadOutlined,
+  DownloadOutlined,
+} from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { get, post, put, del, patch } from '../utils/api';
+import { get, post, put, del, patch, postForm, getToken } from '../utils/api';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -37,6 +48,8 @@ interface System {
   businessLineId: number;
   businessLine: string;
   systemOwner: string;
+  repositoryUrl?: string;
+  internetFacing?: boolean;
   createTime: string;
   updateTime: string;
 }
@@ -101,13 +114,20 @@ const SystemManagement: React.FC = () => {
     systemShortName: '',
     businessLineId: '' as number | '',
     systemOwner: '',
+    repositoryUrl: '',
+    internetFacing: false,
   });
   const [searchParams, setSearchParams] = useState({
     systemName: '',
     systemShortName: '',
     systemOwner: '',
     businessLineId: '' as number | '',
+    repositoryUrl: '',
+    internetFacing: '' as '' | 'true' | 'false',
   });
+  const [openImportDialog, setOpenImportDialog] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importLoading, setImportLoading] = useState(false);
 
   const fetchBusinessLines = async () => {
     try {
@@ -282,12 +302,26 @@ const SystemManagement: React.FC = () => {
   };
 
   const handleResetSearch = () => {
-    setSearchParams({ systemName: '', systemShortName: '', systemOwner: '', businessLineId: '' });
+    setSearchParams({
+      systemName: '',
+      systemShortName: '',
+      systemOwner: '',
+      businessLineId: '',
+      repositoryUrl: '',
+      internetFacing: '',
+    });
   };
 
   const handleAddSystem = () => {
     setEditingSystem(null);
-    setFormData({ systemName: '', systemShortName: '', businessLineId: '', systemOwner: '' });
+    setFormData({
+      systemName: '',
+      systemShortName: '',
+      businessLineId: '',
+      systemOwner: '',
+      repositoryUrl: '',
+      internetFacing: false,
+    });
     setOpenDialog(true);
   };
 
@@ -298,17 +332,41 @@ const SystemManagement: React.FC = () => {
       systemShortName: system.systemShortName,
       businessLineId: system.businessLineId,
       systemOwner: system.systemOwner,
+      repositoryUrl: system.repositoryUrl || '',
+      internetFacing: system.internetFacing === true,
     });
     setOpenDialog(true);
   };
 
   const handleSaveSystem = async () => {
+    if (!formData.systemName.trim()) {
+      message.error('请输入系统名称');
+      return;
+    }
+    if (!formData.systemShortName.trim()) {
+      message.error('请输入子系统名称');
+      return;
+    }
+    if (formData.businessLineId === '') {
+      message.error('请选择战队名称');
+      return;
+    }
+    if (!formData.systemOwner.trim()) {
+      message.error('请输入系统负责人');
+      return;
+    }
+    if (formData.internetFacing !== true && formData.internetFacing !== false) {
+      message.error('请选择是否面向互联网');
+      return;
+    }
     try {
       const payload = {
-        systemName: formData.systemName,
-        systemShortName: formData.systemShortName,
-        systemOwner: formData.systemOwner,
-        businessLineId: formData.businessLineId === '' ? null : Number(formData.businessLineId),
+        systemName: formData.systemName.trim(),
+        systemShortName: formData.systemShortName.trim(),
+        systemOwner: formData.systemOwner.trim(),
+        businessLineId: Number(formData.businessLineId),
+        repositoryUrl: formData.repositoryUrl.trim() || null,
+        internetFacing: formData.internetFacing,
       };
       if (editingSystem) {
         await put(`/api/systems/${editingSystem.id}`, payload);
@@ -316,6 +374,7 @@ const SystemManagement: React.FC = () => {
         await post('/api/systems', payload);
       }
       setOpenDialog(false);
+      message.success(editingSystem ? '系统已更新' : '系统已创建');
       fetchSystems();
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存系统失败');
@@ -329,14 +388,78 @@ const SystemManagement: React.FC = () => {
     if (!confirmed) return;
     try {
       await del(`/api/systems/${system.id}`);
+      message.success(`系统「${system.systemName}」已删除`);
       fetchSystems();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除系统失败');
+      const msg = err instanceof Error ? err.message : '删除系统失败';
+      setError(msg);
+      message.error(msg);
     }
   };
 
   const handleEnterProjects = (system: System) => {
     navigate(`/system/${system.id}/projects`);
+  };
+
+  const handleDownloadImportTemplate = async () => {
+    try {
+      const token = getToken();
+      const response = await fetch('/api/systems/import/template', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) {
+        throw new Error(`下载模板失败 (${response.status})`);
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = '系统导入文档.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+      message.success('模板已下载');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '下载模板失败');
+    }
+  };
+
+  const handleImportSubmit = async () => {
+    if (!importFile) {
+      message.error('请选择要导入的文件');
+      return;
+    }
+    setImportLoading(true);
+    try {
+      const form = new FormData();
+      form.append('file', importFile);
+      const result = await postForm<{
+        total: number;
+        success: number;
+        failed: number;
+        errors?: string[];
+      }>('/api/systems/import', form);
+      const failed = result.failed || 0;
+      const errors = result.errors || [];
+      if ((result.total || 0) === 0 && errors.length > 0) {
+        message.warning(errors[0]);
+      } else if (failed > 0) {
+        message.warning(
+          `导入完成：成功 ${result.success} 条，失败 ${failed} 条` +
+            (errors.length ? `。${errors.slice(0, 3).join('；')}` : '')
+        );
+      } else {
+        message.success(`系统批量导入成功，共 ${result.success} 条`);
+      }
+      setOpenImportDialog(false);
+      setImportFile(null);
+      fetchSystems();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '系统批量导入失败，请重试');
+    } finally {
+      setImportLoading(false);
+    }
   };
 
   const filteredSystems = systems.filter((s) => {
@@ -346,8 +469,31 @@ const SystemManagement: React.FC = () => {
     const matchLine =
       searchParams.businessLineId === '' ||
       s.businessLineId === Number(searchParams.businessLineId);
-    return matchName && matchShort && matchOwner && matchLine;
+    const matchRepo =
+      !searchParams.repositoryUrl ||
+      (s.repositoryUrl || '').toLowerCase().includes(searchParams.repositoryUrl.toLowerCase());
+    const matchInternet =
+      searchParams.internetFacing === '' ||
+      (searchParams.internetFacing === 'true' ? s.internetFacing === true : s.internetFacing !== true);
+    return matchName && matchShort && matchOwner && matchLine && matchRepo && matchInternet;
   });
+
+  const groupedByTeam = useMemo(() => {
+    const map = new Map<string, System[]>();
+    filteredSystems.forEach((system) => {
+      const team = system.businessLine?.trim() || '未分配战队';
+      const list = map.get(team) || [];
+      list.push(system);
+      map.set(team, list);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))
+      .map(([team, items]) => ({
+        key: team,
+        team,
+        items: items.sort((x, y) => x.systemName.localeCompare(y.systemName, 'zh-CN')),
+      }));
+  }, [filteredSystems]);
 
   const outlineButtonStyle: React.CSSProperties = {
     borderColor: tokens.color.border.default,
@@ -379,50 +525,68 @@ const SystemManagement: React.FC = () => {
       title: '系统名称',
       dataIndex: 'systemName',
       key: 'systemName',
-      render: (text: string) => (
-        <Text strong style={{ fontSize: 14, color: tokens.color.text.primary }}>
-          {text}
-        </Text>
-      ),
-    },
-    {
-      title: '系统简称',
-      dataIndex: 'systemShortName',
-      key: 'systemShortName',
-      render: (text: string) => (
-        <Text style={{ fontSize: 14, color: tokens.color.text.secondary }}>{text}</Text>
-      ),
-    },
-    {
-      title: '归属业务线',
-      dataIndex: 'businessLine',
-      key: 'businessLine',
-      render: (text: string) => (
-        <Tag
-          style={{
-            background: tokens.color.risk.low.bg,
-            color: tokens.color.risk.low.fg,
-            border: `1px solid ${tokens.color.risk.low.border}`,
-            fontWeight: 500,
-            fontSize: 12,
-            margin: 0,
-          }}
+      width: 160,
+      render: (text: string, record: System) => (
+        <Button
+          type="link"
+          style={{ padding: 0, height: 'auto', fontWeight: 600, fontSize: 14 }}
+          onClick={() => navigate(`/system/${record.id}`)}
         >
           {text}
-        </Tag>
+        </Button>
+      ),
+    },
+    {
+      title: '子系统名称',
+      dataIndex: 'systemShortName',
+      key: 'systemShortName',
+      width: 140,
+      render: (text: string) => (
+        <Text style={{ fontSize: 14, color: tokens.color.text.secondary }}>{text}</Text>
       ),
     },
     {
       title: '系统负责人',
       dataIndex: 'systemOwner',
       key: 'systemOwner',
+      width: 100,
       render: (text: string) => (
         <Text style={{ fontSize: 14, color: tokens.color.text.secondary }}>{text}</Text>
       ),
     },
     {
+      title: '源码仓库地址',
+      dataIndex: 'repositoryUrl',
+      key: 'repositoryUrl',
+      width: 200,
+      ellipsis: true,
+      render: (text: string) =>
+        text ? (
+          <a href={text} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13 }}>
+            {text}
+          </a>
+        ) : (
+          <Text style={{ fontSize: 14, color: tokens.color.text.tertiary }}>-</Text>
+        ),
+    },
+    {
+      title: '是否面向互联网',
+      dataIndex: 'internetFacing',
+      key: 'internetFacing',
+      width: 120,
+      render: (value: boolean) =>
+        value ? (
+          <Tag color="orange" style={{ margin: 0 }}>
+            是
+          </Tag>
+        ) : (
+          <Tag style={{ margin: 0 }}>否</Tag>
+        ),
+    },
+    {
       title: '项目数量',
       key: 'projectCount',
+      width: 90,
       render: (_: unknown, record: System) => (
         <span
           style={{
@@ -445,11 +609,13 @@ const SystemManagement: React.FC = () => {
     {
       title: '运营对齐',
       key: 'vulnOpsMapping',
+      width: 100,
       render: (_: unknown, record: System) => renderMappingStatus(record.id),
     },
     {
       title: '自动同步',
       key: 'syncEnabled',
+      width: 90,
       render: (_: unknown, record: System) => {
         const mapping = mappingBySystemId[record.id];
         const enabled = mapping?.syncEnabled !== false;
@@ -465,19 +631,11 @@ const SystemManagement: React.FC = () => {
       },
     },
     {
-      title: '创建时间',
-      dataIndex: 'createTime',
-      key: 'createTime',
-      render: (time: string) => (
-        <Text style={{ fontSize: 13, color: tokens.color.text.secondary }}>
-          {new Date(time).toLocaleString('zh-CN', { hour12: false })}
-        </Text>
-      ),
-    },
-    {
       title: '操作',
       key: 'action',
       align: 'right',
+      width: 280,
+      fixed: 'right',
       render: (_: unknown, record: System) => (
         <Space size={6} style={{ justifyContent: 'flex-end', width: '100%' }}>
           <Button
@@ -551,7 +709,7 @@ const SystemManagement: React.FC = () => {
             系统列表
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            统一维护系统信息，支持检索、编辑与快速进入项目空间
+            按战队分类维护系统信息，支持检索、编辑与快速进入项目空间
           </Text>
         </div>
       </div>
@@ -657,6 +815,14 @@ const SystemManagement: React.FC = () => {
             筛选
           </Button>
           <Button
+            icon={<UploadOutlined />}
+            onClick={() => setOpenImportDialog(true)}
+            size="small"
+            style={outlineButtonStyle}
+          >
+            批量导入
+          </Button>
+          <Button
             type="primary"
             icon={<PlusOutlined />}
             onClick={handleAddSystem}
@@ -668,21 +834,75 @@ const SystemManagement: React.FC = () => {
         </Space>
       </div>
 
-      {/* 系统列表 */}
-      <Card style={ps.card} styles={{ body: { padding: 0 } }}>
-        <Table
-          columns={columns}
-          dataSource={filteredSystems}
-          rowKey="id"
-          loading={{
-            spinning: loading,
-            indicator: <Spin size="small" />,
-          }}
-          pagination={false}
-          size="small"
-          scroll={{ x: 800 }}
-          locale={{ emptyText: loading ? ' ' : '暂无系统数据' }}
-        />
+      {/* 系统列表（按战队分组；表头公用，避免多战队重复） */}
+      <Card style={ps.card} styles={{ body: { padding: loading || filteredSystems.length === 0 ? 24 : '8px 16px 16px' } }}>
+        <style>{`
+          .system-list-header-only .ant-table-tbody { display: none; }
+          .system-list-header-only .ant-table-placeholder { display: none; }
+          .system-list-header-only .ant-table { margin-bottom: 0; }
+          .system-list-group-table .ant-table-thead { display: none; }
+        `}</style>
+        <Spin spinning={loading} size="small">
+          {!loading && filteredSystems.length === 0 ? (
+            <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '24px 0' }}>
+              暂无系统数据
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <Table
+                className="system-list-header-only"
+                columns={columns}
+                dataSource={[]}
+                rowKey="__header__"
+                pagination={false}
+                size="small"
+                scroll={{ x: 800 }}
+                locale={{ emptyText: '' }}
+              />
+              <Collapse
+                key={groupedByTeam.map((g) => g.key).join('|')}
+                bordered={false}
+                defaultActiveKey={groupedByTeam.map((g) => g.key)}
+                style={{ background: 'transparent' }}
+                items={groupedByTeam.map((g) => ({
+                  key: g.key,
+                  label: (
+                    <Space wrap size={8}>
+                      <Tag
+                        style={{
+                          background: tokens.color.risk.low.bg,
+                          color: tokens.color.risk.low.fg,
+                          border: `1px solid ${tokens.color.risk.low.border}`,
+                          fontWeight: 500,
+                          fontSize: 12,
+                          margin: 0,
+                        }}
+                      >
+                        {g.team}
+                      </Tag>
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        （{g.items.length} 个系统）
+                      </Text>
+                    </Space>
+                  ),
+                  children: (
+                    <Table
+                      className="system-list-group-table"
+                      columns={columns}
+                      dataSource={g.items}
+                      rowKey="id"
+                      showHeader={false}
+                      pagination={false}
+                      size="small"
+                      scroll={{ x: 800 }}
+                      locale={{ emptyText: '该战队暂无系统' }}
+                    />
+                  ),
+                }))}
+              />
+            </div>
+          )}
+        </Spin>
       </Card>
 
       {/* 添加/编辑系统对话框 */}
@@ -748,7 +968,7 @@ const SystemManagement: React.FC = () => {
           <Form.Item
             label={
               <span style={fieldLabelStyle}>
-                系统简称
+                子系统名称
                 <span style={{ color: tokens.color.status.error, marginLeft: 2 }}>*</span>
               </span>
             }
@@ -759,14 +979,14 @@ const SystemManagement: React.FC = () => {
               name="systemShortName"
               value={formData.systemShortName}
               onChange={handleInputChange}
-              placeholder="请输入系统简称"
+              placeholder="请输入子系统名称"
               style={{ borderRadius: tokens.radius.sm }}
             />
           </Form.Item>
           <Form.Item
             label={
               <span style={fieldLabelStyle}>
-                归属业务线
+                战队名称
                 <span style={{ color: tokens.color.status.error, marginLeft: 2 }}>*</span>
               </span>
             }
@@ -778,7 +998,7 @@ const SystemManagement: React.FC = () => {
               onChange={(value) =>
                 setFormData((prev) => ({ ...prev, businessLineId: value ?? '' }))
               }
-              placeholder="请选择归属业务线"
+              placeholder="请选择战队名称"
               allowClear
               style={{ width: '100%' }}
             >
@@ -805,6 +1025,41 @@ const SystemManagement: React.FC = () => {
               onChange={handleInputChange}
               placeholder="请输入系统负责人"
               style={{ borderRadius: tokens.radius.sm }}
+            />
+          </Form.Item>
+          <Form.Item
+            label={<span style={fieldLabelStyle}>源码仓库地址</span>}
+            style={{ marginBottom: 0 }}
+          >
+            <Input
+              name="repositoryUrl"
+              value={formData.repositoryUrl}
+              onChange={handleInputChange}
+              placeholder="选填，请输入源码仓库地址"
+              style={{ borderRadius: tokens.radius.sm }}
+            />
+          </Form.Item>
+          <Form.Item
+            label={
+              <span style={fieldLabelStyle}>
+                是否面向互联网
+                <span style={{ color: tokens.color.status.error, marginLeft: 2 }}>*</span>
+              </span>
+            }
+            required={false}
+            style={{ marginBottom: 0 }}
+          >
+            <Select
+              value={formData.internetFacing ? 'true' : 'false'}
+              onChange={(value) =>
+                setFormData((prev) => ({ ...prev, internetFacing: value === 'true' }))
+              }
+              placeholder="请选择是否面向互联网"
+              style={{ width: '100%' }}
+              options={[
+                { label: '否', value: 'false' },
+                { label: '是', value: 'true' },
+              ]}
             />
           </Form.Item>
         </Form>
@@ -864,14 +1119,14 @@ const SystemManagement: React.FC = () => {
             />
           </Form.Item>
           <Form.Item
-            label={<span style={fieldLabelStyle}>系统简称</span>}
+            label={<span style={fieldLabelStyle}>子系统名称</span>}
             style={{ marginBottom: 0 }}
           >
             <Input
               name="systemShortName"
               value={searchParams.systemShortName}
               onChange={handleSearchChange}
-              placeholder="请输入系统简称"
+              placeholder="请输入子系统名称"
               style={{ borderRadius: tokens.radius.sm }}
             />
           </Form.Item>
@@ -888,7 +1143,7 @@ const SystemManagement: React.FC = () => {
             />
           </Form.Item>
           <Form.Item
-            label={<span style={fieldLabelStyle}>归属业务线</span>}
+            label={<span style={fieldLabelStyle}>战队名称</span>}
             style={{ marginBottom: 0 }}
           >
             <Select
@@ -896,7 +1151,7 @@ const SystemManagement: React.FC = () => {
               onChange={(value) =>
                 setSearchParams((prev) => ({ ...prev, businessLineId: value ?? '' }))
               }
-              placeholder="全部业务线"
+              placeholder="全部战队"
               allowClear
               style={{ width: '100%' }}
             >
@@ -906,6 +1161,36 @@ const SystemManagement: React.FC = () => {
                 </Option>
               ))}
             </Select>
+          </Form.Item>
+          <Form.Item
+            label={<span style={fieldLabelStyle}>源码仓库地址</span>}
+            style={{ marginBottom: 0 }}
+          >
+            <Input
+              name="repositoryUrl"
+              value={searchParams.repositoryUrl}
+              onChange={handleSearchChange}
+              placeholder="请输入源码仓库地址"
+              style={{ borderRadius: tokens.radius.sm }}
+            />
+          </Form.Item>
+          <Form.Item
+            label={<span style={fieldLabelStyle}>是否面向互联网</span>}
+            style={{ marginBottom: 0 }}
+          >
+            <Select
+              value={searchParams.internetFacing || undefined}
+              onChange={(value) =>
+                setSearchParams((prev) => ({ ...prev, internetFacing: value ?? '' }))
+              }
+              placeholder="全部"
+              allowClear
+              style={{ width: '100%' }}
+              options={[
+                { label: '是', value: 'true' },
+                { label: '否', value: 'false' },
+              ]}
+            />
           </Form.Item>
         </div>
       </Modal>
@@ -967,6 +1252,62 @@ const SystemManagement: React.FC = () => {
             },
           ]}
         />
+      </Modal>
+
+      <Modal
+        title="批量导入系统"
+        open={openImportDialog}
+        onOk={handleImportSubmit}
+        onCancel={() => {
+          setOpenImportDialog(false);
+          setImportFile(null);
+        }}
+        confirmLoading={importLoading}
+        width={560}
+        okText="开始导入"
+      >
+        <div style={{ marginBottom: 16 }}>
+          <p style={{ marginBottom: 8 }}>
+            请上传包含系统信息的 Excel 文件（.xlsx），可先下载模板填写后上传。
+          </p>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={handleDownloadImportTemplate}
+            style={{ marginBottom: 12 }}
+          >
+            下载导入模板
+          </Button>
+          <p style={{ fontSize: 12, color: tokens.color.text.tertiary, marginBottom: 4 }}>
+            Excel 模板格式：
+          </p>
+          <ul style={{ fontSize: 12, color: tokens.color.text.tertiary, marginLeft: 20, marginTop: 0 }}>
+            <li>战队名称（必填；不存在时自动创建）</li>
+            <li>系统名称（必填）</li>
+            <li>子系统名字（必填）</li>
+            <li>系统负责人（必填）</li>
+            <li>源码仓库地址（选填，唯一可留空）</li>
+            <li>是否面向互联网（必填，填写「是」或「否」）</li>
+          </ul>
+          <p style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 8 }}>
+            提示：第 1 行是表头，从第 2 行起填写真实数据。除源码仓库地址外其余字段均必填。
+          </p>
+        </div>
+        <Upload
+          name="file"
+          beforeUpload={(file) => {
+            setImportFile(file);
+            return false;
+          }}
+          showUploadList={false}
+          accept=".xlsx"
+        >
+          <Button type="primary" icon={<UploadOutlined />}>
+            选择文件
+          </Button>
+        </Upload>
+        {importFile && (
+          <div style={{ marginTop: 12, fontSize: 14 }}>已选择文件：{importFile.name}</div>
+        )}
       </Modal>
     </div>
   );

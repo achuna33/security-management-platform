@@ -44,6 +44,10 @@ public class System {
     @Size(max = 600, message = "测试信息长度不能超过600个字符")
     @Column(name = "test_info", length = 600)
     private String testInfo;
+
+    /** 是否面向互联网 */
+    @Column(name = "internet_facing", nullable = false)
+    private Boolean internetFacing = Boolean.FALSE;
     
     @CreatedDate
     private Date createdAt;

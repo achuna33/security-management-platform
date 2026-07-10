@@ -46,6 +46,7 @@ interface System {
   businessLineId?: number;
   repositoryUrl: string;
   testInfo: string;
+  internetFacing?: boolean;
   createdAt: string;
   updatedAt: string;
   activeVulnCount?: number;
@@ -60,6 +61,7 @@ interface SystemFormData {
   businessLineId: number;
   repositoryUrl: string;
   testInfo: string;
+  internetFacing: boolean;
 }
 
 interface BusinessLineOption {
@@ -75,6 +77,7 @@ interface SearchParams {
   businessLine?: string;
   repositoryUrl?: string;
   testInfo?: string;
+  internetFacing?: string;
 }
 
 const SystemManagement: React.FC = () => {
@@ -178,6 +181,11 @@ const SystemManagement: React.FC = () => {
       );
     }
 
+    if (searchParams.internetFacing === 'true' || searchParams.internetFacing === 'false') {
+      const want = searchParams.internetFacing === 'true';
+      filtered = filtered.filter(system => (system.internetFacing === true) === want);
+    }
+
     setFilteredSystems(filtered);
   };
 
@@ -212,7 +220,8 @@ const SystemManagement: React.FC = () => {
       systemOwner: system.systemOwner,
       businessLineId,
       repositoryUrl: system.repositoryUrl,
-      testInfo: system.testInfo
+      testInfo: system.testInfo,
+      internetFacing: system.internetFacing === true,
     });
     setIsModalVisible(true);
   };
@@ -449,6 +458,13 @@ const SystemManagement: React.FC = () => {
       render: (testInfo: string) => testInfo || '-',
     },
     {
+      title: '是否面向互联网',
+      dataIndex: 'internetFacing',
+      key: 'internetFacing',
+      width: 120,
+      render: (value: boolean) => (value ? <Tag color="orange">是</Tag> : <Tag>否</Tag>),
+    },
+    {
       title: '操作',
       key: 'action',
       width: 120,
@@ -528,6 +544,20 @@ const SystemManagement: React.FC = () => {
                   placeholder="测试信息"
                   onChange={onSearchChange}
                   maxLength={600}
+                />
+              </Form.Item>
+              <Form.Item name="internetFacing">
+                <Select
+                  allowClear
+                  placeholder="是否面向互联网"
+                  onChange={(value) => {
+                    searchForm.setFieldsValue({ internetFacing: value || '' });
+                    handleSearch(searchForm.getFieldsValue());
+                  }}
+                  options={[
+                    { label: '是', value: 'true' },
+                    { label: '否', value: 'false' },
+                  ]}
                 />
               </Form.Item>
               <Form.Item>
@@ -632,13 +662,14 @@ const SystemManagement: React.FC = () => {
             name="repositoryUrl"
             label="仓库信息"
           >
-            <Input placeholder="请输入仓库URL" />
+            <Input placeholder="选填，请输入仓库URL" />
           </Form.Item>
 
           <Form.Item
             name="testInfo"
             label="测试信息"
             rules={[
+              { required: true, message: '请输入测试信息' },
               {
                 max: 600,
                 message: '测试信息最多 600 个字符',
@@ -650,6 +681,20 @@ const SystemManagement: React.FC = () => {
               maxLength={600}
               showCount
               rows={4}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="internetFacing"
+            label="是否面向互联网"
+            rules={[{ required: true, message: '请选择是否面向互联网' }]}
+            initialValue={false}
+          >
+            <Select
+              options={[
+                { label: '否', value: false },
+                { label: '是', value: true },
+              ]}
             />
           </Form.Item>
         </Form>
@@ -679,9 +724,10 @@ const SystemManagement: React.FC = () => {
             <li>系统名称（必填）</li>
             <li>系统简称（必填）</li>
             <li>系统负责人（必填）</li>
-            <li>{`归属${BL}（必填，须与「${BL}管理」中登记的名称一致）`}</li>
-            <li>仓库信息（选填）</li>
-            <li>测试信息（选填）</li>
+            <li>{`归属${BL}（必填；不存在时自动创建）`}</li>
+            <li>仓库信息（选填，唯一可留空）</li>
+            <li>测试信息（必填）</li>
+            <li>是否面向互联网（必填，填写「是」或「否」）</li>
           </ul>
         </div>
         <Upload

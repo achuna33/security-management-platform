@@ -91,4 +91,9 @@ public interface ProjectFindingRepository extends JpaRepository<ProjectFinding, 
     List<ProjectFinding> findByProject_IdAndResolutionType(Long projectId, String resolutionType);
 
     long countByProject_IdAndResolutionType(Long projectId, String resolutionType);
+
+    @Modifying
+    @Transactional
+    @Query("DELETE FROM ProjectFinding pf WHERE pf.project.id = :projectId")
+    void deleteByProjectId(@Param("projectId") Long projectId);
 }

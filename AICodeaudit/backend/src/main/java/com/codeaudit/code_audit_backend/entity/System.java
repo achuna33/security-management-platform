@@ -34,6 +34,13 @@ public class System {
     @Column(name = "system_owner", nullable = false, length = 100)
     private String systemOwner;
 
+    @Column(name = "repository_url", length = 500)
+    private String repositoryUrl;
+
+    /** 是否面向互联网 */
+    @Column(name = "internet_facing", nullable = false)
+    private Boolean internetFacing = Boolean.FALSE;
+
     @CreatedDate
     @Column(name = "create_time", nullable = false, updatable = false)
     private Date createTime;

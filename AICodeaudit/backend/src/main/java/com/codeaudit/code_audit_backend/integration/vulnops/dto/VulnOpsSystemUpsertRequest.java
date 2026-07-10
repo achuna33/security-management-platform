@@ -12,5 +12,7 @@ public class VulnOpsSystemUpsertRequest {
     private String systemAbbreviation;
     private String businessLineName;
     private String systemOwner;
+    private String repositoryUrl;
+    private Boolean internetFacing;
     private List<String> versions = new ArrayList<>();
 }

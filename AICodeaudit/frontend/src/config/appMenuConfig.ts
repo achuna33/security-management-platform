@@ -67,7 +67,7 @@ export const APP_MENU_CONFIG: AppMenuConfigItem[] = [
     icon: 'SettingOutlined',
     children: [
       { path: '/system-management', menuKey: 'system_management_systems', label: '系统列表', icon: 'ProfileOutlined' },
-      { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '业务线创建', icon: 'ApartmentOutlined' },
+      { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '战队创建', icon: 'ApartmentOutlined' },
     ],
   },
   {

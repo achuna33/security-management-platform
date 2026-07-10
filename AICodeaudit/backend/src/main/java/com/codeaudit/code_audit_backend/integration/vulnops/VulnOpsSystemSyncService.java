@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.SystemRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.HttpStatusCodeException;
@@ -28,6 +29,7 @@ public class VulnOpsSystemSyncService {
     private final SystemRepository systemRepository;
     private final ProjectRepository projectRepository;
     private final SystemMappingMatcher matcher;
+    private final ObjectProvider<VulnOpsFindingSyncService> findingSyncServiceProvider;
 
     public VulnOpsSystemSyncService(
             VulnOpsIntegrationProperties properties,
@@ -35,13 +37,15 @@ public class VulnOpsSystemSyncService {
             SystemMappingRepository mappingRepository,
             SystemRepository systemRepository,
             ProjectRepository projectRepository,
-            SystemMappingMatcher matcher) {
+            SystemMappingMatcher matcher,
+            ObjectProvider<VulnOpsFindingSyncService> findingSyncServiceProvider) {
         this.properties = properties;
         this.apiClient = apiClient;
         this.mappingRepository = mappingRepository;
         this.systemRepository = systemRepository;
         this.projectRepository = projectRepository;
         this.matcher = matcher;
+        this.findingSyncServiceProvider = findingSyncServiceProvider;
     }
 
     public boolean isConfigured() {
@@ -123,6 +127,29 @@ public class VulnOpsSystemSyncService {
 
     @Transactional
     public SystemMappingDto syncSystem(Long sastSystemId) {
+        SystemMappingDto saved = upsertSystemArchive(sastSystemId);
+        pushFindingsAfterSystemSync(sastSystemId);
+        return saved;
+    }
+
+    /**
+     * 仅推送/修复系统档案映射，不连带推送漏洞（供漏洞同步前置对齐使用，避免递归）。
+     */
+    @Transactional
+    public SystemMappingDto ensureSystemArchive(Long sastSystemId) {
+        ensureConfigured();
+        Optional<SystemMapping> mappingOpt = mappingRepository.findBySastSystemId(sastSystemId);
+        if (mappingOpt.isPresent()
+                && SystemMappingStatus.CONFIRMED.getCode().equals(mappingOpt.get().getStatus())
+                && mappingOpt.get().getVulnOpsSystemId() != null
+                && apiClient.findSystemBySastId(sastSystemId).isPresent()) {
+            return toDto(mappingOpt.get());
+        }
+        return upsertSystemArchive(sastSystemId);
+    }
+
+    @Transactional
+    public SystemMappingDto upsertSystemArchive(Long sastSystemId) {
         ensureConfigured();
         System sastSystem = requireSastSystem(sastSystemId);
         SystemMapping mapping = mappingRepository.findBySastSystemId(sastSystemId)
@@ -248,13 +275,52 @@ public class VulnOpsSystemSyncService {
         request.setSastSystemId(sastSystem.getId());
         request.setSystemName(sastSystem.getSystemName());
         request.setSystemAbbreviation(sastSystem.getSystemShortName());
-        request.setBusinessLineName(sastSystem.getBusinessLine());
+        request.setBusinessLineName(resolveBusinessLineName(sastSystem));
         request.setSystemOwner(sastSystem.getSystemOwner());
+        request.setRepositoryUrl(sastSystem.getRepositoryUrl());
+        request.setInternetFacing(sastSystem.getInternetFacing() != null
+                ? sastSystem.getInternetFacing() : Boolean.FALSE);
         request.setVersions(projectRepository.findBySystemId(sastSystem.getId()).stream()
                 .map(Project::getVersion)
                 .distinct()
                 .collect(Collectors.toList()));
         return request;
+    }
+
+    private String resolveBusinessLineName(System sastSystem) {
+        String name = sastSystem.getBusinessLine();
+        if (name != null && !name.trim().isEmpty()) {
+            return name.trim();
+        }
+        Long businessLineId = sastSystem.getBusinessLineId();
+        if (businessLineId == null) {
+            throw new IllegalStateException("系统未绑定战队，无法同步: systemId=" + sastSystem.getId());
+        }
+        return systemRepository.findById(sastSystem.getId())
+                .map(System::getBusinessLine)
+                .filter(n -> n != null && !n.trim().isEmpty())
+                .orElseThrow(() -> new IllegalStateException(
+                        "无法解析战队名称，请检查系统绑定: systemId=" + sastSystem.getId()));
+    }
+
+    /**
+     * 系统档案对齐后，顺带推送该系统下项目的可同步漏洞台账，
+     * 避免远端系统被清空后仅战队残留、漏洞长期无法落库。
+     */
+    private void pushFindingsAfterSystemSync(Long sastSystemId) {
+        if (!properties.isAutoSyncFindingsOnScan()) {
+            return;
+        }
+        VulnOpsFindingSyncService findingSync = findingSyncServiceProvider.getIfAvailable();
+        if (findingSync == null) {
+            return;
+        }
+        try {
+            findingSync.syncProjectsForSystem(sastSystemId);
+        } catch (Exception ex) {
+            logger.warn("System synced but finding push failed for SAST system {}: {}",
+                    sastSystemId, ex.getMessage());
+        }
     }
 
     private SystemMappingDto toDto(SystemMapping mapping) {

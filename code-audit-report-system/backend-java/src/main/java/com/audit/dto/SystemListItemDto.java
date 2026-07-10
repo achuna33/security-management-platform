@@ -18,6 +18,7 @@ public class SystemListItemDto {
     private Long businessLineId;
     private String repositoryUrl;
     private String testInfo;
+    private Boolean internetFacing;
     private Date createdAt;
     private Date updatedAt;
     private long activeVulnCount;

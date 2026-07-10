@@ -69,6 +69,30 @@ public class BusinessLineService {
         return requireEnabledBusinessLine(bl.getId());
     }
 
+    /**
+     * 按名称查找已启用业务线；不存在则自动创建并启用。
+     */
+    @Transactional
+    public BusinessLine findOrCreateEnabledByName(String name) {
+        if (!StringUtils.hasText(name)) {
+            throw new IllegalArgumentException("请选择归属" + LABEL);
+        }
+        String trimmed = name.trim();
+        java.util.Optional<BusinessLine> existing = businessLineRepository.findByName(trimmed);
+        if (existing.isPresent()) {
+            return requireEnabledBusinessLine(existing.get().getId());
+        }
+        BusinessLine bl = new BusinessLine();
+        bl.setName(trimmed);
+        bl.setType(TYPE_BUSINESS_LINE);
+        bl.setEnabled(true);
+        bl.setSortOrder(0);
+        bl.setDescription("系统导入时自动创建");
+        bl.setCreatedAt(new Date());
+        bl.setUpdatedAt(new Date());
+        return businessLineRepository.save(bl);
+    }
+
     public List<BusinessLineDto> getAll() {
         return businessLineRepository.findAllByOrderBySortOrderAscNameAsc().stream()
                 .map(this::toDto)
@@ -80,6 +104,10 @@ public class BusinessLineService {
                 .filter(bl -> bl.getEnabled() == null || bl.getEnabled())
                 .map(BusinessLine::getName)
                 .collect(Collectors.toList());
+    }
+
+    public boolean existsByName(String name) {
+        return StringUtils.hasText(name) && businessLineRepository.existsByName(name.trim());
     }
 
     @Transactional

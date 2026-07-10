@@ -12,6 +12,7 @@ const RepositoryDetail = lazy(() => import('./pages/RepositoryDetail'));
 const Settings = lazy(() => import('./pages/Settings'));
 const SystemManagement = lazy(() => import('./pages/SystemManagement'));
 const BusinessLineManagement = lazy(() => import('./pages/BusinessLineManagement'));
+const SystemOverview = lazy(() => import('./pages/SystemOverview'));
 const SystemProjects = lazy(() => import('./pages/SystemProjects'));
 const ProjectConfig = lazy(() => import('./pages/ProjectConfig'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
@@ -276,6 +277,16 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="rbac_management">
               <Layout>
                 <RolePermissions />
+              </Layout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/system/:systemId"
+          element={
+            <ProtectedRoute requiredMenu="system_management_systems">
+              <Layout>
+                <SystemOverview />
               </Layout>
             </ProtectedRoute>
           }

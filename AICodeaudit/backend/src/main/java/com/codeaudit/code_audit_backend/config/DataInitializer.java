@@ -284,7 +284,7 @@ public class DataInitializer implements ApplicationRunner {
         seedMenu("rbac_management", "角色权限", null, "/role-permissions", 10);
         seedMenu("system_management", "系统管理", null, "/system-management", 11);
         seedMenu("system_management_systems", "系统列表", "system_management", "/system-management", 12);
-        seedMenu("business_line_management", "业务线创建", "system_management", "/system-management/business-lines", 13);
+        seedMenu("business_line_management", "战队创建", "system_management", "/system-management/business-lines", 13);
         migrateSystemManagementMenus();
         seedMenu("system_monitor", "系统监控", null, "/system-monitor", 14);
         seedMenu("system_monitor_task", "任务监控", "system_monitor", "/system-monitor/task-monitor", 15);
@@ -412,6 +412,12 @@ public class DataInitializer implements ApplicationRunner {
             }
             parent.setPath("/system-management");
             menuRepository.save(parent);
+        });
+        menuRepository.findByMenuKey("business_line_management").ifPresent(menu -> {
+            if (!"战队创建".equals(menu.getMenuName())) {
+                menu.setMenuName("战队创建");
+                menuRepository.save(menu);
+            }
         });
     }
 

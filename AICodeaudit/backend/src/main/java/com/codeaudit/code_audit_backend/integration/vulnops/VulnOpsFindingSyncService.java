@@ -16,6 +16,7 @@ import com.codeaudit.code_audit_backend.repository.SystemRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
@@ -46,6 +47,7 @@ public class VulnOpsFindingSyncService {
     private final VulnerabilityRepository vulnerabilityRepository;
     private final SystemRepository systemRepository;
     private final VulnNumberAssignService vulnNumberAssignService;
+    private final ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider;
 
     public VulnOpsFindingSyncService(
             VulnOpsIntegrationProperties properties,
@@ -56,7 +58,8 @@ public class VulnOpsFindingSyncService {
             ComponentVulnerabilityRepository componentVulnerabilityRepository,
             VulnerabilityRepository vulnerabilityRepository,
             SystemRepository systemRepository,
-            VulnNumberAssignService vulnNumberAssignService) {
+            VulnNumberAssignService vulnNumberAssignService,
+            ObjectProvider<VulnOpsSystemSyncService> systemSyncServiceProvider) {
         this.properties = properties;
         this.apiClient = apiClient;
         this.systemMappingRepository = systemMappingRepository;
@@ -66,6 +69,7 @@ public class VulnOpsFindingSyncService {
         this.vulnerabilityRepository = vulnerabilityRepository;
         this.systemRepository = systemRepository;
         this.vulnNumberAssignService = vulnNumberAssignService;
+        this.systemSyncServiceProvider = systemSyncServiceProvider;
     }
 
     public boolean isConfigured() {
@@ -78,7 +82,7 @@ public class VulnOpsFindingSyncService {
                 .orElseThrow(() -> new IllegalArgumentException("项目不存在: " + projectId));
         System system = systemRepository.findById(project.getSystemId())
                 .orElseThrow(() -> new IllegalArgumentException("系统不存在: " + project.getSystemId()));
-        requireConfirmedMapping(project.getSystemId());
+        ensureSystemAligned(project.getSystemId());
 
         List<ProjectFinding> sastFindings = projectFindingRepository.findByProject_IdAndKind(projectId, "sast");
         List<ProjectFinding> scaFindings = projectFindingRepository.findByProject_IdAndKind(projectId, "sca");
@@ -100,6 +104,25 @@ public class VulnOpsFindingSyncService {
         }
 
         return syncPreparedFindings(project, system, auditTaskId, findings.size(), skipped, items, eligibleFindings);
+    }
+
+    /**
+     * 系统档案同步成功后，推送该系统下全部项目的可同步台账。
+     */
+    public void syncProjectsForSystem(Long sastSystemId) {
+        if (sastSystemId == null || !isConfigured()) {
+            return;
+        }
+        ensureSystemAligned(sastSystemId);
+        List<Project> projects = projectRepository.findBySystemId(sastSystemId);
+        for (Project project : projects) {
+            try {
+                syncProject(project.getId(), null);
+            } catch (Exception ex) {
+                logger.warn("Finding sync failed for project {} under system {}: {}",
+                        project.getId(), sastSystemId, ex.getMessage());
+            }
+        }
     }
 
     public boolean syncFindingOnChangeIfNeeded(Long findingId) {
@@ -141,7 +164,7 @@ public class VulnOpsFindingSyncService {
         }
         System system = systemRepository.findById(project.getSystemId())
                 .orElseThrow(() -> new IllegalArgumentException("系统不存在: " + project.getSystemId()));
-        requireConfirmedMapping(project.getSystemId());
+        ensureSystemAligned(project.getSystemId());
 
         ProjectFinding assigned = vulnNumberAssignService.ensureAssigned(persisted);
         List<VulnOpsFindingSyncItem> items = new ArrayList<>();
@@ -502,6 +525,18 @@ public class VulnOpsFindingSyncService {
             return truncate(String.join("; ", errors), 1000);
         }
         return "批次同步部分失败: failed=" + part.getFailed();
+    }
+
+    private SystemMapping ensureSystemAligned(Long systemId) {
+        VulnOpsSystemSyncService systemSync = systemSyncServiceProvider.getIfAvailable();
+        if (systemSync != null) {
+            try {
+                systemSync.ensureSystemArchive(systemId);
+            } catch (Exception ex) {
+                logger.warn("Failed to ensure remote system archive for {}: {}", systemId, ex.getMessage());
+            }
+        }
+        return requireConfirmedMapping(systemId);
     }
 
     private SystemMapping requireConfirmedMapping(Long systemId) {
