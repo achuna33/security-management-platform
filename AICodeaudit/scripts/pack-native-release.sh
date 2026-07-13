@@ -34,7 +34,7 @@ cp -R "$BUILD_DIR/backend" "$STAGING/"
 cp -R "$BUILD_DIR/frontend" "$STAGING/"
 cp "$BUILD_DIR/MANIFEST.txt" "$STAGING/"
 
-cp "$ROOT_DIR/backend/src/main/resources/application.properties.example" \
+cp "$ROOT_DIR/config/application.properties.example" \
   "$STAGING/config/application.properties.example"
 cp "$ROOT_DIR/.env.example" "$STAGING/config/env.example"
 
@@ -58,6 +58,26 @@ chmod +x "$STAGING/install/native/lib/"*.sh 2>/dev/null || true
 chmod +x "$STAGING/install/native/neo4j/"*.sh 2>/dev/null || true
 
 sed "s/@VERSION@/${VERSION}/g" "$SCRIPT_DIR/templates/INSTALL-native.md" >"$STAGING/INSTALL.md"
+
+# Dify 离线包 + 一键启动
+release_copy_dify_offline "$ROOT_DIR" "$STAGING"
+cp "$ROOT_DIR/one-click-start.sh" "$STAGING/"
+cp "$ROOT_DIR/one-click-start.sh" "$STAGING/一键启动.sh"
+chmod +x "$STAGING/one-click-start.sh" "$STAGING/一键启动.sh" 2>/dev/null || true
+# Native 根入口：转发到 install/native
+cat >"$STAGING/install.sh" <<'EOF'
+#!/bin/sh
+set -eu
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+exec sh "$ROOT/install/native/install.sh" "$@"
+EOF
+cat >"$STAGING/start.sh" <<'EOF'
+#!/bin/sh
+set -eu
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+exec sh "$ROOT/install/native/start-native.sh" "$@"
+EOF
+chmod +x "$STAGING/install.sh" "$STAGING/start.sh"
 
 mkdir -p "$DIST_DIR"
 ARCHIVE="$DIST_DIR/${PKG_NAME}.tar.gz"

@@ -7,6 +7,10 @@ const vulnOpsApiTarget = process.env.VITE_VULN_OPS_API_URL || 'http://127.0.0.1:
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    // 避免浏览器仍请求旧 hash 时出现 504 Outdated Optimize Dep
+    include: ['reactflow', 'react', 'react-dom', 'antd'],
+  },
   build: {
     rollupOptions: {
       output: {

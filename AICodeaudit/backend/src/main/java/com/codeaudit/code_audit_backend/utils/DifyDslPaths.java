@@ -1,0 +1,85 @@
+package com.codeaudit.code_audit_backend.utils;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Dify DSL 路径：源模板留在 resources；项目/系统运行时副本写到 jar 外 {@code config/dify-dsl/}。
+ */
+public final class DifyDslPaths {
+
+    public static final String DSL_FILE_NAME = "AI代码审计应用.yml";
+    public static final String DSL_TEMPLATE_FILE_NAME = "AI代码审计应用.template.yml";
+
+    /** 相对仓库/安装包根，或相对 backend/ 工作目录 */
+    public static final String DEFAULT_DSL_RELATIVE_PATH = "src/main/resources/" + DSL_FILE_NAME;
+    public static final String DEFAULT_DSL_TEMPLATE_RELATIVE_PATH = "src/main/resources/" + DSL_TEMPLATE_FILE_NAME;
+
+    private static final String RUNTIME_DIR_RELATIVE = "config/dify-dsl";
+
+    private DifyDslPaths() {
+    }
+
+    /** 运行时生成的项目/系统 DSL 目录（jar 外，可写）。 */
+    public static Path resolveRuntimeDir() {
+        Path dir = RepoRootResolver.resolveRepoRoot().resolve(RUNTIME_DIR_RELATIVE);
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException ignored) {
+            // 调用方写入时再处理失败
+        }
+        return dir;
+    }
+
+    public static Path projectDslPath(long projectId) {
+        return resolveRuntimeDir().resolve("AI代码审计应用.project-" + projectId + ".yml");
+    }
+
+    public static Path systemDslPath(long systemId) {
+        return resolveRuntimeDir().resolve("AI代码审计应用.system-" + systemId + ".yml");
+    }
+
+    /** 源 DSL（只读模板，位于 backend/src/main/resources）。 */
+    public static Path locateSourceDslFile() {
+        return firstExisting(sourceDslCandidates());
+    }
+
+    public static Path locateSourceTemplateFile() {
+        return firstExisting(sourceTemplateCandidates());
+    }
+
+    private static List<Path> sourceDslCandidates() {
+        Path root = RepoRootResolver.resolveRepoRoot();
+        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        return Arrays.asList(
+                root.resolve("backend").resolve("src").resolve("main").resolve("resources").resolve(DSL_FILE_NAME),
+                cwd.resolve(DEFAULT_DSL_RELATIVE_PATH),
+                cwd.resolve("../" + DEFAULT_DSL_RELATIVE_PATH),
+                cwd.resolve("../../" + DEFAULT_DSL_RELATIVE_PATH)
+        );
+    }
+
+    private static List<Path> sourceTemplateCandidates() {
+        Path root = RepoRootResolver.resolveRepoRoot();
+        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        return Arrays.asList(
+                root.resolve("backend").resolve("src").resolve("main").resolve("resources").resolve(DSL_TEMPLATE_FILE_NAME),
+                cwd.resolve(DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
+                cwd.resolve("../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
+                cwd.resolve("../../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH)
+        );
+    }
+
+    private static Path firstExisting(List<Path> candidates) {
+        for (Path p : candidates) {
+            if (p != null && Files.exists(p) && Files.isRegularFile(p)) {
+                return p.normalize();
+            }
+        }
+        return null;
+    }
+}

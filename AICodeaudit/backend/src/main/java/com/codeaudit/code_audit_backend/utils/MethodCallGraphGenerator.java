@@ -23,9 +23,11 @@ import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.BooleanLiteralExpr;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.CharLiteralExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.DoubleLiteralExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LongLiteralExpr;
 import com.github.javaparser.ast.expr.NameExpr;
@@ -781,11 +783,9 @@ public class MethodCallGraphGenerator {
                                                           Map<String, String> importMap) {
         Map<String, String> fieldTypeMap = new HashMap<>();
         typeDecl.getFields().forEach(field -> {
-            String fieldType = field.getElementType().asString();
-            int ltIdx = fieldType.indexOf('<');
-            if (ltIdx != -1) fieldType = fieldType.substring(0, ltIdx).trim();
-            String resolvedType = resolveTypeName(fieldType, importMap);
-            field.getVariables().forEach(var -> fieldTypeMap.put(var.getNameAsString(), resolvedType));
+            field.getVariables().forEach(var -> fieldTypeMap.put(
+                    var.getNameAsString(),
+                    resolveTypeNamePreserveGenerics(var.getType().asString(), importMap)));
         });
         return fieldTypeMap;
     }
@@ -806,15 +806,13 @@ public class MethodCallGraphGenerator {
         params.forEach(param -> {
             String paramType = param.getType().asString();
             if (param.isVarArgs()) paramType += "[]";
-            localTypeMap.put(param.getNameAsString(), resolveTypeName(paramType, importMap));
+            localTypeMap.put(param.getNameAsString(), resolveTypeNamePreserveGenerics(paramType, importMap));
         });
         bodyNode.findAll(VariableDeclarationExpr.class).forEach(varDecl -> {
-            String varType = varDecl.getElementType().asString();
-            int ltIdx = varType.indexOf('<');
-            if (ltIdx != -1) varType = varType.substring(0, ltIdx).trim();
-            String resolved = resolveTypeName(varType, importMap);
             varDecl.getVariables().forEach(var ->
-                    localTypeMap.putIfAbsent(var.getNameAsString(), resolved));
+                    localTypeMap.putIfAbsent(
+                            var.getNameAsString(),
+                            resolveTypeNamePreserveGenerics(var.getType().asString(), importMap)));
         });
         return localTypeMap;
     }
@@ -937,7 +935,8 @@ public class MethodCallGraphGenerator {
         StringBuilder descriptor = new StringBuilder("(");
         callExpr.getArguments().forEach(arg -> descriptor.append(inferArgJvmType(arg, importMap, localTypeMap)));
         // 外部/未解析调用：追加 Object 返回类型占位符，与 ASM key 格式结构保持一致
-        descriptor.append(")Ljava/lang/Object;");
+        String returnType = inferKnownMethodReturnType(owner, methodName, callExpr, importMap, localTypeMap);
+        descriptor.append(')').append(returnType != null ? returnType : "Ljava/lang/Object;");
 
         // ── 方案二·本类：本类方法返回类型精确修正 ──────────────────────────────
         if (owner.equals(callerClassName)) {
@@ -1004,17 +1003,39 @@ public class MethodCallGraphGenerator {
         if (simpleType == null || simpleType.isEmpty()) return simpleType;
         int ltIdx = simpleType.indexOf('<');
         String raw = (ltIdx != -1) ? simpleType.substring(0, ltIdx).trim() : simpleType;
+        while (raw.endsWith("[]")) {
+            raw = raw.substring(0, raw.length() - 2).trim();
+        }
         if (raw.contains(".")) return raw;
         if (importMap != null && importMap.containsKey(raw)) return importMap.get(raw);
         switch (raw) {
             case "String":  return "java.lang.String";
             case "Integer": return "java.lang.Integer";
             case "Long":    return "java.lang.Long";
+            case "Boolean": return "java.lang.Boolean";
+            case "Object":  return "java.lang.Object";
             case "List":    return "java.util.List";
             case "Map":     return "java.util.Map";
             case "Set":     return "java.util.Set";
         }
         return raw;
+    }
+
+    private static String resolveTypeNamePreserveGenerics(String typeName, Map<String, String> importMap) {
+        if (typeName == null || typeName.isEmpty()) {
+            return typeName;
+        }
+        String type = typeName.trim();
+        String arraySuffix = "";
+        while (type.endsWith("[]")) {
+            arraySuffix += "[]";
+            type = type.substring(0, type.length() - 2).trim();
+        }
+        int ltIdx = type.indexOf('<');
+        String genericSuffix = ltIdx != -1 ? type.substring(ltIdx) : "";
+        String raw = ltIdx != -1 ? type.substring(0, ltIdx).trim() : type;
+        String resolvedRaw = resolveTypeName(raw, importMap);
+        return resolvedRaw + genericSuffix + arraySuffix;
     }
 
     private static String resolveTypeNameInContext(String simpleType,
@@ -1155,6 +1176,7 @@ public class MethodCallGraphGenerator {
         if (argExpr instanceof BooleanLiteralExpr)  return "Z";
         if (argExpr instanceof StringLiteralExpr)   return "Ljava/lang/String;";
         if (argExpr instanceof NullLiteralExpr)     return "Ljava/lang/Object;";
+        if (argExpr instanceof ClassExpr)           return "Ljava/lang/Class;";
 
         // ── NameExpr：变量/参数/字段引用 ────────────────────────────────────
         if (argExpr instanceof NameExpr) {
@@ -1164,6 +1186,15 @@ public class MethodCallGraphGenerator {
             }
             if (importMap != null && importMap.containsKey(varName)) {
                 return "L" + importMap.get(varName).replace('.', '/') + ";";
+            }
+            return "Ljava/lang/Object;";
+        }
+
+        // ── FieldAccessExpr：静态常量/枚举值（如 HttpMethod.GET、MediaType.ALL）──
+        if (argExpr instanceof FieldAccessExpr) {
+            String staticOwner = resolveStaticFieldOwnerType((FieldAccessExpr) argExpr, importMap);
+            if (staticOwner != null && !staticOwner.isEmpty()) {
+                return toJvmType(staticOwner, importMap);
             }
             return "Ljava/lang/Object;";
         }
@@ -1235,8 +1266,13 @@ public class MethodCallGraphGenerator {
 
         // ── MethodCallExpr（参数位置的嵌套调用）：启发式返回类型识别 ──────────
         if (argExpr instanceof MethodCallExpr) {
-            String mn = ((MethodCallExpr) argExpr).getNameAsString();
             MethodCallExpr mce = (MethodCallExpr) argExpr;
+            String mn = mce.getNameAsString();
+            String owner = resolveCallScopeOwnerType(mce, importMap, localTypeMap);
+            String knownReturn = inferKnownMethodReturnType(owner, mn, mce, importMap, localTypeMap);
+            if (knownReturn != null) {
+                return knownReturn;
+            }
             if (mn.equals("size") || mn.equals("length") || mn.equals("indexOf")
                     || mn.equals("compareTo") || mn.equals("compareToIgnoreCase")
                     || mn.equals("hashCode") || mn.equals("intValue")) return "I";
@@ -1264,6 +1300,562 @@ public class MethodCallGraphGenerator {
         }
 
         return "Ljava/lang/Object;";
+    }
+
+    private static String resolveStaticFieldOwnerType(FieldAccessExpr expr, Map<String, String> importMap) {
+        Expression scope = expr.getScope();
+        if (scope instanceof NameExpr) {
+            String scopeName = ((NameExpr) scope).getNameAsString();
+            if (importMap != null && importMap.containsKey(scopeName)) {
+                return importMap.get(scopeName);
+            }
+            if (!scopeName.isEmpty() && Character.isUpperCase(scopeName.charAt(0))) {
+                return resolveTypeName(scopeName, importMap);
+            }
+        }
+        if (scope instanceof FieldAccessExpr) {
+            return resolveStaticFieldOwnerType((FieldAccessExpr) scope, importMap);
+        }
+        return null;
+    }
+
+    private static String resolveCallScopeOwnerType(MethodCallExpr callExpr,
+                                                    Map<String, String> importMap,
+                                                    Map<String, String> localTypeMap) {
+        if (!callExpr.getScope().isPresent()) {
+            return null;
+        }
+        return resolveExpressionTypeName(callExpr.getScope().get(), importMap, localTypeMap);
+    }
+
+    private static String resolveExpressionTypeName(Expression expr,
+                                                    Map<String, String> importMap,
+                                                    Map<String, String> localTypeMap) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr instanceof NameExpr) {
+            String name = ((NameExpr) expr).getNameAsString();
+            if (localTypeMap != null && localTypeMap.containsKey(name)) {
+                return localTypeMap.get(name);
+            }
+            if (importMap != null && importMap.containsKey(name)) {
+                return importMap.get(name);
+            }
+            return resolveTypeName(name, importMap);
+        }
+        if (expr instanceof FieldAccessExpr) {
+            return resolveStaticFieldOwnerType((FieldAccessExpr) expr, importMap);
+        }
+        if (expr instanceof ObjectCreationExpr) {
+            return resolveTypeName(((ObjectCreationExpr) expr).getType().asString(), importMap);
+        }
+        if (expr instanceof CastExpr) {
+            return resolveTypeName(((CastExpr) expr).getType().asString(), importMap);
+        }
+        if (expr instanceof EnclosedExpr) {
+            return resolveExpressionTypeName(((EnclosedExpr) expr).getInner(), importMap, localTypeMap);
+        }
+        if (expr instanceof MethodCallExpr) {
+            MethodCallExpr nested = (MethodCallExpr) expr;
+            String owner = resolveCallScopeOwnerType(nested, importMap, localTypeMap);
+            String javaType = inferKnownMethodReturnJavaType(owner, nested.getNameAsString(), nested, importMap, localTypeMap);
+            if (javaType != null && !javaType.isEmpty()) {
+                return javaType;
+            }
+            String desc = inferKnownMethodReturnType(owner, nested.getNameAsString(), nested, importMap, localTypeMap);
+            return descriptorToTypeName(desc);
+        }
+        return null;
+    }
+
+    private static String inferKnownMethodReturnType(String ownerType,
+                                                     String methodName,
+                                                     MethodCallExpr callExpr,
+                                                     Map<String, String> importMap,
+                                                     Map<String, String> localTypeMap) {
+        String javaType = inferKnownMethodReturnJavaType(ownerType, methodName, callExpr, importMap, localTypeMap);
+        return javaType != null ? toJvmType(javaType, importMap) : null;
+    }
+
+    private static String inferKnownMethodReturnJavaType(String ownerType,
+                                                         String methodName,
+                                                         MethodCallExpr callExpr,
+                                                         Map<String, String> importMap,
+                                                         Map<String, String> localTypeMap) {
+        if (methodName == null || methodName.isEmpty()) {
+            return null;
+        }
+        if (ownerType == null || ownerType.isEmpty()) {
+            return null;
+        }
+        String rawOwnerType = rawTypeName(ownerType);
+        if ("builder".equals(methodName) && callExpr != null && callExpr.getArguments().isEmpty()) {
+            String builderType = inferBuilderTypeFromOwner(rawOwnerType);
+            if (builderType != null) {
+                return builderType;
+            }
+        }
+        if ("org.springframework.beans.factory.ObjectProvider".equals(rawOwnerType)
+                || "org.springframework.beans.factory.ObjectFactory".equals(rawOwnerType)
+                || "javax.inject.Provider".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "getObject":
+                case "getIfAvailable":
+                case "getIfUnique":
+                case "get":
+                    return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+                case "iterator":
+                    return "java.util.Iterator<"
+                            + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object")
+                            + ">";
+                case "stream":
+                case "orderedStream":
+                    return "java.util.stream.Stream<"
+                            + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object")
+                            + ">";
+                default:
+                    return null;
+            }
+        }
+        if ("java.util.Optional".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "get":
+                case "orElse":
+                case "orElseGet":
+                case "orElseThrow":
+                    return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+                case "isPresent":
+                case "isEmpty":
+                    return "boolean";
+                case "filter":
+                    return ownerType;
+                case "map":
+                case "flatMap":
+                    return "java.util.Optional<java.lang.Object>";
+                default:
+                    return null;
+            }
+        }
+        if ("java.util.List".equals(rawOwnerType)
+                || "java.util.Set".equals(rawOwnerType)
+                || "java.util.Collection".equals(rawOwnerType)
+                || "java.lang.Iterable".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "stream":
+                case "parallelStream":
+                    return "java.util.stream.Stream<"
+                            + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object")
+                            + ">";
+                case "iterator":
+                    return "java.util.Iterator<"
+                            + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object")
+                            + ">";
+                default:
+                    return null;
+            }
+        }
+        if ("java.util.Iterator".equals(rawOwnerType)) {
+            if ("next".equals(methodName)) {
+                return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+            }
+            return null;
+        }
+        if ("java.util.stream.Stream".equals(rawOwnerType)) {
+            String elementType = genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+            switch (methodName) {
+                case "filter":
+                case "distinct":
+                case "sorted":
+                case "peek":
+                case "limit":
+                case "skip":
+                case "sequential":
+                case "parallel":
+                case "unordered":
+                    return ownerType;
+                case "map":
+                case "flatMap":
+                    return "java.util.stream.Stream<java.lang.Object>";
+                case "collect":
+                    return inferCollectorTerminalJavaType(callExpr, elementType, importMap, localTypeMap);
+                case "count":
+                    return "long";
+                case "findFirst":
+                case "findAny":
+                case "max":
+                case "min":
+                    return "java.util.Optional<" + elementType + ">";
+                default:
+                    return null;
+            }
+        }
+        if (isLikelyBuilderType(rawOwnerType)) {
+            if ("build".equals(methodName)) {
+                String builtType = inferBuiltTypeFromBuilder(rawOwnerType);
+                if (builtType != null) {
+                    return builtType;
+                }
+            }
+            return ownerType;
+        }
+        if ("org.springframework.web.client.RestTemplate".equals(rawOwnerType)
+                || "org.springframework.web.client.RestOperations".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "exchange":
+                case "getForEntity":
+                case "postForEntity":
+                    return "org.springframework.http.ResponseEntity";
+                case "headForHeaders":
+                    return "org.springframework.http.HttpHeaders";
+                case "postForLocation":
+                    return "java.net.URI";
+                case "optionsForAllow":
+                    return "java.util.Set";
+                case "getForObject":
+                case "postForObject":
+                case "patchForObject":
+                    return inferRequestedBodyJavaType(callExpr, importMap);
+                default:
+                    return null;
+            }
+        }
+        if ("org.springframework.http.ResponseEntity".equals(rawOwnerType)
+                || "org.springframework.http.HttpEntity".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "getHeaders":
+                    return "org.springframework.http.HttpHeaders";
+                case "getStatusCode":
+                    return "org.springframework.http.HttpStatusCode";
+                case "getBody":
+                    return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+                default:
+                    return null;
+            }
+        }
+        if ("org.springframework.http.HttpHeaders".equals(rawOwnerType)) {
+            if ("getContentType".equals(methodName)) {
+                return "org.springframework.http.MediaType";
+            }
+            return null;
+        }
+        if ("java.util.Collections".equals(rawOwnerType) || "java.util.Arrays".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "singletonList":
+                case "emptyList":
+                case "asList":
+                    return "java.util.List";
+                case "singletonMap":
+                case "emptyMap":
+                    return "java.util.Map";
+                case "singleton":
+                case "emptySet":
+                    return "java.util.Set";
+                default:
+                    return null;
+            }
+        }
+        if ("org.springframework.core.ParameterizedTypeReference".equals(rawOwnerType)) {
+            return genericArgument(ownerType, 0);
+        }
+        if ("reactor.core.publisher.Mono".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "block":
+                    return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+                case "blockOptional":
+                    return "java.util.Optional<" + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object") + ">";
+                case "toFuture":
+                    return "java.util.concurrent.CompletableFuture<" + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object") + ">";
+                default:
+                    return null;
+            }
+        }
+        if ("reactor.core.publisher.Flux".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "blockFirst":
+                case "blockLast":
+                    return genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object";
+                case "collectList":
+                    return "reactor.core.publisher.Mono<java.util.List<"
+                            + (genericArgument(ownerType, 0) != null ? genericArgument(ownerType, 0) : "java.lang.Object") + ">";
+                default:
+                    return null;
+            }
+        }
+        if ("org.springframework.web.reactive.function.client.WebClient".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "get":
+                case "head":
+                case "delete":
+                case "options":
+                    return "org.springframework.web.reactive.function.client.WebClient.RequestHeadersUriSpec";
+                case "post":
+                case "put":
+                case "patch":
+                case "method":
+                    return "org.springframework.web.reactive.function.client.WebClient.RequestBodyUriSpec";
+                case "mutate":
+                    return "org.springframework.web.reactive.function.client.WebClient.Builder";
+                default:
+                    return null;
+            }
+        }
+        if ("org.springframework.web.reactive.function.client.WebClient.Builder".equals(rawOwnerType)) {
+            if ("build".equals(methodName)) {
+                return "org.springframework.web.reactive.function.client.WebClient";
+            }
+            if ("baseUrl".equals(methodName) || "defaultHeader".equals(methodName) || "defaultHeaders".equals(methodName)
+                    || "defaultCookie".equals(methodName) || "defaultCookies".equals(methodName) || "filter".equals(methodName)
+                    || "filters".equals(methodName) || "clientConnector".equals(methodName) || "exchangeFunction".equals(methodName)
+                    || "codecs".equals(methodName) || "exchangeStrategies".equals(methodName) || "clone".equals(methodName)) {
+                return "org.springframework.web.reactive.function.client.WebClient.Builder";
+            }
+            return null;
+        }
+        if (rawOwnerType != null && rawOwnerType.startsWith("org.springframework.web.reactive.function.client.WebClient.")) {
+            if (rawOwnerType.endsWith("UriSpec") || rawOwnerType.endsWith("RequestBodySpec")
+                    || rawOwnerType.endsWith("RequestHeadersSpec") || rawOwnerType.endsWith("RequestBodyUriSpec")
+                    || rawOwnerType.endsWith("RequestHeadersUriSpec")) {
+                if ("retrieve".equals(methodName)) {
+                    return "org.springframework.web.reactive.function.client.WebClient.ResponseSpec";
+                }
+                if ("exchangeToMono".equals(methodName)) {
+                    return "reactor.core.publisher.Mono<java.lang.Object>";
+                }
+                if ("exchangeToFlux".equals(methodName)) {
+                    return "reactor.core.publisher.Flux<java.lang.Object>";
+                }
+                if ("uri".equals(methodName) || "header".equals(methodName) || "headers".equals(methodName)
+                        || "accept".equals(methodName) || "acceptCharset".equals(methodName) || "cookie".equals(methodName)
+                        || "cookies".equals(methodName) || "contentType".equals(methodName) || "contentLength".equals(methodName)
+                        || "ifModifiedSince".equals(methodName) || "ifNoneMatch".equals(methodName) || "attribute".equals(methodName)
+                        || "attributes".equals(methodName) || "bodyValue".equals(methodName) || "body".equals(methodName)
+                        || "syncBody".equals(methodName)) {
+                    return ownerType;
+                }
+            }
+        }
+        if ("org.springframework.web.reactive.function.client.WebClient.ResponseSpec".equals(rawOwnerType)) {
+            switch (methodName) {
+                case "bodyToMono":
+                    return "reactor.core.publisher.Mono<" + inferRequestedBodyJavaType(callExpr, importMap) + ">";
+                case "bodyToFlux":
+                    return "reactor.core.publisher.Flux<" + inferRequestedBodyJavaType(callExpr, importMap) + ">";
+                case "toEntity":
+                    return "reactor.core.publisher.Mono<org.springframework.http.ResponseEntity<"
+                            + inferRequestedBodyJavaType(callExpr, importMap) + ">>";
+                case "toEntityList":
+                    return "reactor.core.publisher.Mono<org.springframework.http.ResponseEntity<java.util.List<"
+                            + inferRequestedBodyJavaType(callExpr, importMap) + ">>>";
+                case "toBodilessEntity":
+                    return "reactor.core.publisher.Mono<org.springframework.http.ResponseEntity<java.lang.Void>>";
+                default:
+                    return null;
+            }
+        }
+        return null;
+    }
+
+    private static String inferCollectorTerminalJavaType(MethodCallExpr callExpr,
+                                                         String elementType,
+                                                         Map<String, String> importMap,
+                                                         Map<String, String> localTypeMap) {
+        if (callExpr == null || callExpr.getArguments().isEmpty()) {
+            return "java.lang.Object";
+        }
+        Expression collectorArg = callExpr.getArgument(0);
+        if (!(collectorArg instanceof MethodCallExpr)) {
+            return "java.lang.Object";
+        }
+        MethodCallExpr collectorCall = (MethodCallExpr) collectorArg;
+        String owner = resolveCallScopeOwnerType(collectorCall, importMap, localTypeMap);
+        String rawOwner = rawTypeName(owner);
+        if (!"java.util.stream.Collectors".equals(rawOwner)) {
+            return "java.lang.Object";
+        }
+        switch (collectorCall.getNameAsString()) {
+            case "toList":
+                return "java.util.List<" + elementType + ">";
+            case "toSet":
+                return "java.util.Set<" + elementType + ">";
+            case "toCollection":
+                return "java.util.Collection<" + elementType + ">";
+            case "joining":
+                return "java.lang.String";
+            case "counting":
+                return "java.lang.Long";
+            case "toMap":
+            case "groupingBy":
+                return "java.util.Map";
+            default:
+                return "java.lang.Object";
+        }
+    }
+
+    private static boolean isLikelyBuilderType(String rawOwnerType) {
+        return rawOwnerType != null && rawOwnerType.endsWith("Builder");
+    }
+
+    private static String inferBuilderTypeFromOwner(String rawOwnerType) {
+        if (rawOwnerType == null || rawOwnerType.isEmpty()) {
+            return null;
+        }
+        int lastDot = rawOwnerType.lastIndexOf('.');
+        String simpleName = lastDot >= 0 ? rawOwnerType.substring(lastDot + 1) : rawOwnerType;
+        if (simpleName.isEmpty()) {
+            return null;
+        }
+        return rawOwnerType + "." + simpleName + "Builder";
+    }
+
+    private static String inferBuiltTypeFromBuilder(String rawOwnerType) {
+        if (rawOwnerType == null || rawOwnerType.isEmpty()) {
+            return null;
+        }
+        int lastDot = rawOwnerType.lastIndexOf('.');
+        if (lastDot < 0) {
+            return rawOwnerType.endsWith("Builder")
+                    ? rawOwnerType.substring(0, rawOwnerType.length() - "Builder".length())
+                    : null;
+        }
+        String ownerPrefix = rawOwnerType.substring(0, lastDot);
+        String builderSimpleName = rawOwnerType.substring(lastDot + 1);
+        if (!builderSimpleName.endsWith("Builder")) {
+            return null;
+        }
+        String ownerSimpleName = ownerPrefix.substring(ownerPrefix.lastIndexOf('.') + 1);
+        String expectedNestedBuilder = ownerSimpleName + "Builder";
+        if (builderSimpleName.equals(expectedNestedBuilder)) {
+            return ownerPrefix;
+        }
+        return rawOwnerType.substring(0, rawOwnerType.length() - "Builder".length());
+    }
+
+    private static String descriptorForGenericArgument(String ownerType, int index, Map<String, String> importMap) {
+        String genericType = genericArgument(ownerType, index);
+        if (genericType == null || genericType.isEmpty()) {
+            return "Ljava/lang/Object;";
+        }
+        return toJvmType(genericType, importMap);
+    }
+
+    private static String rawTypeName(String typeName) {
+        if (typeName == null) {
+            return null;
+        }
+        String type = typeName.trim();
+        while (type.endsWith("[]")) {
+            type = type.substring(0, type.length() - 2).trim();
+        }
+        int ltIdx = type.indexOf('<');
+        return ltIdx >= 0 ? type.substring(0, ltIdx).trim() : type;
+    }
+
+    private static String genericArgument(String typeName, int index) {
+        if (typeName == null || index < 0) {
+            return null;
+        }
+        int ltIdx = typeName.indexOf('<');
+        int gtIdx = typeName.lastIndexOf('>');
+        if (ltIdx < 0 || gtIdx <= ltIdx) {
+            return null;
+        }
+        List<String> args = splitGenericArguments(typeName.substring(ltIdx + 1, gtIdx));
+        if (index >= args.size()) {
+            return null;
+        }
+        return args.get(index).trim();
+    }
+
+    private static List<String> splitGenericArguments(String genericPart) {
+        List<String> result = new ArrayList<>();
+        if (genericPart == null || genericPart.trim().isEmpty()) {
+            return result;
+        }
+        int depth = 0;
+        StringBuilder current = new StringBuilder();
+        for (int i = 0; i < genericPart.length(); i++) {
+            char c = genericPart.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>') {
+                if (depth > 0) {
+                    depth--;
+                }
+            } else if (c == ',' && depth == 0) {
+                result.add(current.toString().trim());
+                current.setLength(0);
+                continue;
+            }
+            current.append(c);
+        }
+        if (current.length() > 0) {
+            result.add(current.toString().trim());
+        }
+        return result;
+    }
+
+    private static String inferResponseClassDescriptor(MethodCallExpr callExpr,
+                                                       Map<String, String> importMap,
+                                                       Map<String, String> localTypeMap) {
+        if (callExpr == null || callExpr.getArguments().isEmpty()) {
+            return "Ljava/lang/Object;";
+        }
+        for (int i = callExpr.getArguments().size() - 1; i >= 0; i--) {
+            Expression arg = callExpr.getArgument(i);
+            if (arg instanceof ClassExpr) {
+                return toJvmType(((ClassExpr) arg).getType().asString(), importMap);
+            }
+        }
+        return "Ljava/lang/Object;";
+    }
+
+    private static String inferRequestedBodyJavaType(MethodCallExpr callExpr, Map<String, String> importMap) {
+        if (callExpr == null || callExpr.getArguments().isEmpty()) {
+            return "java.lang.Object";
+        }
+        for (int i = callExpr.getArguments().size() - 1; i >= 0; i--) {
+            Expression arg = callExpr.getArgument(i);
+            if (arg instanceof ClassExpr) {
+                return resolveTypeNamePreserveGenerics(((ClassExpr) arg).getType().asString(), importMap);
+            }
+            if (arg instanceof ObjectCreationExpr) {
+                ObjectCreationExpr oce = (ObjectCreationExpr) arg;
+                String createdType = resolveTypeNamePreserveGenerics(oce.getType().asString(), importMap);
+                String rawCreatedType = rawTypeName(createdType);
+                if ("org.springframework.core.ParameterizedTypeReference".equals(rawCreatedType)) {
+                    String generic = genericArgument(createdType, 0);
+                    if (generic != null && !generic.isEmpty()) {
+                        return generic;
+                    }
+                }
+            }
+        }
+        return "java.lang.Object";
+    }
+
+    private static String descriptorToTypeName(String descriptor) {
+        if (descriptor == null || descriptor.isEmpty()) {
+            return null;
+        }
+        if ("V".equals(descriptor)) return "void";
+        if ("Z".equals(descriptor)) return "boolean";
+        if ("B".equals(descriptor)) return "byte";
+        if ("C".equals(descriptor)) return "char";
+        if ("S".equals(descriptor)) return "short";
+        if ("I".equals(descriptor)) return "int";
+        if ("J".equals(descriptor)) return "long";
+        if ("F".equals(descriptor)) return "float";
+        if ("D".equals(descriptor)) return "double";
+        if ("Lbyte[];".equals(descriptor)) return "byte[]";
+        if (descriptor.startsWith("L") && descriptor.endsWith(";")) {
+            return descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+        }
+        if (descriptor.startsWith("[")) {
+            String component = descriptorToTypeName(descriptor.substring(1));
+            return component == null ? null : component + "[]";
+        }
+        return null;
     }
 
     /** 为向后兼容保留的无 localTypeMap 版本 */

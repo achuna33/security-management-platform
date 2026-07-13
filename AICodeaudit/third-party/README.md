@@ -1,5 +1,22 @@
 # 第三方大文件目录
 
+## Dify 离线安装包（推荐随发布包分发）
+
+生成（需能访问 GitHub，或指定本地源码）：
+
+```bash
+sh scripts/pack-dify-offline.sh
+# 或: DIFY_OFFLINE_SRC=/path/to/dify sh scripts/pack-dify-offline.sh
+```
+
+产物：`third-party/dify-offline-<DIFY_VERSION>.tar.gz`（默认版本见 `.env.example` 的 `DIFY_VERSION`，当前为 **1.11.4**）。
+
+Docker / Native 安装脚本会**优先**使用该包，无需生产机访问 GitHub。`pack-all-releases.sh` / `pack-*-release.sh` 会自动打入发布包。
+
+---
+
+## CodeQL CLI
+
 将官方 **CodeQL CLI** 压缩包放到本目录。推荐按平台使用官方文件名，例如：
 
 - Linux x64：`codeql-linux64.zip`

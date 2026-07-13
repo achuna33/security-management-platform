@@ -23,6 +23,8 @@ class MethodCallGraphGeneratorTest {
         String src = "package com.example.test;\n" +
                 "import java.util.List;\n" +
                 "import java.util.ArrayList;\n" +
+                "import java.util.Collections;\n" +
+                "import org.springframework.http.HttpMethod;\n" +
                 "public class Demo {\n" +
                 "    private String name;\n" +
                 "    private int count;\n" +
@@ -35,6 +37,7 @@ class MethodCallGraphGeneratorTest {
                 "    native void sink(char c);\n" +
                 "    native void sink(boolean b);\n" +
                 "    native void sink(String s);\n" +
+                "    native void sink(byte[] bytes);\n" +
                 "}\n";
         Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
         // 找到唯一的业务方法节点（不是 sink）
@@ -237,6 +240,184 @@ class MethodCallGraphGeneratorTest {
                 "String.toLowerCase() 应启发式推断为 Ljava/lang/String;，实际: " + callees);
     }
 
+    @Test
+    void testStaticEnumFieldAccessArg() {
+        Set<String> callees = parseSinkCallees("void test() { sink(HttpMethod.GET); }");
+        assertTrue(callees.stream().anyMatch(c -> c.contains(".sink(Lorg/springframework/http/HttpMethod;)")),
+                "HttpMethod.GET 应推断为 HttpMethod，实际: " + callees);
+    }
+
+    @Test
+    void testClassLiteralArg() {
+        Set<String> callees = parseSinkCallees("void test() { sink(byte[].class); }");
+        assertTrue(callees.stream().anyMatch(c -> c.contains(".sink(Ljava/lang/Class;)")),
+                "byte[].class 应推断为 Class，实际: " + callees);
+    }
+
+    @Test
+    void testRestTemplateExchangeCallSignature() {
+        String src = "package com.example.test;\n" +
+                "import java.util.Collections;\n" +
+                "import org.springframework.http.HttpEntity;\n" +
+                "import org.springframework.http.HttpHeaders;\n" +
+                "import org.springframework.http.HttpMethod;\n" +
+                "import org.springframework.http.MediaType;\n" +
+                "import org.springframework.http.ResponseEntity;\n" +
+                "import org.springframework.web.client.RestTemplate;\n" +
+                "public class Demo {\n" +
+                "    private final RestTemplate restTemplate = new RestTemplate();\n" +
+                "    void test(String imageUrl) {\n" +
+                "        HttpHeaders headers = new HttpHeaders();\n" +
+                "        headers.setAccept(Collections.singletonList(MediaType.ALL));\n" +
+                "        HttpEntity<String> entity = new HttpEntity<>(headers);\n" +
+                "        ResponseEntity<byte[]> response = restTemplate.exchange(imageUrl, HttpMethod.GET, entity, byte[].class);\n" +
+                "    }\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) {
+                testCallees = e.getValue();
+                break;
+            }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(
+                        ".exchange(Ljava/lang/String;Lorg/springframework/http/HttpMethod;Lorg/springframework/http/HttpEntity;Ljava/lang/Class;)Lorg/springframework/http/ResponseEntity;")),
+                "RestTemplate.exchange 签名应保留 HttpMethod/HttpEntity/Class/ResponseEntity，实际: " + allCallees);
+        assertFalse(testCallees.stream().anyMatch(c -> c.contains(
+                        ".exchange(Ljava/lang/String;Ljava/lang/Object;Lorg/springframework/http/HttpEntity;Ljava/lang/Object;)Ljava/lang/Object;")),
+                "RestTemplate.exchange 不应退化为 Object/Object/Object，实际: " + allCallees);
+    }
+
+    @Test
+    void testResponseEntityGetBodyPreservesByteArrayGeneric() {
+        String src = "package com.example.test;\n" +
+                "import org.springframework.http.ResponseEntity;\n" +
+                "public class Demo {\n" +
+                "    void test(ResponseEntity<byte[]> response) {\n" +
+                "        sink(response.getBody());\n" +
+                "    }\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(byte[] bytes);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) {
+                testCallees = e.getValue();
+                break;
+            }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getBody()Lbyte[];")),
+                "ResponseEntity<byte[]>.getBody() 应保留 byte[] 返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+                "sink(response.getBody()) 应推断为 byte[]，实际: " + allCallees);
+    }
+
+    @Test
+    void testRestTemplateGetForObjectUsesClassLiteralReturnType() {
+        String src = "package com.example.test;\n" +
+                "import org.springframework.web.client.RestTemplate;\n" +
+                "public class Demo {\n" +
+                "    private final RestTemplate restTemplate = new RestTemplate();\n" +
+                "    void test(String imageUrl) {\n" +
+                "        sink(restTemplate.getForObject(imageUrl, byte[].class));\n" +
+                "    }\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(byte[] bytes);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) {
+                testCallees = e.getValue();
+                break;
+            }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getForObject(Ljava/lang/String;Ljava/lang/Class;)Lbyte[];")),
+                "RestTemplate.getForObject 应从 byte[].class 推断返回值，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+                "sink(getForObject(...)) 应推断为 byte[]，实际: " + allCallees);
+    }
+
+    @Test
+    void testParameterizedTypeReferencePreservesBodyType() {
+        String src = "package com.example.test;\n" +
+                "import java.util.List;\n" +
+                "import org.springframework.core.ParameterizedTypeReference;\n" +
+                "import org.springframework.web.reactive.function.client.WebClient;\n" +
+                "public class Demo {\n" +
+                "    private final WebClient webClient = WebClient.builder().build();\n" +
+                "    void test(String url) {\n" +
+                "        sink(webClient.get().uri(url).retrieve().bodyToMono(new ParameterizedTypeReference<byte[]>() {}).block());\n" +
+                "    }\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(byte[] bytes);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) {
+                testCallees = e.getValue();
+                break;
+            }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".bodyToMono(Lorg/springframework/core/ParameterizedTypeReference;)Lreactor/core/publisher/Mono;")),
+                "bodyToMono(ParameterizedTypeReference) 应被识别为 Mono 返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()Lbyte[];")),
+                "Mono<byte[]>.block() 应保留 byte[] 返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+                "sink(...block()) 应推断为 byte[]，实际: " + allCallees);
+    }
+
+    @Test
+    void testWebClientBodyToMonoClassLiteralThenBlock() {
+        String src = "package com.example.test;\n" +
+                "import org.springframework.web.reactive.function.client.WebClient;\n" +
+                "public class Demo {\n" +
+                "    private final WebClient webClient = WebClient.builder().build();\n" +
+                "    void test(String url) {\n" +
+                "        sink(webClient.get().uri(url).retrieve().bodyToMono(byte[].class).block());\n" +
+                "    }\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(byte[] bytes);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) {
+                testCallees = e.getValue();
+                break;
+            }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".bodyToMono(Ljava/lang/Class;)Lreactor/core/publisher/Mono;")),
+                "bodyToMono(byte[].class) 应被识别为 Mono 返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".block()Lbyte[];")),
+                "Mono<byte[]>.block() 应保留 byte[] 返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lbyte[];)")),
+                "sink(...block()) 应推断为 byte[]，实际: " + allCallees);
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // 7. 方案一：key 不含返回类型（调用方/声明方格式统一）
     // ─────────────────────────────────────────────────────────────────────
@@ -345,5 +526,67 @@ class MethodCallGraphGeneratorTest {
         // 反向：不应出现带 I 后缀的格式
         assertFalse(fc.stream().anyMatch(c -> c.contains(".getCount()I")),
                 "方案一不应含显式返回类型 I，实际: " + fc);
+    }
+
+    @Test
+    void testObjectProviderGetIfAvailablePreservesGenericType() {
+        String src = "package com.example.test;\n" +
+                "import org.springframework.beans.factory.ObjectProvider;\n" +
+                "public class Demo {\n" +
+                "    private ObjectProvider<FooService> provider;\n" +
+                "    void test() {\n" +
+                "        sink(provider.getIfAvailable());\n" +
+                "    }\n" +
+                "    static class FooService {}\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(FooService service);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) { testCallees = e.getValue(); break; }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".getIfAvailable()Lcom/example/test/Demo$FooService;")),
+                "ObjectProvider<FooService>.getIfAvailable() 应保留泛型返回，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lcom/example/test/Demo$FooService;)")),
+                "sink(provider.getIfAvailable()) 应推断为 FooService，实际: " + allCallees);
+    }
+
+    @Test
+    void testLombokStyleBuilderBuildResolvesBuiltType() {
+        String src = "package com.example.test;\n" +
+                "public class Demo {\n" +
+                "    void test() {\n" +
+                "        sink(Result.builder().name(\"ok\").build());\n" +
+                "    }\n" +
+                "    static class Result {\n" +
+                "        static ResultBuilder builder() { return new ResultBuilder(); }\n" +
+                "        static class ResultBuilder {\n" +
+                "            ResultBuilder name(String value) { return this; }\n" +
+                "            Result build() { return new Result(); }\n" +
+                "        }\n" +
+                "    }\n" +
+                "    native void sink(Object o);\n" +
+                "    native void sink(Result result);\n" +
+                "}\n";
+        Map<String, Set<String>> graph = gen.analyzeJavaSource(src, CLASS_PREFIX);
+
+        Set<String> testCallees = null;
+        for (Map.Entry<String, Set<String>> e : graph.entrySet()) {
+            if (e.getKey().contains(".test(")) { testCallees = e.getValue(); break; }
+        }
+        assertNotNull(testCallees, "test() 方法节点应存在");
+        String allCallees = String.join("\n", testCallees);
+
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".builder()Lcom/example/test/Demo$Result$ResultBuilder;")),
+                "builder() 应解析为嵌套 Builder 类型，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".build()Lcom/example/test/Demo$Result;")),
+                "Builder.build() 应回到宿主类型，实际: " + allCallees);
+        assertTrue(testCallees.stream().anyMatch(c -> c.contains(".sink(Lcom/example/test/Demo$Result;)")),
+                "sink(builder().build()) 应推断为 Result，实际: " + allCallees);
     }
 }

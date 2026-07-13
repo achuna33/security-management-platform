@@ -236,12 +236,10 @@ public final class CallChainSignatureUtils {
         if (paramsPart.startsWith("L") || paramsPart.indexOf('/') >= 0 || paramsPart.length() == 1) {
             return parseJvmParameterDescriptors(paramsPart);
         }
-        String[] params = paramsPart.split(",");
-        for (String param : params) {
-            param = param.trim();
-            int spaceIndex = param.indexOf(' ');
-            if (spaceIndex != -1) {
-                paramTypes.add(param.substring(0, spaceIndex).trim());
+        for (String param : splitSourceParameters(paramsPart)) {
+            String type = extractSourceParameterType(param);
+            if (type != null && !type.isEmpty()) {
+                paramTypes.add(type);
             }
         }
         return paramTypes;
@@ -378,6 +376,184 @@ public final class CallChainSignatureUtils {
         return sb.toString();
     }
 
+    private static List<String> splitSourceParameters(String paramsPart) {
+        List<String> params = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int angleDepth = 0;
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        int braceDepth = 0;
+        for (int i = 0; i < paramsPart.length(); i++) {
+            char c = paramsPart.charAt(i);
+            switch (c) {
+                case '<':
+                    angleDepth++;
+                    break;
+                case '>':
+                    if (angleDepth > 0) {
+                        angleDepth--;
+                    }
+                    break;
+                case '(':
+                    parenDepth++;
+                    break;
+                case ')':
+                    if (parenDepth > 0) {
+                        parenDepth--;
+                    }
+                    break;
+                case '[':
+                    bracketDepth++;
+                    break;
+                case ']':
+                    if (bracketDepth > 0) {
+                        bracketDepth--;
+                    }
+                    break;
+                case '{':
+                    braceDepth++;
+                    break;
+                case '}':
+                    if (braceDepth > 0) {
+                        braceDepth--;
+                    }
+                    break;
+                case ',':
+                    if (angleDepth == 0 && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
+                        String segment = current.toString().trim();
+                        if (!segment.isEmpty()) {
+                            params.add(segment);
+                        }
+                        current.setLength(0);
+                        continue;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            current.append(c);
+        }
+        String tail = current.toString().trim();
+        if (!tail.isEmpty()) {
+            params.add(tail);
+        }
+        return params;
+    }
+
+    private static String extractSourceParameterType(String parameter) {
+        if (parameter == null) {
+            return null;
+        }
+        String param = stripLeadingAnnotationsAndModifiers(parameter.trim());
+        if (param.isEmpty()) {
+            return null;
+        }
+        int split = findLastTopLevelWhitespace(param);
+        if (split < 0) {
+            return param;
+        }
+        return param.substring(0, split).trim();
+    }
+
+    private static String stripLeadingAnnotationsAndModifiers(String parameter) {
+        String value = parameter;
+        boolean changed;
+        do {
+            changed = false;
+            value = value.trim();
+            if (value.startsWith("@")) {
+                int next = consumeLeadingAnnotation(value, 0);
+                if (next > 0) {
+                    value = value.substring(next);
+                    changed = true;
+                    continue;
+                }
+            }
+            for (String modifier : new String[] {"final"}) {
+                if (value.startsWith(modifier) && isBoundary(value, modifier.length())) {
+                    value = value.substring(modifier.length());
+                    changed = true;
+                    break;
+                }
+            }
+        } while (changed);
+        return value.trim();
+    }
+
+    private static int consumeLeadingAnnotation(String value, int offset) {
+        int i = offset + 1;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            if (Character.isJavaIdentifierPart(c) || c == '.' || c == '$') {
+                i++;
+                continue;
+            }
+            break;
+        }
+        if (i < value.length() && value.charAt(i) == '(') {
+            int depth = 1;
+            i++;
+            while (i < value.length() && depth > 0) {
+                char c = value.charAt(i);
+                if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    depth--;
+                }
+                i++;
+            }
+        }
+        return i;
+    }
+
+    private static boolean isBoundary(String value, int index) {
+        return index >= value.length() || Character.isWhitespace(value.charAt(index));
+    }
+
+    private static int findLastTopLevelWhitespace(String value) {
+        int angleDepth = 0;
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        for (int i = value.length() - 1; i >= 0; i--) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '>':
+                    angleDepth++;
+                    break;
+                case '<':
+                    if (angleDepth > 0) {
+                        angleDepth--;
+                    }
+                    break;
+                case ')':
+                    parenDepth++;
+                    break;
+                case '(':
+                    if (parenDepth > 0) {
+                        parenDepth--;
+                    }
+                    break;
+                case ']':
+                    bracketDepth++;
+                    break;
+                case '[':
+                    if (bracketDepth > 0) {
+                        bracketDepth--;
+                    }
+                    break;
+                default:
+                    if (Character.isWhitespace(c)
+                            && angleDepth == 0
+                            && parenDepth == 0
+                            && bracketDepth == 0) {
+                        return i;
+                    }
+                    break;
+            }
+        }
+        return -1;
+    }
+
     private static int findMatchingCloseParen(String s, int open) {
         int depth = 0;
         for (int i = open; i < s.length(); i++) {
@@ -481,6 +657,28 @@ public final class CallChainSignatureUtils {
                 return "java.lang.Boolean";
             case "Object":
                 return "java.lang.Object";
+            case "List":
+                return "java.util.List";
+            case "ArrayList":
+                return "java.util.ArrayList";
+            case "LinkedList":
+                return "java.util.LinkedList";
+            case "Set":
+                return "java.util.Set";
+            case "HashSet":
+                return "java.util.HashSet";
+            case "LinkedHashSet":
+                return "java.util.LinkedHashSet";
+            case "Map":
+                return "java.util.Map";
+            case "HashMap":
+                return "java.util.HashMap";
+            case "LinkedHashMap":
+                return "java.util.LinkedHashMap";
+            case "Collection":
+                return "java.util.Collection";
+            case "Optional":
+                return "java.util.Optional";
             case "MultipartFile":
                 return "org.springframework.web.multipart.MultipartFile";
             case "HttpServletRequest":

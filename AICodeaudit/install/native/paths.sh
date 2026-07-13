@@ -8,17 +8,17 @@ native_root_dir() {
 
 # RELEASE_LAYOUT=1：打包安装（含 backend/code-audit-backend.jar、config/）
 # RELEASE_LAYOUT=0：源码仓库（含 backend/src/）
+# 两种布局的可维护配置均在仓库/安装包根目录 config/（不打进 JAR）
 detect_install_layout() {
   ROOT_DIR="$(native_root_dir)"
+  CONFIG_DIR="$ROOT_DIR/config"
   if [ -f "$ROOT_DIR/backend/code-audit-backend.jar" ]; then
     RELEASE_LAYOUT=1
-    CONFIG_DIR="$ROOT_DIR/config"
     JAR_PATH="$ROOT_DIR/backend/code-audit-backend.jar"
     FRONTEND_DIR="$ROOT_DIR/frontend"
     DOCS_DIR="$ROOT_DIR/docs"
   else
     RELEASE_LAYOUT=0
-    CONFIG_DIR="$ROOT_DIR/backend/src/main/resources"
     JAR_PATH=""
     FRONTEND_DIR="$ROOT_DIR/frontend"
     DOCS_DIR="$ROOT_DIR/docs"
@@ -31,8 +31,8 @@ config_example_file() {
     echo "$CONFIG_DIR/application.properties.example"
     return 0
   fi
-  if [ -f "$ROOT_DIR/config/application.properties.example" ]; then
-    echo "$ROOT_DIR/config/application.properties.example"
+  if [ -f "$ROOT_DIR/backend/src/main/resources/application.properties.example" ]; then
+    echo "$ROOT_DIR/backend/src/main/resources/application.properties.example"
     return 0
   fi
   return 1

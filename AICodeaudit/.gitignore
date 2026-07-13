@@ -18,6 +18,12 @@ install/native/.mysql-install.env
 install/native/.neo4j-install.env
 **/application-*.local.properties
 
+# Dify 运行时生成的项目/系统 DSL（外置 config/dify-dsl/，勿提交）
+config/dify-dsl/**
+!config/dify-dsl/.gitkeep
+**/AI代码审计应用.project-*.yml
+**/AI代码审计应用.system-*.yml
+
 # License 私钥与客户授权文件
 tools/license-generator/keys/private.pem
 **/license-generator/keys/private.pem

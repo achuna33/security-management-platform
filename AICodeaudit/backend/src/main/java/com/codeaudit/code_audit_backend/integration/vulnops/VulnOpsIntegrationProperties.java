@@ -12,13 +12,14 @@ import javax.annotation.PostConstruct;
 @ConfigurationProperties(prefix = "vuln-ops")
 public class VulnOpsIntegrationProperties {
 
-    /** Vuln-ops API base URL, e.g. http://127.0.0.1:8881 */
-    private String apiBaseUrl = "http://127.0.0.1:8881";
+    /** Vuln-ops API base URL；运行时以系统设置（system_settings）为准 */
+    private String apiBaseUrl = "";
 
     /** Shared integration token (X-Integration-Token); empty uses built-in default */
     private String syncToken = "";
 
-    private boolean enabled = true;
+    /** 默认关闭，需在「系统设置 → 漏洞运营集成」启用并填写地址 */
+    private boolean enabled = false;
 
     /** Push system档案 to vuln-ops after create/update */
     private boolean autoSyncOnChange = true;

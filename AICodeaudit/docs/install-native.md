@@ -66,7 +66,7 @@ CREATE DATABASE IF NOT EXISTS aicodeaudit
 sh install/native/setup-local.sh
 ```
 
-编辑 `backend/src/main/resources/application-local.properties`（勿提交 Git）：
+编辑 `config/application-local.properties`（勿提交 Git，不打进 JAR）：
 
 ```properties
 spring.datasource.password=你的MySQL密码

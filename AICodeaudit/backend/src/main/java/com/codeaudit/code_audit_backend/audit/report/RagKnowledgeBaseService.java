@@ -23,6 +23,7 @@ import com.codeaudit.code_audit_backend.service.AiAuditRuntimeCacheService;
 import com.codeaudit.code_audit_backend.service.DifyWorkflowSyncService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.utils.DifyDslPaths;
 import com.codeaudit.code_audit_backend.utils.FileSystemUtils;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import com.codeaudit.code_audit_backend.utils.RepoRootResolver;
@@ -862,14 +863,20 @@ public class RagKnowledgeBaseService {
     }
 
     private void deleteProjectDslFile(Long projectId) {
+        if (projectId == null) {
+            return;
+        }
         try {
-            Path dslPath = RepoRootResolver.resolveRepoRoot()
+            Path dslPath = DifyDslPaths.projectDslPath(projectId);
+            FileSystemUtils.deleteRecursively(dslPath);
+            // 兼容历史：曾误写在 resources 下的副本
+            Path legacy = RepoRootResolver.resolveRepoRoot()
                     .resolve("backend")
                     .resolve("src")
                     .resolve("main")
                     .resolve("resources")
                     .resolve("AI代码审计应用.project-" + projectId + ".yml");
-            FileSystemUtils.deleteRecursively(dslPath);
+            FileSystemUtils.deleteRecursively(legacy);
         } catch (Exception e) {
             log.warn("[RAG] 删除项目 DSL 文件失败 projectId={}: {}", projectId, e.getMessage());
         }

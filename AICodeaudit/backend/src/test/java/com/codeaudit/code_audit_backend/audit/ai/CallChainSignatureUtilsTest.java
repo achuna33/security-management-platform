@@ -69,6 +69,26 @@ class CallChainSignatureUtilsTest {
         assertEquals("org.springframework.web.multipart.MultipartFile", types.get(0));
     }
 
+    @Test
+    void parseParameterTypesFromSignature_keepsGenericMapWithAnnotation() {
+        List<String> types = CallChainSignatureUtils.parseParameterTypesFromSignature(
+                "public ResponseEntity<Map<String, Object>> ping(@RequestBody Map<String, String> request)");
+        assertEquals(Collections.singletonList("Map<String, String>"), types);
+    }
+
+    @Test
+    void generateFullJvmKey_erasesGenericMapToJavaUtilMap() {
+        String key = CallChainSignatureUtils.generateFullJvmKey(
+                "com.madrabbit.controller.challenge.rce.CmdInjectController",
+                "ping",
+                Collections.singletonList("Map<String, String>"),
+                "org.springframework.http.ResponseEntity<java.util.Map<java.lang.String, java.lang.Object>>");
+        assertEquals(
+                "com.madrabbit.controller.challenge.rce.CmdInjectController"
+                        + ".ping(Ljava/util/Map;)Lorg/springframework/http/ResponseEntity;",
+                key);
+    }
+
     // ---- 同包类型参数场景（核心修复验证）----
 
     /**

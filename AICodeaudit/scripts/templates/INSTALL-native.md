@@ -9,28 +9,33 @@
 - 内存建议 **≥ 8GB**（含 Dify 全栈）
 - 首次全装约 **15–30 分钟**
 
-## 一键安装
+## 一键启动（推荐）
 
 1. 解压本包到目标目录。
-2. 运行安装向导：
+2. 执行：
 
    ```bash
-   sudo sh install/native/install.sh
+   chmod +x 一键启动.sh
+   sudo ./一键启动.sh
    ```
 
-   向导依次完成：运行环境 → Dify → MySQL/Neo4j → 本地配置 → 启动与验证。
+   未安装时自动跑安装向导（运行环境 → Dify → MySQL/Neo4j → 配置 → 启动）；已安装则直接启动。
+
+   包内若含 `third-party/dify-offline-*.tar.gz`，Dify **离线优先**，无需访问 GitHub。
 
 3. 安装成功后：
 
    - 访问 **http://127.0.0.1:8081/**
    - Dify API：**http://127.0.0.1:5001**
 
+也可：`sudo sh install/native/install.sh` / `./install.sh`。
+
 ## 服务管理
 
 ```bash
+./start.sh
 sh install/native/status-native.sh
 sh install/native/stop-native.sh
-sh install/native/start-native.sh
 ```
 
 ## 环境检查

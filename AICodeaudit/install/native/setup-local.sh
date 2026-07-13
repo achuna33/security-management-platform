@@ -62,11 +62,7 @@ mkdir -p "$CONFIG_DIR"
 
 if [ -z "$EXAMPLE" ] || [ ! -f "$EXAMPLE" ]; then
   echo "[ERR] 缺少配置模板 application.properties.example" >&2
-  if [ "$RELEASE_LAYOUT" -eq 1 ]; then
-    echo "[ERR] 打包安装包应在: $ROOT_DIR/config/application.properties.example" >&2
-  else
-    echo "[ERR] 源码仓库应在: $ROOT_DIR/backend/src/main/resources/application.properties.example" >&2
-  fi
+  echo "[ERR] 期望路径: $ROOT_DIR/config/application.properties.example" >&2
   exit 1
 fi
 

@@ -76,7 +76,7 @@ start_backend() {
       --server.port="$BACKEND_PORT" \
       -Dapp.logs.directory="$backend_logs_dir" \
       -Dlogging.file.path="$backend_logs_dir" \
-      --spring.config.additional-location="file:${LOCAL_CFG}" \
+      --spring.config.additional-location="optional:file:${CONFIG_DIR}/" \
       >>"$LOG_DIR/backend.log" 2>&1 &
     echo $! >"$PID_DIR/backend.pid"
   )

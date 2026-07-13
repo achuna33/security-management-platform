@@ -176,6 +176,20 @@
 	</dependencies>
 
 	<build>
+		<!-- 私密/可维护配置外置到仓库根 config/，禁止打进 JAR -->
+		<resources>
+			<resource>
+				<directory>src/main/resources</directory>
+				<excludes>
+					<exclude>application-local.properties</exclude>
+					<exclude>application.properties.example</exclude>
+					<exclude>application-*.local.properties</exclude>
+					<!-- Dify 运行时项目/系统 DSL，禁止打进 JAR -->
+					<exclude>AI代码审计应用.project-*.yml</exclude>
+					<exclude>AI代码审计应用.system-*.yml</exclude>
+				</excludes>
+			</resource>
+		</resources>
 		<plugins>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
@@ -225,6 +239,10 @@
 							<artifactId>lombok</artifactId>
 						</exclude>
 					</excludes>
+					<!-- 本机 mvn spring-boot:run：从仓库根 config/ 加载外置配置 -->
+					<arguments>
+						<argument>--spring.config.additional-location=optional:file:${project.basedir}/../config/</argument>
+					</arguments>
 				</configuration>
 			</plugin>
 		</plugins>

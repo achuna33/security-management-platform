@@ -158,12 +158,118 @@ warn_dify_env_missing_keys() {
   fi
 }
 
+# 离线优先：third-party/dify-offline-<ver>.tar.gz 或已解压目录
+find_dify_offline_dir() {
+  ver="$1"
+  for d in \
+    "$ROOT_DIR/dify" \
+    "$ROOT_DIR/dify-offline-${ver}" \
+    "$ROOT_DIR/../dify" \
+    "$ROOT_DIR/../dify-offline-${ver}" \
+    "$ROOT_DIR/third-party/dify" \
+    "$ROOT_DIR/third-party/dify-offline-${ver}"
+  do
+    if [ -d "$d/docker" ] || [ -d "$d/api" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_dify_offline_tarball() {
+  ver="$1"
+  for f in \
+    "$ROOT_DIR/dify-offline-${ver}.tar.gz" \
+    "$ROOT_DIR/../dify-offline-${ver}.tar.gz" \
+    "$ROOT_DIR/third-party/dify-offline-${ver}.tar.gz" \
+    "$ROOT_DIR/third-party/dify-offline-"*.tar.gz \
+    "$ROOT_DIR/dify-offline-"*.tar.gz \
+    "$ROOT_DIR/../dify-offline-"*.tar.gz
+  do
+    if [ -f "$f" ]; then
+      printf '%s\n' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+extract_dify_offline_tarball() {
+  tarball="$1"
+  dest="$2"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/dify-offline.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  printf '[INFO] 解压 Dify 离线包: %s\n' "$tarball"
+  tar -xzf "$tarball" -C "$tmp"
+  src="$(find "$tmp" -maxdepth 3 -type d -name docker 2>/dev/null | head -n1 | sed 's|/docker$||')"
+  if [ -z "$src" ] || [ ! -d "$src" ]; then
+    src="$(find "$tmp" -maxdepth 3 -type d -name api 2>/dev/null | head -n1 | sed 's|/api$||')"
+  fi
+  if [ -z "$src" ] || { [ ! -d "$src/docker" ] && [ ! -d "$src/api" ]; }; then
+    echo "[ERR] 离线包内未找到有效 Dify 目录（需含 docker/ 或 api/）" >&2
+    rm -rf "$tmp"
+    trap - EXIT
+    return 1
+  fi
+  mkdir -p "$(dirname "$dest")"
+  if [ -e "$dest" ]; then
+    rm -rf "$dest"
+  fi
+  mv "$src" "$dest"
+  rm -rf "$tmp"
+  trap - EXIT
+  printf '[INFO] 已从离线包安装 Dify -> %s\n' "$dest"
+  return 0
+}
+
+install_dify_from_offline() {
+  version="$1"
+  install_dir="$2"
+
+  # 目标已就绪
+  if [ -d "${install_dir}/docker" ] || [ -d "${install_dir}/api" ]; then
+    printf '[INFO] Dify 目录已存在: %s\n' "$install_dir"
+    return 0
+  fi
+
+  offline_dir="$(find_dify_offline_dir "$version" || true)"
+  if [ -n "${offline_dir:-}" ]; then
+    if [ "$offline_dir" = "$install_dir" ]; then
+      printf '[INFO] 使用已有 Dify 目录: %s\n' "$install_dir"
+      return 0
+    fi
+    printf '[INFO] 使用离线 Dify 目录: %s -> %s\n' "$offline_dir" "$install_dir"
+    mkdir -p "$(dirname "$install_dir")"
+    cp -R "$offline_dir" "$install_dir"
+    return 0
+  fi
+
+  offline_tar="$(find_dify_offline_tarball "$version" || true)"
+  if [ -n "${offline_tar:-}" ] && [ -f "$offline_tar" ]; then
+    extract_dify_offline_tarball "$offline_tar" "$install_dir" || return 1
+    return 0
+  fi
+
+  return 1
+}
+
 sync_official_dify_repo() {
   version="$1"
   install_dir="$2"
 
+  # 离线优先（发布包内 third-party/dify-offline-*.tar.gz）
+  if install_dify_from_offline "$version" "$install_dir"; then
+    return 0
+  fi
+
   if [ ! -d "${install_dir}/.git" ]; then
-    printf '[INFO] 克隆官方 Dify %s -> %s\n' "$version" "$install_dir"
+    if ! command -v git >/dev/null 2>&1; then
+      echo "[ERR] 未找到离线包 third-party/dify-offline-${version}.tar.gz，且本机无 git" >&2
+      return 1
+    fi
+    printf '[INFO] 未找到离线包，克隆官方 Dify %s -> %s\n' "$version" "$install_dir"
     git clone --depth 1 --branch "$version" "$DIFY_REPO_URL" "$install_dir"
     return $?
   fi
@@ -193,11 +299,6 @@ ensure_official_dify() {
 
   install_dir="$(dify_normalize_path "$install_dir_rel")"
   docker_dir="${install_dir}/docker"
-
-  if ! command -v git >/dev/null 2>&1; then
-    echo "[ERR] 需要 git 以拉取官方 Dify" >&2
-    return 1
-  fi
 
   sync_official_dify_repo "$version" "$install_dir" || return 1
 

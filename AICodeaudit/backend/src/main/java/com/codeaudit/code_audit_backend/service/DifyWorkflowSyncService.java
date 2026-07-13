@@ -9,6 +9,7 @@ import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.SystemRepository;
+import com.codeaudit.code_audit_backend.utils.DifyDslPaths;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -25,7 +26,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.*;
 
 @Service
@@ -34,7 +34,7 @@ import java.util.*;
 public class DifyWorkflowSyncService {
 
     public static final String KEY_DIFY_DSL_APP_ID = "DIFY_DSL_APP_ID";
-    public static final String DEFAULT_DSL_RELATIVE_PATH = "src/main/resources/AI代码审计应用.yml";
+    public static final String DEFAULT_DSL_RELATIVE_PATH = DifyDslPaths.DEFAULT_DSL_RELATIVE_PATH;
 
     private final EnvVariableRepository envRepo;
     private final ProjectRepository projectRepository;
@@ -205,7 +205,7 @@ public class DifyWorkflowSyncService {
                 return result;
             }
 
-            Path projectDslPath = dslPath.getParent().resolve("AI代码审计应用.project-" + projectId + ".yml");
+            Path projectDslPath = DifyDslPaths.projectDslPath(projectId);
             DumperOptions options = new DumperOptions();
             options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
             options.setPrettyFlow(true);
@@ -324,7 +324,7 @@ public class DifyWorkflowSyncService {
                 return result;
             }
 
-            Path projectDslPath = dslPath.getParent().resolve("AI代码审计应用.project-" + projectId + ".yml");
+            Path projectDslPath = DifyDslPaths.projectDslPath(projectId);
             DumperOptions options = new DumperOptions();
             options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
             options.setPrettyFlow(true);
@@ -1203,16 +1203,7 @@ public class DifyWorkflowSyncService {
     }
 
     private Path locateDslFile() {
-        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath();
-        List<Path> candidates = Arrays.asList(
-                cwd.resolve(DEFAULT_DSL_RELATIVE_PATH),
-                cwd.resolve("../" + DEFAULT_DSL_RELATIVE_PATH),
-                cwd.resolve("../../" + DEFAULT_DSL_RELATIVE_PATH)
-        );
-        for (Path p : candidates) {
-            if (Files.exists(p) && Files.isRegularFile(p)) return p.normalize();
-        }
-        return null;
+        return DifyDslPaths.locateSourceDslFile();
     }
 
     private String readFileAsString(Path path) throws Exception {

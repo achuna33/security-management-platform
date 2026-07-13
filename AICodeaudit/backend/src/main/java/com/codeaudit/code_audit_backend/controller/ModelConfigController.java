@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.utils.DifyDslPaths;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -42,8 +43,8 @@ public class ModelConfigController {
     static final String KEY_DIFY_USERNAME  = "Dify_UserName";
     static final String KEY_DIFY_EMAIL     = "Dify_Email";
     static final String KEY_DIFY_PASSWORD  = "Dify_Password";
-    static final String DEFAULT_DSL_RELATIVE_PATH = "src/main/resources/AI代码审计应用.yml";
-    static final String DEFAULT_DSL_TEMPLATE_RELATIVE_PATH = "src/main/resources/AI代码审计应用.template.yml";
+    static final String DEFAULT_DSL_RELATIVE_PATH = DifyDslPaths.DEFAULT_DSL_RELATIVE_PATH;
+    static final String DEFAULT_DSL_TEMPLATE_RELATIVE_PATH = DifyDslPaths.DEFAULT_DSL_TEMPLATE_RELATIVE_PATH;
     static final String PH_AUDIT_LLM_MODEL = "${AUDIT_LLM_MODEL}";
     static final String PH_AUDIT_LLM_PROVIDER = "${AUDIT_LLM_PROVIDER}";
     static final String PH_RAG_LLM_MODEL = "${RAG_LLM_MODEL}";
@@ -696,29 +697,11 @@ public class ModelConfigController {
     }
 
     private Path locateDslFile() {
-        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath();
-        List<Path> candidates = Arrays.asList(
-                cwd.resolve(DEFAULT_DSL_RELATIVE_PATH),
-                cwd.resolve("../" + DEFAULT_DSL_RELATIVE_PATH),
-                cwd.resolve("../../" + DEFAULT_DSL_RELATIVE_PATH)
-        );
-        for (Path p : candidates) {
-            if (Files.exists(p) && Files.isRegularFile(p)) return p.normalize();
-        }
-        return null;
+        return DifyDslPaths.locateSourceDslFile();
     }
 
     private Path locateDslTemplateFile() {
-        Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath();
-        List<Path> candidates = Arrays.asList(
-                cwd.resolve(DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
-                cwd.resolve("../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
-                cwd.resolve("../../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH)
-        );
-        for (Path p : candidates) {
-            if (Files.exists(p) && Files.isRegularFile(p)) return p.normalize();
-        }
-        return null;
+        return DifyDslPaths.locateSourceTemplateFile();
     }
 
     private String readBody(InputStream inputStream) {

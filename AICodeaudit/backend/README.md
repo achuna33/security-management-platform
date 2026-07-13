@@ -85,8 +85,8 @@ backend/
    ```
 
 2. **配置数据库**
-   - 创建MySQL数据库
-   - 修改 `application.properties` 中的数据库配置
+   - 创建 MySQL / Neo4j
+   - 复制 `../config/application.properties.example` 为 `../config/application-local.properties` 并填写密码（该文件不打进 JAR）
 
 3. **构建项目**
    ```bash
@@ -106,19 +106,15 @@ backend/
 
 ### 数据库配置
 
-在 `application.properties` 文件中配置：
+环境默认值在 `application.properties`（本机）；Docker 用 `application-docker.properties`。密码与可维护覆盖写在仓库根 `config/application-local.properties`：
 
 ```properties
-# MySQL配置
-spring.datasource.url=jdbc:mysql://localhost:3306/code_audit?useUnicode=true&characterEncoding=utf-8&useSSL=false
-spring.datasource.username=root
-spring.datasource.password=123456
-
-# Neo4j配置
-spring.neo4j.uri=bolt://localhost:7687
-spring.neo4j.authentication.username=neo4j
-spring.neo4j.authentication.password=123456
+# MySQL / Neo4j 密码（必填）
+spring.datasource.password=your_mysql_password
+spring.neo4j.authentication.password=your_neo4j_password
 ```
+
+也可在该文件中覆盖 `spring.datasource.url`、`spring.neo4j.uri` 等，无需重新打包 JAR。
 
 ### 环境变量配置
 
@@ -235,8 +231,11 @@ docker compose up -d --build
 
 ### 首次部署
 
-1. 浏览器访问 `/license`，上传 `.lic`（无需登录）
-2. 授权生效后访问 `/login`，使用超级管理员账号登录
+1. 浏览器访问 `/setup/database`，确认（或修改）MySQL / Neo4j 账号密码并测试连通性
+2. 保存后访问 `/license`，上传 `.lic`（无需登录）
+3. 授权生效后访问 `/login`，使用超级管理员账号登录
+
+> 存量已授权环境会自动跳过配库页；全新安装在未标记 `install.setup.completed` 时会优先进入配库页。
 
 ### 签发授权（厂商）
 
