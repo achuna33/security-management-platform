@@ -20,172 +20,58 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        // Keep vendor splits coarse. Fine-grained antd/rc chunking previously
+        // created circular imports (react-vendor <-> antd-*), which breaks
+        // production/preview with: Cannot read properties of undefined (reading 'createContext').
         manualChunks(id) {
           if (!id.includes('node_modules')) {
             return;
           }
 
           if (matchesAny(id, [
-            '/react/',
-            '/react-dom/',
-            '/react-router/',
-            '/react-router-dom/',
-            '/scheduler/',
+            '/node_modules/react/',
+            '/node_modules/react-dom/',
+            '/node_modules/react-router/',
+            '/node_modules/react-router-dom/',
+            '/node_modules/scheduler/',
           ])) {
             return 'react-vendor';
           }
 
           if (matchesAny(id, [
-            '/@ant-design/icons/',
-            '/@ant-design/icons-svg/',
-          ])) {
-            return 'antd-icons-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/recharts/',
-            '/victory-vendor/',
-            '/d3-',
-            '/internmap/',
+            '/node_modules/recharts/',
+            '/node_modules/victory-vendor/',
+            '/node_modules/d3-',
+            '/node_modules/internmap/',
           ])) {
             return 'charts-vendor';
           }
 
           if (matchesAny(id, [
-            '/@codemirror/',
-            '/codemirror/',
+            '/node_modules/@codemirror/',
+            '/node_modules/codemirror/',
           ])) {
             return 'codemirror-vendor';
           }
 
           if (matchesAny(id, [
-            '/react-markdown/',
-            '/remark-',
-            '/rehype-',
-            '/micromark',
-            '/mdast-',
-            '/hast-',
-            '/unist-',
-            '/vfile',
-            '/bail/',
-            '/decode-named-character-reference/',
-            '/character-entities',
-            '/property-information/',
-            '/space-separated-tokens/',
-            '/comma-separated-tokens/',
+            '/node_modules/@uiw/',
+            '/node_modules/react-markdown/',
+            '/node_modules/remark-',
+            '/node_modules/rehype-',
+            '/node_modules/micromark',
           ])) {
-            return 'markdown-render-vendor';
+            return 'markdown-vendor';
           }
 
           if (matchesAny(id, [
-            '/@uiw/',
+            '/node_modules/antd/',
+            '/node_modules/@ant-design/',
+            '/node_modules/@rc-component/',
+            '/node_modules/rc-',
+            '/node_modules/dayjs/',
           ])) {
-            return 'md-editor-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/table/',
-            '/antd/es/pagination/',
-            '/rc-table/',
-            '/rc-pagination/',
-            '/rc-virtual-list/',
-            '/@rc-component/table/',
-          ])) {
-            return 'antd-table-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/form/',
-            '/antd/es/modal/',
-            '/antd/es/upload/',
-            '/antd/es/drawer/',
-            '/rc-field-form/',
-            '/rc-dialog/',
-            '/rc-upload/',
-            '/rc-motion/',
-          ])) {
-            return 'antd-form-modal-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/date-picker/',
-            '/antd/es/calendar/',
-            '/antd/es/time-picker/',
-            '/rc-picker/',
-            '/dayjs/',
-          ])) {
-            return 'antd-date-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/select/',
-            '/antd/es/tree/',
-            '/antd/es/tree-select/',
-            '/antd/es/cascader/',
-            '/antd/es/menu/',
-            '/rc-select/',
-            '/rc-tree/',
-            '/rc-tree-select/',
-            '/rc-cascader/',
-            '/rc-menu/',
-            '/rc-overflow/',
-          ])) {
-            return 'antd-select-tree-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/config-provider/',
-            '/antd/es/theme/',
-            '/antd/es/app/',
-            '/antd/es/layout/',
-            '/antd/es/typography/',
-            '/antd/es/card/',
-            '/antd/es/space/',
-            '/antd/es/grid/',
-            '/antd/es/divider/',
-          ])) {
-            return 'antd-shell-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/es/button/',
-            '/antd/es/input/',
-            '/antd/es/checkbox/',
-            '/antd/es/tabs/',
-            '/antd/es/badge/',
-            '/antd/es/tag/',
-            '/antd/es/avatar/',
-            '/antd/es/image/',
-            '/antd/es/list/',
-            '/antd/es/descriptions/',
-            '/antd/es/timeline/',
-            '/antd/es/collapse/',
-            '/antd/es/empty/',
-            '/antd/es/result/',
-            '/antd/es/alert/',
-            '/antd/es/spin/',
-            '/antd/es/dropdown/',
-            '/antd/es/tooltip/',
-            '/antd/es/popconfirm/',
-            '/rc-trigger/',
-            '/rc-tooltip/',
-            '/rc-dropdown/',
-            '/rc-collapse/',
-            '/rc-image/',
-            '/rc-textarea/',
-            '/@rc-component/trigger/',
-            '/@rc-component/portal/',
-          ])) {
-            return 'antd-basic-vendor';
-          }
-
-          if (matchesAny(id, [
-            '/antd/',
-            '/@ant-design/',
-            '/@rc-component/',
-            '/rc-',
-          ])) {
-            return 'antd-core-vendor';
+            return 'antd-vendor';
           }
         },
       },
