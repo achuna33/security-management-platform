@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Card,
@@ -45,10 +45,27 @@ import { getRiskTagStyle, getTypeTagStyle } from '../themes/riskStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
-import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
+import {
+  countDefectsForTypeGroup,
+  formatVulnerabilityType,
+  getVulnerabilityTypeLabel,
+  matchesVulnerabilityTypeGroup,
+} from '../utils/vulnerabilityTypeDisplay';
+import {
+  countActiveDefectFilters,
+  EMPTY_DEFECT_FILTERS,
+  filterDefects,
+  type DefectFilterState,
+} from '../utils/defectFilters';
 import { get, put } from '../utils/api';
 import { extractAiAuditConclusion, hasAiAuditContent } from '../utils/aiAuditContent';
 import { buildDefectAuditUserQuestion } from '../utils/defectPanelHistory';
+import {
+  buildSourceCacheKey,
+  getCachedContentForClass,
+  getCachedSource,
+  setCachedSource,
+} from '../utils/sourceCodeCache';
 import VulnerabilityAiAuditDrawer from '../components/VulnerabilityAiAuditDrawer';
 import CodeAuditPage from './CodeAuditPage';
 import DefectAuditContent from './DefectAuditContent';
@@ -63,6 +80,8 @@ export type FetchSourceCodeOptions = {
   methodName?: string;
   calleeLogicalId?: string;
   primaryLine?: number;
+  /** 强制重新请求（跳过 LRU / 同 class 复用） */
+  forceRefresh?: boolean;
 };
 
 const DefectAudit: React.FC = () => {
@@ -74,6 +93,8 @@ const DefectAudit: React.FC = () => {
   const [activeTab, setActiveTab] = useState('all');
   const [defects, setDefects] = useState<any[]>([]);
   const [filteredDefects, setFilteredDefects] = useState<any[]>([]);
+  const [filters, setFilters] = useState<DefectFilterState>(EMPTY_DEFECT_FILTERS);
+  const [isFilterVisible, setIsFilterVisible] = useState(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [defectTypes, setDefectTypes] = useState<any[]>([{ value: 'all', label: '所有', count: 0 }]);
   const [totalDefects, setTotalDefects] = useState<number>(0);
@@ -88,12 +109,33 @@ const DefectAudit: React.FC = () => {
   const [sourceCode, setSourceCode] = useState<string>('');
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<any[]>([]);
   const [sastTypeMap, setSastTypeMap] = useState<Record<string, string>>({});
+  const [byTypeStats, setByTypeStats] = useState<Record<string, number>>({});
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
   const [auditingDefectId, setAuditingDefectId] = useState<number | null>(null);
   const [syncingDefectId, setSyncingDefectId] = useState<number | null>(null);
   const [refreshingDefectId, setRefreshingDefectId] = useState<number | null>(null);
   const [lastAuditIssue, setLastAuditIssue] = useState('');
   const auditingDefectIdRef = useRef<number | null>(null);
+  const loadedSourceRef = useRef<{ projectId: string; className: string; content: string } | null>(null);
+
+  const applySourceContent = useCallback(
+    (projectId: string, className: string, content: string) => {
+      const next = content || '暂无代码内容';
+      const loaded = loadedSourceRef.current;
+      if (
+        loaded &&
+        loaded.projectId === projectId &&
+        loaded.className === className &&
+        loaded.content === next
+      ) {
+        return false;
+      }
+      loadedSourceRef.current = { projectId, className, content: next };
+      setSourceCode(next);
+      return true;
+    },
+    []
+  );
 
   const fetchSourceCode = async (
     projectId: string,
@@ -102,7 +144,46 @@ const DefectAudit: React.FC = () => {
   ): Promise<number> => {
     const resolvedOptions: FetchSourceCodeOptions =
       typeof options === 'string' ? { methodName: options } : options ?? {};
+    const cacheKey = buildSourceCacheKey({
+      projectId,
+      className,
+      methodName: resolvedOptions.methodName,
+      calleeLogicalId: resolvedOptions.calleeLogicalId,
+    });
+
     try {
+      if (!resolvedOptions.forceRefresh) {
+        const exact = getCachedSource(cacheKey);
+        if (exact) {
+          applySourceContent(projectId, className, exact.content);
+          return exact.callSiteLine;
+        }
+
+        // 同 class 已加载：调用链跳转优先复用正文，只更新高亮
+        const loaded = loadedSourceRef.current;
+        if (loaded && loaded.projectId === projectId && loaded.className === className) {
+          // 无 calleeLogicalId 时可用前端按方法名定位次高亮，无需再拉整文件
+          if (!resolvedOptions.calleeLogicalId) {
+            return 0;
+          }
+          // 需要后端 callSiteLine：继续请求，但下方 apply 会跳过相同 content
+        }
+
+        const classCached = getCachedContentForClass(projectId, className);
+        if (classCached && !resolvedOptions.calleeLogicalId) {
+          applySourceContent(projectId, className, classCached.content);
+          setCachedSource(cacheKey, {
+            content: classCached.content,
+            callSiteLine: 0,
+          });
+          return 0;
+        }
+        if (classCached && resolvedOptions.calleeLogicalId) {
+          // 先展示缓存正文，后台补 callSiteLine
+          applySourceContent(projectId, className, classCached.content);
+        }
+      }
+
       let url = `/api/files/jar-file-content?projectId=${projectId}&className=${encodeURIComponent(className)}`;
       if (resolvedOptions.methodName) {
         url += `&methodName=${encodeURIComponent(resolvedOptions.methodName)}`;
@@ -119,17 +200,25 @@ const DefectAudit: React.FC = () => {
         throw new Error(`获取源代码失败，状态码: ${response.status}`);
       }
       const data = await response.json();
-      setSourceCode(data.content || '暂无代码内容');
+      const content = data.content || '暂无代码内容';
       const callSiteLine =
         typeof data.callSiteLine === 'number'
           ? data.callSiteLine
           : typeof data.callSiteLine === 'string'
             ? parseInt(data.callSiteLine, 10)
             : 0;
-      return callSiteLine > 0 ? callSiteLine : 0;
+      const normalizedCallSite = callSiteLine > 0 ? callSiteLine : 0;
+      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite });
+      // 同步一份无 method 维度的 class 级缓存，便于后续跳转复用正文
+      setCachedSource(
+        buildSourceCacheKey({ projectId, className }),
+        { content, callSiteLine: 0 }
+      );
+      applySourceContent(projectId, className, content);
+      return normalizedCallSite;
     } catch (error) {
       console.error('获取源代码失败:', error);
-      setSourceCode('获取源代码失败');
+      applySourceContent(projectId, className, '获取源代码失败');
       return 0;
     }
   };
@@ -191,7 +280,8 @@ const DefectAudit: React.FC = () => {
         risk: item.severity === 'CRITICAL' ? '高风险' :
               item.severity === 'HIGH' ? '高风险' :
               item.severity === 'MEDIUM' ? '中风险' : '低风险',
-        title: item.ruleName,
+        name: item.name,
+        title: item.ruleName || item.name,
         location: `${item.className}${item.methodName}:${item.lineNumber}`,
         status: item.status,
         className: item.className,
@@ -209,6 +299,9 @@ const DefectAudit: React.FC = () => {
         aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
         aiAuditModelRag: item.aiAuditModelRag,
         aiAuditModelRagProvider: item.aiAuditModelRagProvider,
+        findingId: item.findingId,
+        aiSuggestedStatus: item.aiSuggestedStatus,
+        diffStatus: item.diffStatus,
       }));
 
       // 更新总缺陷数量
@@ -221,20 +314,10 @@ const DefectAudit: React.FC = () => {
         });
       }
 
-      // 更新缺陷类型数量
-      const updatedDefectTypes = [
-        { value: 'all', label: '所有', count: data.total },
-        ...vulnerabilityTypes.map(type => ({
-          value: type.typeName,
-          label: getVulnerabilityTypeLabel(type.typeName),
-          count: data.byType[type.typeName] || 0
-        }))
-      ];
-      setDefectTypes(updatedDefectTypes);
+      setByTypeStats(data.byType || {});
 
       console.log('Total defects:', data.total);
       console.log('Defects by type:', data.byType);
-      console.log('Updated defect types:', updatedDefectTypes);
 
       setDefects(formattedDefects);
       setSelectedVulnerability((prev: any) => {
@@ -413,17 +496,71 @@ const DefectAudit: React.FC = () => {
     setLastAuditIssue('');
   }, [singleAuditRunning]);
 
-  // 过滤缺陷
-  useEffect(() => {
-    let result = [...defects];
+  // 过滤缺陷：高级筛选 + 类型分组（SQL_INJECTION 等引擎类型归入 injection 等子分类）
+  const advancedFilteredDefects = useMemo(
+    () => filterDefects(defects, filters),
+    [defects, filters]
+  );
 
-    // 按类型过滤
+  const activeFilterCount = useMemo(() => countActiveDefectFilters(filters), [filters]);
+
+  useEffect(() => {
+    let result = [...advancedFilteredDefects];
+
     if (activeTab !== 'all') {
-      result = result.filter(defect => defect.ruleType === activeTab);
+      result = result.filter((defect) =>
+        matchesVulnerabilityTypeGroup(defect.ruleType || defect.type, activeTab)
+      );
     }
 
     setFilteredDefects(result);
-  }, [activeTab, defects]);
+  }, [activeTab, advancedFilteredDefects]);
+
+  // 当前选中项被筛掉时清空选择，避免右侧仍展示无关漏洞
+  const selectedDefectId = selectedVulnerability?.id;
+  useEffect(() => {
+    if (selectedDefectId == null) return;
+    const stillVisible = advancedFilteredDefects.some(
+      (defect) => defect.id === selectedDefectId
+    );
+    if (!stillVisible) {
+      setSelectedVulnerability(null);
+      setRightTabKey('summary');
+    }
+  }, [advancedFilteredDefects, selectedDefectId]);
+
+  // 侧边栏子分类：字典类型 + 引擎细粒度类型汇总计数（随高级筛选变化）
+  useEffect(() => {
+    const hasAdvancedFilters = activeFilterCount > 0;
+    const sourceForCounts = hasAdvancedFilters ? advancedFilteredDefects : defects;
+    const filteredByType: Record<string, number> = {};
+    sourceForCounts.forEach((defect) => {
+      const key = String(defect.ruleType || defect.type || 'unknown');
+      filteredByType[key] = (filteredByType[key] || 0) + 1;
+    });
+    const scopedTotal = hasAdvancedFilters
+      ? advancedFilteredDefects.length
+      : totalDefects;
+
+    const updatedDefectTypes = [
+      { value: 'all', label: '所有', count: scopedTotal },
+      ...vulnerabilityTypes.map((type) => ({
+        value: type.typeName,
+        label: getVulnerabilityTypeLabel(type.typeName),
+        count: hasAdvancedFilters
+          ? countDefectsForTypeGroup(filteredByType, type.typeName)
+          : countDefectsForTypeGroup(byTypeStats, type.typeName),
+      })),
+    ];
+    setDefectTypes(updatedDefectTypes);
+  }, [
+    vulnerabilityTypes,
+    byTypeStats,
+    totalDefects,
+    advancedFilteredDefects,
+    defects,
+    activeFilterCount,
+  ]);
 
   // 组件加载时获取漏洞类型
   useEffect(() => {
@@ -638,7 +775,13 @@ const DefectAudit: React.FC = () => {
             codeCollapseKeys={codeCollapseKeys}
             setCodeCollapseKeys={setCodeCollapseKeys}
             defectTypes={defectTypes}
-            defects={defects}
+            defects={advancedFilteredDefects}
+            allDefects={defects}
+            filters={filters}
+            setFilters={setFilters}
+            isFilterVisible={isFilterVisible}
+            setIsFilterVisible={setIsFilterVisible}
+            activeFilterCount={activeFilterCount}
             setSelectedVulnerability={setSelectedVulnerability}
             setRightTabKey={setRightTabKey}
             fetchSourceCode={fetchSourceCode}

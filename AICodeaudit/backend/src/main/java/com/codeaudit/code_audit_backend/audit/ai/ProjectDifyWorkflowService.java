@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
@@ -8,6 +9,7 @@ import com.codeaudit.code_audit_backend.service.DifyWorkflowSyncService;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -28,6 +30,7 @@ public class ProjectDifyWorkflowService {
     private final ProjectRepository projectRepository;
     private final DifyWorkflowSyncService difyWorkflowSyncService;
     private final EnvVariableRepository envVariableRepository;
+    private final Environment environment;
 
     public boolean hasProjectApiKey(Long projectId) {
         if (projectId == null || projectId <= 0) {
@@ -103,12 +106,14 @@ public class ProjectDifyWorkflowService {
         if (projectId == null || projectId <= 0) {
             return null;
         }
-        if (hasProjectApiKey(projectId)) {
-            return null;
-        }
         Project project = projectRepository.findById(projectId).orElse(null);
         if (project == null) {
             return "项目不存在";
+        }
+        boolean hasApiKey = hasProjectApiKey(projectId);
+        boolean forceWorkflowSync = hasExplicitModelSelection(modelSnapshot);
+        if (hasApiKey && !forceWorkflowSync) {
+            return null;
         }
         Long systemId = project.getSystemId();
         if (systemId == null) {
@@ -122,13 +127,35 @@ public class ProjectDifyWorkflowService {
         }
         String datasetId = project.getRagDatasetId() == null ? "" : project.getRagDatasetId().trim();
         boolean bare = datasetId.isEmpty();
-        log.info("项目缺少 Dify API Key，开始{} projectId={}",
-                bare ? "创建无知识库工作流" : "同步含知识库工作流", projectId);
+        if (hasApiKey) {
+            log.info("项目已存在 Dify API Key，按本次所选模型重同步工作流 projectId={} bare={} auditModel={} auditProvider={} ragModel={} ragProvider={}",
+                    projectId,
+                    bare,
+                    modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null,
+                    modelSnapshot != null ? modelSnapshot.getLlmModelAuditProvider() : null,
+                    modelSnapshot != null ? modelSnapshot.getLlmModelRag() : null,
+                    modelSnapshot != null ? modelSnapshot.getLlmModelRagProvider() : null);
+        } else {
+            log.info("项目缺少 Dify API Key，开始{} projectId={}",
+                    bare ? "创建无知识库工作流" : "同步含知识库工作流", projectId);
+        }
 
         Map<String, Object> sync = bare
                 ? difyWorkflowSyncService.syncProjectBareDsl(projectId, systemId, modelSnapshot)
                 : difyWorkflowSyncService.syncProjectDatasetDsl(projectId, systemId, datasetId, modelSnapshot);
 
+        if (forceWorkflowSync) {
+            if (Boolean.TRUE.equals(sync.get("success"))) {
+                log.info("项目 Dify 工作流已按所选模型同步 projectId={} bare={}", projectId, bare);
+                return null;
+            }
+            Object msg = sync.get("message");
+            String detail = msg == null ? "" : String.valueOf(msg).trim();
+            if (detail.isEmpty()) {
+                detail = "按所选模型同步 Dify 工作流失败";
+            }
+            return detail;
+        }
         if (hasProjectApiKey(projectId)) {
             log.info("项目 Dify 工作流就绪 projectId={} bare={}", projectId, bare);
             return null;
@@ -142,6 +169,16 @@ public class ProjectDifyWorkflowService {
             detail = bare ? "无知识库工作流创建失败" : "Dify 工作流同步失败";
         }
         return detail;
+    }
+
+    private boolean hasExplicitModelSelection(HitDefectAuditModelSnapshot modelSnapshot) {
+        if (modelSnapshot == null) {
+            return false;
+        }
+        return StringUtils.hasText(modelSnapshot.getLlmModelAudit())
+                || StringUtils.hasText(modelSnapshot.getLlmModelAuditProvider())
+                || StringUtils.hasText(modelSnapshot.getLlmModelRag())
+                || StringUtils.hasText(modelSnapshot.getLlmModelRagProvider());
     }
 
     /**
@@ -194,11 +231,7 @@ public class ProjectDifyWorkflowService {
     }
 
     private String readEnvValue(String key, String defaultValue) {
-        EnvVariable env = envVariableRepository.findByVarName(key).orElse(null);
-        if (env != null && env.isEnabled() && env.getVarValue() != null && !env.getVarValue().trim().isEmpty()) {
-            return env.getVarValue().trim();
-        }
-        return defaultValue;
+        return DifyRuntimeConfig.readValue(environment, envVariableRepository, key, defaultValue);
     }
 
     private String firstNonBlank(String... values) {

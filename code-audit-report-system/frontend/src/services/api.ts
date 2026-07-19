@@ -640,7 +640,7 @@ export const templateApi = {
 };
 
 // 业务系统相关API
-// 业务线（部门）管理 API
+// 战队管理 API（原业务线）
 export const businessLineApi = {
   getAll: () => request('/business-lines'),
   getEnabledNames: () => request('/business-lines/names'),
@@ -734,7 +734,7 @@ export const systemApi = {
   },
 };
 
-/** 从「业务线（部门）管理」加载可选名称；extraLines 用于保留已分配但已停用的历史项 */
+/** 从「战队管理」加载可选名称；extraLines 用于保留已分配但已停用的历史项 */
 export async function fetchBusinessLineOptions(extraLines: string[] = []): Promise<string[]> {
   const normalize = (lines: string[]) =>
     [...new Set(lines.map((l) => (l || '').trim()).filter((l) => l.length > 0))];
@@ -746,7 +746,7 @@ export async function fetchBusinessLineOptions(extraLines: string[] = []): Promi
       names = selectable.map((bl) => bl.name);
     }
   } catch (e) {
-    console.warn('加载业务线（部门）选项失败', e);
+    console.warn('加载战队选项失败', e);
   }
 
   return normalize([...names, ...extraLines]).sort((a, b) => a.localeCompare(b, 'zh-CN'));

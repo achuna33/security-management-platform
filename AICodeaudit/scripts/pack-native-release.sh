@@ -59,8 +59,9 @@ chmod +x "$STAGING/install/native/neo4j/"*.sh 2>/dev/null || true
 
 sed "s/@VERSION@/${VERSION}/g" "$SCRIPT_DIR/templates/INSTALL-native.md" >"$STAGING/INSTALL.md"
 
-# Dify 离线包 + 一键启动
+# Dify / MySQL / Neo4j 离线包 + 一键启动
 release_copy_dify_offline "$ROOT_DIR" "$STAGING"
+release_copy_db_offline "$ROOT_DIR" "$STAGING"
 cp "$ROOT_DIR/one-click-start.sh" "$STAGING/"
 cp "$ROOT_DIR/one-click-start.sh" "$STAGING/一键启动.sh"
 chmod +x "$STAGING/one-click-start.sh" "$STAGING/一键启动.sh" 2>/dev/null || true

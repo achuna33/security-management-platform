@@ -20,6 +20,7 @@ import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.utils.MdcUtils;
 import com.codeaudit.code_audit_backend.utils.ProgressManager;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
 import com.codeaudit.code_audit_backend.utils.archive.NestedArchiveEntryReader;
 import com.codeaudit.code_audit_backend.utils.callgraph.AstInstructionCallGraphAlgorithm;
 import com.codeaudit.code_audit_backend.utils.callgraph.JavaParserCallGraphAlgorithm;
@@ -713,15 +714,9 @@ public class CallGraphParseService {
         if (value == null) {
             return;
         }
-        String dir = value.trim().replace('\\', '/');
-        while (dir.startsWith("/")) {
-            dir = dir.substring(1);
-        }
+        String dir = ArchiveBlacklistMatcher.normalizePrefix(value);
         if (dir.isEmpty()) {
             return;
-        }
-        if (!dir.endsWith("/")) {
-            dir += "/";
         }
         if (!blackList.contains(dir)) {
             blackList.add(dir);
@@ -737,14 +732,7 @@ public class CallGraphParseService {
                     if (!relativePath.endsWith(".class") && !relativePath.endsWith(".java")) {
                         return;
                     }
-                    boolean blacklisted = false;
-                    for (String prefix : blackList) {
-                        if (relativePath.startsWith(prefix)) {
-                            blacklisted = true;
-                            break;
-                        }
-                    }
-                    if (blacklisted) {
+                    if (ArchiveBlacklistMatcher.matches(relativePath, blackList)) {
                         log.debug("[黑名单] 跳过: {}", relativePath);
                         return;
                     }
@@ -785,14 +773,7 @@ public class CallGraphParseService {
                 if (!name.endsWith(".class") && !name.endsWith(".java")) {
                     continue;
                 }
-                boolean blacklisted = false;
-                for (String prefix : blackList) {
-                    if (name.startsWith(prefix)) {
-                        blacklisted = true;
-                        break;
-                    }
-                }
-                if (blacklisted) {
+                if (ArchiveBlacklistMatcher.matches(name, blackList)) {
                     log.debug("[黑名单] 跳过: {}", name);
                     continue;
                 }
@@ -967,10 +948,7 @@ public class CallGraphParseService {
                 projectId, strategyLabel, graphAlgoName, total, successFiles,
                 parseEmpty.get(), parseFailed.get(),
                 accumulator.getNodeCount(), accumulator.getRelationshipCount());
-        logNamedEntryList("Phase2a 空图文件", emptyNames);
-        logNamedEntryList("Phase2a 失败文件", failedNames);
-
-        return new CallGraphParseStats(
+        CallGraphParseStats stats = new CallGraphParseStats(
                 strategyLabel,
                 graphAlgoName,
                 total,
@@ -981,6 +959,10 @@ public class CallGraphParseService {
                 accumulator.getRelationshipCount(),
                 failedNames,
                 emptyNames);
+
+        logNamedEntryList("Phase2a 空图文件", emptyNames, stats.hasEmptyEntryWarning());
+        logNamedEntryList("Phase2a 失败文件", failedNames, true);
+        return stats;
     }
 
     private void persistAccumulator(Long projectId,
@@ -1038,17 +1020,33 @@ public class CallGraphParseService {
         }
     }
 
-    private static void logNamedEntryList(String title, List<String> entries) {
+    private static void logNamedEntryList(String title, List<String> entries, boolean warnLevel) {
         if (entries == null || entries.isEmpty()) {
             return;
         }
-        log.warn("--- {}（共 {} 个）---", title, entries.size());
+        if (!warnLevel && !log.isDebugEnabled()) {
+            log.info("--- {}（共 {} 个，明细已省略）---", title, entries.size());
+            return;
+        }
+        if (warnLevel) {
+            log.warn("--- {}（共 {} 个）---", title, entries.size());
+        } else {
+            log.debug("--- {}（共 {} 个）---", title, entries.size());
+        }
         int limit = Math.min(entries.size(), 50);
         for (int i = 0; i < limit; i++) {
-            log.warn("  ✗ {}", entries.get(i));
+            if (warnLevel) {
+                log.warn("  ✗ {}", entries.get(i));
+            } else {
+                log.debug("  ✗ {}", entries.get(i));
+            }
         }
         if (entries.size() > limit) {
-            log.warn("  ... 另有 {} 个未列出", entries.size() - limit);
+            if (warnLevel) {
+                log.warn("  ... 另有 {} 个未列出", entries.size() - limit);
+            } else {
+                log.debug("  ... 另有 {} 个未列出", entries.size() - limit);
+            }
         }
     }
 

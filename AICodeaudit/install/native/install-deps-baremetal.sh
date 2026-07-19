@@ -11,6 +11,7 @@ NEO4J_CREDS_FILE="$INSTALL_DIR/.neo4j-install.env"
 . "$INSTALL_DIR/os-detect.sh"
 . "$INSTALL_DIR/lib/services.sh"
 . "$INSTALL_DIR/lib/install-secrets.sh"
+. "$INSTALL_DIR/lib/offline-packages.sh"
 
 MYSQL_USER="${MYSQL_USER:-root}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
@@ -152,6 +153,11 @@ save_mysql_credentials() {
     printf 'MYSQL_USER=%s\n' "$MYSQL_USER"
     printf 'MYSQL_PASSWORD=%s\n' "$MYSQL_PASSWORD"
   } >"$MYSQL_CREDS_FILE"
+  save_install_credential MYSQL_HOST "127.0.0.1"
+  save_install_credential MYSQL_PORT "3306"
+  save_install_credential MYSQL_DATABASE "aicodeaudit"
+  save_install_credential MYSQL_USER "$MYSQL_USER"
+  save_install_credential MYSQL_PASSWORD "$MYSQL_PASSWORD"
   info "已保存 MySQL 连接信息"
 }
 
@@ -229,9 +235,12 @@ ensure_mysql_credentials() {
 }
 
 neo4j_run_cypher_shell() {
-  _j11="$(resolve_java11_home 2>/dev/null || true)"
-  if [ -n "$_j11" ]; then
-    env JAVA_HOME="$_j11" PATH="$_j11/bin:${PATH:-}" cypher-shell "$@"
+  _jhome="$(resolve_neo4j_java_home 2>/dev/null || true)"
+  if [ -z "$_jhome" ]; then
+    _jhome="$(resolve_java11_home 2>/dev/null || true)"
+  fi
+  if [ -n "$_jhome" ]; then
+    env JAVA_HOME="$_jhome" PATH="$_jhome/bin:${PATH:-}" cypher-shell "$@"
   else
     cypher-shell "$@"
   fi
@@ -352,6 +361,9 @@ save_neo4j_credentials() {
     printf 'NEO4J_USER=%s\n' "${NEO4J_USER:-neo4j}"
     printf 'NEO4J_PASSWORD=%s\n' "${NEO4J_PASSWORD:-}"
   } >"$NEO4J_CREDS_FILE"
+  save_install_credential NEO4J_URI "bolt://127.0.0.1:7687"
+  save_install_credential NEO4J_USER "${NEO4J_USER:-neo4j}"
+  save_install_credential NEO4J_PASSWORD "${NEO4J_PASSWORD:-}"
   info "已保存 Neo4j 连接信息"
 }
 
@@ -363,6 +375,10 @@ verify_and_save_neo4j_credentials() {
     return 0
   fi
   return 1
+}
+
+neo4j_password_change_requested() {
+  [ -n "${INSTALL_NEO4J_PASSWORD:-}" ] || [ -n "${NEO4J_PASSWORD:-}" ]
 }
 
 assign_neo4j_random_password() {
@@ -525,6 +541,22 @@ prepare_fresh_mysql() {
   configure_mysql_root_password "$MYSQL_PASSWORD" || true
 }
 
+finalize_mysql_rhel_install() {
+  run_privileged systemctl enable --now mysqld 2>/dev/null \
+    || run_privileged systemctl enable --now mysql 2>/dev/null \
+    || true
+  configure_mysql_network_rhel 2>/dev/null || true
+  wait_mysql_ready
+  prepare_fresh_mysql
+  init_mysql_db
+}
+
+install_mysql_repo_rhel() {
+  pm="$1"
+  run_privileged "$pm" install -y mysql-server 2>/dev/null \
+    || run_privileged "$pm" install -y mysql-community-server 2>/dev/null
+}
+
 install_mysql() {
   pkg="$(detect_pkg)"
   info "── 安装 MySQL ──"
@@ -559,6 +591,10 @@ install_mysql() {
 
   case "$pkg" in
     apt)
+      if aicodeaudit_offline_install; then
+        err "离线模式：Debian/Ubuntu 不支持 MySQL 离线 RPM，请使用 RHEL 系 Linux（如 Rocky 9 / Alibaba Cloud Linux 3）"
+        return 1
+      fi
       if ! run_privileged apt-get update; then
         pkg_install_failed "apt-get update"
         return 1
@@ -573,17 +609,22 @@ install_mysql() {
       init_mysql_db
       ;;
     dnf|yum)
-      if ! run_privileged "$pkg" install -y mysql-server; then
-        pkg_install_failed "$pkg 安装 mysql-server"
+      if aicodeaudit_offline_install; then
+        if ! install_mysql_from_offline; then
+          err "离线模式：MySQL 离线包安装失败（请将 mysql *.runtime-rpms.tar 放在与 install.sh 同级目录）"
+          return 1
+        fi
+      elif ! install_mysql_repo_rhel "$pkg"; then
+        warn "$pkg 安装 MySQL 失败，尝试回退离线包"
+        if ! install_mysql_from_offline; then
+          pkg_install_failed "$pkg 安装 mysql-server/mysql-community-server"
+          return 1
+        fi
+      fi
+      if ! finalize_mysql_rhel_install; then
+        err "MySQL 初始化失败"
         return 1
       fi
-      run_privileged systemctl enable --now mysqld 2>/dev/null \
-        || run_privileged systemctl enable --now mysql 2>/dev/null \
-        || true
-      configure_mysql_network_rhel
-      wait_mysql_ready
-      prepare_fresh_mysql
-      init_mysql_db
       ;;
     brew)
       if ! resolve_brew >/dev/null 2>&1; then
@@ -663,9 +704,9 @@ install_neo4j() {
   fi
 
   if command -v neo4j >/dev/null 2>&1; then
-    info "检测到 Neo4j 已安装但未监听 7687，尝试修复 Java 11 与数据目录权限..."
+    info "检测到 Neo4j 已安装但未监听 7687，尝试按版本修复 Java 与数据目录权限..."
     fix_neo4j_data_ownership || true
-    if configure_neo4j_java11; then
+    if configure_neo4j_java; then
       run_privileged systemctl restart neo4j 2>/dev/null || true
       if wait_port 7687 "Neo4j bolt" 60; then
         if ensure_neo4j_password; then
@@ -678,19 +719,45 @@ install_neo4j() {
 
   case "$pkg" in
     dnf|yum)
-      sh "$INSTALL_DIR/neo4j/setup-yum-repo.sh" || return 1
-      run_privileged "$pkg" install -y neo4j || return 1
-      configure_neo4j_java11 || {
-        err "Neo4j 需要 Java 11，请安装 java-11-openjdk-headless"
+      if aicodeaudit_offline_install; then
+        if ! install_neo4j_from_offline; then
+          err "离线模式：Neo4j 离线包安装失败（请将 neo4j-community-*-unix.tar.gz 放在与 install.sh 同级目录）"
+          return 1
+        fi
+      else
+        sh "$INSTALL_DIR/neo4j/setup-yum-repo.sh" 2>/dev/null || true
+        if ! run_privileged "$pkg" install -y 'neo4j-5.26*' 2>/dev/null \
+          && ! run_privileged "$pkg" install -y neo4j 2>/dev/null; then
+          warn "$pkg 安装 Neo4j 失败，尝试回退离线包"
+          if ! install_neo4j_from_offline; then
+            err "Neo4j 在线与离线安装均失败"
+            return 1
+          fi
+        fi
+      fi
+      install_jdk21_from_offline || true
+      configure_neo4j_java || ensure_neo4j_java_installed || {
+        err "Neo4j Java 运行时未就绪：Neo4j 4.x 需要 Java 11，Neo4j 5.x 需要 Java 17/21"
         return 1
       }
+      run_privileged systemctl start neo4j 2>/dev/null \
+        || run_privileged /opt/neo4j/bin/neo4j-admin server start 2>/dev/null \
+        || true
       ;;
     apt)
+      if aicodeaudit_offline_install; then
+        err "离线模式：Neo4j 离线包安装失败（请将 neo4j-community-*-unix.tar.gz 放在与 install.sh 同级目录）"
+        return 1
+      fi
       warn "Debian/Ubuntu 请添加 Neo4j APT 源: https://neo4j.com/docs/operations-manual/current/installation/linux/debian/"
       run_privileged apt-get install -y neo4j 2>/dev/null || return 1
-      configure_neo4j_java11 || return 1
+      configure_neo4j_java || return 1
       ;;
     brew)
+      if aicodeaudit_offline_install; then
+        err "离线模式：Neo4j 离线包安装失败（请将 neo4j-community-*-unix.tar.gz 放在与 install.sh 同级目录）"
+        return 1
+      fi
       if ! resolve_brew >/dev/null 2>&1; then
         err "未安装 Homebrew"
         return 1
@@ -704,14 +771,17 @@ install_neo4j() {
       ;;
   esac
 
-  assign_neo4j_random_password
-  NEO4J_PASSWORD="$(neo4j_trim_password "$NEO4J_PASSWORD")"
-
-  if ! apply_neo4j_password_to_db "$NEO4J_PASSWORD"; then
-    err "Neo4j 密码设置或连接验证失败"
-    return 1
+  if neo4j_password_change_requested; then
+    assign_neo4j_random_password
+    NEO4J_PASSWORD="$(neo4j_trim_password "$NEO4J_PASSWORD")"
+    if ! apply_neo4j_password_to_db "$NEO4J_PASSWORD"; then
+      err "Neo4j 密码设置或连接验证失败"
+      return 1
+    fi
+    save_neo4j_credentials
+  else
+    info "未指定 INSTALL_NEO4J_PASSWORD，跳过 Neo4j 改密"
   fi
-  save_neo4j_credentials
   info "Neo4j 安装完成"
   return 0
 }

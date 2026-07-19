@@ -73,6 +73,8 @@ import org.slf4j.LoggerFactory;
 public class FileUploadController {
 
     private static final Logger log = LoggerFactory.getLogger(FileUploadController.class);
+    private static final ThreadLocal<Map<String, String>> JSA_DECLARED_METHOD_RETURNS =
+            new ThreadLocal<Map<String, String>>();
 
     private final FileInfoService fileInfoService;
     private final MethodCallGraphService methodCallGraphService;
@@ -1175,10 +1177,17 @@ public class FileUploadController {
     }
 
     private String resolveEntryNameInZip(Path zipPath, String className) throws IOException {
+        String classEntry = className.replace('.', '/') + ".class";
         String javaEntry = className.replace('.', '/') + ".java";
         String simpleName = JarClassEntryMatcher.extractSimpleName(className);
+        String[] commonPrefixes = {"BOOT-INF/classes/", "WEB-INF/classes/", "classes/"};
+        String fqnClassSuffix = "/" + classEntry;
+        String fqnJavaSuffix = "/" + javaEntry;
 
+        String bestClassMatch = null;
         String bestSimpleMatch = null;
+        String bestJavaSourceMatch = null;
+        List<String> nestedArchiveEntries = new ArrayList<String>();
         try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
             while (entries.hasMoreElements()) {
@@ -1186,23 +1195,130 @@ public class FileUploadController {
                 if (entry.isDirectory()) continue;
                 String name = entry.getName();
 
-                if (name.endsWith(".java")) {
+                if (name.endsWith(".jar")
+                        && (name.startsWith("BOOT-INF/lib/") || name.startsWith("WEB-INF/lib/"))) {
+                    nestedArchiveEntries.add(name);
+                    continue;
+                }
+
+                if (name.endsWith(".class")) {
                     String normalized = name;
-                    if (normalized.startsWith("Vul/src/main/java/")) {
-                        normalized = normalized.substring("Vul/src/main/java/".length());
+                    for (String prefix : commonPrefixes) {
+                        if (normalized.startsWith(prefix)) {
+                            normalized = normalized.substring(prefix.length());
+                            break;
+                        }
                     }
 
-                    if (normalized.equals(javaEntry) || normalized.endsWith("/" + javaEntry)) {
-                        return name;
+                    if (normalized.equals(classEntry) || normalized.endsWith(fqnClassSuffix)) {
+                        bestClassMatch = JarClassEntryMatcher.pickShortestEntry(bestClassMatch, name);
+                        continue;
+                    }
+
+                    if (JarClassEntryMatcher.entryMatchesSimpleName(normalized, simpleName, ".class")) {
+                        bestSimpleMatch = JarClassEntryMatcher.pickShortestEntry(bestSimpleMatch, name);
+                    }
+                    continue;
+                }
+
+                if (name.endsWith(".java")) {
+                    String normalized = name;
+                    for (String prefix : commonPrefixes) {
+                        if (normalized.startsWith(prefix)) {
+                            normalized = normalized.substring(prefix.length());
+                            break;
+                        }
+                    }
+                    int javaMarker = normalized.indexOf("src/main/java/");
+                    if (javaMarker >= 0) {
+                        normalized = normalized.substring(javaMarker + "src/main/java/".length());
+                    }
+
+                    if (normalized.equals(javaEntry) || normalized.endsWith(fqnJavaSuffix)) {
+                        bestJavaSourceMatch = JarClassEntryMatcher.pickShortestEntry(bestJavaSourceMatch, name);
+                        continue;
                     }
 
                     if (JarClassEntryMatcher.entryMatchesSimpleName(normalized, simpleName, ".java")) {
-                        bestSimpleMatch = JarClassEntryMatcher.pickShortestEntry(bestSimpleMatch, name);
+                        bestJavaSourceMatch = JarClassEntryMatcher.pickShortestEntry(bestJavaSourceMatch, name);
+                    }
+                }
+            }
+
+            if (bestClassMatch != null) {
+                return bestClassMatch;
+            }
+            if (bestSimpleMatch != null) {
+                return bestSimpleMatch;
+            }
+
+            for (String nestedArchiveName : nestedArchiveEntries) {
+                ZipEntry nestedArchiveEntry = zipFile.getEntry(nestedArchiveName);
+                if (nestedArchiveEntry == null) {
+                    continue;
+                }
+                Path tempJar = null;
+                try {
+                    tempJar = Files.createTempFile("nested-zip-search-", ".jar");
+                    try (InputStream is = zipFile.getInputStream(nestedArchiveEntry)) {
+                        Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    try (ZipFile nestedZip = new ZipFile(tempJar.toFile())) {
+                        String found = resolveInSimpleZip(nestedZip, classEntry, javaEntry, simpleName);
+                        if (found != null) {
+                            return "NESTED:" + nestedArchiveName + "!" + found;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 忽略个别嵌套归档解析失败，继续搜索其他依赖
+                } finally {
+                    if (tempJar != null) {
+                        try {
+                            Files.deleteIfExists(tempJar);
+                        } catch (IOException ignored) {
+                        }
                     }
                 }
             }
         }
-        return bestSimpleMatch;
+        return bestJavaSourceMatch;
+    }
+
+    private String resolveInSimpleZip(ZipFile zipFile, String classEntry, String javaEntry, String simpleName)
+            throws IOException {
+        String fqnClassSuffix = "/" + classEntry;
+        String fqnJavaSuffix = "/" + javaEntry;
+        String bestClass = null;
+        String bestSimpleClass = null;
+        String bestJava = null;
+        Enumeration<? extends ZipEntry> entries = zipFile.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String name = entry.getName();
+            if (name.endsWith(".class")) {
+                if (name.equals(classEntry) || name.endsWith(fqnClassSuffix)) {
+                    bestClass = JarClassEntryMatcher.pickShortestEntry(bestClass, name);
+                } else if (JarClassEntryMatcher.entryMatchesSimpleName(name, simpleName, ".class")) {
+                    bestSimpleClass = JarClassEntryMatcher.pickShortestEntry(bestSimpleClass, name);
+                }
+            } else if (name.endsWith(".java")) {
+                if (name.equals(javaEntry) || name.endsWith(fqnJavaSuffix)) {
+                    bestJava = JarClassEntryMatcher.pickShortestEntry(bestJava, name);
+                } else if (JarClassEntryMatcher.entryMatchesSimpleName(name, simpleName, ".java")) {
+                    bestJava = JarClassEntryMatcher.pickShortestEntry(bestJava, name);
+                }
+            }
+        }
+        if (bestClass != null) {
+            return bestClass;
+        }
+        if (bestSimpleClass != null) {
+            return bestSimpleClass;
+        }
+        return bestJava;
     }
 
     private String normalizeArchiveEntryPath(String path) {
@@ -1665,6 +1781,12 @@ public class FileUploadController {
         }
 
         @Override
+        public void visitTypeInsn(int opcode, String type) {
+            printIndent();
+            pw.println("TypeInsn: " + opcode + " " + type);
+        }
+
+        @Override
         public void visitLdcInsn(Object value) {
             printIndent();
             pw.println("LdcInsn: " + value);
@@ -1684,7 +1806,7 @@ public class FileUploadController {
      * 使用 JavaParser 从 Java 源码生成类似字节码的 AST 语法树文本，
      * 格式尽可能与 generateAST()（ASM 扫描 .class）保持一致：
      *   Class:  / Super:  / Field:  / Method:  / Line:  /
-     *   VarInsn:  / MethodInsn:  / FieldInsn:  / LdcInsn:  / Insn:
+     *   VarInsn:  / MethodInsn:  / FieldInsn:  / TypeInsn:  / LdcInsn:  / Insn:
      */
     private String generateJavaSourceAST(byte[] javaSourceBytes, String entryName) {
         try {
@@ -1714,6 +1836,15 @@ public class FileUploadController {
             String packageName = cu.getPackageDeclaration()
                     .map(pd -> pd.getNameAsString()).orElse("");
 
+            for (com.github.javaparser.ast.body.TypeDeclaration<?> typeDecl : cu.getTypes()) {
+                jsaIndexDeclaredTypes(typeDecl, packageName, importMap);
+            }
+            Map<String, String> declaredMethodReturns = new HashMap<String, String>();
+            for (com.github.javaparser.ast.body.TypeDeclaration<?> typeDecl : cu.getTypes()) {
+                jsaIndexDeclaredMethodReturns(typeDecl, packageName, importMap, declaredMethodReturns);
+            }
+            JSA_DECLARED_METHOD_RETURNS.set(declaredMethodReturns);
+
             // 用数组持有缩进状态（镜像 ASM ClassVisitor 中方法 indent 只增不减的行为）
             int[] indent = {0};
 
@@ -1724,6 +1855,8 @@ public class FileUploadController {
             return sw.toString();
         } catch (Exception e) {
             return "// 生成 Java 源码 AST 失败: " + e.getMessage();
+        } finally {
+            JSA_DECLARED_METHOD_RETURNS.remove();
         }
     }
 
@@ -1748,6 +1881,7 @@ public class FileUploadController {
                 ? typeDecl.getNameAsString()
                 : packageOrQualified + "." + typeDecl.getNameAsString();
         String internalName = qualifiedName.replace('.', '/');
+        String superInternal = "java/lang/Object";
 
         // Class 行（与 ASTClassVisitor.visit 相同）
         pw.println("Class: " + internalName);
@@ -1759,8 +1893,8 @@ public class FileUploadController {
                     (com.github.javaparser.ast.body.ClassOrInterfaceDeclaration) typeDecl;
             if (!cid.isInterface()) {
                 if (!cid.getExtendedTypes().isEmpty()) {
-                    jsaPrint(pw, indent[0], "Super: " +
-                            jsaResolveInternal(cid.getExtendedTypes(0).getNameAsString(), importMap));
+                    superInternal = jsaResolveInternal(cid.getExtendedTypes(0).getNameAsString(), importMap);
+                    jsaPrint(pw, indent[0], "Super: " + superInternal);
                 } else {
                     jsaPrint(pw, indent[0], "Super: java/lang/Object");
                 }
@@ -1775,12 +1909,17 @@ public class FileUploadController {
                 }
             }
         }
+        String superClass = superInternal.replace('/', '.');
+
+        Map<String, String> classFieldTypes = new java.util.LinkedHashMap<>();
 
         // 字段（与 ASTClassVisitor.visitField 一致）
         for (com.github.javaparser.ast.body.FieldDeclaration fd : typeDecl.getFields()) {
             for (com.github.javaparser.ast.body.VariableDeclarator vd : fd.getVariables()) {
+                String fieldDesc = jsaTypeDesc(fd.getElementType().asString(), importMap);
+                classFieldTypes.put(vd.getNameAsString(), fieldDesc);
                 jsaPrint(pw, indent[0], "Field: " + vd.getNameAsString()
-                        + " (" + jsaTypeDesc(fd.getElementType().asString(), importMap) + ")");
+                        + " (" + fieldDesc + ")");
             }
         }
 
@@ -1790,7 +1929,7 @@ public class FileUploadController {
             indent[0]++;
             typeDecl.getBegin().ifPresent(p -> jsaPrint(pw, indent[0], "Line: " + p.line));
             jsaPrint(pw, indent[0], "VarInsn: 25 0");
-            jsaPrint(pw, indent[0], "MethodInsn: 183 java.lang.Object.<init> ()V");
+            jsaPrint(pw, indent[0], "MethodInsn: 183 " + superClass + ".<init> ()V");
             jsaPrint(pw, indent[0], "Insn: 177");
             // 故意不减少 indent（镜像 ASM 行为）
         }
@@ -1816,7 +1955,8 @@ public class FileUploadController {
             }
 
             cd.getBegin().ifPresent(p -> jsaPrint(pw, indent[0], "Line: " + p.line));
-            jsaProcessBlock(cd.getBody(), pw, indent[0], importMap, slots, types, next, qualifiedName, false);
+            jsaProcessBlock(cd.getBody(), pw, indent[0], importMap, slots, types, classFieldTypes,
+                    next, qualifiedName, superClass, false);
             // 故意不减少 indent
         }
 
@@ -1846,7 +1986,8 @@ public class FileUploadController {
 
             md.getBegin().ifPresent(p -> jsaPrint(pw, indent[0], "Line: " + p.line));
             md.getBody().ifPresent(body ->
-                    jsaProcessBlock(body, pw, indent[0], importMap, slots, types, next, qualifiedName, isStatic));
+                    jsaProcessBlock(body, pw, indent[0], importMap, slots, types, classFieldTypes,
+                            next, qualifiedName, superClass, isStatic));
             // 故意不减少 indent
         }
 
@@ -1866,11 +2007,12 @@ public class FileUploadController {
             com.github.javaparser.ast.stmt.BlockStmt block,
             PrintWriter pw, int indent,
             Map<String, String> importMap,
-            Map<String, Integer> slots, Map<String, String> types,
-            int[] next, String currentClass, boolean isStatic) {
+            Map<String, Integer> slots, Map<String, String> types, Map<String, String> classFieldTypes,
+            int[] next, String currentClass, String superClass, boolean isStatic) {
         if (block == null) return;
         for (com.github.javaparser.ast.stmt.Statement s : block.getStatements())
-            jsaProcessStmt(s, pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessStmt(s, pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
     }
 
     /** 处理单条语句，生成对应伪字节码指令 */
@@ -1878,18 +2020,19 @@ public class FileUploadController {
             com.github.javaparser.ast.stmt.Statement stmt,
             PrintWriter pw, int indent,
             Map<String, String> importMap,
-            Map<String, Integer> slots, Map<String, String> types,
-            int[] next, String currentClass, boolean isStatic) {
+            Map<String, Integer> slots, Map<String, String> types, Map<String, String> classFieldTypes,
+            int[] next, String currentClass, String superClass, boolean isStatic) {
 
         if (stmt instanceof com.github.javaparser.ast.stmt.BlockStmt) {
             jsaProcessBlock((com.github.javaparser.ast.stmt.BlockStmt) stmt,
-                    pw, indent, importMap, slots, types, next, currentClass, isStatic);
+                    pw, indent, importMap, slots, types, classFieldTypes, next, currentClass, superClass, isStatic);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ExpressionStmt) {
             com.github.javaparser.ast.expr.Expression expr =
                     ((com.github.javaparser.ast.stmt.ExpressionStmt) stmt).getExpression();
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(expr, pw, indent, importMap, slots, types, next, currentClass, isStatic, true);
+            jsaProcessExpr(expr, pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, true);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ReturnStmt) {
             com.github.javaparser.ast.stmt.ReturnStmt ret =
@@ -1897,9 +2040,10 @@ public class FileUploadController {
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
             if (ret.getExpression().isPresent()) {
                 com.github.javaparser.ast.expr.Expression retExpr = ret.getExpression().get();
-                jsaProcessExpr(retExpr, pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(retExpr, pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
                 // 根据推断的返回类型选择指令
-                String retType = jsaInferExprType(retExpr, importMap, types, currentClass);
+                String retType = jsaInferExprType(retExpr, importMap, types, classFieldTypes, currentClass, superClass);
                 if (retType.equals("I") || retType.equals("Z") || retType.equals("B")
                         || retType.equals("C") || retType.equals("S"))
                     jsaPrint(pw, indent, "Insn: 172"); // ireturn
@@ -1918,48 +2062,60 @@ public class FileUploadController {
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ThrowStmt) {
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
             jsaProcessExpr(((com.github.javaparser.ast.stmt.ThrowStmt) stmt).getExpression(),
-                    pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                    pw, indent, importMap, slots, types, classFieldTypes, next, currentClass, superClass, isStatic, false);
             jsaPrint(pw, indent, "Insn: 191"); // athrow
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.IfStmt) {
             com.github.javaparser.ast.stmt.IfStmt ifStmt =
                     (com.github.javaparser.ast.stmt.IfStmt) stmt;
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(ifStmt.getCondition(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaProcessStmt(ifStmt.getThenStmt(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessExpr(ifStmt.getCondition(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
+            jsaProcessStmt(ifStmt.getThenStmt(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
             ifStmt.getElseStmt().ifPresent(e ->
-                    jsaProcessStmt(e, pw, indent, importMap, slots, types, next, currentClass, isStatic));
+                    jsaProcessStmt(e, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic));
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.WhileStmt) {
             com.github.javaparser.ast.stmt.WhileStmt ws =
                     (com.github.javaparser.ast.stmt.WhileStmt) stmt;
             // 不为 while 语句本身发出 Line，由条件和循环体内部的语句各自发出
-            jsaProcessWhileCondition(ws.getCondition(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
-            jsaProcessStmt(ws.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessWhileCondition(ws.getCondition(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
+            jsaProcessStmt(ws.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.DoStmt) {
             com.github.javaparser.ast.stmt.DoStmt ds =
                     (com.github.javaparser.ast.stmt.DoStmt) stmt;
-            jsaProcessStmt(ds.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
-            jsaProcessWhileCondition(ds.getCondition(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessStmt(ds.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
+            jsaProcessWhileCondition(ds.getCondition(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ForStmt) {
             com.github.javaparser.ast.stmt.ForStmt fs =
                     (com.github.javaparser.ast.stmt.ForStmt) stmt;
             // for 循环初始化由各 VariableDeclarationExpr 自带 Line
             fs.getInitialization().forEach(init ->
-                    jsaProcessExpr(init, pw, indent, importMap, slots, types, next, currentClass, isStatic, true));
+                    jsaProcessExpr(init, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, true));
             fs.getCompare().ifPresent(cmp ->
-                    jsaProcessExpr(cmp, pw, indent, importMap, slots, types, next, currentClass, isStatic, false));
-            jsaProcessStmt(fs.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+                    jsaProcessExpr(cmp, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false));
+            jsaProcessStmt(fs.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
             fs.getUpdate().forEach(upd ->
-                    jsaProcessExpr(upd, pw, indent, importMap, slots, types, next, currentClass, isStatic, true));
+                    jsaProcessExpr(upd, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, true));
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ForEachStmt) {
             com.github.javaparser.ast.stmt.ForEachStmt fes =
                     (com.github.javaparser.ast.stmt.ForEachStmt) stmt;
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(fes.getIterable(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(fes.getIterable(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
             // 循环变量槽
             String loopVar = fes.getVariable().getVariables().get(0).getNameAsString();
             String loopType = jsaTypeDesc(fes.getVariable().getElementType().asString(), importMap);
@@ -1967,15 +2123,18 @@ public class FileUploadController {
                 slots.put(loopVar, next[0]); types.put(loopVar, loopType); next[0]++;
             }
             jsaPrint(pw, indent, "VarInsn: 58 " + slots.get(loopVar));
-            jsaProcessStmt(fes.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessStmt(fes.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.TryStmt) {
             com.github.javaparser.ast.stmt.TryStmt ts =
                     (com.github.javaparser.ast.stmt.TryStmt) stmt;
             // try-with-resources 的资源初始化
             ts.getResources().forEach(res ->
-                    jsaProcessExpr(res, pw, indent, importMap, slots, types, next, currentClass, isStatic, true));
-            jsaProcessBlock(ts.getTryBlock(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+                    jsaProcessExpr(res, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, true));
+            jsaProcessBlock(ts.getTryBlock(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
             ts.getCatchClauses().forEach(cc -> {
                 String exName = cc.getParameter().getNameAsString();
                 cc.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
@@ -1990,18 +2149,22 @@ public class FileUploadController {
                     next[0]++;
                 }
                 jsaPrint(pw, indent, "VarInsn: 58 " + slots.get(exName));
-                jsaProcessBlock(cc.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+                jsaProcessBlock(cc.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic);
             });
             ts.getFinallyBlock().ifPresent(fb ->
-                    jsaProcessBlock(fb, pw, indent, importMap, slots, types, next, currentClass, isStatic));
+                    jsaProcessBlock(fb, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic));
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.SwitchStmt) {
             com.github.javaparser.ast.stmt.SwitchStmt sw2 =
                     (com.github.javaparser.ast.stmt.SwitchStmt) stmt;
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(sw2.getSelector(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(sw2.getSelector(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
             sw2.getEntries().forEach(entry -> entry.getStatements().forEach(s ->
-                    jsaProcessStmt(s, pw, indent, importMap, slots, types, next, currentClass, isStatic)));
+                    jsaProcessStmt(s, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic)));
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt) {
             // super(...) / this(...) 构造器委托
@@ -2010,27 +2173,32 @@ public class FileUploadController {
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
             jsaPrint(pw, indent, "VarInsn: 25 0"); // aload_0
             eci.getArguments().forEach(arg ->
-                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, next, currentClass, isStatic, false));
+                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false));
             StringBuilder argDesc = new StringBuilder("(");
-            eci.getArguments().forEach(a -> argDesc.append(jsaInferExprType(a, importMap, types, currentClass)));
+            eci.getArguments().forEach(a ->
+                    argDesc.append(jsaInferExprType(a, importMap, types, classFieldTypes, currentClass, superClass)));
             argDesc.append(")V");
             String target = eci.isThis()
                     ? currentClass   // 已是点分格式
-                    : "java.lang.Object";
+                    : superClass;
             jsaPrint(pw, indent, "MethodInsn: 183 " + target + ".<init> " + argDesc);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.SynchronizedStmt) {
             com.github.javaparser.ast.stmt.SynchronizedStmt synced =
                     (com.github.javaparser.ast.stmt.SynchronizedStmt) stmt;
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(synced.getExpression(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaProcessBlock(synced.getBody(), pw, indent, importMap, slots, types, next, currentClass, isStatic);
+            jsaProcessExpr(synced.getExpression(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
+            jsaProcessBlock(synced.getBody(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic);
 
         } else if (stmt instanceof com.github.javaparser.ast.stmt.AssertStmt) {
             com.github.javaparser.ast.stmt.AssertStmt as =
                     (com.github.javaparser.ast.stmt.AssertStmt) stmt;
             stmt.getBegin().ifPresent(p -> jsaPrint(pw, indent, "Line: " + p.line));
-            jsaProcessExpr(as.getCheck(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(as.getCheck(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
         }
         // BreakStmt / ContinueStmt / LabeledStmt / EmptyStmt 等无对应指令，跳过
     }
@@ -2043,8 +2211,8 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.Expression expr,
             PrintWriter pw, int indent,
             Map<String, String> importMap,
-            Map<String, Integer> slots, Map<String, String> types,
-            int[] next, String currentClass, boolean isStatic, boolean popResult) {
+            Map<String, Integer> slots, Map<String, String> types, Map<String, String> classFieldTypes,
+            int[] next, String currentClass, String superClass, boolean isStatic, boolean popResult) {
 
         if (expr == null) return;
 
@@ -2061,7 +2229,8 @@ public class FileUploadController {
                     next[0] += (baseType.equals("J") || baseType.equals("D")) ? 2 : 1;
                 }
                 vd.getInitializer().ifPresent(init -> {
-                    jsaProcessExpr(init, pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                    jsaProcessExpr(init, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false);
                     int storeOp = jsaStoreOp(baseType);
                     jsaPrint(pw, indent, "VarInsn: " + storeOp + " " + slots.get(varName));
                 });
@@ -2074,7 +2243,8 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.Expression target = ae.getTarget();
             if (target instanceof com.github.javaparser.ast.expr.NameExpr) {
                 String varName = ((com.github.javaparser.ast.expr.NameExpr) target).getNameAsString();
-                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
                 if (slots.containsKey(varName)) {
                     String vt = types.getOrDefault(varName, "Ljava/lang/Object;");
                     jsaPrint(pw, indent, "VarInsn: " + jsaStoreOp(vt) + " " + slots.get(varName));
@@ -2082,21 +2252,29 @@ public class FileUploadController {
             } else if (target instanceof com.github.javaparser.ast.expr.FieldAccessExpr) {
                 com.github.javaparser.ast.expr.FieldAccessExpr fae =
                         (com.github.javaparser.ast.expr.FieldAccessExpr) target;
-                jsaProcessExpr(fae.getScope(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                String ownerType = jsaResolveExprType(fae.getScope(), importMap, types, currentClass);
-                String fieldDesc = jsaInferExprType(ae.getValue(), importMap, types, currentClass);
+                jsaProcessExpr(fae.getScope(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
+                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
+                String ownerType = jsaResolveExprType(fae.getScope(), importMap, slots, types, classFieldTypes,
+                        currentClass, superClass);
+                String fieldDesc = jsaInferExprType(ae.getValue(), importMap, types, classFieldTypes,
+                        currentClass, superClass);
                 jsaPrint(pw, indent, "FieldInsn: 181 " + ownerType + "."
                         + fae.getNameAsString() + " " + fieldDesc); // putfield
             } else if (target instanceof com.github.javaparser.ast.expr.ArrayAccessExpr) {
                 com.github.javaparser.ast.expr.ArrayAccessExpr aae =
                         (com.github.javaparser.ast.expr.ArrayAccessExpr) target;
-                jsaProcessExpr(aae.getName(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                jsaProcessExpr(aae.getIndex(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(aae.getName(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
+                jsaProcessExpr(aae.getIndex(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
+                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
                 jsaPrint(pw, indent, "Insn: 83"); // aastore
             } else {
-                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
             }
 
         // ── 方法调用 ─────────────────────────────────────────────────────────
@@ -2113,7 +2291,7 @@ public class FileUploadController {
                 boolean scopeIsClass = jsaIsClassRef(scope, importMap, slots);
                 if (scope instanceof com.github.javaparser.ast.expr.SuperExpr) {
                     opcode = 183; // invokespecial
-                    owner = currentClass;
+                    owner = superClass;
                     jsaPrint(pw, indent, "VarInsn: 25 0"); // aload_0
                 } else if (scopeIsClass) {
                     // 静态调用：解析类名为 FQN（点分格式）
@@ -2127,8 +2305,9 @@ public class FileUploadController {
                 } else {
                     // 虚方法：加载接收者，类型来自 jsaResolveExprType
                     opcode = 182;
-                    owner = jsaResolveExprType(scope, importMap, types, currentClass);
-                    jsaProcessExpr(scope, pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                    owner = jsaResolveExprType(scope, importMap, slots, types, classFieldTypes, currentClass, superClass);
+                    jsaProcessExpr(scope, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false);
                 }
             } else {
                 // 无 scope → implicit this（实例方法）或当前类静态
@@ -2139,13 +2318,15 @@ public class FileUploadController {
 
             // 加载参数
             mce.getArguments().forEach(arg ->
-                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, next, currentClass, isStatic, false));
+                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false));
 
             // 构建描述符（owner 已是点分格式，直接使用，与 ASM visitMethodInsn 的 owner.replace('/','.') 一致）
             StringBuilder argDesc = new StringBuilder("(");
-            mce.getArguments().forEach(a -> argDesc.append(jsaInferExprType(a, importMap, types, currentClass)));
+            mce.getArguments().forEach(a ->
+                    argDesc.append(jsaInferExprType(a, importMap, types, classFieldTypes, currentClass, superClass)));
             argDesc.append(")");
-            String retType = jsaInferMethodReturnType(mce, importMap, types, currentClass, owner);
+            String retType = jsaInferMethodReturnType(mce, importMap, slots, types, classFieldTypes, currentClass, superClass, owner);
             argDesc.append(retType);
 
             jsaPrint(pw, indent, "MethodInsn: " + opcode + " "
@@ -2159,14 +2340,17 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.ObjectCreationExpr oce =
                     (com.github.javaparser.ast.expr.ObjectCreationExpr) expr;
             String typeName = oce.getType().getNameAsString();
+            String resolvedInternal = jsaResolveInternal(typeName, importMap);
             // 转为点分格式（与 ASM visitMethodInsn owner.replace('/','.') 对齐）
-            String resolvedDot = jsaResolveInternal(typeName, importMap).replace('/', '.');
+            String resolvedDot = resolvedInternal.replace('/', '.');
 
+            jsaPrint(pw, indent, "TypeInsn: 187 " + resolvedInternal); // new
             jsaPrint(pw, indent, "Insn: 89"); // dup（new 之后由编译器插入，typeInsn 不在输出中）
 
             // 先按顺序处理所有参数（嵌套的 new 会先发出自己的 Insn:89）
             oce.getArguments().forEach(arg ->
-                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, next, currentClass, isStatic, false));
+                    jsaProcessExpr(arg, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false));
 
             // 构建构造器参数描述符：优先查已知 JDK 构造器声明类型，不可知时按实参推断
             String knownDesc = jsaKnownCtorDesc(resolvedDot, oce.getArguments().size());
@@ -2175,7 +2359,8 @@ public class FileUploadController {
                 ctorDesc = knownDesc;
             } else {
                 StringBuilder argDesc = new StringBuilder("(");
-                oce.getArguments().forEach(a -> argDesc.append(jsaInferExprType(a, importMap, types, currentClass)));
+                oce.getArguments().forEach(a ->
+                        argDesc.append(jsaInferExprType(a, importMap, types, classFieldTypes, currentClass, superClass)));
                 argDesc.append(")V");
                 ctorDesc = argDesc.toString();
             }
@@ -2188,6 +2373,10 @@ public class FileUploadController {
             if (slots.containsKey(varName)) {
                 String vt = types.getOrDefault(varName, "Ljava/lang/Object;");
                 jsaPrint(pw, indent, "VarInsn: " + jsaLoadOp(vt) + " " + slots.get(varName));
+            } else if (classFieldTypes.containsKey(varName)) {
+                jsaPrint(pw, indent, "VarInsn: 25 0");
+                jsaPrint(pw, indent, "FieldInsn: 180 " + currentClass + "." + varName + " "
+                        + classFieldTypes.get(varName));
             }
             // 类名引用（如 Runtime, System）不产生指令
 
@@ -2197,12 +2386,15 @@ public class FileUploadController {
                     (com.github.javaparser.ast.expr.FieldAccessExpr) expr;
             boolean scopeIsClass = jsaIsClassRef(fae.getScope(), importMap, slots);
             if (!scopeIsClass) {
-                jsaProcessExpr(fae.getScope(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(fae.getScope(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
             }
-            String ownerType = jsaResolveExprType(fae.getScope(), importMap, types, currentClass);
+            String ownerType = jsaResolveExprType(fae.getScope(), importMap, slots, types, classFieldTypes,
+                    currentClass, superClass);
             int fieldOp = scopeIsClass ? 178 : 180; // getstatic or getfield
             jsaPrint(pw, indent, "FieldInsn: " + fieldOp + " "
-                    + ownerType + "." + fae.getNameAsString() + " Ljava/lang/Object;");
+                    + ownerType + "." + fae.getNameAsString() + " "
+                    + jsaResolveFieldDesc(fae, importMap, slots, types, classFieldTypes, currentClass, superClass));
 
         // ── 字面量 ────────────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.StringLiteralExpr) {
@@ -2260,23 +2452,27 @@ public class FileUploadController {
         } else if (expr instanceof com.github.javaparser.ast.expr.CastExpr) {
             com.github.javaparser.ast.expr.CastExpr ce =
                     (com.github.javaparser.ast.expr.CastExpr) expr;
-            jsaProcessExpr(ce.getExpression(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(ce.getExpression(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
             String castType = jsaTypeDesc(ce.getType().asString(), importMap);
             if (!castType.equals("I") && !castType.equals("J") && !castType.equals("D") && !castType.equals("F"))
-                jsaPrint(pw, indent, "Insn: 192"); // checkcast
+                jsaPrint(pw, indent, "TypeInsn: 192 " + jsaTypeInsnOperand(ce.getType().asString(), importMap)); // checkcast
 
         // ── instanceof ───────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.InstanceOfExpr) {
-            jsaProcessExpr(((com.github.javaparser.ast.expr.InstanceOfExpr) expr).getExpression(),
-                    pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaPrint(pw, indent, "Insn: 193"); // instanceof
+            com.github.javaparser.ast.expr.InstanceOfExpr ioe =
+                    (com.github.javaparser.ast.expr.InstanceOfExpr) expr;
+            jsaProcessExpr(ioe.getExpression(),
+                    pw, indent, importMap, slots, types, classFieldTypes, next, currentClass, superClass, isStatic, false);
+            jsaPrint(pw, indent, "TypeInsn: 193 " + jsaTypeInsnOperand(ioe.getType().asString(), importMap)); // instanceof
 
         // ── 一元运算 ─────────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.UnaryExpr) {
             com.github.javaparser.ast.expr.UnaryExpr ue =
                     (com.github.javaparser.ast.expr.UnaryExpr) expr;
             com.github.javaparser.ast.expr.UnaryExpr.Operator op = ue.getOperator();
-            jsaProcessExpr(ue.getExpression(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(ue.getExpression(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
             if (op == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS)
                 jsaPrint(pw, indent, "Insn: 116"); // ineg
             else if (op == com.github.javaparser.ast.expr.UnaryExpr.Operator.BITWISE_COMPLEMENT)
@@ -2288,58 +2484,71 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.BinaryExpr be =
                     (com.github.javaparser.ast.expr.BinaryExpr) expr;
             if (be.getOperator() == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS
-                    && jsaInvolveString(be, importMap, types, currentClass)) {
+                    && jsaInvolveString(be, importMap, types, classFieldTypes, currentClass, superClass)) {
                 // Java 编译器将字符串 + 拼接编译成 StringBuilder 链
                 java.util.List<com.github.javaparser.ast.expr.Expression> parts = new java.util.ArrayList<>();
                 jsaFlattenStringConcat(be, parts);
+                jsaPrint(pw, indent, "TypeInsn: 187 java/lang/StringBuilder"); // new
                 jsaPrint(pw, indent, "Insn: 89"); // dup for new StringBuilder
                 jsaPrint(pw, indent, "MethodInsn: 183 java.lang.StringBuilder.<init> ()V");
                 for (com.github.javaparser.ast.expr.Expression part : parts) {
-                    jsaProcessExpr(part, pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                    String pt = jsaInferExprType(part, importMap, types, currentClass);
+                    jsaProcessExpr(part, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false);
+                    String pt = jsaInferExprType(part, importMap, types, classFieldTypes, currentClass, superClass);
                     jsaPrint(pw, indent, "MethodInsn: 182 java.lang.StringBuilder.append ("
                             + jsaAppendParam(pt) + ")Ljava/lang/StringBuilder;");
                 }
                 jsaPrint(pw, indent, "MethodInsn: 182 java.lang.StringBuilder.toString ()Ljava/lang/String;");
             } else {
-                jsaProcessExpr(be.getLeft(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-                jsaProcessExpr(be.getRight(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                jsaProcessExpr(be.getLeft(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
+                jsaProcessExpr(be.getRight(), pw, indent, importMap, slots, types, classFieldTypes,
+                        next, currentClass, superClass, isStatic, false);
                 // 比较运算等跳转指令在输出中不体现，不添加
             }
 
         // ── 括号表达式 ───────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.EnclosedExpr) {
             jsaProcessExpr(((com.github.javaparser.ast.expr.EnclosedExpr) expr).getInner(),
-                    pw, indent, importMap, slots, types, next, currentClass, isStatic, popResult);
+                    pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, popResult);
 
         // ── 三元运算 ─────────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.ConditionalExpr) {
             com.github.javaparser.ast.expr.ConditionalExpr condExpr =
                     (com.github.javaparser.ast.expr.ConditionalExpr) expr;
-            jsaProcessExpr(condExpr.getCondition(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaProcessExpr(condExpr.getThenExpr(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaProcessExpr(condExpr.getElseExpr(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(condExpr.getCondition(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
+            jsaProcessExpr(condExpr.getThenExpr(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
+            jsaProcessExpr(condExpr.getElseExpr(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
 
         // ── 数组创建 ─────────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.ArrayCreationExpr) {
             com.github.javaparser.ast.expr.ArrayCreationExpr ace =
                     (com.github.javaparser.ast.expr.ArrayCreationExpr) expr;
             ace.getLevels().forEach(level -> level.getDimension().ifPresent(dim ->
-                    jsaProcessExpr(dim, pw, indent, importMap, slots, types, next, currentClass, isStatic, false)));
-            jsaPrint(pw, indent, "Insn: 189"); // anewarray
+                    jsaProcessExpr(dim, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false)));
+            String componentType = ace.getElementType().asString();
+            jsaPrint(pw, indent, "TypeInsn: 189 " + jsaTypeInsnOperand(componentType, importMap)); // anewarray
 
         // ── 数组访问 ─────────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.ArrayAccessExpr) {
             com.github.javaparser.ast.expr.ArrayAccessExpr aae =
                     (com.github.javaparser.ast.expr.ArrayAccessExpr) expr;
-            jsaProcessExpr(aae.getName(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
-            jsaProcessExpr(aae.getIndex(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+            jsaProcessExpr(aae.getName(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
+            jsaProcessExpr(aae.getIndex(), pw, indent, importMap, slots, types, classFieldTypes,
+                    next, currentClass, superClass, isStatic, false);
             jsaPrint(pw, indent, "Insn: 50"); // aaload
 
         // ── 数组初始化器 ──────────────────────────────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr) {
             ((com.github.javaparser.ast.expr.ArrayInitializerExpr) expr).getValues().forEach(v ->
-                    jsaProcessExpr(v, pw, indent, importMap, slots, types, next, currentClass, isStatic, false));
+                    jsaProcessExpr(v, pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false));
 
         // ── lambda / 方法引用（不展开，仅标记）──────────────────────────────
         } else if (expr instanceof com.github.javaparser.ast.expr.LambdaExpr
@@ -2363,8 +2572,9 @@ public class FileUploadController {
             return Character.isUpperCase(name.charAt(0)) && !slots.containsKey(name);
         }
         if (scope instanceof com.github.javaparser.ast.expr.FieldAccessExpr) {
-            // e.g. System.out, Math.PI
-            return true;
+            com.github.javaparser.ast.expr.FieldAccessExpr fae =
+                    (com.github.javaparser.ast.expr.FieldAccessExpr) scope;
+            return jsaIsClassRef(fae.getScope(), importMap, slots);
         }
         return false;
     }
@@ -2373,8 +2583,11 @@ public class FileUploadController {
     private String jsaResolveExprType(
             com.github.javaparser.ast.expr.Expression expr,
             Map<String, String> importMap,
+            Map<String, Integer> slots,
             Map<String, String> types,
-            String currentClass) {
+            Map<String, String> classFieldTypes,
+            String currentClass,
+            String superClass) {
         if (expr instanceof com.github.javaparser.ast.expr.NameExpr) {
             String name = ((com.github.javaparser.ast.expr.NameExpr) expr).getNameAsString();
             if (importMap.containsKey(name)) return importMap.get(name);
@@ -2385,6 +2598,9 @@ public class FileUploadController {
                     return jt.substring(1, jt.length() - 1).replace('/', '.');
                 return jt;
             }
+            if (classFieldTypes.containsKey(name)) {
+                return jsaDescToOwner(classFieldTypes.get(name), currentClass);
+            }
             // 大写开头的未知标识符尝试内置解析（如 Runtime, Process 等）
             if (Character.isUpperCase(name.charAt(0))) {
                 String resolved = jsaResolveInternal(name, importMap);
@@ -2393,18 +2609,23 @@ public class FileUploadController {
             return name; // best-effort
         }
         if (expr instanceof com.github.javaparser.ast.expr.ThisExpr) return currentClass;
-        if (expr instanceof com.github.javaparser.ast.expr.SuperExpr) return currentClass;
+        if (expr instanceof com.github.javaparser.ast.expr.SuperExpr) return superClass;
+        if (expr instanceof com.github.javaparser.ast.expr.FieldAccessExpr) {
+            com.github.javaparser.ast.expr.FieldAccessExpr fae =
+                    (com.github.javaparser.ast.expr.FieldAccessExpr) expr;
+            return jsaDescToOwner(
+                    jsaResolveFieldDesc(fae, importMap, slots, types, classFieldTypes, currentClass, superClass),
+                    currentClass);
+        }
         if (expr instanceof com.github.javaparser.ast.expr.MethodCallExpr) {
             // 链式调用：返回类型为被调方法的返回值类型
             com.github.javaparser.ast.expr.MethodCallExpr mce =
                     (com.github.javaparser.ast.expr.MethodCallExpr) expr;
             String owner = mce.getScope().isPresent()
-                    ? jsaResolveExprType(mce.getScope().get(), importMap, types, currentClass)
+                    ? jsaResolveExprType(mce.getScope().get(), importMap, slots, types, classFieldTypes, currentClass, superClass)
                     : currentClass;
-            String ret = jsaInferMethodReturnType(mce, importMap, types, currentClass, owner);
-            if (ret.startsWith("L") && ret.endsWith(";"))
-                return ret.substring(1, ret.length() - 1).replace('/', '.');
-            return owner; // fallback
+            String ret = jsaInferMethodReturnType(mce, importMap, slots, types, classFieldTypes, currentClass, superClass, owner);
+            return jsaDescToOwner(ret, owner);
         }
         if (expr instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
             String typeName = ((com.github.javaparser.ast.expr.ObjectCreationExpr) expr)
@@ -2420,7 +2641,9 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.Expression expr,
             Map<String, String> importMap,
             Map<String, String> types,
-            String currentClass) {
+            Map<String, String> classFieldTypes,
+            String currentClass,
+            String superClass) {
         if (expr == null) return "Ljava/lang/Object;";
         if (expr instanceof com.github.javaparser.ast.expr.StringLiteralExpr) return "Ljava/lang/String;";
         if (expr instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr) return "I";
@@ -2436,19 +2659,70 @@ public class FileUploadController {
         if (expr instanceof com.github.javaparser.ast.expr.NameExpr) {
             String name = ((com.github.javaparser.ast.expr.NameExpr) expr).getNameAsString();
             if (types.containsKey(name)) return types.get(name);
+            if (classFieldTypes.containsKey(name)) return classFieldTypes.get(name);
+        }
+        if (expr instanceof com.github.javaparser.ast.expr.FieldAccessExpr) {
+            return jsaResolveFieldDesc((com.github.javaparser.ast.expr.FieldAccessExpr) expr,
+                    importMap, java.util.Collections.<String, Integer>emptyMap(), types, classFieldTypes, currentClass, superClass);
         }
         if (expr instanceof com.github.javaparser.ast.expr.MethodCallExpr) {
             com.github.javaparser.ast.expr.MethodCallExpr mce =
                     (com.github.javaparser.ast.expr.MethodCallExpr) expr;
             String owner = mce.getScope().isPresent()
-                    ? jsaResolveExprType(mce.getScope().get(), importMap, types, currentClass)
+                    ? jsaResolveExprType(mce.getScope().get(), importMap, java.util.Collections.<String, Integer>emptyMap(),
+                    types, classFieldTypes, currentClass, superClass)
                     : currentClass;
-            return jsaInferMethodReturnType(mce, importMap, types, currentClass, owner);
+            return jsaInferMethodReturnType(mce, importMap, java.util.Collections.<String, Integer>emptyMap(),
+                    types, classFieldTypes, currentClass, superClass, owner);
         }
         if (expr instanceof com.github.javaparser.ast.expr.CastExpr) {
             return jsaTypeDesc(((com.github.javaparser.ast.expr.CastExpr) expr).getType().asString(), importMap);
         }
         return "Ljava/lang/Object;";
+    }
+
+    private String jsaTypeInsnOperand(String typeName, Map<String, String> importMap) {
+        String desc = jsaTypeDesc(typeName, importMap);
+        if (desc.startsWith("L") && desc.endsWith(";")) {
+            return desc.substring(1, desc.length() - 1);
+        }
+        return desc;
+    }
+
+    private void jsaIndexDeclaredTypes(
+            com.github.javaparser.ast.body.TypeDeclaration<?> typeDecl,
+            String ownerQualifiedName,
+            Map<String, String> importMap) {
+        String qualifiedName = ownerQualifiedName == null || ownerQualifiedName.isEmpty()
+                ? typeDecl.getNameAsString()
+                : ownerQualifiedName + "." + typeDecl.getNameAsString();
+        importMap.put(typeDecl.getNameAsString(), qualifiedName);
+        for (com.github.javaparser.ast.Node member : typeDecl.getMembers()) {
+            if (member instanceof com.github.javaparser.ast.body.TypeDeclaration) {
+                jsaIndexDeclaredTypes((com.github.javaparser.ast.body.TypeDeclaration<?>) member,
+                        qualifiedName, importMap);
+            }
+        }
+    }
+
+    private void jsaIndexDeclaredMethodReturns(
+            com.github.javaparser.ast.body.TypeDeclaration<?> typeDecl,
+            String ownerQualifiedName,
+            Map<String, String> importMap,
+            Map<String, String> declaredMethodReturns) {
+        String qualifiedName = ownerQualifiedName == null || ownerQualifiedName.isEmpty()
+                ? typeDecl.getNameAsString()
+                : ownerQualifiedName + "." + typeDecl.getNameAsString();
+        for (com.github.javaparser.ast.body.MethodDeclaration method : typeDecl.getMethods()) {
+            String key = qualifiedName + "." + method.getNameAsString() + "#" + method.getParameters().size();
+            declaredMethodReturns.put(key, jsaTypeDesc(method.getType().asString(), importMap));
+        }
+        for (com.github.javaparser.ast.Node member : typeDecl.getMembers()) {
+            if (member instanceof com.github.javaparser.ast.body.TypeDeclaration) {
+                jsaIndexDeclaredMethodReturns((com.github.javaparser.ast.body.TypeDeclaration<?>) member,
+                        qualifiedName, importMap, declaredMethodReturns);
+            }
+        }
     }
 
     /**
@@ -2458,11 +2732,21 @@ public class FileUploadController {
     private String jsaInferMethodReturnType(
             com.github.javaparser.ast.expr.MethodCallExpr mce,
             Map<String, String> importMap,
+            Map<String, Integer> slots,
             Map<String, String> types,
+            Map<String, String> classFieldTypes,
             String currentClass,
+            String superClass,
             String owner) {
         String mName = mce.getNameAsString();
         String ownerLc = owner.toLowerCase();
+        Map<String, String> declaredMethodReturns = JSA_DECLARED_METHOD_RETURNS.get();
+        if (declaredMethodReturns != null) {
+            String declared = declaredMethodReturns.get(owner + "." + mName + "#" + mce.getArguments().size());
+            if (declared != null) {
+                return declared;
+            }
+        }
 
         // java.lang.StringBuilder / StringBuffer
         if (ownerLc.contains("stringbuilder") || ownerLc.contains("stringbuffer")) {
@@ -2567,6 +2851,45 @@ public class FileUploadController {
         return "Ljava/lang/Object;"; // 保守占位
     }
 
+    private String jsaResolveFieldDesc(
+            com.github.javaparser.ast.expr.FieldAccessExpr fae,
+            Map<String, String> importMap,
+            Map<String, Integer> slots,
+            Map<String, String> types,
+            Map<String, String> classFieldTypes,
+            String currentClass,
+            String superClass) {
+        String fieldName = fae.getNameAsString();
+        com.github.javaparser.ast.expr.Expression scope = fae.getScope();
+        boolean scopeIsClass = jsaIsClassRef(scope, importMap, slots);
+        if (!scopeIsClass && scope instanceof com.github.javaparser.ast.expr.ThisExpr && classFieldTypes.containsKey(fieldName)) {
+            return classFieldTypes.get(fieldName);
+        }
+        if (!scopeIsClass && scope instanceof com.github.javaparser.ast.expr.SuperExpr && classFieldTypes.containsKey(fieldName)) {
+            return classFieldTypes.get(fieldName);
+        }
+        String ownerType = jsaResolveExprType(scope, importMap, slots, types, classFieldTypes, currentClass, superClass);
+        if ("java.lang.System".equals(ownerType)) {
+            if ("out".equals(fieldName) || "err".equals(fieldName)) return "Ljava/io/PrintStream;";
+            if ("in".equals(fieldName)) return "Ljava/io/InputStream;";
+        }
+        if ("java.lang.Math".equals(ownerType) && ("PI".equals(fieldName) || "E".equals(fieldName))) {
+            return "D";
+        }
+        return "Ljava/lang/Object;";
+    }
+
+    private String jsaDescToOwner(String desc, String fallbackOwner) {
+        if (desc == null) return fallbackOwner;
+        if (desc.startsWith("L") && desc.endsWith(";")) {
+            return desc.substring(1, desc.length() - 1).replace('/', '.');
+        }
+        if (desc.startsWith("[")) {
+            return desc;
+        }
+        return fallbackOwner;
+    }
+
     /** 将 Java 类型名转换为 JVM 描述符，支持数组、泛型擦除 */
     private String jsaTypeDesc(String javaType, Map<String, String> importMap) {
         if (javaType == null || javaType.isEmpty()) return "V";
@@ -2620,6 +2943,7 @@ public class FileUploadController {
             case "System":           return "java/lang/System";
             case "Runtime":          return "java/lang/Runtime";
             case "Process":          return "java/lang/Process";
+            case "ProcessBuilder":   return "java/lang/ProcessBuilder";
             case "Thread":           return "java/lang/Thread";
             case "Runnable":         return "java/lang/Runnable";
             case "Exception":        return "java/lang/Exception";
@@ -2733,8 +3057,8 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.Expression cond,
             PrintWriter pw, int indent,
             Map<String, String> importMap,
-            Map<String, Integer> slots, Map<String, String> types,
-            int[] next, String currentClass, boolean isStatic) {
+            Map<String, Integer> slots, Map<String, String> types, Map<String, String> classFieldTypes,
+            int[] next, String currentClass, String superClass, boolean isStatic) {
 
         // 匹配模式：(assign) != null  或  null != (assign)
         if (cond instanceof com.github.javaparser.ast.expr.BinaryExpr) {
@@ -2756,7 +3080,8 @@ public class FileUploadController {
                     com.github.javaparser.ast.expr.AssignExpr ae =
                             (com.github.javaparser.ast.expr.AssignExpr) assignSide;
                     // 1. 求值 RHS（如 reader.readLine()）
-                    jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+                    jsaProcessExpr(ae.getValue(), pw, indent, importMap, slots, types, classFieldTypes,
+                            next, currentClass, superClass, isStatic, false);
                     // 2. dup：结果留在栈上供分支判断，同时准备一份用于 store
                     jsaPrint(pw, indent, "Insn: 89");
                     // 3. store 到目标变量
@@ -2776,7 +3101,8 @@ public class FileUploadController {
             }
         }
         // 默认：直接处理条件表达式
-        jsaProcessExpr(cond, pw, indent, importMap, slots, types, next, currentClass, isStatic, false);
+        jsaProcessExpr(cond, pw, indent, importMap, slots, types, classFieldTypes,
+                next, currentClass, superClass, isStatic, false);
     }
 
     /**
@@ -2787,9 +3113,11 @@ public class FileUploadController {
             com.github.javaparser.ast.expr.BinaryExpr be,
             Map<String, String> importMap,
             Map<String, String> types,
-            String currentClass) {
-        return jsaIsStringType(jsaInferExprType(be.getLeft(), importMap, types, currentClass))
-                || jsaIsStringType(jsaInferExprType(be.getRight(), importMap, types, currentClass));
+            Map<String, String> classFieldTypes,
+            String currentClass,
+            String superClass) {
+        return jsaIsStringType(jsaInferExprType(be.getLeft(), importMap, types, classFieldTypes, currentClass, superClass))
+                || jsaIsStringType(jsaInferExprType(be.getRight(), importMap, types, classFieldTypes, currentClass, superClass));
     }
 
     private static boolean jsaIsStringType(String desc) {

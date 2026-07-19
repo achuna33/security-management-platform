@@ -16,6 +16,8 @@ import {
   Collapse,
   Tooltip,
   message,
+  Input,
+  Select,
 } from 'antd';
 import {
   AuditOutlined,
@@ -29,18 +31,33 @@ import {
   RobotOutlined,
   LeftOutlined,
   RightOutlined,
+  FilterOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
 import DefectSidebarVirtualList, {
   type DefectSidebarItem,
 } from '../components/DefectSidebarVirtualList';
+import VirtualizedCodeViewer from '../components/VirtualizedCodeViewer';
 import { get, put } from '../utils/api';
 import { hasPermission } from '../utils/authz';
 import {
+  VULNERABILITY_STATUS_OPTIONS,
   vulnerabilityStatusLabel,
   vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
-import { formatVulnerabilityType } from '../utils/vulnerabilityTypeDisplay';
+import {
+  formatVulnerabilityType,
+  getVulnerabilityTypeLabel,
+  matchesVulnerabilityTypeGroup,
+} from '../utils/vulnerabilityTypeDisplay';
+import {
+  AI_CONCLUSION_FILTER_OPTIONS,
+  EMPTY_DEFECT_FILTERS,
+  HIT_FILTER_OPTIONS,
+  SEVERITY_FILTER_OPTIONS,
+  type DefectFilterState,
+} from '../utils/defectFilters';
 import { useDefectAuditStyles, useThemeStyles } from '../hooks/useDefectAuditStyles';
 import type { ThemeTokens } from '../themes/types';
 
@@ -93,7 +110,15 @@ type DefectAuditContentProps = {
   setCodeCollapseKeys: (keys: string[]) => void;
 
   defectTypes: Array<{ value: string; label: string; count: number }>;
+  /** 经高级筛选后的缺陷（侧边栏 / 摘要统计） */
   defects: any[];
+  /** 未筛选的全量缺陷（筛选项候选用） */
+  allDefects: any[];
+  filters: DefectFilterState;
+  setFilters: React.Dispatch<React.SetStateAction<DefectFilterState>>;
+  isFilterVisible: boolean;
+  setIsFilterVisible: React.Dispatch<React.SetStateAction<boolean>>;
+  activeFilterCount: number;
 
   setSelectedVulnerability: React.Dispatch<React.SetStateAction<any>>;
   setRightTabKey: React.Dispatch<React.SetStateAction<string>>;
@@ -179,6 +204,11 @@ type HighlightTarget = {
   role: HighlightRole;
 };
 
+const LARGE_CODE_LINE_THRESHOLD = 1500;
+const LARGE_CODE_CHAR_THRESHOLD = 120000;
+const ULTRA_CODE_LINE_THRESHOLD = 5000;
+const ULTRA_CODE_WINDOW_RADIUS = 200;
+
 type PendingHighlight = {
   methodName: string;
   role: HighlightRole;
@@ -245,6 +275,59 @@ const extractCallGraphNodeInfo = (node: {
   };
 };
 
+const normalizeDisplayPath = (value?: string): string => {
+  if (!value) return '';
+  return value.replace(/\\/g, '/').trim();
+};
+
+const extractSimpleLocationName = (value?: string): string => {
+  const normalized = normalizeDisplayPath(value);
+  if (!normalized) return '';
+  const leaf = normalized.split('/').pop() || normalized;
+  if (leaf.endsWith('.java') || leaf.endsWith('.xml') || leaf.endsWith('.class')) {
+    return leaf.replace(/\.(java|xml|class)$/i, '');
+  }
+  if (leaf.includes('.')) {
+    return leaf.split('.').pop() || leaf;
+  }
+  return leaf;
+};
+
+const formatDisplayMethodName = (methodName?: string): string => {
+  const trimmed = (methodName || '').trim();
+  if (!trimmed) return '';
+  if (/[()]/.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}()`;
+};
+
+const resolveSidebarLocation = (defect: {
+  className?: string;
+  file?: string;
+  sourceLink?: string;
+}) => {
+  const normalizedSourceLink = normalizeDisplayPath(defect.sourceLink);
+  const normalizedFile = normalizeDisplayPath(defect.file);
+  const normalizedClass = normalizeDisplayPath(defect.className);
+
+  const subtitle =
+    normalizedSourceLink
+    || (normalizedFile.includes('/') ? normalizedFile : '')
+    || (normalizedClass.includes('/') ? normalizedClass : '')
+    || normalizedFile
+    || normalizedClass
+    || '未知文件';
+
+  const simpleClassName =
+    extractSimpleLocationName(normalizedClass)
+    || extractSimpleLocationName(normalizedFile)
+    || extractSimpleLocationName(normalizedSourceLink)
+    || '未知位置';
+
+  return { simpleClassName, subtitle };
+};
+
 const findCallGraphHopForDefect = (
   defect: { className?: string; methodName?: string; file?: string },
   callGraph: { relationship?: string; [key: string]: unknown }
@@ -282,20 +365,24 @@ const toSidebarItem = (defect: {
   id: number;
   className?: string;
   file?: string;
+  sourceLink?: string;
   methodName?: string;
   lineNumber?: number | string;
   location?: string;
   status?: string;
 }): DefectSidebarItem => {
-  const file = defect.className || defect.file || '未知文件';
+  const { simpleClassName, subtitle } = resolveSidebarLocation(defect);
+  const formattedMethodName = formatDisplayMethodName(defect.methodName);
   const line = resolveDefectLineNumber(defect);
   return {
     id: defect.id,
-    file,
+    file: subtitle,
     methodName: defect.methodName || '',
     line,
     status: defect.status || 'open',
-    shortClassName: file.split('.').pop() || file,
+    shortClassName: simpleClassName,
+    displayTitle: formattedMethodName ? `${simpleClassName}.${formattedMethodName}` : simpleClassName,
+    displaySubtitle: subtitle,
   };
 };
 
@@ -307,7 +394,25 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   const [pendingHighlights, setPendingHighlights] = useState<PendingHighlight[]>([]);
   const [activeCallChainHop, setActiveCallChainHop] = useState<number | null>(null);
   const [auditMetrics, setAuditMetrics] = useState<DefectAuditMetrics>({});
+  const [codeWindowInfo, setCodeWindowInfo] = useState<{
+    enabled: boolean;
+    totalLines: number;
+    startLine: number;
+    endLine: number;
+  } | null>(null);
   const codeContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleCodeWindowModeChange = useCallback(
+    (info: {
+      enabled: boolean;
+      totalLines: number;
+      startLine: number;
+      endLine: number;
+    }) => {
+      setCodeWindowInfo(info.enabled ? info : null);
+    },
+    []
+  );
 
   useEffect(() => {
     const projectId = props.searchParams.get('projectId');
@@ -504,6 +609,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     setCodeCollapseKeys,
     defectTypes,
     defects,
+    allDefects,
+    filters,
+    setFilters,
+    isFilterVisible,
+    setIsFilterVisible,
+    activeFilterCount,
     setSelectedVulnerability,
     setRightTabKey,
     fetchSourceCode,
@@ -518,6 +629,35 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     fetchDefects,
   } = props;
 
+  const ruleTypeOptions = useMemo(() => {
+    const uniqueTypes = Array.from(
+      new Set(
+        allDefects
+          .map((item) => item.ruleType || item.type)
+          .filter((item): item is string => Boolean(item))
+      )
+    );
+    return uniqueTypes.map((type) => ({
+      label: getVulnerabilityTypeLabel(type),
+      value: type,
+    }));
+  }, [allDefects]);
+
+  const resetFilters = useCallback(() => {
+    setFilters(EMPTY_DEFECT_FILTERS);
+  }, [setFilters]);
+
+  const applyQuickFilter = useCallback(
+    (partial: Partial<DefectFilterState>) => {
+      setIsFilterVisible(true);
+      setFilters({
+        ...EMPTY_DEFECT_FILTERS,
+        ...partial,
+      });
+    },
+    [setFilters, setIsFilterVisible]
+  );
+
   const defectsById = useMemo(() => {
     const map = new Map<number, (typeof defects)[number]>();
     defects.forEach((defect) => {
@@ -527,22 +667,39 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   }, [defects]);
 
   const sidebarItemsByType = useMemo(() => {
-    const byType = new Map<string, DefectSidebarItem[]>();
     const allItems: DefectSidebarItem[] = [];
+    const itemsByDefectType = new Map<string, DefectSidebarItem[]>();
+
     defects.forEach((defect) => {
       const item = toSidebarItem(defect);
       allItems.push(item);
-      const typeKey = defect.ruleType || 'unknown';
-      const bucket = byType.get(typeKey);
+      const rawType = String(defect.ruleType || defect.type || 'unknown');
+      const bucket = itemsByDefectType.get(rawType);
       if (bucket) {
         bucket.push(item);
       } else {
-        byType.set(typeKey, [item]);
+        itemsByDefectType.set(rawType, [item]);
       }
     });
-    byType.set('all', allItems);
-    return byType;
+
+    return { allItems, itemsByDefectType };
   }, [defects]);
+
+  const getSidebarItemsForType = useCallback(
+    (typeValue: string): DefectSidebarItem[] => {
+      if (typeValue === 'all') {
+        return sidebarItemsByType.allItems;
+      }
+      const items: DefectSidebarItem[] = [];
+      sidebarItemsByType.itemsByDefectType.forEach((typeItems, rawType) => {
+        if (matchesVulnerabilityTypeGroup(rawType, typeValue)) {
+          items.push(...typeItems);
+        }
+      });
+      return items;
+    },
+    [sidebarItemsByType]
+  );
 
   const severityCounts = useMemo(() => {
     let high = 0;
@@ -702,9 +859,42 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceCode, pendingHighlights]);
 
+  const highlightTargetMap = useMemo(() => {
+    const map = new Map<number, HighlightRole>();
+    highlightTargets.forEach((target) => {
+      if (target.line > 0) {
+        map.set(target.line, target.role);
+      }
+    });
+    return map;
+  }, [highlightTargets]);
+
+  const sourceCodeMetrics = useMemo(() => {
+    if (!sourceCode) {
+      return { lineCount: 0, charCount: 0 };
+    }
+    let lineCount = 1;
+    for (let i = 0; i < sourceCode.length; i += 1) {
+      if (sourceCode.charCodeAt(i) === 10) {
+        lineCount += 1;
+      }
+    }
+    return { lineCount, charCount: sourceCode.length };
+  }, [sourceCode]);
+
+  const shouldUseVirtualizedCodeViewer =
+    sourceCodeMetrics.lineCount > LARGE_CODE_LINE_THRESHOLD ||
+    sourceCodeMetrics.charCount > LARGE_CODE_CHAR_THRESHOLD;
+
+  const isUltraLargeCode =
+    sourceCodeMetrics.lineCount > ULTRA_CODE_LINE_THRESHOLD;
+
+  const primaryHighlightLine =
+    highlightTargets.find((target) => target.role === 'primary')?.line ?? 0;
+
   useEffect(() => {
-    const primaryLine = highlightTargets.find((target) => target.role === 'primary')?.line ?? 0;
-    if (primaryLine <= 0) return;
+    if (shouldUseVirtualizedCodeViewer) return;
+    if (primaryHighlightLine <= 0) return;
     const timer = setTimeout(() => {
       const el = codeContainerRef.current?.querySelector(
         '[data-line-highlight="primary"]'
@@ -712,7 +902,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }, 150);
     return () => clearTimeout(timer);
-  }, [highlightTargets, sourceCode]);
+  }, [primaryHighlightLine, shouldUseVirtualizedCodeViewer, sourceCode]);
 
   const highCount = severityCounts.high;
   const mediumCount = severityCounts.medium;
@@ -732,6 +922,148 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           title={<SectionTitle tokens={tokens}>缺陷审计视图</SectionTitle>}
           bodyStyle={{ padding: '16px 20px' }}
         >
+          {/* 筛选条件 */}
+          <div style={{ marginBottom: 16 }}>
+            <Space wrap style={{ width: '100%' }}>
+              <Button
+                size="small"
+                icon={<FilterOutlined />}
+                type={isFilterVisible || activeFilterCount > 0 ? 'primary' : 'default'}
+                ghost={isFilterVisible || activeFilterCount > 0}
+                onClick={() => setIsFilterVisible((prev) => !prev)}
+              >
+                {isFilterVisible ? '收起筛选' : '高级筛选'}
+                {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              </Button>
+              <Input
+                allowClear
+                size="small"
+                placeholder="搜索名称/类型/文件/方法"
+                prefix={<SearchOutlined />}
+                value={filters.keyword}
+                onChange={(e) => setFilters((prev) => ({ ...prev, keyword: e.target.value }))}
+                style={{ width: 220 }}
+              />
+              {activeFilterCount > 0 && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  筛选结果 {defects.length}/{totalDefects}
+                </Text>
+              )}
+            </Space>
+
+            <Space wrap style={{ marginTop: 10 }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>快捷：</Text>
+              <Button
+                size="small"
+                onClick={() =>
+                  applyQuickFilter({
+                    severities: ['CRITICAL', 'HIGH'],
+                    statuses: ['open', 'confirmed'],
+                  })
+                }
+              >
+                高危待处理
+              </Button>
+              <Button size="small" onClick={() => applyQuickFilter({ aiConclusions: ['unaudited'] })}>
+                未 AI 审查
+              </Button>
+              <Button size="small" onClick={() => applyQuickFilter({ hits: ['success'] })}>
+                污点命中
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  applyQuickFilter({
+                    aiConclusions: ['vulnerable'],
+                    statuses: ['open', 'confirmed'],
+                  })
+                }
+              >
+                AI 确认待处理
+              </Button>
+              <Button size="small" onClick={() => applyQuickFilter({ suggestionMismatch: true })}>
+                建议状态待确认
+              </Button>
+            </Space>
+
+            {isFilterVisible && (
+              <Space wrap style={{ marginTop: 10 }}>
+                <Select
+                  mode="multiple"
+                  allowClear
+                  size="small"
+                  maxTagCount="responsive"
+                  placeholder="漏洞类型"
+                  value={filters.ruleTypes}
+                  options={ruleTypeOptions}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, ruleTypes: value }))}
+                  style={{ minWidth: 140 }}
+                />
+                <Select
+                  mode="multiple"
+                  allowClear
+                  size="small"
+                  maxTagCount="responsive"
+                  placeholder="严重程度"
+                  value={filters.severities}
+                  options={SEVERITY_FILTER_OPTIONS}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, severities: value }))}
+                  style={{ minWidth: 130 }}
+                />
+                <Select
+                  mode="multiple"
+                  allowClear
+                  size="small"
+                  maxTagCount="responsive"
+                  placeholder="处理状态"
+                  value={filters.statuses}
+                  options={VULNERABILITY_STATUS_OPTIONS.map((item) => ({
+                    label: item.label,
+                    value: item.key,
+                  }))}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, statuses: value }))}
+                  style={{ minWidth: 130 }}
+                />
+                <Select
+                  mode="multiple"
+                  allowClear
+                  size="small"
+                  maxTagCount="responsive"
+                  placeholder="AI 结论"
+                  value={filters.aiConclusions}
+                  options={AI_CONCLUSION_FILTER_OPTIONS}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, aiConclusions: value }))}
+                  style={{ minWidth: 140 }}
+                />
+                <Select
+                  mode="multiple"
+                  allowClear
+                  size="small"
+                  maxTagCount="responsive"
+                  placeholder="污点追踪"
+                  value={filters.hits}
+                  options={HIT_FILTER_OPTIONS}
+                  onChange={(value) => setFilters((prev) => ({ ...prev, hits: value }))}
+                  style={{ minWidth: 120 }}
+                />
+                <Select
+                  allowClear
+                  size="small"
+                  placeholder="建议状态"
+                  value={filters.suggestionMismatch ? 'mismatch' : undefined}
+                  options={[{ label: '与当前状态不一致', value: 'mismatch' }]}
+                  onChange={(value) =>
+                    setFilters((prev) => ({ ...prev, suggestionMismatch: value === 'mismatch' }))
+                  }
+                  style={{ minWidth: 150 }}
+                />
+                <Button size="small" onClick={resetFilters}>
+                  重置筛选
+                </Button>
+              </Space>
+            )}
+          </div>
+
           {/* 缺陷类型选择 */}
           <div style={{ marginBottom: 20 }}>
             <Text
@@ -754,7 +1086,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             >
               {defectTypes.map((type) => {
                 const isAllType = type.value === 'all';
-                const sidebarItems = sidebarItemsByType.get(type.value) ?? [];
+                const sidebarItems = getSidebarItemsForType(type.value);
 
                 return (
                   <Collapse.Panel
@@ -1099,9 +1431,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     style={s.statTotal}
                   >
                     <div style={{ fontSize: 26, fontWeight: 700, color: tokens.color.primary, lineHeight: 1.2 }}>
-                      {totalDefects}
+                      {activeFilterCount > 0 ? defects.length : totalDefects}
                     </div>
-                    <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 5 }}>代码缺陷（SAST）</div>
+                    <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 5 }}>
+                      {activeFilterCount > 0
+                        ? `筛选结果（共 ${totalDefects}）`
+                        : '代码缺陷（SAST）'}
+                    </div>
                   </div>
                 </Col>
                 <Col span={6}>
@@ -1348,25 +1684,71 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         >
                           <div ref={codeContainerRef} style={{ borderRadius: 6, overflow: 'auto', maxHeight: 500 }}>
                             {sourceCode ? (
-                              <CodeBlock
-                                language="java"
-                                showLineNumbers={true}
-                                wrapLines={true}
-                                lineProps={(lineNumber) => {
-                                  const target = highlightTargets.find((item) => item.line === lineNumber);
-                                  if (target?.role === 'primary') return s.lineHighlightProps('primary');
-                                  if (target?.role === 'secondary') return s.lineHighlightProps('secondary');
-                                  return {
-                                    style: {
-                                      display: 'block',
-                                      borderLeft: '3px solid transparent',
-                                    },
-                                  } as React.HTMLAttributes<HTMLElement>;
-                                }}
-                                customStyle={{ margin: 0, borderRadius: 6, fontSize: 12 }}
-                              >
-                                {sourceCode}
-                              </CodeBlock>
+                              <>
+                                {shouldUseVirtualizedCodeViewer && (
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      gap: 12,
+                                      padding: '10px 12px',
+                                      background: tokens.color.bg.muted,
+                                      borderBottom: `1px solid ${tokens.color.border.default}`,
+                                    }}
+                                  >
+                                    <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>
+                                      {codeWindowInfo?.enabled || isUltraLargeCode
+                                        ? `超大文件模式：仅展示目标行附近 ±${ULTRA_CODE_WINDOW_RADIUS} 行（第 ${
+                                            codeWindowInfo?.startLine ?? 1
+                                          }-${codeWindowInfo?.endLine ?? sourceCodeMetrics.lineCount} 行），关闭整文件渲染与语法高亮`
+                                        : '大文件模式：已切换为按行虚拟渲染，关闭整文件语法高亮以避免页面卡顿'}
+                                    </Text>
+                                    <Text
+                                      style={{
+                                        fontSize: 12,
+                                        color: tokens.color.text.tertiary,
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {sourceCodeMetrics.lineCount.toLocaleString()} 行 /{' '}
+                                      {sourceCodeMetrics.charCount.toLocaleString()} 字符
+                                    </Text>
+                                  </div>
+                                )}
+                                {shouldUseVirtualizedCodeViewer ? (
+                                  <VirtualizedCodeViewer
+                                    content={sourceCode}
+                                    height={500}
+                                    fontSize={12}
+                                    highlightTargets={highlightTargets}
+                                    scrollToLine={primaryHighlightLine}
+                                    windowRadius={ULTRA_CODE_WINDOW_RADIUS}
+                                    ultraLineThreshold={ULTRA_CODE_LINE_THRESHOLD}
+                                    onWindowModeChange={handleCodeWindowModeChange}
+                                  />
+                                ) : (
+                                  <CodeBlock
+                                    language="java"
+                                    showLineNumbers={true}
+                                    wrapLines={true}
+                                    lineProps={(lineNumber) => {
+                                      const role = highlightTargetMap.get(lineNumber);
+                                      if (role === 'primary') return s.lineHighlightProps('primary');
+                                      if (role === 'secondary') return s.lineHighlightProps('secondary');
+                                      return {
+                                        style: {
+                                          display: 'block',
+                                          borderLeft: '3px solid transparent',
+                                        },
+                                      } as React.HTMLAttributes<HTMLElement>;
+                                    }}
+                                    customStyle={{ margin: 0, borderRadius: 6, fontSize: 12 }}
+                                  >
+                                    {sourceCode}
+                                  </CodeBlock>
+                                )}
+                              </>
                             ) : (
                               <div
                                 style={{

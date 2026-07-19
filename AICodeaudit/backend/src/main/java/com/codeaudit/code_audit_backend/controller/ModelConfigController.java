@@ -5,9 +5,11 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.config.DifyEnvDefaults;
 import com.codeaudit.code_audit_backend.utils.DifyDslPaths;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -35,6 +37,8 @@ import org.yaml.snakeyaml.Yaml;
 @Slf4j
 public class ModelConfigController {
 
+    private static final String KEY_DIFY_API_URL = "DIFY_API_URL";
+
     static final String KEY_LLM_RAG        = "DIFY_LLM_MODEL_RAG";
     static final String KEY_LLM_AUDIT      = "DIFY_LLM_MODEL_AUDIT";
     static final String KEY_EMBED_MODEL    = "DIFY_EMBEDDING_MODEL";
@@ -51,6 +55,7 @@ public class ModelConfigController {
     static final String PH_RAG_LLM_PROVIDER = "${RAG_LLM_PROVIDER}";
 
     private final EnvVariableRepository envRepo;
+    private final Environment environment;
     private volatile String cachedConsoleToken;
     private volatile long cachedConsoleTokenExpireAt;
     private volatile String cachedConsoleCookieHeader;
@@ -107,7 +112,7 @@ public class ModelConfigController {
     private List<Map<String, String>> fetchFromDify(String type) {
         List<Map<String, String>> result = new ArrayList<>();
         try {
-            String apiUrl  = read("DIFY_API_URL",  "http://localhost:80/v1/chat-messages");
+            String apiUrl  = readDifyApiUrl();
             String baseUrl = extractBase(apiUrl);
             String difyType = "embedding".equals(type) ? "text-embedding" : "llm";
             List<String> endpoints = Arrays.asList(
@@ -229,7 +234,7 @@ public class ModelConfigController {
     private Map<String, Object> syncDefaultModelsToDify(String llmAudit, String llmRag,
                                                          String embeddingModel, String embeddingProvider) {
         Map<String, Object> result = new LinkedHashMap<>();
-        String apiUrl = read("DIFY_API_URL", "http://localhost:80/v1/chat-messages");
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         AuthContext consoleAuth = getConsoleAuth(baseUrl);
         if (consoleAuth == null) {
@@ -358,7 +363,7 @@ public class ModelConfigController {
             return result;
         }
         try {
-            String apiUrl = read("DIFY_API_URL", "http://localhost:80/v1/chat-messages");
+            String apiUrl = readDifyApiUrl();
             String baseUrl = extractBase(apiUrl);
             AuthContext auth = getConsoleAuth(baseUrl);
 
@@ -934,9 +939,30 @@ public class ModelConfigController {
     }
 
     private String extractBase(String apiUrl) {
-        if (apiUrl == null) return "http://localhost:80";
-        int idx = apiUrl.indexOf("/v1/");
-        return idx > 0 ? apiUrl.substring(0, idx) : "http://localhost:80";
+        if (apiUrl == null || apiUrl.trim().isEmpty()) {
+            return DifyEnvDefaults.LOCAL_DEV_BASE_URL;
+        }
+        String url = apiUrl.trim();
+        int idx = url.indexOf("/v1/");
+        if (idx > 0) {
+            return normalizeBase(url.substring(0, idx));
+        }
+        return normalizeBase(url);
+    }
+
+    private String normalizeBase(String base) {
+        String b = base == null ? "" : base.trim();
+        while (b.endsWith("/")) {
+            b = b.substring(0, b.length() - 1);
+        }
+        int idx = b.indexOf("/v1/");
+        if (idx > 0) {
+            b = b.substring(0, idx);
+        }
+        if (b.endsWith("/v1")) {
+            b = b.substring(0, b.length() - 3);
+        }
+        return b;
     }
 
     // ── DB 工具 ───────────────────────────────────────────────────────────────
@@ -946,6 +972,20 @@ public class ModelConfigController {
                 .filter(e -> e.isEnabled() && e.getVarValue() != null && !e.getVarValue().isEmpty())
                 .map(EnvVariable::getVarValue)
                 .orElse(defaultVal);
+    }
+
+    private String readDifyApiUrl() {
+        String runtimeUrl = firstNonBlank(
+                environment.getProperty(KEY_DIFY_API_URL),
+                System.getenv(KEY_DIFY_API_URL));
+        if (runtimeUrl != null && !runtimeUrl.trim().isEmpty()) {
+            String url = runtimeUrl.trim();
+            if (url.contains("/v1/")) {
+                return url;
+            }
+            return normalizeBase(url) + "/v1/chat-messages";
+        }
+        return read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
     }
 
     private void write(String key, String value, String desc) {

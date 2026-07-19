@@ -6,6 +6,7 @@ INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$INSTALL_DIR/paths.sh"
 . "$INSTALL_DIR/prompt-common.sh"
 . "$INSTALL_DIR/lib/sync-credentials.sh"
+. "$INSTALL_DIR/lib/install-secrets.sh"
 
 detect_install_layout
 
@@ -93,6 +94,7 @@ if [ -f "$MYSQL_CREDS_FILE" ] || [ -f "$NEO4J_CREDS_FILE" ]; then
   info "数据库凭据来源:"
   [ -f "$MYSQL_CREDS_FILE" ] && echo "  $MYSQL_CREDS_FILE"
   [ -f "$NEO4J_CREDS_FILE" ] && echo "  $NEO4J_CREDS_FILE"
+  [ -f "$INSTALL_CREDENTIALS_FILE" ] && echo "  $INSTALL_CREDENTIALS_FILE"
 else
   info "请编辑并填写 MySQL / Neo4j 密码:"
 fi

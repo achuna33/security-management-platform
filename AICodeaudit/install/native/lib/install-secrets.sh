@@ -1,6 +1,7 @@
 # 安装随机凭据与日志（需已设置 INSTALL_DIR）
 
 INSTALL_LOG_FILE="${INSTALL_DIR}/.logs/install.log"
+INSTALL_CREDENTIALS_FILE="${INSTALL_DIR}/install-credentials.env"
 
 install_log_init() {
   _dir="$(dirname "$INSTALL_LOG_FILE")"
@@ -14,6 +15,18 @@ install_log_init() {
   fi
   umask 077
   chmod 600 "$INSTALL_LOG_FILE" 2>/dev/null || true
+}
+
+install_credentials_init() {
+  umask 077
+  if [ ! -f "$INSTALL_CREDENTIALS_FILE" ]; then
+    {
+      printf '# AICodeaudit install credentials\n'
+      printf '# 含数据库初始化账号密码，请妥善保管（权限 600）\n'
+      printf '# generated: %s\n\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)"
+    } >"$INSTALL_CREDENTIALS_FILE"
+  fi
+  chmod 600 "$INSTALL_CREDENTIALS_FILE" 2>/dev/null || true
 }
 
 random_install_password() {
@@ -41,4 +54,33 @@ log_install_secret() {
     done
   } >>"$INSTALL_LOG_FILE"
   printf '\033[1;34m[INFO]\033[0m %s 随机凭据已写入 %s\n' "$_component" "$INSTALL_LOG_FILE"
+}
+
+save_install_credential() {
+  _key="$1"
+  _value="$2"
+  install_credentials_init
+  _tmp="${INSTALL_CREDENTIALS_FILE}.tmp.$$"
+  if grep -q "^${_key}=" "$INSTALL_CREDENTIALS_FILE" 2>/dev/null; then
+    sed "s|^${_key}=.*|${_key}=${_value}|" "$INSTALL_CREDENTIALS_FILE" >"$_tmp"
+  else
+    cp "$INSTALL_CREDENTIALS_FILE" "$_tmp"
+    printf '%s=%s\n' "$_key" "$_value" >>"$_tmp"
+  fi
+  mv "$_tmp" "$INSTALL_CREDENTIALS_FILE"
+  chmod 600 "$INSTALL_CREDENTIALS_FILE" 2>/dev/null || true
+}
+
+save_install_credentials_block() {
+  _component="$1"
+  shift
+  install_credentials_init
+  {
+    printf '\n# %s\n' "$_component"
+    while [ $# -gt 0 ]; do
+      printf '%s\n' "$1"
+      shift
+    done
+  } >>"$INSTALL_CREDENTIALS_FILE"
+  chmod 600 "$INSTALL_CREDENTIALS_FILE" 2>/dev/null || true
 }

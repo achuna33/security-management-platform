@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
 import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
+import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.entity.RagBuildHistory;
@@ -29,6 +30,7 @@ import com.codeaudit.code_audit_backend.utils.LogUtils;
 import com.codeaudit.code_audit_backend.utils.RepoRootResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -140,6 +142,7 @@ public class RagKnowledgeBaseService {
     private final DifyWorkflowSyncService difyWorkflowSyncService;
     private final AiChatSessionService aiChatSessionService;
     private final AiAuditLogService aiAuditLogService;
+    private final Environment environment;
     private final ThreadLocal<Long> ragProjectContext = new ThreadLocal<>();
     /** RAG 构建专用 DB 会话（scene=rag_build）；Dify user 仍为 project-{id} */
     private final ThreadLocal<AiChatSession> ragChatSession = new ThreadLocal<>();
@@ -3213,15 +3216,7 @@ public class RagKnowledgeBaseService {
     }
 
     private String getEnvValue(String varName, String defaultValue) {
-        try {
-            EnvVariable ev = envVariableRepository.findByVarName(varName).orElse(null);
-            if (ev != null && ev.isEnabled() && ev.getVarValue() != null && !ev.getVarValue().isEmpty()) {
-                return ev.getVarValue();
-            }
-        } catch (Exception e) {
-            log.warn("读取环境变量 {} 失败: {}", varName, e.getMessage());
-        }
-        return defaultValue;
+        return DifyRuntimeConfig.readValue(environment, envVariableRepository, varName, defaultValue);
     }
 
     private String getDatasetIdForProject(Long projectId) {

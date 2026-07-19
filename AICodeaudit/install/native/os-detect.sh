@@ -89,6 +89,60 @@ detect_pkg() {
   echo ""
 }
 
+read_os_release_value() {
+  _key="$1"
+  if [ -f /etc/os-release ]; then
+    awk -F= -v key="$_key" '
+      $1 == key {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+        gsub(/^"/, "", $2)
+        gsub(/"$/, "", $2)
+        print $2
+        exit
+      }
+    ' /etc/os-release 2>/dev/null
+  fi
+}
+
+os_id() {
+  read_os_release_value ID
+}
+
+os_like() {
+  read_os_release_value ID_LIKE
+}
+
+os_version_id() {
+  read_os_release_value VERSION_ID
+}
+
+os_major_version() {
+  _ver="${1:-$(os_version_id 2>/dev/null || true)}"
+  printf '%s\n' "$_ver" | awk -F. 'NF { print $1; exit }'
+}
+
+os_runtime_tag_candidates() {
+  _id="$(os_id 2>/dev/null || true)"
+  _major="$(os_major_version 2>/dev/null || true)"
+  _seen="|"
+  for _tag in \
+    "${_id}${_major}" \
+    "el${_major}" \
+    "rhel${_major}" \
+    "linux${_major}" \
+    "${_id}" \
+    "el" \
+    "rhel"
+  do
+    [ -n "$_tag" ] || continue
+    case "$_seen" in
+      *"|${_tag}|"*) continue ;;
+    esac
+    _seen="${_seen}${_tag}|"
+    printf '%s\n' "$_tag"
+  done
+}
+
 # Homebrew 可执行文件（sudo 环境下 PATH 可能不含 brew）
 resolve_brew() {
   if command -v brew >/dev/null 2>&1; then

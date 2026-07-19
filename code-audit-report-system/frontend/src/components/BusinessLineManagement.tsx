@@ -8,7 +8,7 @@ import { businessLineApi } from '../services/api';
 const { Title } = Typography;
 const { TextArea } = Input;
 
-const BL = '业务线（部门）';
+const BL = '战队';
 
 interface BusinessLineItem {
   id: number;
@@ -152,7 +152,7 @@ const BusinessLineManagement: React.FC = () => {
         <Title level={4} style={{ margin: 0 }}>{BL}管理</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={fetchList} loading={loading}>刷新</Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建战队</Button>
         </Space>
       </div>
 

@@ -5,6 +5,7 @@ set -eu
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$INSTALL_DIR/paths.sh"
 . "$INSTALL_DIR/prompt-common.sh"
+. "$INSTALL_DIR/os-detect.sh"
 . "$INSTALL_DIR/lib/services.sh"
 . "$INSTALL_DIR/lib/install-status.sh"
 . "$INSTALL_DIR/lib/install-secrets.sh"
@@ -17,6 +18,24 @@ install_log_init
 info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
 err() { printf '\033[1;31m[ERR ]\033[0m %s\n' "$*" >&2; }
+
+. "$INSTALL_DIR/lib/offline-packages.sh"
+
+# 打包版：
+# - RHEL 系默认“仓库优先，失败回退离线包”
+# - 其他平台仍默认完全离线/严格校验
+# 源码开发默认在线
+PKG_MANAGER="$(detect_pkg 2>/dev/null || true)"
+if [ "${AICODEAUDIT_OFFLINE+x}" != "x" ]; then
+  if [ "$RELEASE_LAYOUT" -eq 1 ]; then
+    case "$PKG_MANAGER" in
+      dnf|yum) export AICODEAUDIT_OFFLINE=0 ;;
+      *) export AICODEAUDIT_OFFLINE=1 ;;
+    esac
+  else
+    export AICODEAUDIT_OFFLINE=0
+  fi
+fi
 
 . "$INSTALL_DIR/lib/retry.sh"
 
@@ -61,12 +80,32 @@ if [ "$RELEASE_LAYOUT" -eq 1 ]; then
 else
   info "  仓库: $ROOT_DIR （源码）"
 fi
+if aicodeaudit_offline_install; then
+  info "  模式: 完全离线（不访问 PyPI/npm/GitHub/yum 远程源）"
+  info "  离线包搜索: install.sh 同级 → install/native → third-party/"
+elif [ "$RELEASE_LAYOUT" -eq 1 ] && { [ "$PKG_MANAGER" = "dnf" ] || [ "$PKG_MANAGER" = "yum" ]; }; then
+  info "  模式: yum/dnf 源优先，失败回退离线包（AICODEAUDIT_OFFLINE=0）"
+else
+  info "  模式: 在线（AICODEAUDIT_OFFLINE=0）"
+fi
 info "  推荐: sudo sh install/native/install.sh"
 info "  失败重试: sh install/native/retry-install.sh"
 info "=========================================="
 info "  随机凭据见: $INSTALL_LOG_FILE"
+info "  数据库密码汇总: $INSTALL_CREDENTIALS_FILE"
 info "=========================================="
 echo ""
+
+if aicodeaudit_offline_install; then
+  info "【预检】完全离线资源"
+  if ! offline_preflight_check; then
+    err "离线资源不完整，请补齐上述文件后重试。"
+    err "打包完全离线安装包: BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh"
+    exit 1
+  fi
+  info "离线资源预检通过"
+  echo ""
+fi
 
 # ── 1/5 运行环境 ──
 info "【1/5】运行环境（JDK / curl / git / nginx / Node）"
@@ -138,6 +177,7 @@ if [ "$FAIL" -eq 0 ]; then
   info "========== 安装完成 =========="
   info "访问: http://127.0.0.1:8081/"
   info "Dify API: http://127.0.0.1:5001"
+  info "数据库密码汇总: $INSTALL_CREDENTIALS_FILE"
   info "状态: sh install/native/status-native.sh"
   info "停止: sh install/native/stop-native.sh"
   exit 0

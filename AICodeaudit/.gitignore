@@ -39,6 +39,10 @@ tools/codeql/
 third-party/*.zip
 third-party/*.tar.gz
 third-party/*.7z
+third-party/mysql-el9/
+third-party/neo4j/
+third-party/jdk/
+third-party/docker-images/
 # 可选：解压后的官方 CLI 源码树（约 500MB+，非运行必需）
 codeql-codeql-cli-v*/
 

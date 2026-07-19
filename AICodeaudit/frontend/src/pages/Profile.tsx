@@ -120,8 +120,8 @@ const Profile: React.FC = () => {
       });
       message.success('密码修改成功，请重新登录');
       passwordForm.resetFields();
-    } catch {
-      message.error('密码修改失败');
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '密码修改失败');
     } finally {
       setSavingPassword(false);
     }

@@ -138,8 +138,8 @@ public class EnvVariableServiceImpl implements EnvVariableService {
 
                 case "STRING":
                 default:
-                    // STRING 类型：以逗号分隔兼容列表
-                    for (String part : value.split(",")) {
+                    // STRING 类型：兼容逗号、分号、换行分隔
+                    for (String part : value.split("[,;\\r\\n]+")) {
                         String p = part.trim();
                         if (!p.isEmpty()) result.add(p);
                     }

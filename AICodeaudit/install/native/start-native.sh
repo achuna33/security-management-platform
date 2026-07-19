@@ -15,6 +15,7 @@ PID_DIR="$INSTALL_DIR/.pids"
 LOG_DIR="$INSTALL_DIR/.logs"
 LOCAL_CFG="$(config_local_file)"
 NGINX_CONF="/etc/nginx/conf.d/aicodeaudit.conf"
+PUBLIC_FRONTEND_DIR="${PUBLIC_FRONTEND_DIR:-/var/www/aicodeaudit/frontend}"
 
 info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
@@ -33,9 +34,24 @@ configure_nginx() {
     warn "未安装 nginx"
     return 1
   fi
+  if [ -d "$FRONTEND_DIR" ]; then
+    run_privileged rm -rf "$PUBLIC_FRONTEND_DIR" 2>/dev/null || true
+    run_privileged mkdir -p "$PUBLIC_FRONTEND_DIR"
+    run_privileged cp -R "$FRONTEND_DIR"/. "$PUBLIC_FRONTEND_DIR"/
+    run_privileged find "$PUBLIC_FRONTEND_DIR" -name '._*' -type f -delete 2>/dev/null || true
+    run_privileged chown -R root:root "$(dirname "$PUBLIC_FRONTEND_DIR")" 2>/dev/null || true
+    run_privileged find "$(dirname "$PUBLIC_FRONTEND_DIR")" -type d -exec chmod 755 {} \; 2>/dev/null || true
+    run_privileged find "$(dirname "$PUBLIC_FRONTEND_DIR")" -type f -exec chmod 644 {} \; 2>/dev/null || true
+    info "前端静态文件已发布到: $PUBLIC_FRONTEND_DIR"
+  else
+    warn "前端目录不存在: $FRONTEND_DIR"
+  fi
   tpl="$INSTALL_DIR/templates/nginx-aicodeaudit.conf"
   if [ -f "$tpl" ]; then
-    sed "s|ROOT_DIR_PLACEHOLDER|$ROOT_DIR|g" "$tpl" | run_privileged tee "$NGINX_CONF" >/dev/null
+    sed \
+      -e "s|ROOT_DIR_PLACEHOLDER|$ROOT_DIR|g" \
+      -e "s|PUBLIC_FRONTEND_DIR_PLACEHOLDER|$PUBLIC_FRONTEND_DIR|g" \
+      "$tpl" | run_privileged tee "$NGINX_CONF" >/dev/null
   fi
   run_privileged nginx -t 2>/dev/null && run_privileged systemctl reload nginx 2>/dev/null \
     || run_privileged nginx -s reload 2>/dev/null \
@@ -59,13 +75,11 @@ start_backend() {
   fi
   java_bin="$(resolve_java8_bin 2>/dev/null || true)"
   if [ -z "$java_bin" ]; then
-    if command -v java >/dev/null 2>&1; then
-      java_bin="$(command -v java)"
-    else
-      err "未找到 Java 8（后端）"
-      return 1
-    fi
+    err "未找到 Java 8（后端必须使用 Java 8；Neo4j 的 Java 17/21 不可混用）"
+    err "请安装 java-1.8.0-openjdk，或设置 JAVA8_HOME=/path/to/jdk8"
+    return 1
   fi
+  info "后端 Java: $java_bin ($("$java_bin" -version 2>&1 | head -n1))"
   backend_dir="$ROOT_DIR/backend"
   backend_logs_dir="$backend_dir/logs"
   mkdir -p "$backend_logs_dir"

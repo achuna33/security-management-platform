@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.scan.incremental;
 
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
 import com.codeaudit.code_audit_backend.utils.archive.NestedArchiveEntryReader;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,7 +53,7 @@ public class ArtifactManifestService {
         Files.walk(root).filter(Files::isRegularFile).forEach(path -> {
             try {
                 String relative = root.relativize(path).toString().replace('\\', '/');
-                if (isBlacklisted(relative, blackList)) {
+                if (ArchiveBlacklistMatcher.matches(relative, blackList)) {
                     return;
                 }
                 if (!relative.endsWith(".java") && !relative.endsWith(".class")
@@ -65,18 +66,6 @@ public class ArtifactManifestService {
             }
         });
         return result;
-    }
-
-    private boolean isBlacklisted(String path, List<String> blackList) {
-        if (blackList == null) {
-            return false;
-        }
-        for (String prefix : blackList) {
-            if (path.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String sha256Hex(byte[] bytes) {

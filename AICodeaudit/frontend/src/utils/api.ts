@@ -35,18 +35,37 @@ export const getToken = (): string | null => {
 };
 
 const parseApiErrorMessage = async (response: Response): Promise<string> => {
+  const contentType = response.headers.get('content-type') || '';
   try {
-    const body = await response.json();
-    if (body && typeof body.error === 'string' && body.error.trim()) {
-      return body.error;
-    }
-    if (body && typeof body.message === 'string' && body.message.trim()) {
-      return body.message;
+    if (contentType.includes('application/json')) {
+      const body = await response.json();
+      if (body && typeof body.error === 'string' && body.error.trim()) {
+        return body.error;
+      }
+      if (body && typeof body.message === 'string' && body.message.trim()) {
+        return body.message;
+      }
+    } else {
+      const text = await response.text();
+      if (text.trim()) {
+        return text.trim();
+      }
     }
   } catch {
-    // ignore JSON parse errors
+    // ignore body parse errors
   }
   return `API请求失败: ${response.status}`;
+};
+
+const parseResponseBody = async <T>(response: Response): Promise<T> => {
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  const text = await response.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 };
 
 // 创建带有认证头的请求选项
@@ -67,7 +86,7 @@ export const getPublic = async <T>(url: string): Promise<T> => {
   if (!response.ok) {
     throw new Error(await parseApiErrorMessage(response));
   }
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // 通用GET请求
@@ -84,7 +103,7 @@ export const get = async <T>(url: string): Promise<T> => {
     throw new Error(await parseApiErrorMessage(response));
   }
   
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // 通用POST请求
@@ -102,7 +121,7 @@ export const post = async <T>(url: string, data: any): Promise<T> => {
     throw new Error(await parseApiErrorMessage(response));
   }
   
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // 通用PUT请求
@@ -120,7 +139,7 @@ export const put = async <T>(url: string, data: any): Promise<T> => {
     throw new Error(await parseApiErrorMessage(response));
   }
   
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // 通用PATCH请求
@@ -138,7 +157,7 @@ export const patch = async <T>(url: string, data: unknown): Promise<T> => {
     throw new Error(await parseApiErrorMessage(response));
   }
 
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // multipart/form-data POST（不设置 Content-Type，由浏览器附带 boundary）
@@ -157,7 +176,7 @@ export const postForm = async <T>(url: string, formData: FormData): Promise<T> =
     throw new Error(await parseApiErrorMessage(response));
   }
 
-  return response.json();
+  return parseResponseBody<T>(response);
 };
 
 // 通用DELETE请求

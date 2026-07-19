@@ -1,0 +1,140 @@
+import { extractAiAuditConclusion } from './aiAuditContent';
+
+export type AiConclusionFilter = 'vulnerable' | 'not_vulnerable' | 'uncertain' | 'pending' | 'unaudited';
+export type HitFilter = 'success' | 'failed' | 'pending';
+
+export type DefectFilterable = {
+  name?: string;
+  title?: string;
+  ruleName?: string;
+  ruleType?: string;
+  type?: string;
+  file?: string;
+  methodName?: string;
+  className?: string;
+  severity?: string;
+  status?: string;
+  hit?: boolean | number | string | null;
+  aiAuditConclusion?: string;
+  aiAuditResult?: string;
+  aiSuggestedStatus?: string;
+};
+
+export type DefectFilterState = {
+  keyword: string;
+  ruleTypes: string[];
+  severities: string[];
+  statuses: string[];
+  aiConclusions: AiConclusionFilter[];
+  hits: HitFilter[];
+  suggestionMismatch: boolean;
+};
+
+export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
+  keyword: '',
+  ruleTypes: [],
+  severities: [],
+  statuses: [],
+  aiConclusions: [],
+  hits: [],
+  suggestionMismatch: false,
+};
+
+export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
+  { label: '存在漏洞', value: 'vulnerable' },
+  { label: '不是漏洞', value: 'not_vulnerable' },
+  { label: '还不确定', value: 'uncertain' },
+  { label: '结论待解析', value: 'pending' },
+  { label: '未审查', value: 'unaudited' },
+];
+
+export const HIT_FILTER_OPTIONS: { label: string; value: HitFilter }[] = [
+  { label: '成功', value: 'success' },
+  { label: '失败', value: 'failed' },
+  { label: '未执行', value: 'pending' },
+];
+
+export const SEVERITY_FILTER_OPTIONS = [
+  { label: '严重', value: 'CRITICAL' },
+  { label: '高', value: 'HIGH' },
+  { label: '中', value: 'MEDIUM' },
+  { label: '低', value: 'LOW' },
+];
+
+export const classifyAiConclusion = (record: DefectFilterable): AiConclusionFilter => {
+  const conclusion = extractAiAuditConclusion(record.aiAuditResult, record.aiAuditConclusion);
+  if (!conclusion) {
+    return record.aiAuditResult?.trim() ? 'pending' : 'unaudited';
+  }
+  if (conclusion.includes('不是漏洞')) return 'not_vulnerable';
+  if (conclusion.includes('还不确定')) return 'uncertain';
+  if (conclusion.includes('存在漏洞')) return 'vulnerable';
+  return 'pending';
+};
+
+export const coerceHit = (hit: unknown): boolean | undefined => {
+  if (hit === true || hit === 1 || hit === '1' || hit === 'true') return true;
+  if (hit === false || hit === 0 || hit === '0' || hit === 'false') return false;
+  return undefined;
+};
+
+export const classifyHit = (hit?: boolean | number | string | null): HitFilter => {
+  const value = coerceHit(hit);
+  if (value === true) return 'success';
+  if (value === false) return 'failed';
+  return 'pending';
+};
+
+export const countActiveDefectFilters = (filters: DefectFilterState): number => {
+  let count = 0;
+  if (filters.keyword.trim()) count += 1;
+  if (filters.ruleTypes.length) count += 1;
+  if (filters.severities.length) count += 1;
+  if (filters.statuses.length) count += 1;
+  if (filters.aiConclusions.length) count += 1;
+  if (filters.hits.length) count += 1;
+  if (filters.suggestionMismatch) count += 1;
+  return count;
+};
+
+export const filterDefects = <T extends DefectFilterable>(
+  defects: T[],
+  filters: DefectFilterState
+): T[] => {
+  const keyword = filters.keyword.trim().toLowerCase();
+  const severitySet = new Set(filters.severities.map((s) => s.toUpperCase()));
+  const statusSet = new Set(filters.statuses);
+  const ruleTypeSet = new Set(filters.ruleTypes);
+  const aiConclusionSet = new Set(filters.aiConclusions);
+  const hitSet = new Set(filters.hits);
+
+  return defects.filter((item) => {
+    const ruleType = item.ruleType || item.type || '';
+    if (ruleTypeSet.size > 0 && !ruleTypeSet.has(ruleType)) return false;
+    if (severitySet.size > 0 && !severitySet.has((item.severity || '').toUpperCase())) return false;
+    if (statusSet.size > 0 && !statusSet.has(item.status || 'open')) return false;
+    if (aiConclusionSet.size > 0 && !aiConclusionSet.has(classifyAiConclusion(item))) return false;
+    if (hitSet.size > 0 && !hitSet.has(classifyHit(item.hit))) return false;
+    if (
+      filters.suggestionMismatch &&
+      !(item.aiSuggestedStatus && item.aiSuggestedStatus !== (item.status || 'open'))
+    ) {
+      return false;
+    }
+
+    if (!keyword) return true;
+    const searchableFields = [
+      item.name,
+      item.title,
+      item.ruleName,
+      ruleType,
+      item.file,
+      item.methodName,
+      item.className,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return searchableFields.includes(keyword);
+  });
+};

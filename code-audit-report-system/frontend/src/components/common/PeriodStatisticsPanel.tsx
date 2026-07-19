@@ -158,7 +158,7 @@ const buildVulnerabilityColumns = (navigate: (path: string) => void): ColumnsTyp
 const requirementColumns: ColumnsType<PeriodRequirementItem> = [
   { title: '序号', key: 'index', width: 60, render: (_: unknown, __: unknown, index: number) => index + 1 },
   { title: '需求名称', dataIndex: 'name', key: 'name', width: 160, ellipsis: true },
-  { title: '业务线（部门）', dataIndex: 'businessLine', key: 'businessLine', width: 110, ellipsis: true },
+  { title: '战队', dataIndex: 'businessLine', key: 'businessLine', width: 110, ellipsis: true },
   { title: '系统', dataIndex: 'systemName', key: 'systemName', width: 130, ellipsis: true },
   {
     title: '状态',

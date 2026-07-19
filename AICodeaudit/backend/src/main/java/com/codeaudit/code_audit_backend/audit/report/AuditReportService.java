@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.report;
 
 import com.codeaudit.code_audit_backend.config.DifyEnvDefaults;
+import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
@@ -10,6 +11,7 @@ import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -35,6 +37,7 @@ public class AuditReportService {
     private final EnvVariableRepository envVariableRepository;
     private final ReportContextBuilder contextBuilder;
     private final MarkdownSchemaValidator validator;
+    private final Environment environment;
 
     public void generateAndStream(Long projectId, SseEmitter emitter) {
         try {
@@ -191,14 +194,6 @@ public class AuditReportService {
     }
 
     private String getEnvValue(String varName, String defaultValue) {
-        try {
-            EnvVariable ev = envVariableRepository.findByVarName(varName).orElse(null);
-            if (ev != null && ev.isEnabled() && ev.getVarValue() != null && !ev.getVarValue().isEmpty()) {
-                return ev.getVarValue();
-            }
-        } catch (Exception e) {
-            log.warn("读取环境变量 {} 失败: {}", varName, e.getMessage());
-        }
-        return defaultValue;
+        return DifyRuntimeConfig.readValue(environment, envVariableRepository, varName, defaultValue);
     }
 }

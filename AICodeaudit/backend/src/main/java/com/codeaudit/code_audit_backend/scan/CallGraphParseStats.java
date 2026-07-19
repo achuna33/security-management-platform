@@ -100,6 +100,14 @@ public final class CallGraphParseStats {
         return successFiles > 0 && totalEdges <= 0;
     }
 
+    /**
+     * 空图条目是否值得按告警级别展开。
+     * 正常的“无可调用成员/无调用边”类不应默认刷 WARN。
+     */
+    public boolean hasEmptyEntryWarning() {
+        return emptyFiles > 0 && hasQualityWarning();
+    }
+
     public String toLogLine() {
         return "strategy=" + strategy
                 + " algorithm=" + algorithm

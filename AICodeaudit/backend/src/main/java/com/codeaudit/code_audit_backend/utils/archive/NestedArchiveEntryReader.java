@@ -53,7 +53,7 @@ public final class NestedArchiveEntryReader {
                 }
 
                 String fullPath = pathPrefix.isEmpty() ? name : pathPrefix + name;
-                if (isBlacklisted(fullPath, blacklistPrefixes)) {
+                if (ArchiveBlacklistMatcher.matches(fullPath, blacklistPrefixes)) {
                     zis.closeEntry();
                     continue;
                 }
@@ -76,18 +76,6 @@ public final class NestedArchiveEntryReader {
                 zis.closeEntry();
             }
         }
-    }
-
-    private static boolean isBlacklisted(String fullPath, List<String> blacklistPrefixes) {
-        if (blacklistPrefixes == null || blacklistPrefixes.isEmpty()) {
-            return false;
-        }
-        for (String prefix : blacklistPrefixes) {
-            if (prefix != null && fullPath.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static byte[] readEntryBytes(InputStream in) throws IOException {

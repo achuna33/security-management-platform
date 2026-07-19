@@ -27,11 +27,15 @@ public class SystemOverviewExportService {
             rowIdx = writeTitle(sheet, rowIdx, system != null ? system.getSystemName() : "系统");
             rowIdx = writeSection(sheet, rowIdx, "基础信息");
             rowIdx = writeRow(sheet, rowIdx, "系统名称", system != null ? system.getSystemName() : "");
-            rowIdx = writeRow(sheet, rowIdx, "系统简称", system != null ? system.getSystemAbbreviation() : "");
-            rowIdx = writeRow(sheet, rowIdx, "负责人", system != null ? system.getSystemOwner() : "");
-            rowIdx = writeRow(sheet, rowIdx, "业务线", system != null ? system.getBusinessLine() : "");
+            rowIdx = writeRow(sheet, rowIdx, "子系统名称", system != null ? system.getSystemAbbreviation() : "");
+            rowIdx = writeRow(sheet, rowIdx, "系统负责人", system != null ? system.getSystemOwner() : "");
+            rowIdx = writeRow(sheet, rowIdx, "战队名称", system != null ? system.getBusinessLine() : "");
             if (system != null && system.getRepositoryUrl() != null) {
-                rowIdx = writeRow(sheet, rowIdx, "仓库地址", system.getRepositoryUrl());
+                rowIdx = writeRow(sheet, rowIdx, "源码仓库地址", system.getRepositoryUrl());
+            }
+            if (system != null) {
+                rowIdx = writeRow(sheet, rowIdx, "是否面向互联网",
+                        Boolean.TRUE.equals(system.getInternetFacing()) ? "是" : "否");
             }
 
             rowIdx = writeSection(sheet, rowIdx, "KPI 指标");

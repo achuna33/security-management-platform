@@ -33,6 +33,40 @@ class MyBatisSqlInjectionDetectorTest {
     }
 
     @Test
+    void ignoresPomXmlMavenPlaceholders() {
+        String code = "<project>\n"
+                + "  <properties>\n"
+                + "    <mybatis.version>${mybatis.version}</mybatis.version>\n"
+                + "  </properties>\n"
+                + "</project>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "pom.xml"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
+    void ignoresSpringApplicationContextXmlPlaceholders() {
+        String code = "<beans>\n"
+                + "  <bean id=\"dataSource\" class=\"org.springframework.jndi.JndiObjectFactoryBean\">\n"
+                + "    <property name=\"jndiName\" value=\"${jdbc.jndiName}\"/>\n"
+                + "  </bean>\n"
+                + "</beans>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "src/main/resources/applicationContext.xml"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
     void ignoresHashPlaceholderInMapperXml() {
         String code = "<mapper namespace=\"demo.UserMapper\">\n"
                 + "  <select id=\"getUser\">select * from users where id = #{id}</select>\n"

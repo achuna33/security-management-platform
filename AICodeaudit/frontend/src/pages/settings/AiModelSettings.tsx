@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Col,
+  Descriptions,
   Divider,
   Form,
   Input,
@@ -44,7 +45,6 @@ interface AiModelSettings {
 }
 
 interface AiModelSettingsForm {
-  difyBaseUrl: string;
   consoleEmail: string;
   consolePassword?: string;
   provider: string;
@@ -95,6 +95,7 @@ const AiModelSettingsPanel: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [configured, setConfigured] = useState(false);
+  const [difyBaseUrl, setDifyBaseUrl] = useState('');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [passwordConfigured, setPasswordConfigured] = useState(false);
   const [llmOptions, setLlmOptions] = useState<ModelOption[]>([]);
@@ -162,10 +163,10 @@ const AiModelSettingsPanel: React.FC = () => {
     try {
       const data = await get<AiModelSettings>('/api/system/ai-model/settings');
       setConfigured(data.configured);
+      setDifyBaseUrl(data.difyBaseUrl || '');
       setApiKeyConfigured(data.modelApiKeyConfigured);
       setPasswordConfigured(data.consolePasswordConfigured);
       form.setFieldsValue({
-        difyBaseUrl: data.difyBaseUrl || '',
         consoleEmail: data.consoleEmail || '',
         consolePassword: undefined,
         provider: data.provider || DEFAULT_PROVIDER,
@@ -196,7 +197,6 @@ const AiModelSettingsPanel: React.FC = () => {
       const values = await form.validateFields();
       setSaving(true);
       const payload = {
-        difyBaseUrl: values.difyBaseUrl?.trim(),
         consoleEmail: values.consoleEmail?.trim(),
         consolePassword: values.consolePassword?.trim() || undefined,
         provider: values.provider,
@@ -309,7 +309,7 @@ const AiModelSettingsPanel: React.FC = () => {
           showIcon
           style={{ marginBottom: 16 }}
           message="Dify 连接尚未就绪"
-          description="请填写 Dify 服务地址与 Console 账号密码后保存，再配置模型 Provider。"
+          description="请填写 Console 账号密码后保存，再配置模型 Provider。服务地址由安装配置提供。"
         />
       )}
 
@@ -345,27 +345,28 @@ const AiModelSettingsPanel: React.FC = () => {
           Dify 连接
         </Divider>
 
-        <Row gutter={16}>
-          <Col xs={24} md={12}>
-            <Form.Item
-              name="difyBaseUrl"
-              label="Dify 服务地址"
-              rules={[{ required: true, message: '请填写 Dify 服务地址' }]}
-              extra="根地址即可，如 http://localhost 或 http://dify-nginx；也可填完整 /v1/chat-messages URL"
-            >
-              <Input placeholder="http://localhost" prefix={<ApiOutlined />} />
-            </Form.Item>
-          </Col>
-          <Col xs={24} md={12}>
-            <Form.Item
-              name="consoleEmail"
-              label="Dify Console 邮箱"
-              rules={[{ required: true, message: '请填写 Console 登录邮箱' }]}
-            >
-              <Input placeholder="admin@example.com" />
-            </Form.Item>
-          </Col>
-        </Row>
+        <Descriptions
+          size="small"
+          bordered
+          column={1}
+          style={{ marginBottom: 16 }}
+          items={[{
+            key: 'dify-address',
+            label: 'Dify 服务地址',
+            children: difyBaseUrl || '未读取到安装配置',
+          }]}
+        />
+        <Paragraph type="secondary" style={{ marginTop: -8 }}>
+          服务地址由安装配置提供，当前页面不允许修改。
+        </Paragraph>
+
+        <Form.Item
+          name="consoleEmail"
+          label="Dify Console 邮箱"
+          rules={[{ required: true, message: '请填写 Console 登录邮箱' }]}
+        >
+          <Input placeholder="admin@example.com" />
+        </Form.Item>
 
         <Form.Item
           name="consolePassword"

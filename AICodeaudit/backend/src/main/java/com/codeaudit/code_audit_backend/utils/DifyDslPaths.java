@@ -1,9 +1,11 @@
 package com.codeaudit.code_audit_backend.utils;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 
@@ -43,19 +45,24 @@ public final class DifyDslPaths {
         return resolveRuntimeDir().resolve("AI代码审计应用.system-" + systemId + ".yml");
     }
 
-    /** 源 DSL（只读模板，位于 backend/src/main/resources）。 */
+    /**
+     * 源 DSL。开发环境优先读 {@code backend/src/main/resources}，打包环境从 classpath
+     * 解出到 jar 外的 {@code config/dify-dsl/}，避免生产环境依赖源码目录。
+     */
     public static Path locateSourceDslFile() {
-        return firstExisting(sourceDslCandidates());
+        return locateSourceFile(DSL_FILE_NAME, sourceDslCandidates());
     }
 
     public static Path locateSourceTemplateFile() {
-        return firstExisting(sourceTemplateCandidates());
+        return locateSourceFile(DSL_TEMPLATE_FILE_NAME, sourceTemplateCandidates());
     }
 
     private static List<Path> sourceDslCandidates() {
         Path root = RepoRootResolver.resolveRepoRoot();
         Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         return Arrays.asList(
+                resolveRuntimeDir().resolve(DSL_FILE_NAME),
+                root.resolve(RUNTIME_DIR_RELATIVE).resolve(DSL_FILE_NAME),
                 root.resolve("backend").resolve("src").resolve("main").resolve("resources").resolve(DSL_FILE_NAME),
                 cwd.resolve(DEFAULT_DSL_RELATIVE_PATH),
                 cwd.resolve("../" + DEFAULT_DSL_RELATIVE_PATH),
@@ -67,11 +74,67 @@ public final class DifyDslPaths {
         Path root = RepoRootResolver.resolveRepoRoot();
         Path cwd = Paths.get(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         return Arrays.asList(
+                resolveRuntimeDir().resolve(DSL_TEMPLATE_FILE_NAME),
+                root.resolve(RUNTIME_DIR_RELATIVE).resolve(DSL_TEMPLATE_FILE_NAME),
                 root.resolve("backend").resolve("src").resolve("main").resolve("resources").resolve(DSL_TEMPLATE_FILE_NAME),
                 cwd.resolve(DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
                 cwd.resolve("../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH),
                 cwd.resolve("../../" + DEFAULT_DSL_TEMPLATE_RELATIVE_PATH)
         );
+    }
+
+    private static Path locateSourceFile(String resourceName, List<Path> candidates) {
+        Path existing = firstExisting(candidates);
+        if (existing != null) {
+            return existing;
+        }
+        return extractClasspathResource(resourceName, resolveRuntimeDir().resolve(resourceName));
+    }
+
+    private static Path extractClasspathResource(String resourceName, Path target) {
+        if (target == null) {
+            return null;
+        }
+        try {
+            if (Files.exists(target) && Files.isRegularFile(target)) {
+                return target.normalize();
+            }
+            Files.createDirectories(target.getParent());
+            InputStream in = openClasspathResource(resourceName);
+            if (in == null) {
+                return null;
+            }
+            try {
+                Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
+                Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                return target.normalize();
+            } finally {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+            }
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static InputStream openClasspathResource(String resourceName) {
+        InputStream in = DifyDslPaths.class.getResourceAsStream("/" + resourceName);
+        if (in != null) {
+            return in;
+        }
+        ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
+        if (contextClassLoader != null) {
+            in = contextClassLoader.getResourceAsStream(resourceName);
+            if (in != null) {
+                return in;
+            }
+        }
+        ClassLoader classLoader = DifyDslPaths.class.getClassLoader();
+        return classLoader != null ? classLoader.getResourceAsStream(resourceName) : null;
     }
 
     private static Path firstExisting(List<Path> candidates) {

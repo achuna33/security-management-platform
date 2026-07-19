@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditModelSnapshot;
+import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
@@ -12,6 +13,7 @@ import com.codeaudit.code_audit_backend.repository.SystemRepository;
 import com.codeaudit.code_audit_backend.utils.DifyDslPaths;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -39,6 +41,7 @@ public class DifyWorkflowSyncService {
     private final EnvVariableRepository envRepo;
     private final ProjectRepository projectRepository;
     private final SystemRepository systemRepository;
+    private final Environment environment;
 
     private volatile String cachedConsoleToken;
     private volatile long cachedConsoleTokenExpireAt;
@@ -1232,10 +1235,7 @@ public class DifyWorkflowSyncService {
     }
 
     private String read(String key, String defaultVal) {
-        return envRepo.findByVarName(key)
-                .filter(e -> e.isEnabled() && e.getVarValue() != null && !e.getVarValue().isEmpty())
-                .map(EnvVariable::getVarValue)
-                .orElse(defaultVal);
+        return DifyRuntimeConfig.readValue(environment, envRepo, key, defaultVal);
     }
 
     private void write(String key, String value, String desc) {

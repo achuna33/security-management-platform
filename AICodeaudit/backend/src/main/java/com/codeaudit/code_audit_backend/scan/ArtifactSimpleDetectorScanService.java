@@ -10,6 +10,8 @@ import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalSastFilter;
 import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
+import com.codeaudit.code_audit_backend.utils.XmlSqlScanDecider;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -76,6 +78,18 @@ public class ArtifactSimpleDetectorScanService {
             "SqlSession".getBytes(StandardCharsets.US_ASCII),
             " order by ".getBytes(StandardCharsets.US_ASCII),
             " ORDER BY ".getBytes(StandardCharsets.US_ASCII)
+    };
+
+    private static final String[] SQL_PRIMARY_KEYWORDS = new String[] {
+            "select", "insert", "update", "delete", "drop", "create", "alter", "truncate", "merge", "replace"
+    };
+
+    private static final String[] SQL_SECONDARY_KEYWORDS = new String[] {
+            "from", "into", "set", "where", "values", "table", "join", "like"
+    };
+
+    private static final String[] DYNAMIC_SQL_TOKENS = new String[] {
+            " + ", "\"+", "+\"", ".append(", "stringbuilder", "stringbuffer", ".format(", "%s", "%(", " join("
     };
 
     private final SimpleAuditEngine simpleAuditEngine;
@@ -228,12 +242,15 @@ public class ArtifactSimpleDetectorScanService {
             return false;
         }
         if (lower.endsWith(".xml")) {
-            if (lower.contains("mapper") || lower.contains("mybatis")) {
+            int previewLength = Math.min(bytes.length, QUICK_SCAN_PREVIEW_BYTES);
+            String preview = new String(bytes, 0, previewLength, StandardCharsets.UTF_8);
+            if (XmlSqlScanDecider.isConfigurationXml(entryPath, preview)) {
+                return false;
+            }
+            if (XmlSqlScanDecider.isLikelySqlMapperXml(entryPath, preview)) {
                 return true;
             }
-            return containsAscii(bytes, "${".getBytes(StandardCharsets.US_ASCII))
-                    || containsAscii(bytes, "<mapper".getBytes(StandardCharsets.US_ASCII))
-                    || containsAscii(bytes, "<select".getBytes(StandardCharsets.US_ASCII));
+            return false;
         }
         if (lower.endsWith(".java")) {
             if (containsAscii(bytes, "${".getBytes(StandardCharsets.US_ASCII))) {
@@ -244,7 +261,28 @@ public class ArtifactSimpleDetectorScanService {
                     return true;
                 }
             }
+            return looksLikeDynamicSqlJava(bytes);
+        }
+        return false;
+    }
+
+    private static boolean looksLikeDynamicSqlJava(byte[] bytes) {
+        int limit = Math.min(bytes.length, QUICK_SCAN_PREVIEW_BYTES);
+        String preview = new String(bytes, 0, limit, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
+        if (!containsAny(preview, SQL_PRIMARY_KEYWORDS) || !containsAny(preview, SQL_SECONDARY_KEYWORDS)) {
             return false;
+        }
+        return containsAny(preview, DYNAMIC_SQL_TOKENS);
+    }
+
+    private static boolean containsAny(String text, String[] candidates) {
+        if (text == null || candidates == null) {
+            return false;
+        }
+        for (String candidate : candidates) {
+            if (candidate != null && text.contains(candidate)) {
+                return true;
+            }
         }
         return false;
     }
@@ -355,7 +393,7 @@ public class ArtifactSimpleDetectorScanService {
         Files.walk(root).filter(Files::isRegularFile).forEach(path -> {
             try {
                 String relative = root.relativize(path).toString().replace('\\', '/');
-                if (isBlacklisted(relative, blackList)) {
+                if (ArchiveBlacklistMatcher.matches(relative, blackList)) {
                     return;
                 }
                 String lower = relative.toLowerCase(Locale.ROOT);
@@ -400,7 +438,7 @@ public class ArtifactSimpleDetectorScanService {
                     continue;
                 }
                 String fullPath = pathPrefix.isEmpty() ? name : pathPrefix + name;
-                if (isBlacklisted(fullPath, blacklistPrefixes)) {
+                if (ArchiveBlacklistMatcher.matches(fullPath, blacklistPrefixes)) {
                     zis.closeEntry();
                     continue;
                 }
@@ -434,18 +472,6 @@ public class ArtifactSimpleDetectorScanService {
             buffer.write(chunk, 0, read);
         }
         return buffer.toByteArray();
-    }
-
-    private boolean isBlacklisted(String fullPath, List<String> blacklistPrefixes) {
-        if (blacklistPrefixes == null || blacklistPrefixes.isEmpty()) {
-            return false;
-        }
-        for (String prefix : blacklistPrefixes) {
-            if (prefix != null && fullPath.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private List<String> loadBlackList(ProjectConfig projectConfig) {
@@ -484,15 +510,9 @@ public class ArtifactSimpleDetectorScanService {
         if (value == null) {
             return;
         }
-        String dir = value.trim().replace('\\', '/');
-        while (dir.startsWith("/")) {
-            dir = dir.substring(1);
-        }
+        String dir = ArchiveBlacklistMatcher.normalizePrefix(value);
         if (dir.isEmpty()) {
             return;
-        }
-        if (!dir.endsWith("/")) {
-            dir = dir + "/";
         }
         if (!blackList.contains(dir)) {
             blackList.add(dir);

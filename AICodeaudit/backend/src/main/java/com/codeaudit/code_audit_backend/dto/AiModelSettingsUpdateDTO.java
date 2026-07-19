@@ -9,9 +9,10 @@ import lombok.Data;
 @Data
 public class AiModelSettingsUpdateDTO {
 
-    /** Dify 服务根地址或完整 chat-messages URL */
+    /** 已废弃：Dify 服务地址由安装配置提供，保留字段仅兼容旧客户端。 */
     private String difyBaseUrl;
 
+    /** 已废弃：Dify API 地址由安装配置提供，保留字段仅兼容旧客户端。 */
     private String difyApiUrl;
 
     private String consoleEmail;

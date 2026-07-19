@@ -9,7 +9,8 @@ import java.time.LocalDateTime;
 @Table(
         name = "audit_tasks",
         indexes = {
-                @Index(name = "idx_audit_tasks_project_status_end_time_id", columnList = "project_id,status,end_time,id")
+                @Index(name = "idx_audit_tasks_project_status_end_time_id", columnList = "project_id,status,end_time,id"),
+                @Index(name = "idx_audit_tasks_project_status_id", columnList = "project_id,status,id")
         }
 )
 public class AuditTask {

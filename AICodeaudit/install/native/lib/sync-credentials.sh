@@ -128,9 +128,12 @@ _check_neo4j_with_password() {
   _user="$1"
   _pass="$2"
   command -v cypher-shell >/dev/null 2>&1 || return 1
-  _j11="$(resolve_java11_home 2>/dev/null || true)"
-  if [ -n "$_j11" ]; then
-    env JAVA_HOME="$_j11" PATH="$_j11/bin:$PATH" \
+  _jhome="$(resolve_neo4j_java_home 2>/dev/null || true)"
+  if [ -z "$_jhome" ]; then
+    _jhome="$(resolve_java11_home 2>/dev/null || true)"
+  fi
+  if [ -n "$_jhome" ]; then
+    env JAVA_HOME="$_jhome" PATH="$_jhome/bin:$PATH" \
       cypher-shell -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1
   else
     cypher-shell -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1

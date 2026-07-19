@@ -19,6 +19,8 @@ export type DefectSidebarItem = {
   line: number;
   status: string;
   shortClassName: string;
+  displayTitle: string;
+  displaySubtitle: string;
 };
 
 type DefectSidebarVirtualListProps = {
@@ -53,14 +55,16 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
   onStatusChange: (id: number, status: string) => void;
   onAiAudit?: (id: number) => void;
 }) {
-  const label = item.methodName
-    ? `${item.shortClassName}.${item.methodName}`
-    : item.shortClassName;
+  const lineLabel = item.line > 0 ? `L${item.line}` : '';
+  const titleText = `${item.displayTitle}${lineLabel ? `  ${lineLabel}` : ''}`;
+  const tooltipText = [vulnerabilityStatusLabel(item.status), titleText, item.displaySubtitle]
+    .filter(Boolean)
+    .join(' | ');
 
   const row = (
     <div
       className={`defect-sidebar-row${selected ? ' is-selected' : ''}`}
-      title={`${vulnerabilityStatusLabel(item.status)} · ${label}${item.line > 0 ? `:${item.line}` : ''}`}
+      title={tooltipText}
       onClick={(e) => {
         e.stopPropagation();
         onSelect(item.id);
@@ -70,12 +74,17 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
         className="defect-sidebar-row__dot"
         style={{ background: statusDotColor(item.status) }}
       />
-      <Text ellipsis className="defect-sidebar-row__label" style={{ color: tokens.color.text.secondary }}>
-        {label}
-      </Text>
-      {item.line > 0 && (
+      <div className="defect-sidebar-row__content">
+        <Text ellipsis className="defect-sidebar-row__label" style={{ color: tokens.color.text.secondary }}>
+          {item.displayTitle}
+        </Text>
+        <Text ellipsis className="defect-sidebar-row__subtitle" style={{ color: tokens.color.text.tertiary }}>
+          {item.displaySubtitle}
+        </Text>
+      </div>
+      {lineLabel && (
         <span className="defect-sidebar-row__line" style={{ color: tokens.color.text.tertiary }}>
-          :{item.line}
+          {lineLabel}
         </span>
       )}
     </div>
@@ -132,7 +141,7 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
   tokens,
   canUpdateStatus,
   maxHeight = 360,
-  itemHeight = 32,
+  itemHeight = 48,
   onSelect,
   onStatusChange,
   onAiAudit,

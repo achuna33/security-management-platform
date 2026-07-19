@@ -25,8 +25,12 @@ public class UserImportService {
     private static final int MAX_IMPORT_ROWS = 500;
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+$");
 
-    private static final String[] HEADERS = {"用户名", "邮箱", "密码", "角色", "业务线"};
-    private static final String[] EXAMPLE_ROW = {"zhangsan", "zhangsan@example.com", "123456", "developer", "核心业务线"};
+    /** 模板表头与代码审计 / 系统信息对齐；导入时仍兼容旧列名「业务线」等 */
+    private static final String[] HEADERS = {"用户名", "邮箱", "密码", "角色", "战队"};
+    private static final String[] EXAMPLE_ROW = {"zhangsan", "zhangsan@example.com", "123456", "developer", "核心战队"};
+    private static final String[] TEAM_HEADER_ALIASES = {
+            "战队", "战队名称", "归属战队", "业务线", "业务线（部门）", "归属业务线", "businessLines", "teams"
+    };
 
     private static final Map<String, String> ROLE_ALIASES = new HashMap<>();
 
@@ -67,7 +71,7 @@ public class UserImportService {
                     {"邮箱", "是", "有效邮箱格式，不可与已有用户重复"},
                     {"密码", "是", "至少 6 位字符"},
                     {"角色", "是", "super_admin / code_auditor / penetration_tester / developer，或对应中文名称"},
-                    {"业务线", "否", "多条业务线用英文逗号、中文逗号或分号分隔，须为已启用的业务线名称"},
+                    {"战队", "否", "多条战队用英文逗号、中文逗号或分号分隔，须为「战队管理」中已启用的名称；兼容旧列名「业务线」"},
             };
             for (int r = 0; r < guide.length; r++) {
                 Row row = guideSheet.createRow(r);
@@ -122,7 +126,7 @@ public class UserImportService {
                     String email = getCellValue(row, columnIndex, "邮箱", "email");
                     String password = getCellValue(row, columnIndex, "密码", "password");
                     String roleRaw = getCellValue(row, columnIndex, "角色", "role");
-                    String businessLinesRaw = getCellValue(row, columnIndex, "业务线", "businessLines");
+                    String businessLinesRaw = getCellValue(row, columnIndex, TEAM_HEADER_ALIASES);
 
                     if (!StringUtils.hasText(username)) {
                         result.setFailedCount(result.getFailedCount() + 1);

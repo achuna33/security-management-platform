@@ -17,6 +17,7 @@ class CallGraphParseStatsTest {
                 Collections.<String>singletonList("a.java"),
                 Collections.<String>singletonList("b.java"));
         assertTrue(bad.hasQualityWarning());
+        assertTrue(bad.hasEmptyEntryWarning());
     }
 
     @Test
@@ -25,6 +26,7 @@ class CallGraphParseStatsTest {
                 "字节码", "ASM", 100, 95, 3, 2, 5000, 12000,
                 Collections.<String>emptyList(), Collections.<String>emptyList());
         assertFalse(ok.hasQualityWarning());
+        assertFalse(ok.hasEmptyEntryWarning());
     }
 
     @Test
@@ -47,5 +49,16 @@ class CallGraphParseStatsTest {
         assertEquals(42, merged.getTotalNodes());
         assertEquals(99, merged.getTotalEdges());
         assertEquals(1, merged.getFailedEntries().size());
+    }
+
+    @Test
+    void emptyEntriesWithoutQualityIssueShouldNotWarn() {
+        CallGraphParseStats stats = new CallGraphParseStats(
+                "字节码", "ASM", 1500, 1479, 21, 0, 17954, 44827,
+                Collections.<String>emptyList(),
+                Collections.<String>singletonList("oracle/FunCodes.class"));
+
+        assertFalse(stats.hasQualityWarning());
+        assertFalse(stats.hasEmptyEntryWarning());
     }
 }

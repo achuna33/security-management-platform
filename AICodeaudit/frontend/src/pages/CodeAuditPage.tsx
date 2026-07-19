@@ -931,16 +931,24 @@ const CodeAuditPage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [highlightLine, fileContent]);
 
+  // treeData 始终保留完整已加载结构；搜索只过滤展示，避免无匹配时清空导致搜索框消失
   useEffect(() => {
-    if (!jarStructure.length) return;
-    const displayNodes = treeSearchKeyword.trim()
-      ? filteredJarStructure
-      : jarStructure;
-    setTreeData(buildTreeData(displayNodes));
-    if (treeSearchKeyword.trim()) {
-      setExpandedKeys(collectAllDirectoryKeys(displayNodes as JarTreeNode[]));
+    if (!jarStructure.length) {
+      setTreeData([]);
+      return;
     }
-  }, [filteredJarStructure, jarStructure, treeSearchKeyword]);
+    setTreeData(buildTreeData(jarStructure));
+  }, [jarStructure]);
+
+  useEffect(() => {
+    if (!treeSearchKeyword.trim() || !filteredJarStructure.length) return;
+    setExpandedKeys(collectAllDirectoryKeys(filteredJarStructure as JarTreeNode[]));
+  }, [filteredJarStructure, treeSearchKeyword]);
+
+  const displayTreeData = useMemo(() => {
+    if (!treeSearchKeyword.trim()) return treeData;
+    return buildTreeData(filteredJarStructure);
+  }, [treeData, treeSearchKeyword, filteredJarStructure]);
 
   useEffect(() => {
     return () => {
@@ -1547,8 +1555,8 @@ const CodeAuditPage: React.FC = () => {
               </div>
             </div>
 
-            {/* 路径搜索 */}
-            {treeData.length > 0 && (
+            {/* 结构已加载后始终显示搜索框（与过滤结果无关） */}
+            {uploadedFile && jarStructure.length > 0 && (
               <div style={{ padding: '8px 12px 0', flexShrink: 0 }}>
                 <Input
                   allowClear
@@ -1612,9 +1620,14 @@ const CodeAuditPage: React.FC = () => {
                   <FolderOutlined style={{ fontSize: 38, display: 'block', margin: '0 auto 12px' }} />
                   <span style={{ fontSize: 13 }}>{uploadedFile ? '正在加载结构...' : '请先上传文件'}</span>
                 </div>
+              ) : displayTreeData.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '52px 16px', color: tokens.color.text.tertiary }}>
+                  <FolderOutlined style={{ fontSize: 38, display: 'block', margin: '0 auto 12px' }} />
+                  <span style={{ fontSize: 13 }}>未找到匹配的文件</span>
+                </div>
               ) : (
                 <Tree
-                  treeData={treeData}
+                  treeData={displayTreeData}
                   expandedKeys={expandedKeys}
                   selectedKeys={treeSelectedKeys}
                   onExpand={(keys: React.Key[]) => {

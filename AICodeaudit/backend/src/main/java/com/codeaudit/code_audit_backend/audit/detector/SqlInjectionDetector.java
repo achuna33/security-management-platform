@@ -54,6 +54,9 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
     private static final Pattern TO_STRING_ASSIGN_PATTERN = Pattern.compile(
             "(?i)(?:[a-zA-Z_$][a-zA-Z0-9_$.<>\\[\\]]+\\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\\s*=\\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\\s*\\.\\s*toString\\s*\\(\\s*\\)"
     );
+    private static final Pattern ANNOTATED_REQUEST_PARAMETER_PATTERN = Pattern.compile(
+            "(?i)@(RequestParam|PathVariable|RequestBody)\\b(?:\\s*\\([^)]*\\))?\\s+(?:final\\s+)?(?:[a-zA-Z_$][a-zA-Z0-9_$.<>\\[\\],?]*\\s+)+([a-zA-Z_$][a-zA-Z0-9_$]*)"
+    );
 
     @Override
     public List<VulnerabilityDTO> detect(String code, String language, String filePath) {
@@ -117,6 +120,7 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
             if (REQUEST_SOURCE_PATTERN.matcher(line).find()) {
                 taintedVariables.addAll(extractLeftHandVariables(line));
                 taintedVariables.addAll(extractRequestParameterNames(line));
+                taintedVariables.addAll(extractAnnotatedRequestVariables(line));
             }
         }
 
@@ -253,6 +257,15 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
             names.add(matcher.group(2));
         }
         return names;
+    }
+
+    private Set<String> extractAnnotatedRequestVariables(String line) {
+        Set<String> variables = new HashSet<String>();
+        Matcher matcher = ANNOTATED_REQUEST_PARAMETER_PATTERN.matcher(line);
+        while (matcher.find()) {
+            variables.add(matcher.group(2));
+        }
+        return variables;
     }
 
     private boolean containsAnyIdentifier(String text, Set<String> identifiers) {

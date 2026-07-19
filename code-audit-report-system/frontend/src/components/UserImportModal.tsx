@@ -63,8 +63,8 @@ const UserImportModal: React.FC<UserImportModalProps> = ({ open, onClose, onSucc
       destroyOnClose
     >
       <Paragraph type="secondary">
-        请先下载 Excel 模板，按列填写用户信息后上传。模板字段：用户名、邮箱、密码、角色、业务线（可选）。
-        角色可选 super_admin、code_auditor、penetration_tester、developer 或对应中文名称。单次最多 500 条。
+        请先下载 Excel 模板，按列填写用户信息后上传。模板字段：用户名、邮箱、密码、角色、战队（可选，多条用逗号/分号分隔，须与「战队管理」中已启用名称一致）。
+        兼容旧模板列名「业务线」。角色可选 super_admin、code_auditor、penetration_tester、developer 或对应中文名称。单次最多 500 条。
       </Paragraph>
       <Button
         icon={<DownloadOutlined />}

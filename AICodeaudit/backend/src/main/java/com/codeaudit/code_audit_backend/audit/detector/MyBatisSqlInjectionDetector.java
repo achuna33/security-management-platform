@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.detector;
 
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.utils.XmlSqlScanDecider;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -97,11 +98,14 @@ public class MyBatisSqlInjectionDetector implements SecurityIssueDetector {
 
     private boolean isMyBatisXml(String language, String filePath, String code) {
         String normalizedLanguage = normalize(language);
-        String normalizedPath = normalize(filePath);
         String normalizedCode = code.toLowerCase(Locale.ROOT);
-        return normalizedCode.contains("<mapper")
-                || (normalizedPath.endsWith(".xml") && (normalizedPath.contains("mapper") || normalizedPath.contains("mybatis")))
-                || ("xml".equals(normalizedLanguage) && normalizedCode.contains("${"));
+        if (XmlSqlScanDecider.isConfigurationXml(filePath, code)) {
+            return false;
+        }
+        return XmlSqlScanDecider.isLikelySqlMapperXml(filePath, code)
+                || ("xml".equals(normalizedLanguage)
+                && normalizedCode.contains("${")
+                && !XmlSqlScanDecider.isConfigurationXml(filePath, code));
     }
 
     private boolean isMyBatisAnnotationSource(String language, String filePath, String code) {

@@ -46,15 +46,17 @@ fi
 echo ""
 
 info "── 必需 ──"
-if command -v java >/dev/null 2>&1; then
-  jver="$(java -version 2>&1 | head -n1 | sed -n 's/.*version "\([^"]*\)".*/\1/p')"
-  if resolve_java8_bin >/dev/null 2>&1; then
-    check_ok "Java ${jver}（需 JDK 8）"
-  else
-    check_fail "Java 版本过低: ${jver}（需 JDK 8）"
-  fi
+java8_bin="$(resolve_java8_bin 2>/dev/null || true)"
+if [ -n "$java8_bin" ]; then
+  jver="$("$java8_bin" -version 2>&1 | head -n1 | sed -n 's/.*version "\([^"]*\)".*/\1/p')"
+  check_ok "Java ${jver}（后端 JDK 8: $java8_bin）"
 else
-  check_fail "未找到 java（需 JDK 8）"
+  if command -v java >/dev/null 2>&1; then
+    jver="$(java -version 2>&1 | head -n1 | sed -n 's/.*version "\([^"]*\)".*/\1/p')"
+    check_fail "系统默认 Java ${jver} 不是后端所需 JDK 8（Neo4j 的 Java 17/21 不能用于后端）"
+  else
+    check_fail "未找到 Java 8（后端必须使用 JDK 8）"
+  fi
 fi
 
 if [ "$RELEASE_LAYOUT" -eq 0 ]; then
@@ -158,10 +160,36 @@ if ai_enabled; then
   else
     check_warn "Redis 未监听 6379"
   fi
+  if port_open 3128; then
+    check_ok "Squid SSRF Proxy 3128"
+  else
+    check_fail "Squid SSRF Proxy 未监听 3128"
+  fi
+  if port_open 8080 && wait_http "http://127.0.0.1:8080/v1/.well-known/ready" 2; then
+    check_ok "Weaviate 8080"
+  else
+    check_fail "Weaviate 未就绪"
+  fi
+  if port_open 8194 && wait_http "http://127.0.0.1:8194/health" 2; then
+    check_ok "Dify Sandbox 8194"
+  else
+    check_fail "Dify Sandbox 未就绪"
+  fi
   if port_open 5001; then
     check_ok "Dify API 5001"
   else
     check_warn "Dify API 未监听 5001"
+  fi
+  if port_open 5002 && wait_http "http://127.0.0.1:5002/health/check" 2; then
+    check_ok "Dify plugin-daemon 5002"
+  else
+    check_warn "Dify plugin-daemon 未就绪（模型供应商和插件功能不可用）"
+  fi
+  if [ -f "$INSTALL_DIR/.pids/dify-worker-beat.pid" ] \
+    && kill -0 "$(cat "$INSTALL_DIR/.pids/dify-worker-beat.pid")" 2>/dev/null; then
+    check_ok "Dify Worker Beat"
+  else
+    check_fail "Dify Worker Beat 未运行"
   fi
 fi
 

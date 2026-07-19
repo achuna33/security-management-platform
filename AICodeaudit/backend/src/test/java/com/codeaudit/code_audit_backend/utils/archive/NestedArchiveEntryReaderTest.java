@@ -53,6 +53,22 @@ class NestedArchiveEntryReaderTest {
         assertEquals(1, entries.size());
     }
 
+    @Test
+    void respectsBlacklistDirectoryNameInsideArchive() throws Exception {
+        Path zip = tempDir.resolve("artifact.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            putZipEntry(zos, "__MACOSX/._App.class", minimalClassBytes());
+            putZipEntry(zos, "WEB-INF/classes/com/example/App.class", minimalClassBytes());
+        }
+
+        Map<String, byte[]> entries = NestedArchiveEntryReader.readClassAndJavaEntries(
+                zip.toFile(), 1, Collections.singletonList("__MACOSX/"));
+
+        assertFalse(entries.containsKey("__MACOSX/._App.class"));
+        assertTrue(entries.containsKey("WEB-INF/classes/com/example/App.class"));
+        assertEquals(1, entries.size());
+    }
+
     private Path writeSpringBootLikeJar(String appClassPath, String depClassPath) throws Exception {
         byte[] depJar = writeSingleClassJar(depClassPath);
         Path fatJar = tempDir.resolve("app.jar");

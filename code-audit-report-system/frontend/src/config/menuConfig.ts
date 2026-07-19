@@ -41,7 +41,7 @@ export const menuGroups: MenuGroup[] = [
             permission: 'systems',
           },
           {
-            text: '业务线管理',
+            text: '战队管理',
             icon: 'Business',
             path: '/systems/business-lines',
             permission: 'systems',

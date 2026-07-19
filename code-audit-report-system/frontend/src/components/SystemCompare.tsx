@@ -86,7 +86,7 @@ const SystemCompare: React.FC = () => {
         </Button>
       ),
     },
-    { title: '业务线', dataIndex: 'businessLine', key: 'businessLine', width: 120, ellipsis: true },
+    { title: '战队', dataIndex: 'businessLine', key: 'businessLine', width: 120, ellipsis: true },
     { title: '活跃漏洞', dataIndex: 'activeVulnerabilities', key: 'activeVulnerabilities', width: 90 },
     { title: '逾期', dataIndex: 'overdueVulnerabilities', key: 'overdueVulnerabilities', width: 70 },
     {

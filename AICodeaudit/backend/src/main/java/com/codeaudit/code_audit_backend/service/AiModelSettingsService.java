@@ -10,6 +10,7 @@ import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -58,6 +59,7 @@ public class AiModelSettingsService {
     static final String DEFAULT_MODE = "chat";
 
     private final EnvVariableRepository envRepo;
+    private final Environment environment;
 
     private volatile String cachedConsoleToken;
     private volatile long cachedConsoleTokenExpireAt;
@@ -65,7 +67,7 @@ public class AiModelSettingsService {
 
     public AiModelSettingsDTO getSettings() {
         AiModelSettingsDTO dto = new AiModelSettingsDTO();
-        String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         dto.setDifyApiUrl(apiUrl);
         dto.setDifyBaseUrl(baseUrl);
@@ -91,10 +93,7 @@ public class AiModelSettingsService {
             throw new IllegalArgumentException("请求体不能为空");
         }
 
-        if (update.getDifyApiUrl() != null || update.getDifyBaseUrl() != null) {
-            String apiUrl = resolveApiUrl(update.getDifyApiUrl(), update.getDifyBaseUrl());
-            write(KEY_DIFY_API_URL, apiUrl, "Dify API 地址（含 /v1/chat-messages）");
-        }
+        // DIFY_API_URL 由安装配置提供，模型配置页不再允许覆盖部署地址。
         if (update.getConsoleEmail() != null) {
             write(KEY_DIFY_EMAIL, update.getConsoleEmail().trim(), "Dify Console 登录邮箱");
         }
@@ -158,7 +157,7 @@ public class AiModelSettingsService {
 
     public Map<String, Object> testConnection() {
         Map<String, Object> result = new LinkedHashMap<>();
-        String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
@@ -188,7 +187,7 @@ public class AiModelSettingsService {
      */
     public Map<String, Object> syncProviderCredentialsToDify() {
         Map<String, Object> result = new LinkedHashMap<>();
-        String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
@@ -260,7 +259,7 @@ public class AiModelSettingsService {
     public List<Map<String, String>> listAvailableModels(String type) {
         List<Map<String, String>> result = new ArrayList<>();
         try {
-            String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+            String apiUrl = readDifyApiUrl();
             String baseUrl = extractBase(apiUrl);
             String difyType = "embedding".equalsIgnoreCase(type) || "text-embedding".equalsIgnoreCase(type)
                     ? "text-embedding" : "llm";
@@ -304,7 +303,7 @@ public class AiModelSettingsService {
 
     public List<Map<String, Object>> listProviders() {
         List<Map<String, Object>> result = new ArrayList<>();
-        String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
@@ -608,7 +607,7 @@ public class AiModelSettingsService {
     private Map<String, Object> syncDefaultModelsToDify(String llmAudit, String llmRag,
                                                         String embeddingModel, String embeddingProvider) {
         Map<String, Object> result = new LinkedHashMap<>();
-        String apiUrl = read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
+        String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
         AuthContext consoleAuth = getConsoleAuth(baseUrl);
         if (consoleAuth == null) {
@@ -1503,6 +1502,17 @@ public class AiModelSettingsService {
                 .filter(e -> e.isEnabled() && e.getVarValue() != null && !e.getVarValue().isEmpty())
                 .map(EnvVariable::getVarValue)
                 .orElse(defaultVal);
+    }
+
+    /** 安装时注入的 DIFY_API_URL 是模型配置页和同步流程的权威地址。 */
+    private String readDifyApiUrl() {
+        String runtimeUrl = firstNonBlank(
+                environment.getProperty(KEY_DIFY_API_URL),
+                System.getenv(KEY_DIFY_API_URL));
+        if (StringUtils.hasText(runtimeUrl)) {
+            return resolveApiUrl(runtimeUrl, null);
+        }
+        return read(KEY_DIFY_API_URL, DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
     }
 
     private void write(String key, String value, String desc) {

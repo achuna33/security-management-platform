@@ -22,7 +22,7 @@ import { formatVulnerabilityType } from '../utils/vulnerabilityTypeDisplay';
 
 const { Title, Text } = Typography;
 
-const BL = '业务线（部门）';
+const BL = '战队';
 
 const STATUS_COLORS = ['#ff4d4f', '#fa8c16', '#1890ff', '#52c41a', '#8c8c8c'];
 const SEVERITY_COLORS: Record<string, string> = {
@@ -459,11 +459,11 @@ const SystemOverview: React.FC = () => {
   const basicTab = (
     <Card title={<><InfoCircleOutlined /> 基础信息</>} size="small">
       <Descriptions bordered column={{ xs: 1, sm: 2 }} size="small">
-        <Descriptions.Item label="技术系统名称">{system.systemName}</Descriptions.Item>
-        <Descriptions.Item label="系统简称">{system.systemAbbreviation}</Descriptions.Item>
+        <Descriptions.Item label="系统名称">{system.systemName}</Descriptions.Item>
+        <Descriptions.Item label="子系统名称">{system.systemAbbreviation}</Descriptions.Item>
         <Descriptions.Item label="系统负责人">{system.systemOwner}</Descriptions.Item>
-        <Descriptions.Item label={BL}>{system.businessLine}</Descriptions.Item>
-        <Descriptions.Item label="仓库地址" span={2}>
+        <Descriptions.Item label={`${BL}名称`}>{system.businessLine}</Descriptions.Item>
+        <Descriptions.Item label="源码仓库地址" span={2}>
           {system.repositoryUrl ? (
             <a href={system.repositoryUrl} target="_blank" rel="noopener noreferrer">{system.repositoryUrl}</a>
           ) : '-'}
@@ -505,7 +505,7 @@ const SystemOverview: React.FC = () => {
             <Text>负责人：{system.systemOwner}</Text>
             <Text>{BL}：{system.businessLine}</Text>
             {system.repositoryUrl && (
-              <a href={system.repositoryUrl} target="_blank" rel="noopener noreferrer">仓库地址</a>
+              <a href={system.repositoryUrl} target="_blank" rel="noopener noreferrer">源码仓库</a>
             )}
           </Space>
         </Space>

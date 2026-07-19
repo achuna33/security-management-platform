@@ -62,9 +62,16 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
             AuditTask.TaskStatus status
     );
 
+    @Query(value = "SELECT * FROM audit_tasks FORCE INDEX (idx_audit_tasks_project_status_id) "
+            + "WHERE project_id = :projectId "
+            + "AND status = :#{#status.name()} "
+            + "AND id < :id "
+            + "ORDER BY id DESC "
+            + "LIMIT 1",
+            nativeQuery = true)
     java.util.Optional<AuditTask> findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-            Long projectId,
-            AuditTask.TaskStatus status,
-            Long id
+            @Param("projectId") Long projectId,
+            @Param("status") AuditTask.TaskStatus status,
+            @Param("id") Long id
     );
 }

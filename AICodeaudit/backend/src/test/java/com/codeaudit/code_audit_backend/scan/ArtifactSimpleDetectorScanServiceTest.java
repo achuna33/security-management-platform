@@ -184,6 +184,34 @@ class ArtifactSimpleDetectorScanServiceTest {
     }
 
     @Test
+    void scanAndCollect_skipsMacosxEntriesWhenBlacklistValueContainsNewlines() throws Exception {
+        ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
+                new SimpleAuditEngine(),
+                envVariableService,
+                projectConfigRepository,
+                new CallGraphRuntimeConfig(2, "full"),
+                new IncrementalSastFilter(),
+                new ClassDecompileCacheService(256L));
+        when(envVariableService.getValueAsList("Unzip_file_blackList"))
+                .thenReturn(Collections.singletonList("__MACOSX/\nWEB-INF/lib/"));
+        when(projectConfigRepository.findByProjectId(34L)).thenReturn(projectConfig(true));
+
+        Path archive = tempDir.resolve("artifact.zip");
+        writeArchive(archive,
+                "__MACOSX/mapper/UserMapper.xml",
+                "<mapper namespace=\"demo.UserMapper\">\n<select id=\"find\">select * from user order by ${sort}</select>\n</mapper>\n",
+                "src/main/java/demo/UserSqlProvider.java",
+                "package demo;\npublic class UserSqlProvider {\n  public String build(String sort) {\n    return \"select * from user order by \" + sort;\n  }\n}\n");
+
+        List<VulnerabilityDTO> sink = new ArrayList<VulnerabilityDTO>();
+        int count = service.scanAndCollect(scanContext(), archive, IncrementalScanPlan.fullScan("test"), sink);
+
+        assertEquals(1, count);
+        assertEquals(1, sink.size());
+        assertTrue(sink.get(0).getFile().endsWith("src/main/java/demo/UserSqlProvider.java"));
+    }
+
+    @Test
     void quickSqlScanHint_skipsIrrelevantJavaAndClassFiles() {
         byte[] safeJava = "package demo; public class Safe { public String ok() { return \"ok\"; } }"
                 .getBytes(StandardCharsets.UTF_8);
@@ -198,6 +226,39 @@ class ArtifactSimpleDetectorScanServiceTest {
                 .getBytes(StandardCharsets.UTF_8);
         assertTrue(quickSqlScanHint("demo/UserSqlProvider.java", riskyJava));
         assertTrue(containsAscii(riskyJava, " order by ".getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test
+    void quickSqlScanHint_keepsControllerSqlConcatenationCandidate() {
+        byte[] controllerJava = ("@GetMapping(\"/search\")\n"
+                + "public Map<String, Object> search(@RequestParam String keyword) {\n"
+                + "  String simulatedSql = \"SELECT id, name, email, role FROM users WHERE name LIKE '%\" + keyword + \"%\'\";\n"
+                + "  return java.util.Collections.emptyMap();\n"
+                + "}\n").getBytes(StandardCharsets.UTF_8);
+
+        assertTrue(quickSqlScanHint("src/main/java/com/example/SqlDataController.java", controllerJava));
+    }
+
+    @Test
+    void quickSqlScanHint_skipsPomXmlEvenWithMavenPlaceholders() {
+        byte[] pomXml = ("<project>\n"
+                + "  <properties>\n"
+                + "    <mybatis.version>${mybatis.version}</mybatis.version>\n"
+                + "  </properties>\n"
+                + "</project>\n").getBytes(StandardCharsets.UTF_8);
+
+        assertFalse(quickSqlScanHint("pom.xml", pomXml));
+    }
+
+    @Test
+    void quickSqlScanHint_skipsApplicationContextXmlEvenWithPlaceholders() {
+        byte[] applicationContextXml = ("<beans>\n"
+                + "  <bean id=\"dataSource\" class=\"org.springframework.jndi.JndiObjectFactoryBean\">\n"
+                + "    <property name=\"jndiName\" value=\"${jdbc.jndiName}\"/>\n"
+                + "  </bean>\n"
+                + "</beans>\n").getBytes(StandardCharsets.UTF_8);
+
+        assertFalse(quickSqlScanHint("src/main/resources/applicationContext.xml", applicationContextXml));
     }
 
     private ScanExecutionContext scanContext() {

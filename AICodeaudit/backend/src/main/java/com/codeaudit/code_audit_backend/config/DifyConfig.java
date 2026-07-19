@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 @Configuration
 public class DifyConfig {
@@ -20,16 +21,15 @@ public class DifyConfig {
     @Autowired
     private EnvVariableRepository envVariableRepository;
 
+    @Autowired
+    private Environment environment;
+
     private String getEnvVariableValue(String varName, String defaultValue) {
-        try {
-            EnvVariable envVar = envVariableRepository.findByVarName(varName).orElse(null);
-            if (envVar != null && envVar.isEnabled()) {
-                return envVar.getVarValue();
-            }
-        } catch (Exception e) {
-            log.warn("Failed to get environment variable {}: {}", varName, e.getMessage());
+        String value = DifyRuntimeConfig.readValue(environment, envVariableRepository, varName, defaultValue);
+        if (defaultValue != null && defaultValue.equals(value)) {
+            return value;
         }
-        return defaultValue;
+        return value;
     }
 
     @Bean

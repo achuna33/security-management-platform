@@ -18,7 +18,7 @@ sudo sh install/native/install.sh
 | JDK | **8** | 是（RHEL: openjdk-headless） |
 | Maven / Node | 3.6+ / 18+ | 仅**源码开发**需要；打包版不要求 |
 | MySQL | 5.7+ / 8.x | 是 |
-| Neo4j | 4.x+ | 是（RHEL yum 源） |
+| Neo4j | **5.26**（与 Docker `neo4j:5.26-community` 对齐） | 是（离线包优先；RHEL 系 yum/dnf 源） |
 | Dify | AI 功能 | 是（PG/Redis/Weaviate + 源码） |
 | nginx | 反代前端 | 是 |
 | CodeQL | 可选 | 否 |
@@ -146,7 +146,7 @@ sh scripts/build-release.sh
 
 本仓库 **install/native/** 提供 systemd/nginx 模板与 `start-native.sh`；打包版解压后运行 `sudo sh install/native/install.sh` 即可。
 
-## 开发与验收（Rocky Linux 9）
+## 开发与验收（RHEL 系 Linux）
 
 ```bash
 sh scripts/pack-native-release.sh

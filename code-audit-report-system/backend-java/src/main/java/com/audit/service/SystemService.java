@@ -364,7 +364,8 @@ public class SystemService {
     }
 
     public byte[] buildImportTemplate() throws IOException {
-        String[] headers = {"系统名称", "系统简称", "系统负责人", "归属业务线", "仓库信息", "测试信息", "是否面向互联网"};
+        // 列顺序保持不变，便于兼容旧模板；表头文案与代码审计平台对齐
+        String[] headers = {"系统名称", "子系统名称", "系统负责人", "战队名称", "源码仓库地址", "测试信息", "是否面向互联网"};
 
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet("系统导入");
@@ -378,18 +379,18 @@ public class SystemService {
             String[][] guide = {
                     {"字段", "是否必填", "说明", "示例"},
                     {"系统名称", "是", "系统全称，建议唯一", "核心交易系统"},
-                    {"系统简称", "是", "系统简称或缩写", "核心交易"},
+                    {"子系统名称", "是", "子系统名称或缩写（兼容旧列名「系统简称」）", "核心交易"},
                     {"系统负责人", "是", "负责人姓名", "张三"},
-                    {"归属业务线", "是", "不存在时将自动创建业务线", "核心业务线"},
-                    {"仓库信息", "否", "唯一可留空字段，代码仓库地址", "https://git.example.com/core-trade"},
+                    {"战队名称", "是", "不存在时将自动创建战队（兼容旧列名「归属业务线」）", "核心战队"},
+                    {"源码仓库地址", "否", "唯一可留空字段，代码仓库地址", "https://git.example.com/core-trade"},
                     {"测试信息", "是", "测试环境或测试说明", "测试环境：test.example.com"},
                     {"是否面向互联网", "是", "必须填写「是」或「否」", "否"},
                     {"", "", "", ""},
                     {"使用说明", "", "", ""},
-                    {"1", "第 1 行必须是表头，请勿改列名或列顺序", "", ""},
+                    {"1", "第 1 行必须是表头，请勿改列顺序", "", ""},
                     {"2", "从第 2 行起填写真实数据，每行一条系统", "", ""},
-                    {"3", "归属业务线若不存在会自动创建", "", ""},
-                    {"4", "除仓库信息外，其余字段均必填", "", ""},
+                    {"3", "战队名称若不存在会自动创建", "", ""},
+                    {"4", "除源码仓库地址外，其余字段均必填", "", ""},
             };
             for (int r = 0; r < guide.length; r++) {
                 Row row = guideSheet.createRow(r);
@@ -440,10 +441,10 @@ public class SystemService {
                         continue;
                     }
                     
-                    // 系统简称（必填）
+                    // 子系统名称（必填；兼容旧列「系统简称」）
                     Cell systemAbbreviationCell = row.getCell(1);
                     if (systemAbbreviationCell == null || !StringUtils.hasText(getCellString(systemAbbreviationCell))) {
-                        logger.warn("Skipping row {}: systemAbbreviation is required", i + 1);
+                        logger.warn("Skipping row {}: subsystem name is required", i + 1);
                         continue;
                     }
                     system.setSystemAbbreviation(getCellString(systemAbbreviationCell));
@@ -456,10 +457,10 @@ public class SystemService {
                     }
                     system.setSystemOwner(getCellString(systemOwnerCell));
                     
-                    // 归属业务线（必填；不存在则自动创建）
+                    // 战队名称（必填；不存在则自动创建；兼容旧列「归属业务线」）
                     Cell businessLineCell = row.getCell(3);
                     if (businessLineCell == null || !StringUtils.hasText(getCellString(businessLineCell))) {
-                        logger.warn("Skipping row {}: businessLine is required", i + 1);
+                        logger.warn("Skipping row {}: team name is required", i + 1);
                         continue;
                     }
                     String businessLineName = getCellString(businessLineCell).trim();
@@ -467,13 +468,13 @@ public class SystemService {
                     com.audit.model.BusinessLine bl = businessLineService.findOrCreateEnabledByName(businessLineName);
                     if (createdNew) {
                         grantBusinessLineAccessIfNeeded(user, bl.getName());
-                        logger.info("Auto-created business line on system import: {}", bl.getName());
+                        logger.info("Auto-created team on system import: {}", bl.getName());
                     }
                     businessLineAccessService.assertBusinessLineAccessible(user, bl.getName());
                     system.setBusinessLineId(bl.getId());
                     system.setBusinessLine(bl.getName());
                     
-                    // 仓库信息（选填，唯一可留空）
+                    // 源码仓库地址（选填，唯一可留空）
                     Cell repositoryUrlCell = row.getCell(4);
                     if (repositoryUrlCell != null) {
                         String url = getCellString(repositoryUrlCell);
@@ -559,13 +560,13 @@ public class SystemService {
             throw new IllegalArgumentException("系统名称不能为空");
         }
         if (!StringUtils.hasText(system.getSystemAbbreviation())) {
-            throw new IllegalArgumentException("系统简称不能为空");
+            throw new IllegalArgumentException("子系统名称不能为空");
         }
         if (!StringUtils.hasText(system.getSystemOwner())) {
             throw new IllegalArgumentException("系统负责人不能为空");
         }
         if (!StringUtils.hasText(system.getBusinessLine()) && system.getBusinessLineId() == null) {
-            throw new IllegalArgumentException("归属业务线不能为空");
+            throw new IllegalArgumentException("战队名称不能为空");
         }
         if (!StringUtils.hasText(system.getTestInfo())) {
             throw new IllegalArgumentException("测试信息不能为空");

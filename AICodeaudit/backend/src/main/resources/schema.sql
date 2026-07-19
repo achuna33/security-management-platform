@@ -35,6 +35,9 @@ ALTER TABLE project_findings ADD COLUMN IF NOT EXISTS
 CREATE INDEX idx_audit_tasks_project_status_end_time_id
     ON audit_tasks (project_id, status, end_time, id);
 
+CREATE INDEX idx_audit_tasks_project_status_id
+    ON audit_tasks (project_id, status, id);
+
 ALTER TABLE project_configs ADD COLUMN IF NOT EXISTS
     scan_dependencies BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否扫描依赖代码';
 

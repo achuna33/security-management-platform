@@ -360,9 +360,20 @@ body {
 }
 
 .defect-sidebar-row__label {
+  font-size: 12px !important;
+}
+
+.defect-sidebar-row__content {
   flex: 1;
   min-width: 0;
-  font-size: 12px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.defect-sidebar-row__subtitle {
+  font-size: 11px !important;
+  line-height: 1.35;
 }
 
 .defect-sidebar-row__line {
