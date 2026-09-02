@@ -46,11 +46,16 @@ third-party/*
 !third-party/README.md
 third-party-arm64/
 
-# 离线安装包
+# 离线安装包（勿用 *-offline-*，会误伤 scripts/*offline*.sh）
 *.tar.gz
 *.tar.gz.partial
-*-offline-*
+*offline*.tar.gz
+*offline*.tar.gz.partial
+*offline*.tgz
 **/*.tgz
+third-party/.offline-install
+third-party/*.sha256
+third-party-arm64/*.sha256
 
 # CodeQL 大体积二进制与源码树（通过 install 脚本自行安装）
 tools/codeql/
