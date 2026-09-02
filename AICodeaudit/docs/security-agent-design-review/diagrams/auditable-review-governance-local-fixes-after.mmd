@@ -1,0 +1,8 @@
+flowchart LR
+    Candidate["Candidates"] --> Reviewer["AI Reviewer"]
+    Reviewer --> Validation["Fingerprint consistency checks"]
+    Validation --> Accepted["Accepted findings"]
+    User["Authorized role"] --> API["Permission-protected API"]
+    API --> Accepted
+    Accepted --> Summary["Run summary counters"]
+

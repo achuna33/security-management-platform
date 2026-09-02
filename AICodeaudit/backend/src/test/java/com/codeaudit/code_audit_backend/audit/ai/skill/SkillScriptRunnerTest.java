@@ -1,0 +1,129 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.HashMap;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * 脚本执行器端到端（依赖 python3；环境缺失时跳过）。
+ */
+class SkillScriptRunnerTest {
+
+    @TempDir
+    Path tempDir;
+
+    private SkillScriptRunner runner;
+    private SkillManifest manifest;
+    private static boolean pythonAvailable;
+
+    @BeforeAll
+    static void probePython() {
+        try {
+            Process process = new ProcessBuilder("python3", "--version").start();
+            pythonAvailable = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+                    && process.exitValue() == 0;
+        } catch (Exception e) {
+            pythonAvailable = false;
+        }
+    }
+
+    @BeforeEach
+    void setUp() throws Exception {
+        assumeTrue(pythonAvailable, "环境无 python3，跳过脚本执行测试");
+        runner = new SkillScriptRunner();
+        ReflectionTestUtils.setField(runner, "packageDirConfig", tempDir.toString());
+        ReflectionTestUtils.setField(runner, "executionEnabled", true);
+        ReflectionTestUtils.setField(runner, "pythonCommand", "python3");
+        ReflectionTestUtils.setField(runner, "defaultTimeoutSeconds", 30);
+        ReflectionTestUtils.setField(runner, "maxTimeoutSeconds", 60);
+
+        manifest = new SkillManifest();
+        manifest.setId("runner-demo");
+        manifest.setName("runner-demo");
+        manifest.setTier(SkillTier.TOOL);
+        manifest.setPromptSection("规则");
+        Files.createDirectories(tempDir.resolve("runner-demo/scripts"));
+    }
+
+    private SkillScriptDecl script(String name, String fileName, int timeoutSeconds) {
+        SkillScriptDecl decl = new SkillScriptDecl();
+        decl.setName(name);
+        decl.setEntry("scripts/" + fileName);
+        decl.setTimeoutSeconds(timeoutSeconds);
+        return decl;
+    }
+
+    private void writeScript(String fileName, String content) throws Exception {
+        Files.write(tempDir.resolve("runner-demo/scripts").resolve(fileName),
+                content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void successContractParsesHintsAndData() throws Exception {
+        writeScript("ok.py", String.join("\n",
+                "import json, sys",
+                "ctx = json.load(sys.stdin)",
+                "assert ctx['defectType'] == 'SQL注入'",
+                "print(json.dumps({'status': 'success', 'hints': ['拼接式SQL', '无参数化'],"
+                        + " 'data': {'frames': 3}}, ensure_ascii=False))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("ok", "ok.py", 0),
+                Collections.<String, Object>singletonMap("defectType", "SQL注入"));
+        assertTrue(outcome.isSuccess());
+        assertEquals(0, outcome.getExitCode().intValue());
+        assertEquals(2, outcome.getHints().size());
+        assertTrue(outcome.getDataJson().contains("frames"));
+    }
+
+    @Test
+    void nonJsonStdoutMarkedFailed() throws Exception {
+        writeScript("raw.py", "print('not json')");
+        SkillScriptOutcome outcome = runner.run(manifest, script("raw", "raw.py", 0),
+                new HashMap<String, Object>());
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getMessage().contains("非合法 JSON"));
+    }
+
+    @Test
+    void missingEntryFailsFast() {
+        SkillScriptOutcome outcome = runner.run(manifest, script("ghost", "ghost.py", 0),
+                new HashMap<String, Object>());
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getMessage().contains("不存在或越界"));
+    }
+
+    @Test
+    void timeoutKillsLongRunningScript() throws Exception {
+        writeScript("slow.py", String.join("\n",
+                "import json, sys, time",
+                "json.load(sys.stdin)",
+                "time.sleep(30)",
+                "print(json.dumps({'status': 'success'}))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("slow", "slow.py", 1),
+                new HashMap<String, Object>());
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.isTimedOut());
+    }
+
+    @Test
+    void stderrCapturedOnScriptException() throws Exception {
+        writeScript("boom.py", "raise RuntimeError('boom')");
+        SkillScriptOutcome outcome = runner.run(manifest, script("boom", "boom.py", 0),
+                new HashMap<String, Object>());
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getExitCode() != 0);
+        assertTrue(outcome.getStderrPreview().contains("boom"));
+    }
+}

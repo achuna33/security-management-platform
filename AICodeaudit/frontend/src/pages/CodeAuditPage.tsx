@@ -1,0 +1,2238 @@
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import {
+  Alert,
+  Breadcrumb,
+  Segmented,
+  Button,
+  Card,
+  Dropdown,
+  Input,
+  Progress,
+  Tabs,
+  Tree,
+  Typography,
+  message,
+} from 'antd';
+import CodeBlock from '../components/CodeBlock';
+import {
+  FileOutlined,
+  FolderOutlined,
+  FolderOpenOutlined,
+  CheckCircleOutlined,
+  FileTextOutlined,
+  CodeOutlined,
+  SettingOutlined,
+  SearchOutlined,
+  HomeOutlined,
+  CloseOutlined,
+} from '@ant-design/icons';
+import {
+  type JarTreeNode,
+  collectAncestorKeys,
+  collectAllDirectoryKeys,
+  filterJarNodesByKeyword,
+  findNodeByPath,
+  getStorageKey,
+  isDirectoryNode,
+  loadTreeState,
+  mergeExpandedKeys,
+  saveTreeState,
+} from '../utils/jarTreeUx';
+import { get, post } from '../utils/api';
+import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
+import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
+import { sha256HexFromFile } from '../utils/fileContentHash';
+import {
+  createScanTask,
+  fetchScanTaskDefaults,
+  formatScanStatusLabel,
+  isTerminalScanStatus,
+  mapStageToScanStep,
+  pollScanTaskUntilDone,
+  type ScanMode,
+} from '../utils/scanTaskProgress';
+import {
+  findMethodLineInCode,
+  offsetFromPoint,
+  resolveNavigateTarget,
+  type NavigateTarget,
+} from '../utils/javaSymbolNavigate';
+import { useThemeTokens } from '../hooks/useThemeTokens';
+import type { ThemeTokens } from '../themes';
+
+const { Title, Text } = Typography;
+const PARSE_MAX_WAIT_MS = 60 * 60 * 1000;
+
+/** JAR 树 entry 路径 -> JVM 类全名，与构建 Flow Graph 逻辑一致（支持 .class / .java） */
+function entryNameToJvmClassName(entryName: string): string {
+  let className = entryName;
+  if (className.startsWith('BOOT-INF/classes/')) {
+    className = className.substring('BOOT-INF/classes/'.length);
+  }
+  const lower = className.toLowerCase();
+  if (lower.endsWith('.class')) {
+    className = className.substring(0, className.length - '.class'.length);
+  } else if (lower.endsWith('.java')) {
+    className = className.substring(0, className.length - '.java'.length);
+  }
+  return className.replace(/\//g, '.');
+}
+
+function escapeCypherStringLiteral(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function fileTabLabel(path: string): string {
+  const parts = path.split('/').filter(Boolean);
+  return parts[parts.length - 1] || path;
+}
+
+interface UploadResponse {
+  filename: string;
+  originalFilename: string;
+  filePath: string;
+  size: number;
+  contentSha256?: string;
+}
+
+interface FileContentResponse {
+  content: string;
+  filename: string;
+  size: number;
+  source?: string;
+  callSiteLine?: number;
+}
+
+interface SourceCodeResponse {
+  sourceCode: string;
+  lineNumber: number;
+  fileName: string;
+}
+
+interface AuditTaskLite {
+  id: number;
+  status: string;
+  updateTime?: string | null;
+  startTime?: string | null;
+}
+
+interface ProjectConfigEngineResponse {
+  engine?: string | null;
+}
+
+interface ScanResultSummary {
+  totalVulnerabilities?: number;
+  componentScan?: {
+    totalComponents?: number;
+    totalComponentVulns?: number;
+  };
+}
+
+interface AuditTaskDetailResponse {
+  resultSummary?: ScanResultSummary | string | null;
+}
+
+function normalizeScanResultSummary(raw: AuditTaskDetailResponse['resultSummary']): ScanResultSummary {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as ScanResultSummary;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw;
+}
+
+function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolean, expanded?: boolean): string {
+  if (isFolder) return tokens.color.status.warning;
+  const k = key.toLowerCase();
+  if (k.endsWith('.java')) return tokens.color.status.warning;
+  if (k.endsWith('.class')) return tokens.color.secondary;
+  if (k.endsWith('.xml')) return tokens.color.status.error;
+  if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return tokens.color.status.success;
+  if (k.endsWith('.json')) return tokens.color.primary;
+  if (k.endsWith('.jar')) return tokens.color.secondary;
+  return tokens.color.text.tertiary;
+}
+
+const CodeAuditPage: React.FC = () => {
+  const tokens = useThemeTokens();
+  // 获取URL参数
+  const [searchParams, setSearchParams] = useSearchParams();
+  // 导航钩子
+  const navigate = useNavigate();
+  
+  // 状态管理
+  const [file, setFile] = useState<File | null>(null);
+  const [uploadedFile, setUploadedFile] = useState<UploadResponse | null>(null);
+  const [jarStructure, setJarStructure] = useState<any[]>([]);
+  const [treeData, setTreeData] = useState<any[]>([]);
+  // 展开的节点
+  const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  // 受控选中节点（只允许文件节点被选中，目录节点点击只展开/折叠）
+  const [treeSelectedKeys, setTreeSelectedKeys] = useState<string[]>([]);
+  const [treeSearchKeyword, setTreeSearchKeyword] = useState('');
+  const [breadcrumbPath, setBreadcrumbPath] = useState<string | null>(null);
+  const fileLoadSeqRef = useRef(0);
+  const fileSelectDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const treeStatePersistRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jarStructureRef = useRef<any[]>([]);
+  const codeViewerRef = useRef<HTMLDivElement | null>(null);
+  const gotoTargetRef = useRef<NavigateTarget | null>(null);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [fileContent, setFileContent] = useState<string>('');
+  const [highlightLine, setHighlightLine] = useState<number>(0);
+  const [sourceCode, setSourceCode] = useState<string>('');
+  const [sourceFile, setSourceFile] = useState<string>('');
+  const [sourceLine, setSourceLine] = useState<number>(0);
+  const [astContent, setAstContent] = useState<string>('');
+  const [selectedAstFile, setSelectedAstFile] = useState<string | null>(null);
+  const [antlrAstContent, setAntlrAstContent] = useState<string>('');
+  const [selectedAntlrAstFile, setSelectedAntlrAstFile] = useState<string | null>(null);
+  const [methodCallGraph, setMethodCallGraph] = useState<string>('');
+  const [selectedMethodCallGraphFile, setSelectedMethodCallGraphFile] = useState<string | null>(null);
+  const [cpgGraph, setCpgGraph] = useState<any>(null);
+  const [selectedCpgFile, setSelectedCpgFile] = useState<string | null>(null);
+  const [neo4jCallGraphResults, setNeo4jCallGraphResults] = useState<any[]>([]);
+  const [neo4jCallGraphLoading, setNeo4jCallGraphLoading] = useState<boolean>(false);
+  const [neo4jCallGraphError, setNeo4jCallGraphError] = useState<string | null>(null);
+  const [neo4jCallRelationshipLines, setNeo4jCallRelationshipLines] = useState<string[]>([]);
+  const [cpgNeo4jDisplayMode, setCpgNeo4jDisplayMode] = useState<'graph' | 'table'>('graph');
+  const [activeTab, setActiveTab] = useState<number>(0);
+  /** 已打开过的文件标签页（按打开顺序） */
+  const [openFileTabs, setOpenFileTabs] = useState<string[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [scanStep, setScanStep] = useState<1 | 2 | 3>(1);
+  const [scanProgress, setScanProgress] = useState<number>(0);
+  const [scanStatus, setScanStatus] = useState<string>('');
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [scanMode, setScanMode] = useState<ScanMode>('full');
+  const [isFirstScan, setIsFirstScan] = useState<boolean>(true);
+  const scanPollSeqRef = useRef(0);
+
+  const scanModeStorageKey = useMemo(
+    () => (projectId != null ? `aicodeaudit:scanMode:${projectId}` : null),
+    [projectId]
+  );
+  const [fileUuid, setFileUuid] = useState<string | null>(null);
+
+  const treeStorageKey = useMemo(
+    () => getStorageKey(projectId, fileUuid),
+    [projectId, fileUuid]
+  );
+
+  const filteredJarStructure = useMemo(() => {
+    if (!treeSearchKeyword.trim()) return jarStructure;
+    return filterJarNodesByKeyword(jarStructure as JarTreeNode[], treeSearchKeyword);
+  }, [jarStructure, treeSearchKeyword]);
+  
+  // 监听URL参数变化，更新projectId
+  useEffect(() => {
+    const projectIdParam = searchParams.get('projectId');
+    
+    // 保存projectId到状态
+    if (projectIdParam) {
+      const parsedProjectId = parseInt(projectIdParam);
+      if (!isNaN(parsedProjectId)) {
+        setProjectId(parsedProjectId);
+      }
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (projectId == null) {
+      return;
+    }
+    void fetchScanTaskDefaults(projectId)
+      .then((defaults) => {
+        const first = defaults.firstScan === true;
+        setIsFirstScan(first);
+        if (first) {
+          setScanMode('full');
+          return;
+        }
+        const mode = defaults.effectiveScanMode ?? defaults.defaultScanMode;
+        if (mode === 'incremental' || mode === 'full') {
+          setScanMode(mode);
+        }
+      })
+      .catch(() => {
+        setIsFirstScan(true);
+        setScanMode('full');
+      });
+  }, [projectId]);
+
+  const handleScanModeChange = (value: ScanMode) => {
+    if (isFirstScan) {
+      return;
+    }
+    setScanMode(value);
+    if (scanModeStorageKey) {
+      localStorage.setItem(scanModeStorageKey, value);
+    }
+  };
+
+  const loadIsCodeQlEngine = useCallback(async (targetProjectId: number): Promise<boolean> => {
+    try {
+      const projectConfig = await get<ProjectConfigEngineResponse>(`/api/project-configs/project/${targetProjectId}`);
+      return String(projectConfig?.engine || '').trim().toLowerCase() === 'codeql';
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const showScanSuccessSummary = useCallback(async (taskId: number, targetProjectId: number) => {
+    const taskDetail = await get<AuditTaskDetailResponse>(`/api/audit-tasks/${taskId}`);
+    const summary = normalizeScanResultSummary(taskDetail?.resultSummary);
+    const sastCount = summary.totalVulnerabilities ?? 0;
+    const cs = summary.componentScan || {};
+    const componentPart =
+      cs.totalComponents != null
+        ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件漏洞 ${cs.totalComponentVulns} 条` : ''}`
+        : '';
+    setSuccessMessage(`扫描完成：代码漏洞 ${sastCount} 条${componentPart}`);
+    setTimeout(() => setSuccessMessage(null), 5000);
+
+    const defaults = await fetchScanTaskDefaults(targetProjectId);
+    setIsFirstScan(defaults.firstScan === true);
+    const mode = defaults.effectiveScanMode ?? defaults.defaultScanMode;
+    if (mode === 'incremental' || mode === 'full') {
+      setScanMode(mode);
+    }
+  }, []);
+
+  const trackScanTaskUntilDone = useCallback(
+    async (taskId: number, targetProjectId: number, isCodeQlEngine: boolean, restored = false) => {
+      const seq = ++scanPollSeqRef.current;
+      setIsScanning(true);
+      setScanStep(1);
+      setScanProgress((prev) => (restored ? prev : 0));
+      setScanStatus(restored ? `已恢复扫描任务 #${taskId}，正在同步进度…` : '[1/3] 创建扫描任务…');
+      setError(null);
+      setSuccessMessage(null);
+
+      try {
+        const finalProgress = await pollScanTaskUntilDone(
+          taskId,
+          (progress) => {
+            if (seq !== scanPollSeqRef.current) return;
+            const step = mapStageToScanStep(progress.stage, isCodeQlEngine);
+            const percent = Number(progress.progressPercent) || 0;
+            setScanStep(step);
+            setScanProgress(percent);
+            setScanStatus(formatScanStatusLabel(progress.stage, isCodeQlEngine, percent));
+          },
+          { intervalMs: 1000, maxWaitMs: PARSE_MAX_WAIT_MS }
+        );
+
+        if (seq !== scanPollSeqRef.current) return;
+
+        if (finalProgress.status === 'success') {
+          await showScanSuccessSummary(taskId, targetProjectId);
+        } else {
+          const failMsg =
+            finalProgress.errorMessage ||
+            `扫描失败（${finalProgress.status}）`;
+          setError(failMsg);
+          message.error(failMsg);
+          setTimeout(() => setError(null), 5000);
+        }
+      } catch (err) {
+        if (seq !== scanPollSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : '自动化审计失败';
+        setError(msg);
+        message.error(msg);
+      } finally {
+        if (seq === scanPollSeqRef.current) {
+          setTimeout(() => {
+            if (seq !== scanPollSeqRef.current) return;
+            setIsScanning(false);
+            setScanProgress(0);
+            setScanStatus('');
+          }, 800);
+        }
+      }
+    },
+    [showScanSuccessSummary]
+  );
+
+  useEffect(() => {
+    if (projectId == null || isScanning) {
+      return;
+    }
+
+    let active = true;
+    (async () => {
+      try {
+        const tasks = await get<AuditTaskLite[]>(`/api/audit-tasks?projectId=${projectId}`);
+        if (!active) return;
+        const activeTask = [...(tasks || [])]
+          .filter((task) => ['pending', 'running'].includes(String(task.status || '').toLowerCase()))
+          .sort((a, b) => {
+            const left = new Date(a.updateTime || a.startTime || 0).getTime();
+            const right = new Date(b.updateTime || b.startTime || 0).getTime();
+            return right - left;
+          })[0];
+        if (!activeTask) {
+          return;
+        }
+        const isCodeQlEngine = await loadIsCodeQlEngine(projectId);
+        if (!active) return;
+        void trackScanTaskUntilDone(activeTask.id, projectId, isCodeQlEngine, true);
+      } catch (err) {
+        console.error('恢复扫描任务状态失败:', err);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isScanning, loadIsCodeQlEngine, projectId, trackScanTaskUntilDone]);
+
+  // 页面加载时检查是否有 fileUuid 参数
+  useEffect(() => {
+    const fileUuidParam = searchParams.get('fileUuid');
+    const projectIdParam = searchParams.get('projectId');
+    
+    // 保存fileUuid到状态
+    setFileUuid(fileUuidParam);
+    
+    if (fileUuidParam) {
+      // 自动分析文件
+      setLoading(true);
+      setError(null);
+      
+      // 构建上传文件的响应数据
+      const mockUploadedFile: UploadResponse = {
+        filename: fileUuidParam,
+        originalFilename: `项目文件_${projectIdParam || '未知'}.jar`,
+        filePath: `/uploads/${fileUuidParam}`,
+        size: 0 // 未知大小
+    };
+
+    setUploadedFile(mockUploadedFile);
+    
+    // 获取jar结构
+      fetchJarStructure(fileUuidParam)
+        .finally(() => {
+          setLoading(false);
+        });
+    }
+  }, [searchParams]);
+
+  // 文件选择处理
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      setFile(e.target.files[0]);
+      setError(null);
+    }
+  };
+
+
+
+  // 文件上传处理
+  const handleUpload = async () => {
+    if (!file) {
+      setError('请选择要上传的文件');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const expectedSha256 = await sha256HexFromFile(file);
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('expectedSha256', expectedSha256);
+
+      const response = await fetch('/api/files/upload', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
+        },
+        body: formData,
+      });
+
+      const data = await response.json() as UploadResponse & { error?: string; message?: string };
+      if (!response.ok) {
+        throw new Error(data.message || data.error || '上传失败');
+      }
+
+      setUploadedFile(data);
+      setFileContent('');
+      setSelectedFile(null);
+
+      // 上传成功后获取jar结构
+      await fetchJarStructure(data.filename);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 获取jar文件结构
+  const fetchJarStructure = async (filename: string) => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      // 构建请求URL，加入projectId参数
+      let url = `/api/files/jar-structure?filename=${encodeURIComponent(filename)}`
+      
+      const data = await get(url) as any[];
+      // 添加路径信息
+      const nodesWithPath = addPathToNodes(data);
+      const sortedNodes = sortNodes(nodesWithPath);
+      const prunedNodes = pruneEmptyDirectories(sortedNodes);
+      jarStructureRef.current = prunedNodes;
+      setJarStructure(prunedNodes);
+      setOpenFileTabs([]);
+      const autoKeys = autoExpandSingleChildDirChains(prunedNodes);
+      const persisted = loadTreeState(getStorageKey(projectId, filename));
+      const initialExpanded = mergeExpandedKeys(
+        autoKeys,
+        persisted?.expandedKeys ?? []
+      );
+      setExpandedKeys(initialExpanded);
+      if (persisted?.selectedFile && findNodeByPath(prunedNodes, persisted.selectedFile)) {
+        const filePath = persisted.selectedFile;
+        setTreeSelectedKeys([filePath]);
+        setBreadcrumbPath(filePath);
+        scheduleFileSelect(filePath);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '获取结构失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 为树节点添加路径信息
+  const sanitizeNodeName = (name: any): string => {
+    if (name === null || name === undefined) return '';
+    return String(name).replace(/[\u0000-\u001F\u007F]+/g, '').trim();
+  };
+
+  const shouldHideNode = (name: string): boolean => {
+    return name === '__MACOSX' || name === '.DS_Store';
+  };
+
+  const addPathToNodes = (nodes: any[], parentPath: string = '') => {
+    return nodes
+      .map((node) => {
+      const safeName = sanitizeNodeName(node.name);
+      if (!safeName || shouldHideNode(safeName)) {
+        return null;
+      }
+      // 生成唯一的路径，使用索引来确保唯一性
+      const currentPath = parentPath ? `${parentPath}/${safeName}` : safeName;
+      const newNode = {
+        ...node,
+        name: safeName,
+        path: currentPath,
+        // 添加唯一的 key 属性
+        key: currentPath,
+      };
+
+      if (node.children && node.children.length > 0) {
+        newNode.children = addPathToNodes(node.children, currentPath);
+      }
+
+      return newNode;
+    })
+      .filter(Boolean) as any[];
+  };
+
+  const sortNodes = (nodes: any[]): any[] => {
+    const sorted = [...nodes].sort((a, b) => {
+      const aDir = !!a?.isDirectory;
+      const bDir = !!b?.isDirectory;
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return String(a?.name || '').localeCompare(String(b?.name || ''), 'zh-Hans-CN');
+    });
+
+    return sorted.map((node) => ({
+      ...node,
+      children: node.children ? sortNodes(node.children) : node.children,
+    }));
+  };
+
+  // 自动展开“单链路目录”：如果一个目录只有一个子目录，就自动把子目录也展开，
+  // 避免用户一层层点“+”才能看到更深的内容。
+  const autoExpandSingleChildDirChains = (nodes: any[]): string[] => {
+    const keys: string[] = [];
+
+    const visit = (node: any) => {
+      if (!node?.isDirectory) return;
+      const key = node.key || node.path || node.name;
+      if (key) keys.push(key);
+
+      if (node.children && node.children.length === 1 && node.children[0]?.isDirectory) {
+        visit(node.children[0]);
+      }
+    };
+
+    nodes.forEach(visit);
+    return keys;
+  };
+
+  // 将后端返回的树状结构转换为Ant Design Tree组件需要的格式
+  const buildTreeData = (nodes: any[]) => {
+    return nodes.map(node => {
+      const safeName = sanitizeNodeName(node.name);
+      const hasChildren = !!(node.children && node.children.length > 0);
+      const isDirectory = !!node.isDirectory || hasChildren;
+      const treeNode: any = {
+        title: (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingRight: 6 }}>
+            <span style={{ fontSize: 13, color: tokens.color.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {safeName}
+            </span>
+            {!isDirectory && typeof node.size === 'number' && node.size >= 0 && (
+              <span style={{ fontSize: 11, color: tokens.color.text.tertiary, marginLeft: 8, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                {(node.size / 1024).toFixed(1)}K
+              </span>
+            )}
+          </div>
+        ),
+        key: node.key || node.path || node.name,
+      };
+
+      if (isDirectory) {
+        treeNode.selectable = false;
+        treeNode.className = 'jar-tree-dir-node';
+      } else {
+        treeNode.isLeaf = true;
+      }
+
+      if (node.children && node.children.length > 0) {
+        treeNode.children = buildTreeData(node.children);
+      }
+
+      return treeNode;
+    });
+  };
+
+  // 移除没有任何可用内容的空目录，避免用户层层展开却什么都没有
+  const pruneEmptyDirectories = (nodes: any[]): any[] => {
+    return nodes
+      .map(node => {
+        if (Array.isArray(node.children)) {
+          const prunedChildren = pruneEmptyDirectories(node.children);
+          if (prunedChildren !== node.children) {
+            return { ...node, children: prunedChildren };
+          }
+          return { ...node, children: prunedChildren };
+        }
+        return node;
+      })
+      .filter(node => {
+        const childCount = Array.isArray(node.children) ? node.children.length : 0;
+        const isDirectory = Boolean(node.isDirectory || node.type === 'directory' || Array.isArray(node.children));
+        if (isDirectory && childCount === 0) {
+          return false;
+        }
+        return true;
+      });
+  };
+
+  // 一键展开所有节点
+  const expandAll = () => {
+    const allKeys: string[] = [];
+    
+    const collectKeys = (nodes: any[]) => {
+      nodes.forEach(node => {
+        if (node.key) {
+          allKeys.push(node.key);
+        }
+        if (node.children && node.children.length > 0) {
+          collectKeys(node.children);
+        }
+      });
+    };
+
+    collectKeys(treeData);
+    setExpandedKeys(allKeys);
+  };
+
+  // 一键折叠所有节点
+  const collapseAll = () => {
+    setExpandedKeys([]);
+  };
+
+  const persistTreeState = useCallback(
+    (keys: string[], selectedFile: string | null) => {
+      if (!fileUuid) return;
+      if (treeStatePersistRef.current) clearTimeout(treeStatePersistRef.current);
+      treeStatePersistRef.current = setTimeout(() => {
+        saveTreeState(treeStorageKey, {
+          expandedKeys: keys,
+          selectedFile,
+        });
+      }, 400);
+    },
+    [fileUuid, treeStorageKey]
+  );
+
+  const toggleDirectoryExpand = useCallback((dirKey: string) => {
+    setExpandedKeys((prev) => {
+      const next = prev.includes(dirKey)
+        ? prev.filter((k) => k !== dirKey)
+        : [...prev, dirKey];
+      persistTreeState(next, breadcrumbPath);
+      return next;
+    });
+  }, [breadcrumbPath, persistTreeState]);
+
+  const executeFileSelect = useCallback(
+    async (selectedPath: string) => {
+      const seq = ++fileLoadSeqRef.current;
+      setTreeSelectedKeys([selectedPath]);
+      setBreadcrumbPath(selectedPath);
+      persistTreeState(expandedKeys, selectedPath);
+      setHighlightLine(0);
+
+      if (!isTextPreviewFile(selectedPath)) {
+        if (selectedPath.endsWith('.jar')) {
+          setFileContent('');
+          setSelectedFile(null);
+          setAstContent('');
+          setSelectedAstFile(null);
+          setAntlrAstContent('');
+          setSelectedAntlrAstFile(null);
+          setMethodCallGraph('');
+          setSelectedMethodCallGraphFile(null);
+          setCpgGraph(null);
+          setSelectedCpgFile(null);
+          clearNeo4jCallPanel();
+        }
+        return;
+      }
+
+      setOpenFileTabs((prev) =>
+        prev.includes(selectedPath) ? prev : [...prev, selectedPath]
+      );
+
+      setLoading(true);
+      setError(null);
+      const quiet = { quiet: true } as const;
+      try {
+        await fetchFileContent(selectedPath, quiet);
+        if (seq !== fileLoadSeqRef.current) return;
+
+        if (isClassFile(selectedPath)) {
+          await Promise.all([
+            fetchAstContent(selectedPath, quiet),
+            fetchAntlrAstContent(selectedPath, quiet),
+            fetchMethodCallGraph(selectedPath, quiet),
+            fetchCpgGraph(selectedPath, quiet),
+            fetchMethodCallGraphNeo4j(selectedPath, quiet),
+          ]);
+        } else if (isJavaSourceFile(selectedPath)) {
+          await Promise.all([
+            fetchAstContent(selectedPath, quiet),
+            fetchAntlrAstContent(selectedPath, quiet),
+            fetchMethodCallGraphNeo4j(selectedPath, quiet),
+          ]);
+          if (seq !== fileLoadSeqRef.current) return;
+          setMethodCallGraph('');
+          setSelectedMethodCallGraphFile(null);
+          setCpgGraph(null);
+          setSelectedCpgFile(null);
+        } else {
+          if (seq !== fileLoadSeqRef.current) return;
+          setAstContent('');
+          setSelectedAstFile(null);
+          setAntlrAstContent('');
+          setSelectedAntlrAstFile(null);
+          setMethodCallGraph('');
+          setSelectedMethodCallGraphFile(null);
+          setCpgGraph(null);
+          setSelectedCpgFile(null);
+          clearNeo4jCallPanel();
+        }
+      } finally {
+        if (seq === fileLoadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch* 稳定依赖 uploadedFile/projectId
+    [expandedKeys, persistTreeState, uploadedFile, projectId]
+  );
+
+  const scheduleFileSelect = useCallback(
+    (selectedPath: string) => {
+      if (fileSelectDebounceRef.current) {
+        clearTimeout(fileSelectDebounceRef.current);
+      }
+      fileSelectDebounceRef.current = setTimeout(() => {
+        void executeFileSelect(selectedPath);
+      }, 220);
+    },
+    [executeFileSelect]
+  );
+
+  const clearViewerContent = useCallback(() => {
+    fileLoadSeqRef.current += 1;
+    setTreeSelectedKeys([]);
+    setBreadcrumbPath(null);
+    setSelectedFile(null);
+    setFileContent('');
+    setHighlightLine(0);
+    gotoTargetRef.current = null;
+    setAstContent('');
+    setSelectedAstFile(null);
+    setAntlrAstContent('');
+    setSelectedAntlrAstFile(null);
+    setMethodCallGraph('');
+    setSelectedMethodCallGraphFile(null);
+    setCpgGraph(null);
+    setSelectedCpgFile(null);
+    clearNeo4jCallPanel();
+    setLoading(false);
+  }, []);
+
+  const activateFileTab = useCallback(
+    (path: string) => {
+      if (path === selectedFile || path === breadcrumbPath) {
+        setTreeSelectedKeys([path]);
+        return;
+      }
+      scheduleFileSelect(path);
+    },
+    [breadcrumbPath, scheduleFileSelect, selectedFile]
+  );
+
+  const closeFileTab = useCallback(
+    (path: string) => {
+      setOpenFileTabs((prev) => {
+        const idx = prev.indexOf(path);
+        if (idx < 0) return prev;
+        const next = prev.filter((p) => p !== path);
+        const isActive = path === selectedFile || path === breadcrumbPath;
+        if (isActive) {
+          if (next.length === 0) {
+            clearViewerContent();
+            persistTreeState(expandedKeys, null);
+          } else {
+            const fallback = next[Math.min(idx, next.length - 1)];
+            scheduleFileSelect(fallback);
+          }
+        }
+        return next;
+      });
+    },
+    [
+      breadcrumbPath,
+      clearViewerContent,
+      expandedKeys,
+      persistTreeState,
+      scheduleFileSelect,
+      selectedFile,
+    ]
+  );
+
+  const clearAllFileTabs = useCallback(() => {
+    setOpenFileTabs([]);
+    clearViewerContent();
+    persistTreeState(expandedKeys, null);
+  }, [clearViewerContent, expandedKeys, persistTreeState]);
+
+  const clearLeftFileTabs = useCallback(
+    (path: string) => {
+      setOpenFileTabs((prev) => {
+        const idx = prev.indexOf(path);
+        if (idx <= 0) return prev;
+        return prev.slice(idx);
+      });
+    },
+    []
+  );
+
+  const clearRightFileTabs = useCallback(
+    (path: string) => {
+      setOpenFileTabs((prev) => {
+        const idx = prev.indexOf(path);
+        if (idx < 0 || idx >= prev.length - 1) return prev;
+        return prev.slice(0, idx + 1);
+      });
+    },
+    []
+  );
+
+  const getFileTabContextMenu = useCallback(
+    (path: string) => {
+      const idx = openFileTabs.indexOf(path);
+      return {
+        items: [
+          {
+            key: 'clear-all',
+            label: '清空全部',
+            disabled: openFileTabs.length === 0,
+          },
+          {
+            key: 'clear-left',
+            label: '清空当前左侧',
+            disabled: idx <= 0,
+          },
+          {
+            key: 'clear-right',
+            label: '清空当前右侧',
+            disabled: idx < 0 || idx >= openFileTabs.length - 1,
+          },
+          { type: 'divider' as const },
+          {
+            key: 'close-current',
+            label: '移除当前标签页',
+          },
+        ],
+        onClick: ({ key }: { key: string }) => {
+          if (key === 'clear-all') clearAllFileTabs();
+          else if (key === 'clear-left') clearLeftFileTabs(path);
+          else if (key === 'clear-right') clearRightFileTabs(path);
+          else if (key === 'close-current') closeFileTab(path);
+        },
+      };
+    },
+    [
+      clearAllFileTabs,
+      clearLeftFileTabs,
+      clearRightFileTabs,
+      closeFileTab,
+      openFileTabs,
+    ]
+  );
+
+  const navigateToTreePath = useCallback(
+    (path: string) => {
+      const ancestors = collectAncestorKeys(path);
+      setExpandedKeys((prev) => {
+        const next = mergeExpandedKeys(prev, ancestors);
+        persistTreeState(next, path);
+        return next;
+      });
+      const node = findNodeByPath(jarStructureRef.current as JarTreeNode[], path);
+      if (node && !isDirectoryNode(node)) {
+        scheduleFileSelect(path);
+      } else {
+        setBreadcrumbPath(path);
+      }
+    },
+    [persistTreeState, scheduleFileSelect]
+  );
+
+  const applyHighlightLine = useCallback((line: number) => {
+    setHighlightLine(line > 0 ? line : 0);
+  }, []);
+
+  const openClassByName = useCallback(
+    async (className: string, methodName?: string) => {
+      if (!uploadedFile) {
+        message.warning('请先加载项目文件');
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const params = new URLSearchParams();
+        params.set('filename', uploadedFile.filename);
+        params.set('className', className);
+        if (projectId != null) {
+          params.set('projectId', String(projectId));
+        }
+        if (methodName) {
+          params.set('methodName', methodName);
+        }
+        const data = (await get(
+          `/api/files/jar-file-content?${params.toString()}`
+        )) as FileContentResponse;
+
+        const entryName = data.filename;
+        if (!entryName) {
+          message.warning(`未找到定义：${className}`);
+          return;
+        }
+
+        const seq = ++fileLoadSeqRef.current;
+        const treeNode = findNodeByPath(
+          jarStructureRef.current as JarTreeNode[],
+          entryName
+        );
+        const inTree = !!(treeNode && !isDirectoryNode(treeNode));
+
+        if (inTree) {
+          const ancestors = collectAncestorKeys(entryName);
+          setExpandedKeys((prev) => {
+            const next = mergeExpandedKeys(prev, ancestors);
+            persistTreeState(next, entryName);
+            return next;
+          });
+          setTreeSelectedKeys([entryName]);
+          setBreadcrumbPath(entryName);
+        } else {
+          setTreeSelectedKeys([]);
+          setBreadcrumbPath(entryName);
+        }
+
+        setOpenFileTabs((prev) =>
+          prev.includes(entryName) ? prev : [...prev, entryName]
+        );
+        setFileContent(data.content);
+        setSelectedFile(entryName);
+        setActiveTab(0);
+
+        if (methodName) {
+          applyHighlightLine(findMethodLineInCode(data.content, methodName));
+        } else {
+          applyHighlightLine(0);
+        }
+
+        if (seq !== fileLoadSeqRef.current) return;
+
+        const quiet = { quiet: true } as const;
+        if (isClassFile(entryName) || isJavaSourceFile(entryName)) {
+          if (inTree || !String(data.source || '').startsWith('nested:')) {
+            try {
+              if (isClassFile(entryName)) {
+                await Promise.all([
+                  fetchAstContent(entryName, quiet),
+                  fetchAntlrAstContent(entryName, quiet),
+                  fetchMethodCallGraph(entryName, quiet),
+                  fetchCpgGraph(entryName, quiet),
+                  fetchMethodCallGraphNeo4j(entryName, quiet),
+                ]);
+              } else {
+                await Promise.all([
+                  fetchAstContent(entryName, quiet),
+                  fetchAntlrAstContent(entryName, quiet),
+                  fetchMethodCallGraphNeo4j(entryName, quiet),
+                ]);
+              }
+            } catch {
+              // 附属面板失败不影响主代码跳转
+            }
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '未找到定义';
+        message.warning(`未找到定义：${className}${methodName ? `.${methodName}` : ''}（${msg}）`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch* 依赖 uploadedFile/projectId
+    [uploadedFile, projectId, persistTreeState, applyHighlightLine]
+  );
+
+  const handleGoToDefinition = useCallback(async () => {
+    const target = gotoTargetRef.current;
+    if (!target) {
+      message.warning('请右键点击类名或方法名');
+      return;
+    }
+    if (target.kind === 'same-file-method') {
+      const line = findMethodLineInCode(fileContent, target.methodName);
+      if (line > 0) {
+        applyHighlightLine(line);
+      } else {
+        message.warning(`未找到方法：${target.methodName}`);
+      }
+      return;
+    }
+    if (target.kind === 'class') {
+      await openClassByName(target.className);
+      return;
+    }
+    if (target.kind === 'class-method') {
+      await openClassByName(target.className, target.methodName);
+    }
+  }, [fileContent, applyHighlightLine, openClassByName]);
+
+  const handleCodeContextMenuCapture = useCallback(
+    (e: React.MouseEvent) => {
+      const container = codeViewerRef.current;
+      if (!container || !fileContent) {
+        gotoTargetRef.current = null;
+        return;
+      }
+      const offset = offsetFromPoint(container, e.clientX, e.clientY, fileContent);
+      if (offset == null) {
+        gotoTargetRef.current = null;
+        return;
+      }
+      const currentFqcn = selectedFile ? entryNameToJvmClassName(selectedFile) : null;
+      gotoTargetRef.current = resolveNavigateTarget(fileContent, offset, currentFqcn);
+    },
+    [fileContent, selectedFile]
+  );
+
+  useEffect(() => {
+    if (highlightLine <= 0) return;
+    const timer = setTimeout(() => {
+      const el = codeViewerRef.current?.querySelector(
+        '[data-line-highlight="primary"]'
+      ) as HTMLElement | null;
+      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [highlightLine, fileContent]);
+
+  // treeData 始终保留完整已加载结构；搜索只过滤展示，避免无匹配时清空导致搜索框消失
+  useEffect(() => {
+    if (!jarStructure.length) {
+      setTreeData([]);
+      return;
+    }
+    setTreeData(buildTreeData(jarStructure));
+  }, [jarStructure]);
+
+  useEffect(() => {
+    if (!treeSearchKeyword.trim() || !filteredJarStructure.length) return;
+    setExpandedKeys(collectAllDirectoryKeys(filteredJarStructure as JarTreeNode[]));
+  }, [filteredJarStructure, treeSearchKeyword]);
+
+  const displayTreeData = useMemo(() => {
+    if (!treeSearchKeyword.trim()) return treeData;
+    return buildTreeData(filteredJarStructure);
+  }, [treeData, treeSearchKeyword, filteredJarStructure]);
+
+  useEffect(() => {
+    return () => {
+      scanPollSeqRef.current += 1;
+      if (fileSelectDebounceRef.current) clearTimeout(fileSelectDebounceRef.current);
+      if (treeStatePersistRef.current) clearTimeout(treeStatePersistRef.current);
+    };
+  }, []);
+
+  const isTextPreviewFile = (path: string) => {
+    const normalizedPath = path.toLowerCase();
+    return (
+      normalizedPath.endsWith('.class') ||
+      normalizedPath.endsWith('.java') ||
+      normalizedPath.endsWith('.xml') ||
+      normalizedPath.endsWith('.properties') ||
+      normalizedPath.endsWith('.yml') ||
+      normalizedPath.endsWith('.yaml') ||
+      normalizedPath.endsWith('.json') ||
+      normalizedPath.endsWith('.txt')
+    );
+  };
+
+  const isClassFile = (path: string) => path.toLowerCase().endsWith('.class');
+  const isJavaSourceFile = (path: string) => path.toLowerCase().endsWith('.java');
+
+  type FetchQuietOptions = { quiet?: boolean };
+
+  // 获取文件内容
+  const fetchFileContent = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!uploadedFile) {
+      return;
+    }
+
+    if (!options?.quiet) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const data = await get(
+        `/api/files/jar-file-content?filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}`
+      ) as FileContentResponse;
+      setFileContent(data.content);
+      setSelectedFile(entryName);
+    } catch (err) {
+      if (!options?.quiet) {
+        setError(err instanceof Error ? err.message : '获取内容失败');
+      }
+    } finally {
+      if (!options?.quiet) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // 获取 AST 语法树
+  const fetchAstContent = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!uploadedFile) {
+      return;
+    }
+
+    if (!options?.quiet) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const data = await get(
+        `/api/files/jar-file-ast?filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}`
+      ) as FileContentResponse;
+      setAstContent(data.content);
+      setSelectedAstFile(entryName);
+    } catch (err) {
+      if (!options?.quiet) {
+        setError(err instanceof Error ? err.message : '获取 AST 语法树失败');
+      }
+    } finally {
+      if (!options?.quiet) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // 获取ANTLR-AST语法树
+  const fetchAntlrAstContent = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!uploadedFile) {
+      return;
+    }
+
+    if (!options?.quiet) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const data = await get(
+        `/api/files/jar-file-antlr-ast?filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}`
+      ) as FileContentResponse;
+      setAntlrAstContent(data.content);
+      setSelectedAntlrAstFile(entryName);
+    } catch (err) {
+      setAntlrAstContent('');
+      setSelectedAntlrAstFile(null);
+      if (!options?.quiet) {
+        setError(err instanceof Error ? err.message : '获取 ANTLR-AST 语法树失败');
+      }
+    } finally {
+      if (!options?.quiet) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // 获取方法调用关系图（仅 .class 条目；jar-file-method-call-graph 读取字节码）
+  const fetchMethodCallGraph = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!uploadedFile) {
+      return;
+    }
+
+    if (!options?.quiet) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const data = (await get(
+        `/api/files/jar-file-method-call-graph?filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}${projectId ? `&projectId=${projectId}` : ''}`
+      )) as FileContentResponse;
+      setMethodCallGraph(data.content);
+      setSelectedMethodCallGraphFile(entryName);
+    } catch (err) {
+      setMethodCallGraph('');
+      setSelectedMethodCallGraphFile(null);
+      if (!options?.quiet) {
+        setError(err instanceof Error ? err.message : '获取方法调用关系图失败');
+      }
+    } finally {
+      if (!options?.quiet) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // 获取CPG关系图
+  const fetchCpgGraph = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!uploadedFile || !projectId) {
+      return;
+    }
+
+    if (!options?.quiet) {
+      setLoading(true);
+      setError(null);
+    }
+
+    try {
+      const formData = new FormData();
+      formData.append('projectId', projectId.toString());
+      formData.append('filePath', uploadedFile.filePath);
+      formData.append('entryName', entryName);
+      
+      const response = await fetch(
+        `/api/cpg/parse/project-file`,
+        {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
+          },
+          body: formData
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error('获取CPG关系图失败');
+      }
+
+      const data = await response.json();
+      setCpgGraph(data);
+      setSelectedCpgFile(entryName);
+    } catch (err) {
+      if (!options?.quiet) {
+        setError(err instanceof Error ? err.message : '获取CPG关系图失败');
+      }
+    } finally {
+      if (!options?.quiet) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const clearNeo4jCallPanel = () => {
+    setNeo4jCallGraphResults([]);
+    setNeo4jCallRelationshipLines([]);
+    setNeo4jCallGraphError(null);
+    setNeo4jCallGraphLoading(false);
+  };
+
+  /** 按类名查询 Neo4j Method/CALLS 一跳（含调用方与被调方） */
+  const fetchMethodCallGraphNeo4j = async (entryName: string, options?: FetchQuietOptions) => {
+    if (!projectId) {
+      clearNeo4jCallPanel();
+      return;
+    }
+    if (!options?.quiet) {
+      setNeo4jCallGraphLoading(true);
+      setNeo4jCallGraphError(null);
+    }
+    try {
+      const cn = entryNameToJvmClassName(entryName);
+      const esc = escapeCypherStringLiteral(cn);
+      const cypher = `MATCH (m:Method)-[r:CALLS]-(other:Method) WHERE m.projectId = ${projectId} AND m.className = "${esc}" RETURN m, r, other LIMIT 500`;
+      const data = (await post('/api/neo4j/execute-query', { cypher })) as {
+        status?: string;
+        results?: any[];
+        message?: string;
+      };
+      if (data.status === 'ok' && data.results) {
+        setNeo4jCallGraphResults(data.results);
+        const lines = extractCallRelationshipLines(data.results);
+        setNeo4jCallRelationshipLines(lines);
+        lines.forEach((line) => console.log('[Neo4j调用]', line));
+      } else {
+        setNeo4jCallGraphResults([]);
+        setNeo4jCallRelationshipLines([]);
+        setNeo4jCallGraphError(data.message || 'Neo4j 查询失败');
+      }
+    } catch (err) {
+      setNeo4jCallGraphResults([]);
+      setNeo4jCallRelationshipLines([]);
+      setNeo4jCallGraphError(err instanceof Error ? err.message : 'Neo4j 请求失败');
+    } finally {
+      if (!options?.quiet) {
+        setNeo4jCallGraphLoading(false);
+      }
+    }
+  };
+
+  // 构建Flow Graph
+  const handleBuildFlowGraph = async (entryName: string | null) => {
+    if (!projectId) {
+      setError('请确保有有效的项目ID');
+      return;
+    }
+    
+    if (!entryName) {
+      setError('请先选择一个文件');
+      return;
+    }
+    
+    if (!uploadedFile) {
+      setError('请先上传文件');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const className = entryNameToJvmClassName(entryName);
+
+      const data = await post(`/api/cpg/flow/build-by-class?filename=${uploadedFile.filename}&entryName=${encodeURIComponent(className)}&projectId=${projectId}`, {}) as any;
+      setSuccessMessage(String(data || 'Flow Graph 构建已完成'));
+      // 延迟清空成功消息
+      setTimeout(() => {
+        setSuccessMessage(null);
+      }, 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '构建Flow Graph失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 获取源代码
+  const fetchSourceCode = async (sourceLink: string) => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const data = await get(`/api/files/source-code?sourceLink=${encodeURIComponent(sourceLink)}`) as any;
+      setSourceCode(data.sourceCode);
+      setSourceFile(data.fileName);
+      setSourceLine(data.lineNumber);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '获取源代码失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 清除上传状态
+  const handleClear = () => {
+    setFile(null);
+    setUploadedFile(null);
+    setJarStructure([]);
+    jarStructureRef.current = [];
+    setTreeData([]);
+    setExpandedKeys([]);
+    setTreeSelectedKeys([]);
+    setTreeSearchKeyword('');
+    setBreadcrumbPath(null);
+    setOpenFileTabs([]);
+    setSelectedFile(null);
+    setFileContent('');
+    setSourceCode('');
+    setSourceFile('');
+    setSourceLine(0);
+    setAstContent('');
+    setSelectedAstFile(null);
+    setMethodCallGraph('');
+    setSelectedMethodCallGraphFile(null);
+    setCpgGraph(null);
+    setSelectedCpgFile(null);
+    clearNeo4jCallPanel();
+    setError(null);
+  };
+
+  // 递归获取所有class文件路径
+  const getAllClassFiles = (nodes: any[]): string[] => {
+    let classFiles: string[] = [];
+    
+    for (const node of nodes) {
+      if (node.isDirectory && node.children) {
+        // 如果是目录，递归处理子节点
+        classFiles = [...classFiles, ...getAllClassFiles(node.children)];
+      } else if (node.name.endsWith('.class')) {
+        // 如果是class文件，添加到列表
+        classFiles.push(node.path);
+      }
+    }
+    
+    return classFiles;
+  };
+
+  // 一键扫描：创建统一 task 并轮询进度（Phase C）
+  const handleStartAutoAudit = async () => {
+    if (!uploadedFile || !projectId) {
+      setError('请先上传文件并确保有有效的项目ID');
+      return;
+    }
+
+    try {
+      const checkData = (await get(
+        `/api/sast-rules/check-vulnerabilities?projectId=${projectId}`
+      )) as any;
+
+      let overwrite = false;
+      if (checkData.success && checkData.exists) {
+        const confirmOverride = window.confirm(
+          '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件漏洞快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
+        );
+        if (!confirmOverride) {
+          return;
+        }
+        overwrite = true;
+      }
+
+      setIsScanning(true);
+      setScanStep(1);
+      setScanProgress(0);
+      setScanStatus('[1/3] 创建扫描任务…');
+      setError(null);
+      setSuccessMessage(null);
+
+      const isCodeQlEngine = await loadIsCodeQlEngine(projectId);
+
+      const task = await createScanTask({
+        projectId,
+        revision: 'latest',
+        overwrite,
+        force: true,
+        triggerSource: 'web-ui',
+        scanMode: isFirstScan ? 'full' : scanMode,
+      });
+
+      if (task.replayed && isTerminalScanStatus(task.status)) {
+        if (overwrite) {
+          throw new Error('覆盖扫描未能启动新任务，仍命中历史扫描缓存。请稍后再试。');
+        }
+        setSuccessMessage('已复用最近一次扫描结果（未重新执行）。如需完整重扫，请确认覆盖扫描。');
+        setTimeout(() => setSuccessMessage(null), 5000);
+        return;
+      }
+
+      await trackScanTaskUntilDone(task.id, projectId, isCodeQlEngine);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '自动化审计失败');
+    } finally {
+      setTimeout(() => {
+        setIsScanning(false);
+        setScanProgress(0);
+        setScanStatus('');
+      }, 800);
+    }
+  };
+
+  // 获取审计结果
+  const fetchAuditResults = () => {
+    if (!projectId) {
+      setError('请确保有有效的项目ID');
+      return;
+    }
+
+    // 跳转到缺陷审计页面，并传递项目ID参数
+    navigate(`/defect-audit?projectId=${projectId}`);
+  };
+
+  return (
+    <div style={{ padding: 24, maxWidth: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <Title level={2} style={{ margin: 0 }}>
+          代码审计
+        </Title>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+          <Segmented<ScanMode>
+            value={scanMode}
+            onChange={handleScanModeChange}
+            disabled={isScanning}
+            options={[
+              { label: '全量扫描', value: 'full' },
+              {
+                label: '增量扫描',
+                value: 'incremental',
+                disabled: isFirstScan,
+              },
+            ]}
+          />
+          {isFirstScan && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              首次扫描将使用全量模式
+            </Text>
+          )}
+          <Button
+            type="primary"
+            onClick={handleStartAutoAudit}
+            disabled={!uploadedFile || isScanning || loading || !projectId}
+            style={{
+              backgroundColor: tokens.color.status.success,
+              borderColor: tokens.color.status.success,
+            }}
+          >
+            {isScanning
+              ? scanStep === 1
+                ? '[1/3] 解析中…'
+                : scanStep === 2
+                  ? '[2/3] 审计中…'
+                  : '[3/3] 组件扫描中…'
+              : '自动化审计'}
+          </Button>
+        </div>
+      </div>
+
+      {isScanning && (
+        <div style={{ marginBottom: 24 }}>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
+            一键流程 · 步骤 {scanStep}/3
+          </Text>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+            {scanStatus}
+          </Text>
+          <Progress
+            percent={Math.min(100, Math.max(0, scanProgress))}
+            showInfo={false}
+            strokeLinecap="round"
+            size="small"
+          />
+        </div>
+      )}
+
+      {!fileUuid && (
+        <Card style={{ marginBottom: 24 }}>
+          <Title level={5}>上传文件</Title>
+          <input
+            type="file"
+            accept=".jar"
+            onChange={(e) => setFile(e.target.files && e.target.files.length > 0 ? e.target.files[0] : null)}
+            style={{ marginBottom: 16, width: '100%' }}
+          />
+          <div style={{ display: 'flex', gap: 16 }}>
+            <Button
+              type="primary"
+              onClick={handleUpload}
+              disabled={!file || loading}
+              block
+            >
+              {loading ? '上传中...' : '上传'}
+            </Button>
+            <Button onClick={handleClear} disabled={loading}>
+              清除
+            </Button>
+          </div>
+          {error && (
+            <Alert type="error" message={error} showIcon style={{ marginTop: 16 }} />
+          )}
+          {successMessage && (
+            <Alert type="success" message={successMessage} showIcon style={{ marginTop: 16 }} />
+          )}
+          {uploadedFile && (
+            <Alert
+              type="success"
+              message={`文件上传成功：${uploadedFile.originalFilename} (${(uploadedFile.size / 1024).toFixed(2)} KB)`}
+              showIcon
+              style={{ marginTop: 16 }}
+            />
+          )}
+        </Card>
+      )}
+
+        <div style={{ display: 'flex', gap: 24, height: 'calc(100vh - 300px)', overflow: 'hidden' }}>
+          {/* 左侧：目录结构 */}
+          <div style={{
+            flex: 1,
+            minWidth: '300px',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            background: tokens.color.bg.surface,
+            borderRadius: tokens.radius.lg,
+            border: `1px solid ${tokens.color.border.subtle}`,
+            boxShadow: tokens.effect.shadowSm,
+            overflow: 'hidden',
+          }}>
+            <div style={{
+              padding: '12px 16px',
+              borderBottom: `1px solid ${tokens.color.border.subtle}`,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexShrink: 0,
+              background: tokens.color.bg.muted,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 3, height: 16, background: tokens.color.primary, borderRadius: 2, display: 'inline-block' }} />
+                <span style={{ fontSize: 14, fontWeight: 600, color: tokens.color.text.primary }}>目录结构</span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <Button
+                  size="small"
+                  icon={<FolderOpenOutlined />}
+                  onClick={expandAll}
+                  style={{ fontSize: 12, height: 28, padding: '0 8px', borderRadius: 6 }}
+                >
+                  展开
+                </Button>
+                <Button
+                  size="small"
+                  icon={<FolderOutlined />}
+                  onClick={collapseAll}
+                  style={{ fontSize: 12, height: 28, padding: '0 8px', borderRadius: 6 }}
+                >
+                  折叠
+                </Button>
+              </div>
+            </div>
+
+            {/* 结构已加载后始终显示搜索框（与过滤结果无关） */}
+            {uploadedFile && jarStructure.length > 0 && (
+              <div style={{ padding: '8px 12px 0', flexShrink: 0 }}>
+                <Input
+                  allowClear
+                  size="small"
+                  prefix={<SearchOutlined style={{ color: tokens.color.text.tertiary }} />}
+                  placeholder="搜索路径或文件名…"
+                  value={treeSearchKeyword}
+                  onChange={(e) => setTreeSearchKeyword(e.target.value)}
+                  style={{ borderRadius: 6 }}
+                />
+              </div>
+            )}
+
+            {/* 面包屑 */}
+            {breadcrumbPath && (
+              <div style={{ padding: '6px 12px 0', flexShrink: 0 }}>
+                <Breadcrumb
+                  style={{ fontSize: 12 }}
+                  items={[
+                    {
+                      title: (
+                        <a
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setExpandedKeys(autoExpandSingleChildDirChains(jarStructureRef.current));
+                            setBreadcrumbPath(null);
+                            setTreeSelectedKeys([]);
+                          }}
+                        >
+                          <HomeOutlined /> 根
+                        </a>
+                      ),
+                    },
+                    ...breadcrumbPath.split('/').map((segment, index, arr) => {
+                      const path = arr.slice(0, index + 1).join('/');
+                      const isLast = index === arr.length - 1;
+                      return {
+                        title: isLast ? (
+                          <span style={{ color: tokens.color.text.secondary }}>{segment}</span>
+                        ) : (
+                          <a
+                            onClick={(e) => {
+                              e.preventDefault();
+                              navigateToTreePath(path);
+                            }}
+                          >
+                            {segment}
+                          </a>
+                        ),
+                      };
+                    }),
+                  ]}
+                />
+              </div>
+            )}
+
+            {/* 树内容区 */}
+            <div style={{ flex: 1, overflow: 'auto', padding: '8px 2px' }}>
+              {treeData.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '52px 16px', color: tokens.color.text.tertiary }}>
+                  <FolderOutlined style={{ fontSize: 38, display: 'block', margin: '0 auto 12px' }} />
+                  <span style={{ fontSize: 13 }}>{uploadedFile ? '正在加载结构...' : '请先上传文件'}</span>
+                </div>
+              ) : displayTreeData.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '52px 16px', color: tokens.color.text.tertiary }}>
+                  <FolderOutlined style={{ fontSize: 38, display: 'block', margin: '0 auto 12px' }} />
+                  <span style={{ fontSize: 13 }}>未找到匹配的文件</span>
+                </div>
+              ) : (
+                <Tree
+                  treeData={displayTreeData}
+                  expandedKeys={expandedKeys}
+                  selectedKeys={treeSelectedKeys}
+                  onExpand={(keys: React.Key[]) => {
+                    const next = keys as string[];
+                    setExpandedKeys(next);
+                    persistTreeState(next, breadcrumbPath);
+                  }}
+                  onClick={(_e, node) => {
+                    const key = String(node.key);
+                    if (node.children && (node.children as unknown[]).length > 0) {
+                      toggleDirectoryExpand(key);
+                    }
+                  }}
+                  blockNode
+                  icon={(nodeProps: any) => {
+                    const key = String(nodeProps.eventKey || '');
+                    const iconColor = getTreeFileIconColor(tokens, key, !nodeProps.isLeaf, nodeProps.expanded);
+                    if (nodeProps.isLeaf) {
+                      const k = key.toLowerCase();
+                      if (k.endsWith('.java')) return <FileTextOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.class')) return <CodeOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.xml')) return <FileOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return <SettingOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.json')) return <FileOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.jar')) return <FileOutlined style={{ color: iconColor }} />;
+                      return <FileOutlined style={{ color: iconColor }} />;
+                    }
+                    return nodeProps.expanded
+                      ? <FolderOpenOutlined style={{ color: iconColor }} />
+                      : <FolderOutlined style={{ color: iconColor }} />;
+                  }}
+                  onSelect={(keys: React.Key[]) => {
+                    if (keys.length === 0) return;
+                    scheduleFileSelect(String(keys[0]));
+                  }}
+                  showIcon
+                  style={{ background: 'transparent' }}
+                />
+              )}
+            </div>
+          </div>
+
+          <div style={{ flex: 2, minWidth: 400, display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <Card
+              style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}
+              styles={{
+                body: {
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  padding: 0,
+                  overflow: 'hidden',
+                },
+              }}
+            >
+              <Tabs
+                activeKey={String(activeTab)}
+                onChange={(key) => setActiveTab(Number(key))}
+                style={{ padding: '0 16px' }}
+                items={[
+                  { key: '0', label: '代码查看' },
+                  { key: '1', label: 'AST' },
+                  { key: '2', label: 'ANTLR-AST' },
+                  { key: '3', label: 'CPG' },
+                  { key: '4', label: '调用关系图' },
+                ]}
+              />
+
+              {openFileTabs.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'stretch',
+                    gap: 0,
+                    padding: '0 8px',
+                    borderBottom: `1px solid ${tokens.color.border.default}`,
+                    background: tokens.color.bg.elevated,
+                    overflowX: 'auto',
+                    flexShrink: 0,
+                    minHeight: 34,
+                  }}
+                >
+                  {openFileTabs.map((path) => {
+                    const isActive = path === selectedFile || path === breadcrumbPath;
+                    const label = fileTabLabel(path);
+                    return (
+                      <Dropdown
+                        key={path}
+                        trigger={['contextMenu']}
+                        menu={getFileTabContextMenu(path)}
+                      >
+                        <div
+                          title={path}
+                          onClick={() => activateFileTab(path)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            maxWidth: 200,
+                            padding: '6px 10px',
+                            marginTop: 4,
+                            borderTopLeftRadius: 4,
+                            borderTopRightRadius: 4,
+                            border: `1px solid ${
+                              isActive ? tokens.color.border.default : 'transparent'
+                            }`,
+                            borderBottom: isActive
+                              ? `1px solid ${tokens.color.bg.surface}`
+                              : '1px solid transparent',
+                            marginBottom: -1,
+                            background: isActive
+                              ? tokens.color.bg.surface
+                              : 'transparent',
+                            color: isActive
+                              ? tokens.color.text.primary
+                              : tokens.color.text.secondary,
+                            cursor: 'pointer',
+                            fontSize: 12,
+                            lineHeight: 1.2,
+                            whiteSpace: 'nowrap',
+                            userSelect: 'none',
+                          }}
+                          onMouseEnter={(e) => {
+                            if (!isActive) {
+                              e.currentTarget.style.background =
+                                tokens.color.interactive.hoverBg;
+                            }
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.background = isActive
+                              ? tokens.color.bg.surface
+                              : 'transparent';
+                          }}
+                        >
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              flex: 1,
+                              minWidth: 0,
+                            }}
+                          >
+                            {label}
+                          </span>
+                          <CloseOutlined
+                            style={{
+                              fontSize: 10,
+                              color: tokens.color.text.tertiary,
+                              padding: 2,
+                              borderRadius: 2,
+                              flexShrink: 0,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              closeFileTab(path);
+                            }}
+                          />
+                        </div>
+                      </Dropdown>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div
+                style={{
+                  flex: 1,
+                  padding: 16,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {activeTab === 0 && (
+                  <>
+                    {selectedFile ? (
+                      fileContent ? (
+                        <Dropdown
+                          trigger={['contextMenu']}
+                          menu={{
+                            items: [
+                              {
+                                key: 'goto-definition',
+                                label: '跳转到定义',
+                              },
+                            ],
+                            onClick: ({ key }) => {
+                              if (key === 'goto-definition') {
+                                void handleGoToDefinition();
+                              }
+                            },
+                          }}
+                        >
+                          <div
+                            ref={codeViewerRef}
+                            onContextMenuCapture={handleCodeContextMenuCapture}
+                            style={{
+                              flex: 1,
+                              width: '100%',
+                              overflow: 'auto',
+                              border: `1px solid ${tokens.color.border.default}`,
+                              borderRadius: 4,
+                            }}
+                          >
+                            <CodeBlock
+                              language="java"
+                              showLineNumbers
+                              wrapLines
+                              lineProps={(lineNumber) => {
+                                if (highlightLine > 0 && lineNumber === highlightLine) {
+                                  return {
+                                    'data-line-highlight': 'primary',
+                                    style: {
+                                      display: 'block',
+                                      background: 'rgba(255, 213, 79, 0.28)',
+                                      borderLeft: `3px solid ${tokens.color.status.warning}`,
+                                    },
+                                  } as React.HTMLAttributes<HTMLElement>;
+                                }
+                                return {
+                                  style: {
+                                    display: 'block',
+                                    borderLeft: '3px solid transparent',
+                                  },
+                                } as React.HTMLAttributes<HTMLElement>;
+                              }}
+                            >
+                              {fileContent}
+                            </CodeBlock>
+                          </div>
+                        </Dropdown>
+                      ) : (
+                        <Text type="secondary">正在加载文件内容...</Text>
+                      )
+                    ) : (
+                      <Text type="secondary">请从左侧选择一个文件</Text>
+                    )}
+                  </>
+                )}
+                
+                {activeTab === 1 && (
+                  <>
+                    {selectedAstFile ? (
+                      astContent ? (
+                        <div
+                          style={{
+                            flex: 1,
+                            width: '100%',
+                            overflow: 'auto',
+                            border: `1px solid ${tokens.color.border.default}`,
+                            borderRadius: 4,
+                          }}
+                        >
+                          <CodeBlock
+                            language="plaintext"
+                            showLineNumbers
+                            wrapLines
+                          >
+                            {astContent}
+                          </CodeBlock>
+                        </div>
+                      ) : (
+                        <Text type="secondary">正在加载 AST 语法树...</Text>
+                      )
+                    ) : (
+                      <Text type="secondary">请从左侧选择一个 class 或 java 文件</Text>
+                    )}
+                  </>
+                )}
+                
+                {activeTab === 2 && (
+                  <>
+                    {selectedAntlrAstFile ? (
+                      antlrAstContent ? (
+                        <div
+                          style={{
+                            flex: 1,
+                            width: '100%',
+                            overflow: 'auto',
+                            border: `1px solid ${tokens.color.border.default}`,
+                            borderRadius: 4,
+                          }}
+                        >
+                          <CodeBlock
+                            language="plaintext"
+                            showLineNumbers
+                            wrapLines
+                          >
+                            {antlrAstContent}
+                          </CodeBlock>
+                        </div>
+                      ) : (
+                        <Text type="secondary">正在加载ANTLR-AST语法树...</Text>
+                      )
+                    ) : (
+                      <Text type="secondary">请从左侧选择一个文件</Text>
+                    )}
+                  </>
+                )}
+                
+                {activeTab === 3 && (
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      width: '100%',
+                      overflow: 'auto',
+                      border: `1px solid ${tokens.color.border.default}`,
+                      borderRadius: 4,
+                      padding: 16,
+                    }}
+                  >
+                    {!selectedCpgFile ? (
+                      <Text type="secondary">请从左侧选择一个 .class 文件</Text>
+                    ) : cpgGraph ? (
+                      <>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginBottom: 16,
+                          }}
+                        >
+                          <Title level={5} style={{ margin: 0 }}>
+                            CPG 关系图
+                          </Title>
+                          <Button
+                            type="primary"
+                            onClick={() => handleBuildFlowGraph(selectedCpgFile)}
+                            disabled={loading || !projectId}
+                          >
+                            构建Flow Graph
+                          </Button>
+                        </div>
+                        <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+                          节点数量: {cpgGraph.nodeCount || 0} | 边数量: {cpgGraph.edgeCount || 0}
+                        </Text>
+                        {cpgGraph.cpgGraph && cpgGraph.cpgGraph.nodes && (
+                          <div style={{ marginTop: 16 }}>
+                            <Title level={5}>节点列表:</Title>
+                            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+                              {cpgGraph.cpgGraph.nodes.slice(0, 50).map((node: any, index: number) => (
+                                <div
+                                  key={index}
+                                  style={{
+                                    padding: 8,
+                                    marginBottom: 8,
+                                    border: `1px solid ${tokens.color.border.default}`,
+                                    borderRadius: 4,
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  <Text>
+                                    <strong>ID:</strong> {node.id} | <strong>类型:</strong> {node.type} | <strong>名称:</strong>{' '}
+                                    {node.name}
+                                  </Text>
+                                  {node.className && (
+                                    <div>
+                                      <Text type="secondary">
+                                        <strong>类名:</strong> {node.className}
+                                      </Text>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                              {cpgGraph.cpgGraph.nodes.length > 50 && (
+                                <Text type="secondary">
+                                  ... 还有 {cpgGraph.cpgGraph.nodes.length - 50} 个节点
+                                </Text>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                        {cpgGraph.cpgGraph && cpgGraph.cpgGraph.edges && (
+                          <div style={{ marginTop: 16 }}>
+                            <Title level={5}>边列表:</Title>
+                            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+                              {cpgGraph.cpgGraph.edges.slice(0, 50).map((edge: any, index: number) => (
+                                <div
+                                  key={index}
+                                  style={{
+                                    padding: 8,
+                                    marginBottom: 8,
+                                    border: `1px solid ${tokens.color.border.default}`,
+                                    borderRadius: 4,
+                                    fontSize: 12,
+                                  }}
+                                >
+                                  <Text>
+                                    <strong>类型:</strong> {edge.type} | <strong>源:</strong> {edge.sourceId} | <strong>目标:</strong>{' '}
+                                    {edge.targetId}
+                                  </Text>
+                                  {edge.label && (
+                                    <div>
+                                      <Text type="secondary">
+                                        <strong>标签:</strong> {edge.label}
+                                      </Text>
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                              {cpgGraph.cpgGraph.edges.length > 50 && (
+                                <Text type="secondary">
+                                  ... 还有 {cpgGraph.cpgGraph.edges.length - 50} 条边
+                                </Text>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <Text type="secondary">正在加载CPG关系图...</Text>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 4 && (
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      width: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden',
+                      border: `1px solid ${tokens.color.border.default}`,
+                      borderRadius: 4,
+                      padding: 16,
+                    }}
+                  >
+                    <Title level={5} style={{ marginTop: 0 }}>
+                      Neo4j 方法调用（:Method / :CALLS）
+                    </Title>
+                    <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
+                      在左侧选中 JAR 中的 .class 或 .java 后按类名查询；需 URL 带 projectId。
+                    </Text>
+                    {!projectId && (
+                      <Alert
+                        type="info"
+                        message="需要 URL 中的 projectId 才能查询该类在 Neo4j 中的调用关系。"
+                        showIcon
+                        style={{ marginBottom: 8 }}
+                      />
+                    )}
+                    <div style={{ flex: 1, minHeight: 280, overflow: 'hidden' }}>
+                      <Neo4jRelationGraphView
+                        results={neo4jCallGraphResults}
+                        loading={neo4jCallGraphLoading}
+                        error={neo4jCallGraphError}
+                        onErrorClose={() => setNeo4jCallGraphError(null)}
+                        displayMode={cpgNeo4jDisplayMode}
+                        onDisplayModeChange={setCpgNeo4jDisplayMode}
+                        compact
+                        showClearButton={false}
+                        title="关系图"
+                        minHeight={240}
+                        emptyDescription={
+                          projectId
+                            ? '暂无 Neo4j 方法调用数据。请先完成项目分析写入 Method 图，或确认当前类在图数据库中已有节点。'
+                            : '缺少 projectId，无法查询。'
+                        }
+                      />
+                    </div>
+                    <Text strong style={{ marginTop: 12, display: 'block' }}>
+                      调用关系列表（caller -&gt; callee）
+                    </Text>
+                    <pre
+                      style={{
+                        margin: 0,
+                        marginTop: 4,
+                        padding: 8,
+                        background: tokens.color.bg.muted,
+                        borderRadius: 4,
+                        maxHeight: 220,
+                        overflow: 'auto',
+                        fontSize: 11,
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-all',
+                      }}
+                    >
+                      {neo4jCallRelationshipLines.length > 0
+                        ? neo4jCallRelationshipLines.join('\n')
+                        : '—'}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            </Card>
+          </div>
+        </div>
+    </div>
+  );
+};
+
+export default CodeAuditPage;

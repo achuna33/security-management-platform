@@ -1,0 +1,82 @@
+.role-management {
+  min-width: 0;
+}
+
+.role-management__header {
+  margin-bottom: 20px;
+}
+
+.role-management__roles-card {
+  position: sticky;
+  top: 0;
+}
+
+.role-management__permission-card .ant-card-head-wrapper {
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.role-management__permission-card .ant-card-extra {
+  margin-inline-start: 0;
+}
+
+.role-management__bundles {
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eceff6;
+}
+
+.role-management__permission-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.role-management__search {
+  width: min(100%, 360px);
+}
+
+.role-management__tree {
+  min-height: 320px;
+  max-height: calc(100vh - 330px);
+  overflow: auto;
+  padding: 4px 8px 4px 0;
+}
+
+.role-management__tree .ant-tree-node-content-wrapper {
+  min-width: 0;
+  white-space: normal;
+}
+
+.role-management__tree .ant-tree-title > span {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1199px) {
+  .role-management__roles-card {
+    position: static;
+  }
+
+  .role-management__tree {
+    max-height: 520px;
+  }
+}
+
+@media (max-width: 575px) {
+  .role-management__permission-card .ant-card-extra,
+  .role-management__permission-card .ant-card-extra .ant-space {
+    width: 100%;
+  }
+
+  .role-management__permission-card .ant-card-extra .ant-btn {
+    flex: 1 1 140px;
+  }
+
+  .role-management__search {
+    width: 100%;
+  }
+}

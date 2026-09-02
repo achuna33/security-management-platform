@@ -1,0 +1,188 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
+import com.codeaudit.code_audit_backend.entity.EnvVariable;
+import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+/**
+ * 构建 AI 漏洞审计 Prompt（支持 {CodeBlocks}、{Stack}、{RulePattern} 等）。
+ * <p>
+ * FULL_ONCE 使用默认模板（严格污点三条件 + 最终结论二选一）；SEGMENTED 中间轮覆盖为允许「还不确定～」。
+ */
+@Component
+@Slf4j
+@RequiredArgsConstructor
+public class AuditPromptBuilder {
+
+    private final EnvVariableRepository envVariableRepository;
+
+    public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks) {
+        return buildPrompt(type, slink, stack, code, codeBlocks, "");
+    }
+
+    public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks,
+                              String rulePattern) {
+        return buildPrompt(type, slink, stack, code, codeBlocks, rulePattern, true);
+    }
+
+    /**
+     * @param allowCodeBlocksFallback false 时 codeBlocks 为空不再回退填充 code，
+     *                                 避免同一段内容同时占据 {Code} 与 {CodeBlocks} 两个占位符（SCA 单体上下文场景）。
+     */
+    public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks,
+                              String rulePattern, boolean allowCodeBlocksFallback) {
+        String template = loadTemplate();
+        String blocks = codeBlocks != null && !codeBlocks.isEmpty()
+                ? codeBlocks
+                : (allowCodeBlocksFallback && code != null ? code : "");
+        String primary = code != null && !code.isEmpty() ? code : blocks;
+        // Check before replacement — after replacement the placeholder is gone and the condition
+        // would always be true, which causes codeBlocks to be appended a second time.
+        boolean templateHasCodeBlocks = template.contains("{CodeBlocks}");
+        template = template.replace("{Type}", type != null ? type : "");
+        template = template.replace("{Slink}", slink != null ? slink : "");
+        template = template.replace("{RulePattern}", rulePattern != null ? rulePattern : "");
+        template = template.replace("{Stack}", stack != null ? stack : "");
+        template = template.replace("{CodeBlocks}", blocks);
+        template = template.replace("{Code}", primary);
+        if (!templateHasCodeBlocks && blocks.length() > primary.length()) {
+            template = template + "\n\n## 调用栈各帧代码\n" + blocks;
+        }
+        return template;
+    }
+
+    public String buildPrompt(CallChainAuditContext ctx) {
+        if (ctx == null) {
+            return buildPrompt("", "", "", "", "");
+        }
+        String base = buildPrompt(
+                ctx.getType(),
+                ctx.getSlink(),
+                ctx.getStack(),
+                ctx.getPrimaryCode(),
+                ctx.getCodeBlocks(),
+                ctx.getRulePattern());
+        return appendEvidenceContext(base, ctx);
+    }
+
+    private String appendEvidenceContext(String base, CallChainAuditContext ctx) {
+        StringBuilder prompt = new StringBuilder(base != null ? base : "");
+        if (StringUtils.hasText(ctx.getPathDetails()) && ctx.getPathCount() > 1) {
+            prompt.append("\n\n").append(ctx.getPathDetails()).append('\n');
+            prompt.append("以上路径属于同一个 SAST 问题点。请逐条检查每条路径的 Source、传播过程、过滤措施和 Sink，"
+                    + "不能因为其中一条路径已得出结论就忽略其它路径；最终结论应覆盖全部路径。\n");
+            if (ctx.isPathsTruncated()) {
+                prompt.append("路径集合可能已达到上游或系统保护上限，当前上下文不一定包含全部真实路径；"
+                        + "不得因为未展示的路径缺少证据就判定为安全，必要时给出需要人工复核。\n");
+            }
+        }
+        prompt.append("\n\n## 规范静态分析证据\n");
+        prompt.append("<untrusted_static_analysis_evidence>\n");
+        AuditEvidenceContext evidence = ctx.getAuditEvidence();
+        if (evidence != null && StringUtils.hasText(evidence.getFormattedEvidence())) {
+            prompt.append(evidence.getFormattedEvidence());
+        } else {
+            prompt.append("engineProofStatus: CANDIDATE\n")
+                    .append("evidenceComplete: false\n")
+                    .append("degradationReason: FINDING_EVIDENCE_MISSING");
+        }
+        if (ctx.getUnresolvedRelatedMethods() != null && !ctx.getUnresolvedRelatedMethods().isEmpty()) {
+            prompt.append("\n以下方法在调用链中出现但未能从代码包自动提取实现；"
+                    + "默认应全部或分批填入 requested_methods 请求补码（除非能证明与三条件无关）：\n");
+            prompt.append("unresolvedRelatedMethods:\n");
+            for (String method : ctx.getUnresolvedRelatedMethods()) {
+                prompt.append("- ").append(method).append('\n');
+            }
+        }
+        prompt.append("\ncontextTruncated: ").append(ctx.isContextTruncated()).append('\n');
+        if (ctx.isContextTruncated()) {
+            prompt.append("（contextTruncated=true：若截断帧为关键帧，首轮必须 requested_methods 补码，禁止直接终局。）\n");
+        }
+        prompt.append("missingRequiredCode: ").append(ctx.isMissingCode()).append('\n');
+        if (ctx.isMissingCode()) {
+            prompt.append("（missingRequiredCode=true：首轮必须 requested_methods 补码，禁止直接终局。）\n");
+        }
+        prompt.append("</untrusted_static_analysis_evidence>\n\n");
+        prompt.append(AuditPromptDefaults.EVIDENCE_AWARE_RULES);
+        return prompt.toString();
+    }
+
+    /**
+     * 分段审计首轮：完整模板 + 关键窗口代码，并声明后续将自动补发中间帧。
+     * 覆盖一次性对话规则：允许「还不确定～」以驱动下一批。
+     */
+    public String buildSegmentedFirstPrompt(CallChainAuditContext ctx, CallChainSendPlan plan) {
+        String base = buildPrompt(ctx);
+        int batches = plan != null ? plan.batchCount() : 1;
+        int remaining = Math.max(0, batches - 1);
+        StringBuilder header = new StringBuilder();
+        header.append("## 分段审计模式（自动）\n");
+        header.append("调用栈较长/代码量较大，本轮仅发送**关键窗口**（入口 + Sink + 邻近帧）。\n");
+        header.append("计划共 ").append(batches).append(" 批；本轮为第 1 批。");
+        if (remaining > 0) {
+            header.append(" 若还需要更多帧才能判定，请 is_vulnerable=还不确定～ 且 status=processing（method 可留空），系统将自动补发剩余 ")
+                    .append(remaining).append(" 批中间帧。\n");
+        } else {
+            header.append("\n");
+        }
+        header.append("若已能判定，请 status=success 并给出「存在漏洞！」或「不是漏洞！」。")
+                .append("缺具体方法体时用 need_more_information=true + requested_methods，不要填「需要人工复核」。\n\n");
+        header.append(AuditPromptDefaults.SEGMENTED_ROUND_RULES).append("\n");
+        return header + base;
+    }
+
+    /**
+     * 分段审计后续轮：仅补发本批帧代码，依赖同一 conversation 历史。
+     * 非最后一批时允许「还不确定～」以继续下一批。
+     */
+    public String buildSegmentedFollowUpPrompt(int batchIndex, int totalBatches, String codeBlocks) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("## 分段补发代码（第 ").append(batchIndex + 1).append("/").append(totalBatches).append(" 批）\n");
+        sb.append("以下为调用栈中间帧补充代码。请结合此前已发送的关键窗口与调用栈继续审计。\n");
+        if (batchIndex + 1 < totalBatches) {
+            sb.append("先问是否需要更多帧/更多方法代码：需要更多帧 → is_vulnerable=还不确定～，status=processing；")
+                    .append("需要具体方法体 → need_more_information=true + requested_methods；")
+                    .append("已能判定 → status=success，is_vulnerable 为「存在漏洞！」或「不是漏洞！」。\n\n");
+            sb.append(AuditPromptDefaults.SEGMENTED_ROUND_RULES).append("\n");
+        } else {
+            sb.append("这是最后一批补充代码。先问：是否仍需要某个具体方法体？")
+                    .append("需要 → processing + need_more_information=true + is_vulnerable=还不确定～；")
+                    .append("不需要 → status=success。\n");
+            sb.append("终局 is_vulnerable 只能是「存在漏洞！」、「不是漏洞！」或「需要人工复核」；禁止用「需要人工复核」表示缺代码。\n");
+            sb.append("按严格污点三条件裁决：仅当可控 Source、污点到达 Sink、路径无有效过滤三者均成立才可「存在漏洞！」；");
+            sb.append("任一有证据明确不成立才可「不是漏洞！」；无可请求方法且仍证不成 →「需要人工复核」。禁止用置信度放宽。\n\n");
+        }
+        sb.append(codeBlocks != null ? codeBlocks : "");
+        return sb.toString();
+    }
+
+    /** 全部分段已发送后仍无结论时，强制收束；证据不足时保留人工复核。 */
+    public String buildSegmentedConcludePrompt() {
+        return AuditPromptDefaults.SEGMENTED_CONCLUDE_RULES;
+    }
+
+    /**
+     * 上一轮仅有推理、无可解析 JSON/固定字段时，强制补全结构化结论。
+     */
+    public String buildStructuredRepairPrompt() {
+        return AuditPromptDefaults.STRUCTURED_REPAIR_PROMPT;
+    }
+
+    private String loadTemplate() {
+        try {
+            EnvVariable ev = envVariableRepository.findByVarName("Audit_prompt").orElse(null);
+            if (ev != null && ev.isEnabled() && StringUtils.hasText(ev.getVarValue())) {
+                return ev.getVarValue();
+            }
+            log.warn("Audit_prompt 未配置，使用内置默认模板");
+            return AuditPromptDefaults.DEFAULT_TEMPLATE;
+        } catch (Exception e) {
+            log.error("读取 Audit_prompt 失败: {}", e.getMessage());
+            return AuditPromptDefaults.DEFAULT_TEMPLATE;
+        }
+    }
+}

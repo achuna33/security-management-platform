@@ -1,0 +1,381 @@
+package com.codeaudit.code_audit_backend.audit;
+
+import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
+import com.codeaudit.code_audit_backend.entity.SastRule;
+import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+
+/** Converts a Neo4j method path into the default engine's canonical finding contract. */
+public final class DefaultEngineFindingFactory {
+
+    public static final String ENGINE_VERSION = "internal-default/1";
+
+    private DefaultEngineFindingFactory() {
+    }
+
+    public static UnifiedFinding create(Long projectId,
+                                        Long auditTaskId,
+                                        String engine,
+                                        String algorithmVersion,
+                                        SastRule rule,
+                                        String resolvedSinkPattern,
+                                        Map<String, Object> row,
+                                        Boolean taintHit,
+                                        String taintFailureReason,
+                                        boolean queryTruncated) {
+        List<PathNode> path = readPath(row);
+        if (path.isEmpty()) {
+            throw new IllegalArgumentException("调用链未包含可解析的方法节点");
+        }
+        FindingVerdict verdict = resolveVerdict(taintHit, taintFailureReason, queryTruncated);
+        return createWithVerdict(projectId, auditTaskId, engine, algorithmVersion, rule, resolvedSinkPattern,
+                row, verdict, taintFailureReason, queryTruncated);
+    }
+
+    public static UnifiedFinding createWithVerdict(Long projectId,
+                                                   Long auditTaskId,
+                                                   String engine,
+                                                   String algorithmVersion,
+                                                   SastRule rule,
+                                                   String resolvedSinkPattern,
+                                                   Map<String, Object> row,
+                                                   FindingVerdict taintVerdict,
+                                                   String taintFailureReason,
+                                                   boolean queryTruncated) {
+        List<PathNode> path = readPath(row);
+        if (path.isEmpty()) {
+            throw new IllegalArgumentException("调用链未包含可解析的方法节点");
+        }
+        PathNode source = path.get(0);
+        PathNode sink = path.get(path.size() - 1);
+        Integer localSinkLine = integer(row != null ? row.get("localSinkLine") : null);
+        boolean hasLocalMethodAnalysis = path.size() == 1 && row != null
+                && (row.containsKey("localTaintVerdict") || localSinkLine != null);
+        if (hasLocalMethodAnalysis && localSinkLine != null) {
+            sink = new PathNode(sink.file, localSinkLine, sink.methodName, sink.logicalId);
+        }
+        PathNode primaryLocation = hasLocalMethodAnalysis && localSinkLine != null
+                ? sink
+                : isFileBackedSink(sink)
+                ? sink
+                : source;
+        PathNode sanitizerHeuristic = findSanitizer(path, rule != null ? rule.getSanitizerPattern() : null);
+        FindingVerdict verdict = taintVerdict != null
+                ? taintVerdict
+                : (StringUtils.hasText(taintFailureReason) || queryTruncated
+                ? FindingVerdict.INCONCLUSIVE : FindingVerdict.CANDIDATE);
+        String degradationReason = resolveDegradationReason(verdict, taintFailureReason, queryTruncated);
+        List<EvidenceStep> evidence = buildEvidence(
+                path, source, sink, sanitizerHeuristic, rule, resolvedSinkPattern, verdict);
+        if (hasLocalMethodAnalysis) {
+            decorateLocalMethodEvidence(evidence, row);
+        }
+
+        UnifiedFinding finding = UnifiedFinding.builder()
+                .projectId(projectId)
+                .auditTaskId(auditTaskId)
+                .engine(defaultText(engine, "INTERNAL_FAST"))
+                .engineVersion(ENGINE_VERSION)
+                .algorithmVersion(defaultText(algorithmVersion, "neo4j-callgraph+taint-unknown"))
+                .ruleCode(ruleCode(rule))
+                .ruleVersion(rule != null ? SastRuleExecutionResult.semanticVersion(rule) : null)
+                .title(rule != null ? rule.getRuleName() : "默认引擎发现")
+                .description(rule != null ? rule.getRuleDescription() : null)
+                .recommendation(rule != null ? rule.getRuleName() : null)
+                .rulePattern(resolvedSinkPattern)
+                .type(rule != null ? rule.getRuleType() : "java_sast")
+                .severity(rule != null ? rule.getSeverity() : "MEDIUM")
+                .file(primaryLocation.file)
+                .line(primaryLocation.line)
+                .methodName(primaryLocation.methodName)
+                .proofStatus(verdict)
+                .confidenceScore(confidence(verdict))
+                .degradationReason(degradationReason)
+                .evidence(evidence)
+                .build();
+        finding.setFindingKey(UnifiedFindingFingerprint.compute(finding));
+        return finding;
+    }
+
+    static List<String> pathLogicalIds(Map<String, Object> row) {
+        List<PathNode> nodes = readPath(row);
+        List<String> logicalIds = new ArrayList<String>();
+        for (PathNode node : nodes) {
+            logicalIds.add(node.logicalId);
+        }
+        return logicalIds;
+    }
+
+    static String legacyTaintLookupKey(Map<String, Object> row) {
+        List<PathNode> path = readPath(row);
+        if (path.isEmpty()) {
+            return null;
+        }
+        PathNode root = path.get(0);
+        return String.valueOf(root.file) + ":" + String.valueOf(root.methodName) + ":"
+                + (root.line != null ? root.line : "null");
+    }
+
+    private static FindingVerdict resolveVerdict(Boolean taintHit,
+                                                 String taintFailureReason,
+                                                 boolean queryTruncated) {
+        if (StringUtils.hasText(taintFailureReason)) {
+            return FindingVerdict.INCONCLUSIVE;
+        }
+        if (Boolean.TRUE.equals(taintHit)) {
+            return FindingVerdict.PROVEN;
+        }
+        if (Boolean.FALSE.equals(taintHit)) {
+            return FindingVerdict.NOT_REACHABLE;
+        }
+        return queryTruncated ? FindingVerdict.INCONCLUSIVE : FindingVerdict.CANDIDATE;
+    }
+
+    private static String resolveDegradationReason(FindingVerdict verdict,
+                                                   String taintFailureReason,
+                                                   boolean queryTruncated) {
+        if (StringUtils.hasText(taintFailureReason)) {
+            return taintFailureReason;
+        }
+        if (verdict == FindingVerdict.INCONCLUSIVE && queryTruncated) {
+            return "调用链查询被截断，无法完成证明";
+        }
+        return null;
+    }
+
+    private static List<EvidenceStep> buildEvidence(List<PathNode> path,
+                                                    PathNode source,
+                                                    PathNode sink,
+                                                    PathNode sanitizerHeuristic,
+                                                    SastRule rule,
+                                                    String sinkPattern,
+                                                    FindingVerdict verdict) {
+        List<EvidenceStep> evidence = new ArrayList<EvidenceStep>();
+        if (path.size() == 1) {
+            evidence.add(toStep(0, "SOURCE", "SOURCE", source, verdict, rule, sinkPattern, true));
+            int sinkSequence = 1;
+            if (verdict == FindingVerdict.SANITIZED
+                    && rule != null && StringUtils.hasText(rule.getSanitizerPattern())) {
+                evidence.add(toStep(1, "TAINT_BREAK", "PROPAGATION", sink,
+                        verdict, rule, sinkPattern, false));
+                sinkSequence = 2;
+            }
+            evidence.add(toStep(sinkSequence, "SINK", "SINK", sink, verdict, rule, sinkPattern, false));
+            return evidence;
+        }
+        for (int i = 0; i < path.size(); i++) {
+            PathNode node = path.get(i);
+            String role = i == 0 ? "SOURCE" : i == path.size() - 1 ? "SINK" : "PROPAGATION";
+            String kind = node == sanitizerHeuristic
+                    ? (verdict == FindingVerdict.SANITIZED ? "TAINT_BREAK" : "SANITIZER_HEURISTIC")
+                    : role;
+            evidence.add(toStep(i, kind, role, node, verdict, rule, sinkPattern, i == 0));
+        }
+        return evidence;
+    }
+
+    private static void decorateLocalMethodEvidence(List<EvidenceStep> evidence,
+                                                    Map<String, Object> row) {
+        if (evidence == null || evidence.isEmpty() || row == null) {
+            return;
+        }
+        for (EvidenceStep step : evidence) {
+            if (step == null || step.getAttributes() == null) {
+                continue;
+            }
+            step.getAttributes().put("localMethodAnalysis", Boolean.TRUE);
+            step.getAttributes().put("localTaintVerdict", text(row.get("localTaintVerdict")));
+            step.getAttributes().put("localTaintReason", text(row.get("localTaintReason")));
+            step.getAttributes().put("localSinkLine", integer(row.get("localSinkLine")));
+            if ("SOURCE".equals(step.getRole())) {
+                step.getAttributes().put("sourceProvenance", "METHOD_LOCAL_SOURCE");
+                step.getAttributes().put("inferredFromEntry", Boolean.FALSE);
+            }
+            if ("SINK".equals(step.getRole())) {
+                step.getAttributes().put("dangerousArgumentPolicy", "RULE_SCOPED_KNOWN_SINK_SLOT");
+            }
+        }
+    }
+
+    private static EvidenceStep toStep(int sequence,
+                                       String kind,
+                                       String role,
+                                       PathNode node,
+                                       FindingVerdict verdict,
+                                       SastRule rule,
+                                       String sinkPattern,
+                                       boolean inferredSource) {
+        Map<String, Object> attributes = new HashMap<String, Object>();
+        if ("SOURCE".equals(role)) {
+            attributes.put("sourcePattern", rule != null ? rule.getSourcePattern() : null);
+            attributes.put("inferredFromEntry", inferredSource);
+            attributes.put("sourceProvenance", "CALL_GRAPH_ENTRY");
+        }
+        if ("SINK".equals(role)) {
+            attributes.put("sinkPattern", sinkPattern);
+        }
+        if ("TAINT_BREAK".equals(kind) || "SANITIZER_HEURISTIC".equals(kind)) {
+            attributes.put("sanitizerPattern", rule != null ? rule.getSanitizerPattern() : null);
+            attributes.put("legacyHeuristic", Boolean.valueOf("SANITIZER_HEURISTIC".equals(kind)));
+        }
+        return EvidenceStep.builder()
+                .sequence(sequence)
+                .kind(kind)
+                .role(role)
+                .file(node.file)
+                .line(node.line)
+                .methodName(node.methodName)
+                .methodSignature(node.logicalId)
+                .logicalId(node.logicalId)
+                .taintState("TAINT_BREAK".equals(kind) ? FindingVerdict.SANITIZED.name() : verdict.name())
+                .description(description(kind, node))
+                .attributes(attributes)
+                .build();
+    }
+
+    private static String description(String kind, PathNode node) {
+        String method = defaultText(node.logicalId, defaultText(node.methodName, "unknown method"));
+        if ("SOURCE".equals(kind)) {
+            return "入口/Source: " + method;
+        }
+        if ("SINK".equals(kind)) {
+            return "危险 Sink: " + method;
+        }
+        if ("TAINT_BREAK".equals(kind)) {
+            return "污点在 sanitizer 处中断: " + method;
+        }
+        if ("SANITIZER_HEURISTIC".equals(kind)) {
+            return "仅方法名匹配潜在 sanitizer，未证明该调用保护了 Sink 参数: " + method;
+        }
+        return "污点传播: " + method;
+    }
+
+    private static boolean isFileBackedSink(PathNode node) {
+        if (node == null || !StringUtils.hasText(node.file) || node.line == null || node.line.intValue() <= 0) {
+            return false;
+        }
+        String file = node.file.replace('\\', '/');
+        return file.indexOf('/') >= 0 || file.toLowerCase(java.util.Locale.ROOT).endsWith(".xml");
+    }
+
+    private static PathNode findSanitizer(List<PathNode> path, String sanitizerPattern) {
+        if (!StringUtils.hasText(sanitizerPattern)) {
+            return null;
+        }
+        final Pattern pattern;
+        try {
+            pattern = Pattern.compile(sanitizerPattern);
+        } catch (PatternSyntaxException e) {
+            return null;
+        }
+        for (PathNode node : path) {
+            if (pattern.matcher(defaultText(node.logicalId, "")).find()
+                    || pattern.matcher(defaultText(node.file, "") + "." + defaultText(node.methodName, "")).find()) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private static List<PathNode> readPath(Map<String, Object> row) {
+        if (row == null) {
+            return Collections.emptyList();
+        }
+        Object relationship = row.get("relationship");
+        String relationshipText = relationship != null ? String.valueOf(relationship) : "";
+        String[] variables = StringUtils.hasText(relationshipText)
+                ? relationshipText.split("->") : new String[] {"x"};
+        List<PathNode> path = new ArrayList<PathNode>();
+        for (String variable : variables) {
+            Object nodeObject = row.get(variable);
+            if (!(nodeObject instanceof Map)) {
+                continue;
+            }
+            Object propertiesObject = ((Map<?, ?>) nodeObject).get("properties");
+            if (!(propertiesObject instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> properties = (Map<?, ?>) propertiesObject;
+            String file = text(properties.get("file"));
+            if (!StringUtils.hasText(file)) {
+                file = text(properties.get("className"));
+            }
+            String methodName = text(properties.get("name"));
+            String logicalId = text(properties.get("logicalId"));
+            if (!StringUtils.hasText(logicalId)) {
+                logicalId = text(properties.get("id"));
+            }
+            path.add(new PathNode(file, integer(properties.get("line")), methodName, logicalId));
+        }
+        return path;
+    }
+
+    private static String ruleCode(SastRule rule) {
+        if (rule == null) {
+            return "DEFAULT-UNKNOWN";
+        }
+        return rule.getId() != null ? "DEFAULT-" + rule.getId() : defaultText(rule.getRuleName(), "DEFAULT-UNKNOWN");
+    }
+
+    private static double confidence(FindingVerdict verdict) {
+        switch (verdict) {
+            case PROVEN:
+                return 0.95d;
+            case SANITIZED:
+                return 0.95d;
+            case NOT_REACHABLE:
+                return 0.75d;
+            case INCONCLUSIVE:
+                return 0.25d;
+            case CANDIDATE:
+            default:
+                return 0.45d;
+        }
+    }
+
+    private static Integer integer(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (value == null || !StringUtils.hasText(String.valueOf(value))) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(String.valueOf(value));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static String defaultText(String value, String fallback) {
+        return StringUtils.hasText(value) ? value : fallback;
+    }
+
+    private static final class PathNode {
+        private final String file;
+        private final Integer line;
+        private final String methodName;
+        private final String logicalId;
+
+        private PathNode(String file, Integer line, String methodName, String logicalId) {
+            this.file = file;
+            this.line = line;
+            this.methodName = methodName;
+            this.logicalId = logicalId;
+        }
+    }
+}

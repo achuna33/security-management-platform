@@ -1,0 +1,16 @@
+[Unit]
+Description=AICodeaudit Backend
+After=network.target mysqld.service mariadb.service neo4j.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=ROOT_DIR_PLACEHOLDER/backend
+Environment=JAVA8_HOME=/usr/lib/jvm/jre-1.8.0-openjdk
+Environment=AICODEAUDIT_LOG_DIR=ROOT_DIR_PLACEHOLDER/backend/logs
+ExecStart=/usr/lib/jvm/jre-1.8.0-openjdk/bin/java -jar ROOT_DIR_PLACEHOLDER/backend/code-audit-backend.jar -Dapp.logs.directory=ROOT_DIR_PLACEHOLDER/backend/logs -Dlogging.file.path=ROOT_DIR_PLACEHOLDER/backend/logs --spring.config.additional-location=file:CONFIG_FILE_PLACEHOLDER
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

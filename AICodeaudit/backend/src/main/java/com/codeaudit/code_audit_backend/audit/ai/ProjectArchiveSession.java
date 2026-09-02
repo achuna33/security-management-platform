@@ -1,0 +1,1268 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+import com.codeaudit.code_audit_backend.controller.FileUploadController;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 批量 AI 审计期间复用同一 ZIP 与类级反编译/解析缓存，避免每条漏洞重复打开 jar 并反编译相同类。
+ */
+@Slf4j
+public class ProjectArchiveSession implements AutoCloseable {
+
+    private static final int MAX_CLASS_ENTRY_BYTES = 50 * 1024 * 1024;
+    /** XML / 文本资源补码单文件上限。 */
+    private static final int MAX_TEXT_RESOURCE_BYTES = 512 * 1024;
+    /** Go 源文件直接交给 AI 复核时的单文件上限。 */
+    private static final int MAX_GO_SOURCE_BYTES = 8 * 1024 * 1024;
+    private static final Pattern GO_FUNCTION_DECLARATION = Pattern.compile(
+            "(?m)^[\\t ]*func[\\t ]+(?:(\\([^\\r\\n]*\\))[\\t ]*)?"
+                    + "([A-Za-z_][A-Za-z0-9_]*)(?:\\[[^\\r\\n]*\\])?[\\t ]*\\(");
+
+    @Getter
+    private final String fileUuid;
+    private final ArchiveReadHandle archiveHandle;
+    private final ZipFile zipFile;
+    private final CodeParser parser;
+    private final Object zipLock = new Object();
+    private final ConcurrentHashMap<String, ClassParseCache> classCache = new ConcurrentHashMap<>();
+    /** 加载失败的类，避免 ConcurrentHashMap 不能存 null 导致重复 IO */
+    private final java.util.Set<String> failedClasses = ConcurrentHashMap.newKeySet();
+    /** 首次查找依赖类时缓存外层归档中的嵌套 JAR/WAR 名称。 */
+    private List<String> nestedArchiveEntryNames;
+
+    private ProjectArchiveSession(String fileUuid, ArchiveReadHandle archiveHandle, ZipFile zipFile, CodeParser parser) {
+        this.fileUuid = fileUuid;
+        this.archiveHandle = archiveHandle;
+        this.zipFile = zipFile;
+        this.parser = parser;
+    }
+
+    /**
+     * 打开项目代码包会话；无法解析为 ZIP/JAR 容器时返回仅含 fileUuid 的不可用会话。
+     */
+    public static ProjectArchiveSession open(String uploadFilePath, String fileUuid, CodeParser parser) {
+        if (fileUuid == null || fileUuid.trim().isEmpty()) {
+            return new ProjectArchiveSession(fileUuid, null, null, parser != null ? parser : new DefaultCodeParser());
+        }
+        Path resolvedPath = resolveArtifactPath(uploadFilePath, fileUuid);
+        if (resolvedPath == null || !Files.isRegularFile(resolvedPath)) {
+            return new ProjectArchiveSession(fileUuid, null, null, parser != null ? parser : new DefaultCodeParser());
+        }
+        CodeParser effectiveParser = parser != null ? parser : new DefaultCodeParser();
+        try {
+            ArchiveReadHandle handle = ArchiveResolver.resolveForRead(resolvedPath);
+            ZipFile zip = new ZipFile(handle.getEffectivePath().toFile());
+            log.info("ProjectArchiveSession 已打开 fileUuid={} path={}", fileUuid, handle.getEffectivePath());
+            return new ProjectArchiveSession(fileUuid, handle, zip, effectiveParser);
+        } catch (Exception e) {
+            log.warn("ProjectArchiveSession 打开失败 fileUuid={}: {}", fileUuid, e.getMessage());
+            return new ProjectArchiveSession(fileUuid, null, null, effectiveParser);
+        }
+    }
+
+    /**
+     * ProjectConfig 历史数据有时只保存 UUID，不带上传文件扩展名；显示调用栈接口会按实际上传制品解析，
+     * AI 审计也必须使用同一实际文件。
+     */
+    private static Path resolveArtifactPath(String uploadFilePath, String fileUuid) {
+        Path exact = Paths.get(uploadFilePath, fileUuid);
+        if (Files.isRegularFile(exact)) {
+            return exact;
+        }
+        Path root = Paths.get(uploadFilePath);
+        if (!Files.isDirectory(root)) {
+            return null;
+        }
+        final String prefix = fileUuid.endsWith(".") ? fileUuid : fileUuid + ".";
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+            for (Path candidate : stream) {
+                if (Files.isRegularFile(candidate)
+                        && candidate.getFileName().toString().startsWith(prefix)) {
+                    return candidate;
+                }
+            }
+        } catch (Exception ignored) {
+            // 打开阶段统一回退为不可用会话，由调用方处理缺少代码包。
+        }
+        return null;
+    }
+
+    public boolean isZipReady() {
+        return zipFile != null;
+    }
+
+    /**
+     * 判断 hint 是否像类 FQN（无方法、无 JNI 描述符）。
+     * 例：{@code com.xq.tmall.util.OrderUtil}；可带可选 {@code .java} 后缀。
+     */
+    public static boolean looksLikeClassFqnHint(String hint) {
+        if (hint == null) {
+            return false;
+        }
+        String h = hint.trim();
+        if (h.isEmpty() || looksLikeXmlResourceHint(h)) {
+            return false;
+        }
+        if (h.indexOf('(') >= 0) {
+            return false;
+        }
+        if (h.indexOf('/') >= 0 || h.indexOf('\\') >= 0) {
+            return false;
+        }
+        if (h.toLowerCase(Locale.ROOT).endsWith(".java")) {
+            h = h.substring(0, h.length() - 5);
+        }
+        return h.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_$]*)+");
+    }
+
+    public static String normalizeClassFqnHint(String hint) {
+        if (hint == null) {
+            return null;
+        }
+        String h = hint.trim();
+        if (h.toLowerCase(Locale.ROOT).endsWith(".java")) {
+            h = h.substring(0, h.length() - 5);
+        }
+        return h;
+    }
+
+    /**
+     * 按类 FQN 回传完整源码（.java）或反编译结果（.class）。
+     * 用于模型只点名类、未给具体 JNI 方法的补码请求。
+     */
+    public TextResourceResult loadClassSource(String classHint) {
+        if (!isZipReady() || !looksLikeClassFqnHint(classHint)) {
+            return null;
+        }
+        String classFqn = normalizeClassFqnHint(classHint);
+        synchronized (zipLock) {
+            try {
+                String classRelPath = classFqn.replace('.', '/');
+                ArchiveClassContent classContent = loadTopLevelClassContent(classRelPath);
+                if (classContent == null) {
+                    String enclosing = enclosingTopLevelClassRelPath(classRelPath);
+                    if (enclosing != null) {
+                        classContent = loadTopLevelClassContent(enclosing);
+                    }
+                }
+                if (classContent == null) {
+                    classContent = loadNestedArchiveClassContent(classRelPath);
+                }
+                if (classContent == null) {
+                    String enclosing = enclosingTopLevelClassRelPath(classRelPath);
+                    if (enclosing != null) {
+                        classContent = loadNestedArchiveClassContent(enclosing);
+                    }
+                }
+                if (classContent == null) {
+                    return null;
+                }
+                String fullCode = classContent.javaSource
+                        ? new String(classContent.bytes, StandardCharsets.UTF_8)
+                        : FileUploadController.decompileClassFile(
+                                classContent.bytes,
+                                classContent.entryName,
+                                classContent.companionClasses);
+                if (fullCode == null || fullCode.trim().isEmpty()) {
+                    return null;
+                }
+                String entryPath = classContent.entryName != null
+                        ? ArchiveEntryUtils.normalizeEntryPath(classContent.entryName)
+                        : classFqn.replace('.', '/') + (classContent.javaSource ? ".java" : ".class");
+                return new TextResourceResult(entryPath, fullCode);
+            } catch (Exception e) {
+                log.warn("读取类源码失败 classHint={} fileUuid={}: {}", classHint, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /**
+     * 格式化为补码短消息中的类源码段落。
+     */
+    public static String formatClassSourceSupplementChunk(String classFqn, String entryPath, String content) {
+        String label = classFqn != null ? classFqn : (entryPath != null ? entryPath : "unknown");
+        String body = content != null ? content : "";
+        return "### 补充类源码: " + label + "\n```java\n" + body + "\n```";
+    }
+
+    /**
+     * 判断 hint 是否像 XML 资源路径（而非 JNI 方法签名）。
+     * 例：{@code src/main/resources/mybatis/mapper/Foo.xml}、{@code FooMapper.xml}。
+     */
+    public static boolean looksLikeXmlResourceHint(String hint) {
+        if (hint == null) {
+            return false;
+        }
+        String h = hint.trim();
+        if (h.isEmpty()) {
+            return false;
+        }
+        // JNI 方法签名含参数描述符，不当作资源路径
+        if (h.indexOf('(') >= 0 && h.indexOf(')') > h.indexOf('(')) {
+            return false;
+        }
+        String lower = h.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".xml");
+    }
+
+    /**
+     * 从代码包按路径读取 XML（或同名匹配）；找不到返回 null。
+     */
+    public TextResourceResult loadXmlResource(String pathHint) {
+        if (!isZipReady() || !looksLikeXmlResourceHint(pathHint)) {
+            return null;
+        }
+        String hint = pathHint.trim();
+        synchronized (zipLock) {
+            try {
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, hint);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                String entryName = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                String lowerName = entryName.toLowerCase(Locale.ROOT);
+                if (!lowerName.endsWith(".xml")) {
+                    return null;
+                }
+                try (InputStream in = zipFile.getInputStream(entry)) {
+                    byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    if (content.trim().isEmpty()) {
+                        return null;
+                    }
+                    return new TextResourceResult(entryName, content);
+                }
+            } catch (Exception e) {
+                log.warn("读取 XML 资源失败 pathHint={} fileUuid={}: {}", hint, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /**
+     * 格式化为补码短消息中的 XML 段落。
+     */
+    public static String formatXmlSupplementChunk(String entryPath, String content) {
+        String path = entryPath != null ? entryPath : "unknown.xml";
+        String body = content != null ? content : "";
+        return "### 补充资源文件: " + path + "\n```xml\n" + body + "\n```";
+    }
+
+    @Getter
+    public static final class TextResourceResult {
+        private final String entryPath;
+        private final String content;
+
+        TextResourceResult(String entryPath, String content) {
+            this.entryPath = entryPath;
+            this.content = content;
+        }
+    }
+
+    @Getter
+    public static final class MethodResolveResult {
+        private final String resolvedClassName;
+        private final String resolvedLogicalSignature;
+        private final String methodBlock;
+
+        MethodResolveResult(String resolvedClassName, String methodBlock) {
+            this(resolvedClassName, null, methodBlock);
+        }
+
+        MethodResolveResult(String resolvedClassName, String resolvedLogicalSignature, String methodBlock) {
+            this.resolvedClassName = resolvedClassName;
+            this.resolvedLogicalSignature = resolvedLogicalSignature;
+            this.methodBlock = methodBlock;
+        }
+    }
+
+    /**
+     * 按链上逻辑签名解析 methodBlock（类级缓存，ZIP 读取串行化）。
+     */
+    public MethodResolveResult resolveMethodBlock(String logicalSignature) {
+        return resolveMethodBlock(logicalSignature, null);
+    }
+
+    /**
+     * 解析 Go Worker 产生的函数逻辑 ID。Go 不使用 Java 的 JNI/class 模型，
+     * 因此直接按 Worker 提供的源码条目、函数名和行号从归档中提取函数体。
+     */
+    public MethodResolveResult resolveGoMethodBlock(String logicalSignature,
+                                                    String entryHint,
+                                                    String lineHint) {
+        if (!isGoLogicalSignature(logicalSignature) || !isZipReady()) {
+            return new MethodResolveResult(null, logicalSignature, null);
+        }
+        String methodName = goMethodName(logicalSignature);
+        String receiver = goReceiverType(logicalSignature);
+        Integer targetLine = parseLine(lineHint);
+        synchronized (zipLock) {
+            try {
+                if (entryHint != null && !entryHint.trim().isEmpty()) {
+                    ZipEntry hinted = ArchiveEntryUtils.findZipEntry(zipFile, entryHint);
+                    if (hinted != null && isGoEntry(hinted.getName())) {
+                        String block = extractGoMethod(hinted, methodName, receiver, targetLine);
+                        if (block != null) {
+                            return new MethodResolveResult(goPackageName(logicalSignature),
+                                    logicalSignature, block);
+                        }
+                    }
+                }
+                Enumeration<? extends ZipEntry> entries = zipFile.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (entry.isDirectory() || !isGoEntry(entry.getName())) {
+                        continue;
+                    }
+                    String block = extractGoMethod(entry, methodName, receiver, targetLine);
+                    if (block != null) {
+                        return new MethodResolveResult(goPackageName(logicalSignature),
+                                logicalSignature, block);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("读取 Go 方法源码失败 logicalSignature={} entryHint={} fileUuid={}: {}",
+                        logicalSignature, entryHint, fileUuid, e.getMessage());
+            }
+        }
+        return new MethodResolveResult(goPackageName(logicalSignature), logicalSignature, null);
+    }
+
+    /**
+     * 按调用图节点携带的制品条目优先定位；条目缺失或失效时回退到类名搜索。
+     */
+    public MethodResolveResult resolveMethodBlock(String logicalSignature, String entryHint) {
+        if (logicalSignature == null || logicalSignature.isEmpty()) {
+            return new MethodResolveResult(null, null);
+        }
+        if (!isZipReady()) {
+            return new MethodResolveResult(null, null);
+        }
+        String classFqn = classFqnFromSignature(logicalSignature);
+        if (classFqn == null) {
+            return new MethodResolveResult(null, null);
+        }
+        ClassParseCache cache = getOrLoadClassCache(classFqn, entryHint);
+        if (cache != null) {
+            String block = lookupMethodBlock(cache, logicalSignature);
+            if (block != null && !block.isEmpty()) {
+                return new MethodResolveResult(cache.resolvedClassName, logicalSignature, block);
+            }
+        }
+        // The FQN may use dot notation for an inner class (e.g. Outer.Inner.method) while the
+        // archive contains Outer$Inner.class. Rewrite the last dot segment before the method
+        // name as a '$' separator and retry.
+        String dollarSig = toDollarInnerSignature(logicalSignature);
+        if (dollarSig != null && !dollarSig.equals(logicalSignature)) {
+            String dollarFqn = classFqnFromSignature(dollarSig);
+            if (dollarFqn != null && !dollarFqn.equals(classFqn)) {
+                ClassParseCache dollarCache = getOrLoadClassCache(dollarFqn, entryHint);
+                if (dollarCache != null) {
+                    String block = lookupMethodBlock(dollarCache, dollarSig);
+                    if (block != null && !block.isEmpty()) {
+                        return new MethodResolveResult(dollarCache.resolvedClassName, dollarSig, block);
+                    }
+                }
+            }
+        }
+        if (cache == null) {
+            return new MethodResolveResult(classFqn, null);
+        }
+        return new MethodResolveResult(cache.resolvedClassName, logicalSignature, null);
+    }
+
+    private String extractGoMethod(ZipEntry entry,
+                                   String methodName,
+                                   String receiver,
+                                   Integer targetLine) throws IOException {
+        if (entry == null || !isGoEntry(entry.getName()) || methodName == null) {
+            return null;
+        }
+        byte[] bytes;
+        try (InputStream input = zipFile.getInputStream(entry)) {
+            bytes = readEntryBytes(input, MAX_GO_SOURCE_BYTES);
+        }
+        String source = new String(bytes, StandardCharsets.UTF_8);
+        Matcher matcher = GO_FUNCTION_DECLARATION.matcher(source);
+        GoFunctionCandidate nearest = null;
+        while (matcher.find()) {
+            if (!methodName.equals(matcher.group(2))) {
+                continue;
+            }
+            String declarationReceiver = normalizeGoReceiver(matcher.group(1));
+            if (receiver != null && !receiver.isEmpty()
+                    && !receiver.equals(declarationReceiver)) {
+                continue;
+            }
+            int declarationLine = lineAt(source, matcher.start());
+            int bodyStart = findGoBodyStart(source, matcher.end());
+            if (bodyStart < 0) {
+                continue;
+            }
+            int bodyEnd = findGoBodyEnd(source, bodyStart);
+            if (bodyEnd < 0) {
+                continue;
+            }
+            GoFunctionCandidate candidate = new GoFunctionCandidate(
+                    matcher.start(), declarationLine, source.substring(matcher.start(), bodyEnd + 1));
+            if (targetLine != null && targetLine >= declarationLine
+                    && targetLine <= lineAt(source, bodyEnd)) {
+                return candidate.block;
+            }
+            if (nearest == null) {
+                nearest = candidate;
+            }
+        }
+        return nearest != null ? nearest.block : null;
+    }
+
+    private static int findGoBodyStart(String source, int from) {
+        boolean inString = false;
+        boolean inRune = false;
+        boolean inRaw = false;
+        boolean inLineComment = false;
+        boolean inBlockComment = false;
+        char quote = 0;
+        for (int i = from; i < source.length(); i++) {
+            char c = source.charAt(i);
+            char next = i + 1 < source.length() ? source.charAt(i + 1) : 0;
+            if (inLineComment) {
+                if (c == '\n') inLineComment = false;
+                continue;
+            }
+            if (inBlockComment) {
+                if (c == '*' && next == '/') {
+                    inBlockComment = false;
+                    i++;
+                }
+                continue;
+            }
+            if (inRaw) {
+                if (c == '`') inRaw = false;
+                continue;
+            }
+            if (inString || inRune) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    inString = false;
+                    inRune = false;
+                }
+                continue;
+            }
+            if (c == '/' && next == '/') {
+                inLineComment = true;
+                i++;
+            } else if (c == '/' && next == '*') {
+                inBlockComment = true;
+                i++;
+            } else if (c == '"' || c == '\'') {
+                inString = c == '"';
+                inRune = c == '\'';
+                quote = c;
+            } else if (c == '`') {
+                inRaw = true;
+            } else if (c == '{') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findGoBodyEnd(String source, int bodyStart) {
+        int depth = 0;
+        boolean inString = false;
+        boolean inRune = false;
+        boolean inRaw = false;
+        boolean inLineComment = false;
+        boolean inBlockComment = false;
+        char quote = 0;
+        for (int i = bodyStart; i < source.length(); i++) {
+            char c = source.charAt(i);
+            char next = i + 1 < source.length() ? source.charAt(i + 1) : 0;
+            if (inLineComment) {
+                if (c == '\n') inLineComment = false;
+                continue;
+            }
+            if (inBlockComment) {
+                if (c == '*' && next == '/') {
+                    inBlockComment = false;
+                    i++;
+                }
+                continue;
+            }
+            if (inRaw) {
+                if (c == '`') inRaw = false;
+                continue;
+            }
+            if (inString || inRune) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    inString = false;
+                    inRune = false;
+                }
+                continue;
+            }
+            if (c == '/' && next == '/') {
+                inLineComment = true;
+                i++;
+            } else if (c == '/' && next == '*') {
+                inBlockComment = true;
+                i++;
+            } else if (c == '"' || c == '\'') {
+                inString = c == '"';
+                inRune = c == '\'';
+                quote = c;
+            } else if (c == '`') {
+                inRaw = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isGoLogicalSignature(String logicalSignature) {
+        return logicalSignature != null && logicalSignature.startsWith("go:")
+                && logicalSignature.indexOf('#') > 3;
+    }
+
+    private static String goMethodName(String logicalSignature) {
+        int hash = logicalSignature.indexOf('#');
+        int func = logicalSignature.indexOf("func", hash + 1);
+        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length());
+        int dot = member.lastIndexOf('.');
+        return dot >= 0 ? member.substring(dot + 1) : member;
+    }
+
+    private static String goReceiverType(String logicalSignature) {
+        int hash = logicalSignature.indexOf('#');
+        int func = logicalSignature.indexOf("func", hash + 1);
+        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length());
+        int dot = member.lastIndexOf('.');
+        return dot >= 0 ? normalizeGoReceiver(member.substring(0, dot)) : "";
+    }
+
+    private static String goPackageName(String logicalSignature) {
+        int hash = logicalSignature != null ? logicalSignature.indexOf('#') : -1;
+        return hash > 3 ? logicalSignature.substring(3, hash) : "go";
+    }
+
+    private static String normalizeGoReceiver(String value) {
+        if (value == null) return "";
+        String normalized = value.trim();
+        if (normalized.startsWith("(")) normalized = normalized.substring(1);
+        if (normalized.endsWith(")")) normalized = normalized.substring(0, normalized.length() - 1);
+        normalized = normalized.trim();
+        if (normalized.contains(" ")) {
+            String[] parts = normalized.split("\\s+");
+            normalized = parts[parts.length - 1];
+        }
+        while (normalized.startsWith("*")) normalized = normalized.substring(1);
+        int dot = normalized.lastIndexOf('.');
+        return dot >= 0 ? normalized.substring(dot + 1) : normalized;
+    }
+
+    private static boolean isGoEntry(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".go");
+    }
+
+    private static Integer parseLine(String value) {
+        try {
+            return value == null || value.trim().isEmpty() ? null : Integer.valueOf(value.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static int lineAt(String source, int offset) {
+        int line = 1;
+        for (int i = 0; i < offset && i < source.length(); i++) {
+            if (source.charAt(i) == '\n') line++;
+        }
+        return line;
+    }
+
+    private static final class GoFunctionCandidate {
+        final int start;
+        final int line;
+        final String block;
+
+        GoFunctionCandidate(int start, int line, String block) {
+            this.start = start;
+            this.line = line;
+            this.block = block;
+        }
+    }
+
+    /**
+     * Rewrites the penultimate dot segment of a logical signature as a '$' separator to convert
+     * dot-notation inner-class references (e.g. {@code a.b.Outer.Inner.method(...)}) into
+     * JVM-style dollar notation ({@code a.b.Outer$Inner.method(...)}) so the class file can be
+     * found in the archive. Returns null when no rewrite is applicable.
+     */
+    private static String toDollarInnerSignature(String logicalSignature) {
+        if (logicalSignature == null) {
+            return null;
+        }
+        int paren = logicalSignature.indexOf('(');
+        int boundary = paren >= 0 ? paren : logicalSignature.length();
+        // Need at least two dots before the boundary: package.Outer.Inner.method
+        int lastDot = logicalSignature.lastIndexOf('.', boundary - 1);
+        if (lastDot <= 0) {
+            return null;
+        }
+        int penultimateDot = logicalSignature.lastIndexOf('.', lastDot - 1);
+        if (penultimateDot < 0) {
+            return null;
+        }
+        // The segment between penultimateDot+1 and lastDot is the candidate inner-class name.
+        // Only rewrite if it starts with an upper-case letter (Java class naming convention).
+        String candidateInner = logicalSignature.substring(penultimateDot + 1, lastDot);
+        if (candidateInner.isEmpty() || !Character.isUpperCase(candidateInner.charAt(0))) {
+            return null;
+        }
+        // Replace the penultimate dot with '$' to form Outer$Inner.method
+        return logicalSignature.substring(0, penultimateDot)
+                + "$" + logicalSignature.substring(penultimateDot + 1);
+    }
+
+    /**
+     * Resolves a same-compilation-unit value-producing call only when its method name is unique.
+     * This intentionally refuses overloaded candidates instead of selecting the first declaration.
+     */
+    public MethodResolveResult resolveUniqueRelatedMethod(String callerLogicalSignature,
+                                                          String methodName,
+                                                          String entryHint) {
+        if (!isZipReady() || callerLogicalSignature == null || methodName == null
+                || methodName.trim().isEmpty()) {
+            return new MethodResolveResult(null, null);
+        }
+        String classFqn = classFqnFromSignature(callerLogicalSignature);
+        if (classFqn == null) {
+            return new MethodResolveResult(null, null);
+        }
+        ClassParseCache cache = getOrLoadClassCache(classFqn, entryHint);
+        String normalizedName = methodName.trim();
+        if (cache != null) {
+            String block = cache.uniqueMethodBlocksByName.get(normalizedName);
+            String signature = cache.uniqueMethodLogicalIdsByName.get(normalizedName);
+            if (block != null && !block.isEmpty()) {
+                return new MethodResolveResult(cache.resolvedClassName, signature, block);
+            }
+        }
+        // The call may target an inner class of the same compilation unit
+        // (e.g. `new Test().doSomething(...)` where Test is a private inner class of the
+        // outer class). The inner class is stored as Outer$Inner in the archive. Scan any
+        // already-cached inner-class entries that share the outer prefix, and also attempt
+        // to load typical inner-class entries from the ZIP.
+        String topLevelFqn = classFqn.contains("$")
+                ? classFqn.substring(0, classFqn.indexOf('$')) : classFqn;
+        MethodResolveResult innerResult = searchInnerClassCachesForMethod(
+                topLevelFqn, normalizedName, entryHint);
+        if (innerResult.getMethodBlock() != null && !innerResult.getMethodBlock().isEmpty()) {
+            return innerResult;
+        }
+        if (cache == null) {
+            return new MethodResolveResult(classFqn, null);
+        }
+        return new MethodResolveResult(cache.resolvedClassName, null, null);
+    }
+
+    /**
+     * Searches inner-class parse caches (Outer$Inner, Outer$Inner$Deeper, …) for a method
+     * whose name is unique within that inner class. First checks already-loaded caches so a
+     * warm session pays no extra I/O; then probes ZIP entries whose name starts with the outer
+     * class rel-path followed by '$' to cover cold sessions.
+     */
+    private MethodResolveResult searchInnerClassCachesForMethod(String outerClassFqn,
+                                                                  String methodName,
+                                                                  String entryHint) {
+        String outerPrefix = outerClassFqn + "$";
+        // 1. Search already-cached inner classes first (zero extra I/O).
+        for (Map.Entry<String, ClassParseCache> entry : classCache.entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(outerPrefix)) {
+                ClassParseCache inner = entry.getValue();
+                String block = inner.uniqueMethodBlocksByName.get(methodName);
+                String signature = inner.uniqueMethodLogicalIdsByName.get(methodName);
+                if (block != null && !block.isEmpty()) {
+                    return new MethodResolveResult(inner.resolvedClassName, signature, block);
+                }
+            }
+        }
+        // 2. Probe the ZIP for inner-class entries not yet loaded.
+        if (zipFile == null) {
+            return new MethodResolveResult(null, null);
+        }
+        String outerRelPath = outerClassFqn.replace('.', '/');
+        Enumeration<? extends ZipEntry> entries = zipFile.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry ze = entries.nextElement();
+            if (ze.isDirectory()) {
+                continue;
+            }
+            String name = ze.getName();
+            // Match both top-level source/class and nested-archive paths ending in Outer$*.class
+            String baseName = name.contains("!") ? name.substring(name.lastIndexOf('!') + 1) : name;
+            baseName = ArchiveEntryUtils.normalizeEntryPath(baseName);
+            if (!baseName.startsWith(outerRelPath + "$") || !baseName.endsWith(".class")) {
+                continue;
+            }
+            // Derive FQN from the entry path (strip .class, replace / with .)
+            String innerRelPath = baseName.substring(0, baseName.length() - ".class".length());
+            String innerFqn = innerRelPath.replace('/', '.');
+            if (classCache.containsKey(innerFqn) || failedClasses.contains(innerFqn)) {
+                continue;
+            }
+            ClassParseCache loaded = getOrLoadClassCache(innerFqn, entryHint);
+            if (loaded == null) {
+                continue;
+            }
+            String block = loaded.uniqueMethodBlocksByName.get(methodName);
+            String signature = loaded.uniqueMethodLogicalIdsByName.get(methodName);
+            if (block != null && !block.isEmpty()) {
+                return new MethodResolveResult(loaded.resolvedClassName, signature, block);
+            }
+        }
+        return new MethodResolveResult(null, null);
+    }
+
+    private ClassParseCache getOrLoadClassCache(String classFqn, String entryHint) {
+        ClassParseCache cache = classCache.get(classFqn);
+        if (cache == null && !failedClasses.contains(classFqn)) {
+            synchronized (zipLock) {
+                cache = classCache.get(classFqn);
+                if (cache == null && !failedClasses.contains(classFqn)) {
+                    ClassParseCache loaded = loadClassFromZip(classFqn, entryHint);
+                    if (loaded != null) {
+                        classCache.put(classFqn, loaded);
+                        cache = loaded;
+                    } else {
+                        failedClasses.add(classFqn);
+                    }
+                }
+            }
+        }
+        return cache;
+    }
+
+    private static String lookupMethodBlock(ClassParseCache cache, String logicalSignature) {
+        if (cache == null || logicalSignature == null) {
+            return null;
+        }
+        for (String key : CallChainSignatureNormalizer.lookupKeys(logicalSignature)) {
+            String block = cache.methodBlocksByJni.get(key);
+            if (block != null && !block.isEmpty()) {
+                return block;
+            }
+        }
+        // CFR/JavaParser 对 Android 或缺失依赖类型的描述符可能无法完全还原；
+        // 只有方法名唯一时才允许回退，避免错误命中重载方法。
+        String methodName = CallChainSignatureNormalizer.effectiveMethodName(logicalSignature);
+        return cache.uniqueMethodBlocksByName.get(methodName);
+    }
+
+    public List<CallChainFrame> extractFrames(List<String> stainClassTrack) {
+        List<CallChainFrame> frames = new java.util.ArrayList<>();
+        if (stainClassTrack == null || stainClassTrack.isEmpty()) {
+            return frames;
+        }
+        int index = 0;
+        for (String sign : stainClassTrack) {
+            MethodResolveResult resolved = resolveMethodBlock(sign);
+            String className = resolved.getResolvedClassName() != null
+                    ? resolved.getResolvedClassName()
+                    : classFqnFromSignature(sign);
+            String methodBlock = resolved.getMethodBlock();
+            frames.add(CallChainFrame.builder()
+                    .logicalSignature(sign)
+                    .className(className)
+                    .methodName(extractMethodFromSignature(sign))
+                    .fullCode(methodBlock != null && !methodBlock.isEmpty())
+                    .methodBlock(methodBlock)
+                    .index(index++)
+                    .build());
+        }
+        return frames;
+    }
+
+    public int getCachedClassCount() {
+        return classCache.size();
+    }
+
+    @Override
+    public void close() {
+        if (zipFile != null) {
+            try {
+                zipFile.close();
+            } catch (Exception e) {
+                log.warn("关闭 ZipFile 失败 fileUuid={}: {}", fileUuid, e.getMessage());
+            }
+        }
+        if (archiveHandle != null) {
+            try {
+                archiveHandle.close();
+            } catch (Exception e) {
+                log.warn("关闭 ArchiveReadHandle 失败 fileUuid={}: {}", fileUuid, e.getMessage());
+            }
+        }
+        int cached = classCache.size();
+        classCache.clear();
+        log.info("ProjectArchiveSession 已关闭 fileUuid={} cachedClasses={}", fileUuid, cached);
+    }
+
+    private ClassParseCache loadClassFromZip(String classFqn, String entryHint) {
+        String classRelPath = classFqn.replace('.', '/');
+        try {
+            ArchiveClassContent classContent = loadClassContentByHint(entryHint);
+            if (classContent == null) {
+                classContent = loadTopLevelClassContent(classRelPath);
+            }
+            // Java source has one compilation-unit file for an outer class and all of its inner
+            // classes. A JNI request uses Outer$Inner, so retry the enclosing source file.
+            if (classContent == null) {
+                String enclosingClassRelPath = enclosingTopLevelClassRelPath(classRelPath);
+                if (enclosingClassRelPath != null) {
+                    classContent = loadTopLevelClassContent(enclosingClassRelPath);
+                }
+            }
+            if (classContent == null) {
+                classContent = loadNestedArchiveClassContent(classRelPath);
+            }
+            if (classContent == null) {
+                String enclosingClassRelPath = enclosingTopLevelClassRelPath(classRelPath);
+                if (enclosingClassRelPath != null) {
+                    classContent = loadNestedArchiveClassContent(enclosingClassRelPath);
+                }
+            }
+            if (classContent == null) {
+                return null;
+            }
+            String fullCode = classContent.javaSource
+                    ? new String(classContent.bytes, StandardCharsets.UTF_8)
+                    : FileUploadController.decompileClassFile(
+                            classContent.bytes,
+                            classContent.entryName,
+                            classContent.companionClasses);
+            CodeParser.ParseResult parseResult = parser.parseSourceCode(fullCode);
+            String resolvedClassName = parseResult.getClassName() != null ? parseResult.getClassName() : classFqn;
+            String packageName = extractPackageName(resolvedClassName);
+            Map<String, String> blocks = new HashMap<>();
+            Map<String, String> methodBlocksByName = new HashMap<>();
+            Map<String, String> methodLogicalIdsByName = new HashMap<>();
+            java.util.Set<String> ambiguousMethodNames = new java.util.HashSet<>();
+            if (parseResult.getMethods() != null) {
+                for (CodeParser.MethodInfo methodinfo : parseResult.getMethods()) {
+                    if (methodinfo.getMethodBlock() == null || methodinfo.getMethodBlock().isEmpty()) {
+                        continue;
+                    }
+                    for (String key : CallChainSignatureUtils.indexKeysForMethod(
+                            resolvedClassName, methodinfo, packageName)) {
+                        blocks.put(key, methodinfo.getMethodBlock());
+                    }
+                    String methodName = methodinfo.getName();
+                    String primary = CallChainSignatureUtils.generateFullJvmKey(
+                            resolvedClassName,
+                            methodinfo.getName(),
+                            paramTypesFromMethod(methodinfo),
+                            methodinfo.getReturnType());
+                    if (!ambiguousMethodNames.contains(methodName)) {
+                        String previous = methodBlocksByName.put(methodName, methodinfo.getMethodBlock());
+                        methodLogicalIdsByName.put(methodName, primary);
+                        if (previous != null && !previous.equals(methodinfo.getMethodBlock())) {
+                            methodBlocksByName.remove(methodName);
+                            methodLogicalIdsByName.remove(methodName);
+                            ambiguousMethodNames.add(methodName);
+                        }
+                    }
+                    registerConstructorAliases(blocks, resolvedClassName, methodinfo.getName(),
+                            primary, methodinfo.getMethodBlock());
+                }
+            }
+            return new ClassParseCache(
+                    resolvedClassName,
+                    Collections.unmodifiableMap(blocks),
+                    Collections.unmodifiableMap(methodBlocksByName),
+                    Collections.unmodifiableMap(methodLogicalIdsByName));
+        } catch (Exception e) {
+            log.warn("加载类失败 classFqn={} fileUuid={}: {}", classFqn, fileUuid, e.getMessage());
+            return null;
+        }
+    }
+
+    private ArchiveClassContent loadClassContentByHint(String entryHint) throws IOException {
+        if (entryHint == null || entryHint.trim().isEmpty()) {
+            return null;
+        }
+        String normalized = ArchiveEntryUtils.normalizeEntryPath(entryHint);
+        int nestedSeparator = normalized.indexOf('!');
+        if (nestedSeparator >= 0) {
+            String outerName = normalized.substring(0, nestedSeparator);
+            String innerName = normalized.substring(nestedSeparator + 1);
+            ZipEntry nestedArchive = ArchiveEntryUtils.findZipEntry(zipFile, outerName);
+            if (nestedArchive == null) {
+                return null;
+            }
+            try (InputStream nestedInput = zipFile.getInputStream(nestedArchive)) {
+                return findNestedEntryByHint(nestedInput, innerName);
+            }
+        }
+        ZipEntry direct = ArchiveEntryUtils.findZipEntry(zipFile, normalized);
+        if (direct == null || direct.isDirectory()) {
+            return null;
+        }
+        boolean javaSource = normalized.toLowerCase(Locale.ROOT).endsWith(".java");
+        try (InputStream inputStream = zipFile.getInputStream(direct)) {
+            return new ArchiveClassContent(
+                    readEntryBytes(inputStream, MAX_CLASS_ENTRY_BYTES),
+                    javaSource,
+                    direct.getName(),
+                    javaSource
+                            ? Collections.<String, byte[]>emptyMap()
+                            : loadTopLevelCompanionClasses(direct.getName()));
+        }
+    }
+
+    private static ArchiveClassContent findNestedEntryByHint(InputStream nestedInput, String entryHint)
+            throws IOException {
+        String normalizedHint = ArchiveEntryUtils.normalizeEntryPath(entryHint);
+        boolean javaSource = normalizedHint.toLowerCase(Locale.ROOT).endsWith(".java");
+        byte[] targetBytes = null;
+        String targetEntryName = null;
+        Map<String, byte[]> companions = new HashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(nestedInput)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    zis.closeEntry();
+                    continue;
+                }
+                String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                if (name.equals(normalizedHint) || name.endsWith("/" + normalizedHint)) {
+                    targetBytes = readEntryBytes(zis, MAX_CLASS_ENTRY_BYTES);
+                    targetEntryName = name;
+                } else if (!javaSource && isCompanionClass(name, normalizedHint)) {
+                    companions.put(name, readEntryBytes(zis, MAX_CLASS_ENTRY_BYTES));
+                }
+                zis.closeEntry();
+            }
+        }
+        return targetBytes == null
+                ? null
+                : new ArchiveClassContent(
+                        targetBytes,
+                        javaSource,
+                        targetEntryName,
+                        javaSource ? Collections.<String, byte[]>emptyMap() : companions);
+    }
+
+    private ArchiveClassContent loadTopLevelClassContent(String classRelPath) throws IOException {
+        ZipEntry zipEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".class");
+        boolean javaSource = false;
+        if (zipEntry == null) {
+            zipEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".java");
+            javaSource = zipEntry != null;
+        }
+        if (zipEntry == null) {
+            return null;
+        }
+        try (InputStream inputStream = zipFile.getInputStream(zipEntry)) {
+            return new ArchiveClassContent(
+                    readEntryBytes(inputStream, MAX_CLASS_ENTRY_BYTES),
+                    javaSource,
+                    zipEntry.getName(),
+                    javaSource
+                            ? Collections.<String, byte[]>emptyMap()
+                            : loadTopLevelCompanionClasses(zipEntry.getName()));
+        }
+    }
+
+    private static String enclosingTopLevelClassRelPath(String classRelPath) {
+        if (classRelPath == null) {
+            return null;
+        }
+        int separator = classRelPath.indexOf('$');
+        return separator > 0 ? classRelPath.substring(0, separator) : null;
+    }
+
+    private Map<String, byte[]> loadTopLevelCompanionClasses(String targetEntryName) throws IOException {
+        Map<String, byte[]> companions = new HashMap<>();
+        Enumeration<? extends ZipEntry> entries = zipFile.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory() || !isCompanionClass(entry.getName(), targetEntryName)) {
+                continue;
+            }
+            try (InputStream inputStream = zipFile.getInputStream(entry)) {
+                companions.put(
+                        ArchiveEntryUtils.normalizeEntryPath(entry.getName()),
+                        readEntryBytes(inputStream, MAX_CLASS_ENTRY_BYTES));
+            }
+        }
+        return companions;
+    }
+
+    /**
+     * 调用图会扫描 BOOT-INF/lib、WEB-INF/lib 等依赖 JAR；AI 审计提取代码时必须使用相同范围。
+     */
+    private ArchiveClassContent loadNestedArchiveClassContent(String classRelPath) {
+        for (String nestedArchiveName : getNestedArchiveEntryNames()) {
+            ZipEntry nestedArchiveEntry = zipFile.getEntry(nestedArchiveName);
+            if (nestedArchiveEntry == null) {
+                continue;
+            }
+            try (InputStream nestedInput = zipFile.getInputStream(nestedArchiveEntry)) {
+                ArchiveClassContent content = findClassInNestedArchive(nestedInput, classRelPath);
+                if (content != null) {
+                    log.debug("从依赖归档加载调用链类 fileUuid={} archive={} entry={}",
+                            fileUuid, nestedArchiveName, content.entryName);
+                    return content;
+                }
+            } catch (Exception e) {
+                log.debug("跳过无法读取的依赖归档 fileUuid={} archive={}: {}",
+                        fileUuid, nestedArchiveName, e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private List<String> getNestedArchiveEntryNames() {
+        if (nestedArchiveEntryNames != null) {
+            return nestedArchiveEntryNames;
+        }
+        List<String> names = new ArrayList<>();
+        Enumeration<? extends ZipEntry> entries = zipFile.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".jar") || lower.endsWith(".war")) {
+                names.add(entry.getName());
+            }
+        }
+        nestedArchiveEntryNames = Collections.unmodifiableList(names);
+        return nestedArchiveEntryNames;
+    }
+
+    private static ArchiveClassContent findClassInNestedArchive(
+            InputStream nestedInput,
+            String classRelPath) throws IOException {
+        String classPath = classRelPath + ".class";
+        String javaPath = classRelPath + ".java";
+        byte[] bestClassBytes = null;
+        String bestClassEntryName = null;
+        byte[] bestJavaBytes = null;
+        String bestJavaEntryName = null;
+        Map<String, byte[]> companions = new HashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(nestedInput)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    zis.closeEntry();
+                    continue;
+                }
+                String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                if (matchesClassPath(name, classPath)) {
+                    byte[] candidate = readEntryBytes(zis, MAX_CLASS_ENTRY_BYTES);
+                    if (bestClassEntryName == null || name.length() < bestClassEntryName.length()) {
+                        bestClassBytes = candidate;
+                        bestClassEntryName = name;
+                    }
+                } else if (matchesClassPath(name, javaPath)) {
+                    byte[] candidate = readEntryBytes(zis, MAX_CLASS_ENTRY_BYTES);
+                    if (bestJavaEntryName == null || name.length() < bestJavaEntryName.length()) {
+                        bestJavaBytes = candidate;
+                        bestJavaEntryName = name;
+                    }
+                } else if (isCompanionForClassPath(name, classRelPath)) {
+                    companions.put(name, readEntryBytes(zis, MAX_CLASS_ENTRY_BYTES));
+                }
+                zis.closeEntry();
+            }
+        }
+        if (bestClassBytes != null) {
+            return new ArchiveClassContent(
+                    bestClassBytes, false, bestClassEntryName, companions);
+        }
+        if (bestJavaBytes != null) {
+            return new ArchiveClassContent(
+                    bestJavaBytes,
+                    true,
+                    bestJavaEntryName,
+                    Collections.<String, byte[]>emptyMap());
+        }
+        return null;
+    }
+
+    private static boolean matchesClassPath(String entryName, String expectedPath) {
+        return entryName.equals(expectedPath) || entryName.endsWith("/" + expectedPath);
+    }
+
+    private static boolean isCompanionForClassPath(String entryName, String classRelPath) {
+        String targetClassPath = classRelPath + ".class";
+        return isCompanionClass(entryName, targetClassPath);
+    }
+
+    private static boolean isCompanionClass(String candidateEntryName, String targetEntryName) {
+        String candidate = ArchiveEntryUtils.normalizeEntryPath(candidateEntryName);
+        String target = ArchiveEntryUtils.normalizeEntryPath(targetEntryName);
+        if (!candidate.endsWith(".class") || !target.endsWith(".class") || candidate.equals(target)) {
+            return false;
+        }
+        String targetClass = target.substring(0, target.length() - ".class".length());
+        int innerSeparator = targetClass.indexOf('$');
+        String outerClass = innerSeparator >= 0
+                ? targetClass.substring(0, innerSeparator)
+                : targetClass;
+        String candidateClass = candidate.substring(0, candidate.length() - ".class".length());
+        return candidateClass.equals(outerClass)
+                || candidateClass.startsWith(outerClass + "$")
+                || candidateClass.endsWith("/" + outerClass)
+                || candidateClass.contains("/" + outerClass + "$");
+    }
+
+    private static byte[] readEntryBytes(InputStream inputStream, int maxBytes) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = inputStream.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IOException("class entry exceeds max size: " + maxBytes);
+            }
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
+    }
+
+    private static java.util.List<String> paramTypesFromMethod(CodeParser.MethodInfo methodinfo) {
+        java.util.List<String> paramTypes = new java.util.ArrayList<>();
+        if (methodinfo.getParameters() != null) {
+            for (CodeParser.ParameterInfo p : methodinfo.getParameters()) {
+                if (p != null && p.getType() != null) {
+                    paramTypes.add(p.getType());
+                }
+            }
+        }
+        return paramTypes;
+    }
+
+    static void registerConstructorAliases(Map<String, String> blocks, String classFqn,
+                                                    String methodName, String jniSignature, String methodBlock) {
+        if ("<init>".equals(methodName)) {
+            int paren = jniSignature.indexOf('(');
+            if (paren > 0) {
+                String params = jniSignature.substring(paren);
+                String emptyMethodForm = classFqn + "." + params;
+                blocks.putIfAbsent(emptyMethodForm, methodBlock);
+                String simple = classFqn.substring(classFqn.lastIndexOf('.') + 1);
+                if (!simple.isEmpty()) {
+                    blocks.putIfAbsent(classFqn + "." + simple + params, methodBlock);
+                }
+            }
+        }
+    }
+
+    private static final class ClassParseCache {
+        final String resolvedClassName;
+        final Map<String, String> methodBlocksByJni;
+        final Map<String, String> uniqueMethodBlocksByName;
+        final Map<String, String> uniqueMethodLogicalIdsByName;
+
+        ClassParseCache(String resolvedClassName,
+                        Map<String, String> methodBlocksByJni,
+                        Map<String, String> uniqueMethodBlocksByName,
+                        Map<String, String> uniqueMethodLogicalIdsByName) {
+            this.resolvedClassName = resolvedClassName;
+            this.methodBlocksByJni = methodBlocksByJni;
+            this.uniqueMethodBlocksByName = uniqueMethodBlocksByName;
+            this.uniqueMethodLogicalIdsByName = uniqueMethodLogicalIdsByName;
+        }
+    }
+
+    private static final class ArchiveClassContent {
+        final byte[] bytes;
+        final boolean javaSource;
+        final String entryName;
+        final Map<String, byte[]> companionClasses;
+
+        ArchiveClassContent(byte[] bytes,
+                            boolean javaSource,
+                            String entryName,
+                            Map<String, byte[]> companionClasses) {
+            this.bytes = bytes;
+            this.javaSource = javaSource;
+            this.entryName = entryName;
+            this.companionClasses = companionClasses;
+        }
+    }
+
+    static String extractPackageName(String classFqn) {
+        if (classFqn == null) {
+            return "";
+        }
+        int lastDot = classFqn.lastIndexOf('.');
+        return lastDot > 0 ? classFqn.substring(0, lastDot) : "";
+    }
+
+    static String classFqnFromSignature(String sig) {
+        if (sig == null || !sig.contains(".")) {
+            return null;
+        }
+        int lastDot = sig.lastIndexOf('.');
+        int paren = sig.indexOf('(');
+        if (paren > lastDot) {
+            return sig.substring(0, lastDot);
+        }
+        return null;
+    }
+
+    static String extractMethodFromSignature(String sig) {
+        if (sig == null) {
+            return "";
+        }
+        int lastDot = sig.lastIndexOf('.');
+        int paren = sig.indexOf('(');
+        if (lastDot >= 0 && paren > lastDot) {
+            return sig.substring(lastDot + 1, paren);
+        }
+        return sig;
+    }
+}

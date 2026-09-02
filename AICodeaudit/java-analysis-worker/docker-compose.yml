@@ -1,0 +1,11 @@
+services:
+  java-analysis-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18083:18083"
+    environment:
+      JAVA_ANALYSIS_WORKER_ADMIN_TOKEN: "${JAVA_ANALYSIS_WORKER_ADMIN_TOKEN:-}"
+      JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: "${JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}"
+      JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY: "${JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}"

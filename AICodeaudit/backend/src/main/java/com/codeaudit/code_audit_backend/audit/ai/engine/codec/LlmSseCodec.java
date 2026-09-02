@@ -1,0 +1,70 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine.codec;
+
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
+import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+
+/**
+ * 协议 SSE 事件编解码（纯函数）：消费「事件名 + data 载荷」，产出 thinking/answer 增量与完成状态。
+ * 与传输层解耦，便于单测。
+ */
+public abstract class LlmSseCodec {
+
+    private boolean done;
+    private String finishReason;
+
+    /**
+     * 处理一条完整 SSE 事件（data 已按 SSE 规范合并多行）。
+     */
+    public final void feed(String eventName, String data, AuditLlmStreamCallback callback) {
+        if (done) {
+            return;
+        }
+        FeedOutcome outcome = doFeed(eventName, data, callback);
+        if (outcome != null) {
+            if (outcome.done) {
+                this.done = true;
+            }
+            if (outcome.finishReason != null) {
+                this.finishReason = outcome.finishReason;
+            }
+        }
+    }
+
+    public final boolean isDone() {
+        return done;
+    }
+
+    public final String finishReason() {
+        return finishReason;
+    }
+
+    /** 从非 2xx 错误响应体提取可读错误消息；无法解析时回落通用人性化处理。 */
+    public String extractError(String errorBody) {
+        return DifyStreamClient.humanizeModelError(errorBody != null ? errorBody : "");
+    }
+
+    protected abstract FeedOutcome doFeed(String eventName, String data, AuditLlmStreamCallback callback);
+
+    protected static FeedOutcome finished(String reason) {
+        return new FeedOutcome(true, null, null, reason);
+    }
+
+    protected static FeedOutcome none() {
+        return null;
+    }
+
+    /** 单事件处理结果。 */
+    protected static final class FeedOutcome {
+        final boolean done;
+        final String thinking;
+        final String answer;
+        final String finishReason;
+
+        FeedOutcome(boolean done, String thinking, String answer, String finishReason) {
+            this.done = done;
+            this.thinking = thinking;
+            this.answer = answer;
+            this.finishReason = finishReason;
+        }
+    }
+}

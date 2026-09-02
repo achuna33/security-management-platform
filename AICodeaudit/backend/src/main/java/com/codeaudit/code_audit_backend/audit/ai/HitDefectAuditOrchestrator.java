@@ -1,0 +1,2672 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.alibaba.fastjson2.JSON;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.entity.AiChatSession;
+import com.codeaudit.code_audit_backend.entity.EnvVariable;
+import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
+import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.AiAuditLogService;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillModeRouter;
+import com.codeaudit.code_audit_backend.audit.ai.skill.AuditSkillRegistry;
+import com.codeaudit.code_audit_backend.audit.ai.skill.ResolvedSkill;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillManifest;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillPromptComposer;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillResolutionInput;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptDecl;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptOutcome;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptRunner;
+import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
+import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
+import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementInDifyPolicy;
+import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
+import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.utils.LogUtils;
+import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+
+/**
+ * 批量 hit 漏洞 AI 审计：每漏洞一次 Dify（可迭代补码），有界并发。
+ */
+@Component
+@Slf4j
+@RequiredArgsConstructor
+public class HitDefectAuditOrchestrator {
+
+    private static final String INPUT_KEY_LLM_MODEL = "llm_model";
+    private static final String INPUT_KEY_SKILL_MANIFEST = "skill_manifest";
+    private static final String INPUT_KEY_AUDIT_TOKEN = "audit_token";
+    private static final String INPUT_KEY_LLM_MODEL_PROVIDER = "llm_model_provider";
+    private static final String INPUT_KEY_LLM_MODEL_BINDING = "llm_model_binding";
+    private static final String INPUT_KEY_CONTEXT_MODE = "context_mode";
+    private static final String INPUT_KEY_CONTEXT_VERSION = "context_version";
+    private static final String SCENE_DEFECT_AUDIT = "defect_audit";
+
+    private final VulnerabilityService vulnerabilityService;
+    private final ProjectConfigService projectConfigService;
+    private final CallChainCodeExtractor callChainCodeExtractor;
+    private final AuditEvidenceContextService auditEvidenceContextService;
+    private final CallChainSendModeSelector callChainSendModeSelector;
+    private final AuditPromptBuilder auditPromptBuilder;
+    private final EnvVariableRepository envVariableRepository;
+    private final ProjectDifyWorkflowService projectDifyWorkflowService;
+    private final AiChatSessionService aiChatSessionService;
+    private final AiAuditLogService aiAuditLogService;
+    private final AuditSupplementRuntimeStore auditSupplementRuntimeStore;
+    private final SupplementInDifyPolicy supplementInDifyPolicy;
+    private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
+    private final AuditSkillRegistry auditSkillRegistry;
+    private final SkillPromptComposer skillPromptComposer;
+    private final SkillScriptRunner skillScriptRunner;
+    private final SkillModeRouter skillModeRouter;
+    private final SkillEngineInvoker skillEngineInvoker;
+
+    /** 技能脚本上下文单字段字符上限（防脚本输入超长） */
+    @Value("${ai.skill.script-context-max-chars:8000}")
+    private int skillScriptContextMaxChars;
+
+    @Value("${ai.audit.dify-concurrency:4}")
+    private int defaultDifyConcurrency;
+
+    @Value("${ai.audit.max-iterations:2}")
+    private int maxIterations;
+
+    @Value("${ai.audit.supplement-max-chars-per-round:24000}")
+    private int supplementMaxCharsPerRound;
+
+    /** 连续仅引导文案、无 requested_methods 的最大轮次，超过则提前终止补码循环。 */
+    private static final int MAX_CONSECUTIVE_GUIDANCE_ROUNDS = 2;
+
+    @Value("${ai.audit.segment.max-rounds:8}")
+    private int segmentMaxRounds;
+
+    @Value("${ai.audit.dify-timeout-seconds:180}")
+    private int difyTimeoutSeconds;
+
+    @Value("${ai.audit.structured-repair-enabled:true}")
+    private boolean structuredRepairEnabled;
+
+    /** 模型限流（429/rate limit）最大自动重试次数，0 关闭退避重试。 */
+    @Value("${ai.audit.rate-limit-max-retries:3}")
+    private int rateLimitMaxRetries;
+
+    /** 限流退避基础秒数，指数递增（base*2^n）封顶 120 秒。 */
+    @Value("${ai.audit.rate-limit-retry-base-delay-seconds:20}")
+    private int rateLimitRetryBaseDelaySeconds;
+
+    @Value("${ai.audit.evidence-guard-enabled:false}")
+    private boolean evidenceGuardEnabled;
+
+    private final ExecutorService batchExecutor = new ThreadPoolExecutor(
+            2,
+            16,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(200),
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+
+    public void auditBatch(HitDefectAuditOptions options, HitDefectAuditProgressReporter reporter) {
+        String sessionId = UUID.randomUUID().toString();
+        Long projectId = options.getProjectId();
+        if (projectId == null) {
+            reporter.onError("projectId is null");
+            return;
+        }
+        ProjectConfigDTO projectConfig = projectConfigService.getProjectConfigByProjectId(projectId);
+        boolean includeUnhitFindings = projectConfig != null
+                && Boolean.TRUE.equals(projectConfig.getIncludeUnhitFindingsInAiAudit());
+
+        String scene = options.getScene() != null ? options.getScene() : SCENE_DEFECT_AUDIT;
+        reporter.onStart(sessionId, scene);
+
+        Long systemId = options.getSystemId();
+        if (systemId == null || systemId <= 0) {
+            systemId = aiChatSessionService.resolveSystemIdByProject(projectId);
+        }
+        final Long batchSystemId = systemId;
+        final String difyUserId = projectId > 0 ? "project-" + projectId : "audit-user";
+        final String operator = LogUtils.resolveUsername();
+        final long batchStartedAt = System.currentTimeMillis();
+        log.info("批量漏洞审计 projectId={} scene={} difyUser={} perDefectSession=true",
+                projectId, scene, difyUserId);
+
+        HitDefectAuditModelSnapshot modelSnapshot = resolveModelSnapshot(options);
+        aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_START, AiAuditLogEventType.STATUS_RUNNING)
+                .operator(operator)
+                .projectId(projectId)
+                .systemId(batchSystemId)
+                .sessionId(sessionId)
+                .scene(scene)
+                .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                .detail("force", options.isForce())
+                .detail("skipAudited", options.isSkipAudited())
+                .detail("defectIds", options.getDefectIds()));
+
+        reporter.onProcessing(0, 0, null, "workflow_sync");
+        // §8.1#0 SKILL 模式批次不依赖 Dify 工作流就绪：完全跳过 ensureReady（DSL/API Key/可达性前置）
+        boolean batchSkillEngine = isSkillEngineMode(projectId);
+        if (batchSkillEngine) {
+            log.info("skillMode=SKILL，批次跳过 Dify 工作流就绪检查 projectId={}", projectId);
+        }
+        String workflowErr = batchSkillEngine ? null
+                : projectDifyWorkflowService.ensureReady(projectId, modelSnapshot);
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.WORKFLOW_ENSURE,
+                        workflowErr == null ? AiAuditLogEventType.STATUS_SUCCESS : AiAuditLogEventType.STATUS_FAILED)
+                .operator(operator)
+                .projectId(projectId)
+                .systemId(batchSystemId)
+                .sessionId(sessionId)
+                .scene(scene)
+                .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                .error(workflowErr != null ? "workflow_ensure_failed" : null, workflowErr));
+        if (workflowErr != null) {
+            reporter.onError(workflowErr);
+            return;
+        }
+
+        List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        Set<Long> selectedIds = normalizeDefectIds(options.getDefectIds());
+        final boolean explicitSelection = !selectedIds.isEmpty();
+
+        List<VulnerabilityDTO> candidates = selectCandidates(
+                all,
+                selectedIds,
+                includeUnhitFindings,
+                options.isSkipAudited(),
+                options.isForce());
+
+        if (explicitSelection && candidates.isEmpty()) {
+            log.warn("指定漏洞未命中候选 projectId={} defectIds={}", projectId, selectedIds);
+        }
+
+        List<Map<String, Object>> defectMaps = candidates.stream()
+                .map(this::toDefectMap)
+                .collect(Collectors.toList());
+
+        List<AuditTarget> auditTargets = buildAuditTargets(candidates, options.isForce(),
+                options.getPathId(), options.getPathKeyHash());
+
+        Map<String, Long> byType = candidates.stream()
+                .collect(Collectors.groupingBy(
+                        v -> v.getType() != null ? v.getType() : "unknown",
+                        Collectors.counting()));
+        reporter.onStats(auditTargets.size(), byType, candidates.size(), auditTargets.size());
+
+        if (auditTargets.isEmpty()) {
+            aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+                    .operator(operator)
+                    .projectId(projectId)
+                    .systemId(batchSystemId)
+                    .sessionId(sessionId)
+                    .scene(scene)
+                    .durationMs(System.currentTimeMillis() - batchStartedAt)
+                    .difyCalls(0)
+                    .detail("total", 0)
+                    .detail("processed", 0)
+                    .detail("skipped", 0)
+                    .detail("failed", 0));
+            reporter.onDone(HitDefectAuditBatchResult.builder()
+                    .sessionId(sessionId)
+                    .total(0)
+                    .processed(0)
+                    .skippedCount(0)
+                    .failedCount(0)
+                    .chainNodesProcessed(0)
+                    .defects(defectMaps)
+                    .status("done")
+                    .build());
+            return;
+        }
+
+        String fileUuid = projectConfig != null ? projectConfig.getFileUuid() : null;
+
+        int concurrency = options.getConcurrency() > 0
+                ? Math.min(options.getConcurrency(), defaultDifyConcurrency * 2)
+                : defaultDifyConcurrency;
+        Semaphore difySemaphore = new Semaphore(Math.max(1, concurrency));
+
+        AtomicInteger completed = new AtomicInteger(0);
+        AtomicInteger processed = new AtomicInteger(0);
+        AtomicInteger skipped = new AtomicInteger(0);
+        AtomicInteger failed = new AtomicInteger(0);
+        AtomicInteger chainNodes = new AtomicInteger(0);
+        int total = auditTargets.size();
+
+        try (ProjectArchiveSession archiveSession = callChainCodeExtractor.openArchiveSession(fileUuid)) {
+            if (archiveSession.isZipReady()) {
+                log.info("批量审计复用 ZIP 会话 projectId={} fileUuid={}", projectId, fileUuid);
+            }
+            AtomicInteger orderCounter = new AtomicInteger(0);
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
+            for (AuditTarget target : auditTargets) {
+                final VulnerabilityDTO vuln = target.getVulnerability();
+                final VulnerabilityAuditPath path = target.getPath();
+                final int defectIndex = orderCounter.incrementAndGet();
+                futures.add(CompletableFuture.runAsync(() -> {
+                    if (reporter.isCancelled() || options.isCancelled()) {
+                        return;
+                    }
+                    try {
+                        difySemaphore.acquire();
+                        try {
+                            if (reporter.isCancelled() || options.isCancelled()) {
+                                return;
+                            }
+                            long oneStartedAt = System.currentTimeMillis();
+                            aiAuditLogService.record(AiAuditLogRecord.of(
+                                            AiAuditLogEventType.DEFECT_AUDIT_START, AiAuditLogEventType.STATUS_RUNNING)
+                                    .operator(operator)
+                                    .projectId(projectId)
+                                    .systemId(batchSystemId)
+                                    .defectId(vuln.getId())
+                                    .sessionId(sessionId)
+                                    .scene(scene)
+                                    .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                                    .detail("defectIndex", defectIndex)
+                                    .detail("defectTotal", total)
+                                    .detail("pathId", path != null ? path.getId() : null)
+                                    .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                                    .detail("pathCount", target.getPathCount())
+                                    .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                            AuditOneResult one = auditOne(vuln, path, archiveSession, projectId, scene,
+                                    difyUserId, batchSystemId, options.isForce(), modelSnapshot,
+                                    reporter, defectIndex, total);
+                            long oneDuration = System.currentTimeMillis() - oneStartedAt;
+                            if (one.skipped) {
+                                skipped.incrementAndGet();
+                                savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
+                                        modelSnapshot, one.difyCalls, reporter);
+                                aiAuditLogService.record(AiAuditLogRecord.of(
+                                                AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
+                                        .operator(operator)
+                                        .projectId(projectId)
+                                        .systemId(batchSystemId)
+                                        .defectId(vuln.getId())
+                                        .sessionId(sessionId)
+                                        .scene(scene)
+                                        .durationMs(oneDuration)
+                                        .error(one.skipCode, one.skipMessage)
+                                        .detail("sendMode", one.sendMode)
+                                        .detail("sendReason", one.sendReason)
+                                        .detail("pathId", path != null ? path.getId() : null)
+                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                                        .detail("pathCount", target.getPathCount())
+                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                                reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                                        .defectId(vuln.getId())
+                                        .pathId(path != null ? path.getId() : null)
+                                        .pathIndex(path != null ? path.getPathIndex() : null)
+                                        .pathCount(target.getPathCount())
+                                        .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                                        .status("skipped")
+                                        .code(one.skipCode)
+                                        .message(one.skipMessage)
+                                        .modelSnapshot(modelSnapshot)
+                                        .build());
+                            } else if (one.failed) {
+                                failed.incrementAndGet();
+                                savePathIssueAndAggregate(path, "failed", one.errorCode, one.errorMessage,
+                                        modelSnapshot, one.difyCalls, reporter);
+                                aiAuditLogService.record(AiAuditLogRecord.of(
+                                                AiAuditLogEventType.DEFECT_AUDIT_FAILED, AiAuditLogEventType.STATUS_FAILED)
+                                        .operator(operator)
+                                        .projectId(projectId)
+                                        .systemId(batchSystemId)
+                                        .defectId(vuln.getId())
+                                        .sessionId(sessionId)
+                                        .scene(scene)
+                                        .durationMs(oneDuration)
+                                        .difyCalls(one.difyCalls)
+                                        .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                                        .error(one.errorCode, one.errorMessage)
+                                        .detail("sendMode", one.sendMode)
+                                        .detail("sendReason", one.sendReason)
+                                        .detail("segmentBatches", one.segmentBatches)
+                                        .detail("pathId", path != null ? path.getId() : null)
+                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                                        .detail("pathCount", target.getPathCount())
+                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                                reporter.onFailed(HitDefectAuditIssuePayload.builder()
+                                        .defectId(vuln.getId())
+                                        .pathId(path != null ? path.getId() : null)
+                                        .pathIndex(path != null ? path.getPathIndex() : null)
+                                        .pathCount(target.getPathCount())
+                                        .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                                        .status("failed")
+                                        .code(one.errorCode)
+                                        .message(one.errorMessage)
+                                        .modelSnapshot(modelSnapshot)
+                                        .build());
+                            } else {
+                                processed.incrementAndGet();
+                                chainNodes.addAndGet(one.difyCalls);
+                                aiAuditLogService.record(AiAuditLogRecord.of(
+                                                AiAuditLogEventType.DEFECT_AUDIT_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+                                        .operator(operator)
+                                        .projectId(projectId)
+                                        .systemId(batchSystemId)
+                                        .defectId(vuln.getId())
+                                        .sessionId(sessionId)
+                                        .scene(scene)
+                                        .durationMs(oneDuration)
+                                        .difyCalls(one.difyCalls)
+                                        .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                                        .detail("sendMode", one.sendMode)
+                                        .detail("sendReason", one.sendReason)
+                                        .detail("segmentBatches", one.segmentBatches)
+                                        .detail("frameCount", one.frameCount)
+                                        .detail("totalCodeChars", one.totalCodeChars)
+                                        .detail("pathId", path != null ? path.getId() : null)
+                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                                        .detail("pathCount", target.getPathCount())
+                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                            }
+                        } finally {
+                            difySemaphore.release();
+                        }
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        completed.incrementAndGet();
+                    }
+                }, batchExecutor));
+            }
+
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+
+            if (archiveSession.isZipReady()) {
+                log.info("批量审计 ZIP 缓存统计 projectId={} cachedClasses={}",
+                        projectId, archiveSession.getCachedClassCount());
+            }
+
+            if (reporter.isCancelled()) {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_CANCELLED)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .durationMs(System.currentTimeMillis() - batchStartedAt)
+                        .difyCalls(chainNodes.get())
+                        .detail("total", total)
+                        .detail("processed", processed.get())
+                        .detail("skipped", skipped.get())
+                        .detail("failed", failed.get()));
+                reporter.onDone(HitDefectAuditBatchResult.builder()
+                        .sessionId(sessionId)
+                        .total(total)
+                        .processed(processed.get())
+                        .skippedCount(skipped.get())
+                        .failedCount(failed.get())
+                        .chainNodesProcessed(chainNodes.get())
+                        .defects(defectMaps)
+                        .status("cancelled")
+                        .build());
+                return;
+            }
+
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+                    .operator(operator)
+                    .projectId(projectId)
+                    .systemId(batchSystemId)
+                    .sessionId(sessionId)
+                    .scene(scene)
+                    .durationMs(System.currentTimeMillis() - batchStartedAt)
+                    .difyCalls(chainNodes.get())
+                    .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
+                    .detail("total", total)
+                    .detail("processed", processed.get())
+                    .detail("skipped", skipped.get())
+                    .detail("failed", failed.get()));
+            reporter.onDone(HitDefectAuditBatchResult.builder()
+                    .sessionId(sessionId)
+                    .total(total)
+                    .processed(processed.get())
+                    .skippedCount(skipped.get())
+                    .failedCount(failed.get())
+                    .chainNodesProcessed(chainNodes.get())
+                    .defects(defectMaps)
+                    .status("done")
+                    .build());
+        } catch (Exception e) {
+            log.error("批量审计归档会话异常 projectId={}: {}", projectId, e.getMessage(), e);
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_FAILED)
+                    .operator(operator)
+                    .projectId(projectId)
+                    .systemId(batchSystemId)
+                    .sessionId(sessionId)
+                    .scene(scene)
+                    .durationMs(System.currentTimeMillis() - batchStartedAt)
+                    .error("batch_exception", e.getMessage()));
+            reporter.onError(e.getMessage());
+        }
+    }
+
+    private AuditOneResult auditOne(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
+                                    ProjectArchiveSession archiveSession, Long projectId,
+                                    String scene, String difyUserId, Long systemId, boolean forceReaudit,
+                                    HitDefectAuditModelSnapshot modelSnapshot,
+                                    HitDefectAuditProgressReporter reporter,
+                                    int defectIndex, int defectTotal) {
+        Long defectId = vuln.getId();
+        List<ResolvedSkill> skills = resolveSkills(projectId, vuln);
+        if (isScaVulnerability(vuln)) {
+            return auditOneSca(vuln, projectId, scene, difyUserId, systemId, forceReaudit, modelSnapshot,
+                    reporter, defectIndex, defectTotal, skills);
+        }
+        if (path != null && path.getId() != null) {
+            path = vulnerabilityAuditPathService.markRunning(path.getId());
+        }
+        VulnerabilityDTO auditVuln = path != null
+                ? vulnerabilityAuditPathService.copyVulnerabilityForPath(vuln, path)
+                : vuln;
+        reporter.onPathProcessing(defectIndex, defectTotal, defectId, "extracting",
+                pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
+        AuditEvidenceContext evidenceContext = auditEvidenceContextService.load(auditVuln);
+        if ((auditVuln.getCallGraph() == null || auditVuln.getCallGraph().trim().isEmpty())
+                && !evidenceContext.isAvailable()) {
+            return AuditOneResult.skipped(HitDefectAuditIssueCode.NO_CALL_GRAPH,
+                    "漏洞同时缺少调用链和 FindingEvidence，已跳过 AI 审计");
+        }
+        CallChainAuditContext ctx = callChainCodeExtractor.buildContext(auditVuln, archiveSession, evidenceContext);
+        if (ctx == null || !ctx.hasAuditContext()) {
+            return AuditOneResult.skipped(HitDefectAuditIssueCode.NO_FRAMES,
+                    "未能解析到代码帧或规范证据，已跳过 AI 审计");
+        }
+
+        CallChainSendPlan sendPlan = callChainSendModeSelector.plan(ctx);
+        if (sendPlan.getMode() == CallChainSendMode.SEGMENTED) {
+            return auditOneSegmented(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+        }
+        return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+                systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+    }
+
+    /** 方案 A：一次性发送（预算裁剪后的全量展示帧）+ 按需 method 补码。 */
+    private AuditOneResult auditOneFullOnce(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
+                                            ProjectArchiveSession archiveSession,
+                                            CallChainAuditContext ctx, CallChainSendPlan sendPlan,
+                                            Long projectId, String scene, String difyUserId, Long systemId,
+                                            boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
+                                            HitDefectAuditProgressReporter reporter,
+                                            int defectIndex, int defectTotal,
+                                            List<ResolvedSkill> skills) {
+        Long defectId = vuln.getId();
+        AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
+        if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
+            // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
+            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            aiChatSessionService.resetForReaudit(chatSession);
+        }
+        String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
+
+        DifyStreamClient difyClient = resolveDifyClient(projectId);
+        boolean skillEngine = difyClient == null;
+        Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
+        if (!skillEngine) {
+            applySkillManifestInput(inputs, skills);
+        }
+        runPreAuditScripts(skills, projectId, defectId, vuln.getType(), vuln.getSlink(),
+                ctx.getStack(), ctx.getCodeBlocks());
+        AuditSupplementSession supplementSession = skillEngine ? null : registerSupplementSessionIfNeeded(
+                projectId, defectId, systemId, path, ctx, archiveSession, inputs);
+        if (skillEngine) {
+            modelSnapshot = applySkillEngineSnapshot(projectId, modelSnapshot, inputs);
+        }
+
+        try {
+            int difyCalls = 0;
+            Set<String> supplementedSignatures = new HashSet<>();
+            String lastFullAnswer = null;
+            AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
+            String pendingDeltaChunk = null;
+            int consecutiveGuidanceRounds = 0;
+
+            int iterationLimit = maxIterations;
+            for (int iteration = 0; iteration < iterationLimit; iteration++) {
+            mergeSupplementedSignatures(supplementedSignatures, supplementSession);
+            if (reporter.isCancelled()) {
+                return AuditOneResult.failed(HitDefectAuditIssueCode.CANCELLED, "审计已取消")
+                        .withSendMeta(sendPlan);
+            }
+            String phase = iteration > 0 ? "supplement_round" : "dify";
+            reporter.onPathProcessing(defectIndex, defectTotal, defectId, phase,
+                    pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
+            reporter.onStreamThinkingStart(defectId);
+
+            String prompt = iteration == 0
+                    ? appendSkillSection(auditPromptBuilder.buildPrompt(ctx), skills)
+                    : buildDeltaSupplementPrompt(iteration, pendingDeltaChunk);
+            String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
+            if (skillEngine) {
+                inputs.put(INPUT_KEY_CONTEXT_MODE, "FULL_ONCE");
+                inputs.put(INPUT_KEY_CONTEXT_VERSION, String.valueOf(iteration + 1));
+            }
+            aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                    persistPrefix + prompt, null, modelSnapshot,
+                    skillEngine ? buildContextMetadata("FULL_ONCE", iteration + 1, prompt,
+                            ctx.getFrames() != null ? ctx.getFrames().size() : 0) : null);
+            reporter.onPromptSent(defectId, prompt);
+
+            long t0 = System.currentTimeMillis();
+            DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
+                    conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+            if (outcome.error == null
+                    && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+                conversationId = outcome.conversationId;
+                aiChatSessionService.persistConversationId(chatSession, conversationId);
+            }
+            difyCalls++;
+            log.info("漏洞 AI 审计 FULL_ONCE defectId={} iteration={} difyMs={} frames={} promptChars={} user={} conv={}",
+                    defectId, iteration, System.currentTimeMillis() - t0, ctx.getFrames().size(), prompt.length(),
+                    difyUserId, conversationId);
+
+            boolean timedOut = HitDefectAuditIssueCode.TIMEOUT.equals(outcome.errorCode);
+            boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
+
+            if (outcome.error != null && !(timedOut && hasPartial)) {
+                String readable = DifyStreamClient.humanizeModelError(outcome.error);
+                reporter.onStreamMessageComplete(defectId);
+                aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                        "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
+                return AuditOneResult.failed(
+                                outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                readable)
+                        .withSendMeta(sendPlan)
+                        .withDifyCalls(difyCalls);
+            }
+            reporter.onStreamMessageComplete(defectId);
+            if (hasPartial) {
+                lastFullAnswer = outcome.fullAnswer;
+                String thinkingToSave = outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                        ? outcome.fullThinking
+                        : null;
+                aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                        "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
+            } else {
+                String emptyHint = timedOut
+                        ? ("模型响应超时（" + difyTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
+                        : "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。";
+                aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                        "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
+                return AuditOneResult.failed(
+                                timedOut ? HitDefectAuditIssueCode.TIMEOUT : HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE,
+                                emptyHint)
+                        .withSendMeta(sendPlan)
+                        .withDifyCalls(difyCalls);
+            }
+
+            AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+            lastParsed = parsed;
+            if (!timedOut && parsed.needsMoreInformation() && iteration < iterationLimit - 1) {
+                mergeSupplementedSignatures(supplementedSignatures, supplementSession);
+                String chunk = resolveSupplementChunks(ctx, archiveSession, parsed, supplementedSignatures);
+                if (chunk != null && !chunk.isEmpty()) {
+                    if (isGuidanceOnlySupplementChunk(chunk)) {
+                        consecutiveGuidanceRounds++;
+                        if (consecutiveGuidanceRounds >= MAX_CONSECUTIVE_GUIDANCE_ROUNDS) {
+                            log.warn("漏洞 AI 审计连续 {} 轮无有效 requested_methods，提前终止补码 defectId={} difyCalls={}",
+                                    consecutiveGuidanceRounds, defectId, difyCalls);
+                            break;
+                        }
+                    } else {
+                        consecutiveGuidanceRounds = 0;
+                    }
+                    pendingDeltaChunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
+                    log.info("漏洞 AI 审计 FULL_ONCE 准备增量补码 defectId={} nextRound={} deltaChars={} guidanceOnly={}",
+                            defectId, iteration + 1,
+                            pendingDeltaChunk != null ? pendingDeltaChunk.length() : 0,
+                            isGuidanceOnlySupplementChunk(chunk));
+                    continue;
+                }
+            }
+
+            // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；已有「存在漏洞/不是漏洞」则不再续聊
+            if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+                StructuredRepairResult repaired = tryStructuredRepair(
+                        difyClient, inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
+                difyCalls = repaired.difyCalls;
+                if (repaired.conversationId != null) {
+                    conversationId = repaired.conversationId;
+                }
+                if (repaired.parsed != null && repaired.fullAnswer != null) {
+                    lastFullAnswer = repaired.fullAnswer;
+                    lastParsed = repaired.parsed;
+                    parsed = repaired.parsed;
+                }
+            }
+
+            return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
+                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls)
+                    .withSendMeta(sendPlan);
+        }
+
+        if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
+            log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} difyCalls={}",
+                    defectId, difyCalls);
+            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                    reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+        }
+        return AuditOneResult.failed(HitDefectAuditIssueCode.MAX_ITERATIONS_EXHAUSTED,
+                        "达到最大补码轮次仍未得到可落库结论")
+                .withSendMeta(sendPlan)
+                .withDifyCalls(difyCalls);
+        } finally {
+            removeSupplementSession(supplementSession);
+        }
+    }
+
+    /**
+     * 方案 B：分段发送。第 0 批关键窗口（入口+Sink+邻近），后续按批补发中间帧；
+     * 同一 conversation 多轮，模型 status=processing 时自动推进下一批。
+     */
+    private AuditOneResult auditOneSegmented(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
+                                             ProjectArchiveSession archiveSession,
+                                             CallChainAuditContext ctx, CallChainSendPlan sendPlan,
+                                             Long projectId, String scene, String difyUserId, Long systemId,
+                                             boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
+                                             HitDefectAuditProgressReporter reporter,
+                                             int defectIndex, int defectTotal,
+                                             List<ResolvedSkill> skills) {
+        Long defectId = vuln.getId();
+        List<List<CallChainFrame>> batches = sendPlan.getBatches();
+        if (batches == null || batches.isEmpty()) {
+            return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+                    systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
+        }
+
+        AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
+        if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
+            // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
+            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            aiChatSessionService.resetForReaudit(chatSession);
+        }
+        String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
+        DifyStreamClient difyClient = resolveDifyClient(projectId);
+        boolean skillEngine = difyClient == null;
+        Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
+        if (!skillEngine) {
+            applySkillManifestInput(inputs, skills);
+        }
+        runPreAuditScripts(skills, projectId, defectId, vuln.getType(), vuln.getSlink(),
+                ctx.getStack(), ctx.getCodeBlocks());
+        AuditSupplementSession supplementSession = skillEngine ? null : registerSupplementSessionIfNeeded(
+                projectId, defectId, systemId, path, ctx, archiveSession, inputs);
+        if (skillEngine) {
+            modelSnapshot = applySkillEngineSnapshot(projectId, modelSnapshot, inputs);
+        }
+
+        try {
+            int difyCalls = 0;
+            int nextBatchIndex = 0;
+            int maxRounds = Math.max(batches.size() + 1, segmentMaxRounds);
+            String lastFullAnswer = null;
+            AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
+            Set<String> supplementedSignatures = new HashSet<>();
+            boolean difyOwnsSupplement = supplementInDifyPolicy.isEnabled(projectId);
+
+            log.info("漏洞 AI 审计 SEGMENTED defectId={} batches={} frames={} reason={}",
+                    defectId, batches.size(), sendPlan.getFrameCount(), sendPlan.getReason());
+
+            for (int round = 0; round < maxRounds; round++) {
+            if (reporter.isCancelled()) {
+                return AuditOneResult.failed(HitDefectAuditIssueCode.CANCELLED, "审计已取消")
+                        .withSendMeta(sendPlan)
+                        .withDifyCalls(difyCalls);
+            }
+
+            // 已通过按需补码提供过完整代码的批次直接跳过（不消耗 Dify 轮次），避免同帧重复发送
+            while (nextBatchIndex > 0 && nextBatchIndex < batches.size()
+                    && filterSupplementedFrames(batches.get(nextBatchIndex), supplementedSignatures).isEmpty()) {
+                log.info("漏洞 AI 分段审计跳过已补码批次 defectId={} batchIndex={}/{}",
+                        defectId, nextBatchIndex + 1, batches.size());
+                nextBatchIndex++;
+            }
+
+            String prompt;
+            if (round == 0) {
+                applyBatchToContext(ctx, batches.get(0));
+                prompt = appendSkillSection(auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan), skills);
+                nextBatchIndex = 1;
+            } else if (nextBatchIndex < batches.size()) {
+                List<CallChainFrame> batch = filterSupplementedFrames(
+                        batches.get(nextBatchIndex), supplementedSignatures);
+                String blocks = callChainCodeExtractor.formatCodeBlocks(batch);
+                prompt = auditPromptBuilder.buildSegmentedFollowUpPrompt(
+                        nextBatchIndex, batches.size(), blocks);
+                nextBatchIndex++;
+            } else {
+                prompt = auditPromptBuilder.buildSegmentedConcludePrompt();
+            }
+
+            reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
+                    pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
+            reporter.onStreamThinkingStart(defectId);
+            if (skillEngine) {
+                inputs.put(INPUT_KEY_CONTEXT_MODE, "SEGMENTED");
+                inputs.put(INPUT_KEY_CONTEXT_VERSION, String.valueOf(round + 1));
+            }
+            aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                    "[漏洞#" + defectId + "][分段" + (round + 1) + "] " + prompt, null, modelSnapshot,
+                    skillEngine ? buildContextMetadata("SEGMENTED", round + 1, prompt,
+                            ctx.getFrames() != null ? ctx.getFrames().size() : 0) : null);
+            reporter.onPromptSent(defectId, prompt);
+
+            long t0 = System.currentTimeMillis();
+            DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
+                    conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+            if (outcome.error == null
+                    && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+                conversationId = outcome.conversationId;
+                aiChatSessionService.persistConversationId(chatSession, conversationId);
+            }
+            difyCalls++;
+            log.info("漏洞 AI 审计 SEGMENTED defectId={} round={} nextBatch={}/{} difyMs={} promptChars={}",
+                    defectId, round, nextBatchIndex, batches.size(),
+                    System.currentTimeMillis() - t0, prompt.length());
+
+            boolean timedOut = HitDefectAuditIssueCode.TIMEOUT.equals(outcome.errorCode);
+            boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
+
+            if (outcome.error != null && !(timedOut && hasPartial)) {
+                String readable = DifyStreamClient.humanizeModelError(outcome.error);
+                reporter.onStreamMessageComplete(defectId);
+                aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                        "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
+                return AuditOneResult.failed(
+                                outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                readable)
+                        .withSendMeta(sendPlan)
+                        .withDifyCalls(difyCalls);
+            }
+            reporter.onStreamMessageComplete(defectId);
+            if (!hasPartial) {
+                String emptyHint = timedOut
+                        ? ("模型响应超时（" + difyTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
+                        : "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。";
+                aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                        "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
+                return AuditOneResult.failed(
+                                timedOut ? HitDefectAuditIssueCode.TIMEOUT : HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE,
+                                emptyHint)
+                        .withSendMeta(sendPlan)
+                        .withDifyCalls(difyCalls);
+            }
+
+            lastFullAnswer = outcome.fullAnswer;
+            String thinkingToSave = outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                    ? outcome.fullThinking
+                    : null;
+            aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                    "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
+
+            AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+            lastParsed = parsed;
+            // 超时截断且无结构化结论、亦无是/否终局：直接补全，不再推进下一批
+            if (timedOut && !parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+                StructuredRepairResult repaired = tryStructuredRepair(
+                        difyClient, inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
+                difyCalls = repaired.difyCalls;
+                if (repaired.conversationId != null) {
+                    conversationId = repaired.conversationId;
+                }
+                if (repaired.parsed != null && repaired.fullAnswer != null) {
+                    lastFullAnswer = repaired.fullAnswer;
+                    lastParsed = repaired.parsed;
+                    return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                            reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                }
+            }
+
+            // 模型点名某帧补码：优先插入补充，不打断分段推进
+            if (!difyOwnsSupplement && parsed.needsMoreCode()) {
+                mergeSupplementedSignatures(supplementedSignatures, supplementSession);
+                String chunk = resolveSupplementChunks(ctx, archiveSession, parsed, supplementedSignatures);
+                chunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
+                if (chunk != null && !chunk.isEmpty()) {
+                    // 模型明确点名方法时立即补发，不等待普通分段批次耗尽。
+                    String methodPrompt = buildDeltaSupplementPrompt(1, chunk);
+                        // 将补码作为下一轮内容：回退 nextBatch 标记并改用临时单批
+                        // 简化：直接在本循环末尾 continue 前把 prompt 换成补码——用再入一轮
+                        reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
+                                pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
+                        reporter.onStreamThinkingStart(defectId);
+                        if (difyClient == null) {
+                            inputs.put(INPUT_KEY_CONTEXT_MODE, "SEGMENTED");
+                            inputs.put(INPUT_KEY_CONTEXT_VERSION, "SUPPLEMENT");
+                        }
+                        aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                                "[漏洞#" + defectId + "][补码] " + methodPrompt, null, modelSnapshot);
+                        reporter.onPromptSent(defectId, methodPrompt);
+                        DifyStreamOutcome suppOutcome = invokeLlmStream(difyClient, projectId, methodPrompt, inputs,
+                                difyUserId, conversationId, defectId, reporter,
+                                chatSession != null ? chatSession.getId() : null);
+                        if (suppOutcome.error == null
+                                && suppOutcome.conversationId != null && !suppOutcome.conversationId.isEmpty()) {
+                            conversationId = suppOutcome.conversationId;
+                            aiChatSessionService.persistConversationId(chatSession, conversationId);
+                        }
+                        difyCalls++;
+                        reporter.onStreamMessageComplete(defectId);
+                        if (suppOutcome.error != null) {
+                            String readable = DifyStreamClient.humanizeModelError(suppOutcome.error);
+                            return AuditOneResult.failed(
+                                            suppOutcome.errorCode != null
+                                                    ? suppOutcome.errorCode
+                                                    : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                            readable)
+                                    .withSendMeta(sendPlan)
+                                    .withDifyCalls(difyCalls);
+                        }
+                        if (suppOutcome.fullAnswer != null && !suppOutcome.fullAnswer.trim().isEmpty()) {
+                            lastFullAnswer = suppOutcome.fullAnswer;
+                            lastParsed = AiAuditAnswerParser.parse(suppOutcome.fullAnswer);
+                            aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                                    "[漏洞#" + defectId + "] " + suppOutcome.fullAnswer,
+                                    suppOutcome.fullThinking, modelSnapshot);
+                            // 补码后：仅在已有明确二选一结论时落库；「还不确定」则继续分段
+                            if (lastParsed.hasFinalConclusion() && !lastParsed.shouldContinueSegmented()) {
+                                if (!lastParsed.hasStructuredConclusion()
+                                        && !lastParsed.hasDefinitiveConclusion()) {
+                                    StructuredRepairResult repaired = tryStructuredRepair(
+                                            difyClient, inputs, difyUserId, conversationId, chatSession,
+                                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
+                                    difyCalls = repaired.difyCalls;
+                                    if (repaired.conversationId != null) {
+                                        conversationId = repaired.conversationId;
+                                    }
+                                    if (repaired.parsed != null && repaired.fullAnswer != null) {
+                                        lastFullAnswer = repaired.fullAnswer;
+                                        lastParsed = repaired.parsed;
+                                    }
+                                }
+                                return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                                        reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                            }
+                        }
+                }
+            }
+
+            // 已有明确结论（是/否漏洞）→ 落库结束；「还不确定」或 processing → 继续下一批
+            if (parsed.hasFinalConclusion() && !parsed.shouldContinueSegmented()) {
+                String answerToSave = outcome.fullAnswer;
+                if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+                    StructuredRepairResult repaired = tryStructuredRepair(
+                            difyClient, inputs, difyUserId, conversationId, chatSession,
+                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
+                    difyCalls = repaired.difyCalls;
+                    if (repaired.conversationId != null) {
+                        conversationId = repaired.conversationId;
+                    }
+                    if (repaired.parsed != null && repaired.fullAnswer != null) {
+                        answerToSave = repaired.fullAnswer;
+                        parsed = repaired.parsed;
+                        lastFullAnswer = repaired.fullAnswer;
+                        lastParsed = repaired.parsed;
+                    }
+                }
+                return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, modelSnapshot,
+                        reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+            }
+
+            // 还不确定 / processing：还有未发批次则继续；否则进入收束轮（下一轮 conclude）
+            if (nextBatchIndex < batches.size()) {
+                continue;
+            }
+            // 已发完所有批次且本轮已是 conclude 仍 processing → 落库最后回复
+            if (round > 0 && nextBatchIndex >= batches.size()
+                    && prompt.startsWith("## 分段审计收束")) {
+                break;
+            }
+        }
+
+        if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
+            log.warn("漏洞 AI 分段审计达到最大轮次，回退保存最后一次有效回复 defectId={} difyCalls={} batches={}",
+                    defectId, difyCalls, batches.size());
+            if (lastParsed == null
+                    || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())) {
+                StructuredRepairResult repaired = tryStructuredRepair(
+                        difyClient, inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
+                difyCalls = repaired.difyCalls;
+                if (repaired.parsed != null && repaired.fullAnswer != null) {
+                    lastFullAnswer = repaired.fullAnswer;
+                    lastParsed = repaired.parsed;
+                }
+            }
+            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                    reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+        }
+        return AuditOneResult.failed(HitDefectAuditIssueCode.MAX_ITERATIONS_EXHAUSTED,
+                        "分段审计达到最大轮次仍未得到可落库结论")
+                .withSendMeta(sendPlan)
+                .withDifyCalls(difyCalls);
+        } finally {
+            removeSupplementSession(supplementSession);
+        }
+    }
+
+    /**
+     * 过滤批次中已通过按需补码发送过完整代码的帧，避免同一方法体在会话中出现两遍。
+     */
+    static List<CallChainFrame> filterSupplementedFrames(List<CallChainFrame> batch,
+                                                         Set<String> supplementedSignatures) {
+        if (batch == null || batch.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (supplementedSignatures == null || supplementedSignatures.isEmpty()) {
+            return batch;
+        }
+        List<CallChainFrame> pending = new ArrayList<>();
+        for (CallChainFrame frame : batch) {
+            if (frame == null) {
+                continue;
+            }
+            if (supplementedSignatures.contains(frame.getLogicalSignature())
+                    || supplementedSignatures.contains(frame.getNormalizedSignature())) {
+                continue;
+            }
+            pending.add(frame);
+        }
+        return pending;
+    }
+
+    private void applyBatchToContext(CallChainAuditContext ctx, List<CallChainFrame> batch) {
+        if (ctx == null || batch == null) {
+            return;
+        }
+        ctx.setFrames(new ArrayList<CallChainFrame>(batch));
+        CallChainFrame primaryFrame = pickBatchPrimaryFrame(batch);
+        // 主代码帧的方法体已通过 {Code} 单独发送，代码块中省略该帧方法体避免重复
+        ctx.setCodeBlocks(callChainCodeExtractor.formatCodeBlocks(batch, primaryFrame));
+        String primary = primaryFrame != null && primaryFrame.getMethodBlock() != null
+                ? primaryFrame.getMethodBlock() : "";
+        ctx.setPrimaryCode(primary);
+        ctx.setPromptCharCount(ctx.getCodeBlocks() != null ? ctx.getCodeBlocks().length() : 0);
+    }
+
+    private static CallChainFrame pickBatchPrimaryFrame(List<CallChainFrame> batch) {
+        for (int i = batch.size() - 1; i >= 0; i--) {
+            CallChainFrame f = batch.get(i);
+            if (f.getMethodBlock() != null && !f.getMethodBlock().isEmpty()) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private String resolveSupplementChunks(CallChainAuditContext ctx,
+                                           ProjectArchiveSession archiveSession,
+                                           AiAuditAnswerParser.ParsedAiAnswer parsed,
+                                           Set<String> supplementedSignatures) {
+        if (ctx == null || parsed == null) {
+            return null;
+        }
+        List<String> hints = new ArrayList<>();
+        if (parsed.requestedMethods != null) {
+            hints.addAll(parsed.requestedMethods);
+        }
+        if (hints.isEmpty() && parsed.method != null && !parsed.method.trim().isEmpty()) {
+            hints.add(parsed.method);
+        }
+        if (hints.isEmpty()) {
+            return AuditPromptDefaults.EMPTY_REQUESTED_METHODS_GUIDANCE;
+        }
+        StringBuilder chunks = new StringBuilder();
+        int requested = 0;
+        for (String methodHint : hints) {
+            if (methodHint == null || methodHint.trim().isEmpty() || requested++ >= 8) {
+                continue;
+            }
+            CallChainFrame frame = ctx.resolveFrameByMethodHint(methodHint);
+            if (frame == null || frame.getLogicalSignature() == null) {
+                // XML 路径 / 类 FQN：直接回传文件或整类源码（无需完整 JNI）
+                String resourceChunk = loadXmlResourceSupplement(
+                        archiveSession, methodHint, supplementedSignatures);
+                if (resourceChunk == null || resourceChunk.isEmpty()) {
+                    resourceChunk = loadClassSourceSupplement(
+                            archiveSession, methodHint, supplementedSignatures);
+                }
+                if (resourceChunk != null && !resourceChunk.isEmpty()) {
+                    appendSupplementLine(chunks, resourceChunk);
+                    continue;
+                }
+                // The requested method is not in the call graph (e.g. an inner-class helper like
+                // OuterClass$InnerClass.method called via `new InnerClass().method()`).
+                // Attempt a direct archive lookup before giving up.
+                String fallbackBlock = loadMethodBlockFromArchiveFallback(
+                        archiveSession, methodHint, ctx, supplementedSignatures);
+                if (fallbackBlock != null && !fallbackBlock.isEmpty()) {
+                    appendSupplementLine(chunks, fallbackBlock);
+                } else {
+                    appendSupplementLine(chunks, "【无法提供请求方法: " + methodHint
+                            + "；未在项目代码包中找到该方法的实现】");
+                }
+                continue;
+            }
+            String sig = frame.getLogicalSignature();
+            if (supplementedSignatures.contains(sig)) {
+                continue;
+            }
+            supplementedSignatures.add(sig);
+            String fullBlock = frame.getMethodBlock();
+            if (fullBlock == null || fullBlock.isEmpty()) {
+                fullBlock = callChainCodeExtractor.loadFullMethodBlock(archiveSession, sig);
+                if ((fullBlock == null || fullBlock.isEmpty()) && frame.getNormalizedSignature() != null) {
+                    fullBlock = callChainCodeExtractor.loadFullMethodBlock(
+                            archiveSession, frame.getNormalizedSignature());
+                }
+            }
+            String chunk;
+            if (fullBlock != null && !fullBlock.isEmpty()) {
+                ctx.applyMethodBlockToFrame(frame, fullBlock);
+                callChainCodeExtractor.refreshPromptPayload(ctx);
+                chunk = callChainCodeExtractor.buildSupplementCodeBlocks(
+                        CallChainFrame.builder()
+                                .logicalSignature(frame.getLogicalSignature())
+                                .normalizedSignature(frame.getNormalizedSignature())
+                                .className(frame.getClassName())
+                                .methodName(frame.getMethodName())
+                                .file(frame.getFile())
+                                .line(frame.getLine())
+                                .role(frame.getRole())
+                                .codeSource(CallChainFrame.CodeSource.PROJECT)
+                                .fullCode(true)
+                                .methodBlock(fullBlock)
+                                .index(frame.getIndex())
+                                .build());
+            } else {
+                chunk = callChainCodeExtractor.buildMissingNotice(frame);
+            }
+            appendSupplementLine(chunks, chunk);
+        }
+        return chunks.length() == 0 ? null : chunks.toString();
+    }
+
+    private String loadClassSourceSupplement(ProjectArchiveSession archiveSession,
+                                             String classHint,
+                                             Set<String> supplementedSignatures) {
+        if (archiveSession == null || classHint == null || classHint.trim().isEmpty()) {
+            return null;
+        }
+        if (!ProjectArchiveSession.looksLikeClassFqnHint(classHint)) {
+            return null;
+        }
+        String classFqn = ProjectArchiveSession.normalizeClassFqnHint(classHint);
+        String dedupeKey = "class:" + classFqn;
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadClassSource(classHint);
+        if (resource == null || resource.getContent() == null || resource.getContent().trim().isEmpty()) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+        }
+        return ProjectArchiveSession.formatClassSourceSupplementChunk(
+                classFqn, resource.getEntryPath(), resource.getContent());
+    }
+
+    private String loadXmlResourceSupplement(ProjectArchiveSession archiveSession,
+                                             String pathHint,
+                                             Set<String> supplementedSignatures) {
+        if (archiveSession == null || pathHint == null || pathHint.trim().isEmpty()) {
+            return null;
+        }
+        if (!ProjectArchiveSession.looksLikeXmlResourceHint(pathHint)) {
+            return null;
+        }
+        String dedupeKey = "xml:" + pathHint.trim();
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadXmlResource(pathHint);
+        if (resource == null || resource.getContent() == null || resource.getContent().trim().isEmpty()) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+            if (resource.getEntryPath() != null) {
+                supplementedSignatures.add("xml:" + resource.getEntryPath());
+            }
+        }
+        return ProjectArchiveSession.formatXmlSupplementChunk(
+                resource.getEntryPath(), resource.getContent());
+    }
+
+    /**
+     * Attempts to load a method block directly from the archive for a method hint that did not
+     * match any frame in the audit context. Covers cases such as inner-class helpers invoked via
+     * {@code new InnerClass().method(param)} that the call-graph analyser did not surface as
+     * dedicated nodes. For example, if the chain contains
+     * {@code org.example.BenchmarkTest.doPost} and the AI requests
+     * {@code Test.doSomething} or {@code BenchmarkTest.Test.doSomething}, this method derives
+     * the {@code org.example.BenchmarkTest$Test.doSomething} variant and tries the archive.
+     *
+     * <p>Candidate signatures tried (in order):
+     * <ol>
+     *   <li>The raw hint itself (may already be a full JNI-style signature).</li>
+     *   <li>For each unique top-level class FQN already in the chain, build an inner-class variant
+     *       by replacing the last dot segment that matches the simple class name in the hint with
+     *       a {@code $} separator, e.g.
+     *       {@code org.example.Outer.Inner.method → org.example.Outer$Inner.method}.</li>
+     * </ol>
+     */
+    private String loadMethodBlockFromArchiveFallback(ProjectArchiveSession archiveSession,
+                                                      String methodHint,
+                                                      CallChainAuditContext ctx,
+                                                      Set<String> supplementedSignatures) {
+        if (archiveSession == null || methodHint == null || methodHint.trim().isEmpty()) {
+            return null;
+        }
+        String hint = methodHint.trim();
+        List<String> candidates = buildFallbackSignatureCandidates(hint, ctx);
+        for (String candidate : candidates) {
+            if (candidate == null || candidate.isEmpty()) {
+                continue;
+            }
+            if (supplementedSignatures.contains(candidate)) {
+                continue;
+            }
+            String block = callChainCodeExtractor.loadFullMethodBlock(archiveSession, candidate);
+            if (block != null && !block.isEmpty()) {
+                supplementedSignatures.add(candidate);
+                String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
+                return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Derives candidate full logical signatures from a raw method hint and the classes already
+     * present in the audit context's call chain.
+     */
+    private static List<String> buildFallbackSignatureCandidates(String hint,
+                                                                   CallChainAuditContext ctx) {
+        List<String> candidates = new ArrayList<>();
+        candidates.add(hint);
+
+        // Collect unique top-level class FQNs from chain frames (e.g. org.example.BenchmarkTest)
+        Set<String> chainClassFqns = new LinkedHashSet<>();
+        if (ctx != null) {
+            List<CallChainFrame> allFrames = new ArrayList<>();
+            if (ctx.getChainFrames() != null) {
+                allFrames.addAll(ctx.getChainFrames());
+            }
+            if (ctx.getRelatedFrames() != null) {
+                allFrames.addAll(ctx.getRelatedFrames());
+            }
+            for (CallChainFrame frame : allFrames) {
+                if (frame == null) {
+                    continue;
+                }
+                String sig = frame.getLogicalSignature();
+                if (sig != null && !sig.isEmpty()) {
+                    String fqn = ProjectArchiveSession.classFqnFromSignature(sig);
+                    if (fqn != null && !fqn.isEmpty()) {
+                        // Only top-level class (strip any existing $Inner part)
+                        int dollar = fqn.indexOf('$');
+                        chainClassFqns.add(dollar > 0 ? fqn.substring(0, dollar) : fqn);
+                    }
+                }
+            }
+        }
+
+        // Extract simple class name and method name from hint
+        // hint may be: "Test.doSomething", "BenchmarkTest.Test.doSomething",
+        //              "org.example.BenchmarkTest$Test.doSomething(Lx;Ly;)Lz;"
+        String hintNoParams = hint.contains("(") ? hint.substring(0, hint.indexOf('(')) : hint;
+        String params = hint.contains("(") ? hint.substring(hint.indexOf('(')) : "";
+        String[] parts = hintNoParams.split("\\.");
+        if (parts.length < 2) {
+            return candidates;
+        }
+        String methodName = parts[parts.length - 1];
+        String innerClassName = parts.length >= 2 ? parts[parts.length - 2] : null;
+
+        // For each chain class, try Outer$InnerClass.method
+        for (String outerFqn : chainClassFqns) {
+            if (innerClassName == null || innerClassName.isEmpty()) {
+                continue;
+            }
+            // Simple inner: org.example.BenchmarkTest$Test.doSomething
+            String innerVariant = outerFqn + "$" + innerClassName + "." + methodName + params;
+            if (!candidates.contains(innerVariant)) {
+                candidates.add(innerVariant);
+            }
+            // Deeper nesting: if hint has 3+ segments, outer$seg1$seg2.method
+            if (parts.length >= 3) {
+                StringBuilder nestedInner = new StringBuilder(outerFqn);
+                for (int i = parts.length - 2; i >= 1; i--) {
+                    nestedInner.insert(outerFqn.length(), "$" + parts[i]);
+                }
+                String deepVariant = nestedInner + "." + methodName + params;
+                if (!candidates.contains(deepVariant)) {
+                    candidates.add(deepVariant);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private static void appendSupplementLine(StringBuilder target, String chunk) {
+        if (target == null || chunk == null || chunk.trim().isEmpty()) {
+            return;
+        }
+        if (target.length() > 0) {
+            target.append("\n\n");
+        }
+        target.append(chunk);
+    }
+
+    /** 增量补码短消息：不重发完整 Audit_prompt，依赖同一会话记忆。 */
+    static String buildDeltaSupplementPrompt(int supplementRound, String chunk) {
+        String body = chunk != null ? chunk : "";
+        return AuditPromptDefaults.DELTA_SUPPLEMENT_HEADER_PREFIX
+                + "（第 " + supplementRound + " 轮）\n"
+                + body + "\n\n" + AuditPromptDefaults.SUPPLEMENT_REAUDIT_SUFFIX;
+    }
+
+    static String buildFullOncePersistPrefix(Long defectId, int iteration) {
+        if (iteration <= 0) {
+            return "[漏洞#" + defectId + "] ";
+        }
+        return "[漏洞#" + defectId + "][补码] ";
+    }
+
+    static void mergeSupplementedSignatures(Set<String> target, AuditSupplementSession session) {
+        if (target == null || session == null || session.getSupplementedSignatures() == null) {
+            return;
+        }
+        target.addAll(session.getSupplementedSignatures());
+    }
+
+    static boolean isGuidanceOnlySupplementChunk(String chunk) {
+        if (chunk == null || chunk.trim().isEmpty()) {
+            return false;
+        }
+        String trimmed = chunk.trim();
+        return trimmed.equals(AuditPromptDefaults.EMPTY_REQUESTED_METHODS_GUIDANCE)
+                || trimmed.startsWith("【模型声明需要更多信息")
+                || trimmed.startsWith("【你声明需要更多信息");
+    }
+
+    static String applySupplementCharCap(String chunk, int maxChars) {
+        if (chunk == null || maxChars <= 0 || chunk.length() <= maxChars) {
+            return chunk;
+        }
+        String notice = "\n\n【本轮增量补码已达字符上限（" + maxChars
+                + "），其余方法请在下一轮 requested_methods 中继续请求】";
+        int bodyLimit = Math.max(0, maxChars - notice.length());
+        return chunk.substring(0, bodyLimit) + notice;
+    }
+
+    private AuditOneResult persistAuditAnswer(Long defectId,
+                                              VulnerabilityAuditPath path,
+                                              String fullAnswer,
+                                              AiAuditAnswerParser.ParsedAiAnswer parsed,
+                                              CallChainAuditContext auditContext,
+                                              HitDefectAuditModelSnapshot modelSnapshot,
+                                              HitDefectAuditProgressReporter reporter,
+                                              int defectIndex,
+                                              int defectTotal,
+                                              int difyCalls) {
+        String toSave = parsed != null && parsed.cleanAnswer != null && !parsed.cleanAnswer.trim().isEmpty()
+                ? parsed.cleanAnswer
+                : (fullAnswer != null ? fullAnswer.trim() : "");
+        if (toSave.isEmpty()) {
+            return AuditOneResult.failed(HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE, "模型返回内容为空，无法落库");
+        }
+        String conclusion = parsed != null ? parsed.isVulnerable : null;
+        String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
+        if (guardReason != null) {
+            log.warn("漏洞 AI 审计结论被强制改为人工复核 defectId={} reason={} originalConclusion={} "
+                            + "status={} method={} fullAnswerChars={} preview={}",
+                    defectId, guardReason, conclusion,
+                    parsed != null ? parsed.status : null,
+                    parsed != null ? parsed.method : null,
+                    fullAnswer != null ? fullAnswer.length() : 0,
+                    AiAuditAnswerParser.previewForLog(toSave, 300));
+            toSave = buildGuardedReviewAnswer(auditContext, guardReason, toSave);
+            conclusion = AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW;
+        } else {
+            String normalized = AiAuditAnswerParser.normalizeConclusion(conclusion);
+            if (normalized != null && !normalized.equals(conclusion)) {
+                log.info("漏洞 AI 审计结论已归一 defectId={} raw={} normalized={}", defectId, conclusion, normalized);
+                conclusion = normalized;
+            }
+            log.info("漏洞 AI 审计结论已解析 defectId={} conclusion={} difyCalls={}",
+                    defectId, conclusion, difyCalls);
+        }
+        try {
+            reporter.onPathProcessing(defectIndex, defectTotal, defectId, "saving",
+                    pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
+            if (path != null && path.getId() != null) {
+                VulnerabilityAuditPath savedPath = vulnerabilityAuditPathService.savePathResult(
+                        path.getId(), toSave, conclusion, modelSnapshot, difyCalls);
+                reporter.onSaved(HitDefectAuditSavedPayload.builder()
+                        .defectId(defectId)
+                        .pathId(savedPath.getId())
+                        .pathIndex(savedPath.getPathIndex())
+                        .pathCount(pathCount(savedPath))
+                        .pathKeyHash(savedPath.getPathKeyHash())
+                        .status("saved")
+                        .aiAuditConclusion(savedPath.getAiAuditConclusion())
+                        .aiAuditResult(savedPath.getAiAuditResult())
+                        .modelSnapshot(modelSnapshot)
+                        .build());
+                emitAggregateIfReady(defectId, modelSnapshot, reporter);
+            } else {
+                vulnerabilityService.saveVulnerabilityAiAuditResult(defectId, toSave, conclusion, modelSnapshot);
+                VulnerabilityDTO saved = vulnerabilityService.getVulnerabilityById(defectId);
+                String savedConclusion = saved != null ? saved.getAiAuditConclusion() : conclusion;
+                String savedResult = saved != null && StringUtils.hasText(saved.getAiAuditResult())
+                        ? saved.getAiAuditResult()
+                        : toSave;
+                reporter.onSaved(HitDefectAuditSavedPayload.builder()
+                        .defectId(defectId)
+                        .status("saved")
+                        .aiAuditConclusion(savedConclusion)
+                        .aiAuditResult(savedResult)
+                        .defect(saved)
+                        .modelSnapshot(modelSnapshot)
+                        .build());
+            }
+            return AuditOneResult.ok(difyCalls);
+        } catch (Exception e) {
+            log.error("AI 审计结果落库失败 defectId={}: {}", defectId, e.getMessage(), e);
+            return AuditOneResult.failed(HitDefectAuditIssueCode.PERSIST_FAILED, "审计结果落库失败: " + e.getMessage());
+        }
+    }
+
+    static boolean shouldForceNeedsReview(CallChainAuditContext context, String conclusion) {
+        return shouldForceNeedsReview(context, conclusion, true);
+    }
+
+    static boolean shouldForceNeedsReview(CallChainAuditContext context, String conclusion,
+                                          boolean evidenceGuardEnabled) {
+        if (!evidenceGuardEnabled) {
+            return false;
+        }
+        if (context == null || !isNegativeConclusion(conclusion)) {
+            return false;
+        }
+        AuditEvidenceContext evidence = context.getAuditEvidence();
+        return evidence == null
+                || !evidence.isAvailable()
+                || !evidence.isEvidenceComplete()
+                || context.isContextTruncated()
+                || context.isMissingCode()
+                || (context.getUnresolvedRelatedMethods() != null
+                && !context.getUnresolvedRelatedMethods().isEmpty());
+    }
+
+    /**
+     * 返回结论必须强制改写为人工复核的原因；null 表示结论可作为终局落库。
+     * 两个触发源：证据护栏（否定结论但引擎证据不全），以及模型未给出终局结论
+     * （「还不确定」等中间态或完全无法解析——FULL_ONCE 直接落库与轮次用尽回退都会经过此处）。
+     */
+    static String forcedReviewReason(CallChainAuditContext auditContext, String modelConclusion,
+                                     boolean evidenceGuardEnabled) {
+        if (shouldForceNeedsReview(auditContext, modelConclusion, evidenceGuardEnabled)) {
+            return reviewGuardReason(auditContext);
+        }
+        if (!AiAuditAnswerParser.isTerminalConclusionValue(modelConclusion)) {
+            return StringUtils.hasText(modelConclusion)
+                    ? "MODEL_UNCERTAIN_NOT_TERMINAL"
+                    : "CONCLUSION_UNPARSEABLE";
+        }
+        return null;
+    }
+
+    private static String buildGuardedReviewAnswer(CallChainAuditContext auditContext,
+                                                   String reason,
+                                                   String originalAnswer) {
+        Map<String, Object> guarded = new LinkedHashMap<String, Object>();
+        guarded.put("is_vulnerable", AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW);
+        guarded.put("decision", "NEEDS_REVIEW");
+        guarded.put("status", "success");
+        guarded.put("review_reason", reason);
+        AuditEvidenceContext evidence = auditContext != null ? auditContext.getAuditEvidence() : null;
+        guarded.put("engine_proof_status", evidence != null ? evidence.getProofStatus() : null);
+        guarded.put("original_model_answer", originalAnswer);
+        return JSON.toJSONString(guarded);
+    }
+
+    private static boolean isNegativeConclusion(String conclusion) {
+        if (conclusion == null) {
+            return false;
+        }
+        String normalized = conclusion.trim().toLowerCase();
+        return normalized.contains("不是漏洞")
+                || normalized.contains("not vulnerable")
+                || normalized.contains("false positive")
+                || normalized.contains("误报");
+    }
+
+    private static String reviewGuardReason(CallChainAuditContext context) {
+        List<String> reasons = new ArrayList<String>();
+        AuditEvidenceContext evidence = context != null ? context.getAuditEvidence() : null;
+        if (evidence == null || !evidence.isAvailable()) {
+            reasons.add("FINDING_EVIDENCE_MISSING");
+        } else {
+            if (!evidence.isEvidenceComplete()) {
+                reasons.add(StringUtils.hasText(evidence.getDegradationReason())
+                        ? evidence.getDegradationReason() : "EVIDENCE_INCOMPLETE");
+            }
+        }
+        if (context != null && context.isContextTruncated()) {
+            reasons.add("CONTEXT_TRUNCATED");
+        }
+        if (context != null && context.isMissingCode()) {
+            reasons.add("REQUIRED_PROJECT_CODE_MISSING");
+        }
+        if (context != null && context.getUnresolvedRelatedMethods() != null
+                && !context.getUnresolvedRelatedMethods().isEmpty()) {
+            reasons.add("RELATED_METHOD_UNRESOLVED");
+        }
+        return reasons.isEmpty() ? "EVIDENCE_INCOMPLETE" : String.join(",", reasons);
+    }
+
+    private AuditOneResult auditOneSca(VulnerabilityDTO vuln, Long projectId, String scene,
+                                       String difyUserId, Long systemId, boolean forceReaudit,
+                                       HitDefectAuditModelSnapshot modelSnapshot,
+                                       HitDefectAuditProgressReporter reporter,
+                                       int defectIndex, int defectTotal,
+                                       List<ResolvedSkill> skills) {
+        Long defectId = vuln.getId();
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "sca_prompt");
+
+        AiChatSession chatSession = aiChatSessionService.resolveOrCreateForDefect(
+                systemId, projectId, defectId);
+        if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
+            // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
+            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            aiChatSessionService.resetForReaudit(chatSession);
+        }
+        String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
+        DifyStreamClient difyClient = resolveDifyClient(projectId);
+        boolean skillEngine = difyClient == null;
+        Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
+        if (!skillEngine) {
+            applySkillManifestInput(inputs, skills);
+        }
+
+        String scaBody = buildScaAuditBody(vuln);
+        runPreAuditScripts(skills, projectId, defectId,
+                ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE, vuln.getSlink(), "", scaBody);
+        if (skillEngine) {
+            modelSnapshot = applySkillEngineSnapshot(projectId, modelSnapshot, inputs);
+        }
+        // codeBlocks 传空且禁止回退：SCA 上下文只通过 {Code} 发送一次，
+        // 回退填充会让同一份 scaBody 再占据 {CodeBlocks}，整段重复两遍。
+        String prompt = appendSkillSection(auditPromptBuilder.buildPrompt(
+                ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE,
+                vuln.getSlink(),
+                "",
+                scaBody,
+                "",
+                "第三方组件已知漏洞（SCA）",
+                false), skills);
+
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "dify");
+        reporter.onStreamThinkingStart(defectId);
+        if (skillEngine) {
+            inputs.put(INPUT_KEY_CONTEXT_MODE, "SCA_ONCE");
+            inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
+        }
+        aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                "[组件漏洞#" + defectId + "] " + prompt, null, modelSnapshot,
+                skillEngine ? buildContextMetadata("SCA_ONCE", 1, prompt, 0) : null);
+        reporter.onPromptSent(defectId, prompt);
+
+        DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
+                conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+        if (outcome.error == null
+                && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+            aiChatSessionService.persistConversationId(chatSession, outcome.conversationId);
+        }
+        if (outcome.error != null) {
+            reporter.onStreamMessageComplete(defectId);
+            aiChatSessionService.persistMessage(chatSession, "assistant", "error",
+                    "[组件漏洞#" + defectId + "] " + outcome.error, null, modelSnapshot);
+            return AuditOneResult.failed(
+                    outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                    outcome.error);
+        }
+        reporter.onStreamMessageComplete(defectId);
+        if (outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty()) {
+            String thinkingToSave = outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                    ? outcome.fullThinking
+                    : null;
+            aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                    "[组件漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
+        }
+
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+        if (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
+            return AuditOneResult.failed(HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE, "模型未返回有效内容");
+        }
+        return persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, modelSnapshot,
+                reporter, defectIndex, defectTotal, 1);
+    }
+
+    private String buildScaAuditBody(VulnerabilityDTO vuln) {
+        StringBuilder body = new StringBuilder();
+        body.append("组件坐标: ").append(vuln.getFile() != null ? vuln.getFile() : "").append("\n");
+        body.append("版本: ").append(vuln.getLine() != null ? vuln.getLine() : "").append("\n");
+        body.append("漏洞 ID: ").append(vuln.getName() != null ? vuln.getName() : "").append("\n");
+        body.append("严重度: ").append(vuln.getSeverity() != null ? vuln.getSeverity() : "").append("\n");
+        if (vuln.getDescription() != null) {
+            body.append("摘要: ").append(vuln.getDescription()).append("\n");
+        }
+        if (vuln.getRecommendation() != null) {
+            body.append("参考: ").append(vuln.getRecommendation()).append("\n");
+        }
+        if (vuln.getCallGraph() != null && !vuln.getCallGraph().trim().isEmpty()) {
+            body.append("上下文 JSON:\n").append(vuln.getCallGraph());
+        }
+        return body.toString();
+    }
+
+    static List<VulnerabilityDTO> selectCandidates(List<VulnerabilityDTO> vulnerabilities,
+                                                   Set<Long> selectedIds,
+                                                   boolean includeUnhitFindings,
+                                                   boolean skipAudited,
+                                                   boolean force) {
+        Set<Long> normalizedSelectedIds = selectedIds != null ? selectedIds : Collections.emptySet();
+        boolean explicitSelection = !normalizedSelectedIds.isEmpty();
+        return vulnerabilities.stream()
+                .filter(v -> !explicitSelection
+                        || (v.getId() != null && normalizedSelectedIds.contains(v.getId())))
+                // 显式指定漏洞时允许进入；批量范围由项目级 AI 审计设置控制。
+                .filter(v -> explicitSelection
+                        || isScaVulnerability(v)
+                        || Boolean.TRUE.equals(v.getHit())
+                        || (includeUnhitFindings && (Boolean.FALSE.equals(v.getHit()) || isInconclusiveFinding(v))))
+                .filter(v -> !skipAudited || force
+                        || v.getAiAuditConclusion() == null || v.getAiAuditConclusion().trim().isEmpty())
+                .collect(Collectors.toList());
+    }
+
+    private static boolean isInconclusiveFinding(VulnerabilityDTO vuln) {
+        return FindingVerdict.resolve(
+                vuln != null ? vuln.getProofStatus() : null,
+                vuln != null ? vuln.getHit() : null) == FindingVerdict.INCONCLUSIVE;
+    }
+
+    private List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
+                                                Long scopePathId, String scopePathKeyHash) {
+        List<AuditTarget> targets = new ArrayList<AuditTarget>();
+        if (candidates == null) {
+            return targets;
+        }
+        boolean pathScoped = scopePathId != null || StringUtils.hasText(scopePathKeyHash);
+        for (VulnerabilityDTO vuln : candidates) {
+            if (isScaVulnerability(vuln)) {
+                if (pathScoped) {
+                    log.warn("路径级审计忽略 SCA 组件漏洞 defectId={}", vuln.getId());
+                    continue;
+                }
+                targets.add(new AuditTarget(vuln, null, 1));
+                continue;
+            }
+            try {
+                // 路径级审计时 force 不下发给物化：materializePaths 的 forceReset 会清空
+                // 该漏洞全部路径结果，单路径重审必须只重置目标行
+                List<VulnerabilityAuditPath> paths = vulnerabilityAuditPathService
+                        .materializePaths(vuln, force && !pathScoped);
+                int pathCount = Math.max(1, paths.size());
+                if (pathScoped) {
+                    VulnerabilityAuditPath matched = null;
+                    for (VulnerabilityAuditPath path : paths) {
+                        if (matchesPathScope(path, scopePathId, scopePathKeyHash)) {
+                            matched = path;
+                            break;
+                        }
+                    }
+                    if (matched == null) {
+                        log.warn("路径级审计未命中路径，跳过该漏洞 defectId={} pathId={} pathKeyHash={}",
+                                vuln.getId(), scopePathId, scopePathKeyHash);
+                        continue;
+                    }
+                    if (force) {
+                        vulnerabilityAuditPathService.resetPathForReaudit(matched.getId());
+                    }
+                    targets.add(new AuditTarget(vuln, matched, pathCount));
+                    continue;
+                }
+                for (VulnerabilityAuditPath path : paths) {
+                    targets.add(new AuditTarget(vuln, path, pathCount));
+                }
+            } catch (Exception e) {
+                if (pathScoped) {
+                    // 路径级审计失败不回退全漏洞审计，避免误审未选中的路径
+                    log.warn("路径级审计物化失败，跳过该漏洞 defectId={} pathId={}: {}",
+                            vuln.getId(), scopePathId, e.getMessage(), e);
+                    continue;
+                }
+                log.warn("漏洞路径物化失败，回退为单漏洞审计 defectId={}: {}", vuln.getId(), e.getMessage(), e);
+                targets.add(new AuditTarget(vuln, null, 1));
+            }
+        }
+        return targets;
+    }
+
+    /** pathId 优先；未给 pathId 时按 pathKeyHash 精确匹配。 */
+    static boolean matchesPathScope(VulnerabilityAuditPath path, Long pathId, String pathKeyHash) {
+        if (path == null) {
+            return false;
+        }
+        if (pathId != null && pathId > 0) {
+            return pathId.equals(path.getId());
+        }
+        return StringUtils.hasText(pathKeyHash) && pathKeyHash.trim().equals(path.getPathKeyHash());
+    }
+
+    private static boolean isScaVulnerability(VulnerabilityDTO vuln) {
+        return vuln != null && vuln.getType() != null
+                && ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE.equalsIgnoreCase(vuln.getType());
+    }
+
+    private AiChatSession resolveOrCreateAuditSession(Long systemId, Long projectId,
+                                                      Long defectId, VulnerabilityAuditPath path) {
+        if (path != null && path.getPathKeyHash() != null) {
+            return aiChatSessionService.resolveOrCreateForDefectPath(
+                    systemId, projectId, defectId, path.getPathKeyHash());
+        }
+        return aiChatSessionService.resolveOrCreateForDefect(systemId, projectId, defectId);
+    }
+
+    private void savePathIssueAndAggregate(VulnerabilityAuditPath path,
+                                           String status,
+                                           String code,
+                                           String message,
+                                           HitDefectAuditModelSnapshot modelSnapshot,
+                                           int difyCalls,
+                                           HitDefectAuditProgressReporter reporter) {
+        if (path == null || path.getId() == null) {
+            return;
+        }
+        vulnerabilityAuditPathService.savePathIssue(
+                path.getId(), status, code, message, modelSnapshot, difyCalls);
+        emitAggregateIfReady(path.getVulnerabilityId(), modelSnapshot, reporter);
+    }
+
+    private void emitAggregateIfReady(Long defectId,
+                                      HitDefectAuditModelSnapshot modelSnapshot,
+                                      HitDefectAuditProgressReporter reporter) {
+        VulnerabilityAuditPathService.AggregationResult aggregate =
+                vulnerabilityAuditPathService.aggregateAndPersistIfReady(defectId, modelSnapshot);
+        if (aggregate == null || aggregate.getVulnerability() == null) {
+            return;
+        }
+        reporter.onAggregateSaved(HitDefectAuditSavedPayload.builder()
+                .defectId(defectId)
+                .status("saved")
+                .aiAuditConclusion(aggregate.getVulnerability().getAiAuditConclusion())
+                .aiAuditResult(aggregate.getVulnerability().getAiAuditResult())
+                .defect(aggregate.getVulnerability())
+                .modelSnapshot(modelSnapshot)
+                .build());
+    }
+
+    private Long pathId(VulnerabilityAuditPath path) {
+        return path != null ? path.getId() : null;
+    }
+
+    private Integer pathIndex(VulnerabilityAuditPath path) {
+        return path != null ? path.getPathIndex() : null;
+    }
+
+    private Integer pathCount(VulnerabilityAuditPath path) {
+        if (path == null || path.getVulnerabilityId() == null) {
+            return null;
+        }
+        return vulnerabilityAuditPathService.listActivePaths(path.getVulnerabilityId()).size();
+    }
+
+    private String pathKeyHash(VulnerabilityAuditPath path) {
+        return path != null ? path.getPathKeyHash() : null;
+    }
+
+    /**
+     * 限流（429/rate limit）指数退避自动重试：模型供应商限流窗口内连续请求只会连环失败，
+     * 等待后原 prompt 重发（沿用已建立的 conversation）。其余错误不重试。
+     */
+    /** skillMode=SKILL 时项目审计走独立技能引擎（返回 null 表示不使用 Dify 客户端）。 */
+    private DifyStreamClient resolveDifyClient(Long projectId) {
+        if (isSkillEngineMode(projectId)) {
+            return null;
+        }
+        return projectDifyWorkflowService.resolveStreamClient(projectId);
+    }
+
+    private boolean isSkillEngineMode(Long projectId) {
+        return skillModeRouter != null && skillModeRouter.isSkillMode(projectId);
+    }
+
+    /**
+     * LLM 调用统一分发：skillMode=DIFY → Dify 工作流（现状路径）；skillMode=SKILL →
+     * 独立技能引擎直连 Provider（历史回放替代 Dify 会话）。difyClient 为 null 即 SKILL 模式。
+     */
+    private DifyStreamOutcome invokeLlmStream(DifyStreamClient difyClient, Long projectId, String prompt,
+                                              Map<String, Object> inputs, String difyUserId,
+                                              String conversationId, Long defectId,
+                                              HitDefectAuditProgressReporter reporter, Long historySessionId) {
+        if (difyClient == null) {
+            return invokeSkillEngineStream(projectId, prompt, defectId, reporter, historySessionId, inputs);
+        }
+        return invokeDifyStream(difyClient, prompt, inputs, difyUserId, conversationId, defectId, reporter);
+    }
+
+    /** SKILL 模式流式调用：增量实时上报（与 DIFY 路径事件形状一致），无服务端会话。 */
+    private DifyStreamOutcome invokeSkillEngineStream(Long projectId, String prompt, Long defectId,
+                                                      HitDefectAuditProgressReporter reporter,
+                                                      Long sessionId, Map<String, Object> inputs) {
+        // inputs.llm_model 携带请求级模型选择（审计页本次所选），SHARED 来源下优先于共享默认模型
+        Object snapshotModel = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL) : null;
+        String modelOverride = snapshotModel != null && !String.valueOf(snapshotModel).trim().isEmpty()
+                ? String.valueOf(snapshotModel).trim() : null;
+        Object providerObj = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL_PROVIDER) : null;
+        String providerOverride = providerObj != null && !String.valueOf(providerObj).trim().isEmpty()
+                ? String.valueOf(providerObj).trim() : null;
+        Object bindingObj = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL_BINDING) : null;
+        String bindingOverride = bindingObj != null && !String.valueOf(bindingObj).trim().isEmpty()
+                ? String.valueOf(bindingObj).trim() : null;
+        Object contextModeObj = inputs != null ? inputs.get(INPUT_KEY_CONTEXT_MODE) : null;
+        Object contextVersionObj = inputs != null ? inputs.get(INPUT_KEY_CONTEXT_VERSION) : null;
+        SkillEngineInvoker.EngineStreamOutcome engineOutcome;
+        if (skillEngineInvoker == null) {
+            engineOutcome = new SkillEngineInvoker.EngineStreamOutcome();
+            engineOutcome.setError("技能引擎调用器未装配");
+        } else {
+            engineOutcome = skillEngineInvoker.stream(sessionId, prompt, modelOverride,
+                    providerOverride, bindingOverride,
+                    new SkillEngineInvoker.StreamDeltaListener() {
+                        @Override
+                        public void onThinkingDelta(String delta) {
+                            reporter.onStreamEvent(defectId, "message", delta, null);
+                        }
+
+                        @Override
+                        public void onAnswerDelta(String delta) {
+                            reporter.onStreamEvent(defectId, "message", null, delta);
+                        }
+
+                        @Override
+                        public void onRetryNotice(String message) {
+                            reporter.onStreamEvent(defectId, "message", null, message);
+                        }
+                    });
+        }
+        DifyStreamOutcome outcome = new DifyStreamOutcome();
+        outcome.fullAnswer = engineOutcome.getFullAnswer();
+        outcome.fullThinking = engineOutcome.getFullThinking();
+        outcome.error = engineOutcome.getError();
+        outcome.errorCode = engineOutcome.getErrorCode();
+        log.info("漏洞 AI 审计 SKILL 引擎 defectId={} projectId={} model={} source={} nameSource={} providerId={} protocol={} answerChars={} error={}",
+                defectId, projectId, engineOutcome.getModel(), engineOutcome.getModelSource(),
+                engineOutcome.getModelNameSource(), engineOutcome.getProviderId(),
+                engineOutcome.getProtocol(),
+                engineOutcome.getFullAnswer() != null ? engineOutcome.getFullAnswer().length() : 0,
+                engineOutcome.getError());
+        try {
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.MODEL_RESOLVED, AiAuditLogEventType.STATUS_RUNNING)
+                    .projectId(projectId)
+                    .defectId(defectId)
+                    .modelName(engineOutcome.getModel())
+                    .detail("engine", "SKILL")
+                    .detail("modelSource", engineOutcome.getModelSource())
+                    .detail("modelNameSource", engineOutcome.getModelNameSource())
+                    .detail("providerId", engineOutcome.getProviderId())
+                    .detail("protocol", engineOutcome.getProtocol())
+                    .detail("providerCheck", engineOutcome.getProviderCheck())
+                    .detail("contextMode", contextModeObj != null ? String.valueOf(contextModeObj) : null)
+                    .detail("contextVersion", contextVersionObj != null ? String.valueOf(contextVersionObj) : null)
+                    .detail("contextHash", com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore
+                            .sha256(prompt != null ? prompt : ""))
+                    .detail("resolved", engineOutcome.getError() == null));
+        } catch (Exception ignored) {
+            // 模型解析日志失败不影响审计
+        }
+        return outcome;
+    }
+
+    private DifyStreamOutcome invokeDifyStream(DifyStreamClient client, String prompt, Map<String, Object> inputs,
+                                               String userId, String conversationId, Long activeDefectId,
+                                               HitDefectAuditProgressReporter reporter) {
+        DifyStreamOutcome outcome = invokeDifyStreamOnce(
+                client, prompt, inputs, userId, conversationId, activeDefectId, reporter);
+        int attempt = 0;
+        String lastConversationId = outcome.conversationId != null && !outcome.conversationId.isEmpty()
+                ? outcome.conversationId : conversationId;
+        while (attempt < rateLimitMaxRetries
+                && isRetriableOutcome(outcome)
+                && !reporter.isCancelled()) {
+            attempt++;
+            boolean transientNetwork = isTransientErrorOutcome(outcome);
+            long delayMs = rateLimitRetryDelayMs(attempt,
+                    transientNetwork ? Math.max(3, rateLimitRetryBaseDelaySeconds / 2) : rateLimitRetryBaseDelaySeconds);
+            log.warn("漏洞 AI 审计命中{}，退避重试 defectId={} attempt={}/{} delayMs={} prevError={}",
+                    transientNetwork ? "瞬态网络中断" : "模型限流",
+                    activeDefectId, attempt, rateLimitMaxRetries, delayMs,
+                    AiAuditAnswerParser.previewForLog(outcome.error, 200));
+            reporter.onStreamEvent(activeDefectId, "message", null,
+                    (transientNetwork ? "【网络重试】模型输出流中断，" : "【限流退避】模型调用触发限流，")
+                            + (delayMs / 1000) + " 秒后自动重试（第 " + attempt
+                            + "/" + rateLimitMaxRetries + " 次）…");
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return outcome;
+            }
+            outcome = invokeDifyStreamOnce(
+                    client, prompt, inputs, userId, lastConversationId, activeDefectId, reporter);
+            if (outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+                lastConversationId = outcome.conversationId;
+            }
+        }
+        return outcome;
+    }
+
+    static boolean isRateLimitOutcome(DifyStreamOutcome outcome) {
+        return outcome != null
+                && outcome.error != null
+                && DifyStreamClient.isRateLimitMessage(outcome.error);
+    }
+
+    static boolean isTransientErrorOutcome(DifyStreamOutcome outcome) {
+        return outcome != null
+                && outcome.error != null
+                && DifyStreamClient.isTransientStreamError(outcome.error);
+    }
+
+    /** 限流与瞬态网络中断都值得退避重试；余额不足等非瞬态错误不重试。 */
+    static boolean isRetriableOutcome(DifyStreamOutcome outcome) {
+        return isRateLimitOutcome(outcome) || isTransientErrorOutcome(outcome);
+    }
+
+    /** 第 attempt 次重试的退避时长：base * 2^(attempt-1)，封顶 120 秒。 */
+    static long rateLimitRetryDelayMs(int attempt, int baseDelaySeconds) {
+        int baseSeconds = Math.max(1, baseDelaySeconds);
+        long delaySeconds = (long) baseSeconds << Math.min(attempt - 1, 6);
+        return Math.min(delaySeconds, 120L) * 1000L;
+    }
+
+    private DifyStreamOutcome invokeDifyStreamOnce(DifyStreamClient client, String prompt, Map<String, Object> inputs,
+                                                   String userId, String conversationId, Long activeDefectId,
+                                                   HitDefectAuditProgressReporter reporter) {
+        final String[] resultConvId = {conversationId};
+        final StringBuilder fullAnswer = new StringBuilder();
+        final StringBuilder fullThinking = new StringBuilder();
+        final String[] lastFingerprint = {""};
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final String[] errorHolder = {null};
+        final String[] errorCodeHolder = {null};
+        final AtomicBoolean timedOut = new AtomicBoolean(false);
+        final AtomicInteger streamEventCount = new AtomicInteger(0);
+        final StreamThinkAnswerSplitter answerSplitter = new StreamThinkAnswerSplitter();
+
+        DifyStreamClient.StreamHandle handle = client.sendStreamingMessage(
+                prompt,
+                inputs,
+                userId,
+                conversationId,
+                event -> {
+                    try {
+                        if (timedOut.get()) {
+                            return;
+                        }
+                        String thinking = event.getThinking();
+                        String answer = event.getAnswer();
+                        String msg = event.getMessage();
+                        boolean workflowFailed =
+                                event.getEventType() != null
+                                        && "workflow_finished".equalsIgnoreCase(event.getEventType())
+                                        && DifyStreamClient.isWorkflowFailureMessage(msg);
+                        if (workflowFailed) {
+                            errorHolder[0] = msg;
+                            errorCodeHolder[0] = HitDefectAuditIssueCode.WORKFLOW_FAILED;
+                            reporter.onStreamEvent(activeDefectId, "error", null, msg);
+                            return;
+                        }
+                        String answerChunk = selectVisibleAnswerChunk(
+                                event.getEventType(), answer, msg, fullAnswer.toString());
+                        String thinkingToEmit = thinking;
+                        String answerToEmit = answerChunk;
+                        if (answerChunk != null && !answerChunk.isEmpty()) {
+                            StreamThinkAnswerSplitter.Delta split = answerSplitter.appendAnswerChunk(answerChunk);
+                            if (!split.getThinkingDelta().isEmpty()) {
+                                thinkingToEmit = mergeStreamText(thinkingToEmit, split.getThinkingDelta());
+                            }
+                            answerToEmit = split.getAnswerDelta().isEmpty() ? null : split.getAnswerDelta();
+                        }
+                        String fingerprint = String.join("||",
+                                String.valueOf(event.getEventType()),
+                                String.valueOf(thinkingToEmit),
+                                String.valueOf(answerToEmit),
+                                String.valueOf(event.getConversationId()));
+                        if (Objects.equals(lastFingerprint[0], fingerprint)) {
+                            return;
+                        }
+                        lastFingerprint[0] = fingerprint;
+                        streamEventCount.incrementAndGet();
+                        if (thinkingToEmit != null && !thinkingToEmit.isEmpty()) {
+                            fullThinking.append(thinkingToEmit);
+                        }
+                        if (answerToEmit != null) {
+                            fullAnswer.append(answerToEmit);
+                        }
+                        if ((thinkingToEmit == null || thinkingToEmit.isEmpty())
+                                && (answerToEmit == null || answerToEmit.isEmpty())) {
+                            return;
+                        }
+                        reporter.onStreamEvent(activeDefectId, "message", thinkingToEmit, answerToEmit);
+                    } catch (Exception e) {
+                        log.warn("流式事件上报失败: {}", e.getMessage());
+                    }
+                },
+                finalConvId -> {
+                    if (finalConvId != null && !finalConvId.isEmpty()) {
+                        resultConvId[0] = finalConvId;
+                    }
+                    latch.countDown();
+                },
+                error -> {
+                    if (!timedOut.get()) {
+                        errorHolder[0] = DifyStreamClient.humanizeModelError(error);
+                        errorCodeHolder[0] = HitDefectAuditIssueCode.MODEL_REQUEST_FAILED;
+                    }
+                    latch.countDown();
+                }
+        );
+
+        try {
+            boolean completedInTime = latch.await(difyTimeoutSeconds, TimeUnit.SECONDS);
+            if (!completedInTime && errorHolder[0] == null) {
+                timedOut.set(true);
+                errorHolder[0] = "模型响应超时（" + difyTimeoutSeconds + " 秒），请稍后重试";
+                errorCodeHolder[0] = HitDefectAuditIssueCode.TIMEOUT;
+                // 必须断开底层 HTTP，否则 thinking token 会继续推送，前端一直「思考中」
+                handle.cancel();
+                log.warn("Dify 流式调用超时已强制断开 defectId={} timeoutSeconds={} streamEvents={} "
+                                + "thinkingChars={} answerChars={} timeoutKind={}",
+                        activeDefectId,
+                        difyTimeoutSeconds,
+                        streamEventCount.get(),
+                        fullThinking.length(),
+                        fullAnswer.length(),
+                        describeStreamTimeoutKind(streamEventCount.get(), fullThinking.length(), fullAnswer.length()));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            timedOut.set(true);
+            handle.cancel();
+            errorHolder[0] = "审计线程被中断";
+            errorCodeHolder[0] = HitDefectAuditIssueCode.INTERRUPTED;
+        }
+
+        DifyStreamOutcome outcome = new DifyStreamOutcome();
+        outcome.conversationId = resultConvId[0];
+        String answerText = fullAnswer.toString();
+        String thinkingText = fullThinking.toString();
+        outcome.fullThinking = thinkingText;
+        // 部分模型/工作流只推 thinking、不推 answer：用 thinking 兜底，避免空响应失败
+        if ((answerText == null || answerText.trim().isEmpty())
+                && thinkingText != null && !thinkingText.trim().isEmpty()) {
+            log.warn("Dify 流式仅返回 thinking，无 answer，已用 thinking 兜底落库 defectId={} thinkingChars={}",
+                    activeDefectId, thinkingText.length());
+            outcome.fullAnswer = thinkingText;
+        } else {
+            outcome.fullAnswer = answerText;
+        }
+        // 超时也保留已收到的部分内容，便于后续结构化补全
+        if (timedOut.get() && outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty()) {
+            log.warn("Dify 流式超时但已收到部分内容 defectId={} partialChars={} timeoutSeconds={} "
+                            + "streamEvents={} thinkingChars={} answerChars={} timeoutKind={}",
+                    activeDefectId,
+                    outcome.fullAnswer.length(),
+                    difyTimeoutSeconds,
+                    streamEventCount.get(),
+                    thinkingText != null ? thinkingText.length() : 0,
+                    answerText != null ? answerText.length() : 0,
+                    describeStreamTimeoutKind(streamEventCount.get(),
+                            thinkingText != null ? thinkingText.length() : 0,
+                            answerText != null ? answerText.length() : 0));
+        }
+        outcome.error = errorHolder[0];
+        outcome.errorCode = errorCodeHolder[0];
+        if (outcome.error == null && (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty())) {
+            log.warn("Dify 流式调用完成但无有效 answer defectId={} conversationId={} streamEvents={} "
+                            + "thinkingChars={} answerChars={}",
+                    activeDefectId,
+                    outcome.conversationId,
+                    streamEventCount.get(),
+                    thinkingText != null ? thinkingText.length() : 0,
+                    answerText != null ? answerText.length() : 0);
+            outcome.errorCode = HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE;
+        } else if (outcome.error == null && DifyStreamClient.isWorkflowFailureMessage(outcome.fullAnswer)) {
+            outcome.error = DifyStreamClient.humanizeModelError(outcome.fullAnswer);
+            outcome.fullAnswer = "";
+            outcome.errorCode = HitDefectAuditIssueCode.WORKFLOW_FAILED;
+        }
+        return outcome;
+    }
+
+    /**
+     * Dify 的 node_finished/workflow_finished 是工作流控制事件，不是增量回答。
+     * workflow_finished 可能携带整段最终输出，只有尚未收到内容或能补齐已有前缀时才吸收，
+     * 否则会把相同 JSON 再拼一遍并破坏 requested_methods 的结构化解析。
+     */
+    static String selectVisibleAnswerChunk(String eventType, String answer, String message,
+                                           String accumulatedAnswer) {
+        String normalizedEventType = eventType == null
+                ? "" : eventType.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean workflowFinished = "workflow_finished".equals(normalizedEventType);
+        if (DifyStreamClient.isWorkflowControlEvent(normalizedEventType)) {
+            if (!workflowFinished || !isVisibleModelText(answer)) {
+                return null;
+            }
+            return appendOnlyTerminalSuffix(accumulatedAnswer, answer);
+        }
+        if (isVisibleModelText(answer)) {
+            return answer;
+        }
+        if (isVisibleModelText(message) && !DifyStreamClient.isWorkflowFailureMessage(message)) {
+            return message;
+        }
+        return null;
+    }
+
+    private static String appendOnlyTerminalSuffix(String accumulatedAnswer, String terminalAnswer) {
+        String accumulated = accumulatedAnswer != null ? accumulatedAnswer : "";
+        if (accumulated.trim().isEmpty()) {
+            return terminalAnswer;
+        }
+        if (accumulated.equals(terminalAnswer) || accumulated.contains(terminalAnswer)) {
+            return null;
+        }
+        if (terminalAnswer.startsWith(accumulated)) {
+            String suffix = terminalAnswer.substring(accumulated.length());
+            return suffix.isEmpty() ? null : suffix;
+        }
+        // 与已流出的正文不连续的 terminal output 很可能是工作流节点状态或重复封装，不能污染正文。
+        return null;
+    }
+
+    private static boolean isVisibleModelText(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        return !DifyStreamClient.isWorkflowControlEvent(text.trim().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private static String mergeStreamText(String base, String extra) {
+        if (extra == null || extra.isEmpty()) {
+            return base;
+        }
+        if (base == null || base.isEmpty()) {
+            return extra;
+        }
+        return base + extra;
+    }
+
+    /**
+     * 同一 conversation 再发一轮短提示，强制模型只输出 JSON 结论。
+     */
+    private StructuredRepairResult tryStructuredRepair(
+            DifyStreamClient difyClient,
+            Map<String, Object> inputs,
+            String difyUserId,
+            String conversationId,
+            AiChatSession chatSession,
+            Long defectId,
+            HitDefectAuditModelSnapshot modelSnapshot,
+            HitDefectAuditProgressReporter reporter,
+            int defectIndex,
+            int defectTotal,
+            int difyCallsSoFar) {
+        StructuredRepairResult result = new StructuredRepairResult();
+        result.difyCalls = difyCallsSoFar;
+        result.conversationId = conversationId;
+        if (!structuredRepairEnabled || reporter.isCancelled()) {
+            return result;
+        }
+        String repairPrompt = auditPromptBuilder.buildStructuredRepairPrompt();
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "dify");
+        reporter.onStreamThinkingStart(defectId);
+        if (difyClient == null) {
+            inputs.put(INPUT_KEY_CONTEXT_MODE, "REPAIR");
+            inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
+        }
+        aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                "[漏洞#" + defectId + "][结构化补全] " + repairPrompt, null, modelSnapshot);
+        reporter.onPromptSent(defectId, repairPrompt);
+
+        long t0 = System.currentTimeMillis();
+        DifyStreamOutcome outcome = invokeLlmStream(difyClient,
+                chatSession != null ? chatSession.getProjectId() : null,
+                repairPrompt, inputs, difyUserId,
+                conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+        result.difyCalls = difyCallsSoFar + 1;
+        if (outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
+            result.conversationId = outcome.conversationId;
+            aiChatSessionService.persistConversationId(chatSession, outcome.conversationId);
+        }
+        reporter.onStreamMessageComplete(defectId);
+        log.info("漏洞 AI 结构化补全 defectId={} difyMs={} ok={} answerChars={}",
+                defectId, System.currentTimeMillis() - t0,
+                outcome.error == null && outcome.fullAnswer != null,
+                outcome.fullAnswer != null ? outcome.fullAnswer.length() : 0);
+
+        if (outcome.error != null) {
+            log.warn("结构化补全失败 defectId={} error={}", defectId, outcome.error);
+            return result;
+        }
+        if (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
+            return result;
+        }
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+        String thinkingToSave = outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                ? outcome.fullThinking
+                : null;
+        aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
+        if (parsed.hasStructuredConclusion() || parsed.hasFinalConclusion()) {
+            result.fullAnswer = outcome.fullAnswer;
+            result.parsed = parsed;
+        } else {
+            log.warn("结构化补全仍无可用结论 defectId={} preview={}",
+                    defectId, AiAuditAnswerParser.previewForLog(outcome.fullAnswer, 200));
+        }
+        return result;
+    }
+
+    private static final class StructuredRepairResult {
+        int difyCalls;
+        String conversationId;
+        String fullAnswer;
+        AiAuditAnswerParser.ParsedAiAnswer parsed;
+    }
+
+    private Map<String, Object> toDefectMap(VulnerabilityDTO vulnerability) {
+        Map<String, Object> defect = new HashMap<>();
+        defect.put("id", vulnerability.getId());
+        defect.put("projectId", vulnerability.getProjectId());
+        defect.put("severity", vulnerability.getSeverity() != null ? vulnerability.getSeverity().toUpperCase() : "");
+        defect.put("ruleName", vulnerability.getDescription());
+        defect.put("name", vulnerability.getName());
+        defect.put("ruleType", vulnerability.getType());
+        defect.put("methodName", vulnerability.getMethodName() != null ? vulnerability.getMethodName() : "");
+        defect.put("className", vulnerability.getFile());
+        defect.put("lineNumber", vulnerability.getLine() != null ? vulnerability.getLine() : "");
+        defect.put("status", vulnerability.getStatus());
+        defect.put("file", vulnerability.getFile());
+        defect.put("recommendation", vulnerability.getRecommendation());
+        defect.put("sourceLink", vulnerability.getSourceLink());
+        defect.put("slink", vulnerability.getSlink());
+        defect.put("callGraph", vulnerability.getCallGraph());
+        defect.put("hit", vulnerability.getHit());
+        return defect;
+    }
+
+    /**
+     * 解析本次审计目标命中的技能集（失败开放：异常按空技能集继续，不阻断审计）。
+     */
+    private List<ResolvedSkill> resolveSkills(Long projectId, VulnerabilityDTO vuln) {
+        if (auditSkillRegistry == null || skillPromptComposer == null) {
+            return Collections.emptyList();
+        }
+        try {
+            String language = null;
+            ProjectConfigDTO projectConfig = projectConfigService != null
+                    ? projectConfigService.getProjectConfigByProjectId(projectId)
+                    : null;
+            if (projectConfig != null) {
+                language = projectConfig.getLanguage();
+            }
+            String defectType = isScaVulnerability(vuln)
+                    ? ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE
+                    : vuln.getType();
+            List<ResolvedSkill> skills = auditSkillRegistry.resolve(
+                    SkillResolutionInput.of(projectId, language, defectType));
+            if (!skills.isEmpty()) {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.SKILL_RESOLVED, AiAuditLogEventType.STATUS_RUNNING)
+                        .projectId(projectId)
+                        .defectId(vuln.getId())
+                        .detail("skillIds", skills.stream()
+                                .map(ResolvedSkill::getId).collect(Collectors.toList())));
+                log.info("审计技能命中 projectId={} defectId={} skills={}",
+                        projectId, vuln.getId(),
+                        skills.stream().map(ResolvedSkill::getId).collect(Collectors.toList()));
+            }
+            return skills;
+        } catch (Exception e) {
+            log.warn("审计技能解析失败，按空技能集继续 projectId={} defectId={}: {}",
+                    projectId, vuln.getId(), e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /**
+     * 执行命中技能的 pre_audit 钩子脚本（Python），成功则将 hints/data 回填到技能结果，
+     * 随技能段注入首轮 prompt；失败/超时跳过（失败开放，不阻断审计）。每技能只执行第一个钩子。
+     */
+    private void runPreAuditScripts(List<ResolvedSkill> skills, Long projectId, Long defectId,
+                                    String defectType, String slink, String stack, String codeBlocks) {
+        if (skillScriptRunner == null || skills == null || skills.isEmpty()) {
+            return;
+        }
+        List<Object[]> hooks = new ArrayList<>();
+        for (ResolvedSkill skill : skills) {
+            SkillManifest manifest = skill.getManifest();
+            if (manifest == null || !manifest.hasScripts()) {
+                continue;
+            }
+            for (SkillScriptDecl script : manifest.getScripts()) {
+                if (script.isPreAuditHook()) {
+                    hooks.add(new Object[]{skill, script});
+                    break;
+                }
+            }
+        }
+        if (hooks.isEmpty()) {
+            return;
+        }
+        String language = null;
+        try {
+            ProjectConfigDTO projectConfig = projectConfigService != null
+                    ? projectConfigService.getProjectConfigByProjectId(projectId)
+                    : null;
+            if (projectConfig != null) {
+                language = projectConfig.getLanguage();
+            }
+        } catch (Exception ignored) {
+            // 语言缺失不阻断脚本执行
+        }
+        for (Object[] hook : hooks) {
+            ResolvedSkill skill = (ResolvedSkill) hook[0];
+            SkillScriptDecl script = (SkillScriptDecl) hook[1];
+            SkillManifest manifest = skill.getManifest();
+            Map<String, Object> input = new LinkedHashMap<>();
+            input.put("skillId", manifest.getId());
+            input.put("script", script.getName());
+            input.put("hook", SkillScriptDecl.HOOK_PRE_AUDIT);
+            input.put("projectId", projectId);
+            input.put("defectId", defectId);
+            input.put("defectType", defectType);
+            input.put("language", language);
+            input.put("slink", capScriptField(slink));
+            input.put("stack", capScriptField(stack));
+            input.put("codeBlocks", capScriptField(codeBlocks));
+            try {
+                SkillScriptOutcome outcome = skillScriptRunner.run(manifest, script, input);
+                if (outcome.isSuccess()) {
+                    skill.setScriptName(script.getName());
+                    skill.setScriptHints(outcome.getHints());
+                    skill.setScriptDataJson(outcome.getDataJson());
+                    log.info("技能脚本增强完成 skill={} script={} defectId={} hints={} durationMs={}",
+                            manifest.getId(), script.getName(), defectId,
+                            outcome.getHints().size(), outcome.getDurationMs());
+                } else {
+                    log.warn("技能脚本增强失败（已跳过）skill={} script={} defectId={} reason={} stderr={}",
+                            manifest.getId(), script.getName(), defectId,
+                            outcome.getMessage(), outcome.getStderrPreview());
+                }
+            } catch (Exception e) {
+                log.warn("技能脚本增强异常（已跳过）skill={} script={} defectId={}: {}",
+                        manifest.getId(), script.getName(), defectId, e.getMessage());
+            }
+        }
+    }
+
+    private String capScriptField(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= skillScriptContextMaxChars ? value
+                : value.substring(0, skillScriptContextMaxChars) + "...(truncated)";
+    }
+
+    /**
+     * 仅首轮 prompt 注入技能段；技能集为空时原样返回，保证与技能框架引入前逐字节一致。
+     */
+    private String appendSkillSection(String prompt, List<ResolvedSkill> skills) {
+        String section = skillPromptComposer != null ? skillPromptComposer.compose(skills) : "";
+        if (section == null || section.isEmpty()) {
+            return prompt;
+        }
+        return prompt + section;
+    }
+
+    /**
+     * 技能集非空时发送 skill_manifest；为空时不发送该 input，与现状一致
+     * （未在 Dify DSL 声明的 inputs 会被 Dify 静默忽略，阶段三主干槽化后再显式声明）。
+     */
+    private void applySkillManifestInput(Map<String, Object> inputs, List<ResolvedSkill> skills) {
+        if (inputs == null || skillPromptComposer == null || skills == null || skills.isEmpty()) {
+            return;
+        }
+        String manifestJson = skillPromptComposer.buildManifestJson(skills);
+        if (manifestJson != null && !manifestJson.isEmpty()) {
+            inputs.put(INPUT_KEY_SKILL_MANIFEST, manifestJson);
+        }
+    }
+
+    private Map<String, Object> buildChatInputs(String scene, HitDefectAuditModelSnapshot modelSnapshot) {
+        Map<String, Object> inputs = new HashMap<>();
+        String model = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
+        if ("rag_chat".equals(scene)) {
+            model = modelSnapshot != null ? modelSnapshot.getLlmModelRag() : null;
+        }
+        if (!StringUtils.hasText(model)) {
+            model = readEnabledEnv("DIFY_LLM_MODEL_AUDIT");
+            if ("rag_chat".equals(scene)) {
+                model = readEnabledEnv("DIFY_LLM_MODEL_RAG");
+            }
+        }
+        if (model != null && !model.isEmpty()) {
+            inputs.put(INPUT_KEY_LLM_MODEL, model);
+        }
+        if (modelSnapshot != null) {
+            if (StringUtils.hasText(modelSnapshot.getLlmModelAuditProvider())) {
+                inputs.put(INPUT_KEY_LLM_MODEL_PROVIDER, modelSnapshot.getLlmModelAuditProvider().trim());
+            }
+            if (StringUtils.hasText(modelSnapshot.getLlmModelAuditProviderBinding())) {
+                inputs.put(INPUT_KEY_LLM_MODEL_BINDING, modelSnapshot.getLlmModelAuditProviderBinding().trim());
+            }
+        }
+        return inputs;
+    }
+
+    private AuditSupplementSession registerSupplementSessionIfNeeded(Long projectId,
+                                                                     Long defectId,
+                                                                     Long systemId,
+                                                                     VulnerabilityAuditPath path,
+                                                                     CallChainAuditContext ctx,
+                                                                     ProjectArchiveSession archiveSession,
+                                                                     Map<String, Object> inputs) {
+        if (!supplementInDifyPolicy.isEnabled(projectId)) {
+            return null;
+        }
+        AuditSupplementSession session = auditSupplementRuntimeStore.register(
+                projectId, defectId, systemId, pathId(path), pathKeyHash(path), ctx, archiveSession);
+        if (inputs != null) {
+            // 只发送 Dify 工作流 DSL 声明过的输入变量；project/defect/path 上下文
+            // 由 audit_token 绑定在服务端还原，多余 inputs 会被 Dify 静默忽略
+            inputs.put(INPUT_KEY_AUDIT_TOKEN, session.getTokenId());
+        }
+        log.info("AI 审计补码旁路已启用 projectId={} defectId={} pathId={} tokenExp={}",
+                projectId, defectId, pathId(path), session.getExpiresAtEpochMs());
+        return session;
+    }
+
+    private void removeSupplementSession(AuditSupplementSession session) {
+        if (session == null || session.getTokenId() == null) {
+            return;
+        }
+        auditSupplementRuntimeStore.remove(session.getTokenId());
+    }
+
+    private HitDefectAuditModelSnapshot resolveModelSnapshot(HitDefectAuditOptions options) {
+        HitDefectAuditModelSnapshot provided = options.getModelSnapshot();
+        return HitDefectAuditModelSnapshot.builder()
+                .llmModelAudit(firstNonBlank(
+                        provided != null ? provided.getLlmModelAudit() : null,
+                        readEnabledEnv("DIFY_LLM_MODEL_AUDIT")))
+                .llmModelAuditProvider(provided != null ? provided.getLlmModelAuditProvider() : null)
+                .llmModelAuditProviderBinding(firstNonBlank(
+                        provided != null ? provided.getLlmModelAuditProviderBinding() : null,
+                        sharedProviderBindingSafe()))
+                .llmModelRag(firstNonBlank(
+                        provided != null ? provided.getLlmModelRag() : null,
+                        readEnabledEnv("DIFY_LLM_MODEL_RAG")))
+                .llmModelRagProvider(provided != null ? provided.getLlmModelRagProvider() : null)
+                .build();
+    }
+
+    /** 当前共享 Provider 绑定指纹（SHARED 单凭据身份，供 snapshot 一次性写入；不可用返回 null）。 */
+    private String sharedProviderBindingSafe() {
+        try {
+            return skillEngineInvoker != null ? skillEngineInvoker.sharedProviderBinding() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** SKILL 路径：将 Resolver 解析出的生效模型名写回快照（§7.3，随消息 modelSnapshotJson 落库）。 */
+    private HitDefectAuditModelSnapshot applySkillEngineSnapshot(Long projectId,
+                                                                 HitDefectAuditModelSnapshot snapshot,
+                                                                 Map<String, Object> inputs) {
+        if (snapshot == null || inputs == null) {
+            return snapshot;
+        }
+        try {
+            Object modelObj = inputs.get(INPUT_KEY_LLM_MODEL);
+            String snapshotModel = modelObj != null ? String.valueOf(modelObj) : null;
+            Object providerObj = inputs.get(INPUT_KEY_LLM_MODEL_PROVIDER);
+            Object bindingObj = inputs.get(INPUT_KEY_LLM_MODEL_BINDING);
+            String effective = skillEngineInvoker.resolveEffectiveModelName(snapshotModel,
+                    providerObj != null ? String.valueOf(providerObj) : null,
+                    bindingObj != null ? String.valueOf(bindingObj) : null);
+            if (!StringUtils.hasText(effective)) {
+                return snapshot;
+            }
+            return snapshot.toBuilder().llmModelAudit(effective).build();
+        } catch (Exception e) {
+            log.warn("SKILL 快照生效模型写回失败（按原快照继续）: {}", e.getMessage());
+            return snapshot;
+        }
+    }
+
+    /** SKILL 上下文元数据（§5.5：mode/version/hash/方法数，随 user 消息持久化）。 */
+    private String buildContextMetadata(String mode, int version, String prompt, int methodCount) {
+        try {
+            com.alibaba.fastjson2.JSONObject meta = new com.alibaba.fastjson2.JSONObject();
+            meta.put("mode", mode);
+            meta.put("contextVersion", version);
+            meta.put("contextHash", "sha256:" + com.codeaudit.code_audit_backend.audit.ai.engine
+                    .SharedModelConfigStore.sha256(prompt != null ? prompt : ""));
+            meta.put("methodIdsCount", methodCount);
+            meta.put("checkpoint", false);
+            return meta.toJSONString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Set<Long> normalizeDefectIds(List<Long> defectIds) {
+        if (defectIds == null || defectIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return defectIds.stream()
+                .filter(Objects::nonNull)
+                .filter(id -> id > 0)
+                .collect(Collectors.toCollection(HashSet::new));
+    }
+
+    private String readEnvValue(String key, String defaultValue) {
+        EnvVariable env = envVariableRepository.findByVarName(key).orElse(null);
+        if (env != null && env.isEnabled() && env.getVarValue() != null && !env.getVarValue().trim().isEmpty()) {
+            return env.getVarValue().trim();
+        }
+        return defaultValue;
+    }
+
+    private String readEnabledEnv(String key) {
+        EnvVariable var = envVariableRepository.findByVarName(key).orElse(null);
+        if (var == null || !var.isEnabled() || var.getVarValue() == null) {
+            return "";
+        }
+        return var.getVarValue().trim();
+    }
+
+    private String firstNonBlank(String... values) {
+        if (values == null) {
+            return "";
+        }
+        for (String value : values) {
+            if (StringUtils.hasText(value)) {
+                return value.trim();
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 超时诊断：区分「完全无 SSE」与「有流式但未完成」。
+     */
+    static String describeStreamTimeoutKind(int streamEvents, int thinkingChars, int answerChars) {
+        if (streamEvents <= 0) {
+            return "完全无SSE事件";
+        }
+        if (thinkingChars > 0 && answerChars <= 0) {
+            return "仅有thinking无answer";
+        }
+        if (thinkingChars <= 0 && answerChars <= 0) {
+            return "有SSE事件但无可见内容";
+        }
+        return "有部分输出但未完成";
+    }
+
+    private static final class DifyStreamOutcome {
+        String conversationId;
+        String fullAnswer;
+        String fullThinking;
+        String error;
+        String errorCode;
+    }
+
+    private static final class AuditTarget {
+        private final VulnerabilityDTO vulnerability;
+        private final VulnerabilityAuditPath path;
+        private final int pathCount;
+
+        private AuditTarget(VulnerabilityDTO vulnerability, VulnerabilityAuditPath path, int pathCount) {
+            this.vulnerability = vulnerability;
+            this.path = path;
+            this.pathCount = pathCount;
+        }
+
+        VulnerabilityDTO getVulnerability() {
+            return vulnerability;
+        }
+
+        VulnerabilityAuditPath getPath() {
+            return path;
+        }
+
+        int getPathCount() {
+            return pathCount;
+        }
+    }
+
+    private static final class AuditOneResult {
+        final boolean skipped;
+        final boolean failed;
+        final String skipCode;
+        final String skipMessage;
+        final String errorCode;
+        final String errorMessage;
+        final int difyCalls;
+        final String sendMode;
+        final String sendReason;
+        final Integer segmentBatches;
+        final Integer frameCount;
+        final Integer totalCodeChars;
+
+        private AuditOneResult(boolean skipped, boolean failed,
+                               String skipCode, String skipMessage,
+                               String errorCode, String errorMessage,
+                               int difyCalls,
+                               String sendMode, String sendReason,
+                               Integer segmentBatches, Integer frameCount, Integer totalCodeChars) {
+            this.skipped = skipped;
+            this.failed = failed;
+            this.skipCode = skipCode;
+            this.skipMessage = skipMessage;
+            this.errorCode = errorCode;
+            this.errorMessage = errorMessage;
+            this.difyCalls = difyCalls;
+            this.sendMode = sendMode;
+            this.sendReason = sendReason;
+            this.segmentBatches = segmentBatches;
+            this.frameCount = frameCount;
+            this.totalCodeChars = totalCodeChars;
+        }
+
+        static AuditOneResult skipped(String code, String message) {
+            return new AuditOneResult(true, false, code, message, null, null, 0, null, null, null, null, null);
+        }
+
+        static AuditOneResult failed(String code, String message) {
+            return new AuditOneResult(false, true, null, null, code, message, 0, null, null, null, null, null);
+        }
+
+        static AuditOneResult ok(int difyCalls) {
+            return new AuditOneResult(false, false, null, null, null, null, difyCalls, null, null, null, null, null);
+        }
+
+        AuditOneResult withSendMeta(CallChainSendPlan plan) {
+            if (plan == null) {
+                return this;
+            }
+            return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, difyCalls,
+                    plan.getMode() != null ? plan.getMode().name() : null,
+                    plan.getReason(),
+                    plan.batchCount(),
+                    plan.getFrameCount(),
+                    plan.getTotalCodeChars());
+        }
+
+        AuditOneResult withDifyCalls(int calls) {
+            return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, calls,
+                    sendMode, sendReason, segmentBatches, frameCount, totalCodeChars);
+        }
+    }
+}

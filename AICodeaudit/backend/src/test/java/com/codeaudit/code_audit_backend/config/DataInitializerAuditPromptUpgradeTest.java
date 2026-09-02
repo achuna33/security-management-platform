@@ -1,0 +1,41 @@
+package com.codeaudit.code_audit_backend.config;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 验证 Audit_prompt 自动升级：含严格 JSON 但缺反思/补码优先标记时应升级。
+ */
+class DataInitializerAuditPromptUpgradeTest {
+
+    @Test
+    void shouldUpgrade_whenStrictJsonWithoutReflectionMarker() {
+        String oldTemplate = "prefix\n"
+                + AuditPromptDefaults.STRICT_JSON_CONTRACT_MARKER + "\n"
+                + AuditPromptDefaults.TAINT_TRIAD_MARKER + "\n"
+                + "suffix";
+        assertTrue(AuditPromptUpgradePolicy.shouldUpgrade(oldTemplate));
+    }
+
+    @Test
+    void shouldNotUpgrade_whenCurrentDefaultTemplate() {
+        assertFalse(AuditPromptUpgradePolicy.shouldUpgrade(AuditPromptDefaults.DEFAULT_TEMPLATE));
+    }
+
+    @Test
+    void shouldUpgrade_whenReflectionMarkerWithoutClarityPhrase() {
+        String oldReflection = AuditPromptDefaults.DEFAULT_TEMPLATE.replace(
+                "先问：是否需要更多方法代码", "补码决策");
+        assertTrue(AuditPromptUpgradePolicy.shouldUpgrade(oldReflection));
+    }
+
+    @Test
+    void shouldNotUpgrade_whenCustomTemplateWithEvidenceOnly() {
+        String custom = "My custom audit prompt\n"
+                + AuditPromptDefaults.EVIDENCE_AWARE_MARKER + "\n"
+                + "User written rules without builtin markers";
+        assertFalse(AuditPromptUpgradePolicy.shouldUpgrade(custom));
+    }
+}

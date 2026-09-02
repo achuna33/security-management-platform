@@ -1,0 +1,20 @@
+id: lang-php-rules
+name: PHP 审计增强规则
+version: 1.0.0
+tier: PROMPT
+description: PHP 语言专项 Sink/过滤识别增强，覆盖动态执行、文件包含与弱类型陷阱
+enabledByDefault: true
+order: 100
+triggers:
+  languages: [php]
+promptSection: |
+  PHP 专项审计增强规则（用于更准确地识别 Sink 与有效过滤，不放宽结论纪律）：
+  - SQL 注入 Sink：mysqli_query/mysql_query/oci_execute 与字符串拼接、PDO::query 拼接；
+    有效过滤：PDO 预处理（prepare + bindParam/execute 参数数组）、intval 强转、驱动级白名单映射。
+  - 动态执行 Sink：eval、assert（php7 前可执行字符串）、preg_replace /e 修饰符、create_function、call_user_func* 参数可控、反引号执行；
+    有效过滤：回调名白名单（in_array 严格模式）、禁用动态构造。
+  - 文件包含/上传：include/require 变量路径、move_uploaded_file + 未校验扩展名、file_get_contents/readfile 变量路径；
+    有效过滤：basename 去目录 + 扩展名白名单、is_uploaded_file 校验、pathinfo 校验。
+  - 反序列化：unserialize 参数可控（重点甄别 POP 链可达类）；有效过滤：allowed_classes 限制、签名校验。
+  - 弱类型陷阱：== 宽松比较绕过（0e/magic hash）、intval 截断；过滤判断必须基于严格语义（=== / strict 参数）。
+  - 过滤识别通则：addslashes/htmlspecialchars 对 SQL/命令场景不算有效过滤；GPC/魔术引号不可依赖。

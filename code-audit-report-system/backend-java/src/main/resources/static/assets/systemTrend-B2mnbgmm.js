@@ -1,0 +1,1 @@
+function s(n,t){if(n.systemCounts&&t in n.systemCounts)return Number(n.systemCounts[t])||0;const o=n[t];return typeof o=="number"?o:0}function u(n,t){const o={month:n.month};return t.forEach(r=>{o[r]=s(n,r)}),o}export{u as f,s as g};

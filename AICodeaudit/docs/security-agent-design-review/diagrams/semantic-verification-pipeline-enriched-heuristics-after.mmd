@@ -1,0 +1,8 @@
+flowchart LR
+    Source["Source files"] --> AST["Local AST extraction"]
+    AST --> Pattern["Framework-specific patterns"]
+    Pattern --> Candidate["Higher-quality candidate"]
+    Candidate --> Reviewer["Optional AI review"]
+    Reviewer --> Finding["Finding"]
+    Finding --> Limit["No cross-process proof"]
+

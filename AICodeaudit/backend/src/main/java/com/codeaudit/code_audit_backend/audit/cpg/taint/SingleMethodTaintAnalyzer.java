@@ -1,0 +1,401 @@
+package com.codeaudit.code_audit_backend.audit.cpg.taint;
+
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+import java.util.regex.Matcher;
+
+/** Performs a conservative Source -> local Sink check for a zero-edge path. */
+public final class SingleMethodTaintAnalyzer {
+
+    private SingleMethodTaintAnalyzer() {
+    }
+
+    public static Result analyze(CodeParser.ParseResult parseResult,
+                                 String fullCode,
+                                 String methodEntry,
+                                 TaintSinkSpec sinkSpec) {
+        if (parseResult == null || sinkSpec == null || !sinkSpec.hasSinkPattern()) {
+            return Result.inconclusive("缺少单方法 Sink 规则或方法解析结果");
+        }
+        CodeParser.MethodInfo method = findMethod(parseResult, methodEntry);
+        if (method == null) {
+            return Result.inconclusive("零边 Sink 对应的方法体未解析: " + methodEntry);
+        }
+
+        DefaultCodeParser parser = new DefaultCodeParser();
+        Map<String, String> tainted = new HashMap<String, String>();
+        Map<String, String> webSources = fullCode != null
+                ? parser.collectWebInputTaintSources(method, fullCode)
+                : Collections.<String, String>emptyMap();
+        tainted.putAll(webSources);
+        boolean assumedSource = false;
+        if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
+            for (CodeParser.ParameterInfo parameter : method.getParameters()) {
+                if (isRequestType(parameter.getType())) {
+                    tainted.put(parameter.getName(), parameter.getType());
+                }
+            }
+        }
+        if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
+            for (CodeParser.ParameterInfo parameter : method.getParameters()) {
+                tainted.put(parameter.getName(), parameter.getType());
+            }
+            assumedSource = true;
+        }
+        if (tainted.isEmpty()) {
+            return Result.notReachable("方法内未发现可识别的 Source");
+        }
+
+        List<CodeParser.DataFlowRelation> relations = fullCode != null
+                ? parser.analyzeDataFlow(method, fullCode)
+                : parser.analyzeDataFlow(method);
+        Set<String> taintedMethods = new HashSet<String>();
+        Set<String> cleanValues = new HashSet<String>();
+        Set<Integer> sinkIndices = new LinkedHashSet<Integer>();
+        Set<Integer> dangerous = sinkSpec.dangerousArgumentIndices(sinkSpec.getSinkLogicalId());
+        Map<String, String> receiverTypes = collectReceiverTypes(method);
+        boolean sinkFound = false;
+        boolean sanitizerFound = false;
+        boolean incomplete = false;
+        Integer sinkLine = null;
+        Pattern sanitizer = compile(sinkSpec.getSanitizerPattern());
+
+        for (int pass = 0; pass < Math.max(2, relations.size() + 1); pass++) {
+            boolean changed = false;
+            for (CodeParser.DataFlowRelation relation : relations) {
+                String source = clean(relation.getSourceVariable());
+                String target = clean(relation.getTargetVariable());
+                boolean sourceTainted = isTainted(source, tainted, taintedMethods)
+                        && !cleanValues.contains(source);
+                boolean targetIsMethod = relation.getTargetVariable() != null
+                        && relation.getTargetVariable().contains("[method]");
+                boolean targetIsSink = targetIsMethod
+                        && matchesSink(target, sinkSpec.getSinkPattern(), receiverTypes);
+                if (targetIsSink) {
+                    sinkFound = true;
+                    if (sinkLine == null && relation.getLine() > 0) {
+                        int resolvedLine = fullCode != null
+                                ? Math.max(method.getStartLine(), relation.getLine() - 1)
+                                : relation.getLine();
+                        sinkLine = Integer.valueOf(resolvedLine);
+                    }
+                    if (relation.getArgIndex() < 0 && sourceTainted) {
+                        if (dangerous.contains(Integer.valueOf(TaintSinkSpec.RECEIVER_INDEX))) {
+                            sinkIndices.add(Integer.valueOf(TaintSinkSpec.RECEIVER_INDEX));
+                        } else {
+                            incomplete = true;
+                        }
+                    } else if (sourceTainted
+                            && !isDefinitelyCleanAtSink(source, method, relation.getLine(), sanitizer)) {
+                        sinkIndices.add(Integer.valueOf(relation.getArgIndex()));
+                    }
+                }
+                if (sanitizer != null && targetIsMethod && sanitizer.matcher(target).find()) {
+                    sanitizerFound = sourceTainted || sanitizerFound;
+                    if (sourceTainted) {
+                        cleanValues.add(target);
+                    }
+                    continue;
+                }
+                if (!sourceTainted) {
+                    continue;
+                }
+                if (targetIsMethod) {
+                    changed |= taintedMethods.add(target);
+                } else {
+                    String targetName = variableName(target);
+                    if (!targetName.isEmpty()) {
+                        changed |= tainted.put(targetName, "<derived>") == null;
+                    }
+                }
+            }
+            if (!changed) {
+                break;
+            }
+        }
+
+        if (!sinkFound) {
+            return assumedSource
+                    ? Result.inconclusive("方法内未匹配到规则 Sink，且 Source 使用了全参数回退")
+                    : Result.notReachable("方法内未匹配到规则 Sink");
+        }
+        if (dangerous.isEmpty()) {
+            return Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位");
+        }
+        boolean hit = false;
+        for (Integer index : sinkIndices) {
+            if (dangerous.contains(index)) {
+                hit = true;
+                break;
+            }
+        }
+        if (sanitizerFound && !hit) {
+            return Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine);
+        }
+        if (!hit) {
+            return Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine);
+        }
+        if (assumedSource || incomplete) {
+            return Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine);
+        }
+        return Result.proven("Source 已到达本方法 Sink 危险参数槽位", sinkLine);
+    }
+
+    private static CodeParser.MethodInfo findMethod(CodeParser.ParseResult parseResult, String methodEntry) {
+        if (parseResult.getMethods() == null) {
+            return null;
+        }
+        String base = methodEntry != null ? methodEntry : "";
+        int open = base.indexOf('(');
+        if (open >= 0) {
+            base = base.substring(0, open);
+        }
+        int dot = base.lastIndexOf('.');
+        String name = dot >= 0 ? base.substring(dot + 1) : base;
+        for (CodeParser.MethodInfo method : parseResult.getMethods()) {
+            if (name.equals(method.getName()) || base.equals(parseResult.getClassName() + "." + method.getName())) {
+                return method;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isRequestType(String type) {
+        if (type == null) {
+            return false;
+        }
+        String value = type.toLowerCase();
+        return value.contains("request") || value.contains("webinput");
+    }
+
+    private static boolean isTainted(String value,
+                                     Map<String, String> tainted,
+                                     Set<String> taintedMethods) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        if (taintedMethods.contains(value)) {
+            return true;
+        }
+        String variable = variableName(value);
+        if (tainted.containsKey(variable)) {
+            return true;
+        }
+        for (String key : tainted.keySet()) {
+            if (value.matches(".*\\b" + Pattern.quote(key) + "\\b.*")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String variableName(String value) {
+        if (value == null) {
+            return "";
+        }
+        String text = value.replace("[method]", "").trim();
+        int space = text.lastIndexOf(' ');
+        if (space >= 0 && space + 1 < text.length()) {
+            text = text.substring(space + 1);
+        }
+        int dot = text.indexOf('.');
+        if (dot > 0 && text.indexOf('(') < 0) {
+            return text.substring(0, dot);
+        }
+        return text.replaceAll("[^A-Za-z0-9_$].*$", "");
+    }
+
+    private static String clean(String value) {
+        return value != null ? value.replace("[method]", "").trim() : "";
+    }
+
+    private static Pattern compile(String regex) {
+        if (regex == null || regex.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Pattern.compile(regex);
+        } catch (PatternSyntaxException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean matchesSink(String target,
+                                       String pattern,
+                                       Map<String, String> receiverTypes) {
+        if (target == null || pattern == null || pattern.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            if (Pattern.compile(pattern).matcher(target).find()) {
+                return true;
+            }
+        } catch (PatternSyntaxException ignored) {
+            return false;
+        }
+        String methodName = target;
+        int open = methodName.lastIndexOf('(');
+        if (open >= 0) {
+            methodName = methodName.substring(0, open);
+        }
+        int dot = methodName.lastIndexOf('.');
+        String owner = dot >= 0 ? methodName.substring(0, dot) : "";
+        methodName = dot >= 0 ? methodName.substring(dot + 1) : methodName;
+        if (!pattern.contains("." + methodName) && !pattern.contains("\\." + methodName)) {
+            return false;
+        }
+        String receiver = owner;
+        int ownerDot = receiver.lastIndexOf('.');
+        if (ownerDot >= 0) {
+            receiver = receiver.substring(ownerDot + 1);
+        }
+        int call = receiver.indexOf('(');
+        if (call >= 0) {
+            receiver = owner;
+        }
+        String declaredType = receiverTypes.get(receiver);
+        if (declaredType != null) {
+            return containsType(pattern, declaredType);
+        }
+        for (String type : receiverTypes.values()) {
+            if (owner.contains(simpleType(type)) && containsType(pattern, type)) {
+                return true;
+            }
+        }
+        return containsAnyPatternOwner(owner, pattern);
+    }
+
+    private static Map<String, String> collectReceiverTypes(CodeParser.MethodInfo method) {
+        Map<String, String> types = new HashMap<String, String>();
+        if (method.getParameters() != null) {
+            for (CodeParser.ParameterInfo parameter : method.getParameters()) {
+                types.put(parameter.getName(), parameter.getType());
+            }
+        }
+        String block = method.getMethodBlock();
+        if (block == null) {
+            return types;
+        }
+        Pattern declaration = Pattern.compile(
+                "(?:^|[;{}])\\s*([A-Za-z_$][A-Za-z0-9_$.]*(?:<[^;=]+>)?)\\s+"
+                        + "([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?:=|;)", Pattern.MULTILINE);
+        Matcher matcher = declaration.matcher(block);
+        while (matcher.find()) {
+            types.put(matcher.group(2), matcher.group(1));
+        }
+        return types;
+    }
+
+    private static boolean containsType(String pattern, String type) {
+        String simple = simpleType(type);
+        return pattern.contains(simple) || pattern.contains(simple.replace("$", "\\$"));
+    }
+
+    private static String simpleType(String type) {
+        if (type == null) {
+            return "";
+        }
+        String normalized = type.replaceAll("<.*>", "").trim();
+        int dot = normalized.lastIndexOf('.');
+        return dot >= 0 ? normalized.substring(dot + 1) : normalized;
+    }
+
+    private static boolean containsAnyPatternOwner(String owner, String pattern) {
+        if (owner == null || owner.isEmpty()) {
+            return false;
+        }
+        Matcher types = Pattern.compile("[A-Z][A-Za-z0-9_$]+").matcher(owner);
+        while (types.find()) {
+            if (pattern.contains(types.group())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDefinitelyCleanAtSink(String source,
+                                                   CodeParser.MethodInfo method,
+                                                   int sinkLine,
+                                                   Pattern sanitizer) {
+        String variable = variableName(source);
+        String block = method.getMethodBlock();
+        if (variable.isEmpty() || block == null || block.isEmpty()) {
+            return false;
+        }
+        Pattern assignment = Pattern.compile("(?:[A-Za-z_$][A-Za-z0-9_$.<>?]*\\s+)?"
+                + Pattern.quote(variable) + "\\s*=\\s*(.+?);$");
+        String[] lines = block.split("\\r?\\n");
+        int baseLine = Math.max(1, method.getStartLine());
+        String latest = null;
+        for (int i = 0; i < lines.length; i++) {
+            int absoluteLine = baseLine + i;
+            if (sinkLine > 0 && absoluteLine >= sinkLine) {
+                break;
+            }
+            Matcher matcher = assignment.matcher(lines[i].trim());
+            if (matcher.find()) {
+                latest = matcher.group(1).trim();
+            }
+        }
+        if (latest == null) {
+            return false;
+        }
+        if (isLiteralOrConstant(latest)) {
+            return true;
+        }
+        return sanitizer != null && sanitizer.matcher(latest).find();
+    }
+
+    private static boolean isLiteralOrConstant(String expression) {
+        String value = expression != null ? expression.trim() : "";
+        return value.matches("\"(?:\\\\.|[^\"])*\"")
+                || value.matches("'(?:\\\\.|[^'])'")
+                || value.matches("[-+]?\\d+(?:\\.\\d+)?[fFdDlL]?")
+                || "true".equals(value)
+                || "false".equals(value)
+                || "null".equals(value);
+    }
+
+    public static final class Result {
+        private final FindingVerdict verdict;
+        private final String reason;
+        private final Integer sinkLine;
+
+        private Result(FindingVerdict verdict, String reason, Integer sinkLine) {
+            this.verdict = verdict;
+            this.reason = reason;
+            this.sinkLine = sinkLine;
+        }
+
+        public static Result proven(String reason) { return proven(reason, null); }
+        public static Result proven(String reason, Integer line) {
+            return new Result(FindingVerdict.PROVEN, reason, line);
+        }
+        public static Result sanitized(String reason) { return sanitized(reason, null); }
+        public static Result sanitized(String reason, Integer line) {
+            return new Result(FindingVerdict.SANITIZED, reason, line);
+        }
+        public static Result notReachable(String reason) { return notReachable(reason, null); }
+        public static Result notReachable(String reason, Integer line) {
+            return new Result(FindingVerdict.NOT_REACHABLE, reason, line);
+        }
+        public static Result inconclusive(String reason) { return inconclusive(reason, null); }
+        public static Result inconclusive(String reason, Integer line) {
+            return new Result(FindingVerdict.INCONCLUSIVE, reason, line);
+        }
+        public FindingVerdict getVerdict() { return verdict; }
+        public String getReason() { return reason; }
+        public Integer getSinkLine() { return sinkLine; }
+    }
+}

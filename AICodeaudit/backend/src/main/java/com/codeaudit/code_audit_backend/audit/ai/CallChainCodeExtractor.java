@@ -1,0 +1,1148 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.alibaba.fastjson2.JSON;
+import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+import com.codeaudit.code_audit_backend.controller.FileUploadController;
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/**
+ * 从漏洞 call_graph 与项目代码包按序提取多帧方法代码，并按 token 预算分级。
+ */
+@Component
+@Slf4j
+public class CallChainCodeExtractor {
+
+    @Value("${uploadFilePath}")
+    private String uploadFilePath;
+
+    @Value("${ai.audit.max-code-chars:48000}")
+    private int maxCodeChars;
+
+    @Value("${ai.audit.full-code-frame-count:6}")
+    private int fullCodeFrameCount;
+
+    @Value("${ai.audit.code-priority-mode:sink-centric}")
+    private String codePriorityMode;
+
+    @Value("${ai.audit.sink-neighbor-frames:2}")
+    private int sinkNeighborFrames;
+
+    @Value("${ai.audit.max-call-graph-paths:50}")
+    private int maxCallGraphPaths;
+
+    public ProjectArchiveSession openArchiveSession(String fileUuid) {
+        return ProjectArchiveSession.open(uploadFilePath, fileUuid, parser);
+    }
+
+    private final CodeParser parser = new DefaultCodeParser();
+
+    public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability, String fileUuid) {
+        try (ProjectArchiveSession session = openArchiveSession(fileUuid)) {
+            return buildContext(vulnerability, session);
+        }
+    }
+
+    public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability, ProjectArchiveSession session) {
+        return buildContext(vulnerability, session,
+                AuditEvidenceContext.unavailable(
+                        vulnerability != null ? vulnerability.getProofStatus() : null,
+                        "FINDING_EVIDENCE_NOT_LOADED"));
+    }
+
+    public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability,
+                                              ProjectArchiveSession session,
+                                              AuditEvidenceContext evidenceContext) {
+        if (vulnerability == null) {
+            return null;
+        }
+        try {
+            List<CallChainNode> nodes = vulnerability.getCallGraph() != null
+                    && !vulnerability.getCallGraph().trim().isEmpty()
+                    ? parseCallChainNodes(vulnerability.getCallGraph())
+                    : Collections.<CallChainNode>emptyList();
+            List<Map<String, Object>> graphVariants = vulnerability.getCallGraph() != null
+                    && !vulnerability.getCallGraph().trim().isEmpty()
+                    ? parseCallGraphVariants(vulnerability.getCallGraph())
+                    : Collections.<Map<String, Object>>emptyList();
+            boolean pathsTruncated = isPathSetTruncated(vulnerability.getCallGraph(), graphVariants.size());
+            List<List<CallChainFrame>> pathFrames = new ArrayList<List<CallChainFrame>>();
+            List<String> pathKeys = new ArrayList<String>();
+            for (Map<String, Object> graphVariant : graphVariants) {
+                String graphJson = JSON.toJSONString(graphVariant);
+                List<CallChainNode> pathNodes = parseCallChainNodes(graphJson);
+                if (pathNodes.isEmpty()) {
+                    continue;
+                }
+                pathFrames.add(resolveChainFrames(pathNodes, session));
+                pathKeys.add(buildPathKey(graphVariant, pathNodes));
+            }
+            if (pathFrames.isEmpty() && nodes != null && !nodes.isEmpty()) {
+                pathFrames.add(resolveChainFrames(nodes, session));
+                pathKeys.add(buildPathKey(JSON.parseObject(vulnerability.getCallGraph(), Map.class), nodes));
+            }
+            List<CallChainFrame> controlFrames = mergeDistinctPathFrames(pathFrames);
+            List<CallChainFrame> relatedFrames = new ArrayList<CallChainFrame>();
+            List<String> unresolvedRelatedMethods = new ArrayList<String>();
+            if (evidenceContext != null) {
+                resolveEvidenceRelatedFrames(
+                        evidenceContext, controlFrames, relatedFrames, unresolvedRelatedMethods, session);
+            }
+            discoverLocalRelatedFrames(controlFrames, relatedFrames, unresolvedRelatedMethods, session);
+            List<CallChainFrame> chainFrames = mergeFrames(controlFrames, relatedFrames);
+            boolean hasEvidence = evidenceContext != null && evidenceContext.isAvailable();
+            if (chainFrames.isEmpty() && !hasEvidence) {
+                return null;
+            }
+
+            String stack = chainFrames.isEmpty()
+                    ? "## 控制调用链\n（未提供；本次仅基于规范静态证据审计）"
+                    : formatStackDetail(chainFrames);
+            String pathDetails = formatPathDetails(pathFrames, pathKeys);
+            String type = buildTypeLabel(vulnerability);
+            String rulePattern = vulnerability.getSlink() != null ? vulnerability.getSlink() : "";
+            String slink = formatSinkLabel(chainFrames, vulnerability);
+
+            List<CallChainFrame> graded = applyCodeBudget(chainFrames);
+            CallChainFrame primaryFrame = pickPrimaryFrame(graded, chainFrames);
+            String codeBlocks = formatCodeBlocks(graded, primaryFrame);
+            String primaryCode = pickPrimaryCode(graded, chainFrames);
+
+            int withCode = 0;
+            for (CallChainFrame f : chainFrames) {
+                if (f.getMethodBlock() != null && !f.getMethodBlock().isEmpty()) {
+                    withCode++;
+                }
+            }
+            log.info("构建 AI 审计上下文 defectId={} controlFrames={} relatedFrames={} unresolvedRelated={} "
+                            + "withCode={} paths={} pathsTruncated={} promptChars={} evidenceAvailable={} evidenceComplete={}",
+                    vulnerability.getId(), controlFrames.size(), relatedFrames.size(),
+                    unresolvedRelatedMethods.size(), withCode, pathFrames.size(), pathsTruncated,
+                    codeBlocks.length() + pathDetails.length(), hasEvidence,
+                    evidenceContext != null && evidenceContext.isEvidenceComplete());
+
+            return CallChainAuditContext.builder()
+                    .defectId(vulnerability.getId())
+                    .type(type)
+                    .slink(slink)
+                    .rulePattern(rulePattern)
+                    .stack(stack)
+                    .pathCount(pathFrames.size())
+                    .pathKeys(pathKeys)
+                    .pathDetails(pathDetails)
+                    .pathsTruncated(pathsTruncated)
+                    .chainFrames(chainFrames)
+                    .relatedFrames(relatedFrames)
+                    .frames(graded)
+                    .auditEvidence(evidenceContext)
+                    .unresolvedRelatedMethods(unresolvedRelatedMethods)
+                    .contextTruncated(hasTruncatedFrame(graded))
+                    .missingCode(hasMissingRequiredFrame(chainFrames))
+                    .primaryCode(primaryCode)
+                    .codeBlocks(codeBlocks)
+                    .promptCharCount(codeBlocks.length() + pathDetails.length())
+                    .build();
+        } catch (Exception e) {
+            log.warn("构建调用链上下文失败 defectId={}: {}", vulnerability.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private void resolveEvidenceRelatedFrames(AuditEvidenceContext evidenceContext,
+                                              List<CallChainFrame> controlFrames,
+                                              List<CallChainFrame> relatedFrames,
+                                              List<String> unresolved,
+                                              ProjectArchiveSession session) {
+        Set<String> known = new LinkedHashSet<String>();
+        for (CallChainFrame frame : controlFrames) {
+            addSignature(known, frame.getLogicalSignature());
+            addSignature(known, frame.getNormalizedSignature());
+        }
+        for (AuditEvidenceContext.MethodRef ref : evidenceContext.safeRelatedMethods()) {
+            if (ref == null || !hasText(ref.getLogicalSignature())) {
+                continue;
+            }
+            if (!known.add(ref.getLogicalSignature())) {
+                continue;
+            }
+            String block = resolveMethodBlockForNode(session, ref.getLogicalSignature(),
+                    ref.getFile(), ref.getLine());
+            if ((block == null || block.isEmpty()) && unresolved != null) {
+                unresolved.add(ref.getLogicalSignature());
+            }
+            relatedFrames.add(CallChainFrame.builder()
+                    .logicalSignature(ref.getLogicalSignature())
+                    .normalizedSignature(CallChainSignatureNormalizer.normalize(ref.getLogicalSignature()))
+                    .className(ProjectArchiveSession.classFqnFromSignature(ref.getLogicalSignature()))
+                    .methodName(ref.getMethodName() != null
+                            ? ref.getMethodName()
+                            : CallChainSignatureNormalizer.effectiveMethodName(ref.getLogicalSignature()))
+                    .file(ref.getFile())
+                    .line(ref.getLine())
+                    .role(toFrameRole(ref.getRole()))
+                    .codeSource(block != null && !block.isEmpty()
+                            ? CallChainFrame.CodeSource.PROJECT : CallChainFrame.CodeSource.MISSING)
+                    .fullCode(block != null && !block.isEmpty())
+                    .methodBlock(block)
+                    .index(relatedFrames.size())
+                    .build());
+        }
+    }
+
+    private void discoverLocalRelatedFrames(List<CallChainFrame> controlFrames,
+                                            List<CallChainFrame> relatedFrames,
+                                            List<String> unresolved,
+                                            ProjectArchiveSession session) {
+        if (controlFrames == null || controlFrames.size() < 2) {
+            return;
+        }
+        CallChainFrame sink = controlFrames.get(controlFrames.size() - 1);
+        CallChainFrame caller = controlFrames.get(controlFrames.size() - 2);
+        if (caller == null || caller.getMethodBlock() == null || caller.getMethodBlock().isEmpty()) {
+            return;
+        }
+        Set<String> known = new HashSet<String>();
+        for (CallChainFrame frame : controlFrames) {
+            addSignature(known, frame.getLogicalSignature());
+            addSignature(known, frame.getNormalizedSignature());
+        }
+        for (CallChainFrame frame : relatedFrames) {
+            addSignature(known, frame.getLogicalSignature());
+        }
+        for (SinkArgumentRelatedMethodFinder.RelatedCall call
+                : SinkArgumentRelatedMethodFinder.find(caller.getMethodBlock(), sink)) {
+            if (call == null || !call.isSameCompilationUnit() || !hasText(call.getMethodName())) {
+                if (call != null && hasText(call.getDisplayName())) {
+                    unresolved.add(call.getDisplayName());
+                }
+                continue;
+            }
+            ProjectArchiveSession.MethodResolveResult resolved = session != null
+                    ? session.resolveUniqueRelatedMethod(caller.getLogicalSignature(), call.getMethodName(), caller.getFile())
+                    : new ProjectArchiveSession.MethodResolveResult(null, null);
+            String signature = resolved.getResolvedLogicalSignature();
+            if (!hasText(signature)) {
+                unresolved.add(call.getDisplayName());
+                continue;
+            }
+            if (!known.add(signature)) {
+                continue;
+            }
+            String block = resolved.getMethodBlock();
+            relatedFrames.add(CallChainFrame.builder()
+                    .logicalSignature(signature)
+                    .normalizedSignature(CallChainSignatureNormalizer.normalize(signature))
+                    .className(resolved.getResolvedClassName())
+                    .methodName(call.getMethodName())
+                    .file(caller.getFile())
+                    .role(CallChainFrame.FrameRole.INTERMEDIATE)
+                    .codeSource(block != null && !block.isEmpty()
+                            ? CallChainFrame.CodeSource.PROJECT : CallChainFrame.CodeSource.MISSING)
+                    .fullCode(block != null && !block.isEmpty())
+                    .methodBlock(block)
+                    .index(relatedFrames.size())
+                    .build());
+        }
+    }
+
+    private List<CallChainFrame> mergeFrames(List<CallChainFrame> controlFrames,
+                                             List<CallChainFrame> relatedFrames) {
+        List<CallChainFrame> merged = new ArrayList<CallChainFrame>();
+        if (controlFrames != null && !controlFrames.isEmpty()) {
+            if (controlFrames.size() <= 1) {
+                merged.addAll(controlFrames);
+                if (relatedFrames != null) {
+                    merged.addAll(relatedFrames);
+                }
+            } else {
+                merged.addAll(controlFrames.subList(0, controlFrames.size() - 1));
+                if (relatedFrames != null) {
+                    merged.addAll(relatedFrames);
+                }
+                merged.add(controlFrames.get(controlFrames.size() - 1));
+            }
+        } else if (relatedFrames != null) {
+            merged.addAll(relatedFrames);
+        }
+        List<CallChainFrame> reindexed = new ArrayList<CallChainFrame>();
+        for (int i = 0; i < merged.size(); i++) {
+            reindexed.add(copyFrameWithIndex(merged.get(i), i));
+        }
+        return reindexed;
+    }
+
+    private static CallChainFrame copyFrameWithIndex(CallChainFrame frame, int index) {
+        if (frame == null) {
+            return null;
+        }
+        return CallChainFrame.builder()
+                .logicalSignature(frame.getLogicalSignature())
+                .normalizedSignature(frame.getNormalizedSignature())
+                .className(frame.getClassName())
+                .methodName(frame.getMethodName())
+                .file(frame.getFile())
+                .line(frame.getLine())
+                .role(frame.getRole())
+                .codeSource(frame.getCodeSource())
+                .fullCode(frame.isFullCode())
+                .methodBlock(frame.getMethodBlock())
+                .index(index)
+                .build();
+    }
+
+    private static void addSignature(Set<String> signatures, String signature) {
+        if (hasText(signature)) {
+            signatures.add(signature);
+        }
+    }
+
+    private static CallChainFrame.FrameRole toFrameRole(String role) {
+        if (role == null) {
+            return CallChainFrame.FrameRole.INTERMEDIATE;
+        }
+        if ("SOURCE".equalsIgnoreCase(role)) {
+            return CallChainFrame.FrameRole.SOURCE;
+        }
+        if ("SINK".equalsIgnoreCase(role)) {
+            return CallChainFrame.FrameRole.SINK;
+        }
+        return CallChainFrame.FrameRole.INTERMEDIATE;
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
+    private static boolean hasMissingRequiredFrame(List<CallChainFrame> frames) {
+        if (frames == null) {
+            return false;
+        }
+        for (CallChainFrame frame : frames) {
+            if (frame != null
+                    && frame.getRole() != CallChainFrame.FrameRole.SINK
+                    && (frame.getMethodBlock() == null || frame.getMethodBlock().isEmpty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 按 relationship 顺序解析 call_graph 节点。
+     */
+    public List<CallChainNode> parseCallChainNodes(String callGraphJson) {
+        Map<String, Object> callGraphMap = JSON.parseObject(callGraphJson, Map.class);
+        String relationship = (String) callGraphMap.get("relationship");
+        if (relationship == null || relationship.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String[] nodeKeys = relationship.split("->");
+        List<CallChainNode> nodes = new ArrayList<>();
+        int n = nodeKeys.length;
+        for (int i = 0; i < n; i++) {
+            String nodeKey = nodeKeys[i].trim();
+            Object nodeObj = callGraphMap.get(nodeKey);
+            if (nodeObj == null) {
+                continue;
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> classInfo = (Map<String, Object>) nodeObj;
+            @SuppressWarnings("unchecked")
+            Map<String, String> properties = (Map<String, String>) classInfo.get("properties");
+            if (properties == null) {
+                continue;
+            }
+            String logicalId = properties.get("logicalId");
+            String rawId = properties.get("id");
+            String logicalSignature;
+            if (logicalId != null && !logicalId.isEmpty()) {
+                logicalSignature = logicalId;
+            } else if (rawId != null) {
+                int sep = rawId.indexOf('\u001f');
+                logicalSignature = sep >= 0 ? rawId.substring(sep + 1) : rawId;
+            } else {
+                continue;
+            }
+            String normalized = CallChainSignatureNormalizer.normalize(logicalSignature);
+            String className = properties.get("className");
+            if (className == null || className.isEmpty()) {
+                className = ProjectArchiveSession.classFqnFromSignature(logicalSignature);
+            }
+            String methodName = properties.get("name");
+            if (methodName == null || methodName.isEmpty()) {
+                methodName = CallChainSignatureNormalizer.effectiveMethodName(logicalSignature);
+            }
+            CallChainFrame.FrameRole role;
+            if (i == 0) {
+                role = CallChainFrame.FrameRole.SOURCE;
+            } else if (i == n - 1) {
+                role = CallChainFrame.FrameRole.SINK;
+            } else {
+                role = CallChainFrame.FrameRole.INTERMEDIATE;
+            }
+            nodes.add(CallChainNode.builder()
+                    .index(nodes.size())
+                    .varKey(nodeKey)
+                    .logicalSignature(logicalSignature)
+                    .normalizedSignature(normalized)
+                    .className(className)
+                    .methodName(methodName)
+                    .file(properties.get("file"))
+                    .line(properties.get("line"))
+                    .role(role)
+                    .build());
+        }
+        return nodes;
+    }
+
+    /**
+     * 解析一个 finding 中的全部调用路径。
+     *
+     * <p>历史数据将第一条路径放在外层 relationship，Mapper 解析器同时将全部路径
+     * 放在 mapperCallerGraph.chains。这里保留外层路径作为兼容入口，并按稳定路径键去重。
+     */
+    public List<Map<String, Object>> parseCallGraphVariants(String callGraphJson) {
+        if (callGraphJson == null || callGraphJson.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<String, Object> root = JSON.parseObject(callGraphJson, Map.class);
+        if (root == null) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> variants = new ArrayList<Map<String, Object>>();
+        Set<String> seen = new LinkedHashSet<String>();
+        addGraphVariant(root, variants, seen);
+        Object nested = root.get("mapperCallerGraph");
+        if (nested instanceof Map) {
+            Object chains = ((Map<?, ?>) nested).get("chains");
+            if (chains instanceof List) {
+                for (Object chain : (List<?>) chains) {
+                    if (variants.size() >= resolveMaxCallGraphPaths()) {
+                        break;
+                    }
+                    if (chain instanceof Map) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> graph = (Map<String, Object>) chain;
+                        addGraphVariant(graph, variants, seen);
+                    }
+                }
+            }
+        }
+        Object paths = root.get("paths");
+        if (paths instanceof List) {
+            for (Object path : (List<?>) paths) {
+                if (variants.size() >= resolveMaxCallGraphPaths()) {
+                    break;
+                }
+                if (path instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> graph = (Map<String, Object>) path;
+                    addGraphVariant(graph, variants, seen);
+                }
+            }
+        }
+        return variants;
+    }
+
+    private boolean isPathSetTruncated(String callGraphJson, int returnedPathCount) {
+        if (returnedPathCount >= resolveMaxCallGraphPaths()) {
+            return true;
+        }
+        if (callGraphJson == null || callGraphJson.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            Map<String, Object> root = JSON.parseObject(callGraphJson, Map.class);
+            Object nested = root != null ? root.get("mapperCallerGraph") : null;
+            if (nested instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) nested).get("truncated"))) {
+                return true;
+            }
+            return root != null && Boolean.TRUE.equals(root.get("pathsTruncated"));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void addGraphVariant(Map<String, Object> graph,
+                                 List<Map<String, Object>> variants,
+                                 Set<String> seen) {
+        Object relationship = graph != null ? graph.get("relationship") : null;
+        if (!(relationship instanceof String) || !StringUtils.hasText((String) relationship)) {
+            return;
+        }
+        List<CallChainNode> nodes = parseCallChainNodes(JSON.toJSONString(graph));
+        String key = buildPathKey(graph, nodes);
+        if (!key.isEmpty() && seen.add(key)) {
+            variants.add(graph);
+        }
+    }
+
+    private String buildPathKey(Map<String, Object> graph, List<CallChainNode> nodes) {
+        if (nodes == null || nodes.isEmpty()) {
+            return "";
+        }
+        StringBuilder key = new StringBuilder();
+        for (CallChainNode node : nodes) {
+            if (node == null || !StringUtils.hasText(node.getLogicalSignature())) {
+                continue;
+            }
+            if (key.length() > 0) {
+                key.append("->");
+            }
+            key.append(node.getLogicalSignature());
+        }
+        return key.toString();
+    }
+
+    private int resolveMaxCallGraphPaths() {
+        return maxCallGraphPaths > 0 ? maxCallGraphPaths : 50;
+    }
+
+    private List<CallChainFrame> mergeDistinctPathFrames(List<List<CallChainFrame>> paths) {
+        List<CallChainFrame> merged = new ArrayList<CallChainFrame>();
+        Set<String> seen = new LinkedHashSet<String>();
+        if (paths == null) {
+            return merged;
+        }
+        for (List<CallChainFrame> path : paths) {
+            if (path == null) {
+                continue;
+            }
+            for (CallChainFrame frame : path) {
+                if (frame == null) {
+                    continue;
+                }
+                String key = frame.getLogicalSignature();
+                if (!StringUtils.hasText(key)) {
+                    key = frame.getNormalizedSignature();
+                }
+                if (seen.add(key)) {
+                    merged.add(frame);
+                }
+            }
+        }
+        return reindexFrames(merged);
+    }
+
+    private List<CallChainFrame> reindexFrames(List<CallChainFrame> frames) {
+        List<CallChainFrame> result = new ArrayList<CallChainFrame>();
+        if (frames == null) {
+            return result;
+        }
+        for (int i = 0; i < frames.size(); i++) {
+            result.add(copyFrameWithIndex(frames.get(i), i));
+        }
+        return result;
+    }
+
+    private String formatPathDetails(List<List<CallChainFrame>> paths, List<String> pathKeys) {
+        if (paths == null || paths.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("## SAST 发现的全部调用路径（共 ").append(paths.size()).append(" 条）\n");
+        for (int i = 0; i < paths.size(); i++) {
+            sb.append("\n### 路径 ").append(i + 1);
+            if (pathKeys != null && i < pathKeys.size() && StringUtils.hasText(pathKeys.get(i))) {
+                sb.append("\n路径标识: ").append(pathKeys.get(i));
+            }
+            sb.append("\n").append(formatStackDetail(paths.get(i))).append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private List<CallChainFrame> resolveChainFrames(List<CallChainNode> nodes, ProjectArchiveSession session) {
+        List<CallChainFrame> frames = new ArrayList<>();
+        for (CallChainNode node : nodes) {
+            String block = resolveMethodBlockForNode(session, node.getLogicalSignature(),
+                    node.getFile(), node.getLine());
+            CallChainFrame.CodeSource source = (block != null && !block.isEmpty())
+                    ? CallChainFrame.CodeSource.PROJECT
+                    : CallChainFrame.CodeSource.MISSING;
+            frames.add(CallChainFrame.builder()
+                    .logicalSignature(node.getLogicalSignature())
+                    .normalizedSignature(node.getNormalizedSignature())
+                    .className(node.getClassName())
+                    .methodName(node.getMethodName())
+                    .file(node.getFile())
+                    .line(node.getLine())
+                    .role(node.getRole())
+                    .codeSource(source)
+                    .fullCode(block != null && !block.isEmpty())
+                    .methodBlock(block)
+                    .index(node.getIndex())
+                    .build());
+        }
+        return frames;
+    }
+
+    private String resolveMethodBlockForNode(ProjectArchiveSession session, String logicalSignature) {
+        return resolveMethodBlockForNode(session, logicalSignature, null, null);
+    }
+
+    private String resolveMethodBlockForNode(ProjectArchiveSession session,
+                                             String logicalSignature,
+                                             String entryHint) {
+        return resolveMethodBlockForNode(session, logicalSignature, entryHint, null);
+    }
+
+    private String resolveMethodBlockForNode(ProjectArchiveSession session,
+                                             String logicalSignature,
+                                             String entryHint,
+                                             String lineHint) {
+        if (logicalSignature == null) {
+            return null;
+        }
+        if (session != null && session.isZipReady()) {
+            if (logicalSignature.startsWith("go:")) {
+                return session.resolveGoMethodBlock(logicalSignature, entryHint, lineHint).getMethodBlock();
+            }
+            return session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
+        }
+        List<CallChainFrame> legacy = extractFramesFromArchiveLegacy(
+                session != null ? session.getFileUuid() : null,
+                Collections.singletonList(logicalSignature));
+        if (legacy.isEmpty()) {
+            return null;
+        }
+        return legacy.get(0).getMethodBlock();
+    }
+
+    private String buildTypeLabel(VulnerabilityDTO vulnerability) {
+        StringBuilder sb = new StringBuilder();
+        if (vulnerability.getType() != null && !vulnerability.getType().isEmpty()) {
+            sb.append(vulnerability.getType());
+        }
+        if (vulnerability.getDescription() != null && !vulnerability.getDescription().isEmpty()) {
+            if (sb.length() > 0) {
+                sb.append(" — ");
+            }
+            sb.append(vulnerability.getDescription());
+        }
+        if (sb.length() == 0 && vulnerability.getRecommendation() != null) {
+            sb.append(vulnerability.getRecommendation());
+        }
+        return sb.toString();
+    }
+
+    private String formatSinkLabel(List<CallChainFrame> chainFrames, VulnerabilityDTO vulnerability) {
+        if (!chainFrames.isEmpty()) {
+            for (int i = chainFrames.size() - 1; i >= 0; i--) {
+                CallChainFrame sink = chainFrames.get(i);
+                if (sink.getRole() != CallChainFrame.FrameRole.SINK) {
+                    continue;
+                }
+                String loc = formatLocation(sink);
+                String cm = sink.getClassName() != null && sink.getMethodName() != null
+                        ? sink.getClassName() + "." + sink.getMethodName() : sink.getLogicalSignature();
+                if (loc != null && !loc.isEmpty()) {
+                    return cm + " @ " + loc;
+                }
+                return cm != null ? cm : "";
+            }
+        }
+        if (vulnerability.getFile() != null && vulnerability.getMethodName() != null) {
+            return vulnerability.getFile() + "." + vulnerability.getMethodName()
+                    + (vulnerability.getLine() != null ? ":" + vulnerability.getLine() : "");
+        }
+        return vulnerability.getSlink() != null ? vulnerability.getSlink() : "";
+    }
+
+    public String formatStackDetail(List<CallChainFrame> frames) {
+        if (frames == null || frames.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("## 审计上下文帧（控制调用链 + 值依赖方法，共 ")
+                .append(frames.size()).append(" 帧）\n");
+        for (CallChainFrame frame : frames) {
+            sb.append(frame.getIndex() + 1).append(". [")
+                    .append(roleLabel(frame.getRole())).append("] ");
+            if (frame.getClassName() != null) {
+                sb.append(frame.getClassName());
+            }
+            if (frame.getMethodName() != null && !frame.getMethodName().isEmpty()) {
+                sb.append(".").append(frame.getMethodName());
+            }
+            String loc = formatLocation(frame);
+            if (loc != null && !loc.isEmpty()) {
+                sb.append(" @ ").append(loc);
+            }
+            sb.append("\n   签名: ").append(frame.getLogicalSignature());
+            if (frame.getCodeSource() == CallChainFrame.CodeSource.MISSING) {
+                sb.append(" [项目内未找到实现]");
+            } else if (frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+                sb.append(" [已有代码]");
+            }
+            sb.append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static String roleLabel(CallChainFrame.FrameRole role) {
+        if (role == null) {
+            return "传播";
+        }
+        switch (role) {
+            case SOURCE:
+                return "入口";
+            case SINK:
+                return "Sink";
+            default:
+                return "传播";
+        }
+    }
+
+    private static String formatLocation(CallChainFrame frame) {
+        if (frame.getFile() != null && !frame.getFile().isEmpty()) {
+            return frame.getLine() != null && !frame.getLine().isEmpty()
+                    ? frame.getFile() + ":" + frame.getLine()
+                    : frame.getFile();
+        }
+        return null;
+    }
+
+    private List<CallChainFrame> applyCodeBudget(List<CallChainFrame> frames) {
+        if (frames.isEmpty()) {
+            return frames;
+        }
+        if ("legacy-head-tail".equalsIgnoreCase(codePriorityMode)) {
+            return applyCodeBudgetLegacy(frames);
+        }
+        return applyCodeBudgetSinkCentric(frames);
+    }
+
+    private List<CallChainFrame> applyCodeBudgetSinkCentric(List<CallChainFrame> frames) {
+        int n = frames.size();
+        List<Integer> priorityOrder = buildSinkCentricOrder(n);
+        Set<Integer> includeFull = new LinkedHashSet<>();
+        int usedChars = 0;
+
+        for (int idx : priorityOrder) {
+            CallChainFrame src = frames.get(idx);
+            String block = src.getMethodBlock();
+            if (block == null || block.isEmpty()) {
+                continue;
+            }
+            int remaining = maxCodeChars - usedChars;
+            if (remaining <= 0) {
+                break;
+            }
+            if (block.length() <= remaining || n <= fullCodeFrameCount) {
+                includeFull.add(idx);
+                usedChars += Math.min(block.length(), remaining);
+            }
+        }
+
+        List<CallChainFrame> result = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            CallChainFrame src = frames.get(i);
+            if (!includeFull.contains(i)) {
+                result.add(copyFrameWithoutCode(src, i));
+                continue;
+            }
+            String block = src.getMethodBlock();
+            int remaining = maxCodeChars;
+            for (int j = 0; j < i; j++) {
+                if (includeFull.contains(j) && result.get(j).isFullCode()) {
+                    remaining -= result.get(j).getMethodBlock().length();
+                }
+            }
+            if (remaining <= 0 || block == null) {
+                result.add(copyFrameWithoutCode(src, i));
+                continue;
+            }
+            String trimmed = block.length() > remaining
+                    ? block.substring(0, remaining) + "\n// ... truncated"
+                    : block;
+            result.add(CallChainFrame.builder()
+                    .logicalSignature(src.getLogicalSignature())
+                    .normalizedSignature(src.getNormalizedSignature())
+                    .className(src.getClassName())
+                    .methodName(src.getMethodName())
+                    .file(src.getFile())
+                    .line(src.getLine())
+                    .role(src.getRole())
+                    .codeSource(src.getCodeSource())
+                    .fullCode(true)
+                    .methodBlock(trimmed)
+                    .index(i)
+                    .build());
+        }
+        return result;
+    }
+
+    private List<Integer> buildSinkCentricOrder(int n) {
+        List<Integer> order = new ArrayList<>();
+        if (n == 0) {
+            return order;
+        }
+        order.add(n - 1);
+        if (n > 1) {
+            order.add(0);
+        }
+        for (int d = 1; d <= sinkNeighborFrames; d++) {
+            int before = n - 1 - d;
+            int after = d;
+            if (before > 0 && before < n - 1) {
+                order.add(before);
+            }
+            if (after < n - 1 && after > 0) {
+                order.add(after);
+            }
+        }
+        for (int i = n - 2; i >= 1; i--) {
+            order.add(i);
+        }
+        LinkedHashSet<Integer> seen = new LinkedHashSet<>();
+        List<Integer> unique = new ArrayList<>();
+        for (int idx : order) {
+            if (idx >= 0 && idx < n && seen.add(idx)) {
+                unique.add(idx);
+            }
+        }
+        return unique;
+    }
+
+    private List<CallChainFrame> applyCodeBudgetLegacy(List<CallChainFrame> frames) {
+        int n = frames.size();
+        int half = Math.max(1, fullCodeFrameCount / 2);
+        List<CallChainFrame> result = new ArrayList<>();
+        int usedChars = 0;
+
+        for (int i = 0; i < n; i++) {
+            CallChainFrame src = frames.get(i);
+            boolean wantFull = n <= fullCodeFrameCount || i < half || i >= n - half;
+            String block = src.getMethodBlock();
+            if (!wantFull || block == null || block.isEmpty()) {
+                result.add(copyFrameWithoutCode(src, i));
+                continue;
+            }
+            int remaining = maxCodeChars - usedChars;
+            if (remaining <= 0) {
+                result.add(copyFrameWithoutCode(src, i));
+                continue;
+            }
+            String trimmed = block.length() > remaining
+                    ? block.substring(0, remaining) + "\n// ... truncated"
+                    : block;
+            usedChars += trimmed.length();
+            result.add(CallChainFrame.builder()
+                    .logicalSignature(src.getLogicalSignature())
+                    .normalizedSignature(src.getNormalizedSignature())
+                    .className(src.getClassName())
+                    .methodName(src.getMethodName())
+                    .file(src.getFile())
+                    .line(src.getLine())
+                    .role(src.getRole())
+                    .codeSource(src.getCodeSource())
+                    .fullCode(true)
+                    .methodBlock(trimmed)
+                    .index(i)
+                    .build());
+        }
+        return result;
+    }
+
+    private static CallChainFrame copyFrameWithoutCode(CallChainFrame src, int index) {
+        return CallChainFrame.builder()
+                .logicalSignature(src.getLogicalSignature())
+                .normalizedSignature(src.getNormalizedSignature())
+                .className(src.getClassName())
+                .methodName(src.getMethodName())
+                .file(src.getFile())
+                .line(src.getLine())
+                .role(src.getRole())
+                .codeSource(src.getCodeSource())
+                .fullCode(false)
+                .methodBlock(null)
+                .index(index)
+                .build();
+    }
+
+    public String formatCodeBlocks(List<CallChainFrame> frames) {
+        return formatCodeBlocks(frames, null);
+    }
+
+    /**
+     * 输出各帧代码块；omitBodyFrame 的方法体省略（其完整代码已作为 {Code}/primaryCode 单独发送），
+     * 避免同一方法体在 prompt 中出现两遍。仅用于首轮（模板含 {Code}）场景，后续批次轮不要传。
+     */
+    public String formatCodeBlocks(List<CallChainFrame> frames, CallChainFrame omitBodyFrame) {
+        if (frames == null || frames.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (CallChainFrame frame : frames) {
+            sb.append("### Frame ").append(frame.getIndex() + 1)
+                    .append(" [").append(roleLabel(frame.getRole())).append("] ");
+            if (frame.getClassName() != null) {
+                sb.append(frame.getClassName());
+            }
+            if (frame.getMethodName() != null && !frame.getMethodName().isEmpty()) {
+                sb.append(".").append(frame.getMethodName());
+            }
+            String loc = formatLocation(frame);
+            if (loc != null) {
+                sb.append(" — ").append(loc);
+            }
+            sb.append("\n签名: ").append(frame.getLogicalSignature()).append("\n");
+            if (isSameFrame(frame, omitBodyFrame)) {
+                sb.append("（完整代码见上方『审计代码』，此处从略）\n");
+            } else if (frame.isFullCode() && frame.getMethodBlock() != null && !frame.getMethodBlock().isEmpty()) {
+                sb.append(frame.getMethodBlock()).append("\n");
+            } else if (frame.getCodeSource() == CallChainFrame.CodeSource.MISSING) {
+                sb.append("（项目内未找到实现；method 请填完整签名: ")
+                        .append(frame.getLogicalSignature()).append("）\n");
+            } else {
+                sb.append("（代码未嵌入本轮 prompt；需要时请 status=processing 且 method 填完整签名: ")
+                        .append(frame.getLogicalSignature()).append("）\n");
+            }
+            sb.append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    private static boolean isSameFrame(CallChainFrame a, CallChainFrame b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a == b) {
+            return true;
+        }
+        return a.getLogicalSignature() != null && a.getLogicalSignature().equals(b.getLogicalSignature());
+    }
+
+    public String buildSupplementCodeBlocks(CallChainFrame frame) {
+        if (frame == null) {
+            return "";
+        }
+        if (frame.getMethodBlock() == null || frame.getMethodBlock().isEmpty()) {
+            return buildMissingNotice(frame);
+        }
+        return formatCodeBlocks(Collections.singletonList(
+                CallChainFrame.builder()
+                        .logicalSignature(frame.getLogicalSignature())
+                        .normalizedSignature(frame.getNormalizedSignature())
+                        .className(frame.getClassName())
+                        .methodName(frame.getMethodName())
+                        .file(frame.getFile())
+                        .line(frame.getLine())
+                        .role(frame.getRole())
+                        .codeSource(frame.getCodeSource())
+                        .fullCode(true)
+                        .methodBlock(frame.getMethodBlock())
+                        .index(frame.getIndex())
+                        .build()));
+    }
+
+    public String buildMissingNotice(CallChainFrame frame) {
+        if (frame == null) {
+            return "";
+        }
+        return "【未在项目代码包中找到: " + frame.getLogicalSignature() + "】\n";
+    }
+
+    public void refreshPromptPayload(CallChainAuditContext ctx) {
+        if (ctx == null || ctx.getChainFrames() == null) {
+            return;
+        }
+        List<CallChainFrame> graded = applyCodeBudget(ctx.getChainFrames());
+        ctx.setFrames(graded);
+        CallChainFrame primaryFrame = pickPrimaryFrame(graded, ctx.getChainFrames());
+        ctx.setCodeBlocks(formatCodeBlocks(graded, primaryFrame));
+        ctx.setPrimaryCode(pickPrimaryCode(graded, ctx.getChainFrames()));
+        ctx.setPromptCharCount(ctx.getCodeBlocks() != null ? ctx.getCodeBlocks().length() : 0);
+        ctx.setContextTruncated(hasTruncatedFrame(graded));
+    }
+
+    private static boolean hasTruncatedFrame(List<CallChainFrame> frames) {
+        if (frames == null) {
+            return false;
+        }
+        for (CallChainFrame frame : frames) {
+            if (frame != null && frame.getMethodBlock() != null
+                    && frame.getMethodBlock().contains("// ... truncated")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    CallChainFrame pickPrimaryFrame(List<CallChainFrame> graded, List<CallChainFrame> chainFrames) {
+        if (graded != null) {
+            for (int i = graded.size() - 1; i >= 0; i--) {
+                CallChainFrame f = graded.get(i);
+                if (f.getRole() == CallChainFrame.FrameRole.SINK
+                        && f.isFullCode() && f.getMethodBlock() != null && !f.getMethodBlock().isEmpty()) {
+                    return f;
+                }
+            }
+            for (int i = graded.size() - 1; i >= 0; i--) {
+                CallChainFrame f = graded.get(i);
+                if (f.isFullCode() && f.getMethodBlock() != null && !f.getMethodBlock().isEmpty()) {
+                    return f;
+                }
+            }
+        }
+        if (chainFrames != null && !chainFrames.isEmpty()) {
+            CallChainFrame sink = chainFrames.get(chainFrames.size() - 1);
+            if (sink.getMethodBlock() != null && !sink.getMethodBlock().isEmpty()) {
+                return sink;
+            }
+        }
+        return null;
+    }
+
+    private String pickPrimaryCode(List<CallChainFrame> graded, List<CallChainFrame> chainFrames) {
+        CallChainFrame primary = pickPrimaryFrame(graded, chainFrames);
+        if (primary != null) {
+            return primary.getMethodBlock();
+        }
+        if (chainFrames != null && !chainFrames.isEmpty()) {
+            return chainFrames.get(chainFrames.size() - 1).getLogicalSignature();
+        }
+        return "";
+    }
+
+    public String loadFullMethodBlock(String fileUuid, String logicalSignature) {
+        try (ProjectArchiveSession session = openArchiveSession(fileUuid)) {
+            return loadFullMethodBlock(session, logicalSignature);
+        }
+    }
+
+    public String loadFullMethodBlock(ProjectArchiveSession session, String logicalSignature) {
+        if (logicalSignature == null) {
+            return null;
+        }
+        String block = resolveMethodBlockForNode(session, logicalSignature);
+        if (block != null && !block.isEmpty()) {
+            return block;
+        }
+        String normalized = CallChainSignatureNormalizer.normalize(logicalSignature);
+        if (normalized != null && !normalized.equals(logicalSignature)) {
+            return resolveMethodBlockForNode(session, normalized);
+        }
+        return null;
+    }
+
+    private List<CallChainFrame> extractFramesFromArchiveLegacy(String fileUuid, List<String> stainClassTrack) {
+        List<CallChainFrame> frames = new ArrayList<>();
+        if (fileUuid == null || fileUuid.trim().isEmpty()) {
+            return frames;
+        }
+        String filePath = Paths.get(uploadFilePath, fileUuid).toString();
+        if (!ArchiveTypeUtil.isZipContainer(ArchiveTypeUtil.detectByFilename(fileUuid))) {
+            return frames;
+        }
+        try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(Paths.get(filePath));
+             ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile())) {
+            int index = 0;
+            for (String sign : stainClassTrack) {
+                String className = ProjectArchiveSession.classFqnFromSignature(sign);
+                if (className == null) {
+                    continue;
+                }
+                String classRelPath = className.replace('.', '/');
+
+                ZipEntry zipEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".class");
+                boolean isJavaSource = false;
+                if (zipEntry == null) {
+                    zipEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".java");
+                    isJavaSource = (zipEntry != null);
+                }
+
+                String methodBlock = null;
+                String resolvedClassName = className;
+                if (zipEntry != null) {
+                    try (java.io.InputStream inputStream = zipFile.getInputStream(zipEntry)) {
+                        byte[] classBytes = ArchiveEntryUtils.readAllBytes(inputStream);
+                        String fullCode = isJavaSource
+                                ? new String(classBytes, StandardCharsets.UTF_8)
+                                : FileUploadController.decompileClassFile(classBytes, className);
+                        CodeParser.ParseResult parseResult = parser.parseSourceCode(fullCode);
+                        resolvedClassName = parseResult.getClassName() != null ? parseResult.getClassName() : className;
+                        methodBlock = matchMethodBlockWithAliases(parseResult, resolvedClassName, sign);
+                    }
+                }
+                frames.add(CallChainFrame.builder()
+                        .logicalSignature(sign)
+                        .normalizedSignature(CallChainSignatureNormalizer.normalize(sign))
+                        .className(resolvedClassName)
+                        .methodName(CallChainSignatureNormalizer.effectiveMethodName(sign))
+                        .fullCode(methodBlock != null && !methodBlock.isEmpty())
+                        .methodBlock(methodBlock)
+                        .index(index++)
+                        .build());
+            }
+        } catch (Exception e) {
+            log.warn("从代码包提取调用链帧失败: {}", e.getMessage());
+        }
+        return frames;
+    }
+
+    private String matchMethodBlockWithAliases(CodeParser.ParseResult parseResult, String className, String sign) {
+        if (parseResult.getMethods() == null) {
+            return null;
+        }
+        Map<String, String> blocks = new HashMap<>();
+        String resolvedClassName = parseResult.getClassName() != null ? parseResult.getClassName() : className;
+        String packageName = ProjectArchiveSession.extractPackageName(resolvedClassName);
+        for (CodeParser.MethodInfo methodinfo : parseResult.getMethods()) {
+            if (methodinfo.getMethodBlock() == null || methodinfo.getMethodBlock().isEmpty()) {
+                continue;
+            }
+            for (String key : CallChainSignatureUtils.indexKeysForMethod(
+                    resolvedClassName, methodinfo, packageName)) {
+                blocks.put(key, methodinfo.getMethodBlock());
+            }
+            String primary = CallChainSignatureUtils.generateFullJvmKey(
+                    resolvedClassName,
+                    methodinfo.getName(),
+                    paramTypesFromMethodInfo(methodinfo),
+                    methodinfo.getReturnType());
+            ProjectArchiveSession.registerConstructorAliases(blocks, resolvedClassName, methodinfo.getName(),
+                    primary, methodinfo.getMethodBlock());
+        }
+        for (String key : CallChainSignatureUtils.allLookupKeys(sign)) {
+            String block = blocks.get(key);
+            if (block != null) {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> paramTypesFromMethodInfo(CodeParser.MethodInfo methodinfo) {
+        List<String> paramTypes = new ArrayList<>();
+        if (methodinfo.getParameters() != null) {
+            for (CodeParser.ParameterInfo p : methodinfo.getParameters()) {
+                if (p != null && p.getType() != null) {
+                    paramTypes.add(p.getType());
+                }
+            }
+        }
+        return paramTypes;
+    }
+}

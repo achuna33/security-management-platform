@@ -1,0 +1,358 @@
+package com.codeaudit.code_audit_backend.neo4j.repository;
+
+import com.codeaudit.code_audit_backend.neo4j.entity.Method;
+import org.springframework.data.neo4j.repository.Neo4jRepository;
+import org.springframework.data.neo4j.repository.query.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Map;
+
+@Repository
+public interface MethodRepository extends Neo4jRepository<Method, String> {
+    
+    // 根据项目ID查询所有方法
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false RETURN m")
+    List<Method> findByProjectId(Long projectId);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false RETURN count(m) AS cnt")
+    Long countMethodsByProjectId(@Param("projectId") Long projectId);
+    
+    // 根据项目ID删除所有方法和关系
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId DETACH DELETE m")
+    void deleteByProjectId(Long projectId);
+    
+    // 根据方法ID和项目ID查询方法（支持存储主键或旧版 logicalId + projectId）
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.id = $methodId OR m.logicalId = $methodId) RETURN m")
+    Method findByIdAndProjectId(String methodId, Long projectId);
+    
+    // methodId：存储主键；或旧数据下的 logicalId（需与 projectId 联用）
+    @Query("MATCH (m:Method)-[r:`CALLS`]->(called) "
+            + "WHERE m.projectId = $projectId "
+            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(called.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(r.pendingGraphBuildNew, false) = false "
+            + "AND (m.id = $methodId OR m.logicalId = $methodId) "
+            + "RETURN m, collect(called) as calledMethods")
+    Method findMethodWithCalledMethods(String methodId, Long projectId);
+
+    /**
+     * 批量 MERGE 方法节点（原子操作，无死锁）。
+     * <p>
+     * 使用 MERGE 而非 MATCH+CREATE，保证并发线程对同一节点的并发写入正确序列化，
+     * 消除 SHARED READ → EXCLUSIVE WRITE 的锁升级死锁循环。
+     *
+     * @param methods 节点属性列表，每个 Map 包含：id / logicalId / name / className / signature / projectId / line
+     */
+    @Query("UNWIND $methods AS m " +
+           "WITH m ORDER BY m.id " +
+           "MERGE (n:Method {id: m.id}) " +
+           "ON CREATE SET n.name = m.name, n.className = m.className, " +
+           "              n.signature = m.signature, n.projectId = m.projectId, n.logicalId = m.logicalId, " +
+           "              n.language = m.language, n.file = m.file, n.startLine = m.startLine, n.endLine = m.endLine, " +
+           "              n.packageName = m.packageName, n.receiverType = m.receiverType, n.modulePath = m.modulePath, " +
+           "              n.graphBuildId = m.graphBuildId, " +
+           "              n.pendingGraphBuildId = m.pendingGraphBuildId, " +
+           "              n.pendingGraphBuildNew = CASE " +
+           "                WHEN m.pendingGraphBuildId IS NULL THEN NULL ELSE true END " +
+           "ON MATCH  SET n.name = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.name ELSE n.name END, " +
+           "              n.className = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.className ELSE n.className END, " +
+           "              n.signature = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.signature ELSE n.signature END, " +
+           "              n.projectId = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.projectId ELSE n.projectId END, " +
+           "              n.logicalId = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.logicalId ELSE n.logicalId END, " +
+           "              n.language = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.language ELSE n.language END, " +
+           "              n.file = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.file ELSE n.file END, " +
+           "              n.startLine = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.startLine ELSE n.startLine END, " +
+           "              n.endLine = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.endLine ELSE n.endLine END, " +
+           "              n.packageName = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.packageName ELSE n.packageName END, " +
+           "              n.receiverType = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.receiverType ELSE n.receiverType END, " +
+           "              n.modulePath = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.modulePath ELSE n.modulePath END, " +
+           "              n.graphBuildId = coalesce(m.graphBuildId, n.graphBuildId), " +
+           "              n.pendingGraphBuildId = CASE " +
+           "                WHEN m.pendingGraphBuildId IS NULL THEN n.pendingGraphBuildId " +
+           "                ELSE m.pendingGraphBuildId END, " +
+           "              n.pendingGraphBuildNew = CASE " +
+           "                WHEN m.pendingGraphBuildId IS NULL THEN n.pendingGraphBuildNew " +
+           "                ELSE false END")
+    void batchMergeMethodNodes(@Param("methods") List<Map<String, Object>> methods);
+
+    /**
+     * 批量 MERGE CALLS 关系（原子操作，无死锁）。
+     * <p>
+     * 先通过 MATCH 找到两端已存在的节点，再 MERGE 关系，避免重复创建，且不持有多余的排它锁。
+     * 必须在 {@link #batchMergeMethodNodes} 之后调用，确保节点已存在。
+     *
+     * @param rels 关系列表，每个 Map 包含：callerId / calleeId
+     */
+    @Query("UNWIND $rels AS r " +
+           "WITH r ORDER BY r.callerId, r.calleeId " +
+           "MATCH (a:Method {id: r.callerId}) " +
+           "MATCH (b:Method {id: r.calleeId}) " +
+           "MERGE (a)-[rel:CALLS]->(b) " +
+           "ON CREATE SET rel.sources = coalesce(r.sources, []), " +
+           "              rel.line = r.line, rel.callExpr = r.callExpr, rel.dispatchType = r.dispatchType, " +
+           "              rel.confidence = r.confidence, rel.argMapping = r.argMapping, " +
+           "              rel.syntheticReason = r.syntheticReason, " +
+           "              rel.bindingBeanName = r.bindingBeanName, " +
+           "              rel.bindingSource = r.bindingSource, " +
+           "              rel.bindingStrong = r.bindingStrong, " +
+           "              rel.bindingResolution = r.bindingResolution, " +
+           "              rel.graphBuildId = r.graphBuildId, " +
+           "              rel.pendingGraphBuildId = r.pendingGraphBuildId, " +
+           "              rel.pendingGraphBuildNew = CASE " +
+           "                WHEN r.pendingGraphBuildId IS NULL THEN NULL ELSE true END, " +
+           "              rel.pendingSources = r.sources, " +
+           "              rel.pendingSyntheticReason = r.syntheticReason, " +
+           "              rel.pendingBindingBeanName = r.bindingBeanName, " +
+           "              rel.pendingBindingSource = r.bindingSource, " +
+           "              rel.pendingBindingStrong = r.bindingStrong, " +
+           "              rel.pendingBindingResolution = r.bindingResolution " +
+           "ON MATCH SET rel.sources = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.sources " +
+           "               ELSE coalesce(rel.sources, []) + " +
+           "                 [s IN coalesce(r.sources, []) " +
+           "                  WHERE NOT s IN coalesce(rel.sources, [])] END, " +
+           "             rel.syntheticReason = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.syntheticReason " +
+           "               WHEN r.syntheticReason IS NULL THEN rel.syntheticReason " +
+           "               WHEN rel.syntheticReason IS NULL THEN r.syntheticReason " +
+           "               WHEN rel.syntheticReason = r.syntheticReason THEN rel.syntheticReason " +
+           "               ELSE rel.syntheticReason + ',' + r.syntheticReason END, " +
+           "             rel.bindingBeanName = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.bindingBeanName " +
+           "               WHEN r.bindingBeanName IS NULL THEN rel.bindingBeanName " +
+           "               ELSE r.bindingBeanName END, " +
+           "             rel.bindingSource = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.bindingSource " +
+           "               WHEN r.bindingSource IS NULL THEN rel.bindingSource " +
+           "               ELSE r.bindingSource END, " +
+           "             rel.bindingStrong = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.bindingStrong " +
+           "               WHEN r.bindingStrong IS NULL THEN rel.bindingStrong " +
+           "               ELSE r.bindingStrong END, " +
+           "             rel.bindingResolution = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.bindingResolution " +
+           "               WHEN r.bindingResolution IS NULL THEN rel.bindingResolution " +
+           "               ELSE r.bindingResolution END, " +
+           "             rel.line = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.line ELSE coalesce(r.line, rel.line) END, " +
+           "             rel.callExpr = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.callExpr ELSE coalesce(r.callExpr, rel.callExpr) END, " +
+           "             rel.dispatchType = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.dispatchType ELSE coalesce(r.dispatchType, rel.dispatchType) END, " +
+           "             rel.confidence = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.confidence ELSE coalesce(r.confidence, rel.confidence) END, " +
+           "             rel.argMapping = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.argMapping ELSE coalesce(r.argMapping, rel.argMapping) END, " +
+           "             rel.graphBuildId = coalesce(r.graphBuildId, rel.graphBuildId), " +
+           "             rel.pendingGraphBuildId = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingGraphBuildId " +
+           "               ELSE r.pendingGraphBuildId END, " +
+           "             rel.pendingGraphBuildNew = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingGraphBuildNew " +
+           "               ELSE false END, " +
+           "             rel.pendingSources = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingSources " +
+           "               WHEN rel.pendingGraphBuildId = r.pendingGraphBuildId THEN " +
+           "                 coalesce(rel.pendingSources, []) + " +
+           "                 [s IN coalesce(r.sources, []) " +
+           "                  WHERE NOT s IN coalesce(rel.pendingSources, [])] " +
+           "               ELSE coalesce(r.sources, []) END, " +
+           "             rel.pendingSyntheticReason = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingSyntheticReason " +
+           "               WHEN rel.pendingGraphBuildId <> r.pendingGraphBuildId THEN r.syntheticReason " +
+           "               WHEN r.syntheticReason IS NULL THEN rel.pendingSyntheticReason " +
+           "               WHEN rel.pendingSyntheticReason IS NULL THEN r.syntheticReason " +
+           "               WHEN rel.pendingSyntheticReason = r.syntheticReason THEN rel.pendingSyntheticReason " +
+           "               ELSE rel.pendingSyntheticReason + ',' + r.syntheticReason END, " +
+           "             rel.pendingBindingBeanName = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingBindingBeanName " +
+           "               WHEN rel.pendingGraphBuildId = r.pendingGraphBuildId " +
+           "                    THEN coalesce(r.bindingBeanName, rel.pendingBindingBeanName) " +
+           "               ELSE r.bindingBeanName END, " +
+           "             rel.pendingBindingSource = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingBindingSource " +
+           "               WHEN rel.pendingGraphBuildId = r.pendingGraphBuildId " +
+           "                    THEN coalesce(r.bindingSource, rel.pendingBindingSource) " +
+           "               ELSE r.bindingSource END, " +
+           "             rel.pendingBindingStrong = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingBindingStrong " +
+           "               WHEN rel.pendingGraphBuildId = r.pendingGraphBuildId " +
+           "                    THEN coalesce(r.bindingStrong, rel.pendingBindingStrong) " +
+           "               ELSE r.bindingStrong END, " +
+           "             rel.pendingBindingResolution = CASE " +
+           "               WHEN r.pendingGraphBuildId IS NULL THEN rel.pendingBindingResolution " +
+           "               WHEN rel.pendingGraphBuildId = r.pendingGraphBuildId " +
+           "                    THEN coalesce(r.bindingResolution, rel.pendingBindingResolution) " +
+           "               ELSE r.bindingResolution END")
+    void batchMergeCallRelationships(@Param("rels") List<Map<String, Object>> rels);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND m.pendingGraphBuildId = $graphBuildId " +
+           "SET m.graphBuildId = $graphBuildId " +
+           "REMOVE m.pendingGraphBuildId, m.pendingGraphBuildNew")
+    void promotePendingMethodNodesForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
+           "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
+           "AND rel.pendingGraphBuildId = $graphBuildId " +
+           "SET rel.graphBuildId = $graphBuildId, " +
+           "    rel.sources = coalesce(rel.pendingSources, []), " +
+           "    rel.syntheticReason = rel.pendingSyntheticReason, " +
+           "    rel.bindingBeanName = rel.pendingBindingBeanName, " +
+           "    rel.bindingSource = rel.pendingBindingSource, " +
+           "    rel.bindingStrong = rel.pendingBindingStrong, " +
+           "    rel.bindingResolution = rel.pendingBindingResolution " +
+           "REMOVE rel.pendingGraphBuildId, rel.pendingGraphBuildNew, " +
+           "       rel.pendingSources, rel.pendingSyntheticReason, " +
+           "       rel.pendingBindingBeanName, rel.pendingBindingSource, " +
+           "       rel.pendingBindingStrong, rel.pendingBindingResolution")
+    void promotePendingCallRelationshipsForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
+           "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
+           "AND rel.pendingGraphBuildId = $graphBuildId " +
+           "AND coalesce(rel.pendingGraphBuildNew, false) = true " +
+           "DELETE rel")
+    void deleteNewPendingCallRelationshipsForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND m.pendingGraphBuildId = $graphBuildId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = true " +
+           "DETACH DELETE m")
+    void deleteNewPendingMethodNodesForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND m.pendingGraphBuildId = $graphBuildId " +
+           "REMOVE m.pendingGraphBuildId, m.pendingGraphBuildNew")
+    void clearPendingMethodBuildForProject(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
+           "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
+           "AND rel.pendingGraphBuildId = $graphBuildId " +
+           "REMOVE rel.pendingGraphBuildId, rel.pendingGraphBuildNew, " +
+           "      rel.pendingSources, rel.pendingSyntheticReason, " +
+           "      rel.pendingBindingBeanName, rel.pendingBindingSource, " +
+           "      rel.pendingBindingStrong, rel.pendingBindingResolution")
+    void clearPendingCallBuildForProject(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
+           "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
+           "AND coalesce(rel.graphBuildId, '') <> $graphBuildId " +
+           "DELETE rel")
+    void deleteStaleCallRelationshipsForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.graphBuildId, '') <> $graphBuildId " +
+           "DETACH DELETE m")
+    void deleteStaleMethodNodesForGraphBuild(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId);
+
+    /**
+     * 查询指定项目中、指定类（及其内部类）的所有调用关系。
+     * 用于调试：对比 class 文件与 java 文件解析结果是否一致。
+     *
+     * @param projectId 项目 ID
+     * @param className 类的全限定名（前缀匹配，包含内部类）
+     */
+    @Query("MATCH (caller:Method)-[r:CALLS]->(callee:Method) " +
+           "WHERE caller.projectId = $projectId " +
+           "AND coalesce(caller.pendingGraphBuildNew, false) = false " +
+           "AND coalesce(callee.pendingGraphBuildNew, false) = false " +
+           "AND coalesce(r.pendingGraphBuildNew, false) = false " +
+           "AND caller.className STARTS WITH $className " +
+           "RETURN coalesce(caller.logicalId, caller.id) AS callerId, coalesce(callee.logicalId, callee.id) AS calleeId " +
+           "ORDER BY callerId")
+    List<Map<String, Object>> findCallRelationsByClassName(
+            @Param("projectId") Long projectId,
+            @Param("className") String className);
+
+    /**
+     * 判断项目代码是否通过 CALLS 边引用到指定包前缀下的库类（Maven 组件可达性）。
+     */
+    @Query("MATCH (app:Method)-[r:CALLS]->(lib:Method) " +
+           "WHERE app.projectId = $projectId AND lib.projectId = $projectId " +
+           "AND coalesce(app.pendingGraphBuildNew, false) = false " +
+           "AND coalesce(lib.pendingGraphBuildNew, false) = false " +
+           "AND coalesce(r.pendingGraphBuildNew, false) = false " +
+           "AND lib.className STARTS WITH $packagePrefix " +
+           "AND NOT app.className STARTS WITH $packagePrefix " +
+           "RETURN count(lib) AS cnt")
+    Long countReachableLibraryCalls(
+            @Param("projectId") Long projectId,
+            @Param("packagePrefix") String packagePrefix);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.className = $className OR m.className STARTS WITH ($className + '$')) " +
+           "RETURN m.id")
+    List<String> findMethodIdsByClassName(
+            @Param("projectId") Long projectId,
+            @Param("className") String className);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.className = $className OR m.className STARTS WITH ($className + '$')) " +
+           "AND m.name = $methodName " +
+           "RETURN m")
+    List<Method> findByProjectIdAndClassNameAndMethodName(
+            @Param("projectId") Long projectId,
+            @Param("className") String className,
+            @Param("methodName") String methodName);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.className = $className OR m.className STARTS WITH ($className + '$')) " +
+           "RETURN m")
+    List<Method> findByProjectIdAndClassName(
+            @Param("projectId") Long projectId,
+            @Param("className") String className);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.className = $simpleClassName OR m.className ENDS WITH ('.' + $simpleClassName) " +
+           "OR m.className ENDS WITH ('$' + $simpleClassName)) " +
+           "AND m.name = $methodName " +
+           "RETURN m")
+    List<Method> findByProjectIdAndSimpleClassNameAndMethodName(
+            @Param("projectId") Long projectId,
+            @Param("simpleClassName") String simpleClassName,
+            @Param("methodName") String methodName);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = false " +
+           "AND (m.className = $simpleClassName OR m.className ENDS WITH ('.' + $simpleClassName) " +
+           "OR m.className ENDS WITH ('$' + $simpleClassName)) " +
+           "RETURN m")
+    List<Method> findByProjectIdAndSimpleClassName(
+            @Param("projectId") Long projectId,
+            @Param("simpleClassName") String simpleClassName);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND (m.className = $className OR m.className STARTS WITH ($className + '$')) " +
+           "DETACH DELETE m")
+    void deleteMethodsByClassName(
+            @Param("projectId") Long projectId,
+            @Param("className") String className);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId AND m.id IN $methodIds DETACH DELETE m")
+    void deleteMethodsByIds(
+            @Param("projectId") Long projectId,
+            @Param("methodIds") List<String> methodIds);
+
+}

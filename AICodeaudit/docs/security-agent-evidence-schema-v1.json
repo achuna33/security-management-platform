@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aicodeaudit.local/schemas/security-agent-evidence-v1.json",
+  "title": "Security Agent Evidence Bundle V1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "ruleVersion",
+    "module",
+    "ruleKey",
+    "evidenceLevel",
+    "locations",
+    "facts",
+    "redaction"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "ruleVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifactSha256": {
+      "type": ["string", "null"]
+    },
+    "module": {
+      "enum": ["AUTHZ", "CONFIG", "CRYPTO_PRIVACY"]
+    },
+    "ruleKey": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidenceLevel": {
+      "enum": ["E0", "E1", "E2", "E3", "E4"]
+    },
+    "signal": {
+      "type": ["string", "null"]
+    },
+    "line": {
+      "type": ["integer", "null"],
+      "minimum": 1
+    },
+    "locations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["filePath", "startLine", "endLine"],
+        "properties": {
+          "filePath": {
+            "type": "string"
+          },
+          "startLine": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endLine": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "facts": {
+      "type": "object"
+    },
+    "redaction": {
+      "type": "object",
+      "required": ["applied"],
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "placeholder": {
+          "const": "[REDACTED]"
+        }
+      },
+      "additionalProperties": true
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

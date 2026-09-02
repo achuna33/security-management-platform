@@ -1,0 +1,2158 @@
+diff --git a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/audit/AuditTaskProcessor.java b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/audit/AuditTaskProcessor.java
+index 07c69fa..ee49471 100644
+--- a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/audit/AuditTaskProcessor.java
++++ b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/audit/AuditTaskProcessor.java
+@@ -1,18 +1,27 @@
+ package com.codeaudit.code_audit_backend.audit;
+ 
++import com.codeaudit.code_audit_backend.agent.SecurityAgentRunService;
++import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
++import com.codeaudit.code_audit_backend.component.SbomBuildService;
++import com.codeaudit.code_audit_backend.component.SbomProperties;
+ import com.codeaudit.code_audit_backend.scan.DbScanProgressReporter;
+ import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
+ import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
+ import com.codeaudit.code_audit_backend.scan.ScanPipelineResult;
+ import com.codeaudit.code_audit_backend.scan.ScanPipelineWorker;
++import com.codeaudit.code_audit_backend.scan.ScanResourceGovernor;
++import com.codeaudit.code_audit_backend.scan.ScanStageExecutorService;
+ import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+ import com.codeaudit.code_audit_backend.scan.incremental.ScanOptionsCodec;
++import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
+ import com.codeaudit.code_audit_backend.license.LicenseGuard;
+ import com.codeaudit.code_audit_backend.scan.ScanStage;
+ import com.codeaudit.code_audit_backend.service.AuditTaskService;
+ import com.codeaudit.code_audit_backend.service.impl.AuditTaskServiceImpl;
+ import com.codeaudit.code_audit_backend.utils.MdcUtils;
++import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+ import com.codeaudit.code_audit_backend.model.AuditTask;
++import com.codeaudit.code_audit_backend.neo4j.service.Neo4jFailureClassifier;
+ import lombok.extern.slf4j.Slf4j;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.beans.factory.annotation.Value;
+@@ -56,6 +65,24 @@ public class AuditTaskProcessor {
+     @Autowired
+     private ScanOptionsCodec scanOptionsCodec;
+ 
++    @Autowired
++    private SecurityAgentRunService securityAgentRunService;
++
++    @Autowired
++    private SbomBuildService sbomBuildService;
++
++    @Autowired
++    private SbomProperties sbomProperties;
++
++    @Autowired
++    private ScanResourceGovernor scanResourceGovernor;
++
++    @Autowired
++    private ScanStageExecutorService scanStageExecutorService;
++
++    @Autowired
++    private CallGraphRuntimeConfig callGraphRuntimeConfig;
++
+     @Value("${audit.task.adaptive.min-concurrency:2}")
+     private int minConcurrency;
+ 
+@@ -168,6 +195,10 @@ public class AuditTaskProcessor {
+                         .engine(baseCtx.getEngine())
+                         .fileUuid(baseCtx.getFileUuid())
+                         .artifactFilename(baseCtx.getArtifactFilename())
++                        .artifactPath(baseCtx.getArtifactPath())
++                        .artifactSha256(baseCtx.getArtifactSha256())
++                        .artifactSize(baseCtx.getArtifactSize())
++                        .language(baseCtx.getLanguage())
+                         .overwrite(baseCtx.isOverwrite())
+                         .skipCallGraph(baseCtx.isSkipCallGraph())
+                         .triggerSource(baseCtx.getTriggerSource())
+@@ -196,6 +227,19 @@ public class AuditTaskProcessor {
+                 }
+ 
+                 auditTaskService.completeAuditTask(taskId, pipelineResult.getResultSummaryJson());
++                if (sbomProperties.isEnabled() && sbomProperties.isPublishOnScanSuccess()) {
++                    try {
++                        sbomBuildService.publishTask(taskId);
++                    } catch (Exception sbomPublishError) {
++                        log.warn("SBOM 发布失败 taskId={}: {}", taskId, sbomPublishError.getMessage());
++                    }
++                }
++                try {
++                    securityAgentRunService.enqueueAfterAuditTask(taskId);
++                } catch (Exception agentDispatchError) {
++                    log.warn("Security Agent 自动派发失败 taskId={}: {}",
++                            taskId, agentDispatchError.getMessage());
++                }
+                 totalSucceeded.incrementAndGet();
+                 adjustConcurrency(true);
+                 log.info("审计任务完成: {}", taskId);
+@@ -206,6 +250,13 @@ public class AuditTaskProcessor {
+                 return;
+             } catch (Exception e) {
+                 log.error("处理审计任务失败: {}, attempt={}", taskId, attempt, e);
++                if (Neo4jFailureClassifier.isAuthenticationFailure(e)) {
++                    auditTaskService.failAuditTask(taskId,
++                            Neo4jFailureClassifier.buildAuthenticationFailureMessage());
++                    totalFailed.incrementAndGet();
++                    adjustConcurrency(false);
++                    return;
++                }
+                 if (attempt >= maxAttempts) {
+                     auditTaskService.failAuditTask(taskId, e.getMessage());
+                     totalFailed.incrementAndGet();
+@@ -233,21 +284,57 @@ public class AuditTaskProcessor {
+         boolean overwrite = task.getOverwriteScan() == null || Boolean.TRUE.equals(task.getOverwriteScan());
+         boolean skipCallGraph = Boolean.TRUE.equals(task.getSkipCallGraph());
+         ScanOptions scanOptions = scanOptionsCodec.decode(task.getScanOptionsJson());
++        if (scanOptions == null) {
++            scanOptions = new ScanOptions();
++        }
++        if (task.getScopeFingerprint() != null && !task.getScopeFingerprint().trim().isEmpty()) {
++            scanOptions.setScopeFingerprint(task.getScopeFingerprint().trim());
++        }
++        ScanScopeSnapshot scanScopeSnapshot = ScanScopeSnapshot.from(
++                task.getEngine(),
++                scanOptions,
++                callGraphRuntimeConfig.resolvedUnpackMaxDepth());
+         return ScanExecutionContext.builder()
+                 .taskId(task.getId())
+                 .projectId(task.getProject().getId())
+                 .revision(task.getRevision())
+                 .engine(task.getEngine())
+                 .fileUuid(task.getFileUuid())
+-                .artifactFilename(null)
++                .artifactFilename(resolveArtifactFilename(task))
++                .artifactPath(task.getFilePath())
++                .artifactSha256(task.getArtifactSha256())
++                .artifactSize(task.getArtifactSize())
++                .language(resolveTaskLanguage(task))
+                 .overwrite(overwrite)
+                 .skipCallGraph(skipCallGraph)
+                 .triggerSource(task.getTriggerSource())
+                 .scanOptions(scanOptions)
++                .scanScopeSnapshot(scanScopeSnapshot)
+                 .progressReporter(null)
+                 .build();
+     }
+ 
++    private String resolveArtifactFilename(AuditTask task) {
++        if (task == null) {
++            return null;
++        }
++        if (task.getFilePath() != null && !task.getFilePath().trim().isEmpty()) {
++            java.nio.file.Path path = java.nio.file.Paths.get(task.getFilePath());
++            java.nio.file.Path fileName = path.getFileName();
++            if (fileName != null) {
++                return fileName.toString();
++            }
++        }
++        return task.getFileUuid();
++    }
++
++    private String resolveTaskLanguage(AuditTask task) {
++        if (task == null || task.getProject() == null) {
++            return LanguageCodes.JAVA;
++        }
++        return LanguageCodes.normalize(task.getProject().getLanguage());
++    }
++
+     private long computeBackoffWithJitter(int attempt) {
+         long base = (long) Math.min(30000, Math.pow(2, attempt - 1) * 1000L);
+         long jitter = ThreadLocalRandom.current().nextLong(250, 1250);
+@@ -357,6 +444,8 @@ public class AuditTaskProcessor {
+         metrics.put("normalLaneQueue", normalLaneExecutor.getQueue().size());
+         metrics.put("cpuScanQueue", cpuScanExecutor.getQueue().size());
+         metrics.put("ioScanQueue", ioScanExecutor.getQueue().size());
++        metrics.put("resourceGovernor", scanResourceGovernor.snapshot());
++        metrics.put("stageExecutors", scanStageExecutorService.snapshot());
+         return metrics;
+     }
+ 
+diff --git a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/neo4j/service/MethodCallGraphService.java b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/neo4j/service/MethodCallGraphService.java
+index 1eb8c6d..8dd6554 100644
+--- a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/neo4j/service/MethodCallGraphService.java
++++ b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/neo4j/service/MethodCallGraphService.java
+@@ -297,6 +297,10 @@ public class MethodCallGraphService {
+                 return;
+             } catch (Exception e) {
+                 lastFailure = e;
++                if (Neo4jFailureClassifier.isAuthenticationFailure(e)) {
++                    throw new CallGraphFileSaveException("project-" + projectId, projectId,
++                            Neo4jFailureClassifier.buildAuthenticationFailureMessage(), e);
++                }
+                 if (attempt < NEO4J_WRITE_MAX_ATTEMPTS) {
+                     log.warn("Neo4j {} 批次 {}/{} 写入失败，{}ms 后重试 ({}/{}): {}",
+                             kind, batchNo, totalBatches, NEO4J_WRITE_RETRY_DELAY_MS,
+@@ -323,6 +327,10 @@ public class MethodCallGraphService {
+                 return;
+             } catch (Exception e) {
+                 lastFailure = e;
++                if (Neo4jFailureClassifier.isAuthenticationFailure(e)) {
++                    throw new CallGraphFileSaveException(className, projectId,
++                            Neo4jFailureClassifier.buildAuthenticationFailureMessage(), e);
++                }
+                 if (attempt < NEO4J_WRITE_MAX_ATTEMPTS) {
+                     log.warn("Neo4j 单文件写入失败，{}ms 后重试 ({}/{}): projectId={} class={} cause={}",
+                             NEO4J_WRITE_RETRY_DELAY_MS, attempt, NEO4J_WRITE_MAX_ATTEMPTS,
+diff --git a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/GitSourceServiceImpl.java b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/GitSourceServiceImpl.java
+index b648862..643dd2d 100644
+--- a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/GitSourceServiceImpl.java
++++ b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/GitSourceServiceImpl.java
+@@ -65,13 +65,25 @@ public class GitSourceServiceImpl implements GitSourceService {
+             boolean cloned = false;
+             if (StringUtils.hasText(branch)) {
+                 try {
+-                    runCommand(tempRoot, "git", "clone", "--depth", "1", "--single-branch",
+-                            "--branch", branch, authUrl, sourceDir.toString());
++                    cloneSingleBranch(tempRoot, authUrl, branch, sourceDir, false);
+                     cloned = true;
+                 } catch (IllegalStateException ex) {
+                     // Branch may not exist (main/master mismatch), fallback to remote default branch.
+                     if (branchNotFound(ex.getMessage())) {
+-                        runCommand(tempRoot, "git", "clone", "--depth", "1", authUrl, sourceDir.toString());
++                        try {
++                            cloneDefaultBranch(tempRoot, authUrl, sourceDir, false);
++                        } catch (IllegalStateException fallbackEx) {
++                            if (shouldRetryWithHttp11(fallbackEx.getMessage())) {
++                                deleteRecursively(sourceDir);
++                                cloneDefaultBranch(tempRoot, authUrl, sourceDir, true);
++                            } else {
++                                throw fallbackEx;
++                            }
++                        }
++                        cloned = true;
++                    } else if (shouldRetryWithHttp11(ex.getMessage())) {
++                        deleteRecursively(sourceDir);
++                        cloneSingleBranch(tempRoot, authUrl, branch, sourceDir, true);
+                         cloned = true;
+                     } else {
+                         throw ex;
+@@ -79,7 +91,16 @@ public class GitSourceServiceImpl implements GitSourceService {
+                 }
+             }
+             if (!cloned) {
+-                runCommand(tempRoot, "git", "clone", "--depth", "1", authUrl, sourceDir.toString());
++                try {
++                    cloneDefaultBranch(tempRoot, authUrl, sourceDir, false);
++                } catch (IllegalStateException ex) {
++                    if (shouldRetryWithHttp11(ex.getMessage())) {
++                        deleteRecursively(sourceDir);
++                        cloneDefaultBranch(tempRoot, authUrl, sourceDir, true);
++                    } else {
++                        throw ex;
++                    }
++                }
+             }
+ 
+             Path uploadDir = Paths.get(uploadFilePath);
+@@ -92,6 +113,8 @@ public class GitSourceServiceImpl implements GitSourceService {
+ 
+             upsertFileInfo(projectId, uuid, packageFilename, zipPath, rawUrl, branch);
+             return packageFilename;
++        } catch (IllegalStateException e) {
++            throw new IllegalStateException(buildGitFetchFailureMessage(e.getMessage()), e);
+         } catch (IOException e) {
+             throw new IllegalStateException("Git拉取并打包失败: " + e.getMessage(), e);
+         } finally {
+@@ -272,6 +295,8 @@ public class GitSourceServiceImpl implements GitSourceService {
+     private String executeGitCommand(Path workingDir, String... command) throws IOException {
+         ProcessBuilder processBuilder = new ProcessBuilder(command);
+         processBuilder.directory(workingDir.toFile());
++        processBuilder.environment().put("GIT_TERMINAL_PROMPT", "0");
++        processBuilder.environment().put("GIT_LFS_SKIP_SMUDGE", "1");
+         processBuilder.redirectErrorStream(true);
+         Process process = processBuilder.start();
+ 
+@@ -307,14 +332,90 @@ public class GitSourceServiceImpl implements GitSourceService {
+         }
+     }
+ 
++    private void cloneSingleBranch(Path tempRoot, String authUrl, String branch, Path sourceDir, boolean forceHttp11)
++            throws IOException {
++        if (forceHttp11) {
++            runCommand(tempRoot,
++                    "git",
++                    "-c", "http.version=HTTP/1.1",
++                    "-c", "http.lowSpeedLimit=0",
++                    "-c", "http.lowSpeedTime=999",
++                    "clone",
++                    "--depth", "1",
++                    "--single-branch",
++                    "--branch", branch,
++                    authUrl,
++                    sourceDir.toString());
++            return;
++        }
++        runCommand(tempRoot, "git", "clone", "--depth", "1", "--single-branch",
++                "--branch", branch, authUrl, sourceDir.toString());
++    }
++
++    private void cloneDefaultBranch(Path tempRoot, String authUrl, Path sourceDir, boolean forceHttp11)
++            throws IOException {
++        if (forceHttp11) {
++            runCommand(tempRoot,
++                    "git",
++                    "-c", "http.version=HTTP/1.1",
++                    "-c", "http.lowSpeedLimit=0",
++                    "-c", "http.lowSpeedTime=999",
++                    "clone",
++                    "--depth", "1",
++                    authUrl,
++                    sourceDir.toString());
++            return;
++        }
++        runCommand(tempRoot, "git", "clone", "--depth", "1", authUrl, sourceDir.toString());
++    }
++
+     private String sanitizeOutput(String output) {
+         if (!StringUtils.hasText(output)) {
+             return "未知错误";
+         }
+-        String trimmed = output.trim().replaceAll("://[^\\s/@]+:[^\\s/@]+@", "://***:***@");
++        String trimmed = output.trim()
++                .replaceAll("://[^\\s/@]+:[^\\s/@]+@", "://***:***@")
++                .replaceAll("(?m)^Cloning into '[^']+'\\.\\.\\.\\s*", "")
++                .replaceAll("(?m)^Cloning into \"[^\"]+\"\\.\\.\\.\\s*", "")
++                .replaceAll("/[^\\s'\"]*git-source-[^\\s'\"]*", "<temp-git-dir>")
++                .replaceAll("/[^\\s'\"]*git-branches-[^\\s'\"]*", "<temp-git-dir>");
+         return trimmed.length() > 1000 ? trimmed.substring(0, 1000) : trimmed;
+     }
+ 
++    private String buildGitFetchFailureMessage(String rawMessage) {
++        String detail = sanitizeOutput(rawMessage);
++        String lower = detail.toLowerCase(Locale.ROOT);
++        String hint;
++        if (lower.contains("http code = 422") || lower.contains("http 422")) {
++            hint = "远端 Git 服务拒绝了本次克隆请求（HTTP 422），常见原因是仓库地址/分支不匹配、凭证权限不足、仓库过大或服务端代理限制。";
++        } else if (lower.contains("authentication failed") || lower.contains("could not read username")
++                || lower.contains("access denied") || lower.contains("not authorized")) {
++            hint = "Git 认证失败，请检查凭证是否正确且具备读取仓库权限。";
++        } else if (branchNotFound(detail)) {
++            hint = "Git 分支不存在，请重新选择远端分支。";
++        } else if (lower.contains("remote end hung up") || lower.contains("rpc failed")) {
++            hint = "远端 Git 服务中断了克隆连接，可能与仓库大小、网络代理或服务端限制有关。";
++        } else if (lower.contains("repository not found") || lower.contains("not found")) {
++            hint = "Git 仓库不存在或当前凭证无权访问。";
++        } else {
++            hint = "无法克隆 Git 仓库，请检查仓库地址、分支、凭证和网络连通性。";
++        }
++        return "Git拉取并打包失败: " + hint + " 远端信息: " + detail;
++    }
++
++    private boolean shouldRetryWithHttp11(String message) {
++        if (!StringUtils.hasText(message)) {
++            return false;
++        }
++        String lower = message.toLowerCase(Locale.ROOT);
++        return lower.contains("rpc failed")
++                || lower.contains("remote end hung up")
++                || lower.contains("http code = 422")
++                || lower.contains("http 422")
++                || lower.contains("http/2")
++                || lower.contains("stream");
++    }
++
+     private boolean branchNotFound(String message) {
+         if (!StringUtils.hasText(message)) {
+             return false;
+diff --git a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/ProjectConfigServiceImpl.java b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/ProjectConfigServiceImpl.java
+index ac16f4f..9fd4506 100644
+--- a/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/ProjectConfigServiceImpl.java
++++ b/AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/service/impl/ProjectConfigServiceImpl.java
+@@ -1,6 +1,9 @@
+ package com.codeaudit.code_audit_backend.service.impl;
+ 
+ import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
++import com.codeaudit.code_audit_backend.agent.SecurityAgentModules;
++import com.codeaudit.code_audit_backend.analysis.AnalysisEngineLanguageSupport;
++import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+ import com.codeaudit.code_audit_backend.config.CallGraphSettingsDefaults;
+ import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+ import com.codeaudit.code_audit_backend.model.GitConfig;
+@@ -14,6 +17,7 @@ import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+ import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
+ import lombok.RequiredArgsConstructor;
+ import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
+ import org.springframework.util.StringUtils;
+ 
+ @Service
+@@ -33,7 +37,14 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+     }
+ 
+     @Override
++    @Transactional
+     public ProjectConfigDTO createOrUpdateProjectConfig(ProjectConfigDTO projectConfigDTO) {
++        String normalizedLanguage = LanguageCodes.normalize(projectConfigDTO.getLanguage());
++        String normalizedEngine = AnalysisEngineLanguageSupport.resolveEngineForLanguage(
++                projectConfigDTO.getEngine(), normalizedLanguage);
++        projectConfigDTO.setLanguage(normalizedLanguage);
++        projectConfigDTO.setEngine(normalizedEngine);
++
+         ProjectConfig existingConfig = projectConfigRepository.findByProjectId(projectConfigDTO.getProjectId());
+         ProjectConfig projectConfig;
+ 
+@@ -45,7 +56,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+             projectConfig = projectConfigRepository.save(projectConfig);
+         }
+ 
+-        updateProjectConfigCompleted(projectConfigDTO.getProjectId(), true);
++        syncProjectFromConfig(projectConfigDTO.getProjectId(), projectConfigDTO, true);
+ 
+         return convertToDTO(projectConfig);
+     }
+@@ -69,6 +80,16 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+         projectRepository.save(project);
+     }
+ 
++    private void syncProjectFromConfig(Long projectId, ProjectConfigDTO projectConfigDTO, boolean configCompleted) {
++        Project project = projectRepository.findById(projectId)
++                .orElseThrow(() -> new RuntimeException("Project not found with id: " + projectId));
++        if (StringUtils.hasText(projectConfigDTO.getLanguage())) {
++            project.setLanguage(projectConfigDTO.getLanguage());
++        }
++        project.setConfigCompleted(configCompleted);
++        projectRepository.save(project);
++    }
++
+     @Override
+     public ProjectConfig getProjectConfigEntityByProjectId(Long projectId) {
+         return projectConfigRepository.findByProjectId(projectId);
+@@ -105,6 +126,15 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+         dto.setFirstScanCompleted(projectConfig.getFirstScanCompleted());
+         dto.setScanDependencies(Boolean.TRUE.equals(projectConfig.getScanDependencies()));
+         dto.setScanComponentVulnerabilities(Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities()));
++        dto.setIncludeUnhitFindingsInAiAudit(
++                Boolean.TRUE.equals(projectConfig.getIncludeUnhitFindingsInAiAudit()));
++        dto.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfig.getSecurityAgentEnabled()));
++        dto.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfig.getSecurityAgentAutoRun()));
++        dto.setSecurityAgentModules(SecurityAgentModules.normalizeCsv(projectConfig.getSecurityAgentModules()));
++        dto.setSecurityAgentRunMode(SecurityAgentModules.normalizeRunMode(projectConfig.getSecurityAgentRunMode()));
++        dto.setSecurityAgentConfidenceThreshold(projectConfig.getSecurityAgentConfidenceThreshold());
++        dto.setSecurityAgentSyncToVulnOps(
++                Boolean.TRUE.equals(projectConfig.getSecurityAgentSyncToVulnOps()));
+         dto.setUnzipFileBlacklist(projectConfig.getUnzipFileBlacklist());
+         return dto;
+     }
+@@ -120,8 +150,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+         projectConfig.setProjectName(projectConfigDTO.getProjectName());
+         projectConfig.setSystemId(projectConfigDTO.getSystemId());
+         projectConfig.setVersion(projectConfigDTO.getVersion());
+-        projectConfig.setLanguage(projectConfigDTO.getLanguage());
+-        projectConfig.setEngine(projectConfigDTO.getEngine());
++        projectConfig.setLanguage(LanguageCodes.normalize(projectConfigDTO.getLanguage()));
++        projectConfig.setEngine(AnalysisEngineLanguageSupport.resolveEngineForLanguage(
++                projectConfigDTO.getEngine(), projectConfigDTO.getLanguage()));
+         projectConfig.setSecurityLevel(projectConfigDTO.getSecurityLevel());
+         projectConfig.setSendEmail(projectConfigDTO.getSendEmail());
+         projectConfig.setDetectionMethod(projectConfigDTO.getDetectionMethod());
+@@ -144,9 +175,39 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
+                 projectConfig.setDefaultScanMode(mode);
+             }
+         }
+-        projectConfig.setScanDependencies(Boolean.TRUE.equals(projectConfigDTO.getScanDependencies()));
+-        projectConfig.setScanComponentVulnerabilities(
+-                Boolean.TRUE.equals(projectConfigDTO.getScanComponentVulnerabilities()));
++        if (projectConfigDTO.getScanDependencies() != null) {
++            projectConfig.setScanDependencies(Boolean.TRUE.equals(projectConfigDTO.getScanDependencies()));
++        }
++        if (projectConfigDTO.getScanComponentVulnerabilities() != null) {
++            projectConfig.setScanComponentVulnerabilities(
++                    Boolean.TRUE.equals(projectConfigDTO.getScanComponentVulnerabilities()));
++        }
++        if (projectConfigDTO.getIncludeUnhitFindingsInAiAudit() != null) {
++            projectConfig.setIncludeUnhitFindingsInAiAudit(
++                    Boolean.TRUE.equals(projectConfigDTO.getIncludeUnhitFindingsInAiAudit()));
++        }
++        if (projectConfigDTO.getSecurityAgentEnabled() != null) {
++            projectConfig.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentEnabled()));
++        }
++        if (projectConfigDTO.getSecurityAgentAutoRun() != null) {
++            projectConfig.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentAutoRun()));
++        }
++        if (StringUtils.hasText(projectConfigDTO.getSecurityAgentModules())) {
++            projectConfig.setSecurityAgentModules(
++                    SecurityAgentModules.normalizeCsv(projectConfigDTO.getSecurityAgentModules()));
++        }
++        if (StringUtils.hasText(projectConfigDTO.getSecurityAgentRunMode())) {
++            projectConfig.setSecurityAgentRunMode(
++                    SecurityAgentModules.normalizeRunMode(projectConfigDTO.getSecurityAgentRunMode()));
++        }
++        if (projectConfigDTO.getSecurityAgentConfidenceThreshold() != null) {
++            projectConfig.setSecurityAgentConfidenceThreshold(Math.max(0D,
++                    Math.min(1D, projectConfigDTO.getSecurityAgentConfidenceThreshold())));
++        }
++        if (projectConfigDTO.getSecurityAgentSyncToVulnOps() != null) {
++            projectConfig.setSecurityAgentSyncToVulnOps(
++                    Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentSyncToVulnOps()));
++        }
+         projectConfig.setUnzipFileBlacklist(projectConfigDTO.getUnzipFileBlacklist());
+     }
+ 
+diff --git a/AICodeaudit/frontend/src/pages/ProjectConfig.tsx b/AICodeaudit/frontend/src/pages/ProjectConfig.tsx
+index 61e626c..249e366 100644
+--- a/AICodeaudit/frontend/src/pages/ProjectConfig.tsx
++++ b/AICodeaudit/frontend/src/pages/ProjectConfig.tsx
+@@ -1,4 +1,4 @@
+-import React, { useState, useEffect, useRef } from 'react';
++import React, { useState, useEffect, useRef, useCallback } from 'react';
+ import {
+   Alert,
+   AutoComplete,
+@@ -11,17 +11,30 @@ import {
+   Select,
+   Slider,
+   Spin,
++  Switch,
++  Tag,
+   Typography,
+   message,
+ } from 'antd';
+ import {
+   ArrowLeftOutlined,
+   DownloadOutlined,
++  ReloadOutlined,
+   SettingOutlined,
+ } from '@ant-design/icons';
+ import { useParams, useNavigate, useLocation } from 'react-router-dom';
+-import { get, post, put } from '../utils/api';
++import { get, post } from '../utils/api';
+ import { sha256HexFromFile } from '../utils/fileContentHash';
++import { getStoredUser, hasPermission } from '../utils/authz';
++import {
++  ENGINE_INTERNAL,
++  LANGUAGE_GO,
++  LANGUAGE_JAVA_BYTECODE,
++  LANGUAGE_JAVA_SOURCE,
++  getEnginesByLanguage,
++  normalizeEngineForLanguage,
++  normalizeEngineLabel,
++} from '../utils/analysisEngine';
+ import { usePageStyles } from '../hooks/usePageStyles';
+ import { useThemeTokens } from '../hooks/useThemeTokens';
+ 
+@@ -55,9 +68,21 @@ interface ProjectConfigResponse {
+   firstScanCompleted?: boolean;
+   scanDependencies?: boolean;
+   scanComponentVulnerabilities?: boolean;
++  includeUnhitFindingsInAiAudit?: boolean;
++  securityAgentEnabled?: boolean;
++  securityAgentAutoRun?: boolean;
++  securityAgentModules?: string;
++  securityAgentRunMode?: 'STATIC_ONLY' | 'STATIC_AI' | 'VERIFY';
++  securityAgentConfidenceThreshold?: number;
++  securityAgentSyncToVulnOps?: boolean;
+   unzipFileBlacklist?: string | null;
+ }
+ 
++interface SystemInfoResponse {
++  id?: number;
++  repositoryUrl?: string | null;
++}
++
+ interface FileInfoResponse {
+   originalFilename?: string;
+   fileSize?: number;
+@@ -69,6 +94,35 @@ interface CredentialOption {
+   kind: string;
+ }
+ 
++interface SecurityAgentReviewerStatus {
++  state: 'UP' | 'DEGRADED' | 'UNAVAILABLE' | 'DISABLED';
++  runMode: string;
++  configured: boolean;
++  reachable: boolean;
++  summary?: string;
++  capabilityGaps?: string[];
++  checkedAt?: string;
++}
++
++interface SecurityAgentModelSettings {
++  provider?: string;
++  endpoint?: string;
++  apiKeyConfigured?: boolean;
++  modelName?: string;
++  modelEnabled?: boolean;
++}
++
++const buildFallbackProject = (id: number, name: string, version: string, language = ''): Project => ({
++  id,
++  name,
++  version,
++  language,
++  description: '',
++  status: 'active',
++  createTime: '',
++  updateTime: '',
++});
++
+ const ProjectConfig: React.FC = () => {
+   const { projectId, systemId } = useParams<{ projectId: string; systemId: string }>();
+   const location = useLocation();
+@@ -91,7 +145,7 @@ const ProjectConfig: React.FC = () => {
+     systemName: '',
+     version: 'v1.0',
+     language: '',
+-    engine: '内置引擎',
++    engine: ENGINE_INTERNAL,
+     detectionMethod: '本地上传', // 本地上传或Git拉取
+     securityLevel: 1, // 0: 默认, 1: 高风险, 2: 自定义
+     sendEmail: '否',
+@@ -102,12 +156,23 @@ const ProjectConfig: React.FC = () => {
+     defaultScanMode: 'incremental' as 'full' | 'incremental',
+     scanDependencies: false,
+     scanComponentVulnerabilities: false,
++    includeUnhitFindingsInAiAudit: false,
++    securityAgentEnabled: false,
++    securityAgentAutoRun: true,
++    securityAgentModules: ['CONFIG'] as string[],
++    securityAgentRunMode: 'STATIC_ONLY' as 'STATIC_ONLY' | 'STATIC_AI' | 'VERIFY',
++    securityAgentConfidenceThreshold: 0.75,
++    securityAgentSyncToVulnOps: true,
+     unzipFileBlacklist: '',
+   });
+   const [credentials, setCredentials] = useState<CredentialOption[]>([]);
++  const [systemRepositoryUrl, setSystemRepositoryUrl] = useState<string>('');
+   const [branchOptions, setBranchOptions] = useState<string[]>([]);
+   const [branchLoading, setBranchLoading] = useState<boolean>(false);
+   const [branchError, setBranchError] = useState<string | null>(null);
++  const [reviewerStatus, setReviewerStatus] = useState<SecurityAgentReviewerStatus | null>(null);
++  const [securityAgentModelSettings, setSecurityAgentModelSettings] =
++    useState<SecurityAgentModelSettings | null>(null);
+   const branchSourceRef = useRef<{ url: string; credentialId: number | null } | null>(null);
+ 
+   // 上传文件状态
+@@ -118,38 +183,23 @@ const ProjectConfig: React.FC = () => {
+   } | null>(null);
+ 
+   const [languageError, setLanguageError] = useState<boolean>(false);
++  const availableEngineOptions = getEnginesByLanguage(formData.language);
+ 
+-  const buildFallbackProject = (id: number, name: string, version: string, language = ''): Project => ({
+-    id,
+-    name,
+-    version,
+-    language,
+-    description: '',
+-    status: 'active',
+-    createTime: '',
+-    updateTime: '',
+-  });
++  useEffect(() => {
++    const normalizedEngine = normalizeEngineForLanguage(formData.engine, formData.language);
++    if (normalizedEngine !== formData.engine) {
++      setFormData((prev) => ({
++        ...prev,
++        engine: normalizedEngine,
++      }));
++    }
++  }, [formData.language, formData.engine]);
+ 
+   // 编程语言选项
+   const languages = [
+-    { value: 'java源码', label: 'JAVA源码' },
+-    { value: 'java字节码', label: 'JAVA字节码' },
+-    { value: 'go', label: 'Go（开发中。）' },
+-  ];
+-
+-  // 引擎选项
+-  const engines = [
+-    'SpotBug',
+-    '内置引擎',
+-    'CodeQL',
+-  ];
+-
+-  // 规则集选项
+-  const ruleSets = [
+-    '默认规则集',
+-    '严格规则集',
+-    '宽松规则集',
+-    '自定义规则集',
++    { value: LANGUAGE_JAVA_SOURCE, label: 'JAVA源码' },
++    { value: LANGUAGE_JAVA_BYTECODE, label: 'JAVA字节码' },
++    { value: LANGUAGE_GO, label: 'Go' },
+   ];
+ 
+   const labelStyle: React.CSSProperties = {
+@@ -231,7 +281,7 @@ const ProjectConfig: React.FC = () => {
+   );
+ 
+   // 获取项目信息
+-  const fetchProject = async () => {
++  const fetchProject = useCallback(async () => {
+     if (!projectId) return;
+     const numericProjectId = Number(projectId);
+ 
+@@ -246,7 +296,7 @@ const ProjectConfig: React.FC = () => {
+           systemName: initialSystemName,
+           version: initialVersion,
+           language: '',
+-          engine: '内置引擎',
++          engine: ENGINE_INTERNAL,
+           detectionMethod: '本地上传',
+           securityLevel: 1,
+           sendEmail: '否',
+@@ -257,6 +307,13 @@ const ProjectConfig: React.FC = () => {
+           defaultScanMode: 'incremental',
+           scanDependencies: false,
+           scanComponentVulnerabilities: false,
++          includeUnhitFindingsInAiAudit: false,
++          securityAgentEnabled: false,
++          securityAgentAutoRun: true,
++          securityAgentModules: ['CONFIG'],
++          securityAgentRunMode: 'STATIC_ONLY',
++          securityAgentConfidenceThreshold: 0.75,
++          securityAgentSyncToVulnOps: true,
+           unzipFileBlacklist: '',
+         });
+       } else {
+@@ -270,11 +327,16 @@ const ProjectConfig: React.FC = () => {
+           const configData = await get<ProjectConfigResponse | null>(`/api/project-configs/project/${projectId}`);
+           if (configData) {
+             // 使用配置数据初始化表单
++            const initialLanguage = configData.language || '';
++            const initialEngine = normalizeEngineForLanguage(
++              normalizeEngineLabel(configData.engine),
++              initialLanguage
++            );
+             setFormData({
+               systemName: configData.projectName || projectData.name,
+               version: configData.version || 'v1.0',
+-              language: configData.language || '',
+-              engine: configData.engine || '内置引擎',
++              language: initialLanguage,
++              engine: initialEngine,
+               detectionMethod: configData.detectionMethod || '本地上传',
+               securityLevel: configData.securityLevel || 1,
+               sendEmail: configData.sendEmail || '否',
+@@ -285,6 +347,17 @@ const ProjectConfig: React.FC = () => {
+               defaultScanMode: configData.defaultScanMode === 'full' ? 'full' : 'incremental',
+               scanDependencies: Boolean(configData.scanDependencies),
+               scanComponentVulnerabilities: Boolean(configData.scanComponentVulnerabilities),
++              includeUnhitFindingsInAiAudit: Boolean(configData.includeUnhitFindingsInAiAudit),
++              securityAgentEnabled: Boolean(configData.securityAgentEnabled),
++              securityAgentAutoRun: configData.securityAgentAutoRun !== false,
++              securityAgentModules: (configData.securityAgentModules || 'CONFIG')
++                .split(',')
++                .map((module) => module.trim())
++                .filter(Boolean),
++              securityAgentRunMode: configData.securityAgentRunMode || 'STATIC_ONLY',
++              securityAgentConfidenceThreshold:
++                configData.securityAgentConfidenceThreshold ?? 0.75,
++              securityAgentSyncToVulnOps: configData.securityAgentSyncToVulnOps !== false,
+               unzipFileBlacklist: configData.unzipFileBlacklist || '',
+             });
+ 
+@@ -323,7 +396,7 @@ const ProjectConfig: React.FC = () => {
+               systemName: projectData.name,
+               version: projectData.version || 'v1.0',
+               language: '',
+-              engine: '内置引擎',
++              engine: ENGINE_INTERNAL,
+               detectionMethod: '本地上传',
+               securityLevel: 1,
+               sendEmail: '否',
+@@ -334,6 +407,13 @@ const ProjectConfig: React.FC = () => {
+               defaultScanMode: 'incremental',
+               scanDependencies: false,
+               scanComponentVulnerabilities: false,
++              includeUnhitFindingsInAiAudit: false,
++              securityAgentEnabled: false,
++              securityAgentAutoRun: true,
++              securityAgentModules: ['CONFIG'],
++              securityAgentRunMode: 'STATIC_ONLY',
++              securityAgentConfidenceThreshold: 0.75,
++              securityAgentSyncToVulnOps: true,
+               unzipFileBlacklist: '',
+             });
+           }
+@@ -346,7 +426,7 @@ const ProjectConfig: React.FC = () => {
+             systemName: `项目${projectId}`,
+             version: 'v1.0',
+             language: '',
+-            engine: '内置引擎',
++            engine: ENGINE_INTERNAL,
+             detectionMethod: '本地上传',
+             securityLevel: 1,
+             sendEmail: '否',
+@@ -357,6 +437,13 @@ const ProjectConfig: React.FC = () => {
+             defaultScanMode: 'incremental',
+             scanDependencies: false,
+             scanComponentVulnerabilities: false,
++            includeUnhitFindingsInAiAudit: false,
++            securityAgentEnabled: false,
++            securityAgentAutoRun: true,
++            securityAgentModules: ['CONFIG'],
++            securityAgentRunMode: 'STATIC_ONLY',
++            securityAgentConfidenceThreshold: 0.75,
++            securityAgentSyncToVulnOps: true,
+             unzipFileBlacklist: '',
+           });
+         }
+@@ -377,7 +464,7 @@ const ProjectConfig: React.FC = () => {
+         systemName: isNewProject ? initialSystemName : `项目${projectId}`,
+         version: isNewProject ? initialVersion : 'v1.0',
+         language: '',
+-        engine: '内置引擎',
++        engine: ENGINE_INTERNAL,
+         detectionMethod: '本地上传',
+         securityLevel: 1,
+         sendEmail: '否',
+@@ -388,17 +475,116 @@ const ProjectConfig: React.FC = () => {
+         defaultScanMode: 'incremental',
+         scanDependencies: false,
+         scanComponentVulnerabilities: false,
++        includeUnhitFindingsInAiAudit: false,
++        securityAgentEnabled: false,
++        securityAgentAutoRun: true,
++        securityAgentModules: ['CONFIG'],
++        securityAgentRunMode: 'STATIC_ONLY',
++        securityAgentConfidenceThreshold: 0.75,
++        securityAgentSyncToVulnOps: true,
+         unzipFileBlacklist: '',
+       });
+     } finally {
+       setLoading(false);
+     }
+-  };
++  }, [initialSystemName, initialVersion, isNewProject, projectId]);
+ 
+   // 初始化时获取项目信息
+   useEffect(() => {
+     fetchProject();
+-  }, [projectId]);
++  }, [fetchProject]);
++
++  useEffect(() => {
++    const numericSystemId = Number(systemId);
++    if (!Number.isFinite(numericSystemId)) {
++      return;
++    }
++
++    let active = true;
++    setSystemRepositoryUrl('');
++    get<SystemInfoResponse>(`/api/systems/${numericSystemId}`)
++      .then((system) => {
++        if (!active) return;
++        const repositoryUrl = (system?.repositoryUrl || '').trim();
++        setSystemRepositoryUrl(repositoryUrl);
++      })
++      .catch((err) => {
++        console.error('获取系统仓库信息失败:', err);
++      });
++
++    return () => {
++      active = false;
++    };
++  }, [systemId]);
++
++  useEffect(() => {
++    if (loading || !systemRepositoryUrl) {
++      return;
++    }
++    setFormData((prev) => {
++      if (prev.gitUrl.trim()) {
++        return prev;
++      }
++      return {
++        ...prev,
++        detectionMethod: 'Git拉取',
++        gitUrl: systemRepositoryUrl,
++        gitBranch: prev.gitBranch?.trim() ? prev.gitBranch : 'main',
++      };
++    });
++  }, [loading, systemRepositoryUrl]);
++
++  useEffect(() => {
++    const role = (getStoredUser().role || '').toLowerCase();
++    const canViewReviewerStatus = hasPermission('security-agent:view')
++      || role === 'super_admin'
++      || role === 'admin';
++    if (isNewProject || !canViewReviewerStatus) {
++      setReviewerStatus(null);
++      return;
++    }
++    let active = true;
++    get<SecurityAgentReviewerStatus>('/api/security-agent/reviewer/status')
++      .then((status) => {
++        if (active) setReviewerStatus(status);
++      })
++      .catch(() => {
++        if (active) {
++          setReviewerStatus({
++            state: 'UNAVAILABLE',
++            runMode: 'STATIC_AI',
++            configured: false,
++            reachable: false,
++            summary: 'Reviewer 状态检查失败',
++          });
++        }
++      });
++    return () => {
++      active = false;
++    };
++  }, [isNewProject]);
++
++  useEffect(() => {
++    const role = (getStoredUser().role || '').toLowerCase();
++    const canManageModel = hasPermission('system:security-agent-model:manage')
++      || role === 'super_admin'
++      || role === 'admin';
++    if (!canManageModel) {
++      setSecurityAgentModelSettings(null);
++      return;
++    }
++    let active = true;
++    get<SecurityAgentModelSettings>('/api/system/security-agent-model/settings')
++      .then((settings) => {
++        if (active) setSecurityAgentModelSettings(settings);
++      })
++      .catch(() => {
++        if (active) setSecurityAgentModelSettings(null);
++      });
++    return () => {
++      active = false;
++    };
++  }, []);
+ 
+   useEffect(() => {
+     const fetchCredentials = async () => {
+@@ -440,20 +626,30 @@ const ProjectConfig: React.FC = () => {
+     setFormData(prev => ({
+       ...prev,
+       [field]: newValue,
++      ...(field === 'language'
++        ? { engine: normalizeEngineForLanguage(prev.engine, newValue) }
++        : {}),
+     }));
+   };
+ 
+-  const fetchGitBranches = async () => {
+-    if (branchLoading || formData.detectionMethod !== 'Git拉取') {
++  const fetchGitBranches = async (source?: {
++    gitUrl?: string;
++    credentialId?: number | null;
++    detectionMethod?: string;
++    force?: boolean;
++  }) => {
++    const detectionMethod = source?.detectionMethod ?? formData.detectionMethod;
++    if (branchLoading || detectionMethod !== 'Git拉取') {
+       return;
+     }
+-    const trimmedUrl = formData.gitUrl.trim();
++    const trimmedUrl = (source?.gitUrl ?? formData.gitUrl).trim();
+     if (!trimmedUrl) {
+       return;
+     }
+-    const credentialId = formData.credentialId ?? null;
++    const credentialId = source?.credentialId ?? formData.credentialId ?? null;
+     const cached = branchSourceRef.current;
+     if (
++      !source?.force &&
+       cached &&
+       cached.url === trimmedUrl &&
+       cached.credentialId === credentialId &&
+@@ -470,7 +666,17 @@ const ProjectConfig: React.FC = () => {
+         params.append('credentialId', String(credentialId));
+       }
+       const data = await get<string[]>(`/api/git/branches?${params.toString()}`);
+-      setBranchOptions(Array.isArray(data) ? data : []);
++      const branches = Array.isArray(data) ? data : [];
++      setBranchOptions(branches);
++      setFormData((prev) => {
++        if (prev.gitBranch.trim() || branches.length === 0 || prev.gitUrl.trim() !== trimmedUrl) {
++          return prev;
++        }
++        return {
++          ...prev,
++          gitBranch: branches[0],
++        };
++      });
+       branchSourceRef.current = { url: trimmedUrl, credentialId };
+     } catch (err) {
+       console.error('获取Git分支失败:', err);
+@@ -502,6 +708,7 @@ const ProjectConfig: React.FC = () => {
+         alert('请选择编程语言类型');
+         return;
+       }
++      const normalizedEngine = normalizeEngineForLanguage(formData.engine, formData.language);
+       if (formData.detectionMethod === 'Git拉取' && !formData.gitUrl.trim()) {
+         alert('Git拉取方式下，Git仓库地址不能为空');
+         return;
+@@ -524,7 +731,7 @@ const ProjectConfig: React.FC = () => {
+         };
+ 
+         // 调用后端API创建项目
+-        const newProject = await post<any>('/api/projects', projectData);
++        const newProject = await post<Project>('/api/projects', projectData);
+         if (!newProject?.id) throw new Error('创建项目成功，但无法获取项目ID');
+         currentProjectId = newProject.id as number;
+       } else {
+@@ -539,7 +746,7 @@ const ProjectConfig: React.FC = () => {
+         systemId: parseInt(systemId),
+         version: formData.version,
+         language: formData.language,
+-        engine: formData.engine,
++        engine: normalizedEngine,
+         securityLevel: formData.securityLevel,
+         sendEmail: formData.sendEmail,
+         detectionMethod: formData.detectionMethod,
+@@ -551,6 +758,13 @@ const ProjectConfig: React.FC = () => {
+         defaultScanMode: formData.defaultScanMode,
+         scanDependencies: formData.scanDependencies,
+         scanComponentVulnerabilities: formData.scanComponentVulnerabilities,
++        includeUnhitFindingsInAiAudit: formData.includeUnhitFindingsInAiAudit,
++        securityAgentEnabled: formData.securityAgentEnabled,
++        securityAgentAutoRun: formData.securityAgentAutoRun,
++        securityAgentModules: formData.securityAgentModules.join(','),
++        securityAgentRunMode: formData.securityAgentRunMode,
++        securityAgentConfidenceThreshold: formData.securityAgentConfidenceThreshold,
++        securityAgentSyncToVulnOps: formData.securityAgentSyncToVulnOps,
+         unzipFileBlacklist: formData.unzipFileBlacklist,
+       };
+ 
+@@ -571,17 +785,7 @@ const ProjectConfig: React.FC = () => {
+     }
+   };
+ 
+-  // 上传文件
+-  const handleFileUpload = () => {
+-    // 实际项目中应该实现文件上传功能
+-    console.log('上传文件');
+-  };
+-
+-  const filteredBranchOptions = branchOptions
+-    .filter(option =>
+-      option.toLowerCase().includes((formData.gitBranch || '').toLowerCase())
+-    )
+-    .map(option => ({ value: option }));
++  const filteredBranchOptions = branchOptions.map(option => ({ value: option }));
+ 
+   const hasGitUrl = Boolean(formData.gitUrl.trim());
+   const branchHelperText = branchError
+@@ -591,6 +795,27 @@ const ProjectConfig: React.FC = () => {
+         ? '输入关键字可模糊匹配分支，支持手动输入'
+         : '点击下拉自动获取远程分支列表')
+       : '请先输入Git仓库地址');
++  const securityAgentAiModeSelected =
++    formData.securityAgentEnabled && formData.securityAgentRunMode === 'STATIC_AI';
++  const securityAgentModelKnownReady = Boolean(
++    securityAgentModelSettings?.modelEnabled
++      && securityAgentModelSettings?.apiKeyConfigured
++      && securityAgentModelSettings?.modelName?.trim()
++  );
++  const reviewerReady = reviewerStatus?.state === 'UP' && reviewerStatus.configured && reviewerStatus.reachable;
++  const shouldShowSecurityAgentModelHint =
++    securityAgentAiModeSelected && (!securityAgentModelKnownReady || !reviewerReady);
++  const securityAgentModelHintDescription = !securityAgentModelSettings
++    ? '未能读取 Security Agent 模型配置，请确认当前账号具备系统模型配置权限，或联系管理员完成配置。'
++    : !securityAgentModelSettings.modelEnabled
++      ? 'Security Agent 模型未启用，静态 + AI 模式会降级为静态分析并记录能力缺口。'
++      : !securityAgentModelSettings.apiKeyConfigured
++        ? 'Security Agent 模型 API Key 尚未配置，静态 + AI 模式无法调用模型复核。'
++        : !securityAgentModelSettings.modelName?.trim()
++          ? 'Security Agent 模型名称尚未配置，静态 + AI 模式无法确定要调用的模型。'
++          : reviewerStatus && !reviewerReady
++            ? (reviewerStatus.summary || reviewerStatus.capabilityGaps?.[0] || 'Security Agent Reviewer Sidecar 当前不可用。')
++            : 'Security Agent 智能复核尚未就绪，请检查模型配置与 Sidecar 状态。';
+ 
+   return (
+     <div
+@@ -744,7 +969,7 @@ const ProjectConfig: React.FC = () => {
+                 <Segmented
+                   value={formData.engine}
+                   onChange={handleSegmentedChange('engine')}
+-                  options={engines.map((engine) => ({ label: engine, value: engine }))}
++                  options={availableEngineOptions.map((engine) => ({ label: engine.label, value: engine.value }))}
+                 />
+               </div>
+             </div>
+@@ -835,6 +1060,188 @@ const ProjectConfig: React.FC = () => {
+ 
+             <Divider style={{ margin: '16px 0' }} />
+ 
++            <div style={formRowStyle}>
++              <Text style={labelStyle}>AI全量漏洞审计</Text>
++              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
++                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
++                  <Switch
++                    checked={formData.includeUnhitFindingsInAiAudit}
++                    checkedChildren="开启"
++                    unCheckedChildren="关闭"
++                    onChange={(checked) => setFormData((prev) => ({
++                      ...prev,
++                      includeUnhitFindingsInAiAudit: checked,
++                    }))}
++                  />
++                  <Text strong>
++                    {formData.includeUnhitFindingsInAiAudit ? '已开启' : '已关闭'}
++                  </Text>
++                </div>
++                <Text type="secondary" style={{ fontSize: 12 }}>
++                  原环境变量 Hit_faile_to_ai。开启后会将静态污点未命中的漏洞也送入 AI 审计，
++                  并增加模型调用量与消耗。
++                </Text>
++              </div>
++            </div>
++
++            <Divider style={{ margin: '16px 0' }} />
++
++            <div style={formRowStyle}>
++              <Text style={labelStyle}>Security Agent</Text>
++              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
++                {reviewerStatus && (
++                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
++                    <Tag
++                      color={
++                        reviewerStatus.state === 'UP'
++                          ? 'success'
++                          : reviewerStatus.state === 'DEGRADED'
++                            ? 'warning'
++                            : 'error'
++                      }
++                      style={{ margin: 0 }}
++                    >
++                      {reviewerStatus.state === 'UP'
++                        ? 'AI Reviewer 可用'
++                        : reviewerStatus.state === 'DEGRADED'
++                          ? 'AI Reviewer 降级'
++                          : reviewerStatus.state === 'DISABLED'
++                            ? 'AI Reviewer 未启用'
++                            : 'AI Reviewer 不可用'}
++                    </Tag>
++                    <Text type="secondary" style={{ fontSize: 12 }}>
++                      {reviewerStatus.capabilityGaps?.[0] || reviewerStatus.summary}
++                    </Text>
++                  </div>
++                )}
++                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
++                  <Switch
++                    checked={formData.securityAgentEnabled}
++                    checkedChildren="开启"
++                    unCheckedChildren="关闭"
++                    onChange={(checked) => setFormData((prev) => ({
++                      ...prev,
++                      securityAgentEnabled: checked,
++                    }))}
++                  />
++                  <Text strong>
++                    {formData.securityAgentEnabled ? '已启用' : '未启用'}
++                  </Text>
++                </div>
++
++                <Checkbox.Group
++                  value={formData.securityAgentModules}
++                  disabled={!formData.securityAgentEnabled}
++                  options={[
++                    { label: '越权审计', value: 'AUTHZ' },
++                    { label: '配置风险', value: 'CONFIG' },
++                    { label: '加密与脱敏', value: 'CRYPTO_PRIVACY' },
++                  ]}
++                  onChange={(values) => setFormData((prev) => ({
++                    ...prev,
++                    securityAgentModules: values.length > 0
++                      ? values.map(String)
++                      : ['CONFIG'],
++                  }))}
++                />
++
++                <Segmented
++                  value={formData.securityAgentRunMode}
++                  disabled={!formData.securityAgentEnabled}
++                  options={[
++                    { label: '静态分析', value: 'STATIC_ONLY' },
++                    { label: '静态 + AI', value: 'STATIC_AI' },
++                    { label: '动态验证', value: 'VERIFY' },
++                  ]}
++                  onChange={(value) => setFormData((prev) => ({
++                    ...prev,
++                    securityAgentRunMode:
++                      value as 'STATIC_ONLY' | 'STATIC_AI' | 'VERIFY',
++                  }))}
++                />
++
++                {formData.securityAgentEnabled && (
++                  <Alert
++                    type={shouldShowSecurityAgentModelHint ? 'warning' : 'info'}
++                    showIcon
++                    message={
++                      formData.securityAgentRunMode === 'STATIC_AI'
++                        ? (shouldShowSecurityAgentModelHint
++                          ? '静态 + AI 需要先配置 Security Agent 模型'
++                          : 'Security Agent 模型已就绪')
++                        : formData.securityAgentRunMode === 'VERIFY'
++                          ? '动态验证优先使用验证器，AI 复核仍取决于模型配置'
++                          : '静态分析无需模型配置'
++                    }
++                    description={
++                      formData.securityAgentRunMode === 'STATIC_AI'
++                        ? (shouldShowSecurityAgentModelHint
++                          ? securityAgentModelHintDescription
++                          : `当前将使用 ${securityAgentModelSettings?.modelName || '已配置模型'} 进行候选复核。`)
++                        : formData.securityAgentRunMode === 'VERIFY'
++                          ? '未配置模型不会阻塞静态验证；需要 AI 复核时请先完成 Security Agent 模型配置。'
++                          : '该模式只运行确定性规则，适合模型未配置或需要稳定离线运行的场景。'
++                    }
++                    action={
++                      shouldShowSecurityAgentModelHint ? (
++                        <Button
++                          size="small"
++                          type="link"
++                          onClick={() => navigate('/settings?tab=security-agent-model')}
++                        >
++                          去配置
++                        </Button>
++                      ) : undefined
++                    }
++                    style={{ borderRadius: tokens.radius.sm }}
++                  />
++                )}
++
++                <div>
++                  <Text type="secondary">
++                    入台账可信度：{formData.securityAgentConfidenceThreshold.toFixed(2)}
++                  </Text>
++                  <Slider
++                    min={0.5}
++                    max={1}
++                    step={0.05}
++                    disabled={!formData.securityAgentEnabled}
++                    value={formData.securityAgentConfidenceThreshold}
++                    onChange={(value) => setFormData((prev) => ({
++                      ...prev,
++                      securityAgentConfidenceThreshold: value,
++                    }))}
++                  />
++                </div>
++
++                <Checkbox
++                  checked={formData.securityAgentAutoRun}
++                  disabled={!formData.securityAgentEnabled}
++                  onChange={(event) => setFormData((prev) => ({
++                    ...prev,
++                    securityAgentAutoRun: event.target.checked,
++                  }))}
++                >
++                  基础扫描完成后自动运行
++                </Checkbox>
++                <Checkbox
++                  checked={formData.securityAgentSyncToVulnOps}
++                  disabled={!formData.securityAgentEnabled}
++                  onChange={(event) => setFormData((prev) => ({
++                    ...prev,
++                    securityAgentSyncToVulnOps: event.target.checked,
++                  }))}
++                >
++                  沿用现有流程同步到漏洞运营
++                </Checkbox>
++                <Text type="secondary" style={{ fontSize: 12 }}>
++                  当前已接入越权审计、配置风险、加密与脱敏的静态分析。静态 + AI 依赖 Security Agent 模型配置；动态验证模式会在结果中标记验证能力缺口。
++                </Text>
++              </div>
++            </div>
++
++            <Divider style={{ margin: '16px 0' }} />
++
+             <div style={formRowStyle}>
+               <Text style={labelStyle}>扫描依赖</Text>
+               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+@@ -1065,35 +1472,46 @@ const ProjectConfig: React.FC = () => {
+                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16 }}>
+                   <span style={{ ...labelStyle, minWidth: 100, marginTop: 6 }}>分支</span>
+                   <div style={{ flex: 1 }}>
+-                    <AutoComplete
+-                      value={formData.gitBranch || ''}
+-                      options={filteredBranchOptions}
+-                      disabled={!formData.gitUrl.trim()}
+-                      onFocus={() => {
+-                        fetchGitBranches();
+-                      }}
+-                      onDropdownVisibleChange={(open) => {
+-                        if (open) {
++                    <div style={{ display: 'flex', gap: 8 }}>
++                      <AutoComplete
++                        value={formData.gitBranch || ''}
++                        options={filteredBranchOptions}
++                        disabled={!formData.gitUrl.trim()}
++                        filterOption={false}
++                        onFocus={() => {
+                           fetchGitBranches();
++                        }}
++                        onDropdownVisibleChange={(open) => {
++                          if (open) {
++                            fetchGitBranches();
++                          }
++                        }}
++                        onChange={(value) => {
++                          setFormData(prev => ({ ...prev, gitBranch: value }));
++                        }}
++                        onSearch={(value) => {
++                          setFormData(prev => ({ ...prev, gitBranch: value }));
++                        }}
++                        placeholder="请输入或选择分支名称"
++                        status={branchError ? 'error' : undefined}
++                        notFoundContent={
++                          branchLoading ? (
++                            <Spin size="small" />
++                          ) : (
++                            formData.gitUrl.trim() ? '未获取到分支' : '请先输入Git仓库地址'
++                          )
+                         }
+-                      }}
+-                      onChange={(value) => {
+-                        setFormData(prev => ({ ...prev, gitBranch: value }));
+-                      }}
+-                      onSearch={(value) => {
+-                        setFormData(prev => ({ ...prev, gitBranch: value }));
+-                      }}
+-                      placeholder="请输入或选择分支名称"
+-                      status={branchError ? 'error' : undefined}
+-                      notFoundContent={
+-                        branchLoading ? (
+-                          <Spin size="small" />
+-                        ) : (
+-                          formData.gitUrl.trim() ? '未获取到分支' : '请先输入Git仓库地址'
+-                        )
+-                      }
+-                      style={{ width: '100%' }}
+-                    />
++                        style={{ flex: 1 }}
++                      />
++                      <Button
++                        icon={<ReloadOutlined />}
++                        loading={branchLoading}
++                        disabled={!formData.gitUrl.trim()}
++                        onClick={() => fetchGitBranches({ force: true })}
++                        aria-label="刷新分支"
++                        title="刷新分支"
++                      />
++                    </div>
+                     <Text
+                       type={branchError ? 'danger' : 'secondary'}
+                       style={{ display: 'block', marginTop: 4, fontSize: 12 }}
+diff --git a/AICodeaudit/install/native/install-deps-baremetal.sh b/AICodeaudit/install/native/install-deps-baremetal.sh
+index 80c2c27..242bbec 100755
+--- a/AICodeaudit/install/native/install-deps-baremetal.sh
++++ b/AICodeaudit/install/native/install-deps-baremetal.sh
+@@ -3,20 +3,33 @@
+ set -eu
+ 
+ INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
+-ROOT_DIR="$(cd "$INSTALL_DIR/../.." && pwd)"
+ SQL_FILE="$INSTALL_DIR/sql/init-aicodeaudit.sql"
+ MYSQL_CREDS_FILE="$INSTALL_DIR/.mysql-install.env"
+ NEO4J_CREDS_FILE="$INSTALL_DIR/.neo4j-install.env"
++. "$INSTALL_DIR/paths.sh"
+ . "$INSTALL_DIR/prompt-common.sh"
+ . "$INSTALL_DIR/os-detect.sh"
+ . "$INSTALL_DIR/lib/services.sh"
+ . "$INSTALL_DIR/lib/install-secrets.sh"
++
++detect_install_layout
+ . "$INSTALL_DIR/lib/offline-packages.sh"
+ 
+-MYSQL_USER="${MYSQL_USER:-root}"
+-MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
+-NEO4J_USER="${NEO4J_USER:-neo4j}"
+-NEO4J_PASSWORD="${NEO4J_PASSWORD:-}"
++# 直接执行本组件脚本时也必须继承发布包的严格离线默认值。
++if [ "${AICODEAUDIT_OFFLINE+x}" != "x" ] && [ "${RELEASE_LAYOUT:-0}" -eq 1 ]; then
++  export AICODEAUDIT_OFFLINE=1
++fi
++
++. "$INSTALL_DIR/lib/offline-network-guard.sh"
++enable_offline_network_guard
++
++MYSQL_USER="${MYSQL_USER:-${INSTALL_MYSQL_USER:-root}}"
++MYSQL_PASSWORD="${MYSQL_PASSWORD:-${INSTALL_MYSQL_PASSWORD:-}}"
++MYSQL_HOST="${MYSQL_HOST:-${INSTALL_MYSQL_HOST:-127.0.0.1}}"
++MYSQL_PORT="${MYSQL_PORT:-${INSTALL_MYSQL_PORT:-3306}}"
++MYSQL_DATABASE="${MYSQL_DATABASE:-${INSTALL_MYSQL_DATABASE:-aicodeaudit}}"
++NEO4J_USER="${NEO4J_USER:-${INSTALL_NEO4J_USER:-neo4j}}"
++NEO4J_PASSWORD="${NEO4J_PASSWORD:-${INSTALL_NEO4J_PASSWORD:-}}"
+ 
+ info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
+ warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
+@@ -54,17 +67,10 @@ if [ -z "$DO_MYSQL" ] && [ -z "$DO_NEO4J" ] && [ -z "$DO_CHECK" ]; then
+   fi
+ fi
+ 
+-port_open() {
+-  port="$1"
+-  if command -v nc >/dev/null 2>&1; then
+-    nc -z 127.0.0.1 "$port" 2>/dev/null
+-    return $?
+-  fi
+-  return 1
+-}
++# port_open / wait_port 由 lib/services.sh 提供（优先 /dev/tcp，避免 ncat OpenSSL PRNG 误报）
+ 
+ mysql_ready() {
+-  if port_open 3306; then
++  if port_open "$MYSQL_PORT"; then
+     return 0
+   fi
+   mysql_run -e "SELECT 1" >/dev/null 2>&1
+@@ -97,8 +103,8 @@ wait_mysql_ready() {
+     i=$((i + 1))
+     sleep 2
+   done
+-  warn "等待 MySQL 启动超时，将继续尝试初始化"
+-  return 0
++  err "等待 MySQL 启动超时"
++  return 1
+ }
+ 
+ mysql_client_bin() {
+@@ -127,18 +133,19 @@ mysql_run() {
+     return 1
+   fi
+   user="${MYSQL_USER:-root}"
++  host="${MYSQL_HOST:-127.0.0.1}"
++  port="${MYSQL_PORT:-3306}"
+   if [ -n "${MYSQL_PASSWORD:-}" ]; then
+-    MYSQL_PWD="$MYSQL_PASSWORD"
+-    export MYSQL_PWD
+-    if "$mysql_bin" -u "$user" "$@" 2>/dev/null; then
++    if MYSQL_PWD="$MYSQL_PASSWORD" "$mysql_bin" -u "$user" "$@" 2>/dev/null; then
+       return 0
+     fi
+-    "$mysql_bin" -u "$user" -h 127.0.0.1 "$@"
++    MYSQL_PWD="$MYSQL_PASSWORD" "$mysql_bin" -u "$user" -h "$host" -P "$port" "$@"
+   else
++    unset MYSQL_PWD
+     if "$mysql_bin" -u "$user" "$@" 2>/dev/null; then
+       return 0
+     fi
+-    "$mysql_bin" -u "$user" -h 127.0.0.1 "$@"
++    "$mysql_bin" -u "$user" -h "$host" -P "$port" "$@"
+   fi
+ }
+ 
+@@ -146,21 +153,55 @@ mysql_test_connection() {
+   mysql_run -e "SELECT 1" >/dev/null 2>&1
+ }
+ 
++random_mysql_password() {
++  if command -v openssl >/dev/null 2>&1; then
++    printf 'Aa1!%s' "$(openssl rand -hex 10)" | head -c 24
++    return 0
++  fi
++  printf 'Aa1!%s' "$(date +%s%N 2>/dev/null | sha256sum | awk '{print substr($1,1,20)}')"
++}
++
+ save_mysql_credentials() {
+   MYSQL_PASSWORD="$(cred_trim "${MYSQL_PASSWORD:-}")"
+-  umask 077
+-  {
+-    printf 'MYSQL_USER=%s\n' "$MYSQL_USER"
+-    printf 'MYSQL_PASSWORD=%s\n' "$MYSQL_PASSWORD"
+-  } >"$MYSQL_CREDS_FILE"
+-  save_install_credential MYSQL_HOST "127.0.0.1"
+-  save_install_credential MYSQL_PORT "3306"
+-  save_install_credential MYSQL_DATABASE "aicodeaudit"
++  MYSQL_USER="$(cred_trim "${MYSQL_USER:-root}")"
++  MYSQL_HOST="$(cred_trim "${MYSQL_HOST:-127.0.0.1}")"
++  MYSQL_PORT="$(cred_trim "${MYSQL_PORT:-3306}")"
++  MYSQL_DATABASE="$(cred_trim "${MYSQL_DATABASE:-aicodeaudit}")"
++  (
++    umask 077
++    {
++      printf 'MYSQL_HOST=%s\n' "$MYSQL_HOST"
++      printf 'MYSQL_PORT=%s\n' "$MYSQL_PORT"
++      printf 'MYSQL_USER=%s\n' "$MYSQL_USER"
++      printf 'MYSQL_PASSWORD=%s\n' "$MYSQL_PASSWORD"
++      printf 'MYSQL_DATABASE=%s\n' "$MYSQL_DATABASE"
++    } >"$MYSQL_CREDS_FILE"
++  )
++  save_install_credential MYSQL_HOST "$MYSQL_HOST"
++  save_install_credential MYSQL_PORT "$MYSQL_PORT"
++  save_install_credential MYSQL_DATABASE "$MYSQL_DATABASE"
+   save_install_credential MYSQL_USER "$MYSQL_USER"
+   save_install_credential MYSQL_PASSWORD "$MYSQL_PASSWORD"
+   info "已保存 MySQL 连接信息"
+ }
+ 
++prompt_existing_mysql_credentials() {
++  if prompt_noninteractive; then
++    return 1
++  fi
++  if ! prompt_yes_no "检测到已有 MySQL ${MYSQL_PORT}，是否沿用并手工输入连接信息？" "y"; then
++    return 1
++  fi
++  MYSQL_HOST="$(prompt_text "MySQL 主机" "${MYSQL_HOST:-127.0.0.1}")"
++  MYSQL_PORT="$(prompt_text "MySQL 端口" "${MYSQL_PORT:-3306}")"
++  MYSQL_USER="$(prompt_text "MySQL 账号" "${MYSQL_USER:-root}")"
++  MYSQL_PASSWORD="$(prompt_password "MySQL 密码（可留空）")"
++  MYSQL_PASSWORD="$(cred_trim "$MYSQL_PASSWORD")"
++  MYSQL_DATABASE="$(prompt_text "数据库名" "${MYSQL_DATABASE:-aicodeaudit}")"
++  MYSQL_MANUAL_CONNECTION=1
++  return 0
++}
++
+ assign_mysql_random_password() {
+   if [ -n "${INSTALL_MYSQL_PASSWORD:-}" ]; then
+     MYSQL_USER="${INSTALL_MYSQL_USER:-root}"
+@@ -171,7 +212,7 @@ assign_mysql_random_password() {
+     return 0
+   fi
+   MYSQL_USER="${MYSQL_USER:-root}"
+-  MYSQL_PASSWORD="$(random_install_password)"
++  MYSQL_PASSWORD="$(random_mysql_password)"
+   log_install_secret "MySQL" \
+     "MYSQL_USER=${MYSQL_USER}" \
+     "MYSQL_PASSWORD=${MYSQL_PASSWORD}"
+@@ -222,6 +263,16 @@ verify_and_save_mysql_credentials() {
+   return 1
+ }
+ 
++mysql_database_name_safe() {
++  _db="${1:-}"
++  case "$_db" in
++    ""|*[!A-Za-z0-9_]*)
++      return 1
++      ;;
++  esac
++  return 0
++}
++
+ ensure_mysql_credentials() {
+   assign_mysql_random_password
+   if verify_and_save_mysql_credentials; then
+@@ -234,15 +285,31 @@ ensure_mysql_credentials() {
+   return 1
+ }
+ 
++neo4j_cypher_shell_bin() {
++  if command -v cypher-shell >/dev/null 2>&1; then
++    command -v cypher-shell
++    return 0
++  fi
++  for _bin in /usr/local/bin/cypher-shell /opt/neo4j/bin/cypher-shell /usr/share/neo4j/bin/cypher-shell; do
++    if [ -x "$_bin" ]; then
++      printf '%s\n' "$_bin"
++      return 0
++    fi
++  done
++  return 1
++}
++
+ neo4j_run_cypher_shell() {
++  _cypher="$(neo4j_cypher_shell_bin 2>/dev/null || true)"
++  [ -n "$_cypher" ] || return 1
+   _jhome="$(resolve_neo4j_java_home 2>/dev/null || true)"
+   if [ -z "$_jhome" ]; then
+     _jhome="$(resolve_java11_home 2>/dev/null || true)"
+   fi
+   if [ -n "$_jhome" ]; then
+-    env JAVA_HOME="$_jhome" PATH="$_jhome/bin:${PATH:-}" cypher-shell "$@"
++    env JAVA_HOME="$_jhome" PATH="$_jhome/bin:${PATH:-}" "$_cypher" "$@"
+   else
+-    cypher-shell "$@"
++    "$_cypher" "$@"
+   fi
+ }
+ 
+@@ -255,10 +322,7 @@ neo4j_trim_password() {
+ }
+ 
+ neo4j_test_connection() {
+-  if ! command -v cypher-shell >/dev/null 2>&1; then
+-    port_open 7687
+-    return $?
+-  fi
++  neo4j_cypher_shell_bin >/dev/null 2>&1 || return 1
+   if [ -n "${NEO4J_PASSWORD:-}" ]; then
+     neo4j_run_cypher_shell -u "${NEO4J_USER:-neo4j}" -p "$NEO4J_PASSWORD" "RETURN 1" >/dev/null 2>&1
+   else
+@@ -356,17 +420,33 @@ apply_neo4j_password_to_db() {
+ 
+ save_neo4j_credentials() {
+   NEO4J_PASSWORD="$(neo4j_trim_password "${NEO4J_PASSWORD:-}")"
+-  umask 077
+-  {
+-    printf 'NEO4J_USER=%s\n' "${NEO4J_USER:-neo4j}"
+-    printf 'NEO4J_PASSWORD=%s\n' "${NEO4J_PASSWORD:-}"
+-  } >"$NEO4J_CREDS_FILE"
++  (
++    umask 077
++    {
++      printf 'NEO4J_USER=%s\n' "${NEO4J_USER:-neo4j}"
++      printf 'NEO4J_PASSWORD=%s\n' "${NEO4J_PASSWORD:-}"
++    } >"$NEO4J_CREDS_FILE"
++  )
+   save_install_credential NEO4J_URI "bolt://127.0.0.1:7687"
+   save_install_credential NEO4J_USER "${NEO4J_USER:-neo4j}"
+   save_install_credential NEO4J_PASSWORD "${NEO4J_PASSWORD:-}"
+   info "已保存 Neo4j 连接信息"
+ }
+ 
++prompt_existing_neo4j_credentials() {
++  if prompt_noninteractive; then
++    return 1
++  fi
++  if ! prompt_yes_no "检测到已有 Neo4j 7687，是否沿用并手工输入连接信息？" "y"; then
++    return 1
++  fi
++  NEO4J_USER="$(prompt_text "Neo4j 账号" "${NEO4J_USER:-neo4j}")"
++  NEO4J_PASSWORD="$(prompt_password "Neo4j 密码（可留空）")"
++  NEO4J_PASSWORD="$(neo4j_trim_password "$NEO4J_PASSWORD")"
++  NEO4J_MANUAL_CONNECTION=1
++  return 0
++}
++
+ verify_and_save_neo4j_credentials() {
+   NEO4J_USER="${NEO4J_USER:-neo4j}"
+   NEO4J_PASSWORD="$(neo4j_trim_password "${NEO4J_PASSWORD:-}")"
+@@ -402,11 +482,13 @@ assign_neo4j_random_password() {
+   log_install_secret "Neo4j" \
+     "NEO4J_USER=${NEO4J_USER}" \
+     "NEO4J_PASSWORD=${NEO4J_PASSWORD}"
+-  umask 077
+-  {
+-    printf 'NEO4J_USER=%s\n' "${NEO4J_USER:-neo4j}"
+-    printf 'NEO4J_PASSWORD=%s\n' "${NEO4J_PASSWORD:-}"
+-  } >"$NEO4J_CREDS_FILE"
++  (
++    umask 077
++    {
++      printf 'NEO4J_USER=%s\n' "${NEO4J_USER:-neo4j}"
++      printf 'NEO4J_PASSWORD=%s\n' "${NEO4J_PASSWORD:-}"
++    } >"$NEO4J_CREDS_FILE"
++  )
+ }
+ 
+ ensure_neo4j_password() {
+@@ -429,8 +511,19 @@ init_mysql_db() {
+   fi
+ 
+   wait_mysql_ready
++  _db="${MYSQL_DATABASE:-aicodeaudit}"
++  if ! mysql_database_name_safe "$_db"; then
++    err "MySQL 数据库名非法: $_db（仅允许字母、数字、下划线）"
++    return 1
++  fi
++
++  if mysql_run "$_db" -e "SELECT 1" >/dev/null 2>&1; then
++    info "MySQL 数据库已可访问: $_db"
++    save_mysql_credentials
++    return 0
++  fi
+ 
+-  if mysql_run <"$SQL_FILE" 2>/dev/null; then
++  if [ "$_db" = "aicodeaudit" ] && mysql_run <"$SQL_FILE" 2>/dev/null; then
+     info "已执行 init-aicodeaudit.sql"
+     if [ ! -f "$MYSQL_CREDS_FILE" ]; then
+       MYSQL_USER="${MYSQL_USER:-root}"
+@@ -440,20 +533,37 @@ init_mysql_db() {
+     return 0
+   fi
+ 
++  if [ "$_db" != "aicodeaudit" ] \
++    && mysql_run -e "CREATE DATABASE IF NOT EXISTS \`${_db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
++    info "已创建 MySQL 数据库: $_db"
++    save_mysql_credentials
++    return 0
++  fi
++
+   if [ -z "${MYSQL_PASSWORD:-}" ] && run_privileged mysql <"$SQL_FILE" 2>/dev/null; then
+     info "已执行 init-aicodeaudit.sql（管理员权限）"
+     MYSQL_USER="root"
+     MYSQL_PASSWORD=""
++    MYSQL_DATABASE="aicodeaudit"
+     save_mysql_credentials
+     return 0
+   fi
+ 
+   warn "自动初始化失败，尝试自动配置 root 密码"
+   if ensure_mysql_credentials; then
+-    if mysql_run <"$SQL_FILE" 2>/dev/null; then
++    if mysql_run "$_db" -e "SELECT 1" >/dev/null 2>&1; then
++      info "MySQL 数据库已可访问: $_db"
++      return 0
++    fi
++    if [ "$_db" = "aicodeaudit" ] && mysql_run <"$SQL_FILE" 2>/dev/null; then
+       info "已执行 init-aicodeaudit.sql"
+       return 0
+     fi
++    if [ "$_db" != "aicodeaudit" ] \
++      && mysql_run -e "CREATE DATABASE IF NOT EXISTS \`${_db}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;" 2>/dev/null; then
++      info "已创建 MySQL 数据库: $_db"
++      return 0
++    fi
+     err "初始化失败，请手动执行: mysql -u $MYSQL_USER -p < $SQL_FILE"
+     return 1
+   fi
+@@ -531,6 +641,8 @@ bind-address=127.0.0.1
+ port=3306
+ skip-networking=0
+ EOF'
++  run_privileged chmod 755 /etc/my.cnf.d 2>/dev/null || true
++  run_privileged chmod 644 /etc/my.cnf.d/aicodeaudit-client.cnf 2>/dev/null || true
+   run_privileged systemctl restart mysqld 2>/dev/null \
+     || run_privileged systemctl restart mysql 2>/dev/null \
+     || true
+@@ -538,29 +650,81 @@ EOF'
+ 
+ prepare_fresh_mysql() {
+   assign_mysql_random_password
+-  configure_mysql_root_password "$MYSQL_PASSWORD" || true
++  if ! configure_mysql_root_password "$MYSQL_PASSWORD"; then
++    err "MySQL root 密码初始化失败"
++    return 1
++  fi
+ }
+ 
+ finalize_mysql_rhel_install() {
++  # MySQL 8：若数据目录被部分写入但未完成 initialize，需要清空后重新初始化
++  ensure_mysql_datadir_initialized || {
++    err "MySQL 数据目录初始化失败"
++    return 1
++  }
+   run_privileged systemctl enable --now mysqld 2>/dev/null \
+     || run_privileged systemctl enable --now mysql 2>/dev/null \
+     || true
+-  configure_mysql_network_rhel 2>/dev/null || true
+-  wait_mysql_ready
+-  prepare_fresh_mysql
+-  init_mysql_db
++  if ! mysql_ready; then
++    warn "systemctl 未能拉起 MySQL，尝试直接启动 mysqld"
++    start_mysqld_direct || true
++    sleep 2
++  fi
++  if ! wait_mysql_ready; then
++    err "MySQL 服务启动失败"
++    return 1
++  fi
++  configure_mysql_network_rhel 2>/dev/null || {
++    err "MySQL 网络配置失败"
++    return 1
++  }
++  wait_mysql_ready || return 1
++  prepare_fresh_mysql || return 1
++  init_mysql_db || return 1
++}
++
++ensure_mysql_datadir_initialized() {
++  _datadir="/var/lib/mysql"
++  if [ -d "$_datadir/mysql" ]; then
++    return 0
++  fi
++  info "初始化 MySQL 数据目录: $_datadir"
++  run_privileged mkdir -p "$_datadir"
++  # 清理残缺文件（auto.cnf / binlog.index 等），否则 --initialize 会失败
++  run_privileged find "$_datadir" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || \
++    run_privileged sh -c "rm -rf ${_datadir:?}/* ${_datadir}/.[!.]* 2>/dev/null || true"
++  run_privileged mysqld --initialize-insecure --user=mysql 2>/dev/null \
++    || run_privileged /usr/sbin/mysqld --initialize-insecure --user=mysql || return 1
++  run_privileged chown -R mysql:mysql "$_datadir" 2>/dev/null || true
++  return 0
++}
++
++start_mysqld_direct() {
++  run_privileged mkdir -p /var/run/mysqld
++  run_privileged chown mysql:mysql /var/run/mysqld 2>/dev/null || true
++  if command -v mysqld_safe >/dev/null 2>&1; then
++    run_privileged mysqld_safe --user=mysql >/dev/null 2>&1 &
++    return 0
++  fi
++  if command -v runuser >/dev/null 2>&1; then
++    run_privileged runuser -u mysql -- /usr/sbin/mysqld --daemonize 2>/dev/null && return 0
++  fi
++  run_privileged su -s /bin/bash mysql -c '/usr/sbin/mysqld --daemonize' 2>/dev/null || return 1
+ }
+ 
+ install_mysql_repo_rhel() {
+   pm="$1"
+-  run_privileged "$pm" install -y mysql-server 2>/dev/null \
+-    || run_privileged "$pm" install -y mysql-community-server 2>/dev/null
++  bin="$(rhel_pkg_real_bin "$pm" 2>/dev/null || printf '%s\n' "$pm")"
++  run_privileged "$bin" install -y mysql-server 2>/dev/null \
++    || run_privileged "$bin" install -y mysql-community-server 2>/dev/null
+ }
+ 
+ install_mysql() {
+   pkg="$(detect_pkg)"
+   info "── 安装 MySQL ──"
+-  prepare_container_network
++  if ! aicodeaudit_offline_install; then
++    prepare_container_network
++  fi
+ 
+   if [ -z "$pkg" ]; then
+     err "无法识别系统包管理器"
+@@ -573,13 +737,27 @@ install_mysql() {
+     if [ -f "$MYSQL_CREDS_FILE" ]; then
+       _u="$(grep '^MYSQL_USER=' "$MYSQL_CREDS_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
+       _p="$(grep '^MYSQL_PASSWORD=' "$MYSQL_CREDS_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
++      _h="$(grep '^MYSQL_HOST=' "$MYSQL_CREDS_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
++      _po="$(grep '^MYSQL_PORT=' "$MYSQL_CREDS_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
++      _db="$(grep '^MYSQL_DATABASE=' "$MYSQL_CREDS_FILE" 2>/dev/null | head -n1 | cut -d= -f2-)"
++      [ -n "$_h" ] && MYSQL_HOST="$_h"
++      [ -n "$_po" ] && MYSQL_PORT="$_po"
+       [ -n "$_u" ] && MYSQL_USER="$_u"
+       [ -n "$_p" ] && MYSQL_PASSWORD="$(cred_trim "$_p")"
++      [ -n "$_db" ] && MYSQL_DATABASE="$_db"
+     fi
+     if verify_and_save_mysql_credentials; then
+       init_mysql_db || true
+       return $?
+     fi
++    if prompt_existing_mysql_credentials; then
++      if verify_and_save_mysql_credentials; then
++        init_mysql_db || return 1
++        return 0
++      fi
++      err "手工输入的 MySQL 连接信息验证失败，请确认账号具备连接和建库权限"
++      return 1
++    fi
+     if ensure_mysql_credentials && init_mysql_db; then
+       return 0
+     fi
+@@ -609,15 +787,23 @@ install_mysql() {
+       init_mysql_db
+       ;;
+     dnf|yum)
+-      if aicodeaudit_offline_install; then
+-        if ! install_mysql_from_offline; then
+-          err "离线模式：MySQL 离线包安装失败（请将 mysql *.runtime-rpms.tar 放在与 install.sh 同级目录）"
+-          return 1
++      _mysql_ok=0
++      if rhel_system_repos_available "$pkg"; then
++        info "检测到可用 $pkg 软件源，优先从仓库安装 MySQL"
++        if install_mysql_repo_rhel "$pkg"; then
++          info "MySQL 已通过 $pkg 软件源安装"
++          _mysql_ok=1
++        else
++          warn "$pkg 软件源安装 MySQL 失败，改用安装包内本地 RPM"
+         fi
+-      elif ! install_mysql_repo_rhel "$pkg"; then
+-        warn "$pkg 安装 MySQL 失败，尝试回退离线包"
+-        if ! install_mysql_from_offline; then
+-          pkg_install_failed "$pkg 安装 mysql-server/mysql-community-server"
++      else
++        info "未检测到可用 $pkg 软件源，将使用安装包内 MySQL RPM"
++      fi
++      if [ "$_mysql_ok" -eq 0 ]; then
++        if install_mysql_from_offline; then
++          info "MySQL 已从安装包本地 RPM 安装"
++        else
++          err "MySQL 安装失败：软件源不可用/失败，且本地离线包安装失败"
+           return 1
+         fi
+       fi
+@@ -681,7 +867,9 @@ install_mysql() {
+ install_neo4j() {
+   pkg="$(detect_pkg)"
+   info "── 安装 Neo4j ──"
+-  prepare_container_network
++  if ! aicodeaudit_offline_install; then
++    prepare_container_network
++  fi
+ 
+   NEO4J_USER="${NEO4J_USER:-neo4j}"
+   if [ -f "$NEO4J_CREDS_FILE" ]; then
+@@ -696,6 +884,13 @@ install_neo4j() {
+     if verify_and_save_neo4j_credentials; then
+       return 0
+     fi
++    if prompt_existing_neo4j_credentials; then
++      if verify_and_save_neo4j_credentials; then
++        return 0
++      fi
++      err "手工输入的 Neo4j 连接信息验证失败，请确认账号密码可通过 cypher-shell 连接"
++      return 1
++    fi
+     if ensure_neo4j_password; then
+       return 0
+     fi
+@@ -719,6 +914,8 @@ install_neo4j() {
+ 
+   case "$pkg" in
+     dnf|yum)
++      # Neo4j 5.x 需要 JDK 17/21：先装 JDK，再装 Neo4j，避免 systemd/启动落到系统 Java 8
++      install_jdk21_from_offline || true
+       if aicodeaudit_offline_install; then
+         if ! install_neo4j_from_offline; then
+           err "离线模式：Neo4j 离线包安装失败（请将 neo4j-community-*-unix.tar.gz 放在与 install.sh 同级目录）"
+@@ -735,14 +932,24 @@ install_neo4j() {
+           fi
+         fi
+       fi
+-      install_jdk21_from_offline || true
+       configure_neo4j_java || ensure_neo4j_java_installed || {
+         err "Neo4j Java 运行时未就绪：Neo4j 4.x 需要 Java 11，Neo4j 5.x 需要 Java 17/21"
+         return 1
+       }
+-      run_privileged systemctl start neo4j 2>/dev/null \
+-        || run_privileged /opt/neo4j/bin/neo4j-admin server start 2>/dev/null \
+-        || true
++      _neo4j_jhome="$(resolve_neo4j_java_home 2>/dev/null || true)"
++      if [ -z "${_neo4j_jhome:-}" ]; then
++        err "无法解析 Neo4j 所需 JDK（17/21）"
++        return 1
++      fi
++      export NEO4J_JAVA_HOME="$_neo4j_jhome" JAVA_HOME="$_neo4j_jhome"
++      if ! run_privileged systemctl start neo4j 2>/dev/null; then
++        if [ -x /opt/neo4j/bin/neo4j ]; then
++          run_privileged env JAVA_HOME="$_neo4j_jhome" NEO4J_JAVA_HOME="$_neo4j_jhome" \
++            PATH="${_neo4j_jhome}/bin:${PATH:-}" /opt/neo4j/bin/neo4j start 2>/dev/null || true
++        else
++          run_privileged env JAVA_HOME="$_neo4j_jhome" neo4j-admin server start 2>/dev/null || true
++        fi
++      fi
+       ;;
+     apt)
+       if aicodeaudit_offline_install; then
+@@ -780,7 +987,10 @@ install_neo4j() {
+     fi
+     save_neo4j_credentials
+   else
+-    info "未指定 INSTALL_NEO4J_PASSWORD，跳过 Neo4j 改密"
++    if ! ensure_neo4j_password; then
++      err "Neo4j 初始密码设置或连接验证失败"
++      return 1
++    fi
+   fi
+   info "Neo4j 安装完成"
+   return 0
+diff --git a/AICodeaudit/install/native/lib/sync-credentials.sh b/AICodeaudit/install/native/lib/sync-credentials.sh
+index a8ca234..3e98e8c 100644
+--- a/AICodeaudit/install/native/lib/sync-credentials.sh
++++ b/AICodeaudit/install/native/lib/sync-credentials.sh
+@@ -32,13 +32,18 @@ sync_set_spring_prop() {
+ sync_mysql_to_backend() {
+   _local="$1"
+   [ -f "$MYSQL_CREDS_FILE" ] || return 0
++  _host="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_HOST || echo 127.0.0.1)")"
++  _port="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_PORT || echo 3306)")"
++  _db="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_DATABASE || echo aicodeaudit)")"
+   _user="$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_USER)"
+   _pass="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_PASSWORD || true)")"
+   [ -n "$_user" ] || return 0
++  [ -n "$_host" ] || _host="127.0.0.1"
++  [ -n "$_port" ] || _port="3306"
++  [ -n "$_db" ] || _db="aicodeaudit"
++  sync_set_spring_prop "spring.datasource.url" "jdbc:mysql://${_host}:${_port}/${_db}?useSSL=false&serverTimezone=UTC&characterEncoding=UTF-8&allowPublicKeyRetrieval=true&createDatabaseIfNotExist=true&zeroDateTimeBehavior=convertToNull&tinyInt1isBit=true" "$_local"
++  sync_set_spring_prop "spring.datasource.username" "$_user" "$_local"
+   sync_set_spring_prop "spring.datasource.password" "$_pass" "$_local"
+-  if [ "$_user" != "root" ]; then
+-    sync_set_spring_prop "spring.datasource.username" "$_user" "$_local"
+-  fi
+ }
+ 
+ sync_neo4j_to_backend() {
+@@ -54,6 +59,10 @@ sync_dify_to_backend() {
+   _local="$1"
+   [ -f "$AI_MARKER" ] || return 0
+   sync_set_spring_prop "DIFY_API_URL" "http://127.0.0.1:5001/v1/chat-messages" "$_local"
++  _email="$(cred_trim "$(cred_read_key "$INSTALL_CREDENTIALS_FILE" DIFY_EMAIL || true)")"
++  _password="$(cred_trim "$(cred_read_key "$INSTALL_CREDENTIALS_FILE" DIFY_PASSWORD || true)")"
++  [ -n "$_email" ] && sync_set_spring_prop "DIFY_EMAIL" "$_email" "$_local"
++  [ -n "$_password" ] && sync_set_spring_prop "DIFY_PASSWORD" "$_password" "$_local"
+ }
+ 
+ # 将 .mysql-install.env / .neo4j-install.env 同步到 application-local.properties
+@@ -88,7 +97,7 @@ sync_backend_credentials_verbose() {
+   if [ -f "$AI_MARKER" ]; then
+     sync_dify_to_backend "$_local"
+     _n=$((_n + 1))
+-    printf '%s\n' "  [OK] Dify API 地址 -> DIFY_API_URL（Dify 自带 PG/Redis 密码仅用于 Dify，不同步到后端）"
++    printf '%s\n' "  [OK] Dify API 地址与 Console 凭据 -> DIFY_API_URL / DIFY_EMAIL / DIFY_PASSWORD"
+   fi
+   if [ "$_n" -eq 0 ]; then
+     printf '%s\n' "  [--] 无 install/native/.mysql-install.env 或 .neo4j-install.env"
+@@ -107,6 +116,8 @@ read_spring_prop() {
+ _check_mysql_with_password() {
+   _user="$1"
+   _pass="$2"
++  _host="${3:-127.0.0.1}"
++  _port="${4:-3306}"
+   _bin=""
+   if command -v mysql >/dev/null 2>&1; then
+     _bin="$(command -v mysql)"
+@@ -116,10 +127,10 @@ _check_mysql_with_password() {
+     return 1
+   fi
+   if [ -n "$_pass" ]; then
+-    MYSQL_PWD="$_pass" "$_bin" -u "$_user" -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
++    MYSQL_PWD="$_pass" "$_bin" -u "$_user" -h "$_host" -P "$_port" -e "SELECT 1" >/dev/null 2>&1 \
+       || MYSQL_PWD="$_pass" "$_bin" -u "$_user" -e "SELECT 1" >/dev/null 2>&1
+   else
+-    "$_bin" -u "$_user" -h 127.0.0.1 -e "SELECT 1" >/dev/null 2>&1 \
++    "$_bin" -u "$_user" -h "$_host" -P "$_port" -e "SELECT 1" >/dev/null 2>&1 \
+       || "$_bin" -u "$_user" -e "SELECT 1" >/dev/null 2>&1
+   fi
+ }
+@@ -127,16 +138,27 @@ _check_mysql_with_password() {
+ _check_neo4j_with_password() {
+   _user="$1"
+   _pass="$2"
+-  command -v cypher-shell >/dev/null 2>&1 || return 1
++  _cypher=""
++  if command -v cypher-shell >/dev/null 2>&1; then
++    _cypher="$(command -v cypher-shell)"
++  else
++    for _bin in /usr/local/bin/cypher-shell /opt/neo4j/bin/cypher-shell /usr/share/neo4j/bin/cypher-shell; do
++      if [ -x "$_bin" ]; then
++        _cypher="$_bin"
++        break
++      fi
++    done
++  fi
++  [ -n "$_cypher" ] || return 1
+   _jhome="$(resolve_neo4j_java_home 2>/dev/null || true)"
+   if [ -z "$_jhome" ]; then
+     _jhome="$(resolve_java11_home 2>/dev/null || true)"
+   fi
+   if [ -n "$_jhome" ]; then
+     env JAVA_HOME="$_jhome" PATH="$_jhome/bin:$PATH" \
+-      cypher-shell -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1
++      "$_cypher" -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1
+   else
+-    cypher-shell -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1
++    "$_cypher" -u "$_user" -p "$_pass" "RETURN 1" >/dev/null 2>&1
+   fi
+ }
+ 
+@@ -148,13 +170,21 @@ verify_installed_credentials() {
+   if [ -f "$MYSQL_CREDS_FILE" ] && [ -f "$_local" ]; then
+     _iu="$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_USER)"
+     _ip="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_PASSWORD || true)")"
++    _ih="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_HOST || echo 127.0.0.1)")"
++    _ipt="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_PORT || echo 3306)")"
++    _idb="$(cred_trim "$(cred_read_key "$MYSQL_CREDS_FILE" MYSQL_DATABASE || echo aicodeaudit)")"
+     _lu="$(read_spring_prop spring.datasource.username "$_local")"
+     _lp="$(cred_trim "$(read_spring_prop spring.datasource.password "$_local")")"
++    _lurl="$(read_spring_prop spring.datasource.url "$_local")"
+     [ -z "$_lu" ] && _lu="root"
+-    if [ "$_ip" != "$_lp" ] || [ "$_iu" != "$_lu" ]; then
++    case "$_lurl" in
++      *"://${_ih}:${_ipt}/${_idb}"*) _url_ok=1 ;;
++      *) _url_ok=0 ;;
++    esac
++    if [ "$_ip" != "$_lp" ] || [ "$_iu" != "$_lu" ] || [ "$_url_ok" -ne 1 ]; then
+       printf '%s\n' "  [FAIL] MySQL 凭据未同步到 $_local"
+       _issues=$((_issues + 1))
+-    elif port_open 3306 && ! _check_mysql_with_password "$_iu" "$_ip"; then
++    elif port_open "$_ipt" && ! _check_mysql_with_password "$_iu" "$_ip" "$_ih" "$_ipt"; then
+       printf '%s\n' "  [FAIL] MySQL 密码与实例不匹配（见 .mysql-install.env）"
+       _issues=$((_issues + 1))
+     else
+@@ -184,7 +214,6 @@ verify_installed_credentials() {
+       http://127.0.0.1:5001*|http://localhost:5001*) printf '%s\n' "  [OK] DIFY_API_URL 已配置" ;;
+       *)
+         printf '%s\n' "  [WARN] DIFY_API_URL 未指向本机 Dify（Dify PG/Redis 密码不同步到后端，属正常）"
+-        _issues=$((_issues + 1))
+         ;;
+     esac
+   fi
+diff --git a/AICodeaudit/install/native/start-native.sh b/AICodeaudit/install/native/start-native.sh
+index a996f12..8a520cb 100755
+--- a/AICodeaudit/install/native/start-native.sh
++++ b/AICodeaudit/install/native/start-native.sh
+@@ -44,7 +44,8 @@ configure_nginx() {
+     run_privileged find "$(dirname "$PUBLIC_FRONTEND_DIR")" -type f -exec chmod 644 {} \; 2>/dev/null || true
+     info "前端静态文件已发布到: $PUBLIC_FRONTEND_DIR"
+   else
+-    warn "前端目录不存在: $FRONTEND_DIR"
++    err "前端目录不存在: $FRONTEND_DIR"
++    return 1
+   fi
+   tpl="$INSTALL_DIR/templates/nginx-aicodeaudit.conf"
+   if [ -f "$tpl" ]; then
+@@ -53,10 +54,28 @@ configure_nginx() {
+       -e "s|PUBLIC_FRONTEND_DIR_PLACEHOLDER|$PUBLIC_FRONTEND_DIR|g" \
+       "$tpl" | run_privileged tee "$NGINX_CONF" >/dev/null
+   fi
+-  run_privileged nginx -t 2>/dev/null && run_privileged systemctl reload nginx 2>/dev/null \
+-    || run_privileged nginx -s reload 2>/dev/null \
+-    || run_privileged systemctl start nginx 2>/dev/null \
+-    || true
++  ensure_nginx_systemd_env
++  run_nginx_safe -t || {
++    err "nginx 配置校验失败: $NGINX_CONF"
++    err "若日志包含 OPENSSL_1_1_1 not found，请检查目标机 /usr/local/lib64/libssl.so.1.1 是否污染 nginx 动态库搜索路径"
++    return 1
++  }
++  if systemctl_available; then
++    run_privileged systemctl enable nginx 2>/dev/null || true
++    run_privileged systemctl restart nginx || {
++      err "nginx systemd 服务启动失败"
++      return 1
++    }
++  else
++    run_nginx_safe -s reload 2>/dev/null || run_nginx_safe || {
++      err "nginx 启动失败"
++      return 1
++    }
++  fi
++  wait_port "$APP_PORT" "AICodeaudit 前端/nginx" 30 || {
++    err "nginx 启动后未监听 ${APP_PORT}"
++    return 1
++  }
+ }
+ 
+ start_backend() {
+@@ -70,8 +89,20 @@ start_backend() {
+     return 1
+   fi
+   if [ -f "$PID_DIR/backend.pid" ] && kill -0 "$(cat "$PID_DIR/backend.pid")" 2>/dev/null; then
+-    info "后端已在运行"
+-    return 0
++    if port_open "$BACKEND_PORT"; then
++      info "后端已在运行，重启以加载最新本地配置"
++      kill "$(cat "$PID_DIR/backend.pid")" 2>/dev/null || true
++      sleep 2
++      if kill -0 "$(cat "$PID_DIR/backend.pid")" 2>/dev/null; then
++        kill -9 "$(cat "$PID_DIR/backend.pid")" 2>/dev/null || true
++      fi
++      rm -f "$PID_DIR/backend.pid"
++    else
++      warn "后端 pid 仍在但 ${BACKEND_PORT} 未监听，重启"
++      kill "$(cat "$PID_DIR/backend.pid")" 2>/dev/null || true
++      sleep 1
++      rm -f "$PID_DIR/backend.pid"
++    fi
+   fi
+   java_bin="$(resolve_java8_bin 2>/dev/null || true)"
+   if [ -z "$java_bin" ]; then
+@@ -95,21 +126,33 @@ start_backend() {
+     echo $! >"$PID_DIR/backend.pid"
+   )
+   info "后端已启动 pid $(cat "$PID_DIR/backend.pid")"
+-  wait_http "http://127.0.0.1:${BACKEND_PORT}/api/license/status" 90 \
+-    && info "后端 API 就绪" || warn "后端 API 未就绪，见 $LOG_DIR/backend.log"
++  if wait_http "http://127.0.0.1:${BACKEND_PORT}/api/license/status" 90; then
++    info "后端 API 就绪"
++    return 0
++  fi
++  err "后端 API 未就绪，见 $LOG_DIR/backend.log"
++  tail -n 30 "$LOG_DIR/backend.log" >&2 2>/dev/null || true
++  return 1
+ }
+ 
+ start_systemd_db
+ 
+ if [ -f "$INSTALL_DIR/.install-ai-enabled" ]; then
+-  sh "$INSTALL_DIR/start-dify.sh" || warn "Dify 启动未完成"
++  sh "$INSTALL_DIR/start-dify.sh" || {
++    err "Dify 启动失败，终止"
++    exit 1
++  }
+ fi
+ 
+-configure_nginx || true
++configure_nginx || exit 1
+ 
+ if [ -f "$(config_local_file)" ]; then
+   . "$INSTALL_DIR/lib/sync-credentials.sh"
+   sync_backend_credentials && info "已同步数据库凭据到后端配置" || true
++  if ! verify_installed_credentials; then
++    err "数据库凭据校验失败，已停止启动后端。请先修正 install/native/.*-install.env 与 config/application-local.properties 中的数据库连接信息。"
++    exit 1
++  fi
+ fi
+ 
+ start_backend || exit 1

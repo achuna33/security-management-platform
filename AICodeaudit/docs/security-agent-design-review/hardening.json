@@ -1,0 +1,828 @@
+{
+  "documentType": "codex-security.hardening-analysis",
+  "schemaVersion": "1.0",
+  "analysisId": "security_agent_design_intent_review_20260721",
+  "sourceEvidence": {
+    "kind": "source_and_design_collection",
+    "label": "AICodeaudit Security Agent implementation and design evidence",
+    "collectionSha256": "219ba324178dc09e0e1c998f5d4607006d451d317d4e01adfe3517e075be1651",
+    "artifactCount": 12,
+    "targetRevision": "5859a3cb85bd6c59c4228c1d7ffdf048d82f874e",
+    "sourceDrift": "present"
+  },
+  "assessment": {
+    "outcome": "opportunities_identified",
+    "summary": "The target architecture can satisfy the original intent, but the current implementation is a candidate-discovery and platform-integration MVP rather than a semantic or dynamic verification Agent."
+  },
+  "constraints": {
+    "profile": "balanced",
+    "changeHorizons": [
+      "incremental",
+      "medium_term",
+      "foundational"
+    ],
+    "nonNegotiables": [
+      "The main platform remains on JDK 8.",
+      "The Security Agent does not depend on Dify.",
+      "Deterministic analysis remains the primary detector.",
+      "Model credentials and sensitive evidence must not be exposed in logs or responses.",
+      "Agent failure must not invalidate a successful base audit task."
+    ],
+    "assumptions": [
+      "No measured latency, memory, precision, or recall budget was supplied.",
+      "A JDK 17 sidecar or worker deployment boundary is acceptable.",
+      "The existing project findings ledger, diff analysis, and VulnOps integration remain the operational system of record."
+    ]
+  },
+  "opportunities": [
+    {
+      "opportunityId": "effective-config-resolution",
+      "title": "Resolve effective configuration with provenance",
+      "summary": "Replace file-line configuration conclusions with environment-bound effective values and source precedence.",
+      "diagnosis": "The current configuration analyzer treats multiple structured formats as assignment lines and cannot prove which value wins in a target deployment.",
+      "evidence": [
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E01",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/ConfigurationRiskAnalyzer.java",
+          "claim": "Configuration entries are parsed by locating the first colon or equals sign."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E06",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/SecurityAgentCandidateSupport.java",
+          "claim": "Evidence bundles do not carry configuration profile, precedence, provenance, or unresolved references."
+        },
+        {
+          "claimType": "inferred",
+          "sourceKind": "design",
+          "evidenceId": "E11",
+          "path": "docs/security-agent-integration.md",
+          "claim": "The current implementation cannot establish that a risky configuration is the effective runtime value."
+        }
+      ],
+      "desiredInvariants": [
+        "Every effective configuration conclusion is bound to an environment and profile set.",
+        "Every effective value carries an ordered provenance and override chain.",
+        "Unresolved external values produce INCONCLUSIVE rather than a verified-safe conclusion.",
+        "Secret material is represented by metadata or keyed digests rather than plaintext."
+      ],
+      "proposalPath": "proposals/effective-config-resolution.md",
+      "options": [
+        {
+          "optionId": "local-format-parsers",
+          "title": "Strengthen local format parsing",
+          "kind": "baseline",
+          "summary": "Use format-aware parsers but keep file-level static candidate semantics.",
+          "diagramPaths": {
+            "before": "diagrams/effective-config-resolution-before.mmd",
+            "after": "diagrams/effective-config-resolution-local-parser-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E01",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Structured parsers directly replace the observed line-splitting behavior."
+            },
+            {
+              "evidenceId": "E11",
+              "effect": "mitigates",
+              "tacticalFixRequired": true,
+              "rationale": "File syntax accuracy improves, but effective runtime precedence remains unknown."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Nested keys and format syntax are handled correctly, but deployment overrides remain outside the proof.",
+              "validationPlan": "Run nested, commented, multiline, XML attribute, and URL-containing configuration fixtures."
+            },
+            {
+              "dimension": "performance",
+              "direction": "degrades_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Parsing syntax trees costs more than scanning lines but remains bounded by current file limits.",
+              "validationPlan": "Benchmark representative archives at the current file-count and size limits."
+            },
+            {
+              "dimension": "memory",
+              "direction": "degrades_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Per-file syntax trees require additional temporary memory.",
+              "validationPlan": "Measure peak heap across large YAML and JSON fixtures."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "improves",
+              "confidence": "medium",
+              "basis": "source-derived",
+              "assessment": "Parser errors can be isolated per file and reported as limitations.",
+              "validationPlan": "Inject malformed files and verify other modules and files continue."
+            },
+            {
+              "dimension": "operability",
+              "direction": "neutral",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "No new runtime service is required.",
+              "validationPlan": "Add parser success, failure, and skipped-file metrics."
+            },
+            {
+              "dimension": "migration",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "The current analyzer SPI and evidence contract can remain in place.",
+              "validationPlan": "Shadow-run old and new parsers and compare findings."
+            }
+          ],
+          "residualRisks": [
+            "A dangerous file value may be overridden by a safe deployment value.",
+            "A safe file value may be overridden by a dangerous environment or startup argument."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "backend Security Agent CONFIG analyzer"
+            ],
+            "workPackages": [
+              "Define a normalized configuration tree.",
+              "Add YAML, JSON, XML, and Properties parsers.",
+              "Preserve source locations and redaction metadata."
+            ],
+            "acceptanceCriteria": [
+              "Supported formats are parsed structurally without ad hoc delimiter splitting.",
+              "Existing direct-risk fixtures remain detected."
+            ],
+            "migrationNotes": [
+              "Keep evidence level at E1 or E2 because deployment precedence is not proven."
+            ],
+            "rollback": "Switch CONFIG analysis back to the previous parser by rule-pack feature flag."
+          }
+        },
+        {
+          "optionId": "effective-config-resolver",
+          "title": "Build an effective configuration resolver",
+          "kind": "recommended",
+          "summary": "Combine format-aware parsing with profiles, environment references, startup arguments, and deployment manifest precedence.",
+          "diagramPaths": {
+            "before": "diagrams/effective-config-resolution-before.mmd",
+            "after": "diagrams/effective-config-resolution-effective-resolver-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E01",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "The line parser is replaced by typed parsing and an explicit precedence engine."
+            },
+            {
+              "evidenceId": "E06",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Evidence gains environment, provenance, resolver version, and unresolved-reference metadata."
+            },
+            {
+              "evidenceId": "E11",
+              "effect": "addresses",
+              "tacticalFixRequired": false,
+              "rationale": "The proposed resolver can establish whether a configuration is effective for a supplied target context."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves_significantly",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Findings distinguish file presence from effective deployment state and can detect cross-source combinations.",
+              "validationPlan": "Compare resolved values with framework startup diagnostics for representative deployments."
+            },
+            {
+              "dimension": "performance",
+              "direction": "degrades",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Profile expansion and provenance merging add CPU cost, but snapshots can be cached by artifact and deployment context.",
+              "validationPlan": "Measure P50 and P95 by property count, source count, and profile count."
+            },
+            {
+              "dimension": "memory",
+              "direction": "degrades",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Normalized values and provenance chains consume memory proportional to the number of sources and keys.",
+              "validationPlan": "Set hard limits and measure peak memory on large manifest sets."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Missing external sources become explicit INCONCLUSIVE results rather than silent assumptions.",
+              "validationPlan": "Test missing ConfigMaps, circular placeholders, malformed templates, and unsupported expressions."
+            },
+            {
+              "dimension": "operability",
+              "direction": "degrades_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Resolver versions, framework profiles, and unresolved-reference coverage require monitoring.",
+              "validationPlan": "Expose resolver version distribution and unresolved-reference metrics."
+            },
+            {
+              "dimension": "migration",
+              "direction": "neutral",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "The resolver can run in shadow mode before rules consume effective snapshots.",
+              "validationPlan": "Dual-run for at least one representative release cycle and reconcile differences."
+            }
+          ],
+          "residualRisks": [
+            "Remote configuration centers remain unknown unless an approved snapshot is supplied.",
+            "Custom framework precedence requires explicit model packs."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "backend Security Agent CONFIG analyzer",
+              "deployment context ingestion",
+              "evidence schema and UI"
+            ],
+            "workPackages": [
+              "Implement typed format parsers.",
+              "Define EffectiveConfigSnapshot and provenance.",
+              "Implement Spring profile and common container precedence.",
+              "Centralize secret redaction.",
+              "Migrate combination rules to effective values."
+            ],
+            "acceptanceCriteria": [
+              "Conflicting sources resolve to the same winner as the modeled framework.",
+              "Evidence shows the source chain without secret plaintext.",
+              "Missing context produces INCONCLUSIVE rather than VERIFIED."
+            ],
+            "migrationNotes": [
+              "Start with Spring Boot, Docker Compose, and Kubernetes before adding other frameworks."
+            ],
+            "rollback": "Disable effective-value rules and retain file-level static candidates."
+          }
+        }
+      ],
+      "recommendedOptionId": "effective-config-resolver",
+      "recommendation": "Use structured parsing as the first work package, but make environment-bound effective configuration the completion criterion."
+    },
+    {
+      "opportunityId": "semantic-verification-pipeline",
+      "title": "Create a semantic verification pipeline",
+      "summary": "Keep fast heuristic discovery and add a JDK 17 verification worker for authorization, token, signature, crypto, and privacy path proofs.",
+      "diagnosis": "Current AUTHZ and CRYPTO_PRIVACY analyzers are local text heuristics, while VERIFY has status names but no execution architecture.",
+      "evidence": [
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E02",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/AuthorizationRiskAnalyzer.java",
+          "claim": "Authorization checks are inferred from annotations and keywords in a bounded controller method body."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E03",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/CryptoPrivacyRiskAnalyzer.java",
+          "claim": "Crypto, token, logging, and masking findings are based on regexes, local windows, and direct-return patterns."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E04",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/SecurityAgentRunService.java",
+          "claim": "Non-static modes only resolve a SecurityAgentReviewer; no verification planner, job, worker, or verifier exists."
+        }
+      ],
+      "desiredInvariants": [
+        "Authorization policy is evaluated against the final resource identity and dominates every dangerous operation.",
+        "Token and signature verification success dominates protected claim consumption, while all failure paths terminate.",
+        "Crypto key, nonce, plaintext, and ciphertext states are tracked through data flow.",
+        "Sensitive values cannot reach external sinks without an approved transformation.",
+        "Incomplete analysis yields INCONCLUSIVE with explicit limitations."
+      ],
+      "proposalPath": "proposals/semantic-verification-pipeline.md",
+      "options": [
+        {
+          "optionId": "enriched-local-heuristics",
+          "title": "Enrich local AST and framework heuristics",
+          "kind": "baseline",
+          "summary": "Improve discovery precision with typed local AST rules and common framework patterns.",
+          "diagramPaths": {
+            "before": "diagrams/semantic-verification-pipeline-before.mmd",
+            "after": "diagrams/semantic-verification-pipeline-enriched-heuristics-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E02",
+              "effect": "mitigates",
+              "tacticalFixRequired": true,
+              "rationale": "Typed local analysis reduces text false positives but cannot prove service and repository paths."
+            },
+            {
+              "evidenceId": "E03",
+              "effect": "mitigates",
+              "tacticalFixRequired": true,
+              "rationale": "Library-aware patterns improve direct API detection but do not establish dominance or cross-method flow."
+            },
+            {
+              "evidenceId": "E04",
+              "effect": "unaffected",
+              "tacticalFixRequired": true,
+              "rationale": "A real VERIFY execution system is still absent."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Local precision improves, but cross-procedure and framework-hidden behavior remains unproven.",
+              "validationPlan": "Use fixtures where authorization and verification occur in services, interceptors, and exception paths."
+            },
+            {
+              "dimension": "performance",
+              "direction": "degrades",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "AST and limited symbol resolution cost more than regex scanning but remain suitable for discovery.",
+              "validationPlan": "Benchmark by source file and method count."
+            },
+            {
+              "dimension": "memory",
+              "direction": "degrades",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Syntax trees and local symbol tables increase heap usage.",
+              "validationPlan": "Measure peak heap and garbage collection behavior."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "neutral",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "No new process is introduced, but incomplete source and parser compatibility remain risks.",
+              "validationPlan": "Test incomplete source, mixed bytecode, Kotlin, and generated code."
+            },
+            {
+              "dimension": "operability",
+              "direction": "degrades_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "More framework-specific rules require version and failure telemetry.",
+              "validationPlan": "Track rule-pack version, parse errors, and per-rule latency."
+            },
+            {
+              "dimension": "migration",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Rules can be migrated independently behind the existing analyzer SPI.",
+              "validationPlan": "Shadow-run and compare old and new candidates."
+            }
+          ],
+          "residualRisks": [
+            "Authorization keywords may not dominate dangerous operations.",
+            "Token verification and masking bypasses across methods remain invisible."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "AUTHZ analyzer",
+              "CRYPTO_PRIVACY analyzer"
+            ],
+            "workPackages": [
+              "Add typed AST extraction.",
+              "Add framework-specific API models.",
+              "Add method-local control-flow checks."
+            ],
+            "acceptanceCriteria": [
+              "Existing regex findings remain supported.",
+              "Method-local negative fixtures avoid known false positives."
+            ],
+            "migrationNotes": [
+              "Keep results below VERIFIED because cross-procedure proof is absent."
+            ],
+            "rollback": "Re-enable the previous rule implementation per rule key."
+          }
+        },
+        {
+          "optionId": "semantic-verification-worker",
+          "title": "Add a JDK 17 semantic verification worker",
+          "kind": "recommended",
+          "summary": "Use a planner and isolated worker with typed call graph, control flow, alias, and framework facts to verify high-value candidates.",
+          "diagramPaths": {
+            "before": "diagrams/semantic-verification-pipeline-before.mmd",
+            "after": "diagrams/semantic-verification-pipeline-worker-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E02",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Authorization queries can track final resource identity and guard dominance across layers."
+            },
+            {
+              "evidenceId": "E03",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Token, crypto, and privacy queries can use interprocedural control and data flow."
+            },
+            {
+              "evidenceId": "E04",
+              "effect": "addresses",
+              "tacticalFixRequired": false,
+              "rationale": "Planner, job, worker, and result contracts give VERIFY an actual execution path."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves_significantly",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "The worker can express the dominance, identity, failure-path, and sink-reachability properties required by the original intent.",
+              "validationPlan": "Run versioned authorization, JWT, signature, crypto, and privacy benchmark suites."
+            },
+            {
+              "dimension": "performance",
+              "direction": "degrades",
+              "confidence": "high",
+              "basis": "analogous",
+              "assessment": "Semantic verification is more expensive than discovery, so it must be candidate-driven and budgeted.",
+              "validationPlan": "Measure P50, P95, timeout rate, and cache hit rate per query pack."
+            },
+            {
+              "dimension": "memory",
+              "direction": "degrades",
+              "confidence": "high",
+              "basis": "analogous",
+              "assessment": "IR, call graph, points-to, and framework models require a bounded worker heap.",
+              "validationPlan": "Benchmark small, medium, and large projects under hard memory limits."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Process isolation contains crashes and allows the base audit to degrade cleanly.",
+              "validationPlan": "Inject worker timeout, OOM, cancellation, and malformed-result failures."
+            },
+            {
+              "dimension": "operability",
+              "direction": "degrades",
+              "confidence": "high",
+              "basis": "hypothetical",
+              "assessment": "The platform must operate a queue, worker fleet, query packs, caches, and resource policies.",
+              "validationPlan": "Expose queue depth, lease expiry, query error, version, and resource metrics."
+            },
+            {
+              "dimension": "migration",
+              "direction": "neutral",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "High-value rules can migrate one at a time while fast discovery remains unchanged.",
+              "validationPlan": "Start with object authorization and token signature verification in shadow mode."
+            }
+          ],
+          "residualRisks": [
+            "Reflection, runtime code generation, and unavailable dependencies may remain inconclusive.",
+            "Dynamic environment behavior still requires a later controlled runtime verification stage."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "backend Security Agent orchestration",
+              "JDK 17 analysis worker",
+              "verification data model",
+              "evidence UI"
+            ],
+            "workPackages": [
+              "Define VerificationPlanner, VerifyJob, and result schema.",
+              "Reuse high-precision analysis snapshots.",
+              "Implement authorization, token, and privacy query packs.",
+              "Add resource governance and replay metadata."
+            ],
+            "acceptanceCriteria": [
+              "VERIFIED evidence contains entry, relevant path, control, sink, and limitations.",
+              "Missing semantic facts produce INCONCLUSIVE.",
+              "Worker failure cannot silently upgrade a candidate."
+            ],
+            "migrationNotes": [
+              "Keep STATIC_DETECTED as a discovery state and prevent AI_ACCEPTED from mapping directly to VERIFIED."
+            ],
+            "rollback": "Disable verification query packs and retain fast static candidates."
+          }
+        }
+      ],
+      "recommendedOptionId": "semantic-verification-worker",
+      "recommendation": "Use local AST improvements only as discovery enhancements; use the isolated worker as the completion path for the original security claims."
+    },
+    {
+      "opportunityId": "auditable-review-governance",
+      "title": "Make review decisions reproducible and enforce project authorization",
+      "summary": "Persist all candidates and decisions, bind runs to rule/model snapshots, strictly validate reviewer output, and centralize project-scoped authorization.",
+      "diagnosis": "The current review path filters away rejected candidates, stores important metadata in JSON, accepts weakly validated model output, and exposes Agent APIs primarily to any authenticated user.",
+      "evidence": [
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E05",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/agent/HttpSecurityAgentReviewer.java",
+          "claim": "Reviewer responses filter the candidate list by accepted or rejected fingerprints without persisting per-candidate decisions."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E07",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/model/SecurityAgentFinding.java",
+          "claim": "Rule version and evidence level are not queryable columns."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E08",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/controller/SecurityAgentController.java",
+          "claim": "Global Agent endpoints require authentication but no dedicated operation permission or project scope."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E09",
+          "path": "backend/src/main/java/com/codeaudit/code_audit_backend/controller/ProjectSecurityAgentController.java",
+          "claim": "Project-scoped endpoints validate resource ownership by project ID but do not show principal-to-project authorization."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "evidenceId": "E10",
+          "path": "security-agent-reviewer/src/main/java/com/codeaudit/reviewer/service/SpringAiAlibabaReviewerModelClient.java",
+          "claim": "A JSON object that deserializes to ReviewResponse is accepted without strict fingerprint-set consistency validation."
+        }
+      ],
+      "desiredInvariants": [
+        "Every static candidate remains available regardless of AI review outcome.",
+        "Every review decision is bound to an immutable model, prompt, input, output, and configuration snapshot.",
+        "Reviewer decisions are mutually exclusive, complete for sent candidates, and limited to known fingerprints.",
+        "Every Agent API checks both operation permission and project or tenant scope.",
+        "AI decisions cannot directly create VERIFIED status."
+      ],
+      "proposalPath": "proposals/auditable-review-governance.md",
+      "options": [
+        {
+          "optionId": "local-validation-and-permissions",
+          "title": "Add local reviewer validation and permissions",
+          "kind": "baseline",
+          "summary": "Tighten current response checks, protect global APIs, add Agent operation permissions, and retain summary counters.",
+          "diagramPaths": {
+            "before": "diagrams/auditable-review-governance-before.mmd",
+            "after": "diagrams/auditable-review-governance-local-fixes-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E05",
+              "effect": "mitigates",
+              "tacticalFixRequired": true,
+              "rationale": "Invalid response sets are rejected, but per-candidate decision history remains limited."
+            },
+            {
+              "evidenceId": "E08",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Dedicated permissions and restricted compatibility endpoints reduce unauthorized access."
+            },
+            {
+              "evidenceId": "E09",
+              "effect": "mitigates",
+              "tacticalFixRequired": true,
+              "rationale": "Permission checks improve control, but a reusable project scope service is still preferable."
+            },
+            {
+              "evidenceId": "E10",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Strict set validation rejects unknown, duplicate, conflicting, and incomplete decisions."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Immediate API and model-output risks are reduced.",
+              "validationPlan": "Add cross-project authorization tests and fuzz reviewer responses."
+            },
+            {
+              "dimension": "performance",
+              "direction": "neutral",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Bounded set checks and method authorization add negligible cost.",
+              "validationPlan": "Measure at maxCandidates=200."
+            },
+            {
+              "dimension": "memory",
+              "direction": "neutral",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Temporary fingerprint sets are bounded.",
+              "validationPlan": "Exercise maximum request size."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Malformed model output degrades explicitly instead of silently altering findings.",
+              "validationPlan": "Inject malformed, conflicting, duplicate, and unknown decisions."
+            },
+            {
+              "dimension": "operability",
+              "direction": "improves_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Error counters improve, but historical quality analytics remain limited.",
+              "validationPlan": "Track reviewer response rejection and authorization denial counts."
+            },
+            {
+              "dimension": "migration",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Changes can be applied to the current API and schema with limited migration.",
+              "validationPlan": "Run compatibility tests for existing UI calls."
+            }
+          ],
+          "residualRisks": [
+            "Rejected candidate evidence is not fully queryable as a first-class decision history.",
+            "Model and prompt reproducibility remains incomplete."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "backend Agent controllers",
+              "HTTP reviewer client",
+              "RBAC defaults"
+            ],
+            "workPackages": [
+              "Add Agent operation permissions.",
+              "Restrict global compatibility APIs.",
+              "Validate reviewer fingerprint coverage and consistency.",
+              "Record accepted, rejected, and unreviewed counts."
+            ],
+            "acceptanceCriteria": [
+              "Authenticated users cannot access unauthorized projects.",
+              "Malformed reviewer output cannot alter the accepted candidate set."
+            ],
+            "migrationNotes": [
+              "Update the frontend to use project-scoped APIs only."
+            ],
+            "rollback": "Restore previous endpoint policy and reviewer behavior behind configuration flags."
+          }
+        },
+        {
+          "optionId": "candidate-decision-ledger",
+          "title": "Introduce an immutable candidate and decision ledger",
+          "kind": "recommended",
+          "summary": "Separate rule candidates, AI and human review decisions, verification results, and materialized project findings.",
+          "diagramPaths": {
+            "before": "diagrams/auditable-review-governance-before.mmd",
+            "after": "diagrams/auditable-review-governance-ledger-after.mmd"
+          },
+          "evidenceCoverage": [
+            {
+              "evidenceId": "E05",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Accepted, rejected, unreviewed, and error decisions are persisted without deleting candidates."
+            },
+            {
+              "evidenceId": "E07",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Rule version, evidence level, review status, and snapshot identities become queryable."
+            },
+            {
+              "evidenceId": "E08",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "Global compatibility APIs are restricted and all user-facing calls use project authorization."
+            },
+            {
+              "evidenceId": "E09",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "A central authorization service checks both operation and data scope."
+            },
+            {
+              "evidenceId": "E10",
+              "effect": "addresses",
+              "tacticalFixRequired": true,
+              "rationale": "A versioned per-candidate response schema enables strict validation and replay."
+            }
+          ],
+          "tradeoffs": [
+            {
+              "dimension": "security",
+              "direction": "improves_significantly",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Evidence is preserved, model influence is auditable, and project data is protected by explicit scope checks.",
+              "validationPlan": "Run authorization matrices, decision replay, and candidate-to-finding traceability tests."
+            },
+            {
+              "dimension": "performance",
+              "direction": "degrades_slightly",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Each candidate gains decision and snapshot writes, which should be batched.",
+              "validationPlan": "Benchmark transactional batch writes and indexed reads at 10,000 candidates."
+            },
+            {
+              "dimension": "memory",
+              "direction": "neutral",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "Database storage increases, while request memory remains bounded.",
+              "validationPlan": "Measure batch size and heap during materialization."
+            },
+            {
+              "dimension": "reliability",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Materialized findings can be rebuilt from immutable facts and decisions.",
+              "validationPlan": "Rebuild project findings from ledger data and compare hashes."
+            },
+            {
+              "dimension": "operability",
+              "direction": "improves",
+              "confidence": "high",
+              "basis": "source-derived",
+              "assessment": "Rule quality, model overturn rate, version distribution, and feedback loops become queryable.",
+              "validationPlan": "Build quality reports without parsing evidence blobs."
+            },
+            {
+              "dimension": "migration",
+              "direction": "degrades",
+              "confidence": "medium",
+              "basis": "hypothetical",
+              "assessment": "New tables, dual writes, backfill, reconciliation, and read-path migration are required.",
+              "validationPlan": "Dual-write and reconcile before switching the read path."
+            }
+          ],
+          "residualRisks": [
+            "Stored reviewer reasons may contain sensitive material unless centrally redacted.",
+            "Project scope quality depends on the broader platform membership and tenancy model."
+          ],
+          "implementationReadiness": {
+            "affectedComponents": [
+              "Security Agent persistence",
+              "reviewer contracts",
+              "RBAC and project authorization",
+              "finding materialization",
+              "quality reporting"
+            ],
+            "workPackages": [
+              "Protect current APIs with operation and project-scope checks.",
+              "Create candidate, review decision, verification result, and run snapshot tables.",
+              "Dual-write and reconcile.",
+              "Move reviewer output to a versioned per-candidate schema.",
+              "Materialize project findings from the latest valid decisions."
+            ],
+            "acceptanceCriteria": [
+              "No candidate disappears after AI rejection.",
+              "Every decision is reproducible from recorded snapshots.",
+              "Cross-project access is denied for view, run, verify, and export operations.",
+              "Unknown or conflicting fingerprints are rejected."
+            ],
+            "migrationNotes": [
+              "Keep the current security_agent_findings table as a compatibility read model during migration."
+            ],
+            "rollback": "Continue reading the compatibility table while preserving new ledger writes for later reconciliation."
+          }
+        }
+      ],
+      "recommendedOptionId": "candidate-decision-ledger",
+      "recommendation": "Implement API authorization and strict response validation immediately, then migrate to the immutable ledger as the foundation for model quality and verification."
+    }
+  ],
+  "openQuestions": [
+    "Which deployment contexts can the platform safely supply for effective configuration resolution?",
+    "Will the planned Java high-precision worker be implemented as a shared analysis service or a dedicated Security Agent worker?",
+    "What project membership or tenant model should SecurityAgentAuthorizationService enforce?",
+    "What precision and recall thresholds are required before a VERIFIED rule may block CI?",
+    "Which languages and frameworks are required in the first semantic verification release?"
+  ]
+}

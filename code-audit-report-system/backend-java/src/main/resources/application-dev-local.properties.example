@@ -1,0 +1,4 @@
+# Copy to application-dev-local.properties and fill in your local MySQL password.
+spring.datasource.username=root
+spring.datasource.password=your_local_mysql_password
+# jwt.secret=local-development-only-jwt-secret-min-32-chars

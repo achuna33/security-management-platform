@@ -1,0 +1,26 @@
+# 示例导入技能包：将本目录打包为 zip（skill.yml 位于压缩包根或唯一一级子目录）
+# 打包：cd skill-package-example && zip -r ../sqli-deep-rules.zip .
+# 导入：设置页 → 审计技能 → 「导入技能(ZIP)」上传 sqli-deep-rules.zip
+id: sqli-deep-rules
+name: SQL注入深检规则
+version: 1.0.0
+tier: PROMPT
+author: 安全团队（示例）
+description: SQL 注入专项规则 + pre_audit 确定性增强（Python 脚本识别拼接/参数化特征）
+enabledByDefault: true
+order: 150
+triggers:
+  defectTypes: ["SQL注入", "SQLI"]
+promptSection: |
+  SQL 注入深检规则（与基础污点三条件裁决叠加生效）：
+  - 优先区分参数化（PreparedStatement/#{} / ORM 绑定）与拼接（字符串 +、format、${}）两类构造；
+  - 对拼接场景，检查是否存在白名单/强类型转换（仅数字、固定枚举）发生在必经路径；
+  - 动态排序字段、IN 子句拼接、like 通配符拼接均按拼接场景处理；
+  - ORM 的原生查询接口（createNativeQuery / queryBySql）按 SQL 文本拼接分析。
+scripts:
+  - name: enrich
+    entry: scripts/sqli_enrich.py
+    description: 识别代码中拼接/参数化特征并输出确定性提示
+    language: python
+    timeoutSeconds: 30
+    hook: pre_audit

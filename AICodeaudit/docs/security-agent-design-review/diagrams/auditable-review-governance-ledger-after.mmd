@@ -1,0 +1,10 @@
+flowchart LR
+    Candidate["Immutable candidate ledger"] --> Reviewer["Versioned AI Reviewer"]
+    Reviewer --> Decision["Review decision ledger"]
+    Snapshot["Rule/model/prompt/config snapshot"] --> Decision
+    Decision --> Findings["Materialized accepted findings"]
+    Principal["Authenticated principal"] --> Policy["Operation permission + project scope"]
+    Policy --> Candidate
+    Policy --> Decision
+    Policy --> Findings
+

@@ -1,0 +1,212 @@
+export type DefectLocationRecord = {
+  className?: string;
+  file?: string;
+  sourceLink?: string;
+  methodName?: string;
+  lineNumber?: number | string;
+  location?: string;
+  callGraph?: string;
+};
+
+type CallGraphNodeInfo = {
+  className: string;
+  methodName: string;
+  line: number;
+};
+
+export type ResolvedDefectLocation = CallGraphNodeInfo & {
+  simpleClassName: string;
+  displayTitle: string;
+  displaySubtitle: string;
+  displayLocation: string;
+};
+
+const normalizePath = (value?: string): string => (value || '').replace(/\\/g, '/').trim();
+
+const simpleClassName = (value?: string): string => {
+  const normalized = normalizePath(value);
+  if (!normalized) return '';
+  const leaf = normalized.split('/').pop() || normalized;
+  const withoutExtension = leaf.replace(/\.(java|xml|class)$/i, '');
+  return withoutExtension.split('.').pop() || withoutExtension;
+};
+
+const displayMethodName = (methodName?: string): string => {
+  const normalized = (methodName || '').trim();
+  if (!normalized) return '';
+  return /[()]/.test(normalized) ? normalized : `${normalized}()`;
+};
+
+const positiveLine = (value: unknown): number => {
+  if (typeof value === 'number') return value > 0 ? value : 0;
+  if (typeof value !== 'string') return 0;
+  const parsed = parseInt(value, 10);
+  return parsed > 0 ? parsed : 0;
+};
+
+const fallbackLine = (record: DefectLocationRecord): number => {
+  const line = positiveLine(record.lineNumber);
+  if (line > 0) return line;
+  const match = record.location?.match(/:(\d+)$/);
+  return match?.[1] ? positiveLine(match[1]) : 0;
+};
+
+const nodeInfo = (node: unknown): CallGraphNodeInfo => {
+  if (!node || typeof node !== 'object') {
+    return { className: '', methodName: '', line: 0 };
+  }
+  const nodeRecord = node as Record<string, unknown>;
+  const properties =
+    nodeRecord.properties && typeof nodeRecord.properties === 'object'
+      ? (nodeRecord.properties as Record<string, unknown>)
+      : {};
+  const className =
+    typeof properties.className === 'string'
+      ? properties.className
+      : typeof properties.file === 'string'
+        ? properties.file
+        : '';
+  const methodName =
+    typeof properties.name === 'string'
+      ? properties.name
+      : typeof properties.methodName === 'string'
+        ? properties.methodName
+        : typeof nodeRecord.name === 'string'
+          ? nodeRecord.name
+          : '';
+  return {
+    className: normalizePath(className),
+    methodName: methodName.trim(),
+    line:
+      positiveLine(properties.lineNumber)
+      || positiveLine(properties.startLine)
+      || positiveLine(properties.line),
+  };
+};
+
+const parseCallGraph = (value?: string): Record<string, unknown> | null => {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const graph = parsed as Record<string, unknown>;
+    if (typeof graph.relationship === 'string') return graph;
+    if (typeof graph.callGraph === 'string') return parseCallGraph(graph.callGraph);
+    if (graph.callGraph && typeof graph.callGraph === 'object') {
+      return graph.callGraph as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 调用链路径 key：relationship 各段的 logicalId/id 串联。
+ * 侧栏路径列表与后端 audit path 行的 callGraphJson 都可用此函数计算，作为两端路径身份对齐的匹配键。
+ */
+export const callGraphPathKey = (graph: Record<string, unknown>): string => {
+  if (typeof graph.relationship !== 'string') return '';
+  return graph.relationship
+    .split('->')
+    .map((key) => {
+      const node = graph[key];
+      if (!node || typeof node !== 'object') return key;
+      const record = node as Record<string, unknown>;
+      const properties =
+        record.properties && typeof record.properties === 'object'
+          ? (record.properties as Record<string, unknown>)
+          : {};
+      return String(properties.logicalId || properties.id || record.id || key);
+    })
+    .join('->');
+};
+
+const selectLongestCallGraph = (graph: Record<string, unknown>): Record<string, unknown> => {
+  const mapperGraph = graph.mapperCallerGraph;
+  const chains = mapperGraph && typeof mapperGraph === 'object'
+    ? (mapperGraph as Record<string, unknown>).chains
+    : undefined;
+  const candidates = [
+    graph,
+    ...(Array.isArray(chains) ? chains : []),
+  ].filter((candidate): candidate is Record<string, unknown> => (
+    Boolean(candidate)
+    && typeof candidate === 'object'
+    && typeof (candidate as Record<string, unknown>).relationship === 'string'
+  ));
+  if (candidates.length <= 1) return graph;
+
+  return candidates.slice(1).reduce((longest, candidate) => {
+    const longestDepth = String(longest.relationship).split('->').length;
+    const candidateDepth = String(candidate.relationship).split('->').length;
+    if (candidateDepth > longestDepth) return candidate;
+    if (candidateDepth < longestDepth) return longest;
+    return callGraphPathKey(candidate).localeCompare(callGraphPathKey(longest)) < 0
+      ? candidate
+      : longest;
+  }, candidates[0]);
+};
+
+const callGraphLocations = (
+  callGraph?: string
+): { primary: CallGraphNodeInfo; sink: CallGraphNodeInfo; primaryIsSink: boolean } | null => {
+  const graph = parseCallGraph(callGraph);
+  if (!graph || typeof graph.relationship !== 'string') return null;
+  const displayGraph = selectLongestCallGraph(graph);
+  const nodeKeys = String(displayGraph.relationship).split('->').map((key) => key.trim()).filter(Boolean);
+  if (nodeKeys.length === 0) return null;
+
+  const nodes = nodeKeys.map((key) => nodeInfo(displayGraph[key]));
+  const sink = nodes[nodes.length - 1];
+  const sinkIsFileBacked = sink.line > 0 && /[\\/]/.test(sink.className);
+  const primaryCandidates = nodes.length > 1 ? nodes.slice(0, -1) : nodes;
+  const primary = sinkIsFileBacked
+    ? sink
+    : primaryCandidates.find((node) => node.className || node.methodName) || sink;
+  if (!primary.className && !primary.methodName) return null;
+  return { primary, sink, primaryIsSink: primary === sink };
+};
+
+export const resolveDefectDisplayLocation = (
+  record: DefectLocationRecord
+): ResolvedDefectLocation => {
+  const fallbackClass =
+    normalizePath(record.className)
+    || normalizePath(record.file)
+    || normalizePath(record.sourceLink)
+    || '未知文件';
+  const graphLocations = callGraphLocations(record.callGraph);
+  const primary = graphLocations?.primary || {
+    className: fallbackClass,
+    methodName: record.methodName || '',
+    line: fallbackLine(record),
+  };
+  const resolvedClass = primary.className || fallbackClass;
+  const resolvedMethod = primary.methodName || record.methodName || '';
+  const resolvedLine = primary.line || (graphLocations && !graphLocations.primaryIsSink ? 0 : fallbackLine(record));
+  const resolvedSimpleClass = simpleClassName(resolvedClass) || '未知位置';
+  const formattedMethod = displayMethodName(resolvedMethod);
+  const title = formattedMethod ? `${resolvedSimpleClass}.${formattedMethod}` : resolvedSimpleClass;
+
+  const sink = graphLocations?.sink;
+  const sinkSimpleClass = simpleClassName(sink?.className);
+  const sinkMethod = displayMethodName(sink?.methodName);
+  const sinkTitle = sinkSimpleClass && sinkMethod ? `${sinkSimpleClass}.${sinkMethod}` : '';
+  const primarySignature = `${resolvedClass}|${resolvedMethod}`;
+  const sinkSignature = `${sink?.className || ''}|${sink?.methodName || ''}`;
+  const subtitle = sinkTitle && primarySignature !== sinkSignature
+    ? `${resolvedClass} -> ${sinkTitle}`
+    : resolvedClass;
+  const locationWithMethod = resolvedMethod ? `${resolvedClass}.${resolvedMethod}` : resolvedClass;
+
+  return {
+    className: resolvedClass,
+    methodName: resolvedMethod,
+    line: resolvedLine,
+    simpleClassName: resolvedSimpleClass,
+    displayTitle: title,
+    displaySubtitle: subtitle,
+    displayLocation: `${locationWithMethod}${resolvedLine > 0 ? `:L${resolvedLine}` : ''}`,
+  };
+};

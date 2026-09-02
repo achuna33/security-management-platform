@@ -1,0 +1,33 @@
+server:
+  port: 18082
+
+spring:
+  application:
+    name: security-agent-reviewer
+  ai:
+    dashscope:
+      api-key: ${AI_DASHSCOPE_API_KEY:local-placeholder}
+      chat:
+        options:
+          model: ${SECURITY_AGENT_REVIEWER_CHAT_MODEL:qwen-plus}
+          temperature: ${SECURITY_AGENT_REVIEWER_TEMPERATURE:0.1}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+security-agent:
+  reviewer:
+    provider: ${SECURITY_AGENT_REVIEWER_PROVIDER:DASHSCOPE}
+    endpoint: ${SECURITY_AGENT_REVIEWER_MODEL_ENDPOINT:}
+    api-key: ${AI_DASHSCOPE_API_KEY:}
+    chat-model: ${SECURITY_AGENT_REVIEWER_CHAT_MODEL:qwen-plus}
+    temperature: ${SECURITY_AGENT_REVIEWER_TEMPERATURE:0.1}
+    model-enabled: ${SECURITY_AGENT_REVIEWER_MODEL_ENABLED:false}
+    fail-open: ${SECURITY_AGENT_REVIEWER_FAIL_OPEN:true}
+    max-candidates: ${SECURITY_AGENT_REVIEWER_MAX_CANDIDATES:30}
+    min-confidence: ${SECURITY_AGENT_REVIEWER_MIN_CONFIDENCE:0.75}
+    include-evidence: ${SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE:true}
+    admin-token: ${SECURITY_AGENT_REVIEWER_ADMIN_TOKEN:}

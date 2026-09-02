@@ -1,0 +1,32 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import lombok.Data;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 技能脚本执行结果（stdout JSON 契约的解析产物）。
+ * status=success 时 hints/dataJson 才有意义；失败信息统一在 message。
+ */
+@Data
+public class SkillScriptOutcome {
+
+    public static final String STATUS_SUCCESS = "success";
+    public static final String STATUS_FAILED = "failed";
+
+    private String status = STATUS_FAILED;
+    private List<String> hints = new ArrayList<>();
+    /** data 字段的紧凑 JSON（截断保护），用于注入提示词或回显 */
+    private String dataJson;
+    private String message = "";
+    private Integer exitCode;
+    private long durationMs;
+    private boolean timedOut;
+    /** stderr 预览（排障用，截断） */
+    private String stderrPreview = "";
+
+    public boolean isSuccess() {
+        return STATUS_SUCCESS.equals(status);
+    }
+}

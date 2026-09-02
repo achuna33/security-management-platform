@@ -1,0 +1,7 @@
+flowchart LR
+    Artifact["Artifact"] --> Reader["Config file reader"]
+    Reader --> Lines["Lines"]
+    Lines --> Assignment["Split by ':' or '='"]
+    Assignment --> Rules["Literal rules"]
+    Rules --> Candidate["STATIC_DETECTED candidate"]
+

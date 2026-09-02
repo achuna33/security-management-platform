@@ -1,0 +1,273 @@
+# AI 代码审计系统 + Dify 一体化启动
+#
+# 用法：
+#   首次: ./install.sh           # 拉取 Dify、构建镜像、启动
+#   日常: ./start.sh             # 启动已安装环境
+#   状态: ./status.sh            # 查看运行与健康状态
+#   停止: ./stop.sh              # 停止容器（加 -v 删卷）
+#
+# 访问：
+#   - AICodeaudit : http://localhost:${APP_PORT:-8081}   管理员 admin（初始密码见 .env ADMIN_INITIAL_PASSWORD 或 backend 启动日志）
+#   - License     : http://localhost:${APP_PORT:-8081}/license  （首次须上传 .lic）
+#   - Dify        : http://localhost:80
+#
+# 说明：
+#   - MySQL 仅创建空库；表结构与 admin 用户由 backend 启动时初始化
+#   - DIFY_API_URL 写入 backend 环境变量，首次启动会同步到 env_variables 表
+#   - COMPOSE_PROFILES=postgresql,weaviate 见 .env.example
+
+include:
+  - path: ${DIFY_DOCKER_DIR}/docker-compose.yaml
+    env_file: ${DIFY_DOCKER_DIR}/.env
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-aicodeaudit}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: '1'
+
+  neo4j:
+    image: neo4j:5.26-community
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-change_this_password}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:7474 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: '1'
+
+  security-agent-reviewer:
+    build:
+      context: ./security-agent-reviewer
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      SECURITY_AGENT_REVIEWER_PROVIDER: DASHSCOPE
+      SECURITY_AGENT_REVIEWER_MODEL_ENDPOINT: ${SECURITY_AGENT_REVIEWER_MODEL_ENDPOINT:-}
+      SECURITY_AGENT_REVIEWER_ADMIN_TOKEN: ${SECURITY_AGENT_REVIEWER_TOKEN:-}
+      SECURITY_AGENT_REVIEWER_MODEL_ENABLED: ${SECURITY_AGENT_REVIEWER_MODEL_ENABLED:-false}
+      SECURITY_AGENT_REVIEWER_CHAT_MODEL: ${SECURITY_AGENT_REVIEWER_CHAT_MODEL:-qwen-plus}
+      SECURITY_AGENT_REVIEWER_TEMPERATURE: ${SECURITY_AGENT_REVIEWER_TEMPERATURE:-0.1}
+      SECURITY_AGENT_REVIEWER_FAIL_OPEN: ${SECURITY_AGENT_REVIEWER_FAIL_OPEN:-true}
+      SECURITY_AGENT_REVIEWER_MAX_CANDIDATES: ${SECURITY_AGENT_REVIEWER_MAX_CANDIDATES:-30}
+      SECURITY_AGENT_REVIEWER_MIN_CONFIDENCE: ${SECURITY_AGENT_REVIEWER_MIN_CONFIDENCE:-0.75}
+      SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE: ${SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE:-true}
+      AI_DASHSCOPE_API_KEY: ${AI_DASHSCOPE_API_KEY:-local-placeholder}
+      # 默认 MODEL_ENABLED=false 时本服务基本空跑：用 SerialGC + 小堆压缩常驻内存。
+      # 容器保持运行、接口保持可用，打开开关即刻生效——行为不变，仅降低空闲占用。
+      # 注意：本服务 Dockerfile 用 exec 形式 ENTRYPOINT（不经 shell），JAVA_OPTS 不会被读取，
+      # 必须用 JVM 原生识别的 JAVA_TOOL_OPTIONS。
+      JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_REVIEWER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=60 -XX:MaxMetaspaceSize=192m -Xss512k}
+    ports:
+      - "18082:18082"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: '0.5'
+
+  security-agent-verifier:
+    build:
+      context: ./security-agent-verifier
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      SECURITY_AGENT_VERIFIER_ADMIN_TOKEN: ${SECURITY_AGENT_VERIFIER_TOKEN:-}
+      SECURITY_AGENT_VERIFIER_MAX_SOURCE_FILES: ${SECURITY_AGENT_VERIFIER_MAX_SOURCE_FILES:-10000}
+      SECURITY_AGENT_VERIFIER_MAX_SOURCE_FILE_BYTES: ${SECURITY_AGENT_VERIFIER_MAX_SOURCE_FILE_BYTES:-2097152}
+      SECURITY_AGENT_VERIFIER_MAX_TOTAL_SOURCE_BYTES: ${SECURITY_AGENT_VERIFIER_MAX_TOTAL_SOURCE_BYTES:-67108864}
+      SECURITY_AGENT_VERIFIER_MAX_ARTIFACT_BYTES: ${SECURITY_AGENT_VERIFIER_MAX_ARTIFACT_BYTES:-268435456}
+      SECURITY_AGENT_VERIFIER_ALLOWED_ARTIFACT_ROOTS: /app/uploads
+      SECURITY_AGENT_VERIFIER_ASYNC_CORE_POOL_SIZE: ${SECURITY_AGENT_VERIFIER_ASYNC_CORE_POOL_SIZE:-1}
+      SECURITY_AGENT_VERIFIER_ASYNC_MAX_POOL_SIZE: ${SECURITY_AGENT_VERIFIER_ASYNC_MAX_POOL_SIZE:-2}
+      SECURITY_AGENT_VERIFIER_ASYNC_QUEUE_CAPACITY: ${SECURITY_AGENT_VERIFIER_ASYNC_QUEUE_CAPACITY:-32}
+      SECURITY_AGENT_VERIFIER_HARNESS_TIMEOUT_MS: ${SECURITY_AGENT_VERIFIER_HARNESS_TIMEOUT_MS:-5000}
+      SECURITY_AGENT_VERIFIER_HARNESS_MAX_OUTPUT_BYTES: ${SECURITY_AGENT_VERIFIER_HARNESS_MAX_OUTPUT_BYTES:-65536}
+      SECURITY_AGENT_VERIFIER_HARNESS_ALLOWED_EXECUTABLES: ${SECURITY_AGENT_VERIFIER_HARNESS_ALLOWED_EXECUTABLES:-java,javac}
+      # 启用时真实堆需求：SourceReader 最多驻留 MAX_TOTAL_SOURCE_BYTES(64MB) 的源码字符串；
+      # 制品仅做体积门禁与流式 sha256（8KB 缓冲），不整体入堆。
+      # 故 768m limit → 约 537m 堆，留有充裕余量；保留 G1 以免影响启用后的响应延迟。
+      # 同上：exec 形式 ENTRYPOINT，须用 JAVA_TOOL_OPTIONS。
+      JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_VERIFIER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=192m}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    ports:
+      - "18084:18084"
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+          cpus: '1'
+
+  java-analysis-worker:
+    build:
+      context: ./java-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      JAVA_ANALYSIS_WORKER_ADMIN_TOKEN: ${JAVA_DEEP_WORKER_TOKEN:-}
+      JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: ${JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}
+      JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY: ${JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
+      # 默认 JAVA_DEEP_WORKER_ENABLED=false 时空跑；G1PeriodicGCInterval 让空闲期把堆归还 OS。
+      # 保持 2g limit 不变——启用后要跑深度分析，压缩上限会造成功能回归。
+      # 同上：exec 形式 ENTRYPOINT，须用 JAVA_TOOL_OPTIONS。
+      JAVA_TOOL_OPTIONS: ${JAVA_ANALYSIS_WORKER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=256m}
+    ports:
+      - "18083:18083"
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: '2'
+
+  go-analysis-worker:
+    build:
+      context: ./go-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      GO_ANALYSIS_WORKER_ADMIN_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
+      GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: ${GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}
+      GO_ANALYSIS_WORKER_QUEUE_CAPACITY: ${GO_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
+      GO_ANALYSIS_WORKER_MAX_SOURCE_FILES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_FILES:-20000}
+      GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES:-268435456}
+    ports:
+      - "18085:18085"
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: '2'
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      security-agent-reviewer:
+        condition: service_started
+      security-agent-verifier:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      # 留空时由 entrypoint 决定：本服务设有 memory limit，堆会按 limit 百分比自适应
+      # （调整下方 limits.memory 后堆自动跟随）。显式设置 .env 中的 JAVA_OPTS 仍然优先。
+      JAVA_OPTS: ${JAVA_OPTS:-}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-aicodeaudit}
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      NEO4J_HOST: neo4j
+      NEO4J_PORT: "7687"
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
+      UPLOAD_FILE_PATH: /app/uploads/
+      CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-docker}
+      # 同栈 Dify：经 nginx 服务访问（与后端默认 URL 格式一致）；仅 AICodeaudit 时改为你方 Dify 地址
+      DIFY_API_URL: ${DIFY_API_URL:-http://nginx/v1/chat-messages}
+      DIFY_EMAIL: ${DIFY_EMAIL:-}
+      DIFY_PASSWORD: ${DIFY_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET}
+      SECURITY_AGENT_REVIEWER_ENABLED: "true"
+      SECURITY_AGENT_REVIEWER_ENDPOINT: http://security-agent-reviewer:18082/api/security-agent/reviewer/review
+      SECURITY_AGENT_REVIEWER_TOKEN: ${SECURITY_AGENT_REVIEWER_TOKEN:-}
+      SECURITY_AGENT_VERIFIER_ENABLED: ${SECURITY_AGENT_VERIFIER_ENABLED:-false}
+      SECURITY_AGENT_VERIFIER_ENDPOINT: http://security-agent-verifier:18084
+      SECURITY_AGENT_VERIFIER_TOKEN: ${SECURITY_AGENT_VERIFIER_TOKEN:-}
+      SECURITY_AGENT_VERIFIER_ASYNC_ENABLED: ${SECURITY_AGENT_VERIFIER_ASYNC_ENABLED:-false}
+      SECURITY_AGENT_VERIFIER_ASYNC_POLL_INTERVAL_MS: ${SECURITY_AGENT_VERIFIER_ASYNC_POLL_INTERVAL_MS:-500}
+      SECURITY_AGENT_VERIFIER_ASYNC_MAX_WAIT_MS: ${SECURITY_AGENT_VERIFIER_ASYNC_MAX_WAIT_MS:-30000}
+      SECURITY_AGENT_CONFIG_ENCRYPTION_KEY: ${SECURITY_AGENT_CONFIG_ENCRYPTION_KEY:-}
+      JAVA_DEEP_WORKER_ENABLED: ${JAVA_DEEP_WORKER_ENABLED:-false}
+      JAVA_DEEP_WORKER_ENDPOINT: http://java-analysis-worker:18083
+      JAVA_DEEP_WORKER_TOKEN: ${JAVA_DEEP_WORKER_TOKEN:-}
+      JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT: ${JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT:-true}
+      GO_DEEP_WORKER_ENABLED: ${GO_DEEP_WORKER_ENABLED:-true}
+      GO_DEEP_WORKER_ENDPOINT: http://go-analysis-worker:18085
+      GO_DEEP_WORKER_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
+      GO_DEEP_WORKER_FALLBACK_TO_DETECTOR: ${GO_DEEP_WORKER_FALLBACK_TO_DETECTOR:-true}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      LICENSE_ENFORCEMENT: "true"
+      AICODEAUDIT_DEPLOYMENT_MODE: production
+      LICENSE_BOOTSTRAP_SECRET: ${LICENSE_BOOTSTRAP_SECRET}
+    volumes:
+      - uploads_data:/app/uploads
+      - ./config:/app/config
+      - ./third-party:/app/third-party:ro
+      - ./tools:/app/tools:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    expose:
+      - "8082"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8082/api/license/status >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 180s
+    deploy:
+      resources:
+        limits:
+          memory: 3g
+          cpus: '2'
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${APP_PORT:-8081}:8080"
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: '0.5'
+
+volumes:
+  mysql_data:
+  neo4j_data:
+  uploads_data:

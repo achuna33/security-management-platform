@@ -1,0 +1,81 @@
+package com.codeaudit.code_audit_backend.service;
+
+import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
+import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
+import com.codeaudit.code_audit_backend.entity.EnvVariable;
+import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.env.MockEnvironment;
+
+import java.util.Optional;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class AiModelSettingsServiceTest {
+
+    @Mock
+    private EnvVariableRepository envVariableRepository;
+
+    private MockEnvironment environment;
+    private AiModelSettingsService service;
+
+    @BeforeEach
+    void setUp() {
+        environment = new MockEnvironment();
+        when(envVariableRepository.findByVarName(anyString()))
+                .thenReturn(Optional.<EnvVariable>empty());
+        service = new AiModelSettingsService(envVariableRepository, environment,
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore.class),
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService.class));
+    }
+
+    @Test
+    void getSettingsUsesInstallationDifyUrl() {
+        environment.setProperty("DIFY_API_URL", "http://dify-nginx/v1/chat-messages");
+
+        AiModelSettingsDTO settings = service.getSettings();
+
+        assertEquals("http://dify-nginx/v1/chat-messages", settings.getDifyApiUrl());
+        assertEquals("http://dify-nginx", settings.getDifyBaseUrl());
+    }
+
+    @Test
+    void updateSettingsDoesNotPersistLegacyDifyAddress() {
+        environment.setProperty("DIFY_API_URL", "http://dify-nginx/v1/chat-messages");
+        AiModelSettingsUpdateDTO update = new AiModelSettingsUpdateDTO();
+        update.setDifyBaseUrl("http://incorrect-host");
+        update.setDifyApiUrl("http://incorrect-host/v1/chat-messages");
+        update.setSyncToDify(false);
+
+        service.updateSettings(update);
+
+        verify(envVariableRepository, never()).save(org.mockito.ArgumentMatchers.any(EnvVariable.class));
+    }
+
+    @Test
+    void getConsolePasswordForDisplayReturnsStoredPassword() {
+        EnvVariable password = new EnvVariable();
+        password.setVarName("Dify_Password");
+        password.setVarValue("console-secret");
+        password.setEnabled(true);
+        when(envVariableRepository.findByVarName("Dify_Password")).thenReturn(Optional.of(password));
+
+        Map<String, Object> result = service.getConsolePasswordForDisplay();
+
+        assertTrue((Boolean) result.get("configured"));
+        assertEquals("console-secret", result.get("password"));
+    }
+}

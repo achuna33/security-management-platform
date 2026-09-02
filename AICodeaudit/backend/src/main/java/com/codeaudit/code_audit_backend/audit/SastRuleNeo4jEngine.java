@@ -1,0 +1,677 @@
+package com.codeaudit.code_audit_backend.audit;
+
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.audit.cpg.CPGParserEngine;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintTrackingReport;
+import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.codeaudit.code_audit_backend.analysis.rule.SastRuleSchemaValidator;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalSastFilter;
+import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
+import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
+import com.codeaudit.code_audit_backend.scan.ScanStage;
+import com.codeaudit.code_audit_backend.scan.ScanStageExecutorService;
+import com.codeaudit.code_audit_backend.utils.ProgressManager;
+import com.codeaudit.code_audit_backend.utils.MdcUtils;
+import com.codeaudit.code_audit_backend.entity.SastRule;
+import com.codeaudit.code_audit_backend.service.SastRuleService;
+import com.codeaudit.code_audit_backend.service.ProjectService;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectComponentRepository;
+import com.codeaudit.code_audit_backend.model.Project;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * SAST规则Neo4j查询引擎
+ * 用于通过SAST中的规则向Neo4j中进行查询
+ */
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class SastRuleNeo4jEngine {
+
+    private final SastRuleService sastRuleService;
+    private final ProjectService projectService;
+    private final VulnerabilityService vulnerabilityService;
+    private final TaintTrackingCoordinator taintTrackingCoordinator;
+    private final CPGParserEngine cpgParserEngine;
+    private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
+    private final ProjectComponentRepository projectComponentRepository;
+    private final SastCallChainQueryService sastCallChainQueryService;
+    private final SastScanProperties sastScanProperties;
+    private final IncrementalSastFilter incrementalSastFilter;
+    private final ScanStageExecutorService scanStageExecutorService;
+    private final SastRuleSchemaValidator sastRuleSchemaValidator;
+    private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+
+    public boolean checkVulnerabilitiesByProjectId(Long projectId) {
+        return vulnerabilityService.existsByProjectId(projectId)
+                || componentVulnerabilityRepository.countByProject_Id(projectId) > 0
+                || projectComponentRepository.countByProject_Id(projectId) > 0;
+    }
+
+    public void deleteVulnerabilitiesByProjectId(Long projectId) {
+        vulnerabilityService.deleteByProjectId(projectId);
+    }
+
+    public void prepareProjectRescan(Long projectId) {
+        log.info("准备覆盖扫描 projectId={}：清理 Neo4j 图数据", projectId);
+        try {
+            log.info("准备覆盖扫描 projectId={}：清理 Neo4j 图数据", projectId);
+            cpgParserEngine.clearCPG(projectId);
+        } catch (Exception e) {
+            log.error("清理 Neo4j 图数据失败 projectId={}: {}", projectId, e.getMessage(), e);
+            throw new IllegalStateException("清理 Neo4j 图数据失败: " + e.getMessage(), e);
+        }
+        ProgressManager.clearProgress(projectId);
+        log.info("准备覆盖扫描 projectId={}：完成", projectId);
+    }
+
+    public Map<Long, List<Map<String, Object>>> executeForTask(ScanExecutionContext ctx) throws IOException {
+        return executeForTask(ctx, null);
+    }
+
+    public Map<Long, List<Map<String, Object>>> executeForTask(ScanExecutionContext ctx,
+                                                              com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan plan)
+            throws IOException {
+        return executeForTaskDetailed(ctx, plan).getRuleResults();
+    }
+
+    public SastRuleExecutionResult executeForTaskDetailed(ScanExecutionContext ctx,
+                                                          IncrementalScanPlan plan) throws IOException {
+        ScanProgressReporter reporter = ctx.getProgressReporter();
+        if (reporter != null) {
+            reporter.update(48, ScanStage.SAST_SCAN, "执行内置 SAST 规则与污点追踪...");
+        }
+        SastRuleExecutionResult result = executeSastRulesQueryDetailed(
+                ctx.projectIdAsInt(), ctx.getTaskId(), reporter, plan, ctx.getLanguage(),
+                AnalysisRequest.fromScanContext(ctx, plan).getAnalysisRunId());
+        if (reporter != null) {
+            reporter.update(78, ScanStage.SAST_SCAN, "内置 SAST 扫描完成");
+        }
+        return result;
+    }
+
+    @Deprecated
+    public Map<Long, List<Map<String, Object>>> executeSastRulesQuery(int projectId) throws IOException {
+        return executeSastRulesQuery(projectId, null);
+    }
+
+    public Map<Long, List<Map<String, Object>>> executeSastRulesQuery(int projectId, Long auditTaskId) throws IOException {
+        return executeSastRulesQuery(projectId, auditTaskId, null, null);
+    }
+
+    public Map<Long, List<Map<String, Object>>> executeSastRulesQuery(int projectId,
+                                                                     Long auditTaskId,
+                                                                     ScanProgressReporter reporter) throws IOException {
+        return executeSastRulesQuery(projectId, auditTaskId, reporter, null);
+    }
+
+    public Map<Long, List<Map<String, Object>>> executeSastRulesQuery(int projectId,
+                                                                     Long auditTaskId,
+                                                                     ScanProgressReporter reporter,
+                                                                     IncrementalScanPlan plan) throws IOException {
+        Project project = projectService.getProjectEntityById((long) projectId);
+        String projectLanguage = project != null ? project.getLanguage() : null;
+        return executeSastRulesQueryDetailed(projectId, auditTaskId, reporter, plan, projectLanguage)
+                .getRuleResults();
+    }
+
+    private SastRuleExecutionResult executeSastRulesQueryDetailed(int projectId,
+                                                                  Long auditTaskId,
+                                                                  ScanProgressReporter reporter,
+                                                                  IncrementalScanPlan plan,
+                                                                  String projectLanguage) throws IOException {
+        return executeSastRulesQueryDetailed(projectId, auditTaskId, reporter, plan, projectLanguage,
+                "legacy:" + projectId + ":" + (auditTaskId != null ? auditTaskId : "manual"));
+    }
+
+    private SastRuleExecutionResult executeSastRulesQueryDetailed(int projectId,
+                                                                  Long auditTaskId,
+                                                                  ScanProgressReporter reporter,
+                                                                  IncrementalScanPlan plan,
+                                                                  String projectLanguage,
+                                                                  String analysisRunId) throws IOException {
+        String normalizedLanguage = LanguageCodes.normalize(projectLanguage);
+        List<SastRule> enabledRules = sastRuleService.getEnabledRulesForLanguage(normalizedLanguage);
+        log.info("[SAST] 开始规则查询 projectId={} auditTaskId={} projectLanguage={} enabledRules={} ruleParallelism={}",
+                projectId, auditTaskId, normalizedLanguage, enabledRules != null ? enabledRules.size() : 0,
+                sastScanProperties.resolvedRuleParallelism());
+        if (enabledRules == null || enabledRules.isEmpty()) {
+            log.warn("[SAST] 无启用的 SAST 规则，跳过 Neo4j 查询与污点追踪 projectId={}", projectId);
+            return SastRuleExecutionResult.of(normalizedLanguage, enabledRules, 0,
+                    new HashMap<Long, List<Map<String, Object>>>());
+        }
+
+        long rulesStart = System.currentTimeMillis();
+        RuleExecutionState executionState = new RuleExecutionState();
+        Map<Long, List<Map<String, Object>>> resultMap = executeRulesParallel(
+                projectId, enabledRules, reporter, executionState);
+        if (plan != null && plan.isIncremental()) {
+            resultMap = incrementalSastFilter.filterByImpact(resultMap, plan);
+        }
+        int candidateCount = countCandidates(resultMap);
+        log.info("[SAST] 规则查询完成 projectId={} matchedRuleGroups={} candidateChains={} elapsedMs={}",
+                projectId, resultMap.size(), candidateCount, System.currentTimeMillis() - rulesStart);
+
+        if (resultMap.isEmpty()) {
+            log.info("[SAST] 所有规则均未命中调用链，跳过污点追踪 projectId={}", projectId);
+            return SastRuleExecutionResult.detailed(
+                    normalizedLanguage,
+                    enabledRules,
+                    executionState.executedRuleCount.get(),
+                    resultMap,
+                    0,
+                    executionState.failedRuleCount.get(),
+                    executionState.timedOutStageCount.get(),
+                    0,
+                    0,
+                    executionState.truncatedResultCount.get(),
+                    executionState.warningsSnapshot());
+        }
+
+        if (reporter != null) {
+            reporter.update(65, ScanStage.SAST_SCAN, "SAST 规则完成，开始污点追踪...");
+        }
+        long taintStart = System.currentTimeMillis();
+        TaintTrackingReport taintReport;
+        Map<String, Boolean> taintHitMap;
+        int taintTrackingFailureCount = 0;
+        String taintFailureReason = null;
+        try {
+            taintReport = taintTrackingCoordinator.parseDetailed(projectId, resultMap);
+            if (taintReport == null) {
+                // Keep test integrations and older coordinator implementations compatible.
+                Map<String, Boolean> legacy = taintTrackingCoordinator.parse(projectId, resultMap);
+                taintReport = TaintTrackingReport.fromLegacy(legacy);
+            }
+            taintHitMap = taintReport.getLegacyVerdicts();
+            taintFailureReason = taintReport.getGlobalDegradationReason();
+            if (taintFailureReason != null && !taintFailureReason.trim().isEmpty()) {
+                taintTrackingFailureCount = 1;
+                executionState.addWarning(AnalysisWarning.builder()
+                        .code("TAINT_TRACKING_DEGRADED")
+                        .message("污点追踪降级，已保留调用图候选: " + taintFailureReason)
+                        .stage(ScanStage.SAST_SCAN.name())
+                        .severity("ERROR")
+                        .count(1)
+                        .build());
+            }
+        } catch (Exception taintError) {
+            taintTrackingFailureCount = 1;
+            taintFailureReason = "污点追踪失败: " + safeMessage(taintError);
+            taintReport = TaintTrackingReport.degraded(taintFailureReason);
+            taintHitMap = Collections.emptyMap();
+            executionState.addWarning(AnalysisWarning.builder()
+                    .code("TAINT_TRACKING_FAILED")
+                    .message("污点追踪失败，已保留调用图候选: " + safeMessage(taintError))
+                    .stage(ScanStage.SAST_SCAN.name())
+                    .severity("ERROR")
+                    .count(1)
+                    .build());
+            log.error("[SAST] 污点追踪失败 projectId={}: {}", projectId, taintError.getMessage(), taintError);
+        }
+        long taintHitCount = countTaintHits(taintHitMap);
+        log.info("[SAST] 污点追踪完成 projectId={} trackedKeys={} hitCount={} elapsedMs={}",
+                projectId, taintHitMap.size(), taintHitCount, System.currentTimeMillis() - taintStart);
+
+        if (reporter != null) {
+            reporter.update(72, ScanStage.SAST_SCAN, "污点追踪完成，写入漏洞记录...");
+        }
+        long persistStart = System.currentTimeMillis();
+        PersistenceSummary persistence = saveScanResultToDatabase(
+                resultMap, projectId, taintReport, auditTaskId, analysisRunId,
+                taintFailureReason, executionState);
+        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} failed={} elapsedMs={}",
+                projectId, persistence.persistedCount, persistence.precisionFilteredCount, persistence.failureCount,
+                System.currentTimeMillis() - persistStart);
+        return SastRuleExecutionResult.detailed(
+                normalizedLanguage,
+                enabledRules,
+                executionState.executedRuleCount.get(),
+                resultMap,
+                persistence.persistedCount,
+                executionState.failedRuleCount.get(),
+                executionState.timedOutStageCount.get(),
+                taintTrackingFailureCount,
+                persistence.failureCount,
+                executionState.truncatedResultCount.get(),
+                executionState.warningsSnapshot(),
+                persistence.findings,
+                persistence.persistedEvidenceCount,
+                persistence.deduplicatedFindingCount);
+    }
+
+    private static int countCandidates(Map<Long, List<Map<String, Object>>> resultMap) {
+        int total = 0;
+        for (List<Map<String, Object>> list : resultMap.values()) {
+            if (list != null) {
+                total += list.size();
+            }
+        }
+        return total;
+    }
+
+    private static long countTaintHits(Map<String, Boolean> taintHitMap) {
+        if (taintHitMap == null || taintHitMap.isEmpty()) {
+            return 0L;
+        }
+        long hits = 0L;
+        for (Boolean hit : taintHitMap.values()) {
+            if (Boolean.TRUE.equals(hit)) {
+                hits++;
+            }
+        }
+        return hits;
+    }
+
+    private Map<Long, List<Map<String, Object>>> executeRulesParallel(int projectId,
+                                                                     List<SastRule> enabledRules,
+                                                                     ScanProgressReporter reporter,
+                                                                     RuleExecutionState executionState) {
+        if (enabledRules == null || enabledRules.isEmpty()) {
+            return new HashMap<Long, List<Map<String, Object>>>();
+        }
+
+        final int totalRules = enabledRules.size();
+        final AtomicInteger completedRules = new AtomicInteger(0);
+
+        Runnable onRuleDone = new Runnable() {
+            @Override
+            public void run() {
+                if (reporter == null || totalRules <= 0) {
+                    return;
+                }
+                int done = completedRules.incrementAndGet();
+                int pct = 48 + (int) Math.round(done * 17.0 / totalRules);
+                reporter.update(Math.min(pct, 65), ScanStage.SAST_SCAN,
+                        "SAST 规则 " + done + "/" + totalRules);
+            }
+        };
+
+        int parallelism = sastScanProperties.resolvedRuleParallelism();
+        if (parallelism <= 1 || enabledRules.size() == 1) {
+            Map<Long, List<Map<String, Object>>> sequential = new HashMap<Long, List<Map<String, Object>>>();
+            for (SastRule rule : enabledRules) {
+                collectRuleResult(projectId, rule, sequential, executionState);
+                onRuleDone.run();
+            }
+            return sequential;
+        }
+
+        Map<Long, List<Map<String, Object>>> resultMap = new ConcurrentHashMap<Long, List<Map<String, Object>>>();
+        List<Runnable> tasks = new ArrayList<Runnable>();
+        for (final SastRule rule : enabledRules) {
+            tasks.add(MdcUtils.wrap(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        collectRuleResult(projectId, rule, resultMap, executionState);
+                    } finally {
+                        onRuleDone.run();
+                    }
+                }
+            }));
+        }
+        try {
+            if (!scanStageExecutorService.invokeAll(
+                    ScanStageExecutorService.Stage.SAST_RULE,
+                    tasks,
+                    parallelism,
+                    3600,
+                    TimeUnit.SECONDS)) {
+                log.warn("SAST 规则并行查询超时 projectId={}", projectId);
+                executionState.recordTimeout(enabledRules.size());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("SAST 规则执行被中断", e);
+        }
+        return new HashMap<Long, List<Map<String, Object>>>(resultMap);
+    }
+
+    private void collectRuleResult(int projectId,
+                                   SastRule rule,
+                                   Map<Long, List<Map<String, Object>>> resultMap,
+                                   RuleExecutionState executionState) {
+        if (rule == null) {
+            return;
+        }
+        executionState.executedRuleCount.incrementAndGet();
+        long start = System.currentTimeMillis();
+        try {
+            SastCallChainQueryResult queryResult = executeRuleQuery(rule, projectId);
+            List<Map<String, Object>> results = new ArrayList<Map<String, Object>>();
+            String resolvedSinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
+            String sanitizerPattern = rule.getSanitizerPattern();
+            for (Map<String, Object> rawResult : queryResult.getRows()) {
+                Map<String, Object> result = rawResult != null
+                        ? new HashMap<String, Object>(rawResult)
+                        : new HashMap<String, Object>();
+                result.put("sinkPattern", resolvedSinkPattern);
+                result.put("sanitizerPattern", sanitizerPattern != null ? sanitizerPattern : "");
+                results.add(result);
+            }
+            if (queryResult.isTruncated()) {
+                executionState.recordTruncation(rule, queryResult);
+            }
+            long elapsed = System.currentTimeMillis() - start;
+            if (!results.isEmpty()) {
+                resultMap.put(rule.getId(), results);
+                log.info("[SAST] 规则命中 projectId={} ruleId={} ruleName={} chains={} elapsedMs={}",
+                        projectId, rule.getId(), rule.getRuleName(), results.size(), elapsed);
+            } else {
+                log.info("[SAST] 规则未命中 projectId={} ruleId={} ruleName={} methodSinkPattern={} elapsedMs={}",
+                        projectId, rule.getId(), rule.getRuleName(),
+                        sastRuleSchemaValidator.resolveMethodSinkPattern(rule), elapsed);
+            }
+        } catch (Exception e) {
+            String ruleLabel = rule.getRuleName() != null ? rule.getRuleName() : "(null)";
+            executionState.recordRuleFailure(rule, e);
+            log.error("[SAST] 规则执行失败 projectId={} ruleId={} ruleName={}: {}",
+                    projectId, rule.getId(), ruleLabel, e.getMessage(), e);
+        }
+    }
+
+    private PersistenceSummary saveScanResultToDatabase(Map<Long, List<Map<String, Object>>> resultMap,
+                                                        int projectId,
+                                                        TaintTrackingReport taintReport,
+                                                        Long auditTaskId,
+                                                        String analysisRunId,
+                                                        String taintFailureReason,
+                                                        RuleExecutionState executionState) {
+        Project project = projectService.getProjectEntityById((long) projectId);
+        if (project == null) {
+            throw new IllegalStateException("Project not found with ID: " + projectId);
+        }
+        PersistenceSummary summary = new PersistenceSummary(executionState);
+
+        for (Long ruleId : resultMap.keySet()) {
+            SastRule rule = sastRuleService.getRuleById(ruleId);
+            List<Map<String, Object>> vulList = resultMap.get(ruleId);
+            if (vulList == null) {
+                continue;
+            }
+            if (rule == null) {
+                summary.recordFailures("SAST_RULE_NOT_FOUND", ruleId,
+                        "规则结果无法落库：规则不存在", vulList.size());
+                log.warn("SastRule not found for ruleId={}, skip saving hits.", ruleId);
+                continue;
+            }
+
+            for (Map<String, Object> vul : vulList) {
+                if (vul == null) {
+                    summary.recordFailure("SAST_FINDING_INVALID", ruleId, "规则结果为空，无法落库");
+                    continue;
+                }
+                try {
+                    String vulnKey = DefaultEngineFindingFactory.legacyTaintLookupKey(vul);
+                    FindingVerdict verdict = taintReport != null
+                            ? taintReport.lookupVerdict(ruleId, vulnKey) : null;
+                    String findingDegradationReason = taintReport != null
+                            ? taintReport.lookupReason(ruleId, vulnKey) : null;
+                    String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
+                    UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
+                            Long.valueOf(projectId),
+                            auditTaskId,
+                            AnalysisEngineCodes.INTERNAL_FAST,
+                            taintAlgorithmVersion(),
+                            rule,
+                            sinkPattern,
+                            vul,
+                            verdict,
+                            findingDegradationReason != null ? findingDegradationReason : taintFailureReason,
+                            executionState.isRuleTruncated(ruleId));
+                    if (!summary.recordFinding(finding)) {
+                        continue;
+                    }
+
+                    boolean persistVulnerability = !isSqlInjectionRule(rule)
+                            || finding.getProofStatus() == FindingVerdict.PROVEN;
+                    if (!persistVulnerability) {
+                        summary.precisionFilteredCount++;
+                    }
+                    String vulnerabilityRelations = JSONObject.toJSONString(vul);
+                    findingEvidencePersistenceService.persist(
+                            analysisRunId, finding, vulnerabilityRelations, persistVulnerability);
+                    summary.persistedEvidenceCount++;
+                    if (persistVulnerability) {
+                        summary.persistedCount++;
+                    }
+                } catch (Exception persistenceError) {
+                    summary.recordFailure("SAST_FINDING_PERSIST_FAILED", ruleId,
+                            "漏洞落库失败: " + safeMessage(persistenceError));
+                    log.error("SAST finding persistence failed projectId={} ruleId={}: {}",
+                            projectId, ruleId, persistenceError.getMessage(), persistenceError);
+                }
+            }
+        }
+        summary.finishWarnings();
+        return summary;
+    }
+
+    private SastCallChainQueryResult executeRuleQuery(SastRule rule, int projectId) {
+        if (rule == null) {
+            return new SastCallChainQueryResult(
+                    Collections.<Map<String, Object>>emptyList(), false, 0L, 0, 0, 1, 1, 1);
+        }
+        String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
+        return sastCallChainQueryService.queryCallChainsDetailed(
+                projectId, sinkPattern, rule.getCallChainLimit());
+    }
+
+    private static boolean isSqlInjectionRule(SastRule rule) {
+        if (rule == null) {
+            return false;
+        }
+        String type = rule.getRuleType() == null
+                ? ""
+                : rule.getRuleType().trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        if ("SQL_INJECTION".equals(type) || "SQLI".equals(type)) {
+            return true;
+        }
+        String name = rule.getRuleName() == null ? "" : rule.getRuleName().toLowerCase(Locale.ROOT);
+        return name.contains("sql") && ("INJECTION".equals(type)
+                || name.contains("注入") || name.contains("injection"));
+    }
+
+    private static String safeMessage(Throwable error) {
+        if (error == null || error.getMessage() == null || error.getMessage().trim().isEmpty()) {
+            return error != null ? error.getClass().getSimpleName() : "unknown error";
+        }
+        return error.getMessage();
+    }
+
+    private String taintAlgorithmVersion() {
+        try {
+            Object version = taintTrackingCoordinator.activeVersion();
+            return "neo4j-callgraph+taint-" + (version != null
+                    ? String.valueOf(version).toLowerCase(Locale.ROOT) : "unknown");
+        } catch (Exception ignored) {
+            return "neo4j-callgraph+taint-unknown";
+        }
+    }
+
+    private static final class RuleExecutionState {
+        private final AtomicInteger executedRuleCount = new AtomicInteger(0);
+        private final AtomicInteger failedRuleCount = new AtomicInteger(0);
+        private final AtomicInteger timedOutStageCount = new AtomicInteger(0);
+        private final AtomicInteger truncatedResultCount = new AtomicInteger(0);
+        private final Set<Long> truncatedRuleIds = Collections.synchronizedSet(new HashSet<Long>());
+        private final List<AnalysisWarning> warnings = Collections.synchronizedList(
+                new ArrayList<AnalysisWarning>());
+
+        private void recordRuleFailure(SastRule rule, Exception error) {
+            failedRuleCount.incrementAndGet();
+            boolean timeout = isTimeout(error);
+            if (timeout) {
+                timedOutStageCount.incrementAndGet();
+            }
+            addWarning(AnalysisWarning.builder()
+                    .code(timeout ? "SAST_RULE_QUERY_TIMEOUT" : "SAST_RULE_EXECUTION_FAILED")
+                    .message("规则执行失败: " + safeMessage(error))
+                    .stage(ScanStage.SAST_SCAN.name())
+                    .severity("ERROR")
+                    .ruleId(rule != null ? rule.getId() : null)
+                    .count(1)
+                    .build());
+        }
+
+        private void recordTimeout(int selectedRuleCount) {
+            timedOutStageCount.incrementAndGet();
+            addWarning(AnalysisWarning.builder()
+                    .code("SAST_RULE_STAGE_TIMEOUT")
+                    .message("规则执行阶段超时，部分规则结果可能缺失")
+                    .stage(ScanStage.SAST_SCAN.name())
+                    .severity("ERROR")
+                    .count(Math.max(1, selectedRuleCount - executedRuleCount.get()))
+                    .build());
+        }
+
+        private void recordTruncation(SastRule rule, SastCallChainQueryResult result) {
+            truncatedResultCount.incrementAndGet();
+            if (rule != null && rule.getId() != null) {
+                truncatedRuleIds.add(rule.getId());
+            }
+            Map<String, Object> details = new HashMap<String, Object>();
+            details.put("matchingSinkCount", result.getMatchingSinkCount());
+            details.put("rawPathCount", result.getRawPathCount());
+            details.put("returnedPathCount", result.getReturnedPathCount());
+            details.put("limit", result.getLimit());
+            details.put("maxDepth", result.getMaxDepth());
+            details.put("sinkScanLimit", result.getSinkScanLimit());
+            addWarning(AnalysisWarning.builder()
+                    .code("SAST_QUERY_TRUNCATED")
+                    .message("调用链查询触发数量或深度上限，仍有结果未分析")
+                    .stage(ScanStage.SAST_SCAN.name())
+                    .severity("ERROR")
+                    .ruleId(rule != null ? rule.getId() : null)
+                    .count(1)
+                    .details(details)
+                    .build());
+        }
+
+        private void addWarning(AnalysisWarning warning) {
+            if (warning != null) {
+                warnings.add(warning);
+            }
+        }
+
+        private List<AnalysisWarning> warningsSnapshot() {
+            synchronized (warnings) {
+                return new ArrayList<AnalysisWarning>(warnings);
+            }
+        }
+
+        private boolean isRuleTruncated(Long ruleId) {
+            return ruleId != null && truncatedRuleIds.contains(ruleId);
+        }
+
+        private static boolean isTimeout(Throwable error) {
+            Throwable current = error;
+            int depth = 0;
+            while (current != null && depth < 10) {
+                String className = current.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+                String message = current.getMessage() != null
+                        ? current.getMessage().toLowerCase(java.util.Locale.ROOT)
+                        : "";
+                if (className.contains("timeout") || message.contains("timeout") || message.contains("超时")) {
+                    return true;
+                }
+                current = current.getCause();
+                depth++;
+            }
+            return false;
+        }
+    }
+
+    private static final class PersistenceSummary {
+        private static final int MAX_WARNING_SAMPLES = 20;
+
+        private final RuleExecutionState executionState;
+        private int persistedCount;
+        private int persistedEvidenceCount;
+        private int precisionFilteredCount;
+        private int deduplicatedFindingCount;
+        private int failureCount;
+        private int warningSamples;
+        private int sampledFailureCount;
+        private final List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
+        private final Set<String> fingerprints = new HashSet<String>();
+
+        private PersistenceSummary(RuleExecutionState executionState) {
+            this.executionState = executionState;
+        }
+
+        private void recordFailure(String code, Long ruleId, String message) {
+            recordFailures(code, ruleId, message, 1);
+        }
+
+        private boolean recordFinding(UnifiedFinding finding) {
+            if (finding == null || finding.getFindingKey() == null) {
+                return false;
+            }
+            if (!fingerprints.add(finding.getFindingKey())) {
+                deduplicatedFindingCount++;
+                return false;
+            }
+            findings.add(finding);
+            return true;
+        }
+
+        private void recordFailures(String code, Long ruleId, String message, int count) {
+            int normalizedCount = Math.max(1, count);
+            failureCount += normalizedCount;
+            if (warningSamples >= MAX_WARNING_SAMPLES) {
+                return;
+            }
+            warningSamples++;
+            sampledFailureCount += normalizedCount;
+            executionState.addWarning(AnalysisWarning.builder()
+                    .code(code)
+                    .message(message)
+                    .stage(ScanStage.PERSIST.name())
+                    .severity("ERROR")
+                    .ruleId(ruleId)
+                    .count(normalizedCount)
+                    .build());
+        }
+
+        private void finishWarnings() {
+            int omitted = failureCount - sampledFailureCount;
+            if (omitted <= 0) {
+                return;
+            }
+            executionState.addWarning(AnalysisWarning.builder()
+                    .code("SAST_FINDING_PERSIST_FAILURES_OMITTED")
+                    .message("其余漏洞落库失败已合并")
+                    .stage(ScanStage.PERSIST.name())
+                    .severity("ERROR")
+                    .count(omitted)
+                    .build());
+        }
+    }
+}

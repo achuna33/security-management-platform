@@ -1,0 +1,11 @@
+flowchart LR
+    Candidate["Fast candidate"] --> Planner["Verification Planner"]
+    Facts["Types/call graph/ICFG/points-to/framework facts"] --> Planner
+    Planner --> Worker["JDK 17 Verification Worker"]
+    Worker --> Authz["Authorization dominance query"]
+    Worker --> Token["Signature and claim query"]
+    Worker --> Privacy["Sensitive value reachability query"]
+    Authz --> Result["VERIFIED/DISPROVED/INCONCLUSIVE"]
+    Token --> Result
+    Privacy --> Result
+

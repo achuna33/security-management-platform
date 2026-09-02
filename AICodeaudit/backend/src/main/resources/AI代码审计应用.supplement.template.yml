@@ -1,0 +1,1191 @@
+app:
+  description: 自主决策、智能审计
+  icon: 🤖
+  icon_background: '#FFEAD5'
+  mode: advanced-chat
+  name: AI代码审计应用
+  use_icon_as_answer_icon: false
+dependencies:
+- current_identifier: null
+  type: marketplace
+  value:
+    marketplace_plugin_unique_identifier: langgenius/modelscope:0.0.9@9bf86e0b2503c2c5709cacd3d70146b712dbe6e9a2174e32d95a43096ffa5f14
+    version: null
+kind: app
+version: 0.5.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    opening_statement: ''
+    suggested_questions: []
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+    speech_to_text:
+      enabled: false
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    file_upload:
+      image:
+        enabled: false
+        number_limits: 3
+        transfer_methods:
+        - local_file
+        - remote_url
+      enabled: false
+      allowed_file_types:
+      - image
+      allowed_file_extensions:
+      - .JPG
+      - .JPEG
+      - .PNG
+      - .GIF
+      - .WEBP
+      - .SVG
+      allowed_file_upload_methods:
+      - local_file
+      - remote_url
+      number_limits: 3
+      fileUploadConfig:
+        file_size_limit: 15
+        batch_count_limit: 5
+        file_upload_limit: 20
+        image_file_size_limit: 10
+        video_file_size_limit: 100
+        audio_file_size_limit: 50
+        workflow_file_upload_limit: 10
+        image_file_batch_limit: 10
+        single_chunk_attachment_limit: 10
+        attachment_image_file_size_limit: 2
+  graph:
+    nodes:
+    - data:
+        selected: true
+        title: 用户输入
+        type: start
+        variables:
+        - default: ''
+          hint: 含 RAG 走知识库生成；空或其他走代码审计
+          label: 模型等级
+          max_length: 48
+          options: []
+          placeholder: RAG 或留空
+          required: false
+          type: text-input
+          variable: Model_LEVEL
+        - default: ''
+          hint: 后端 HitDefectAuditOrchestrator 传入的模型名，便于追踪
+          label: 审计模型
+          max_length: 128
+          options: []
+          placeholder: glm-4.7
+          required: false
+          type: text-input
+          variable: llm_model
+        - default: ''
+          hint: 后端签发的旁路 audit_token；建设期可空
+          label: 补码 Token
+          max_length: 512
+          options: []
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: audit_token
+        desc: Java 后端传入 query=完整审计提示词；inputs.Model_LEVEL 分流 RAG/审计；inputs.llm_model
+          记录模型。多轮补码/分段由后端持 conversation_id 驱动。 [旁路] inputs.audit_token 供灰度补码 HTTP；默认后端仍自循环补码。
+      height: 269
+      id: '1773044270007'
+      position:
+        x: -752.2222222222222
+        y: 197.50000000000006
+      positionAbsolute:
+        x: -752.2222222222222
+        y: 197.50000000000006
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        cases:
+        - case_id: 'true'
+          conditions:
+          - comparison_operator: contains
+            id: b29cbf16-060f-4ec4-9e55-68f6e69669a4
+            value: RAG
+            varType: string
+            variable_selector:
+            - '1773044270007'
+            - Model_LEVEL
+          id: 'true'
+          logical_operator: and
+        selected: false
+        title: 条件分支
+        type: if-else
+        desc: Model_LEVEL 包含 RAG → 知识库生成；否则 → AI 代码审计主链路
+      height: 168
+      id: '1776752553820'
+      position:
+        x: -348.8888888888889
+        y: 274.4444444444444
+      positionAbsolute:
+        x: -348.8888888888889
+        y: 274.4444444444444
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        context:
+          enabled: true
+          variable_selector:
+          - sys
+          - query
+        memory:
+          query_prompt_template: '{{#sys.query#}}
+
+
+            {{#sys.files#}}'
+          role_prefix:
+            assistant: ''
+            user: ''
+          window:
+            enabled: true
+            size: 20
+        model:
+          completion_params:
+            temperature: 1
+          mode: chat
+          name: ${RAG_LLM_MODEL}
+          provider: ${RAG_LLM_PROVIDER}
+        prompt_template:
+        - id: 136f3919-a62b-450b-bdae-21963858cc55
+          role: system
+          text: '{{#sys.query#}}'
+        selected: false
+        title: 知识库生成大模型
+        type: llm
+        vision:
+          enabled: false
+        desc: RAG 场景：根据 query 生成/整理知识库内容
+      height: 132
+      id: '1776752651592'
+      position:
+        x: 360
+        y: -40
+      positionAbsolute:
+        x: 360
+        y: -40
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        context:
+          enabled: true
+          variable_selector:
+          - sys
+          - query
+        memory:
+          query_prompt_template: '{{#sys.query#}}
+
+
+            {{#sys.files#}}'
+          role_prefix:
+            assistant: ''
+            user: ''
+          window:
+            enabled: true
+            size: 50
+        model:
+          completion_params:
+            temperature: 0.7
+          mode: chat
+          name: ${AUDIT_LLM_MODEL}
+          provider: ${AUDIT_LLM_PROVIDER}
+        prompt_template:
+        - id: 04768a54-c89a-4a0f-b826-7530d3df1b39
+          role: system
+          text: '{{#sys.query#}}
+
+
+            ## Dify 执行约束
+
+            - 必须输出严格 JSON（16 个 snake_case 字段），禁止 Markdown 围栏与前后缀说明；
+
+            - 输出 JSON 前须完成反思自检（反证、缺口枚举、是否需要更多信息、路径完整性、终局门禁）；
+
+            - 先问是否需要更多方法代码：需要 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods；禁止用「需要人工复核」表示缺代码；
+
+            - 一旦判定「存在漏洞！」或「不是漏洞！」：必须 status=success、need_more_information=false、requested_methods=[]，禁止再补码或续聊；
+
+            - 「需要人工复核」仅用于终局 success：无可请求方法且仍证不成时。'
+        selected: false
+        title: 代码审计大模型
+        type: llm
+        vision:
+          enabled: false
+        desc: AI 审计主模型。Java 已将 Audit_prompt+证据+分段/补码规则填入 sys.query；本节点透传并开启会话记忆，支持
+          FULL_ONCE 补码与 SEGMENTED 多轮。
+      height: 180
+      id: '1776752659145'
+      position:
+        x: 54.44444444444457
+        y: 468.8888888888888
+      positionAbsolute:
+        x: 54.44444444444457
+        y: 468.8888888888888
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        answer: '{{#1787909000001.json_text#}}{{#1788001000007.json_text#}}{{#1776752651592.text#}}'
+        selected: false
+        title: 直接回复
+        type: answer
+        variables: []
+        desc: 对外回复：首轮 JSON / 补码再审 JSON / RAG 文本三选一；Java 只消费 answer 文本。
+      height: 182
+      id: '1776753459482'
+      position:
+        x: 1359.6967362535672
+        y: 232.03354457127568
+      positionAbsolute:
+        x: 1359.6967362535672
+        y: 232.03354457127568
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - id: '1787906108154'
+      type: custom
+      data:
+        query:
+        - '1776752659145'
+        - text
+        model:
+          provider: langgenius/zhipuai/zhipuai
+          name: glm-4.7
+          mode: chat
+          completion_params:
+            temperature: 0.7
+        reasoning_mode: prompt
+        vision:
+          enabled: false
+        type: parameter-extractor
+        title: 参数提取器
+        selected: false
+        parameters:
+        - name: is_vulnerable
+          type: string
+          required: true
+          description: success：存在漏洞！/不是漏洞！/需要人工复核；processing（要更多代码）：只能还不确定～
+        - name: taint_source_ok
+          type: string
+          required: true
+          description: 条件A：可控污点源。是/否/未知
+        - name: taint_source_evidence
+          type: string
+          required: true
+          description: 条件A证据
+        - name: reaches_sink_ok
+          type: string
+          required: true
+          description: 条件B：污点到达Sink。是/否/未知
+        - name: reaches_sink_evidence
+          type: string
+          required: true
+          description: 条件B证据
+        - name: no_effective_sanitizer_ok
+          type: string
+          required: true
+          description: 条件C：无有效过滤。是/否/未知
+        - name: sanitizer_evidence
+          type: string
+          required: true
+          description: 条件C证据
+        - name: propagation_path
+          type: string
+          required: true
+          description: Source→…→Sink 传播路径
+        - name: core_risk_file
+          type: string
+          required: true
+          description: 最核心风险文件
+        - name: call_stack_details
+          type: array[object]
+          required: true
+          description: 调用栈明细：file_path/function_name/code_snippet/issue_description
+        - name: fix_suggestions
+          type: string
+          required: true
+          description: 修复建议；非漏洞须说明失败条件
+        - name: status
+          type: string
+          required: true
+          description: success 或 processing
+        - name: need_more_information
+          type: boolean
+          required: true
+          description: 是否需要补码；success 时 false
+        - name: information_request_reason
+          type: string
+          required: true
+          description: 补码原因；无需补码时为空串
+        - name: requested_methods
+          type: array[string]
+          required: true
+          description: 待补方法签名列表；success 时 []
+        - name: method
+          type: string
+          required: false
+          description: 兼容旧协议单签名，可空
+        instruction: '从审计大模型输出中提取严格 JSON 审计结论字段。
+
+          输入可能含思考过程，请定位正文中的 JSON 对象。
+
+          规则：
+
+          1. 仅提取下列 snake_case 字段；
+
+          2. 三个 *_ok 只能是「是」「否」「未知」；
+
+          3. 「存在漏洞！」仅当三个 *_ok 均为「是」；
+
+          4. status=success 时 need_more_information=false 且 requested_methods=[]；
+
+          5. 缺字段：字符串空或「未知」，布尔 false，数组 []；
+
+          6. call_stack_details 保持对象数组。'
+        desc: 从审计输出提取 16 字段严格 JSON 合约；失败时下游代码节点回退原文
+      position:
+        x: -67.34113796487202
+        y: 1064.50733699476
+      targetPosition: left
+      sourcePosition: right
+      positionAbsolute:
+        x: -67.34113796487202
+        y: 1064.50733699476
+      width: 242
+      height: 132
+      selected: false
+    - id: '1787909000001'
+      type: custom
+      width: 242
+      height: 112
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 511.94444444444434
+        y: 402.2222222222222
+      positionAbsolute:
+        x: 511.94444444444434
+        y: 402.2222222222222
+      selected: false
+      data:
+        type: code
+        title: 组装严格JSON
+        desc: 将参数提取结果组装为后端 AiAuditAnswerParser 可解析的严格 JSON；提取失败则回退审计原文
+        code_language: python3
+        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n      \
+          \  return default\n    if isinstance(v, (dict, list)):\n        return v\n\
+          \    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n\
+          \        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n\
+          \        if t in (\"true\", \"1\", \"yes\"):\n            return True\n\
+          \        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n\
+          \    return default\n\ndef _list(v):\n    if isinstance(v, list):\n    \
+          \    return v\n    if v is None or v == \"\":\n        return []\n    if\
+          \ isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n\
+          \            return parsed if isinstance(parsed, list) else []\n       \
+          \ except Exception:\n            return []\n    return []\n\ndef main(\n\
+          \    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n\
+          \    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence:\
+          \ str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n\
+          \    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details:\
+          \ list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information:\
+          \ bool,\n    information_request_reason: str,\n    requested_methods: list,\n\
+          \    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion\
+          \ = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser\
+          \ 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n\
+          \    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\"\
+          : _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n\
+          \        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\"\
+          : _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok,\
+          \ \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n  \
+          \      \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\"\
+          : _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n\
+          \        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\":\
+          \ _s(status, \"success\"),\n        \"need_more_information\": _b(need_more_information,\
+          \ False),\n        \"information_request_reason\": _s(information_request_reason),\n\
+          \        \"requested_methods\": [str(x) for x in _list(requested_methods)],\n\
+          \        \"method\": _s(method),\n    }\n    if payload[\"status\"] == \"\
+          success\" or (\"存在漏洞\" in conclusion) or (\"不是漏洞\" in conclusion):\n\
+          \        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"]\
+          \ = False\n        payload[\"requested_methods\"] = []\n        payload[\"\
+          method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\
+          \n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
+        variables:
+        - value_selector:
+          - '1776752659145'
+          - text
+          variable: audit_text
+        - value_selector:
+          - '1787906108154'
+          - is_vulnerable
+          variable: is_vulnerable
+        - value_selector:
+          - '1787906108154'
+          - taint_source_ok
+          variable: taint_source_ok
+        - value_selector:
+          - '1787906108154'
+          - taint_source_evidence
+          variable: taint_source_evidence
+        - value_selector:
+          - '1787906108154'
+          - reaches_sink_ok
+          variable: reaches_sink_ok
+        - value_selector:
+          - '1787906108154'
+          - reaches_sink_evidence
+          variable: reaches_sink_evidence
+        - value_selector:
+          - '1787906108154'
+          - no_effective_sanitizer_ok
+          variable: no_effective_sanitizer_ok
+        - value_selector:
+          - '1787906108154'
+          - sanitizer_evidence
+          variable: sanitizer_evidence
+        - value_selector:
+          - '1787906108154'
+          - propagation_path
+          variable: propagation_path
+        - value_selector:
+          - '1787906108154'
+          - core_risk_file
+          variable: core_risk_file
+        - value_selector:
+          - '1787906108154'
+          - call_stack_details
+          variable: call_stack_details
+        - value_selector:
+          - '1787906108154'
+          - fix_suggestions
+          variable: fix_suggestions
+        - value_selector:
+          - '1787906108154'
+          - status
+          variable: status
+        - value_selector:
+          - '1787906108154'
+          - need_more_information
+          variable: need_more_information
+        - value_selector:
+          - '1787906108154'
+          - information_request_reason
+          variable: information_request_reason
+        - value_selector:
+          - '1787906108154'
+          - requested_methods
+          variable: requested_methods
+        - value_selector:
+          - '1787906108154'
+          - method
+          variable: method
+        outputs:
+          json_text:
+            type: string
+            children: null
+        selected: false
+    - id: '1788001000001'
+      type: custom
+      width: 244
+      height: 126
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 232.65886203512798
+        y: 1304.50733699476
+      positionAbsolute:
+        x: 232.65886203512798
+        y: 1304.50733699476
+      selected: false
+      data:
+        type: if-else
+        title: 是否点名补码
+        desc: 仅当结论为「还不确定～」且明确点名方法时 → HTTP 取码；确定性结论直接组装终态 JSON
+        selected: false
+        cases:
+        - case_id: 'true'
+          id: 'true'
+          logical_operator: and
+          conditions:
+          - id: audit-token-needed
+            varType: boolean
+            variable_selector:
+            - '1787906108154'
+            - need_more_information
+            comparison_operator: is
+            value: true
+          - id: requested-methods-needed
+            varType: array[string]
+            variable_selector:
+            - '1787906108154'
+            - requested_methods
+            comparison_operator: not empty
+            value: ''
+          - id: uncertain-conclusion-needed
+            varType: string
+            variable_selector:
+            - '1787906108154'
+            - is_vulnerable
+            comparison_operator: contains
+            value: 还不确定
+    - id: '1788001000002'
+      type: custom
+      width: 244
+      height: 128
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 212.65886203512798
+        y: 1304.50733699476
+      positionAbsolute:
+        x: 212.65886203512798
+        y: 1304.50733699476
+      selected: false
+      data:
+        type: http-request
+        title: HTTP 补码取码
+        desc: 调用平台补码 API，回填 supplementText
+        selected: false
+        variables: []
+        method: POST
+        url: http://host.docker.internal:8080/api/ai-audit/supplement-methods
+        authorization:
+          type: no-auth
+          config: null
+        headers: ''
+        params: ''
+        body:
+          type: json
+          data: "{\n  \"auditToken\": \"{{#1773044270007.audit_token#}}\",\n  \"requestedMethods\"\
+            : {{#1787906108154.requested_methods#}},\n  \"reason\": \"{{#1787906108154.information_request_reason#}}\"\
+            ,\n  \"method\": \"{{#1787906108154.method#}}\"\n}"
+        ssl_verify: true
+        timeout:
+          connect: 10
+          read: 30
+          write: 30
+        retry_config:
+          enabled: false
+          max_retries: 1
+          retry_interval: 1000
+          exponential_backoff:
+            enabled: false
+            multiplier: 2
+            max_interval: 10000
+    - id: '1788001000003'
+      type: custom
+      width: 244
+      height: 128
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 512.658862035128
+        y: 1544.50733699476
+      positionAbsolute:
+        x: 512.658862035128
+        y: 1544.50733699476
+      selected: false
+      data:
+        type: code
+        title: 解析补码响应
+        desc: 提取 supplementText 纯文本供模板继续审计
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef main(http_body: str) -> dict:\n    text = http_body\
+          \ or \"\"\n    supplement = text\n    if text:\n        try:\n         \
+          \   payload = json.loads(text)\n            if isinstance(payload, dict):\n\
+          \                supplement = payload.get(\"supplementText\") or payload.get(\"\
+          supplement_text\") or text\n        except Exception:\n            supplement\
+          \ = text\n    return {\n        \"result\": supplement,\n    }\n"
+        variables:
+        - variable: http_body
+          value_selector:
+          - '1788001000002'
+          - body
+          value_type: string
+        outputs:
+          result:
+            type: string
+            children: null
+    - id: '1788001000004'
+      type: custom
+      width: 244
+      height: 104
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 492.658862035128
+        y: 1304.50733699476
+      positionAbsolute:
+        x: 492.658862035128
+        y: 1304.50733699476
+      selected: false
+      data:
+        type: template-transform
+        title: 拼装补码再审提示
+        desc: 将补码内容拼成再审提示词
+        selected: false
+        template: '{{ original_query }}
+
+
+          ## 按需补充代码
+
+          {{ supplement_text }}
+
+
+          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。禁止编造未提供的代码。'
+        variables:
+        - variable: original_query
+          value_selector:
+          - sys
+          - query
+          value_type: string
+        - variable: supplement_text
+          value_selector:
+          - '1788001000003'
+          - result
+          value_type: string
+    - id: '1788001000005'
+      type: custom
+      width: 244
+      height: 128
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 772.658862035128
+        y: 1304.50733699476
+      positionAbsolute:
+        x: 772.658862035128
+        y: 1304.50733699476
+      selected: false
+      data:
+        type: llm
+        title: 补码再审大模型
+        desc: 再审补充后的方法代码并输出结构化结论
+        selected: false
+        context:
+          enabled: true
+          variable_selector:
+          - sys
+          - query
+        memory:
+          query_prompt_template: '{{#sys.query#}}
+
+
+            {{#sys.files#}}'
+          role_prefix:
+            assistant: ''
+            user: ''
+          window:
+            enabled: true
+            size: 50
+        model:
+          completion_params:
+            temperature: 0.7
+          mode: chat
+          name: ${AUDIT_LLM_MODEL}
+          provider: ${AUDIT_LLM_PROVIDER}
+        prompt_template:
+        - role: system
+          text: '{{#1788001000004.output#}}'
+        vision:
+          enabled: false
+    - id: '1788001000006'
+      type: custom
+      width: 244
+      height: 128
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 1052.658862035128
+        y: 1304.50733699476
+      positionAbsolute:
+        x: 1052.658862035128
+        y: 1304.50733699476
+      selected: false
+      data:
+        type: parameter-extractor
+        title: 再审参数提取（16字段）
+        desc: 从补码再审结果中提取 16 字段 JSON
+        selected: false
+        query:
+        - '1788001000005'
+        - text
+        model:
+          provider: langgenius/zhipuai/zhipuai
+          name: glm-4.7
+          mode: chat
+          completion_params:
+            temperature: 0.7
+        reasoning_mode: prompt
+        vision:
+          enabled: false
+        parameters:
+        - name: is_vulnerable
+          type: string
+          required: true
+          description: success：存在漏洞！/不是漏洞！/需要人工复核；processing（要更多代码）：只能还不确定～
+        - name: taint_source_ok
+          type: string
+          required: true
+          description: 条件A：可控污点源。是/否/未知
+        - name: taint_source_evidence
+          type: string
+          required: true
+          description: 条件A证据
+        - name: reaches_sink_ok
+          type: string
+          required: true
+          description: 条件B：污点到达Sink。是/否/未知
+        - name: reaches_sink_evidence
+          type: string
+          required: true
+          description: 条件B证据
+        - name: no_effective_sanitizer_ok
+          type: string
+          required: true
+          description: 条件C：无有效过滤。是/否/未知
+        - name: sanitizer_evidence
+          type: string
+          required: true
+          description: 条件C证据
+        - name: propagation_path
+          type: string
+          required: true
+          description: Source→…→Sink 传播路径
+        - name: core_risk_file
+          type: string
+          required: true
+          description: 最核心风险文件
+        - name: call_stack_details
+          type: array[object]
+          required: true
+          description: 调用栈明细：file_path/function_name/code_snippet/issue_description
+        - name: fix_suggestions
+          type: string
+          required: true
+          description: 修复建议；非漏洞须说明失败条件
+        - name: status
+          type: string
+          required: true
+          description: success 或 processing
+        - name: need_more_information
+          type: boolean
+          required: true
+          description: 是否需要补码；success 时 false
+        - name: information_request_reason
+          type: string
+          required: true
+          description: 补码原因；无需补码时为空串
+        - name: requested_methods
+          type: array[string]
+          required: true
+          description: 待补方法签名列表；success 时 []
+        - name: method
+          type: string
+          required: false
+          description: 兼容旧协议单签名，可空
+        instruction: '从审计大模型输出中提取严格 JSON 审计结论字段。
+
+          输入可能含思考过程，请定位正文中的 JSON 对象。
+
+          规则：
+
+          1. 仅提取下列 snake_case 字段；
+
+          2. 三个 *_ok 只能是「是」「否」「未知」；
+
+          3. 「存在漏洞！」仅当三个 *_ok 均为「是」；
+
+          4. status=success 时 need_more_information=false 且 requested_methods=[]；
+
+          5. 缺字段：字符串空或「未知」，布尔 false，数组 []；
+
+          6. call_stack_details 保持对象数组。'
+    - id: '1788001000007'
+      type: custom
+      width: 242
+      height: 112
+      sourcePosition: right
+      targetPosition: left
+      position:
+        x: 591.9444444444443
+        y: 682.2222222222222
+      positionAbsolute:
+        x: 591.9444444444443
+        y: 682.2222222222222
+      selected: false
+      data:
+        type: code
+        title: 组装严格JSON（补码后再审）
+        desc: 使用再审参数提取结果组装后端可解析的严格 JSON
+        selected: false
+        code_language: python3
+        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n      \
+          \  return default\n    if isinstance(v, (dict, list)):\n        return v\n\
+          \    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n\
+          \        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n\
+          \        if t in (\"true\", \"1\", \"yes\"):\n            return True\n\
+          \        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n\
+          \    return default\n\ndef _list(v):\n    if isinstance(v, list):\n    \
+          \    return v\n    if v is None or v == \"\":\n        return []\n    if\
+          \ isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n\
+          \            return parsed if isinstance(parsed, list) else []\n       \
+          \ except Exception:\n            return []\n    return []\n\ndef main(\n\
+          \    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n\
+          \    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence:\
+          \ str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n\
+          \    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details:\
+          \ list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information:\
+          \ bool,\n    information_request_reason: str,\n    requested_methods: list,\n\
+          \    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion\
+          \ = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser\
+          \ 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n\
+          \    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\"\
+          : _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n\
+          \        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\"\
+          : _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok,\
+          \ \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n  \
+          \      \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\"\
+          : _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n\
+          \        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\":\
+          \ _s(status, \"success\"),\n        \"need_more_information\": _b(need_more_information,\
+          \ False),\n        \"information_request_reason\": _s(information_request_reason),\n\
+          \        \"requested_methods\": [str(x) for x in _list(requested_methods)],\n\
+          \        \"method\": _s(method),\n    }\n    if payload[\"status\"] == \"\
+          success\" or (\"存在漏洞\" in conclusion) or (\"不是漏洞\" in conclusion):\n\
+          \        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"]\
+          \ = False\n        payload[\"requested_methods\"] = []\n        payload[\"\
+          method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\
+          \n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
+        variables:
+        - value_selector:
+          - '1788001000005'
+          - text
+          variable: audit_text
+        - value_selector:
+          - '1788001000006'
+          - is_vulnerable
+          variable: is_vulnerable
+        - value_selector:
+          - '1788001000006'
+          - taint_source_ok
+          variable: taint_source_ok
+        - value_selector:
+          - '1788001000006'
+          - taint_source_evidence
+          variable: taint_source_evidence
+        - value_selector:
+          - '1788001000006'
+          - reaches_sink_ok
+          variable: reaches_sink_ok
+        - value_selector:
+          - '1788001000006'
+          - reaches_sink_evidence
+          variable: reaches_sink_evidence
+        - value_selector:
+          - '1788001000006'
+          - no_effective_sanitizer_ok
+          variable: no_effective_sanitizer_ok
+        - value_selector:
+          - '1788001000006'
+          - sanitizer_evidence
+          variable: sanitizer_evidence
+        - value_selector:
+          - '1788001000006'
+          - propagation_path
+          variable: propagation_path
+        - value_selector:
+          - '1788001000006'
+          - core_risk_file
+          variable: core_risk_file
+        - value_selector:
+          - '1788001000006'
+          - call_stack_details
+          variable: call_stack_details
+        - value_selector:
+          - '1788001000006'
+          - fix_suggestions
+          variable: fix_suggestions
+        - value_selector:
+          - '1788001000006'
+          - status
+          variable: status
+        - value_selector:
+          - '1788001000006'
+          - need_more_information
+          variable: need_more_information
+        - value_selector:
+          - '1788001000006'
+          - information_request_reason
+          variable: information_request_reason
+        - value_selector:
+          - '1788001000006'
+          - requested_methods
+          variable: requested_methods
+        - value_selector:
+          - '1788001000006'
+          - method
+          variable: method
+        outputs:
+          json_text:
+            type: string
+            children: null
+    - data:
+        dataset_ids:
+        - REPLACE_BY_SYSTEM_DATASET_ID
+        multiple_retrieval_config:
+          reranking_enable: false
+          reranking_mode: weighted_score
+          top_k: 4
+          weights:
+            keyword_setting:
+              keyword_weight: 0
+            vector_setting:
+              embedding_model_name: embedding-3
+              embedding_provider_name: langgenius/zhipuai/zhipuai
+              vector_weight: 1
+            weight_type: customized
+        query_attachment_selector: []
+        query_variable_selector:
+        - '1773044270007'
+        - sys.query
+        retrieval_mode: multiple
+        selected: false
+        title: 知识检索
+        type: knowledge-retrieval
+      height: 90
+      id: '1776910027798'
+      position:
+        x: 444.0159644034866
+        y: 214.49819777384033
+      positionAbsolute:
+        x: 444.0159644034866
+        y: 214.49819777384033
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    edges:
+    - id: 1776752553820-true-1776752651592-target
+      source: '1776752553820'
+      sourceHandle: 'true'
+      target: '1776752651592'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: llm
+    - id: 1776752651592-source-1776753459482-target
+      source: '1776752651592'
+      sourceHandle: source
+      target: '1776753459482'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: answer
+    - id: 1787909000001-source-1776753459482-target
+      source: '1787909000001'
+      sourceHandle: source
+      target: '1776753459482'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: answer
+    - id: 1788001000001-false-1787909000001-target
+      source: '1788001000001'
+      sourceHandle: 'false'
+      target: '1787909000001'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: code
+    - id: 1787906108154-source-1788001000001-target
+      source: '1787906108154'
+      sourceHandle: source
+      target: '1788001000001'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: parameter-extractor
+        targetType: if-else
+    - id: 1788001000001-true-1788001000002-target
+      source: '1788001000001'
+      sourceHandle: 'true'
+      target: '1788001000002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: http-request
+    - id: 1788001000002-source-1788001000003-target
+      source: '1788001000002'
+      sourceHandle: source
+      target: '1788001000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: 1788001000003-source-1788001000004-target
+      source: '1788001000003'
+      sourceHandle: source
+      target: '1788001000004'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: template-transform
+    - id: 1788001000004-source-1788001000005-target
+      source: '1788001000004'
+      sourceHandle: source
+      target: '1788001000005'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: llm
+    - id: 1788001000005-source-1788001000006-target
+      source: '1788001000005'
+      sourceHandle: source
+      target: '1788001000006'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: parameter-extractor
+    - id: 1788001000006-source-1788001000007-target
+      source: '1788001000006'
+      sourceHandle: source
+      target: '1788001000007'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: parameter-extractor
+        targetType: code
+    - id: 1788001000007-source-1776753459482-target
+      source: '1788001000007'
+      sourceHandle: source
+      target: '1776753459482'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: code
+        targetType: answer
+    - id: 1776752659145-source-1787906108154-target
+      source: '1776752659145'
+      sourceHandle: source
+      target: '1787906108154'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: parameter-extractor
+    - id: 1773044270007-source-1776752553820-target
+      type: custom
+      source: '1773044270007'
+      target: '1776752553820'
+      sourceHandle: source
+      targetHandle: target
+      data:
+        sourceType: start
+        targetType: if-else
+        isInLoop: false
+      zIndex: 0
+    - id: 1776752553820-false-1776910027798-target
+      source: '1776752553820'
+      sourceHandle: 'false'
+      target: '1776910027798'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: knowledge-retrieval
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: knowledge-retrieval
+        targetType: llm
+      id: 1776910027798-source-1776752659145-target
+      source: '1776910027798'
+      sourceHandle: source
+      target: '1776752659145'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    viewport:
+      x: -111.74931687892939
+      y: -436.92034948610535
+      zoom: 0.9073441331863906
+  rag_pipeline_variables: []

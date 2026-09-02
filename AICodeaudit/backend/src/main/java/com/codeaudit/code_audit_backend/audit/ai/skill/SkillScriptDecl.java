@@ -1,0 +1,43 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import lombok.Data;
+
+/**
+ * 技能自带的可执行脚本声明（当前支持 Python）。
+ * <p>
+ * 契约：脚本从 stdin 读取 JSON 上下文，向 stdout 输出单行/多行 JSON 结果
+ * {@code {"status":"success","hints":["..."],"data":{...}}}，失败时 {@code {"status":"failed","message":"..."}}。
+ * 执行方式：{@code python3 -I <entry>}（隔离模式），超时强杀，输出截断，审计链路失败开放。
+ */
+@Data
+public class SkillScriptDecl {
+
+    public static final String HOOK_MANUAL = "manual";
+    public static final String HOOK_PRE_AUDIT = "pre_audit";
+
+    /** 脚本名（技能内唯一） */
+    private String name;
+
+    /** 相对技能包根目录的入口文件路径（禁止绝对路径与 ..） */
+    private String entry;
+
+    /** 用途说明 */
+    private String description = "";
+
+    /** 脚本语言（预留，当前仅 python） */
+    private String language = "python";
+
+    /** 执行超时秒数；缺省/非法时用运行时默认（钳制上限 300） */
+    private int timeoutSeconds = 0;
+
+    /**
+     * 触发钩子：
+     * manual（缺省）仅控制台/接口手动运行；
+     * pre_audit 在命中该技能的缺陷审计首轮 prompt 组装前自动执行，hints/data 注入技能段。
+     */
+    private String hook = HOOK_MANUAL;
+
+    public boolean isPreAuditHook() {
+        return HOOK_PRE_AUDIT.equalsIgnoreCase(hook == null ? "" : hook.trim());
+    }
+}

@@ -1,0 +1,548 @@
+package com.codeaudit.code_audit_backend.audit;
+
+import com.codeaudit.code_audit_backend.agent.SecurityAgentRunService;
+import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.component.SbomBuildService;
+import com.codeaudit.code_audit_backend.component.SbomProperties;
+import com.codeaudit.code_audit_backend.scan.DbScanProgressReporter;
+import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
+import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
+import com.codeaudit.code_audit_backend.scan.ScanPipelineResult;
+import com.codeaudit.code_audit_backend.scan.ScanPipelineWorker;
+import com.codeaudit.code_audit_backend.scan.ScanResourceGovernor;
+import com.codeaudit.code_audit_backend.scan.ScanStageExecutorService;
+import com.codeaudit.code_audit_backend.scan.MemoryPressureGuard;
+import com.codeaudit.code_audit_backend.scan.ArtifactScanLimitExceededException;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanOptionsCodec;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
+import com.codeaudit.code_audit_backend.license.LicenseGuard;
+import com.codeaudit.code_audit_backend.scan.ScanStage;
+import com.codeaudit.code_audit_backend.service.AuditTaskService;
+import com.codeaudit.code_audit_backend.service.impl.AuditTaskServiceImpl;
+import com.codeaudit.code_audit_backend.utils.MdcUtils;
+import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+import com.codeaudit.code_audit_backend.model.AuditTask;
+import com.codeaudit.code_audit_backend.neo4j.service.Neo4jFailureClassifier;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import javax.annotation.PreDestroy;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+@Slf4j
+@Component
+public class AuditTaskProcessor {
+
+    @Autowired
+    @Lazy
+    private AuditTaskService auditTaskService;
+
+    @Autowired
+    @Lazy
+    private AuditTaskServiceImpl auditTaskServiceImpl;
+
+    @Autowired
+    @Lazy
+    private ScanPipelineWorker scanPipelineWorker;
+
+    @Autowired
+    private LicenseGuard licenseGuard;
+
+    @Autowired
+    private ScanOptionsCodec scanOptionsCodec;
+
+    @Autowired
+    private SecurityAgentRunService securityAgentRunService;
+
+    @Autowired
+    private SbomBuildService sbomBuildService;
+
+    @Autowired
+    private SbomProperties sbomProperties;
+
+    @Autowired
+    private ScanResourceGovernor scanResourceGovernor;
+
+    @Autowired
+    private ScanStageExecutorService scanStageExecutorService;
+
+    @Autowired
+    private MemoryPressureGuard memoryPressureGuard;
+
+    @Autowired
+    private CallGraphRuntimeConfig callGraphRuntimeConfig;
+
+    @Value("${audit.task.adaptive.min-concurrency:2}")
+    private int minConcurrency;
+
+    @Value("${audit.task.adaptive.max-concurrency:8}")
+    private int maxConcurrency;
+
+    @Value("${audit.task.backpressure.max-queue-depth:240}")
+    private int maxQueueDepth;
+
+    @Value("${audit.task.backpressure.acquire-timeout-ms:1500}")
+    private long acquireTimeoutMs;
+
+    private final AtomicInteger activeExecutions = new AtomicInteger(0);
+    private final AtomicInteger dynamicConcurrency = new AtomicInteger(4);
+    private final AtomicInteger successStreak = new AtomicInteger(0);
+
+    private final AtomicLong totalSubmitted = new AtomicLong(0);
+    private final AtomicLong totalSucceeded = new AtomicLong(0);
+    private final AtomicLong totalFailed = new AtomicLong(0);
+    private final AtomicLong totalRejected = new AtomicLong(0);
+    private final AtomicLong totalRetried = new AtomicLong(0);
+    private final AtomicLong totalTimeout = new AtomicLong(0);
+    private final AtomicLong totalQueueWaitMs = new AtomicLong(0);
+    private final AtomicLong queueWaitSamples = new AtomicLong(0);
+
+    private final ThreadPoolExecutor fastLaneExecutor = new ThreadPoolExecutor(
+            2, 4, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(80),
+            new ThreadPoolExecutor.AbortPolicy()
+    );
+
+    private final ThreadPoolExecutor normalLaneExecutor = new ThreadPoolExecutor(
+            2, 6, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(160),
+            new ThreadPoolExecutor.AbortPolicy()
+    );
+
+    private final ThreadPoolExecutor cpuScanExecutor = new ThreadPoolExecutor(
+            Math.max(2, Runtime.getRuntime().availableProcessors() / 2),
+            Math.max(4, Runtime.getRuntime().availableProcessors()),
+            60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(120),
+            new ThreadPoolExecutor.AbortPolicy()
+    );
+
+    private final ThreadPoolExecutor ioScanExecutor = new ThreadPoolExecutor(
+            4, 10, 60, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(240),
+            new ThreadPoolExecutor.AbortPolicy()
+    );
+
+    @Async
+    public void processAuditTask(Long taskId) {
+        licenseGuard.requireValid();
+        totalSubmitted.incrementAndGet();
+        final long enqueuedAt = System.currentTimeMillis();
+        if (getQueueDepth() >= maxQueueDepth) {
+            totalRejected.incrementAndGet();
+            auditTaskService.failAuditTask(taskId, "系统繁忙，任务队列已满，请稍后重试");
+            return;
+        }
+        ThreadPoolExecutor lane = chooseDispatchLane(taskId);
+        try {
+            lane.execute(MdcUtils.wrap(() -> runWithAdaptiveControl(taskId, enqueuedAt)));
+        } catch (RejectedExecutionException ex) {
+            totalRejected.incrementAndGet();
+            auditTaskService.failAuditTask(taskId, "任务调度失败：队列繁忙");
+        }
+    }
+
+    private void runWithAdaptiveControl(Long taskId, long enqueuedAt) {
+        long queueWaitMs = Math.max(0, System.currentTimeMillis() - enqueuedAt);
+        totalQueueWaitMs.addAndGet(queueWaitMs);
+        queueWaitSamples.incrementAndGet();
+
+        if (!tryAcquireExecutionSlot()) {
+            totalRejected.incrementAndGet();
+            auditTaskService.failAuditTask(taskId, "系统并发已达上限，请稍后重试");
+            return;
+        }
+        try {
+            runTaskWithRetry(taskId);
+        } finally {
+            activeExecutions.decrementAndGet();
+        }
+    }
+
+    private void runTaskWithRetry(Long taskId) {
+        log.info("开始处理审计任务: {}", taskId);
+        AuditTask task = auditTaskService.getAuditTaskEntityById(taskId);
+        int maxAttempts = (task.getMaxRetries() == null ? 0 : task.getMaxRetries()) + 1;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                task = auditTaskService.getAuditTaskEntityById(taskId);
+                if (Boolean.TRUE.equals(task.getCancelRequested())) {
+                    auditTaskService.cancelAuditTask(taskId);
+                    return;
+                }
+                auditTaskService.startAuditTask(taskId);
+                auditTaskServiceImpl.updateTaskProgress(taskId, 1, ScanStage.PREPARE.name());
+
+                AuditTask taskSnapshot = task;
+                ScanExecutionContext baseCtx = buildContext(taskSnapshot);
+                DbScanProgressReporter reporter = new DbScanProgressReporter(
+                        taskId, auditTaskServiceImpl);
+                final ScanExecutionContext executionCtx = ScanExecutionContext.builder()
+                        .taskId(baseCtx.getTaskId())
+                        .projectId(baseCtx.getProjectId())
+                        .revision(baseCtx.getRevision())
+                        .engine(baseCtx.getEngine())
+                        .fileUuid(baseCtx.getFileUuid())
+                        .artifactFilename(baseCtx.getArtifactFilename())
+                        .artifactPath(baseCtx.getArtifactPath())
+                        .artifactSha256(baseCtx.getArtifactSha256())
+                        .artifactSize(baseCtx.getArtifactSize())
+                        .language(baseCtx.getLanguage())
+                        .timeoutSeconds(baseCtx.getTimeoutSeconds())
+                        .overwrite(baseCtx.isOverwrite())
+                        .skipCallGraph(baseCtx.isSkipCallGraph())
+                        .triggerSource(baseCtx.getTriggerSource())
+                        .scanOptions(baseCtx.getScanOptions())
+                        .progressReporter(reporter)
+                        .build();
+
+                Future<ScanPipelineResult> future = chooseScanExecutor(taskSnapshot)
+                        .submit(MdcUtils.wrap(() -> scanPipelineWorker.run(executionCtx)));
+                ScanPipelineResult pipelineResult;
+                try {
+                    int timeoutSeconds = task.getTimeoutSeconds() == null ? 1800 : task.getTimeoutSeconds();
+                    pipelineResult = future.get(timeoutSeconds, TimeUnit.SECONDS);
+                } catch (TimeoutException te) {
+                    future.cancel(true);
+                    totalTimeout.incrementAndGet();
+                    auditTaskServiceImpl.markTaskTimeout(taskId, "任务执行超时");
+                    adjustConcurrency(false);
+                    log.warn("任务超时: {}", taskId);
+                    return;
+                }
+
+                if (Boolean.TRUE.equals(auditTaskService.getAuditTaskEntityById(taskId).getCancelRequested())) {
+                    auditTaskService.cancelAuditTask(taskId);
+                    return;
+                }
+
+                auditTaskService.completeAuditTask(taskId, pipelineResult.getResultSummaryJson());
+                if (sbomProperties.isEnabled() && sbomProperties.isPublishOnScanSuccess()) {
+                    try {
+                        sbomBuildService.publishTask(taskId);
+                    } catch (Exception sbomPublishError) {
+                        log.warn("SBOM 发布失败 taskId={}: {}", taskId, sbomPublishError.getMessage());
+                    }
+                }
+                try {
+                    securityAgentRunService.enqueueAfterAuditTask(taskId);
+                } catch (Exception agentDispatchError) {
+                    log.warn("Security Agent 自动派发失败 taskId={}: {}",
+                            taskId, agentDispatchError.getMessage());
+                }
+                totalSucceeded.incrementAndGet();
+                adjustConcurrency(true);
+                log.info("审计任务完成: {}", taskId);
+                return;
+            } catch (ScanCancelledException cancelled) {
+                auditTaskService.cancelAuditTask(taskId);
+                log.info("审计任务已取消: {}", taskId);
+                return;
+            } catch (Exception e) {
+                log.error("处理审计任务失败: {}, attempt={}", taskId, attempt, e);
+                if (Neo4jFailureClassifier.isAuthenticationFailure(e)) {
+                    auditTaskService.failAuditTask(taskId,
+                            Neo4jFailureClassifier.buildAuthenticationFailureMessage());
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+                if (isNonRetryableArtifactLimitFailure(e)) {
+                    String message = buildArtifactLimitFailureMessage(e);
+                    log.warn("制品扫描触发确定性大小限制，不再重试 taskId={}: {}", taskId, message);
+                    auditTaskService.failAuditTask(taskId, message);
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+                if (isNonRetryableMemoryFailure(e)) {
+                    String message = "附加安全规则扫描因 JVM 内存不足停止，本次审计未重试；请降低扫描并发或制品扫描限制后重试";
+                    log.warn("制品扫描触发内存限制，不再重试 taskId={}: {}", taskId, message);
+                    auditTaskService.failAuditTask(taskId, message);
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+                if (attempt >= maxAttempts) {
+                    auditTaskService.failAuditTask(taskId, e.getMessage());
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+                totalRetried.incrementAndGet();
+                long backoffMs = computeBackoffWithJitter(attempt);
+                try {
+                    Thread.sleep(backoffMs);
+                } catch (InterruptedException interruptedException) {
+                    Thread.currentThread().interrupt();
+                    auditTaskService.failAuditTask(taskId, "重试等待被中断");
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+            } finally {
+                // 流水线不删除上传制品
+            }
+        }
+    }
+
+    static boolean isNonRetryableArtifactLimitFailure(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof ArtifactScanLimitExceededException) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String normalized = message.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("artifact detector entry exceeds max size")
+                        || normalized.contains("artifact detector entries exceed total max size")
+                        || normalized.contains("artifact entry exceeds max size")
+                        || normalized.contains("artifact entries exceed total max size")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    static boolean isNonRetryableMemoryFailure(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof OutOfMemoryError) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String normalized = message.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("java heap space")
+                        || normalized.contains("gc overhead limit exceeded")
+                        || normalized.contains("outofmemoryerror")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static String buildArtifactLimitFailureMessage(Throwable failure) {
+        if (failure instanceof ArtifactScanLimitExceededException
+                && failure.getMessage() != null
+                && !failure.getMessage().trim().isEmpty()) {
+            return failure.getMessage();
+        }
+        return "制品包含超过附加检测器大小限制的归档条目，请调整制品或扫描限制后重试";
+    }
+
+    private ScanExecutionContext buildContext(AuditTask task) {
+        boolean overwrite = Boolean.TRUE.equals(task.getOverwriteScan());
+        boolean skipCallGraph = Boolean.TRUE.equals(task.getSkipCallGraph());
+        ScanOptions scanOptions = scanOptionsCodec.decode(task.getScanOptionsJson());
+        if (scanOptions == null) {
+            scanOptions = new ScanOptions();
+        }
+        if (task.getScopeFingerprint() != null && !task.getScopeFingerprint().trim().isEmpty()) {
+            scanOptions.setScopeFingerprint(task.getScopeFingerprint().trim());
+        }
+        ScanScopeSnapshot scanScopeSnapshot = ScanScopeSnapshot.from(
+                task.getEngine(),
+                scanOptions,
+                callGraphRuntimeConfig.resolvedUnpackMaxDepth());
+        return ScanExecutionContext.builder()
+                .taskId(task.getId())
+                .projectId(task.getProject().getId())
+                .revision(task.getRevision())
+                .engine(task.getEngine())
+                .fileUuid(task.getFileUuid())
+                .artifactFilename(resolveArtifactFilename(task))
+                .artifactPath(task.getFilePath())
+                .artifactSha256(task.getArtifactSha256())
+                .artifactSize(task.getArtifactSize())
+                .language(resolveTaskLanguage(task))
+                .timeoutSeconds(task.getTimeoutSeconds())
+                .overwrite(overwrite)
+                .skipCallGraph(skipCallGraph)
+                .triggerSource(task.getTriggerSource())
+                .scanOptions(scanOptions)
+                .scanScopeSnapshot(scanScopeSnapshot)
+                .progressReporter(null)
+                .build();
+    }
+
+    private String resolveArtifactFilename(AuditTask task) {
+        if (task == null) {
+            return null;
+        }
+        if (task.getFilePath() != null && !task.getFilePath().trim().isEmpty()) {
+            java.nio.file.Path path = java.nio.file.Paths.get(task.getFilePath());
+            java.nio.file.Path fileName = path.getFileName();
+            if (fileName != null) {
+                return fileName.toString();
+            }
+        }
+        return task.getFileUuid();
+    }
+
+    private String resolveTaskLanguage(AuditTask task) {
+        if (task == null || task.getProject() == null) {
+            return LanguageCodes.JAVA;
+        }
+        return LanguageCodes.normalize(task.getProject().getLanguage());
+    }
+
+    private long computeBackoffWithJitter(int attempt) {
+        long base = (long) Math.min(30000, Math.pow(2, attempt - 1) * 1000L);
+        long jitter = ThreadLocalRandom.current().nextLong(250, 1250);
+        return base + jitter;
+    }
+
+    private ThreadPoolExecutor chooseDispatchLane(Long taskId) {
+        AuditTask task = auditTaskService.getAuditTaskEntityById(taskId);
+        int timeoutSeconds = task.getTimeoutSeconds() == null ? 1800 : task.getTimeoutSeconds();
+        if (timeoutSeconds <= 600) {
+            return fastLaneExecutor;
+        }
+        return normalLaneExecutor;
+    }
+
+    private ThreadPoolExecutor chooseScanExecutor(AuditTask task) {
+        if (task.getScanType() == AuditTask.ScanType.STATIC) {
+            return cpuScanExecutor;
+        }
+        return ioScanExecutor;
+    }
+
+    private boolean tryAcquireExecutionSlot() {
+        long deadline = System.currentTimeMillis() + acquireTimeoutMs;
+        while (System.currentTimeMillis() <= deadline) {
+            int inflight = activeExecutions.get();
+            int limit = dynamicConcurrency.get();
+            if (inflight >= limit) {
+                try {
+                    Thread.sleep(30);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                continue;
+            }
+            if (activeExecutions.compareAndSet(inflight, inflight + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void adjustConcurrency(boolean success) {
+        if (success) {
+            int streak = successStreak.incrementAndGet();
+            if (streak >= 5) {
+                successStreak.set(0);
+                dynamicConcurrency.updateAndGet(current -> Math.min(current + 1, maxConcurrency));
+            }
+            return;
+        }
+        successStreak.set(0);
+        dynamicConcurrency.updateAndGet(current -> Math.max(minConcurrency, current - 1));
+    }
+
+    @Scheduled(fixedDelay = 300000)
+    public void cleanupTempResources() {
+        try {
+            // 停止定时清理文件，保留上传的文件
+            // log.info("定时清理任务执行，已停止删除文件");
+            /*
+             * Path uploadPath = Paths.get("uploads");
+             * if (!Files.exists(uploadPath)) {
+             * return;
+             * }
+             * Files.walk(uploadPath)
+             * .sorted(Comparator.reverseOrder())
+             * .filter(path -> !path.equals(uploadPath))
+             * .filter(path -> {
+             * try {
+             * return Files.isRegularFile(path)
+             * && Files.getLastModifiedTime(path).toMillis() < System.currentTimeMillis() -
+             * TimeUnit.DAYS.toMillis(2);
+             * } catch (Exception e) {
+             * return false;
+             * }
+             * })
+             * .forEach(path -> {
+             * try {
+             * Files.deleteIfExists(path);
+             * } catch (Exception e) {
+             * log.warn("定时清理失败: {}", path, e);
+             * }
+             * });
+             */
+        } catch (Exception e) {
+            // log.warn("定时清理任务失败", e);
+        }
+    }
+
+    public Map<String, Object> getRuntimeMetrics() {
+        Map<String, Object> metrics = new HashMap<>();
+        long samples = queueWaitSamples.get();
+        long avgQueueWaitMs = samples == 0 ? 0 : totalQueueWaitMs.get() / samples;
+        metrics.put("submittedTotal", totalSubmitted.get());
+        metrics.put("succeededTotal", totalSucceeded.get());
+        metrics.put("failedTotal", totalFailed.get());
+        metrics.put("rejectedTotal", totalRejected.get());
+        metrics.put("retriedTotal", totalRetried.get());
+        metrics.put("timeoutTotal", totalTimeout.get());
+        metrics.put("queueDepth", getQueueDepth());
+        metrics.put("activeExecutions", activeExecutions.get());
+        metrics.put("dynamicConcurrency", dynamicConcurrency.get());
+        metrics.put("avgQueueWaitMs", avgQueueWaitMs);
+        metrics.put("fastLaneQueue", fastLaneExecutor.getQueue().size());
+        metrics.put("normalLaneQueue", normalLaneExecutor.getQueue().size());
+        metrics.put("cpuScanQueue", cpuScanExecutor.getQueue().size());
+        metrics.put("ioScanQueue", ioScanExecutor.getQueue().size());
+        metrics.put("resourceGovernor", scanResourceGovernor.snapshot());
+        metrics.put("stageExecutors", scanStageExecutorService.snapshot());
+        metrics.put("memoryGuard", memoryPressureGuard.snapshot());
+        return metrics;
+    }
+
+    public int getQueueDepthSnapshot() {
+        return getQueueDepth();
+    }
+
+    public int getMaxQueueDepthSnapshot() {
+        return maxQueueDepth;
+    }
+
+    private int getQueueDepth() {
+        return fastLaneExecutor.getQueue().size()
+                + normalLaneExecutor.getQueue().size()
+                + cpuScanExecutor.getQueue().size()
+                + ioScanExecutor.getQueue().size();
+    }
+
+    @PreDestroy
+    public void shutdownExecutors() {
+        fastLaneExecutor.shutdownNow();
+        normalLaneExecutor.shutdownNow();
+        cpuScanExecutor.shutdownNow();
+        ioScanExecutor.shutdownNow();
+    }
+}

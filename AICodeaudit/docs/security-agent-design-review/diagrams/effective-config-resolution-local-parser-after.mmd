@@ -1,0 +1,7 @@
+flowchart LR
+    Artifact["Artifact"] --> Parsers["YAML/JSON/XML/Properties parsers"]
+    Parsers --> Flat["Normalized key/value tree"]
+    Flat --> Rules["Literal and structural rules"]
+    Rules --> Candidate["STATIC_DETECTED candidate"]
+    Candidate --> Limit["No deployment precedence proof"]
+

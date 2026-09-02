@@ -1,0 +1,8 @@
+flowchart LR
+    Artifact["Artifact"] --> Parsers["Format-aware parsers"]
+    Deploy["Profiles/env/args/container manifests"] --> Precedence["Precedence engine"]
+    Parsers --> Precedence
+    Precedence --> Effective["EffectiveConfigSnapshot"]
+    Effective --> Rules["Framework-aware policy rules"]
+    Rules --> Evidence["E2/E3 evidence with provenance"]
+

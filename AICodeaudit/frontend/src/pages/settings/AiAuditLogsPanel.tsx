@@ -1,0 +1,365 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Button,
+  Card,
+  DatePicker,
+  Drawer,
+  Input,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
+import type { Dayjs } from 'dayjs';
+import { get } from '../../utils/api';
+
+const { Text, Paragraph } = Typography;
+const { RangePicker } = DatePicker;
+
+type AiAuditLogRow = {
+  id: number;
+  eventType?: string;
+  status?: string;
+  operatorUsername?: string;
+  projectId?: number | null;
+  systemId?: number | null;
+  defectId?: number | null;
+  jobId?: number | null;
+  sessionId?: string | null;
+  scene?: string | null;
+  conversationId?: string | null;
+  durationMs?: number | null;
+  difyCalls?: number | null;
+  modelName?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  detailJson?: string | null;
+  requestId?: string | null;
+  createdAt?: string;
+};
+
+type PageResp = {
+  content: AiAuditLogRow[];
+  totalElements: number;
+  totalPages: number;
+  currentPage: number;
+  size: number;
+};
+
+const EVENT_OPTIONS = [
+  { label: '全部事件', value: '' },
+  { label: 'BATCH_START', value: 'BATCH_START' },
+  { label: 'BATCH_COMPLETE', value: 'BATCH_COMPLETE' },
+  { label: 'DEFECT_AUDIT_START', value: 'DEFECT_AUDIT_START' },
+  { label: 'DEFECT_AUDIT_COMPLETE', value: 'DEFECT_AUDIT_COMPLETE' },
+  { label: 'DEFECT_AUDIT_FAILED', value: 'DEFECT_AUDIT_FAILED' },
+  { label: 'DEFECT_AUDIT_SKIPPED', value: 'DEFECT_AUDIT_SKIPPED' },
+  { label: 'HIT_DEFECTS_SSE', value: 'HIT_DEFECTS_SSE' },
+  { label: 'CHAT_REQUEST', value: 'CHAT_REQUEST' },
+  { label: 'STREAM_CHAT', value: 'STREAM_CHAT' },
+  { label: 'WORKFLOW_ENSURE', value: 'WORKFLOW_ENSURE' },
+  { label: 'BATCH_JOB_CREATED', value: 'BATCH_JOB_CREATED' },
+  { label: 'BATCH_JOB_CANCELLED', value: 'BATCH_JOB_CANCELLED' },
+  { label: 'TEST_DIFY', value: 'TEST_DIFY' },
+  { label: 'RAG_BUILD_START', value: 'RAG_BUILD_START' },
+  { label: 'RAG_BUILD_COMPLETE', value: 'RAG_BUILD_COMPLETE' },
+  { label: 'RAG_BUILD_FAILED', value: 'RAG_BUILD_FAILED' },
+  { label: 'CHAT_HISTORY_CLEAR', value: 'CHAT_HISTORY_CLEAR' },
+];
+
+const STATUS_OPTIONS = [
+  { label: '全部状态', value: '' },
+  { label: 'success', value: 'success' },
+  { label: 'failed', value: 'failed' },
+  { label: 'skipped', value: 'skipped' },
+  { label: 'cancelled', value: 'cancelled' },
+  { label: 'running', value: 'running' },
+];
+
+function statusColor(status?: string) {
+  switch ((status || '').toLowerCase()) {
+    case 'success':
+      return 'success';
+    case 'failed':
+      return 'error';
+    case 'skipped':
+      return 'default';
+    case 'cancelled':
+      return 'warning';
+    case 'running':
+      return 'processing';
+    default:
+      return 'default';
+  }
+}
+
+const AiAuditLogsPanel: React.FC = () => {
+  const [loading, setLoading] = useState(false);
+  const [rows, setRows] = useState<AiAuditLogRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(20);
+  const [eventType, setEventType] = useState('');
+  const [status, setStatus] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [defectId, setDefectId] = useState('');
+  const [operator, setOperator] = useState('');
+  const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
+  const [detail, setDetail] = useState<AiAuditLogRow | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        size: String(pageSize),
+        sortBy: 'createdAt',
+        sortDir: 'desc',
+      });
+      if (eventType) params.set('eventType', eventType);
+      if (status) params.set('status', status);
+      if (projectId.trim()) params.set('projectId', projectId.trim());
+      if (defectId.trim()) params.set('defectId', defectId.trim());
+      if (operator.trim()) params.set('operatorUsername', operator.trim());
+      if (range?.[0]) params.set('startTime', range[0].startOf('day').toISOString());
+      if (range?.[1]) params.set('endTime', range[1].endOf('day').toISOString());
+
+      const data = await get<PageResp>(`/api/system/ai-logs?${params.toString()}`);
+      setRows(data?.content ?? []);
+      setTotal(data?.totalElements ?? 0);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载 AI 日志失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, eventType, status, projectId, defectId, operator, range]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const columns: ColumnsType<AiAuditLogRow> = [
+    {
+      title: '时间',
+      dataIndex: 'createdAt',
+      width: 180,
+      render: (v?: string) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm:ss') : '—'),
+    },
+    {
+      title: '事件',
+      dataIndex: 'eventType',
+      width: 180,
+      ellipsis: true,
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 100,
+      render: (v?: string) => <Tag color={statusColor(v)}>{v || '—'}</Tag>,
+    },
+    {
+      title: '项目',
+      dataIndex: 'projectId',
+      width: 90,
+      render: (v?: number | null) => v ?? '—',
+    },
+    {
+      title: '漏洞',
+      dataIndex: 'defectId',
+      width: 90,
+      render: (v?: number | null) => v ?? '—',
+    },
+    {
+      title: '耗时',
+      dataIndex: 'durationMs',
+      width: 90,
+      render: (v?: number | null) => (v != null ? `${v}ms` : '—'),
+    },
+    {
+      title: '操作者',
+      dataIndex: 'operatorUsername',
+      width: 120,
+      ellipsis: true,
+    },
+    {
+      title: '错误摘要',
+      dataIndex: 'errorMessage',
+      ellipsis: true,
+      render: (v?: string | null, row?: AiAuditLogRow) =>
+        v || row?.errorCode ? `${row?.errorCode || ''} ${v || ''}`.trim() : '—',
+    },
+    {
+      title: '操作',
+      width: 80,
+      fixed: 'right',
+      render: (_, row) => (
+        <Button type="link" size="small" onClick={() => setDetail(row)}>
+          详情
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 审计日志</Text>}>
+      <Paragraph type="secondary" style={{ marginBottom: 16 }}>
+        记录单漏洞/批量 AI 审计、聊天、工作流确保、Dify 测试等结构化事件；同时写入服务器{' '}
+        <Text code>ai.log</Text>。原始文件也可在「系统日志」中选择 ai.log 查看。
+      </Paragraph>
+
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Select
+          style={{ width: 220 }}
+          value={eventType}
+          options={EVENT_OPTIONS}
+          onChange={(v) => {
+            setPage(0);
+            setEventType(v);
+          }}
+        />
+        <Select
+          style={{ width: 140 }}
+          value={status}
+          options={STATUS_OPTIONS}
+          onChange={(v) => {
+            setPage(0);
+            setStatus(v);
+          }}
+        />
+        <Input
+          style={{ width: 120 }}
+          placeholder="项目 ID"
+          value={projectId}
+          onChange={(e) => setProjectId(e.target.value)}
+          allowClear
+        />
+        <Input
+          style={{ width: 120 }}
+          placeholder="漏洞 ID"
+          value={defectId}
+          onChange={(e) => setDefectId(e.target.value)}
+          allowClear
+        />
+        <Input
+          style={{ width: 140 }}
+          placeholder="操作者"
+          value={operator}
+          onChange={(e) => setOperator(e.target.value)}
+          allowClear
+        />
+        <RangePicker
+          value={range}
+          onChange={(v) => {
+            setPage(0);
+            setRange(v);
+          }}
+        />
+        <Button
+          type="primary"
+          onClick={() => {
+            setPage(0);
+            void load();
+          }}
+          loading={loading}
+        >
+          查询
+        </Button>
+      </Space>
+
+      <Table
+        rowKey="id"
+        loading={loading}
+        columns={columns}
+        dataSource={rows}
+        scroll={{ x: 1100 }}
+        pagination={{
+          current: page + 1,
+          pageSize,
+          total,
+          showSizeChanger: true,
+          onChange: (p, ps) => {
+            setPage(p - 1);
+            setPageSize(ps);
+          },
+        }}
+      />
+
+      <Drawer
+        title={`AI 日志详情 #${detail?.id ?? ''}`}
+        open={!!detail}
+        width={560}
+        onClose={() => setDetail(null)}
+      >
+        {detail ? (
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <div>
+              <Text type="secondary">事件 / 状态</Text>
+              <div>
+                <Tag>{detail.eventType}</Tag>
+                <Tag color={statusColor(detail.status)}>{detail.status}</Tag>
+              </div>
+            </div>
+            <div>
+              <Text type="secondary">时间</Text>
+              <div>{detail.createdAt ? dayjs(detail.createdAt).format('YYYY-MM-DD HH:mm:ss') : '—'}</div>
+            </div>
+            <div>
+              <Text type="secondary">项目 / 漏洞 / 任务</Text>
+              <div>
+                project={detail.projectId ?? '—'} · defect={detail.defectId ?? '—'} · job=
+                {detail.jobId ?? '—'}
+              </div>
+            </div>
+            <div>
+              <Text type="secondary">场景 / 会话</Text>
+              <div>
+                {detail.scene || '—'} / {detail.sessionId || '—'}
+              </div>
+            </div>
+            <div>
+              <Text type="secondary">模型 / 耗时 / Dify 调用</Text>
+              <div>
+                {detail.modelName || '—'} · {detail.durationMs != null ? `${detail.durationMs}ms` : '—'} ·{' '}
+                {detail.difyCalls ?? '—'}
+              </div>
+            </div>
+            <div>
+              <Text type="secondary">操作者 / requestId</Text>
+              <div>
+                {detail.operatorUsername || '—'} / {detail.requestId || '—'}
+              </div>
+            </div>
+            {(detail.errorCode || detail.errorMessage) && (
+              <div>
+                <Text type="secondary">错误</Text>
+                <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, background: '#fafafa', padding: 12 }}>
+                  {[detail.errorCode, detail.errorMessage].filter(Boolean).join('\n')}
+                </pre>
+              </div>
+            )}
+            {detail.detailJson && (
+              <div>
+                <Text type="secondary">详情 JSON</Text>
+                <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, background: '#fafafa', padding: 12 }}>
+                  {(() => {
+                    try {
+                      return JSON.stringify(JSON.parse(detail.detailJson), null, 2);
+                    } catch {
+                      return detail.detailJson;
+                    }
+                  })()}
+                </pre>
+              </div>
+            )}
+          </Space>
+        ) : null}
+      </Drawer>
+    </Card>
+  );
+};
+
+export default AiAuditLogsPanel;

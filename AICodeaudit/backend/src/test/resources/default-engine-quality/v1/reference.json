@@ -1,0 +1,30 @@
+{
+  "baselineVersion": "default-engine-quality/v1-initial",
+  "rules": {
+    "ARBITRARY_FILE_WRITE": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "elapsedMs": 0
+    },
+    "COMMAND_INJECTION": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "elapsedMs": 0
+    },
+    "PATH_TRAVERSAL": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "elapsedMs": 0
+    },
+    "SQL_INJECTION": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "elapsedMs": 0
+    },
+    "UNSAFE_DESERIALIZATION": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "elapsedMs": 0
+    }
+  }
+}

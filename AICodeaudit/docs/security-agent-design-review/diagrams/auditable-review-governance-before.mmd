@@ -1,0 +1,8 @@
+flowchart LR
+    Candidate["Candidates"] --> Reviewer["AI Reviewer"]
+    Reviewer --> Filter["Filter by fingerprints"]
+    Filter --> Accepted["Accepted only"]
+    Accepted --> Findings["Agent findings"]
+    User["Any authenticated user"] --> API["Global/project Agent API"]
+    API --> Findings
+

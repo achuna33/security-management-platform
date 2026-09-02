@@ -1,0 +1,51 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE / local tooling
+.idea/
+*.iml
+.vscode/
+!.vscode/extensions.json
+.vite/
+.git.bak/
+
+# Environment & secrets（不能推送；本目录存在含 DB/JWT 的 .env）
+.env
+.env.local
+.env.*.local
+backend-java/src/main/resources/application-dev-local.properties
+**/application-local.properties
+**/application-*.local.properties
+
+# Java / Maven
+backend-java/target/
+backend-java/logs/
+backend-java/uploads/
+*.class
+*.jar
+*.war
+!**/maven-wrapper.jar
+
+# Node
+node_modules/
+dist/
+npm-debug.log*
+
+# Legacy backend artifacts
+backend/node_modules/
+
+# Logs & temp
+*.log
+1.txt
+
+# Build outputs
+frontend/dist/
+
+# 本地测试报告残留（非模板；模板在 backend-java/src/main/resources/templates/）
+/report.docx
+/test_report.docx
+/backend-java/1.docx
+/backend-java/2.docx
+/frontend/test_report.docx
+/frontend/test_report_*.docx

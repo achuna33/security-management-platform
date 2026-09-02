@@ -1,0 +1,165 @@
+package model
+
+type AnalysisRequest struct {
+	AnalysisRunID        string         `json:"analysisRunId"`
+	TaskID               int64          `json:"taskId"`
+	ProjectID            int64          `json:"projectId"`
+	Revision             string         `json:"revision"`
+	Engine               string         `json:"engine"`
+	ArtifactPath         string         `json:"artifactPath"`
+	ArtifactSha256       string         `json:"artifactSha256"`
+	ArtifactType         string         `json:"artifactType"`
+	ArtifactSize         int64          `json:"artifactSize"`
+	Language             string         `json:"language"`
+	Profile              string         `json:"profile"`
+	ClasspathMode        string         `json:"classpathMode"`
+	ChangedFiles         []string       `json:"changedFiles"`
+	ImpactedMethods      []string       `json:"impactedMethods"`
+	CandidateSinkMethods []string       `json:"candidateSinkMethods"`
+	RuleCodes            []string       `json:"ruleCodes"`
+	ModelPackVersion     string         `json:"modelPackVersion"`
+	BaselineRunID        string         `json:"baselineRunId"`
+	ResourceLimits       map[string]any `json:"resourceLimits"`
+	AnalyzerOptions      map[string]any `json:"analyzerOptions"`
+}
+
+type AnalysisHandle struct {
+	AnalysisRunID   string        `json:"analysisRunId"`
+	Engine          string        `json:"engine"`
+	State           AnalysisState `json:"state"`
+	RequestedEngine string        `json:"requestedEngine"`
+	EffectiveEngine string        `json:"effectiveEngine"`
+	DegradedReason  string        `json:"degradedReason,omitempty"`
+}
+
+type AnalysisStatus struct {
+	AnalysisRunID   string            `json:"analysisRunId"`
+	Engine          string            `json:"engine"`
+	State           AnalysisState     `json:"state"`
+	Completeness    string            `json:"completeness,omitempty"`
+	ProgressPercent int               `json:"progressPercent"`
+	Stage           string            `json:"stage"`
+	Message         string            `json:"message,omitempty"`
+	RequestedEngine string            `json:"requestedEngine"`
+	EffectiveEngine string            `json:"effectiveEngine"`
+	DegradedReason  string            `json:"degradedReason,omitempty"`
+	Metrics         *AnalysisMetrics  `json:"metrics,omitempty"`
+	Warnings        []AnalysisWarning `json:"warnings,omitempty"`
+	SubmittedAt     string            `json:"submittedAt,omitempty"`
+	StartedAt       string            `json:"startedAt,omitempty"`
+	CompletedAt     string            `json:"completedAt,omitempty"`
+	QueueDepth      int               `json:"queueDepth,omitempty"`
+	ActiveCount     int               `json:"activeCount,omitempty"`
+}
+
+type AnalysisState string
+
+const (
+	StateQueued    AnalysisState = "QUEUED"
+	StateRunning   AnalysisState = "RUNNING"
+	StateCompleted AnalysisState = "COMPLETED"
+	StateFailed    AnalysisState = "FAILED"
+	StateCancelled AnalysisState = "CANCELLED"
+)
+
+type AnalysisResult struct {
+	AnalysisRunID     string                      `json:"analysisRunId"`
+	State             AnalysisState               `json:"state"`
+	Completeness      string                      `json:"completeness"`
+	Engine            string                      `json:"engine"`
+	AnalyzerVersion   string                      `json:"analyzerVersion"`
+	ModelPackVersion  string                      `json:"modelPackVersion"`
+	Profile           string                      `json:"profile"`
+	RequestedEngine   string                      `json:"requestedEngine"`
+	EffectiveEngine   string                      `json:"effectiveEngine"`
+	DegradedReason    string                      `json:"degradedReason,omitempty"`
+	Findings          []UnifiedFinding            `json:"findings"`
+	Metrics           AnalysisMetrics             `json:"metrics"`
+	Artifacts         map[string]any              `json:"artifacts,omitempty"`
+	CallGraph         map[string]any              `json:"callGraph"`
+	Warnings          []AnalysisWarning           `json:"warnings"`
+	LegacyRuleResults map[string][]map[string]any `json:"legacyRuleResults"`
+}
+
+type AnalysisMetrics struct {
+	ElapsedMs             int64          `json:"elapsedMs"`
+	RuleGroupCount        int            `json:"ruleGroupCount"`
+	CandidateFindingCount int            `json:"candidateFindingCount"`
+	PersistedFindingCount int            `json:"persistedFindingCount"`
+	StageMetrics          map[string]any `json:"stageMetrics,omitempty"`
+}
+
+type AnalysisWarning struct {
+	Code     string         `json:"code"`
+	Message  string         `json:"message"`
+	Stage    string         `json:"stage,omitempty"`
+	Severity string         `json:"severity,omitempty"`
+	Count    int            `json:"count,omitempty"`
+	Path     string         `json:"path,omitempty"`
+	Details  map[string]any `json:"details,omitempty"`
+}
+
+type UnifiedFinding struct {
+	FindingKey        string         `json:"findingKey"`
+	ProjectID         int64          `json:"projectId"`
+	AuditTaskID       int64          `json:"auditTaskId"`
+	Engine            string         `json:"engine"`
+	EngineVersion     string         `json:"engineVersion"`
+	AlgorithmVersion  string         `json:"algorithmVersion"`
+	RuleCode          string         `json:"ruleCode"`
+	RuleVersion       string         `json:"ruleVersion"`
+	Title             string         `json:"title"`
+	Description       string         `json:"description"`
+	Recommendation    string         `json:"recommendation"`
+	RulePattern       string         `json:"rulePattern"`
+	Type              string         `json:"type"`
+	Severity          string         `json:"severity"`
+	File              string         `json:"file"`
+	Line              int            `json:"line"`
+	MethodName        string         `json:"methodName"`
+	ProofStatus       string         `json:"proofStatus"`
+	ConfidenceScore   float64        `json:"confidenceScore"`
+	DegradationReason string         `json:"degradationReason,omitempty"`
+	Evidence          []EvidenceStep `json:"evidence"`
+}
+
+type EvidenceStep struct {
+	Sequence        int            `json:"sequence"`
+	Kind            string         `json:"kind"`
+	Role            string         `json:"role"`
+	File            string         `json:"file,omitempty"`
+	Line            int            `json:"line,omitempty"`
+	MethodName      string         `json:"methodName,omitempty"`
+	MethodSignature string         `json:"methodSignature,omitempty"`
+	LogicalID       string         `json:"logicalId,omitempty"`
+	Variable        string         `json:"variable,omitempty"`
+	TaintState      string         `json:"taintState,omitempty"`
+	Description     string         `json:"description,omitempty"`
+	Attributes      map[string]any `json:"attributes,omitempty"`
+}
+
+type GraphNode struct {
+	ID              string `json:"id"`
+	LogicalID       string `json:"logicalId"`
+	Name            string `json:"name"`
+	ClassName       string `json:"className"`
+	Signature       string `json:"signature"`
+	Language        string `json:"language"`
+	File            string `json:"file"`
+	StartLine       int    `json:"startLine"`
+	EndLine         int    `json:"endLine"`
+	PackageName     string `json:"packageName"`
+	ReceiverType    string `json:"receiverType,omitempty"`
+	ModulePath      string `json:"modulePath"`
+	SyntheticReason string `json:"syntheticReason,omitempty"`
+}
+
+type GraphEdge struct {
+	CallerID     string `json:"callerId"`
+	CalleeID     string `json:"calleeId"`
+	Line         int    `json:"line,omitempty"`
+	CallExpr     string `json:"callExpr,omitempty"`
+	DispatchType string `json:"dispatchType,omitempty"`
+	Confidence   string `json:"confidence,omitempty"`
+	ArgMapping   []int  `json:"argMapping,omitempty"`
+}

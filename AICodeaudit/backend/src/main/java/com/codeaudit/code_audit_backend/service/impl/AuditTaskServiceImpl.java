@@ -1,0 +1,418 @@
+package com.codeaudit.code_audit_backend.service.impl;
+
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
+import com.codeaudit.code_audit_backend.model.AuditTask;
+import com.codeaudit.code_audit_backend.model.Project;
+import com.codeaudit.code_audit_backend.model.Vulnerability;
+import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
+import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.scan.ScanPipelineService;
+import com.codeaudit.code_audit_backend.service.AuditTaskService;
+import com.codeaudit.code_audit_backend.service.ProjectService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.codeaudit.code_audit_backend.webhook.ScanTaskWebhookNotifier;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.HashMap;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Optional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class AuditTaskServiceImpl implements AuditTaskService {
+
+    private final AuditTaskRepository auditTaskRepository;
+    private final VulnerabilityRepository vulnerabilityRepository;
+    private final ProjectService projectService;
+    private final ObjectMapper objectMapper;
+    @Lazy
+    private final AuditTaskProcessor auditTaskProcessor;
+    @Lazy
+    private final ScanPipelineService scanPipelineService;
+    @Lazy
+    private final ScanTaskWebhookNotifier scanTaskWebhookNotifier;
+
+    @Override
+    public List<AuditTaskDTO> getAllAuditTasks() {
+        return auditTaskRepository.findAll().stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<AuditTaskDTO> getAuditTasksByProjectId(Long projectId) {
+        return auditTaskRepository.findByProjectId(projectId).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public List<AuditTaskDTO> getAuditTasksByProjectIdAndRevision(Long projectId, String revision) {
+        return auditTaskRepository.findByProjectIdAndRevisionOrderByIdDesc(projectId, revision).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    public AuditTaskDTO getAuditTaskById(Long id) {
+        AuditTask task = getAuditTaskEntityById(id);
+        return convertToDTO(task);
+    }
+
+    @Override
+    public AuditTaskDTO createAuditTask(AuditTaskDTO auditTaskDTO) {
+        if (shouldUseScanPipeline(auditTaskDTO)) {
+            return scanPipelineService.createFromAuditTaskDto(auditTaskDTO);
+        }
+
+        String revision = normalizeRevision(auditTaskDTO.getRevision());
+        String engine = normalizeEngine(auditTaskDTO.getEngine());
+        String idempotencyKey = buildIdempotencyKey(auditTaskDTO.getProjectId(), revision, engine);
+
+        Optional<AuditTask> existing = auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc(idempotencyKey);
+        if (existing.isPresent()) {
+            return convertToDTO(existing.get());
+        }
+
+        boolean runningConflict = auditTaskRepository.existsByProjectIdAndRevisionAndEngineAndStatusIn(
+                auditTaskDTO.getProjectId(),
+                revision,
+                engine,
+                Arrays.asList(AuditTask.TaskStatus.pending, AuditTask.TaskStatus.running)
+        );
+        if (runningConflict) {
+            throw new RuntimeException("同项目同版本同引擎已有执行中的任务");
+        }
+
+        Project project = projectService.getProjectEntityById(auditTaskDTO.getProjectId());
+        AuditTask task = convertToEntity(auditTaskDTO, project);
+        task.setRevision(revision);
+        task.setBranchName(normalizeOptional(auditTaskDTO.getBranchName()));
+        task.setParentRevision(normalizeOptional(auditTaskDTO.getParentRevision()));
+        task.setParentTaskId(auditTaskDTO.getParentTaskId());
+        task.setEngine(engine);
+        task.setIdempotencyKey(idempotencyKey);
+        if (auditTaskDTO.getFileUuid() != null) {
+            task.setFileUuid(auditTaskDTO.getFileUuid());
+        }
+        if (auditTaskDTO.getArtifactSha256() != null) {
+            task.setArtifactSha256(auditTaskDTO.getArtifactSha256());
+        }
+        if (auditTaskDTO.getArtifactSize() != null) {
+            task.setArtifactSize(auditTaskDTO.getArtifactSize());
+        }
+        if (auditTaskDTO.getOverwriteScan() != null) {
+            task.setOverwriteScan(auditTaskDTO.getOverwriteScan());
+        }
+        if (auditTaskDTO.getSkipCallGraph() != null) {
+            task.setSkipCallGraph(auditTaskDTO.getSkipCallGraph());
+        }
+        task.setTriggerSource(auditTaskDTO.getTriggerSource());
+        AuditTask savedTask = auditTaskRepository.save(task);
+
+        auditTaskProcessor.processAuditTask(savedTask.getId());
+
+        return convertToDTO(savedTask);
+    }
+
+    @Override
+    public void deleteAuditTask(Long id) {
+        vulnerabilityRepository.deleteByAuditTaskId(id);
+        AuditTask task = getAuditTaskEntityById(id);
+        auditTaskRepository.delete(task);
+    }
+
+    @Override
+    public void deleteAllAuditTasks() {
+        // 先删除所有漏洞（因为它们依赖于审计任务）
+        vulnerabilityRepository.deleteAll();
+        // 然后删除所有审计任务
+        auditTaskRepository.deleteAll();
+    }
+
+    @Override
+    public AuditTask getAuditTaskEntityById(Long id) {
+        return auditTaskRepository.findById(id)
+                .orElseThrow(() -> new RuntimeException("Audit task not found with id: " + id));
+    }
+
+    @Override
+    public AuditTaskDTO startAuditTask(Long id) {
+        AuditTask task = getAuditTaskEntityById(id);
+        if (Boolean.TRUE.equals(task.getCancelRequested())) {
+            task.setStatus(AuditTask.TaskStatus.cancelled);
+            task.setEndTime(LocalDateTime.now());
+            return convertToDTO(auditTaskRepository.save(task));
+        }
+        task.setStatus(AuditTask.TaskStatus.running);
+        task.setStartTime(LocalDateTime.now());
+        task.setProgressPercent(5);
+        task.setProgressStage("INITIALIZING");
+        AuditTask updatedTask = auditTaskRepository.save(task);
+        return convertToDTO(updatedTask);
+    }
+
+    @Override
+    public AuditTaskDTO completeAuditTask(Long id, String resultSummary) {
+        AuditTask task = getAuditTaskEntityById(id);
+        task.setStatus(AuditTask.TaskStatus.success);
+        task.setEndTime(LocalDateTime.now());
+        task.setProgressPercent(100);
+        task.setProgressStage("COMPLETED");
+        task.setResultSummary(resultSummary);
+        task.setErrorMessage(null);
+        AuditTask updatedTask = auditTaskRepository.save(task);
+        notifyTaskCompleted(updatedTask.getId());
+        return convertToDTO(updatedTask);
+    }
+
+    @Override
+    public AuditTaskDTO failAuditTask(Long id, String errorMessage) {
+        AuditTask task = getAuditTaskEntityById(id);
+        task.setStatus(AuditTask.TaskStatus.failed);
+        task.setEndTime(LocalDateTime.now());
+        task.setProgressStage("FAILED");
+        task.setErrorMessage(errorMessage);
+        try {
+            Map<String, String> errorMap = new HashMap<>();
+            errorMap.put("error", errorMessage);
+            String resultSummary = objectMapper.writeValueAsString(errorMap);
+            task.setResultSummary(resultSummary);
+        } catch (JsonProcessingException e) {
+            task.setResultSummary("{\"error\": \"Task failed\"}");
+        }
+        AuditTask updatedTask = auditTaskRepository.save(task);
+        notifyTaskFailed(updatedTask.getId(), "failed");
+        return convertToDTO(updatedTask);
+    }
+
+    @Override
+    public AuditTaskDTO cancelAuditTask(Long id) {
+        AuditTask task = getAuditTaskEntityById(id);
+        task.setCancelRequested(true);
+        if (task.getStatus() == AuditTask.TaskStatus.pending || task.getStatus() == AuditTask.TaskStatus.running) {
+            task.setStatus(AuditTask.TaskStatus.cancelled);
+            task.setEndTime(LocalDateTime.now());
+            task.setProgressStage("CANCELLED");
+        }
+        AuditTask saved = auditTaskRepository.save(task);
+        if (saved.getStatus() == AuditTask.TaskStatus.cancelled) {
+            notifyTaskFailed(saved.getId(), "cancelled");
+        }
+        return convertToDTO(saved);
+    }
+
+    @Override
+    public AuditTaskDTO retryAuditTask(Long id) {
+        AuditTask task = getAuditTaskEntityById(id);
+        if (task.getStatus() != AuditTask.TaskStatus.failed && task.getStatus() != AuditTask.TaskStatus.timeout) {
+            throw new RuntimeException("仅失败或超时任务支持重试");
+        }
+        if (task.getRetryCount() >= task.getMaxRetries()) {
+            throw new RuntimeException("任务已达到重试上限");
+        }
+        task.setRetryCount(task.getRetryCount() + 1);
+        task.setStatus(AuditTask.TaskStatus.pending);
+        task.setCancelRequested(false);
+        task.setErrorMessage(null);
+        task.setProgressPercent(0);
+        task.setProgressStage("RETRY_SCHEDULED");
+        task.setStartTime(null);
+        task.setEndTime(null);
+        AuditTask saved = auditTaskRepository.save(task);
+        auditTaskProcessor.processAuditTask(saved.getId());
+        return convertToDTO(saved);
+    }
+
+    @Override
+    public Map<String, Object> getTaskProgress(Long id) {
+        AuditTask task = getAuditTaskEntityById(id);
+        Map<String, Object> progress = new HashMap<>();
+        progress.put("taskId", task.getId());
+        progress.put("status", task.getStatus().name());
+        progress.put("progressPercent", task.getProgressPercent());
+        progress.put("stage", task.getProgressStage());
+        progress.put("retryCount", task.getRetryCount());
+        progress.put("maxRetries", task.getMaxRetries());
+        progress.put("errorMessage", task.getErrorMessage());
+        return progress;
+    }
+
+    @Override
+    public Map<String, Object> getTaskSystemMetrics() {
+        Map<String, Object> metrics = new HashMap<>();
+        metrics.put("pendingCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.pending));
+        metrics.put("runningCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.running));
+        metrics.put("successCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.success));
+        metrics.put("failedCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.failed));
+        metrics.put("cancelledCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.cancelled));
+        metrics.put("timeoutCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.timeout));
+        metrics.put("totalCount", auditTaskRepository.count());
+        return metrics;
+    }
+
+    @Transactional
+    public void updateTaskProgress(Long id, int progressPercent, String stage) {
+        int updated = auditTaskRepository.updateProgressById(id, progressPercent, stage);
+        if (updated == 0) {
+            throw new RuntimeException("Audit task not found with id: " + id);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isCancelRequested(Long id) {
+        Boolean cancelRequested = auditTaskRepository.findCancelRequestedById(id);
+        if (cancelRequested == null) {
+            if (!auditTaskRepository.existsById(id)) {
+                throw new RuntimeException("Audit task not found with id: " + id);
+            }
+            return false;
+        }
+        return Boolean.TRUE.equals(cancelRequested);
+    }
+
+    @Transactional
+    public void markTaskTimeout(Long id, String timeoutMessage) {
+        AuditTask task = getAuditTaskEntityById(id);
+        task.setStatus(AuditTask.TaskStatus.timeout);
+        task.setEndTime(LocalDateTime.now());
+        task.setProgressStage("TIMEOUT");
+        task.setErrorMessage(timeoutMessage);
+        task.setResultSummary("{\"error\":\"" + timeoutMessage + "\"}");
+        auditTaskRepository.save(task);
+        notifyTaskFailed(id, "timeout");
+    }
+
+    private void notifyTaskCompleted(Long taskId) {
+        try {
+            scanTaskWebhookNotifier.onTaskCompleted(taskId);
+        } catch (Exception ex) {
+            log.warn("Webhook notify completed failed taskId={}: {}", taskId, ex.getMessage());
+        }
+    }
+
+    private void notifyTaskFailed(Long taskId, String status) {
+        try {
+            scanTaskWebhookNotifier.onTaskFailed(taskId, status);
+        } catch (Exception ex) {
+            log.warn("Webhook notify failed taskId={}: {}", taskId, ex.getMessage());
+        }
+    }
+
+    private AuditTaskDTO convertToDTO(AuditTask task) {
+        AuditTaskDTO dto = new AuditTaskDTO();
+        dto.setId(task.getId());
+        dto.setProjectId(task.getProject().getId());
+        dto.setProjectName(task.getProject().getName());
+        dto.setName(task.getName());
+        dto.setStartTime(task.getStartTime());
+        dto.setEndTime(task.getEndTime());
+        dto.setStatus(task.getStatus().name());
+        dto.setScanType(task.getScanType().name());
+        dto.setFilePath(task.getFilePath());
+        dto.setRevision(task.getRevision());
+        dto.setBranchName(task.getBranchName());
+        dto.setParentRevision(task.getParentRevision());
+        dto.setParentTaskId(task.getParentTaskId());
+        dto.setEngine(task.getEngine());
+        dto.setIdempotencyKey(task.getIdempotencyKey());
+        dto.setProgressPercent(task.getProgressPercent());
+        dto.setProgressStage(task.getProgressStage());
+        dto.setRetryCount(task.getRetryCount());
+        dto.setMaxRetries(task.getMaxRetries());
+        dto.setTimeoutSeconds(task.getTimeoutSeconds());
+        dto.setCancelRequested(task.getCancelRequested());
+        dto.setErrorMessage(task.getErrorMessage());
+        dto.setFileUuid(task.getFileUuid());
+        dto.setArtifactSha256(task.getArtifactSha256());
+        dto.setArtifactSize(task.getArtifactSize());
+        dto.setOverwriteScan(task.getOverwriteScan());
+        dto.setSkipCallGraph(task.getSkipCallGraph());
+        dto.setTriggerSource(task.getTriggerSource());
+        dto.setScopeFingerprint(task.getScopeFingerprint());
+        
+        if (task.getResultSummary() != null) {
+            try {
+                dto.setResultSummary(objectMapper.readValue(task.getResultSummary(), Map.class));
+            } catch (JsonProcessingException e) {
+                Map<String, Object> errorMap = new HashMap<>();
+                errorMap.put("error", "Invalid result summary");
+                dto.setResultSummary(errorMap);
+            }
+        }
+        
+        return dto;
+    }
+
+    private AuditTask convertToEntity(AuditTaskDTO dto, Project project) {
+        AuditTask task = new AuditTask();
+        task.setProject(project);
+        task.setName(dto.getName());
+        // 将传入的scanType转换为大写，以匹配枚举常量
+        task.setScanType(AuditTask.ScanType.valueOf(dto.getScanType().toUpperCase()));
+        task.setFilePath(dto.getFilePath());
+        task.setStatus(AuditTask.TaskStatus.pending);
+        task.setProgressPercent(0);
+        task.setProgressStage("PENDING");
+        task.setRetryCount(0);
+        task.setMaxRetries(dto.getMaxRetries() != null ? dto.getMaxRetries() : 2);
+        task.setTimeoutSeconds(dto.getTimeoutSeconds() != null ? dto.getTimeoutSeconds() : 1800);
+        task.setCancelRequested(false);
+        task.setRevision(normalizeRevision(dto.getRevision()));
+        task.setBranchName(normalizeOptional(dto.getBranchName()));
+        task.setParentRevision(normalizeOptional(dto.getParentRevision()));
+        task.setParentTaskId(dto.getParentTaskId());
+        task.setEngine(normalizeEngine(dto.getEngine()));
+        task.setFileUuid(dto.getFileUuid());
+        task.setArtifactSha256(dto.getArtifactSha256());
+        task.setArtifactSize(dto.getArtifactSize());
+        task.setOverwriteScan(dto.getOverwriteScan() != null ? dto.getOverwriteScan() : true);
+        task.setSkipCallGraph(dto.getSkipCallGraph() != null ? dto.getSkipCallGraph() : false);
+        task.setTriggerSource(dto.getTriggerSource());
+        task.setScopeFingerprint(dto.getScopeFingerprint());
+        return task;
+    }
+
+    private String normalizeRevision(String revision) {
+        if (revision == null || revision.trim().isEmpty()) {
+            return "latest";
+        }
+        return revision.trim();
+    }
+
+    private String normalizeEngine(String engine) {
+        return AnalysisEngineCodes.normalize(engine);
+    }
+
+    private String normalizeOptional(String value) {
+        return value == null || value.trim().isEmpty() ? null : value.trim();
+    }
+
+    private String buildIdempotencyKey(Long projectId, String revision, String engine) {
+        return projectId + ":" + revision + ":" + engine;
+    }
+
+    private boolean shouldUseScanPipeline(AuditTaskDTO dto) {
+        if (dto.getProjectId() == null) {
+            return false;
+        }
+        if (dto.getFilePath() != null && !dto.getFilePath().trim().isEmpty()) {
+            return false;
+        }
+        String scanType = dto.getScanType();
+        return scanType == null || "STATIC".equalsIgnoreCase(scanType);
+    }
+}

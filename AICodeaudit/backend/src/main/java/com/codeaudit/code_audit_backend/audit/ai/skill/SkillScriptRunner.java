@@ -1,0 +1,223 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.utils.SkillPackagePaths;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 技能脚本执行器：以 {@code python3 -I <entry>} 隔离模式运行技能包内脚本。
+ * <p>
+ * 契约：stdin 传入 JSON 上下文；stdout 输出 JSON 结果
+ * {@code {"status":"success","hints":[...],"data":{...}}} / {@code {"status":"failed","message":"..."}}。
+ * 安全与稳定性：超时强杀、stdout/stderr 截断、工作目录限定技能包内、执行失败不抛出（结果带失败原因），
+ * 审计链路对失败结果按「跳过脚本增强」处理（失败开放）。
+ * <p>
+ * 信任边界：技能包脚本等同服务端代码，仅管理员可导入（导入接口走 JWT 认证），务必只导入可信来源的 ZIP。
+ */
+@Service
+@Slf4j
+public class SkillScriptRunner {
+
+    private static final int MAX_STDOUT_BYTES = 256 * 1024;
+    private static final int MAX_STDERR_BYTES = 16 * 1024;
+    private static final int MAX_DATA_JSON_CHARS = 4000;
+
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "skill-script-io");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    @Value("${ai.skill.script-execution-enabled:true}")
+    private boolean executionEnabled;
+
+    /** 技能包根目录；缺省 config/skills，须与 SkillPackageService 一致 */
+    @Value("${ai.skill.package-dir:}")
+    private String packageDirConfig;
+
+    @Value("${ai.skill.python-command:python3}")
+    private String pythonCommand;
+
+    @Value("${ai.skill.script-default-timeout-seconds:60}")
+    private int defaultTimeoutSeconds;
+
+    @Value("${ai.skill.script-max-timeout-seconds:300}")
+    private int maxTimeoutSeconds;
+
+    /** 是否允许执行（全局开关）。 */
+    public boolean isExecutionEnabled() {
+        return executionEnabled;
+    }
+
+    /** 当前 python 命令（管理端展示/健康检查）。 */
+    public String pythonCommand() {
+        return pythonCommand;
+    }
+
+    /** 脚本默认执行超时秒数（管理端展示）。 */
+    public int defaultTimeoutSeconds() {
+        return defaultTimeoutSeconds;
+    }
+
+    /** 脚本执行超时上限秒数（管理端展示）。 */
+    public int maxTimeoutSeconds() {
+        return maxTimeoutSeconds;
+    }
+
+    /**
+     * 执行技能包内脚本。entry 相对技能包根目录；仅支持已导入（目录存在）的技能包。
+     */
+    public SkillScriptOutcome run(SkillManifest manifest, SkillScriptDecl script, Map<String, Object> input) {
+        SkillScriptOutcome outcome = new SkillScriptOutcome();
+        long startedAt = System.currentTimeMillis();
+        if (manifest == null || script == null) {
+            outcome.setMessage("脚本声明缺失");
+            return outcome;
+        }
+        if (!executionEnabled) {
+            outcome.setMessage("技能脚本执行已被全局关闭（ai.skill.script-execution-enabled）");
+            return outcome;
+        }
+        Path rootDir = SkillPackagePaths.resolveRoot(packageDirConfig).resolve(manifest.getId());
+        Path entryPath = rootDir.resolve(script.getEntry()).normalize();
+        if (!entryPath.startsWith(rootDir) || !Files.isRegularFile(entryPath)) {
+            outcome.setMessage("脚本入口不存在或越界: " + script.getEntry());
+            return outcome;
+        }
+        int timeout = script.getTimeoutSeconds() > 0 ? script.getTimeoutSeconds() : defaultTimeoutSeconds;
+        timeout = Math.max(1, Math.min(timeout, Math.max(1, maxTimeoutSeconds)));
+        String inputJson = JSON.toJSONString(input != null ? input : new LinkedHashMap<String, Object>());
+
+        File stderrFile = null;
+        try {
+            stderrFile = File.createTempFile("skill-script-err-", ".log");
+            ProcessBuilder pb = new ProcessBuilder(pythonCommand, "-I", entryPath.toAbsolutePath().toString());
+            pb.directory(rootDir.toFile());
+            pb.redirectError(stderrFile);
+            Process process = pb.start();
+            // stdin 写入后关闭，脚本读完全量上下文
+            try (java.io.OutputStream os = process.getOutputStream()) {
+                os.write(inputJson.getBytes(StandardCharsets.UTF_8));
+            }
+            Future<String> stdoutFuture = ioExecutor.submit(() -> readCapped(process.getInputStream(), MAX_STDOUT_BYTES));
+            boolean finished = process.waitFor(timeout, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                outcome.setTimedOut(true);
+                outcome.setDurationMs(System.currentTimeMillis() - startedAt);
+                outcome.setMessage("脚本执行超时（" + timeout + "s）已强制终止: " + script.getName());
+                outcome.setStderrPreview(readStderrCapped(stderrFile));
+                return outcome;
+            }
+            String stdout = stdoutFuture.get(10, TimeUnit.SECONDS);
+            outcome.setExitCode(process.exitValue());
+            outcome.setStderrPreview(readStderrCapped(stderrFile));
+            outcome.setDurationMs(System.currentTimeMillis() - startedAt);
+            if (process.exitValue() != 0) {
+                outcome.setMessage("脚本退出码 " + process.exitValue());
+                return outcome;
+            }
+            parseStdout(stdout, outcome);
+            return outcome;
+        } catch (Exception e) {
+            outcome.setDurationMs(System.currentTimeMillis() - startedAt);
+            outcome.setMessage("脚本执行异常: " + e.getMessage());
+            log.warn("技能脚本执行异常 skill={} script={}: {}",
+                    manifest.getId(), script.getName(), e.getMessage());
+            return outcome;
+        } finally {
+            if (stderrFile != null && !stderrFile.delete()) {
+                stderrFile.deleteOnExit();
+            }
+        }
+    }
+
+    private void parseStdout(String stdout, SkillScriptOutcome outcome) {
+        String trimmed = stdout != null ? stdout.trim() : "";
+        if (trimmed.isEmpty()) {
+            outcome.setMessage("脚本无 stdout 输出");
+            return;
+        }
+        try {
+            JSONObject json = JSONObject.parseObject(trimmed);
+            String status = json.getString("status");
+            outcome.setStatus(SkillScriptOutcome.STATUS_SUCCESS.equalsIgnoreCase(status == null ? "" : status.trim())
+                    ? SkillScriptOutcome.STATUS_SUCCESS
+                    : SkillScriptOutcome.STATUS_FAILED);
+            String message = json.getString("message");
+            if (message != null && !message.trim().isEmpty()) {
+                outcome.setMessage(message.trim());
+            }
+            JSONArray hints = json.getJSONArray("hints");
+            if (hints != null) {
+                for (Object hint : hints) {
+                    if (hint != null && !String.valueOf(hint).trim().isEmpty()) {
+                        outcome.getHints().add(String.valueOf(hint).trim());
+                    }
+                }
+            }
+            Object data = json.get("data");
+            if (data != null) {
+                String dataJson = JSON.toJSONString(data);
+                if (dataJson.length() > MAX_DATA_JSON_CHARS) {
+                    dataJson = dataJson.substring(0, MAX_DATA_JSON_CHARS) + "...(truncated)";
+                }
+                outcome.setDataJson(dataJson);
+            }
+            if (outcome.isSuccess() && outcome.getHints().isEmpty() && outcome.getDataJson() == null) {
+                outcome.setMessage("脚本成功但未返回 hints/data");
+            }
+        } catch (Exception e) {
+            outcome.setMessage("脚本 stdout 非合法 JSON: "
+                    + (trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed));
+        }
+    }
+
+    private static String readCapped(InputStream in, int maxBytes) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int total = 0;
+        int read;
+        while ((read = in.read(chunk)) != -1) {
+            int allowed = Math.min(read, maxBytes - total);
+            if (allowed <= 0) {
+                break;
+            }
+            buffer.write(chunk, 0, allowed);
+            total += allowed;
+        }
+        // 丢弃超限剩余字节，避免脚本端写管道阻塞
+        while (in.read(chunk) != -1) {
+        }
+        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String readStderrCapped(File file) {
+        try {
+            byte[] bytes = Files.readAllBytes(file.toPath());
+            InputStream in = new ByteArrayInputStream(bytes);
+            String text = readCapped(in, MAX_STDERR_BYTES);
+            return text.trim();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+}

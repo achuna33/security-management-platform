@@ -1,0 +1,92 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine;
+
+import com.codeaudit.code_audit_backend.audit.ai.engine.codec.AnthropicSseCodec;
+import com.codeaudit.code_audit_backend.audit.ai.engine.codec.DashScopeSseCodec;
+import com.codeaudit.code_audit_backend.audit.ai.engine.codec.OpenAiSseCodec;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 三协议 SSE 编解码（纯函数）单测。 */
+class LlmCodecsTest {
+
+    private static final class Collector implements AuditLlmStreamCallback {
+        final List<String> thinking = new ArrayList<>();
+        final List<String> answer = new ArrayList<>();
+
+        @Override
+        public void onThinkingDelta(String delta) {
+            thinking.add(delta);
+        }
+
+        @Override
+        public void onAnswerDelta(String delta) {
+            answer.add(delta);
+        }
+    }
+
+    @Test
+    void openAiCodecSplitsContentAndReasoning() {
+        OpenAiSseCodec codec = new OpenAiSseCodec();
+        Collector collector = new Collector();
+        codec.feed(null, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"思\"}}]}", collector);
+        codec.feed(null, "{\"choices\":[{\"delta\":{\"content\":\"答\"}}]}", collector);
+        codec.feed(null, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", collector);
+        assertFalse(codec.isDone());
+        codec.feed(null, "[DONE]", collector);
+        assertTrue(codec.isDone());
+        assertEquals("stop", codec.finishReason());
+        assertEquals(java.util.Collections.singletonList("思"), collector.thinking);
+        assertEquals(java.util.Collections.singletonList("答"), collector.answer);
+    }
+
+    @Test
+    void openAiCodecIgnoresNoiseAndExtractsError() {
+        OpenAiSseCodec codec = new OpenAiSseCodec();
+        Collector collector = new Collector();
+        codec.feed(null, ": keepalive", collector);
+        codec.feed(null, "{\"id\":\"x\",\"object\":\"chat.completion.chunk\"}", collector);
+        assertFalse(codec.isDone());
+        assertEquals("quota exceeded", codec.extractError("{\"error\":{\"message\":\"quota exceeded\"}}"));
+    }
+
+    @Test
+    void dashScopeCodecStopsOnFinishReason() {
+        DashScopeSseCodec codec = new DashScopeSseCodec();
+        Collector collector = new Collector();
+        codec.feed(null, "{\"output\":{\"choices\":[{\"message\":{\"content\":\"你好\"}}]}}", collector);
+        codec.feed(null, "{\"output\":{\"choices\":[],\"finish_reason\":\"stop\"},\"request_id\":\"r1\"}",
+                collector);
+        assertTrue(codec.isDone());
+        assertEquals("stop", codec.finishReason());
+        assertEquals(java.util.Collections.singletonList("你好"), collector.answer);
+        assertEquals("InvalidApiKey: key bad",
+                codec.extractError("{\"code\":\"InvalidApiKey\",\"message\":\"key bad\"}"));
+    }
+
+    @Test
+    void anthropicCodecHandlesDeltasAndStop() {
+        AnthropicSseCodec codec = new AnthropicSseCodec();
+        Collector collector = new Collector();
+        codec.feed("message_start", "{\"type\":\"message_start\"}", collector);
+        codec.feed("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"推理\"}}",
+                collector);
+        codec.feed("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"文本\"}}",
+                collector);
+        codec.feed("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+                collector);
+        assertFalse(codec.isDone());
+        codec.feed("message_stop", "{\"type\":\"message_stop\"}", collector);
+        assertTrue(codec.isDone());
+        assertEquals("end_turn", codec.finishReason());
+        assertEquals(java.util.Collections.singletonList("推理"), collector.thinking);
+        assertEquals(java.util.Collections.singletonList("文本"), collector.answer);
+    }
+}

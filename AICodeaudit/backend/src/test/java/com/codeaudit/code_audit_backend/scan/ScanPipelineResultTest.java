@@ -1,0 +1,127 @@
+package com.codeaudit.code_audit_backend.scan;
+
+import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.AnalysisMetrics;
+import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
+import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.component.ComponentScanResult;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ScanPipelineResultTest {
+
+    @Test
+    void fromCombined_serializesIntelSnapshotWithLocalDateTime() throws Exception {
+        Map<String, Object> intelSnapshot = new LinkedHashMap<String, Object>();
+        intelSnapshot.put("lastSuccessSyncAt", LocalDateTime.of(2026, 6, 1, 12, 30, 0));
+
+        ComponentScanResult componentScan = ComponentScanResult.builder()
+                .status(ComponentScanResult.STATUS_SUCCESS)
+                .totalComponents(3)
+                .vulnerableComponents(1)
+                .totalComponentVulns(2)
+                .dataSource("local")
+                .warnings(Collections.emptyList())
+                .byEcosystem(Collections.singletonMap("Maven", 3L))
+                .intelSnapshot(intelSnapshot)
+                .build();
+
+        ScanPipelineResult result = assertDoesNotThrow(() ->
+                ScanPipelineResult.fromCombined(Collections.emptyMap(), componentScan));
+
+        assertTrue(result.getResultSummaryJson().contains("2026-06-01"));
+    }
+
+    @Test
+    void fromCombined_includesScopeSnapshotAndIncrementalPlanMetadata() throws Exception {
+        ScanOptions options = new ScanOptions();
+        options.setScanDependencies(true);
+        options.setScanComponentVulnerabilities(true);
+        options.setRuleSetVersion("rules-v1");
+        options.setAnalysisModelVersion("model-v1");
+        options.setCallGraphSemanticVersion("graph-v1");
+        options.setUnzipFileBlacklist("target/generated-sources");
+        ScanScopeSnapshot snapshot = ScanScopeSnapshot.from("INTERNAL", options, 2);
+
+        ScanExecutionContext ctx = ScanExecutionContext.builder()
+                .taskId(99L)
+                .projectId(42L)
+                .revision("r1")
+                .engine("INTERNAL")
+                .scanScopeSnapshot(snapshot)
+                .build();
+
+        IncrementalScanPlan plan = IncrementalScanPlan.identicalReplay(10L, "reuse baseline");
+
+        ScanPipelineResult result = assertDoesNotThrow(() ->
+                ScanPipelineResult.fromCombined(ctx, Collections.emptyMap(), null, null, plan));
+
+        assertTrue(result.getResultSummaryJson().contains("scanScopeSnapshot"));
+        assertTrue(result.getResultSummaryJson().contains("incrementalPlan"));
+        assertTrue(result.getResultSummaryJson().contains("reuse baseline"));
+    }
+
+    @Test
+    void fromCombined_includesFinalSnapshotCounts() throws Exception {
+        ScanResultSnapshot resultSnapshot = ScanResultSnapshot.builder()
+                .taskId(99L)
+                .projectId(42L)
+                .effectiveMode("INCREMENTAL")
+                .engineRuleGroupCount(3)
+                .engineFindingCount(7)
+                .storedSastCount(5)
+                .storedComponentCount(2)
+                .storedComponentVulnerabilityCount(4)
+                .build();
+
+        ScanPipelineResult result = assertDoesNotThrow(() ->
+                ScanPipelineResult.fromCombined(null, Collections.emptyMap(), null, null, null, resultSnapshot));
+
+        assertTrue(result.getResultSummaryJson().contains("finalSnapshot"));
+        assertTrue(result.getResultSummaryJson().contains("\"storedTotalCount\":9"));
+    }
+
+    @Test
+    void fromCombined_exposesPartialCompletenessAndWarnings() throws Exception {
+        AnalysisWarning warning = AnalysisWarning.builder()
+                .code("CALL_GRAPH_INCOMPLETE")
+                .message("调用图存在失败文件")
+                .stage("PARSE_CALLGRAPH")
+                .count(1)
+                .build();
+        AnalysisResult analysisResult = AnalysisResult.builder()
+                .analysisRunId("run-1")
+                .engine("INTERNAL_FAST")
+                .completeness(AnalysisCompleteness.PARTIAL)
+                .metrics(AnalysisMetrics.builder()
+                        .candidateFindingCount(3)
+                        .persistedFindingCount(2)
+                        .build())
+                .warnings(Collections.singletonList(warning))
+                .build();
+
+        ScanPipelineResult result = ScanPipelineResult.fromCombined(
+                null,
+                Collections.emptyMap(),
+                null,
+                null,
+                null,
+                null,
+                analysisResult,
+                Collections.<AnalysisWarning>emptyList());
+
+        assertTrue(result.getResultSummaryJson().contains("\"completeness\":\"PARTIAL\""));
+        assertTrue(result.getResultSummaryJson().contains("CALL_GRAPH_INCOMPLETE"));
+        assertTrue(result.getResultSummaryJson().contains("\"persistedFindingCount\":2"));
+    }
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "keywords": ["不是漏洞", "误报", "false positive", "false_positive", "非漏洞", "不存在风险"],
+    "status": "false_positive"
+  },
+  {
+    "keywords": ["存在漏洞", "真实漏洞", "存在风险", "有风险", "confirmed"],
+    "status": "confirmed"
+  },
+  {
+    "keywords": ["信息性", "可忽略", "ignored", "影响有限"],
+    "status": "ignored"
+  }
+]

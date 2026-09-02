@@ -1,0 +1,61 @@
+{
+  "startVariablesToAdd": [
+    {
+      "variable": "audit_token",
+      "label": "补码 Token",
+      "required": false,
+      "type": "text-input",
+      "max_length": 512,
+      "default": "",
+      "hint": "后端签发的旁路 audit_token；建设期可空（后端仍走 Java 补码）"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "1788001000001",
+      "type": "if-else",
+      "title": "是否点名补码",
+      "desc": "need_more_information==true 且 requested_methods 非空 → HTTP 取码；否则组装 JSON"
+    },
+    {
+      "id": "1788001000002",
+      "type": "http-request",
+      "title": "HTTP 补码取码",
+      "method": "POST",
+      "url": "http://host.docker.internal:8080/api/ai-audit/supplement-methods",
+      "body": {
+        "auditToken": "{{#sys.audit_token#}} 或 Start.audit_token",
+        "requestedMethods": "来自 PE.requested_methods",
+        "reason": "来自 PE.information_request_reason"
+      }
+    },
+    {
+      "id": "1788001000004",
+      "type": "template-transform",
+      "title": "拼装补码再审提示",
+      "note": "## 按需补充代码\\n{{supplementText}}\\n\\n请结合补充代码按污点三条件给结论；禁止编造未提供的代码。"
+    },
+    {
+      "id": "1788001000005",
+      "type": "llm",
+      "title": "补码再审大模型",
+      "memory": 50
+    },
+    {
+      "id": "1788001000006",
+      "type": "parameter-extractor",
+      "title": "再审参数提取（16字段）"
+    }
+  ],
+  "edges": [
+    "PE → IF need_more",
+    "IF false → Code 组装严格JSON → Answer",
+    "IF true → HTTP → Parse → Template → reAudit LLM → PE2 → Code2 → Answer"
+  ],
+  "safety": [
+    "本脚本默认 dry-run；APPLY=1 才写草稿",
+    "绝不自动 publish",
+    "不改生产默认 DSL / 默认 Key",
+    "后端开关保持 false，直至 Cutover Checklist"
+  ]
+}

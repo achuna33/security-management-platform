@@ -1,0 +1,7 @@
+flowchart LR
+    Source["Source files"] --> Window["Line/method text windows"]
+    Window --> Regex["Regex and keyword rules"]
+    Regex --> Candidate["STATIC_DETECTED"]
+    Candidate --> Reviewer["Optional AI filter"]
+    Reviewer --> Finding["Persist accepted findings"]
+

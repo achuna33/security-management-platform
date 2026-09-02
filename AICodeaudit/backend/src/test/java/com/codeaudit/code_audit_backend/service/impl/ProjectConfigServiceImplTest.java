@@ -1,0 +1,144 @@
+package com.codeaudit.code_audit_backend.service.impl;
+
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.model.Project;
+import com.codeaudit.code_audit_backend.model.ProjectConfig;
+import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectRepository;
+import com.codeaudit.code_audit_backend.service.GitSourceService;
+import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class ProjectConfigServiceImplTest {
+
+    @Mock
+    private ProjectConfigRepository projectConfigRepository;
+    @Mock
+    private GitConfigRepository gitConfigRepository;
+    @Mock
+    private ProjectRepository projectRepository;
+    @Mock
+    private GitSourceService gitSourceService;
+    @Mock
+    private UploadStorageCleanupService uploadStorageCleanupService;
+
+    private ProjectConfigServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        service = new ProjectConfigServiceImpl(
+                projectConfigRepository,
+                gitConfigRepository,
+                projectRepository,
+                gitSourceService,
+                uploadStorageCleanupService);
+    }
+
+    @Test
+    void savesAndReturnsProjectAiAuditScope() {
+        Long projectId = 42L;
+        Project project = new Project();
+        project.setId(projectId);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(null);
+        when(projectConfigRepository.save(any(ProjectConfig.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProjectConfigDTO request = baseConfig(projectId);
+        request.setIncludeUnhitFindingsInAiAudit(true);
+        request.setSecurityAgentEnabled(true);
+        request.setSecurityAgentAutoRun(true);
+        request.setSecurityAgentModules("AUTHZ,CONFIG");
+        request.setSecurityAgentRunMode("STATIC_AI");
+        request.setSecurityAgentConfidenceThreshold(0.8D);
+        request.setSecurityAgentSyncToVulnOps(true);
+        request.setForceGitRefresh(false);
+
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        ArgumentCaptor<ProjectConfig> captor = ArgumentCaptor.forClass(ProjectConfig.class);
+        verify(projectConfigRepository).save(captor.capture());
+        assertTrue(Boolean.TRUE.equals(captor.getValue().getIncludeUnhitFindingsInAiAudit()));
+        assertTrue(Boolean.TRUE.equals(result.getIncludeUnhitFindingsInAiAudit()));
+        assertTrue(Boolean.TRUE.equals(captor.getValue().getSecurityAgentEnabled()));
+        assertTrue(Boolean.TRUE.equals(result.getSecurityAgentEnabled()));
+        assertTrue(Boolean.FALSE.equals(captor.getValue().getForceGitRefresh()));
+        assertTrue(Boolean.FALSE.equals(result.getForceGitRefresh()));
+        assertTrue(Boolean.TRUE.equals(captor.getValue().getSdkSourceSearchEnabled()));
+        assertTrue(Boolean.TRUE.equals(result.getSdkSourceSearchEnabled()));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "AUTHZ,CONFIG", result.getSecurityAgentModules());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "STATIC_AI", result.getSecurityAgentRunMode());
+    }
+
+    @Test
+    void omittedBooleanSettingsDoNotResetExistingProjectConfiguration() {
+        Long projectId = 43L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(9L);
+        existing.setProjectId(projectId);
+        existing.setScanDependencies(true);
+        existing.setScanComponentVulnerabilities(true);
+        existing.setIncludeUnhitFindingsInAiAudit(true);
+        existing.setSecurityAgentEnabled(true);
+        existing.setSecurityAgentAutoRun(true);
+        existing.setSecurityAgentModules("AUTHZ,CONFIG");
+        existing.setSecurityAgentRunMode("STATIC_AI");
+        existing.setSecurityAgentConfidenceThreshold(0.85D);
+        existing.setSecurityAgentSyncToVulnOps(true);
+        existing.setForceGitRefresh(false);
+
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProjectConfigDTO request = baseConfig(projectId);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        assertTrue(Boolean.TRUE.equals(existing.getScanDependencies()));
+        assertTrue(Boolean.TRUE.equals(existing.getScanComponentVulnerabilities()));
+        assertTrue(Boolean.TRUE.equals(existing.getIncludeUnhitFindingsInAiAudit()));
+        assertTrue(Boolean.TRUE.equals(result.getIncludeUnhitFindingsInAiAudit()));
+        assertTrue(Boolean.TRUE.equals(existing.getSecurityAgentEnabled()));
+        assertTrue(Boolean.FALSE.equals(existing.getForceGitRefresh()));
+        assertTrue(Boolean.FALSE.equals(result.getForceGitRefresh()));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "AUTHZ,CONFIG", result.getSecurityAgentModules());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Double.valueOf(0.85D), result.getSecurityAgentConfidenceThreshold());
+    }
+
+    private ProjectConfigDTO baseConfig(Long projectId) {
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setProjectId(projectId);
+        config.setProjectName("demo");
+        config.setSystemId(7L);
+        config.setVersion("v1");
+        config.setLanguage("java源码");
+        config.setEngine("内置引擎");
+        config.setSecurityLevel(1);
+        config.setSendEmail("否");
+        config.setDetectionMethod("本地上传");
+        config.setDefaultScanMode("incremental");
+        return config;
+    }
+}

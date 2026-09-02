@@ -1,0 +1,143 @@
+package com.codeaudit.code_audit_backend.analysis.worker;
+
+import com.codeaudit.code_audit_backend.analysis.AnalysisHandle;
+import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
+import com.codeaudit.code_audit_backend.analysis.AnalysisState;
+import com.codeaudit.code_audit_backend.analysis.AnalysisStatus;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+
+import java.util.Collections;
+
+@Component
+@RequiredArgsConstructor
+public class GoDeepWorkerClient {
+
+    private static final String RUNS_PATH = "/worker/v1/analysis-runs";
+    private final GoDeepWorkerProperties properties;
+    private volatile RestTemplate restTemplate;
+
+    public boolean remoteAvailable() {
+        return properties.remoteAvailable();
+    }
+
+    public AnalysisHandle submit(AnalysisRequest request) {
+        assertRemoteConfigured();
+        ResponseEntity<AnalysisHandle> response = restTemplate().exchange(
+                properties.normalizedEndpoint() + RUNS_PATH,
+                HttpMethod.POST,
+                new HttpEntity<AnalysisRequest>(request, headers()),
+                AnalysisHandle.class);
+        AnalysisHandle body = response.getBody();
+        if (body == null || !StringUtils.hasText(body.getAnalysisRunId())) {
+            throw new IllegalStateException("GO_DEEP Worker 未返回 analysisRunId");
+        }
+        return body;
+    }
+
+    public AnalysisStatus query(String analysisRunId) {
+        assertRemoteConfigured();
+        ResponseEntity<AnalysisStatus> response = restTemplate().exchange(
+                properties.normalizedEndpoint() + RUNS_PATH + "/" + analysisRunId,
+                HttpMethod.GET,
+                new HttpEntity<Void>(null, headers()),
+                AnalysisStatus.class);
+        return response.getBody();
+    }
+
+    public AnalysisResult collectBlocking(String analysisRunId) {
+        long deadline = System.currentTimeMillis()
+                + Math.max(1, properties.getPollTimeoutSeconds()) * 1000L;
+        while (System.currentTimeMillis() <= deadline) {
+            AnalysisStatus status = query(analysisRunId);
+            AnalysisState state = status != null ? status.getState() : null;
+            if (state == AnalysisState.COMPLETED) {
+                return collect(analysisRunId);
+            }
+            if (state == AnalysisState.FAILED
+                    || state == AnalysisState.CANCELLED
+                    || state == AnalysisState.TIMEOUT) {
+                String message = status != null && StringUtils.hasText(status.getMessage())
+                        ? status.getMessage() : "GO_DEEP Worker 分析失败: " + state;
+                throw new IllegalStateException(message);
+            }
+            sleepQuietly(Math.max(100, properties.getPollIntervalMillis()));
+        }
+        throw new IllegalStateException("GO_DEEP Worker 等待超时: " + analysisRunId);
+    }
+
+    public AnalysisResult collect(String analysisRunId) {
+        assertRemoteConfigured();
+        ResponseEntity<AnalysisResult> response = restTemplate().exchange(
+                properties.normalizedEndpoint() + RUNS_PATH + "/" + analysisRunId + "/result",
+                HttpMethod.GET,
+                new HttpEntity<Void>(null, headers()),
+                AnalysisResult.class);
+        AnalysisResult result = response.getBody();
+        if (result == null) {
+            throw new IllegalStateException("GO_DEEP Worker 未返回分析结果");
+        }
+        return result;
+    }
+
+    public void cancel(String analysisRunId) {
+        if (!remoteAvailable()) {
+            return;
+        }
+        restTemplate().exchange(
+                properties.normalizedEndpoint() + RUNS_PATH + "/" + analysisRunId + "/cancel",
+                HttpMethod.POST,
+                new HttpEntity<Void>(null, headers()),
+                Void.class);
+    }
+
+    private HttpHeaders headers() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        if (StringUtils.hasText(properties.getApiKey())) {
+            headers.set(properties.getAuthHeaderName(), properties.getApiKey());
+        }
+        return headers;
+    }
+
+    private RestTemplate restTemplate() {
+        RestTemplate current = restTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (restTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Math.max(100, properties.getConnectTimeoutMillis()));
+                factory.setReadTimeout(Math.max(1000, properties.getReadTimeoutMillis()));
+                restTemplate = new RestTemplate(factory);
+            }
+            return restTemplate;
+        }
+    }
+
+    private void assertRemoteConfigured() {
+        if (!remoteAvailable()) {
+            throw new IllegalStateException("GO_DEEP Worker 未启用或 endpoint 为空");
+        }
+    }
+
+    private void sleepQuietly(int millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("GO_DEEP Worker 等待被中断", e);
+        }
+    }
+}

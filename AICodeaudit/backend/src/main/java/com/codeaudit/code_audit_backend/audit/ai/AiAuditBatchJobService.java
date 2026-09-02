@@ -1,0 +1,177 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
+import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
+import com.codeaudit.code_audit_backend.service.AiAuditLogService;
+import com.codeaudit.code_audit_backend.utils.LogUtils;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@Service
+@Slf4j
+@RequiredArgsConstructor
+public class AiAuditBatchJobService {
+
+    private final AiAuditBatchJobRepository jobRepository;
+    private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
+    private final AiAuditLogService aiAuditLogService;
+
+    private final ConcurrentHashMap<Long, JobHitDefectAuditProgressReporter> activeReporters = new ConcurrentHashMap<>();
+
+    private final ExecutorService jobExecutor = new ThreadPoolExecutor(
+            1,
+            4,
+            60L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<Runnable>(32),
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
+
+    public Long createAndStart(Long projectId, boolean skipAudited, boolean force,
+                               int concurrency) {
+        AiAuditBatchJob job = new AiAuditBatchJob();
+        job.setProjectId(projectId);
+        job.setStatus(AiAuditBatchJob.JobStatus.pending);
+        JSONObject opts = new JSONObject();
+        opts.put("skipAudited", skipAudited);
+        opts.put("force", force);
+        opts.put("concurrency", concurrency);
+        job.setOptionsJson(opts.toJSONString());
+        job = jobRepository.save(job);
+
+        final Long jobId = job.getId();
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.BATCH_JOB_CREATED, AiAuditLogEventType.STATUS_RUNNING)
+                .operator(LogUtils.resolveUsername())
+                .projectId(projectId)
+                .jobId(jobId)
+                .scene("defect_audit")
+                .detail("skipAudited", skipAudited)
+                .detail("force", force)
+                .detail("concurrency", concurrency));
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        JobHitDefectAuditProgressReporter jobReporter =
+                new JobHitDefectAuditProgressReporter(jobId, jobRepository, cancelled);
+        activeReporters.put(jobId, jobReporter);
+
+        HitDefectAuditOptions options = HitDefectAuditOptions.builder()
+                .projectId(projectId)
+                .scene("defect_audit")
+                .skipAudited(skipAudited)
+                .force(force)
+                .concurrency(concurrency)
+                .cancelFlag(cancelled)
+                .build();
+
+        jobExecutor.submit(() -> {
+            try {
+                hitDefectAuditOrchestrator.auditBatch(options, jobReporter);
+            } catch (Exception e) {
+                log.error("AI batch job failed jobId={}: {}", jobId, e.getMessage(), e);
+                jobReporter.onError(e.getMessage());
+            } finally {
+                activeReporters.remove(jobId);
+            }
+        });
+
+        return jobId;
+    }
+
+    public Map<String, Object> getJobStatus(Long jobId) {
+        AiAuditBatchJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
+        Map<String, Object> m = new HashMap<>();
+        m.put("jobId", job.getId());
+        m.put("projectId", job.getProjectId());
+        m.put("status", job.getStatus() != null ? job.getStatus().name() : null);
+        m.put("progressPercent", job.getProgressPercent());
+        m.put("totalCount", job.getTotalCount());
+        m.put("processedCount", job.getProcessedCount());
+        m.put("skippedCount", job.getSkippedCount());
+        m.put("failedCount", job.getFailedCount());
+        m.put("chainNodesProcessed", job.getChainNodesProcessed());
+        m.put("cancelRequested", job.getCancelRequested());
+        m.put("errorMessage", job.getErrorMessage());
+        m.put("resultSummary", job.getResultSummary());
+        m.put("updatedAt", job.getUpdatedAt());
+        return m;
+    }
+
+    public void requestCancel(Long jobId) {
+        AiAuditBatchJob job = jobRepository.findById(jobId).orElse(null);
+        jobRepository.findById(jobId).ifPresent(j -> {
+            j.setCancelRequested(true);
+            jobRepository.save(j);
+        });
+        JobHitDefectAuditProgressReporter reporter = activeReporters.get(jobId);
+        if (reporter != null) {
+            reporter.requestCancel();
+        }
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.BATCH_JOB_CANCELLED, AiAuditLogEventType.STATUS_CANCELLED)
+                .operator(LogUtils.resolveUsername())
+                .projectId(job != null ? job.getProjectId() : null)
+                .jobId(jobId)
+                .scene("defect_audit"));
+    }
+
+    public void subscribeProgress(Long jobId, SseEmitter emitter, AtomicBoolean cancelled) throws Exception {
+        AiAuditBatchJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new IllegalArgumentException("job not found: " + jobId));
+
+        if (job.getStatus() == AiAuditBatchJob.JobStatus.success
+                || job.getStatus() == AiAuditBatchJob.JobStatus.failed
+                || job.getStatus() == AiAuditBatchJob.JobStatus.cancelled) {
+            Map<String, Object> snapshot = getJobStatus(jobId);
+            emitter.send(SseEmitter.event().name("job_snapshot").data(snapshot));
+            if (job.getResultSummary() != null) {
+                emitter.send(SseEmitter.event().name("audit_done").data(JSON.parseObject(job.getResultSummary())));
+            }
+            emitter.complete();
+            return;
+        }
+
+        JobHitDefectAuditProgressReporter jobReporter = activeReporters.get(jobId);
+        if (jobReporter == null) {
+            Map<String, Object> snapshot = getJobStatus(jobId);
+            emitter.send(SseEmitter.event().name("job_snapshot").data(snapshot));
+            emitter.send(SseEmitter.event().name("error").data(
+                    java.util.Collections.singletonMap("error", "任务未在运行，请轮询 GET /hit-defects/jobs/" + jobId)));
+            emitter.complete();
+            return;
+        }
+
+        SseHitDefectAuditProgressReporter sseReporter =
+                new SseHitDefectAuditProgressReporter(emitter, cancelled);
+        jobReporter.addDelegate(sseReporter);
+
+        while (!cancelled.get() && !isTerminal(jobId)) {
+            Thread.sleep(1500);
+            if (cancelled.get()) {
+                requestCancel(jobId);
+                break;
+            }
+        }
+    }
+
+    private boolean isTerminal(Long jobId) {
+        return jobRepository.findById(jobId)
+                .map(j -> j.getStatus() == AiAuditBatchJob.JobStatus.success
+                        || j.getStatus() == AiAuditBatchJob.JobStatus.failed
+                        || j.getStatus() == AiAuditBatchJob.JobStatus.cancelled)
+                .orElse(true);
+    }
+}

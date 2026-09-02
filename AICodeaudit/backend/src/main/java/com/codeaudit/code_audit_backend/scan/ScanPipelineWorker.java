@@ -1,0 +1,1172 @@
+package com.codeaudit.code_audit_backend.scan;
+
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
+import com.codeaudit.code_audit_backend.analysis.AnalysisRunService;
+import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngine;
+import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngineRegistry;
+import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
+import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
+import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
+import com.codeaudit.code_audit_backend.component.ComponentPersistenceService;
+import com.codeaudit.code_audit_backend.component.ComponentScanEngine;
+import com.codeaudit.code_audit_backend.component.ComponentScanResult;
+import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+import com.codeaudit.code_audit_backend.finding.FindingMergeResult;
+import com.codeaudit.code_audit_backend.finding.FindingMergeCompleteness;
+import com.codeaudit.code_audit_backend.finding.FindingMergeService;
+import com.codeaudit.code_audit_backend.finding.FindingRegistryProperties;
+import com.codeaudit.code_audit_backend.integration.vulnops.VulnOpsFindingSyncService;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlanner;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanResultMerger;
+import com.codeaudit.code_audit_backend.scan.incremental.ProjectScanModeService;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
+import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeVersionService;
+import com.codeaudit.code_audit_backend.model.ProjectConfig;
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
+import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectComponentRepository;
+import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.license.LicenseGuard;
+import com.codeaudit.code_audit_backend.entity.FileInfo;
+import com.codeaudit.code_audit_backend.service.FileInfoService;
+import com.codeaudit.code_audit_backend.service.ProjectService;
+import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * 统一扫描流水线：PREPARE → PARSE_CALLGRAPH? → SAST_SCAN → COMPONENT_SCAN → PERSIST。
+ */
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class ScanPipelineWorker {
+
+    private final ProjectService projectService;
+    private final SastRuleNeo4jEngine sastRuleNeo4jEngine;
+    private final StaticAnalysisEngineRegistry staticAnalysisEngineRegistry;
+    private final AnalysisRunService analysisRunService;
+    private final CallGraphParseService callGraphParseService;
+    private final FileInfoService fileInfoService;
+    private final LicenseGuard licenseGuard;
+    private final ComponentScanEngine componentScanEngine;
+    private final ComponentPersistenceService componentPersistenceService;
+    private final ProjectConfigRepository projectConfigRepository;
+    private final CallGraphCacheService callGraphCacheService;
+    private final FindingRegistryProperties findingRegistryProperties;
+    private final FindingMergeService findingMergeService;
+    private final IncrementalScanPlanner incrementalScanPlanner;
+    private final IncrementalScanResultMerger incrementalScanResultMerger;
+    private final ProjectScanModeService projectScanModeService;
+    private final VulnOpsFindingSyncService vulnOpsFindingSyncService;
+    private final ArtifactSimpleDetectorScanService artifactSimpleDetectorScanService;
+    private final ArtifactFindingCallGraphResolver artifactFindingCallGraphResolver;
+    private final TaintTrackingCoordinator taintTrackingCoordinator;
+    private final VulnerabilityService vulnerabilityService;
+    private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
+    private final ScanResourceGovernor scanResourceGovernor;
+    private final ScanStageExecutorService scanStageExecutorService;
+    private final ProjectGraphMutationGuard projectGraphMutationGuard;
+    private final JavaDeepWorkerProperties javaDeepWorkerProperties;
+    private final CallGraphRuntimeConfig callGraphRuntimeConfig;
+    private final ScanScopeVersionService scanScopeVersionService;
+    private final VulnerabilityRepository vulnerabilityRepository;
+    private final ProjectComponentRepository projectComponentRepository;
+    private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
+
+    /** 附加 SQL 注入结果在污点引擎中的合成 ruleId（与内置 SAST 规则 ID 空间隔离）。 */
+    private static final Long ARTIFACT_SQL_TAINT_RULE_ID = -1001L;
+
+    @Value("${scan.component.stage-timeout-seconds:300}")
+    private int componentScanStageTimeoutSeconds;
+
+    @Value("${scan.artifact-detector.stage-timeout-seconds:180}")
+    private int artifactDetectorStageTimeoutSeconds;
+
+    public ScanPipelineResult run(ScanExecutionContext ctx) throws Exception {
+        try (ProjectGraphMutationGuard.Lease ignored =
+                     projectGraphMutationGuard.acquireProject(ctx.getProjectId())) {
+            return runLocked(ctx);
+        }
+    }
+
+    private ScanPipelineResult runLocked(ScanExecutionContext ctx) throws Exception {
+        licenseGuard.requireValid();
+        ScanProgressReporter reporter = ctx.getProgressReporter();
+
+        reporter.update(2, ScanStage.PREPARE, "校验项目配置...");
+        reporter.checkCancelled();
+
+        String artifactFilename = resolveArtifactFilename(ctx);
+        Path artifactPath = resolveTaskArtifactPath(ctx, artifactFilename);
+        if (artifactPath == null) {
+            throw new IllegalStateException("上传制品不存在或已被删除: " + artifactFilename);
+        }
+
+        assertTaskArtifactIntegrity(ctx, artifactPath, artifactFilename);
+        resetTaskSnapshots(ctx);
+
+        ScanOptions scanOptions = ctx.getScanOptions();
+        if (scanScopeVersionService != null) {
+            scanScopeVersionService.capture(ctx.getEngine(), ctx.getLanguage(), scanOptions);
+        }
+        IncrementalScanPlan incrementalPlan = incrementalScanPlanner.plan(
+                ctx.getProjectId(), ctx.getTaskId(), artifactPath, scanOptions, ctx.getTriggerSource());
+        // 运行时语义可能在任务入队后变化，不能继续信任创建任务时的快照。
+        ScanScopeSnapshot scanScopeSnapshot = ScanScopeSnapshot.from(
+                ctx.getEngine(),
+                scanOptions,
+                callGraphRuntimeConfig.resolvedUnpackMaxDepth());
+        final ScanExecutionContext executionCtx = ctx.toBuilder()
+                .incrementalScanPlan(incrementalPlan)
+                .scanScopeSnapshot(scanScopeSnapshot)
+                .build();
+        log.info("[ScanPipeline] 增量规划 projectId={} taskId={} mode={} reason={} changedFiles={}",
+                executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan.getMode(),
+                incrementalPlan.getReason(), incrementalPlan.safeChangedFiles().size());
+
+        if (shouldForceCallGraphRebuild(executionCtx.isOverwrite())) {
+            reporter.update(3, ScanStage.PREPARE, "覆盖扫描清理旧漏洞快照、组件快照与图数据...");
+            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
+            componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
+            sastRuleNeo4jEngine.prepareProjectRescan(executionCtx.getProjectId());
+            callGraphCacheService.invalidateCallGraph(executionCtx.getProjectId());
+            incrementalPlan = IncrementalScanPlan.fullScan("overwrite=true 强制全量");
+        } else if (incrementalPlan.isFullScan()) {
+            reporter.update(3, ScanStage.PREPARE, "全量扫描清理旧漏洞与组件快照，保留可复用调用图...");
+            sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
+            componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
+        }
+
+        reporter.update(5, ScanStage.PREPARE, "准备完成");
+        reporter.checkCancelled();
+
+        Map<Long, List<Map<String, Object>>> result = new java.util.HashMap<Long, List<Map<String, Object>>>();
+        AnalysisResult analysisResult = null;
+        List<AnalysisWarning> pipelineWarnings = new ArrayList<AnalysisWarning>();
+        boolean sastResultComplete = false;
+
+        if (incrementalPlan.isIdenticalReplay()) {
+            reporter.update(80, ScanStage.SAST_SCAN, "制品与基线一致，复用扫描结果...");
+            incrementalScanResultMerger.mergeBaselineResults(
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
+            sastResultComplete = true;
+        } else {
+            boolean needCallGraph = shouldParseCallGraph(executionCtx);
+            if (needCallGraph) {
+                String contentSha256 = resolveContentSha256(executionCtx);
+                if (incrementalPlan.isIncremental()) {
+                    callGraphCacheService.invalidateCallGraph(executionCtx.getProjectId());
+                    reporter.update(6, ScanStage.PARSE_CALLGRAPH, "增量更新调用图（变更文件）...");
+                    CallGraphProgressListener listener = new CallGraphProgressListener() {
+                        @Override
+                        public void onProgress(double parsePhasePercent, String message) {
+                            reporter.update(mapCallGraphProgress(parsePhasePercent), ScanStage.PARSE_CALLGRAPH, message);
+                        }
+                    };
+                    CallGraphParseStats incrementalStats;
+                    try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                            ScanResourceGovernor.Stage.CALL_GRAPH, executionCtx.getProjectId(), executionCtx.getTaskId())) {
+                        incrementalStats = callGraphParseService.parseCallGraphIncremental(
+                                executionCtx.getProjectId(), artifactFilename, incrementalPlan, listener,
+                                executionCtx.getScanOptions());
+                    }
+                    reportCallGraphParseStats(executionCtx, incrementalStats, "增量");
+                    recordCallGraphIntegrity(executionCtx, incrementalStats, pipelineWarnings);
+                    recordCallGraphBaseline(executionCtx, contentSha256, incrementalStats);
+                    reporter.update(45, ScanStage.PARSE_CALLGRAPH, buildCallGraphCompleteMessage(incrementalStats));
+                } else if (!shouldForceCallGraphRebuild(executionCtx.isOverwrite())
+                        && callGraphCacheService.canReuseCallGraph(
+                        executionCtx.getProjectId(), contentSha256, executionCtx.getScanOptions())) {
+                    reporter.update(45, ScanStage.SAST_SCAN, "制品未变化，复用已有调用图，开始 SAST...");
+                    log.info("[ScanPipeline] PARSE_CALLGRAPH 跳过重建 projectId={} taskId={} sha256={}",
+                            executionCtx.getProjectId(), executionCtx.getTaskId(), contentSha256);
+                } else {
+                    callGraphCacheService.invalidateCallGraph(executionCtx.getProjectId());
+                    reporter.update(6, ScanStage.PARSE_CALLGRAPH, "开始构建调用图...");
+                    log.info("[ScanPipeline] PARSE_CALLGRAPH 开始 projectId={} taskId={} artifact={}",
+                            executionCtx.getProjectId(), executionCtx.getTaskId(), artifactFilename);
+                    CallGraphProgressListener listener = new CallGraphProgressListener() {
+                        @Override
+                        public void onProgress(double parsePhasePercent, String message) {
+                            reporter.update(mapCallGraphProgress(parsePhasePercent), ScanStage.PARSE_CALLGRAPH, message);
+                        }
+                    };
+                    CallGraphParseStats fullStats;
+                    try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                            ScanResourceGovernor.Stage.CALL_GRAPH, executionCtx.getProjectId(), executionCtx.getTaskId())) {
+                        fullStats = callGraphParseService.parseCallGraph(
+                                executionCtx.getProjectId(), artifactFilename, listener,
+                                executionCtx.getScanOptions());
+                    }
+                    reportCallGraphParseStats(executionCtx, fullStats, "全量");
+                    recordCallGraphIntegrity(executionCtx, fullStats, pipelineWarnings);
+                    recordCallGraphBaseline(executionCtx, contentSha256, fullStats);
+                    reporter.update(45, ScanStage.PARSE_CALLGRAPH, buildCallGraphCompleteMessage(fullStats));
+                    log.info("[ScanPipeline] PARSE_CALLGRAPH 完成 projectId={} taskId={} {}",
+                            executionCtx.getProjectId(), executionCtx.getTaskId(), fullStats.toLogLine());
+                }
+                reporter.checkCancelled();
+            } else {
+                log.info("[ScanPipeline] PARSE_CALLGRAPH 跳过 projectId={} taskId={} engine={} skipCallGraph={}",
+                        executionCtx.getProjectId(), executionCtx.getTaskId(),
+                        executionCtx.getEngine(), executionCtx.isSkipCallGraph());
+            }
+
+            reporter.update(46, ScanStage.SAST_SCAN, "开始 SAST 扫描...");
+            log.info("[ScanPipeline] SAST_SCAN 开始 projectId={} taskId={} engine={} incremental={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(),
+                    executionCtx.getEngine(), incrementalPlan.isIncremental());
+            StaticAnalysisEngine analysisEngine = staticAnalysisEngineRegistry.resolve(executionCtx.getEngine());
+            AnalysisRequest analysisRequest = AnalysisRequest.fromScanContext(executionCtx, incrementalPlan);
+            if (analysisEngine.capabilities().isRequiresSastPermit()) {
+                try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                        ScanResourceGovernor.Stage.SAST, executionCtx.getProjectId(), executionCtx.getTaskId())) {
+                    analysisResult = executeAnalysisEngine(analysisEngine, analysisRequest);
+                }
+            } else {
+                analysisResult = executeAnalysisEngine(analysisEngine, analysisRequest);
+            }
+            result = analysisResult.getLegacyRuleResults();
+            if (analysisEngine.capabilities().isLegacyNeo4jTaint()) {
+                ArtifactDetectorStageResult detectorResult = persistArtifactDetectorFindings(
+                        executionCtx, artifactPath, incrementalPlan);
+                pipelineWarnings.addAll(detectorResult.warnings);
+                mergeArtifactDetectorMetrics(analysisResult, detectorResult);
+            }
+            sastResultComplete = analysisResult.getCompleteness() != AnalysisCompleteness.PARTIAL
+                    && analysisResult.getCompleteness() != AnalysisCompleteness.FAILED
+                    && pipelineWarnings.isEmpty();
+            if (incrementalPlan.isIncremental()) {
+                reporter.update(80, ScanStage.SAST_SCAN, "合并增量基线结果...");
+                long mergeStart = System.currentTimeMillis();
+                incrementalScanResultMerger.mergeBaselineResults(
+                        executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
+                log.info("[ScanPipeline] 增量基线合并完成 projectId={} taskId={} elapsedMs={}",
+                        executionCtx.getProjectId(), executionCtx.getTaskId(),
+                        System.currentTimeMillis() - mergeStart);
+            }
+            log.info("[ScanPipeline] SAST_SCAN 完成 projectId={} taskId={} ruleGroups={} candidateVulns={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(),
+                    result != null ? result.size() : 0,
+                    countCandidateVulns(result));
+            reporter.checkCancelled();
+        }
+
+        ComponentScanResult componentScanResult = null;
+        if (isComponentScanEnabled(executionCtx) && !incrementalPlan.shouldSkipComponentScan()) {
+            try {
+                componentScanResult = runComponentScanWithTimeout(executionCtx, artifactPath);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            } catch (Exception componentEx) {
+                log.warn("Component scan failed taskId={} projectId={}: {}",
+                        executionCtx.getTaskId(), executionCtx.getProjectId(), componentEx.getMessage());
+                componentScanResult = ComponentScanResult.failed(componentEx.getMessage());
+            }
+            reporter.checkCancelled();
+        } else {
+            log.info("[ScanPipeline] COMPONENT_SCAN 跳过 projectId={} taskId={} reason={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan.getReason());
+        }
+
+        if (shouldClearTaskComponentSnapshots(executionCtx, incrementalPlan, componentScanResult)) {
+            componentPersistenceService.deleteByAuditTaskId(executionCtx.getTaskId());
+            log.info("[ScanPipeline] 已清除本任务组件快照 projectId={} taskId={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId());
+        }
+
+        reporter.update(94, ScanStage.PERSIST, "汇总扫描结果...");
+        projectService.updateProjectAuditCompleted(executionCtx.getProjectId(), true);
+
+        FindingMergeResult mergeResult = null;
+        if (findingRegistryProperties.isRegistryEnabled() && findingRegistryProperties.isMergeOnPersist()) {
+            reporter.update(96, ScanStage.PERSIST, "合并漏洞台账...");
+            boolean scaResultComplete = isScaResultComplete(
+                    executionCtx, incrementalPlan, componentScanResult);
+            mergeResult = findingMergeService.mergeTask(
+                    executionCtx.getProjectId(),
+                    executionCtx.getTaskId(),
+                    new FindingMergeCompleteness(sastResultComplete, scaResultComplete));
+            reporter.update(98, ScanStage.PERSIST, "漏洞台账合并完成...");
+            vulnOpsFindingSyncService.syncProjectIfEnabled(executionCtx.getProjectId(), executionCtx.getTaskId());
+        }
+
+        ScanResultSnapshot resultSnapshot = buildResultSnapshot(
+                executionCtx, incrementalPlan, componentScanResult, result);
+        if (analysisResult != null) {
+            if (!pipelineWarnings.isEmpty()) {
+                mergePipelineWarnings(analysisResult, pipelineWarnings);
+            }
+            analysisRunService.complete(analysisResult);
+        }
+        ScanPipelineResult pipelineResult = ScanPipelineResult.fromCombined(
+                executionCtx,
+                result,
+                componentScanResult,
+                mergeResult,
+                incrementalPlan,
+                resultSnapshot,
+                analysisResult,
+                analysisResult == null ? pipelineWarnings : Collections.<AnalysisWarning>emptyList());
+        projectScanModeService.onScanSucceeded(executionCtx.getProjectId());
+        reporter.update(100, ScanStage.COMPLETED, "扫描完成");
+        log.info("Scan pipeline completed taskId={} projectId={} ruleGroups={} vulns={} components={} componentVulns={}",
+                executionCtx.getTaskId(), executionCtx.getProjectId(), pipelineResult.getRuleGroupCount(),
+                pipelineResult.getTotalVulnerabilities(),
+                componentScanResult != null ? componentScanResult.getTotalComponents() : 0,
+                componentScanResult != null ? componentScanResult.getTotalComponentVulns() : 0);
+        return pipelineResult;
+    }
+
+    static boolean isReusableCallGraphBaseline(CallGraphParseStats stats) {
+        return stats != null && stats.isComplete();
+    }
+
+    static boolean shouldForceCallGraphRebuild(boolean overwrite) {
+        return overwrite;
+    }
+
+    private ScanResultSnapshot buildResultSnapshot(ScanExecutionContext ctx,
+                                                   IncrementalScanPlan incrementalPlan,
+                                                   ComponentScanResult componentScanResult,
+                                                   Map<Long, List<Map<String, Object>>> result) {
+        int engineRuleGroupCount = result != null ? result.size() : 0;
+        int engineFindingCount = countCandidateVulns(result);
+        long storedSastCount = ctx != null && ctx.getTaskId() != null
+                ? vulnerabilityRepository.countByAuditTaskId(ctx.getTaskId())
+                : 0L;
+        long storedComponentCount = ctx != null && ctx.getTaskId() != null
+                ? projectComponentRepository.countByAuditTaskId(ctx.getTaskId())
+                : 0L;
+        long storedComponentVulnerabilityCount = ctx != null && ctx.getTaskId() != null
+                ? componentVulnerabilityRepository.countByAuditTaskId(ctx.getTaskId())
+                : 0L;
+        return ScanResultSnapshot.from(
+                ctx,
+                incrementalPlan,
+                componentScanResult,
+                engineRuleGroupCount,
+                engineFindingCount,
+                storedSastCount,
+                storedComponentCount,
+                storedComponentVulnerabilityCount);
+    }
+
+    private void resetTaskSnapshots(ScanExecutionContext ctx) {
+        if (ctx == null || ctx.getTaskId() == null) {
+            return;
+        }
+        vulnerabilityService.deleteByAuditTaskId(ctx.getTaskId());
+        componentPersistenceService.deleteByAuditTaskId(ctx.getTaskId());
+        log.info("[ScanPipeline] 已重置任务结果快照 projectId={} taskId={} engine={}",
+                ctx.getProjectId(), ctx.getTaskId(), ctx.getEngine());
+    }
+
+    private AnalysisResult executeAnalysisEngine(StaticAnalysisEngine engine,
+                                                 AnalysisRequest request) throws IOException {
+        com.codeaudit.code_audit_backend.analysis.AnalysisHandle handle = engine.submit(request);
+        return engine.collect(handle.getAnalysisRunId());
+    }
+
+    private boolean shouldClearTaskComponentSnapshots(ScanExecutionContext ctx,
+                                                      IncrementalScanPlan incrementalPlan,
+                                                      ComponentScanResult componentScanResult) {
+        if (!isComponentScanEnabled(ctx)) {
+            return true;
+        }
+        if (incrementalPlan != null && incrementalPlan.shouldSkipComponentScan()) {
+            return false;
+        }
+        if (componentScanResult == null) {
+            return false;
+        }
+        return ComponentScanResult.STATUS_SKIPPED.equals(componentScanResult.getStatus())
+                || ComponentScanResult.STATUS_FAILED.equals(componentScanResult.getStatus());
+    }
+
+    private boolean isScaResultComplete(ScanExecutionContext ctx,
+                                        IncrementalScanPlan incrementalPlan,
+                                        ComponentScanResult componentScanResult) {
+        if (!isComponentScanEnabled(ctx)) {
+            return false;
+        }
+        if (incrementalPlan != null && incrementalPlan.shouldSkipComponentScan()) {
+            return true;
+        }
+        return componentScanResult != null
+                && ComponentScanResult.STATUS_SUCCESS.equals(componentScanResult.getStatus());
+    }
+
+    private boolean isComponentScanEnabled(ScanExecutionContext ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        ScanOptions scanOptions = ctx.getScanOptions();
+        if (scanOptions != null && scanOptions.getScanComponentVulnerabilities() != null) {
+            return Boolean.TRUE.equals(scanOptions.getScanComponentVulnerabilities());
+        }
+        Long projectId = ctx.getProjectId();
+        if (projectId == null) {
+            return false;
+        }
+        ProjectConfig projectConfig = projectConfigRepository.findByProjectId(projectId);
+        return projectConfig != null && Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities());
+    }
+
+    private ComponentScanResult runComponentScanWithTimeout(final ScanExecutionContext ctx,
+                                                           final Path artifactPath) throws Exception {
+        final int timeoutSeconds = normalizeComponentScanStageTimeoutSeconds();
+        final Future<ComponentScanResult> future;
+        try {
+            future = scanStageExecutorService.submit(
+                    ScanStageExecutorService.Stage.COMPONENT,
+                    () -> {
+                        try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                                ScanResourceGovernor.Stage.COMPONENT, ctx.getProjectId(), ctx.getTaskId())) {
+                            return componentScanEngine.scan(ctx, artifactPath);
+                        } catch (ScanResourceBusyException busy) {
+                            log.warn("Component scan resource busy taskId={} projectId={}: {}",
+                                    ctx.getTaskId(), ctx.getProjectId(), busy.getMessage());
+                            return ComponentScanResult.failed(
+                                    "SCA 阶段资源繁忙，已跳过组件扫描以保留 SAST 结果");
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            log.warn("Component scan coordinator saturated taskId={} projectId={}: {}",
+                    ctx.getTaskId(), ctx.getProjectId(), rejected.getMessage());
+            return ComponentScanResult.failed("SCA 阶段队列繁忙，已跳过组件扫描以保留 SAST 结果");
+        }
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            scanStageExecutorService.cancel(
+                    ScanStageExecutorService.Stage.COMPONENT, future, true);
+            String message = "SCA 阶段超时（" + timeoutSeconds + "s），已跳过组件扫描以保留 SAST 结果";
+            log.warn("Component scan timeout taskId={} projectId={} timeoutSeconds={}",
+                    ctx.getTaskId(), ctx.getProjectId(), timeoutSeconds);
+            return ComponentScanResult.failed(message);
+        }
+    }
+
+    private int normalizeComponentScanStageTimeoutSeconds() {
+        if (componentScanStageTimeoutSeconds < 30) {
+            return 30;
+        }
+        return Math.min(componentScanStageTimeoutSeconds, 1800);
+    }
+
+    private boolean shouldParseCallGraph(ScanExecutionContext ctx) {
+        if (ctx.isSkipCallGraph()) {
+            return false;
+        }
+        if (LanguageCodes.isGo(ctx.getLanguage())) {
+            return false;
+        }
+        if (ctx.isCodeQlEngine()) {
+            return false;
+        }
+        if (ctx.isJavaDeepEngine()) {
+            return !javaDeepWorkerProperties.remoteAvailable() || javaDeepWorkerProperties.isFallbackToCompat();
+        }
+        return ctx.isBuiltinEngine();
+    }
+
+    private String resolveArtifactFilename(ScanExecutionContext ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        if (StringUtils.hasText(ctx.getArtifactFilename())) {
+            return ctx.getArtifactFilename().trim().replace('\\', '/');
+        }
+        if (StringUtils.hasText(ctx.getArtifactPath())) {
+            return Paths.get(ctx.getArtifactPath()).getFileName().toString();
+        }
+        if (StringUtils.hasText(ctx.getFileUuid())) {
+            String fileUuid = ctx.getFileUuid().trim();
+            if (fileUuid.contains(".") || fileUuid.contains("/")) {
+                return fileUuid.replace('\\', '/');
+            }
+            return fileUuid + ".zip";
+        }
+        return null;
+    }
+
+    private Path resolveTaskArtifactPath(ScanExecutionContext ctx, String artifactFilename) {
+        if (ctx != null && StringUtils.hasText(ctx.getArtifactPath())) {
+            Path path = Paths.get(ctx.getArtifactPath()).normalize();
+            if (Files.exists(path) && (Files.isRegularFile(path) || Files.isDirectory(path))) {
+                return path;
+            }
+            log.warn("[ScanPipeline] 任务制品快照路径不可用，尝试按文件名回退 taskId={} path={}",
+                    ctx.getTaskId(), path);
+        }
+        return callGraphParseService.resolveUploadedArtifactPath(artifactFilename);
+    }
+
+    private void assertTaskArtifactIntegrity(ScanExecutionContext ctx, Path artifactPath, String artifactFilename) {
+        if (artifactPath == null || !Files.exists(artifactPath)) {
+            throw new IllegalStateException("制品不存在: " + artifactPath);
+        }
+        if (ctx != null && (StringUtils.hasText(ctx.getArtifactSha256()) || ctx.getArtifactSize() != null)) {
+            FileInfo snapshot = new FileInfo();
+            snapshot.setFileUuid(StringUtils.hasText(ctx.getFileUuid())
+                    ? ctx.getFileUuid()
+                    : uploadArtifactIntegrityService.fileUuidFromFilename(artifactFilename));
+            snapshot.setFilePath(artifactPath.toString());
+            snapshot.setContentSha256(ctx.getArtifactSha256());
+            snapshot.setFileSize(ctx.getArtifactSize());
+            uploadArtifactIntegrityService.assertIntact(artifactPath, snapshot);
+            return;
+        }
+        callGraphParseService.assertArtifactIntegrity(
+                artifactPath,
+                artifactFilename,
+                ctx != null ? ctx.getProjectId() : null);
+    }
+
+    private String resolveContentSha256(ScanExecutionContext ctx) {
+        if (ctx != null && StringUtils.hasText(ctx.getArtifactSha256())) {
+            return ctx.getArtifactSha256().trim().toLowerCase();
+        }
+        if (ctx != null && StringUtils.hasText(ctx.getFileUuid())) {
+            Optional<FileInfo> byUuid = fileInfoService.getFileInfoByUuid(
+                    uploadArtifactIntegrityService.fileUuidFromFilename(ctx.getFileUuid()));
+            if (byUuid != null && byUuid.isPresent()
+                    && StringUtils.hasText(byUuid.get().getContentSha256())) {
+                return byUuid.get().getContentSha256().trim().toLowerCase();
+            }
+        }
+        return null;
+    }
+
+    private static int countCandidateVulns(Map<Long, List<Map<String, Object>>> result) {
+        if (result == null || result.isEmpty()) {
+            return 0;
+        }
+        int total = 0;
+        for (List<Map<String, Object>> group : result.values()) {
+            if (group != null) {
+                total += group.size();
+            }
+        }
+        return total;
+    }
+
+    /** 解析 0–85% → 6–38%；写库 85–100% → 38–45% */
+    static int mapCallGraphProgress(double parsePhasePercent) {
+        if (parsePhasePercent <= 85.0) {
+            return 6 + (int) Math.round(parsePhasePercent / 85.0 * 32.0);
+        }
+        double writePct = (parsePhasePercent - 85.0) / 15.0;
+        return Math.min(45, 38 + (int) Math.round(writePct * 7.0));
+    }
+
+    private void reportCallGraphParseStats(ScanExecutionContext ctx,
+                                         CallGraphParseStats stats,
+                                         String modeLabel) {
+        if (stats == null) {
+            return;
+        }
+        log.info("[ScanPipeline] 调用图{}解析统计 projectId={} taskId={} {}",
+                modeLabel, ctx.getProjectId(), ctx.getTaskId(), stats.toLogLine());
+        if (stats.hasQualityWarning()) {
+            log.warn("[ScanPipeline] 调用图质量告警 projectId={} taskId={} {}",
+                    ctx.getProjectId(), ctx.getTaskId(), stats.toLogLine());
+        }
+    }
+
+    private void recordCallGraphIntegrity(ScanExecutionContext ctx,
+                                          CallGraphParseStats stats,
+                                          List<AnalysisWarning> warnings) {
+        if (stats != null && stats.isComplete()) {
+            return;
+        }
+        Map<String, Object> details = new LinkedHashMap<String, Object>();
+        if (stats != null) {
+            details.put("strategy", stats.getStrategy());
+            details.put("algorithm", stats.getAlgorithm());
+            details.put("totalFiles", stats.getTotalFiles());
+            details.put("successFiles", stats.getSuccessFiles());
+            details.put("failedFiles", stats.getFailedFiles());
+            details.put("sampleFailedEntries", sampleEntries(stats.getFailedEntries(), 20));
+        }
+        warnings.add(AnalysisWarning.builder()
+                .code("CALL_GRAPH_INCOMPLETE")
+                .message(stats == null
+                        ? "调用图解析未返回统计，本次结果不可作为复用基线"
+                        : "调用图存在 " + stats.getFailedFiles() + " 个失败文件，本次结果不可作为复用基线")
+                .stage(ScanStage.PARSE_CALLGRAPH.name())
+                .severity("ERROR")
+                .count(stats != null ? Math.max(1, stats.getFailedFiles()) : 1)
+                .details(details)
+                .build());
+    }
+
+    private void recordCallGraphBaseline(ScanExecutionContext ctx,
+                                         String contentSha256,
+                                         CallGraphParseStats stats) {
+        boolean reusable = isReusableCallGraphBaseline(stats);
+        boolean recorded = callGraphCacheService.markCallGraphBuiltIfComplete(
+                ctx.getProjectId(), contentSha256, stats, ctx.getScanOptions());
+        if (reusable && recorded) {
+            log.info("[ScanPipeline] 调用图已进入复用基线 projectId={} taskId={}",
+                    ctx.getProjectId(), ctx.getTaskId());
+            return;
+        }
+        if (!reusable) {
+            log.warn("[ScanPipeline] 调用图结果不完整，调用图不进入复用基线 projectId={} taskId={}",
+                    ctx.getProjectId(), ctx.getTaskId());
+        } else {
+            log.error("[ScanPipeline] 调用图完整但复用基线保存失败 projectId={} taskId={}",
+                    ctx.getProjectId(), ctx.getTaskId());
+        }
+    }
+
+    private void mergePipelineWarnings(AnalysisResult analysisResult,
+                                       List<AnalysisWarning> pipelineWarnings) {
+        List<AnalysisWarning> merged = new ArrayList<AnalysisWarning>();
+        if (analysisResult.getWarnings() != null) {
+            merged.addAll(analysisResult.getWarnings());
+        }
+        merged.addAll(pipelineWarnings);
+        analysisResult.setWarnings(merged);
+        if (analysisResult.getCompleteness() != AnalysisCompleteness.FAILED) {
+            analysisResult.setCompleteness(AnalysisCompleteness.PARTIAL);
+        }
+        if (!StringUtils.hasText(analysisResult.getDegradedReason()) && !pipelineWarnings.isEmpty()) {
+            analysisResult.setDegradedReason(pipelineWarnings.get(0).getMessage());
+        }
+        if (analysisResult.getMetrics() == null) {
+            analysisResult.setMetrics(com.codeaudit.code_audit_backend.analysis.AnalysisMetrics.builder().build());
+        }
+        for (AnalysisWarning warning : pipelineWarnings) {
+            if (warning == null) {
+                continue;
+            }
+            int count = warning.getCount() != null ? Math.max(1, warning.getCount()) : 1;
+            if ("CALL_GRAPH_INCOMPLETE".equals(warning.getCode())) {
+                analysisResult.getMetrics().setFailedFileCount(
+                        analysisResult.getMetrics().getFailedFileCount() + count);
+            } else if ("ARTIFACT_DETECTOR_TIMEOUT".equals(warning.getCode())) {
+                analysisResult.getMetrics().setTimedOutStageCount(
+                        analysisResult.getMetrics().getTimedOutStageCount() + 1);
+            } else if ("ARTIFACT_DETECTOR_OOM".equals(warning.getCode())
+                    || "ARTIFACT_DETECTOR_MEMORY_PRESSURE".equals(warning.getCode())) {
+                analysisResult.getMetrics().setTimedOutStageCount(
+                        analysisResult.getMetrics().getTimedOutStageCount() + 1);
+            } else if ("ARTIFACT_FINDING_PERSIST_FAILED".equals(warning.getCode())) {
+                analysisResult.getMetrics().setPersistenceFailureCount(
+                        analysisResult.getMetrics().getPersistenceFailureCount() + count);
+            }
+        }
+    }
+
+    private void mergeArtifactDetectorMetrics(AnalysisResult analysisResult,
+                                              ArtifactDetectorStageResult detectorResult) {
+        if (analysisResult == null || detectorResult == null) {
+            return;
+        }
+        if (analysisResult.getMetrics() == null) {
+            analysisResult.setMetrics(com.codeaudit.code_audit_backend.analysis.AnalysisMetrics.builder().build());
+        }
+        analysisResult.getMetrics().setCandidateFindingCount(
+                analysisResult.getMetrics().getCandidateFindingCount() + detectorResult.candidateCount);
+        analysisResult.getMetrics().setPersistedFindingCount(
+                analysisResult.getMetrics().getPersistedFindingCount() + detectorResult.persistedCount);
+        Map<String, Object> stageMetrics = analysisResult.getMetrics().getStageMetrics() != null
+                ? new LinkedHashMap<String, Object>(analysisResult.getMetrics().getStageMetrics())
+                : new LinkedHashMap<String, Object>();
+        stageMetrics.put("artifactDetectorCandidateFindingCount", detectorResult.candidateCount);
+        stageMetrics.put("artifactDetectorPersistedFindingCount", detectorResult.persistedCount);
+        stageMetrics.put("artifactDetector", detectorResult.scanMetrics);
+        analysisResult.getMetrics().setStageMetrics(stageMetrics);
+    }
+
+    private static List<String> sampleEntries(List<String> entries, int limit) {
+        if (entries == null || entries.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<String>(entries.subList(0, Math.min(Math.max(1, limit), entries.size())));
+    }
+
+    private static String buildCallGraphCompleteMessage(CallGraphParseStats stats) {
+        if (stats == null) {
+            return "调用图构建完成";
+        }
+        String base = "调用图构建完成：成功 " + stats.getSuccessFiles() + "/" + stats.getTotalFiles()
+                + "，边 " + stats.getTotalEdges();
+        if (stats.hasQualityWarning()) {
+            return base + "（质量告警，详见日志）";
+        }
+        return base;
+    }
+
+    private ArtifactDetectorStageResult persistArtifactDetectorFindings(ScanExecutionContext ctx,
+                                                                        Path artifactPath,
+                                                                        IncrementalScanPlan incrementalPlan)
+            throws IOException {
+        ScanProgressReporter reporter = ctx.getProgressReporter();
+        if (reporter != null) {
+            reporter.update(79, ScanStage.SAST_SCAN, "执行附加安全规则扫描...");
+        }
+        long detectorStart = System.currentTimeMillis();
+        ArtifactDetectorBatchResult batch = runArtifactDetectorWithTimeout(ctx, artifactPath, incrementalPlan);
+        List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>(batch.findings);
+        List<AnalysisWarning> warnings = new ArrayList<AnalysisWarning>(batch.warnings);
+        int count = Math.max(batch.count, findings.size());
+        Map<String, Object> scanMetrics = batch.scanResult.toMetricsMap();
+        long detectorElapsed = System.currentTimeMillis() - detectorStart;
+        if (count <= 0) {
+            if (reporter != null) {
+                reporter.update(80, ScanStage.SAST_SCAN, "附加安全规则扫描完成");
+            }
+            log.info("[ScanPipeline] Artifact detector completed without findings projectId={} taskId={} elapsedMs={}",
+                    ctx.getProjectId(), ctx.getTaskId(), detectorElapsed);
+            return new ArtifactDetectorStageResult(0, 0, warnings, scanMetrics);
+        }
+        long persistStart = System.currentTimeMillis();
+        String artifactFilename = artifactPath != null && artifactPath.getFileName() != null
+                ? artifactPath.getFileName().toString()
+                : "";
+        for (VulnerabilityDTO dto : findings) {
+            decorateArtifactFinding(ctx, dto, artifactFilename);
+        }
+        AnalysisWarning taintWarning = applyArtifactTaintTracking(ctx, findings);
+        if (taintWarning != null) {
+            warnings.add(taintWarning);
+        }
+        int persistedCount = 0;
+        int persistenceFailureCount = 0;
+        for (VulnerabilityDTO dto : findings) {
+            try {
+                vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
+                persistedCount++;
+            } catch (Exception persistenceError) {
+                persistenceFailureCount++;
+                log.error("[ScanPipeline] Artifact detector finding persistence failed projectId={} taskId={}: {}",
+                        ctx.getProjectId(), ctx.getTaskId(), persistenceError.getMessage(), persistenceError);
+            }
+        }
+        if (persistenceFailureCount > 0) {
+            warnings.add(AnalysisWarning.builder()
+                    .code("ARTIFACT_FINDING_PERSIST_FAILED")
+                    .message("附加检测器有 " + persistenceFailureCount + " 条结果落库失败")
+                    .stage(ScanStage.PERSIST.name())
+                    .severity("ERROR")
+                    .count(persistenceFailureCount)
+                    .build());
+        }
+        if (reporter != null) {
+            reporter.update(80, ScanStage.SAST_SCAN, "附加安全规则扫描完成");
+        }
+        log.info("[ScanPipeline] Artifact detector findings persisted projectId={} taskId={} candidates={} persisted={} failed={} scanElapsedMs={} persistElapsedMs={}",
+                ctx.getProjectId(), ctx.getTaskId(), count, persistedCount, persistenceFailureCount,
+                detectorElapsed, System.currentTimeMillis() - persistStart);
+        return new ArtifactDetectorStageResult(count, persistedCount, warnings, scanMetrics);
+    }
+
+    private void decorateArtifactFinding(ScanExecutionContext ctx, VulnerabilityDTO dto, String artifactFilename) {
+        if (dto == null) {
+            return;
+        }
+        if (!StringUtils.hasText(dto.getCallGraph())) {
+            String resolved = ctx != null
+                    ? artifactFindingCallGraphResolver.resolve(ctx.getProjectId(), dto, artifactFilename)
+                    : null;
+            dto.setCallGraph(StringUtils.hasText(resolved) ? resolved : buildArtifactFindingCallGraph(dto));
+        }
+        if (!StringUtils.hasText(dto.getSourceLink())
+                && StringUtils.hasText(artifactFilename)
+                && StringUtils.hasText(dto.getFile())) {
+            String line = StringUtils.hasText(dto.getLine()) ? dto.getLine().trim() : "1";
+            dto.setSourceLink("entry://" + artifactFilename + "!" + dto.getFile() + "#" + line);
+        }
+    }
+
+    /**
+     * 对具备真实多跳调用链的附加检测结果执行跨方法污点追踪，写入 hit。
+     * 单节点 fallback 保留检测器内的单文件污点结论（通常为 true）。
+     */
+    private AnalysisWarning applyArtifactTaintTracking(ScanExecutionContext ctx, List<VulnerabilityDTO> findings) {
+        if (ctx == null || findings == null || findings.isEmpty()) {
+            return null;
+        }
+        List<Map<String, Object>> chainRows = new ArrayList<Map<String, Object>>();
+        List<VulnerabilityDTO> multiHopFindings = new ArrayList<VulnerabilityDTO>();
+        for (VulnerabilityDTO dto : findings) {
+            Map<String, Object> row = parseCallGraphAsHashMap(dto != null ? dto.getCallGraph() : null);
+            if (row == null || !isMultiHopCallGraph(row)) {
+                continue;
+            }
+            chainRows.add(primaryCallGraphRow(row));
+            multiHopFindings.add(dto);
+        }
+        if (chainRows.isEmpty()) {
+            log.info("[ScanPipeline] 附加检测结果无多跳调用链，跳过跨方法污点追踪 projectId={} taskId={} findings={}",
+                    ctx.getProjectId(), ctx.getTaskId(), findings.size());
+            return null;
+        }
+
+        Map<Long, List<Map<String, Object>>> resultMap = new HashMap<Long, List<Map<String, Object>>>();
+        resultMap.put(ARTIFACT_SQL_TAINT_RULE_ID, chainRows);
+        try {
+            long taintStart = System.currentTimeMillis();
+            Map<String, Boolean> taintHitMap = taintTrackingCoordinator.parse(ctx.projectIdAsInt(), resultMap);
+            int applied = 0;
+            for (int i = 0; i < multiHopFindings.size(); i++) {
+                VulnerabilityDTO dto = multiHopFindings.get(i);
+                Map<String, Object> row = chainRows.get(i);
+                Boolean tracked = lookupTaintHit(taintHitMap, ARTIFACT_SQL_TAINT_RULE_ID, row);
+                if (tracked == null) {
+                    // 跨方法引擎未产出该链结果时，保留检测器内单文件污点结论
+                    continue;
+                }
+                dto.setHit(tracked);
+                applied++;
+            }
+            log.info("[ScanPipeline] 附加检测结果污点追踪完成 projectId={} taskId={} chains={} applied={} elapsedMs={}",
+                    ctx.getProjectId(), ctx.getTaskId(), chainRows.size(), applied,
+                    System.currentTimeMillis() - taintStart);
+            return null;
+        } catch (Exception e) {
+            log.warn("[ScanPipeline] 附加检测结果污点追踪失败，保留检测器内结论 projectId={} taskId={} msg={}",
+                    ctx.getProjectId(), ctx.getTaskId(), e.getMessage());
+            return AnalysisWarning.builder()
+                    .code("ARTIFACT_TAINT_TRACKING_FAILED")
+                    .message("附加检测器污点追踪失败，已保留文本检测候选: " + e.getMessage())
+                    .stage(ScanStage.SAST_SCAN.name())
+                    .severity("ERROR")
+                    .count(1)
+                    .build();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean isMultiHopCallGraph(Map<String, Object> row) {
+        Object relationship = row.get("relationship");
+        return relationship instanceof String && ((String) relationship).contains("->");
+    }
+
+    private static Map<String, Object> primaryCallGraphRow(Map<String, Object> row) {
+        Map<String, Object> primary = new HashMap<String, Object>();
+        if (row == null) {
+            return primary;
+        }
+        Object relationshipObj = row.get("relationship");
+        if (!(relationshipObj instanceof String)) {
+            return primary;
+        }
+        String relationship = (String) relationshipObj;
+        primary.put("relationship", relationship);
+        String[] variables = relationship.split("->");
+        for (String variable : variables) {
+            if (StringUtils.hasText(variable) && row.containsKey(variable)) {
+                primary.put(variable, row.get(variable));
+            }
+        }
+        copyIfPresent(row, primary, "sinkPattern");
+        copyIfPresent(row, primary, "sanitizerPattern");
+        copyIfPresent(row, primary, "localTaintVerdict");
+        copyIfPresent(row, primary, "localTaintReason");
+        copyIfPresent(row, primary, "localSinkLine");
+        return primary;
+    }
+
+    private static void copyIfPresent(Map<String, Object> source,
+                                      Map<String, Object> target,
+                                      String key) {
+        if (source != null && target != null && source.containsKey(key)) {
+            target.put(key, source.get(key));
+        }
+    }
+
+    private static Boolean lookupTaintHit(Map<String, Boolean> taintHitMap,
+                                          Long ruleId,
+                                          Map<String, Object> row) {
+        if (taintHitMap == null || taintHitMap.isEmpty() || row == null) {
+            return null;
+        }
+        String vulnKey = buildTaintVulnKey(row);
+        if (StringUtils.hasText(vulnKey)) {
+            Boolean verdict = TaintFindingKeys.lookup(taintHitMap, ruleId, vulnKey);
+            if (verdict != null) {
+                return verdict;
+            }
+        }
+        // 兼容引擎侧 className/name/line 空值或类型差异导致的键不一致
+        for (Map.Entry<String, Boolean> entry : taintHitMap.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().contains("null")) {
+                continue;
+            }
+            if (vulnKey != null && (vulnKey.equals(entry.getKey())
+                    || TaintFindingKeys.qualified(ruleId, vulnKey).equals(entry.getKey()))) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String buildTaintVulnKey(Map<String, Object> row) {
+        if (row == null) {
+            return "";
+        }
+        Object relationshipObj = row.get("relationship");
+        if (!(relationshipObj instanceof String) || !StringUtils.hasText((String) relationshipObj)) {
+            return "";
+        }
+        String firstVar = ((String) relationshipObj).split("->", 2)[0];
+        Object nodeObj = row.get(firstVar);
+        if (!(nodeObj instanceof Map)) {
+            return "";
+        }
+        Object propsObj = ((Map<?, ?>) nodeObj).get("properties");
+        if (!(propsObj instanceof Map)) {
+            return "";
+        }
+        Map<?, ?> props = (Map<?, ?>) propsObj;
+        String className = props.get("className") != null ? String.valueOf(props.get("className")) : "";
+        String methodName = props.get("name") != null ? String.valueOf(props.get("name")) : "";
+        String line = props.get("line") != null ? String.valueOf(props.get("line")) : "";
+        return className + ":" + methodName + ":" + line;
+    }
+
+    /**
+     * 将 callGraph JSON 转为嵌套 {@link HashMap}，满足污点引擎 {@code instanceof HashMap} 约束。
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parseCallGraphAsHashMap(String callGraphJson) {
+        if (!StringUtils.hasText(callGraphJson)) {
+            return null;
+        }
+        try {
+            Object parsed = JSONObject.parse(callGraphJson);
+            Object converted = toNestedHashMap(parsed);
+            if (converted instanceof Map) {
+                return (Map<String, Object>) converted;
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object toNestedHashMap(Object value) {
+        if (value instanceof Map) {
+            HashMap<String, Object> copy = new HashMap<String, Object>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                if (entry.getKey() == null) {
+                    continue;
+                }
+                copy.put(String.valueOf(entry.getKey()), toNestedHashMap(entry.getValue()));
+            }
+            return copy;
+        }
+        if (value instanceof List) {
+            List<Object> copy = new ArrayList<Object>();
+            for (Object item : (List<?>) value) {
+                copy.add(toNestedHashMap(item));
+            }
+            return copy;
+        }
+        // 污点引擎对 properties 做 HashMap<String,String> 取值，统一转为字符串避免 ClassCastException
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private String buildArtifactFindingCallGraph(VulnerabilityDTO dto) {
+        Map<String, Object> callGraph = new HashMap<String, Object>();
+        callGraph.put("relationship", "x");
+
+        Map<String, Object> node = new HashMap<String, Object>();
+        node.put("name", StringUtils.hasText(dto.getMethodName()) ? dto.getMethodName() : dto.getType());
+
+        Map<String, String> props = new HashMap<String, String>();
+        props.put("id", buildArtifactFindingLogicalId(dto));
+        props.put("logicalId", buildArtifactFindingLogicalId(dto));
+        props.put("className", dto.getFile() != null ? dto.getFile() : "");
+        props.put("name", dto.getMethodName() != null ? dto.getMethodName() : "");
+        props.put("line", dto.getLine() != null ? dto.getLine() : "");
+        node.put("properties", props);
+
+        callGraph.put("x", node);
+        return JSONObject.toJSONString(callGraph);
+    }
+
+    private String buildArtifactFindingLogicalId(VulnerabilityDTO dto) {
+        String file = dto.getFile() != null ? dto.getFile() : "";
+        String methodName = dto.getMethodName() != null ? dto.getMethodName() : "";
+        String line = dto.getLine() != null ? dto.getLine() : "";
+        return file + "#" + methodName + "#" + line;
+    }
+
+    private ArtifactDetectorBatchResult runArtifactDetectorWithTimeout(ScanExecutionContext ctx,
+                                                                       Path artifactPath,
+                                                                       IncrementalScanPlan incrementalPlan)
+            throws IOException {
+        final int timeoutSeconds = normalizeArtifactDetectorStageTimeoutSeconds();
+        final Future<ArtifactDetectorBatchResult> future;
+        try {
+            future = scanStageExecutorService.submit(
+                    ScanStageExecutorService.Stage.ARTIFACT_COORDINATOR,
+                    () -> {
+                        try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                                ScanResourceGovernor.Stage.ARTIFACT_DETECTOR,
+                                ctx.getProjectId(),
+                                ctx.getTaskId())) {
+                            List<VulnerabilityDTO> collected = new ArrayList<VulnerabilityDTO>();
+                            ArtifactDetectorScanResult scanResult =
+                                    artifactSimpleDetectorScanService.scanAndCollectDetailed(
+                                            ctx, artifactPath, incrementalPlan, collected);
+                            return new ArtifactDetectorBatchResult(scanResult, collected);
+                        } catch (OutOfMemoryError oom) {
+                            log.error("[ScanPipeline] Artifact detector out of memory, degraded projectId={} taskId={}",
+                                    ctx.getProjectId(), ctx.getTaskId(), oom);
+                            return ArtifactDetectorBatchResult.degraded(
+                                    "ARTIFACT_DETECTOR_OOM",
+                                    "附加检测器内存不足，已停止该阶段；主扫描结果保留但覆盖不完整");
+                        } catch (ScanResourceBusyException busy) {
+                            log.warn("[ScanPipeline] Artifact detector resource busy projectId={} taskId={}: {}",
+                                    ctx.getProjectId(), ctx.getTaskId(), busy.getMessage());
+                            return ArtifactDetectorBatchResult.degraded(
+                                    "ARTIFACT_DETECTOR_RESOURCE_BUSY",
+                                    "附加检测器资源繁忙，本次未完整执行");
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            log.warn("[ScanPipeline] Artifact detector coordinator saturated projectId={} taskId={}: {}",
+                    ctx.getProjectId(), ctx.getTaskId(), rejected.getMessage());
+            return ArtifactDetectorBatchResult.degraded(
+                    "ARTIFACT_DETECTOR_QUEUE_REJECTED",
+                    "附加检测器队列繁忙，本次未执行");
+        }
+        try {
+            ArtifactDetectorBatchResult batch = future.get(timeoutSeconds, TimeUnit.SECONDS);
+            return batch != null ? batch : ArtifactDetectorBatchResult.degraded(
+                    "ARTIFACT_DETECTOR_EMPTY_RESULT",
+                    "附加检测器未返回结果，完整性无法确认");
+        } catch (TimeoutException timeout) {
+            boolean cancelledBeforeStart = scanStageExecutorService.cancelIfQueued(
+                    ScanStageExecutorService.Stage.ARTIFACT_COORDINATOR, future);
+            log.warn("[ScanPipeline] Artifact detector timeout projectId={} taskId={} timeoutSeconds={} "
+                            + "cancelledBeforeStart={} ignoredPartialFindings=true",
+                    ctx.getProjectId(), ctx.getTaskId(), timeoutSeconds, cancelledBeforeStart);
+            return ArtifactDetectorBatchResult.degraded(
+                    "ARTIFACT_DETECTOR_TIMEOUT",
+                    "附加检测器超时（" + timeoutSeconds + "s），本次结果不完整");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("附加安全规则扫描被中断", interrupted);
+        } catch (java.util.concurrent.ExecutionException execution) {
+            Throwable cause = execution.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+            throw new IOException("附加安全规则扫描失败: " + (cause != null ? cause.getMessage() : execution.getMessage()), cause);
+        }
+    }
+
+    private static final class ArtifactDetectorBatchResult {
+        private final int count;
+        private final List<VulnerabilityDTO> findings;
+        private final List<AnalysisWarning> warnings;
+        private final ArtifactDetectorScanResult scanResult;
+
+        private ArtifactDetectorBatchResult(ArtifactDetectorScanResult scanResult,
+                                            List<VulnerabilityDTO> findings) {
+            this(scanResult, findings, scanResult != null
+                    ? scanResult.getWarnings()
+                    : Collections.<AnalysisWarning>emptyList());
+        }
+
+        private ArtifactDetectorBatchResult(ArtifactDetectorScanResult scanResult,
+                                            List<VulnerabilityDTO> findings,
+                                            List<AnalysisWarning> warnings) {
+            this.scanResult = scanResult != null ? scanResult : ArtifactDetectorScanResult.empty();
+            this.count = this.scanResult.getFindingCount();
+            this.findings = findings != null ? findings : Collections.<VulnerabilityDTO>emptyList();
+            this.warnings = warnings != null ? warnings : Collections.<AnalysisWarning>emptyList();
+        }
+
+        private static ArtifactDetectorBatchResult degraded(String code, String message) {
+            return degraded(code, message, "ERROR");
+        }
+
+        private static ArtifactDetectorBatchResult degraded(String code,
+                                                            String message,
+                                                            String severity) {
+            return new ArtifactDetectorBatchResult(
+                    ArtifactDetectorScanResult.empty(),
+                    Collections.<VulnerabilityDTO>emptyList(),
+                    Collections.singletonList(AnalysisWarning.builder()
+                            .code(code)
+                            .message(message)
+                            .stage(ScanStage.SAST_SCAN.name())
+                            .severity(severity)
+                            .count(1)
+                            .build()));
+        }
+    }
+
+    private static final class ArtifactDetectorStageResult {
+        private final int candidateCount;
+        private final int persistedCount;
+        private final List<AnalysisWarning> warnings;
+        private final Map<String, Object> scanMetrics;
+
+        private ArtifactDetectorStageResult(int candidateCount,
+                                            int persistedCount,
+                                            List<AnalysisWarning> warnings,
+                                            Map<String, Object> scanMetrics) {
+            this.candidateCount = Math.max(0, candidateCount);
+            this.persistedCount = Math.max(0, persistedCount);
+            this.warnings = warnings != null
+                    ? warnings
+                    : Collections.<AnalysisWarning>emptyList();
+            this.scanMetrics = scanMetrics != null
+                    ? scanMetrics
+                    : Collections.<String, Object>emptyMap();
+        }
+    }
+
+    private int normalizeArtifactDetectorStageTimeoutSeconds() {
+        if (artifactDetectorStageTimeoutSeconds < 30) {
+            return 30;
+        }
+        return Math.min(artifactDetectorStageTimeoutSeconds, 1800);
+    }
+}

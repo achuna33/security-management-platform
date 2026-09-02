@@ -1,0 +1,325 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.utils.SkillPackagePaths;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * 技能包（ZIP）导入服务：解包校验 → 安装到 config/skills/&lt;skillId&gt;/ → 溯源元数据落盘。
+ * <p>
+ * ZIP 布局：根（或唯一一级子目录）下必须含 {@code skill.yml}；可选 {@code scripts/} 等随包文件。
+ * 防护：zip-slip 条目校验、包大小/条目数上限、清单强校验（复用 {@link SkillManifestParser}）、
+ * 脚本 entry 存在性校验、id 与内置/已导入冲突检查（force 覆盖同 id 导入包）。
+ */
+@Service
+@Slf4j
+public class SkillPackageService {
+
+    /** 技能包根目录；缺省 config/skills（可配置到任意可写目录） */
+    @Value("${ai.skill.package-dir:}")
+    private String packageDir;
+
+    private static final long MAX_ZIP_BYTES = 20L * 1024 * 1024;
+    private static final int MAX_ENTRIES = 300;
+    private static final long MAX_ENTRY_BYTES = 8L * 1024 * 1024;
+
+    /** 导入技能溯源元数据。 */
+    @lombok.Data
+    public static class ImportMeta {
+        private String skillId;
+        private String version;
+        private String author;
+        private String importedAt;
+        private String zipSha256;
+        private int fileCount;
+        private String originalFilename;
+    }
+
+    /**
+     * 导入 ZIP 技能包。
+     *
+     * @param file  上传的 ZIP
+     * @param force 同 id 已存在导入包时是否覆盖
+     * @return 导入结果（manifest + 溯源）
+     */
+    public SkillManifest importZip(MultipartFile file, boolean force) throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException("ZIP 文件为空");
+        }
+        if (file.getSize() > MAX_ZIP_BYTES) {
+            throw new IllegalArgumentException("ZIP 超过大小上限 " + (MAX_ZIP_BYTES / 1024 / 1024) + "MB");
+        }
+        byte[] zipBytes = readAllCapped(file.getInputStream(), MAX_ZIP_BYTES);
+        Path staging = Files.createTempDirectory("skill-import-");
+        try {
+            String rootDir = unzip(staging, zipBytes);
+            Path manifestPath = locateManifest(staging, rootDir);
+            String manifestText = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
+            SkillManifest manifest = SkillManifestParser.parse(manifestText,
+                    file.getOriginalFilename() + "#skill.yml");
+            validateScriptsExist(manifest, manifestPath.getParent());
+
+            Path root = SkillPackagePaths.resolveRoot(packageDir);
+            Path targetDir = SkillPackagePaths.skillDirIn(root, manifest.getId());
+            if (Files.exists(targetDir)) {
+                if (!force) {
+                    throw new IllegalArgumentException("技能 ID 已存在: " + manifest.getId()
+                            + "（如需覆盖请使用 force）");
+                }
+                deleteRecursively(targetDir);
+            }
+            Files.createDirectories(root);
+            copyDirectory(manifestPath.getParent(), targetDir);
+
+            ImportMeta meta = new ImportMeta();
+            meta.setSkillId(manifest.getId());
+            meta.setVersion(manifest.getVersion());
+            meta.setAuthor(manifest.getAuthor());
+            meta.setImportedAt(java.time.OffsetDateTime.now().toString());
+            meta.setZipSha256(sha256(zipBytes));
+            meta.setFileCount(countFiles(targetDir));
+            meta.setOriginalFilename(file.getOriginalFilename());
+            Files.write(SkillPackagePaths.skillDirIn(root, manifest.getId()).resolve(SkillPackagePaths.META_FILE_NAME),
+                    JSON.toJSONString(meta).getBytes(StandardCharsets.UTF_8));
+            log.info("技能包导入成功 id={} version={} files={} sha256={}",
+                    manifest.getId(), manifest.getVersion(), meta.getFileCount(), meta.getZipSha256());
+            return manifest;
+        } finally {
+            deleteRecursively(staging);
+        }
+    }
+
+    /** 卸载导入技能包；返回 false 表示该技能非导入包（内置技能不可卸载）。 */
+    public boolean uninstall(String skillId) throws IOException {
+        if (skillId == null || skillId.trim().isEmpty()) {
+            throw new IllegalArgumentException("skillId 不能为空");
+        }
+        Path dir = SkillPackagePaths.skillDirIn(SkillPackagePaths.resolveRoot(packageDir), skillId.trim());
+        if (!Files.isDirectory(dir)) {
+            return false;
+        }
+        deleteRecursively(dir);
+        log.info("技能包已卸载 id={}", skillId.trim());
+        return true;
+    }
+
+    /** 加载全部导入技能清单（目录损坏的包跳过并告警，不阻断整体加载）。 */
+    public List<SkillManifest> loadImported() {
+        List<SkillManifest> imported = new ArrayList<>();
+        Path root = SkillPackagePaths.resolveRoot(packageDir);
+        if (!Files.isDirectory(root)) {
+            return imported;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+            for (Path dir : stream) {
+                if (!Files.isDirectory(dir)) {
+                    continue;
+                }
+                Path manifestPath = dir.resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
+                if (!Files.isRegularFile(manifestPath)) {
+                    continue;
+                }
+                try {
+                    String text = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
+                    imported.add(SkillManifestParser.parse(text, dir.getFileName() + "#skill.yml"));
+                } catch (Exception e) {
+                    log.warn("导入技能包清单解析失败，已跳过 dir={}: {}", dir, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("导入技能目录读取失败: {}", e.getMessage());
+        }
+        imported.sort(Comparator.comparingInt(SkillManifest::getOrder)
+                .thenComparing(SkillManifest::getId));
+        return imported;
+    }
+
+    /** 读取导入溯源元数据；不存在返回 null。 */
+    public ImportMeta readMeta(String skillId) {
+        try {
+            Path metaPath = SkillPackagePaths.skillDirIn(SkillPackagePaths.resolveRoot(packageDir), skillId)
+                    .resolve(SkillPackagePaths.META_FILE_NAME);
+            if (!Files.isRegularFile(metaPath)) {
+                return null;
+            }
+            String text = new String(Files.readAllBytes(metaPath), StandardCharsets.UTF_8);
+            return JSONObject.parseObject(text).toJavaObject(ImportMeta.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String unzip(Path targetDir, byte[] zipBytes) throws IOException {
+        int entries = 0;
+        String singleRoot = null;
+        boolean rootHasFiles = false;
+        try (ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > MAX_ENTRIES) {
+                    throw new IllegalArgumentException("ZIP 条目数超过上限 " + MAX_ENTRIES);
+                }
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName();
+                Path resolved = targetDir.resolve(name).normalize();
+                if (!resolved.startsWith(targetDir)) {
+                    throw new IllegalArgumentException("ZIP 条目路径越界（zip-slip）: " + name);
+                }
+                if (entry.getSize() > MAX_ENTRY_BYTES) {
+                    throw new IllegalArgumentException("ZIP 单文件超过大小上限: " + name);
+                }
+                Files.createDirectories(resolved.getParent());
+                {
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    long total = 0;
+                    while ((read = zip.read(chunk)) != -1) {
+                        total += read;
+                        if (total > MAX_ENTRY_BYTES) {
+                            throw new IllegalArgumentException("ZIP 单文件超过大小上限: " + name);
+                        }
+                        buffer.write(chunk, 0, read);
+                    }
+                    Files.write(resolved, buffer.toByteArray());
+                }
+                // 统计根结构：无 skill.yml 时支持唯一一级目录包一层
+                String relative = targetDir.toAbsolutePath().normalize()
+                        .relativize(resolved.toAbsolutePath().normalize()).toString().replace('\\', '/');
+                if (!relative.contains("/")) {
+                    rootHasFiles = true;
+                } else {
+                    String top = relative.substring(0, relative.indexOf('/'));
+                    if (singleRoot == null) {
+                        singleRoot = top;
+                    } else if (!singleRoot.equals(top)) {
+                        singleRoot = "";
+                    }
+                }
+            }
+        }
+        if (rootHasFiles && singleRoot != null && !singleRoot.isEmpty()) {
+            singleRoot = "";
+        }
+        return singleRoot == null ? "" : singleRoot;
+    }
+
+    /** 定位 skill.yml：优先 zip 根，其次唯一一级子目录。 */
+    private Path locateManifest(Path staging, String singleRoot) {
+        Path rootManifest = staging.resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
+        if (Files.isRegularFile(rootManifest)) {
+            return rootManifest;
+        }
+        if (singleRoot != null && !singleRoot.isEmpty()) {
+            Path nested = staging.resolve(singleRoot).resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
+            if (Files.isRegularFile(nested)) {
+                return nested;
+            }
+        }
+        throw new IllegalArgumentException("ZIP 中未找到 skill.yml（应位于压缩包根或唯一一级子目录）");
+    }
+
+    private void validateScriptsExist(SkillManifest manifest, Path packageRoot) {
+        if (!manifest.hasScripts()) {
+            return;
+        }
+        for (SkillScriptDecl script : manifest.getScripts()) {
+            Path entry = packageRoot.resolve(script.getEntry()).normalize();
+            if (!entry.startsWith(packageRoot) || !Files.isRegularFile(entry)) {
+                throw new IllegalArgumentException("脚本入口缺失: " + script.getName()
+                        + " -> " + script.getEntry());
+            }
+        }
+    }
+
+    private static void copyDirectory(Path source, Path target) throws IOException {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(source)) {
+            for (Path item : stream) {
+                Path dest = target.resolve(item.getFileName().toString());
+                if (Files.isDirectory(item)) {
+                    copyDirectory(item, dest);
+                } else {
+                    Files.createDirectories(dest.getParent());
+                    Files.copy(item, dest, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            for (Path item : stream) {
+                if (Files.isDirectory(item)) {
+                    deleteRecursively(item);
+                } else {
+                    Files.deleteIfExists(item);
+                }
+            }
+        }
+        Files.deleteIfExists(dir);
+    }
+
+    private static int countFiles(Path dir) throws IOException {
+        int count = 0;
+        try (java.util.stream.Stream<Path> stream = Files.walk(dir)) {
+            for (Path path : (Iterable<Path>) stream::iterator) {
+                if (Files.isRegularFile(path)) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static byte[] readAllCapped(InputStream in, long maxBytes) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        long total = 0;
+        while ((read = in.read(chunk)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IllegalArgumentException("文件超过大小上限");
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest(bytes)) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+}

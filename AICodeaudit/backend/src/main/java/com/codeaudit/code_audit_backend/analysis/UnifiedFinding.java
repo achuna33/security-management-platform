@@ -1,0 +1,37 @@
+package com.codeaudit.code_audit_backend.analysis;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.util.List;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class UnifiedFinding {
+    private String findingKey;
+    private Long projectId;
+    private Long auditTaskId;
+    private Long vulnerabilityId;
+    private String engine;
+    private String engineVersion;
+    private String algorithmVersion;
+    private String ruleCode;
+    private String ruleVersion;
+    private String title;
+    private String description;
+    private String recommendation;
+    private String rulePattern;
+    private String type;
+    private String severity;
+    private String file;
+    private Integer line;
+    private String methodName;
+    private FindingVerdict proofStatus;
+    private Double confidenceScore;
+    private String degradationReason;
+    private List<EvidenceStep> evidence;
+}

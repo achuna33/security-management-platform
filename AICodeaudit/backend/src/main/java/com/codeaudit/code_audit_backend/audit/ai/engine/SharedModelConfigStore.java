@@ -1,0 +1,313 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine;
+
+import com.codeaudit.code_audit_backend.entity.EnvVariable;
+import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.security.SecurityAgentSecretCipher;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+
+/**
+ * 共享模型配置存储（中性键）：AI 模型配置页保存时双写，SKILL 引擎读取；
+ * 存量环境由启动迁移任务幂等补齐。API Key 只存 AES-GCM 密文，SKILL 运行时永不读取 Dify 明文键。
+ * <p>
+ * 中性键：LLM_PROVIDER_ID / LLM_PROVIDER_ALIAS / LLM_PROVIDER_PROTOCOL / LLM_PROVIDER_ENDPOINT /
+ * LLM_PROVIDER_API_KEY_ENC / LLM_AUDIT_MODEL / LLM_RAG_MODEL。
+ * <p>
+ * Provider 匹配（§6 定稿）：trim/lower 后按精确短名、完整插件 ID、末段（providerTail）、
+ * 路径包含匹配；输出 providerId + protocol + 协议默认 endpoint；tongyi/dashscope 按 §6.2 endpoint 分流。
+ */
+@Service
+@Slf4j
+@RequiredArgsConstructor
+public class SharedModelConfigStore {
+
+    public static final String KEY_PROVIDER_ID = "LLM_PROVIDER_ID";
+    public static final String KEY_PROTOCOL = "LLM_PROVIDER_PROTOCOL";
+    public static final String KEY_ALIAS = "LLM_PROVIDER_ALIAS";
+    public static final String KEY_ENDPOINT = "LLM_PROVIDER_ENDPOINT";
+    public static final String KEY_API_KEY_ENC = "LLM_PROVIDER_API_KEY_ENC";
+    public static final String KEY_AUDIT_MODEL = "LLM_AUDIT_MODEL";
+    public static final String KEY_RAG_MODEL = "LLM_RAG_MODEL";
+    /** 迁移版本标记（§8.3：幂等 + 状态可识别） */
+    public static final String KEY_MIGRATION_STATE = "LLM_SHARED_MIGRATION_V1_STATE";
+
+    static final String DIFY_KEY_PROVIDER = "DIFY_MODEL_PROVIDER";
+    static final String DIFY_KEY_ENDPOINT = "DIFY_MODEL_ENDPOINT";
+    static final String DIFY_KEY_API_KEY = "DIFY_MODEL_API_KEY";
+    static final String DIFY_KEY_CUSTOM_MODEL = "DIFY_CUSTOM_MODEL_NAME";
+    static final String DIFY_KEY_LLM_AUDIT = "DIFY_LLM_MODEL_AUDIT";
+    static final String DIFY_KEY_LLM_RAG = "DIFY_LLM_MODEL_RAG";
+
+    // 协议默认 endpoint（§6.1；openai_api_compatible 通用网关无默认）
+    static final String DEFAULT_ENDPOINT_ZHIPUAI = "https://open.bigmodel.cn/api/paas/v4";
+    static final String DEFAULT_ENDPOINT_DASHSCOPE = "https://dashscope.aliyuncs.com";
+    static final String DEFAULT_ENDPOINT_ANTHROPIC = "https://api.anthropic.com";
+
+    private final EnvVariableRepository envRepo;
+    private final SecurityAgentSecretCipher secretCipher;
+
+    /** Provider 匹配结果（§6 定稿输出）。 */
+    public static final class ProviderMatch {
+        public final String providerId;
+        public final LlmProtocol protocol;
+        /** 协议默认 endpoint；null 表示无默认（必须用户配置） */
+        public final String defaultEndpoint;
+
+        ProviderMatch(String providerId, LlmProtocol protocol, String defaultEndpoint) {
+            this.providerId = providerId;
+            this.protocol = protocol;
+            this.defaultEndpoint = defaultEndpoint;
+        }
+    }
+
+    /**
+     * Dify provider 取值 → providerId + 协议（tongyi 分流依赖 endpoint，见 {@link #matchWithEndpoint}）。
+     */
+    public static ProviderMatch matchProvider(String provider) {
+        String normalized = normalizeProvider(provider);
+        if (normalized == null) {
+            // 缺省视为 openai_api_compatible（与 AiModelSettingsService 默认一致）
+            return new ProviderMatch("openai_api_compatible", LlmProtocol.OPENAI_COMPATIBLE, null);
+        }
+        String tail = providerTail(normalized);
+        switch (tail) {
+            case "openai":
+            case "openai_api_compatible":
+            case "openai-compatible":
+            case "openai_compatible":
+                return new ProviderMatch("openai_api_compatible", LlmProtocol.OPENAI_COMPATIBLE, null);
+            case "zhipuai":
+            case "zhipu":
+            case "glm":
+            case "chatglm":
+                return new ProviderMatch("zhipuai", LlmProtocol.OPENAI_COMPATIBLE, DEFAULT_ENDPOINT_ZHIPUAI);
+            case "tongyi":
+            case "dashscope":
+            case "qwen":
+                return new ProviderMatch("tongyi", LlmProtocol.DASHSCOPE, DEFAULT_ENDPOINT_DASHSCOPE);
+            case "anthropic":
+            case "claude":
+                return new ProviderMatch("anthropic", LlmProtocol.ANTHROPIC, DEFAULT_ENDPOINT_ANTHROPIC);
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * §6.2 分流：tongyi/dashscope 族 + OpenAI 兼容形态 endpoint（含 /compatible-mode，
+     * 或以 /v1 结尾且不含 /services/aigc）→ OPENAI_COMPATIBLE；否则 DASHSCOPE。
+     */
+    public static ProviderMatch matchWithEndpoint(String provider, String endpoint) {
+        ProviderMatch match = matchProvider(provider);
+        if (match == null) {
+            return null;
+        }
+        if ("tongyi".equals(match.providerId)) {
+            String ep = endpoint == null ? "" : endpoint.trim().toLowerCase(Locale.ROOT);
+            boolean compatibleShape = ep.contains("/compatible-mode")
+                    || (ep.endsWith("/v1") && !ep.contains("/services/aigc"));
+            if (compatibleShape) {
+                return new ProviderMatch("tongyi", LlmProtocol.OPENAI_COMPATIBLE, null);
+            }
+        }
+        return match;
+    }
+
+    /** 生效 endpoint（§6.1）：①显式值 ②协议默认 ③空（由解析层快速失败）。 */
+    public static String effectiveEndpoint(ProviderMatch match, String explicitEndpoint) {
+        if (StringUtils.hasText(explicitEndpoint)) {
+            return explicitEndpoint.trim();
+        }
+        return match != null && match.defaultEndpoint != null ? match.defaultEndpoint : "";
+    }
+
+    /** providerId + endpoint 的不可逆绑定指纹（§7.1，不暴露完整 endpoint）。 */
+    public static String providerBinding(String providerId, String endpoint) {
+        return sha256((providerId == null ? "" : providerId) + "|" + (endpoint == null ? "" : endpoint));
+    }
+
+    public static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest(value.getBytes(StandardCharsets.UTF_8))) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
+                        .append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.substring(0, 32);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * 保存路径双写（覆盖式，最近一次保存为准，§5.2）：
+     * provider/协议/端点/模型随本次值覆盖；ENC 仅在明文 Key 存在时加密覆盖，绝不清空既有 ENC。
+     */
+    public void syncFromDifySettings() {
+        sync(true);
+    }
+
+    /**
+     * 迁移路径补齐（§8.3：条件更新，已有非空键不覆盖；幂等可重跑）。
+     */
+    public void migrateSharedKeys() {
+        sync(false);
+    }
+
+    private void sync(boolean overwrite) {
+        String explicitEndpoint = read(DIFY_KEY_ENDPOINT, "").trim();
+        String provider = read(DIFY_KEY_PROVIDER, "").trim();
+        ProviderMatch match = matchWithEndpoint(provider, explicitEndpoint);
+        String effectiveEndpoint = match != null ? effectiveEndpoint(match, explicitEndpoint) : explicitEndpoint;
+
+        write(KEY_PROVIDER_ID, match != null ? match.providerId : "", overwrite);
+        write(KEY_ALIAS, provider, overwrite);
+        // 协议未知时写空串（保留别名供错误提示），由解析层按 SHARED_PROVIDER_UNSUPPORTED 快速失败
+        write(KEY_PROTOCOL, match != null ? match.protocol.name() : "", overwrite);
+        write(KEY_ENDPOINT, effectiveEndpoint, overwrite);
+        String apiKey = read(DIFY_KEY_API_KEY, "").trim();
+        if (StringUtils.hasText(apiKey) && (overwrite || !StringUtils.hasText(read(KEY_API_KEY_ENC, "")))) {
+            try {
+                write(KEY_API_KEY_ENC, secretCipher.encrypt(apiKey), true);
+            } catch (Exception e) {
+                log.warn("共享模型配置 API Key 加密失败，本次跳过密文副本更新: {}", e.getMessage());
+            }
+        }
+        String auditModel = firstNonBlank(read(DIFY_KEY_LLM_AUDIT, ""), read(DIFY_KEY_CUSTOM_MODEL, ""));
+        write(KEY_AUDIT_MODEL, auditModel, overwrite);
+        write(KEY_RAG_MODEL, read(DIFY_KEY_LLM_RAG, "").trim(), overwrite);
+    }
+
+    /** 迁移状态（startedAt/finishedAt/status），供启动任务互斥与幂等（§8.3）。 */
+    public String readMigrationState() {
+        return read(KEY_MIGRATION_STATE, "");
+    }
+
+    public void writeMigrationState(String stateJson) {
+        EnvVariable ev = envRepo.findByVarName(KEY_MIGRATION_STATE).orElse(new EnvVariable());
+        ev.setVarName(KEY_MIGRATION_STATE);
+        ev.setVarValue(stateJson);
+        ev.setVarType("JSON");
+        ev.setEnabled(true);
+        ev.setVarDescription("共享模型配置迁移状态 v1");
+        envRepo.save(ev);
+    }
+
+    /** 读取共享配置（含密文解密；endpoint/protocol 兜底再走 §6.1/§6.2 补齐）。 */
+    public SharedModelConfig readShared() {
+        SharedModelConfig view = new SharedModelConfig();
+        view.setSource(SharedModelConfig.SOURCE_SHARED);
+        view.setProviderAlias(read(KEY_ALIAS, "").trim());
+        String providerIdStored = read(KEY_PROVIDER_ID, "").trim();
+        String protocolText = read(KEY_PROTOCOL, "").trim();
+        String endpoint = read(KEY_ENDPOINT, "").trim();
+        // 兼容未迁移/半迁移：以别名重新匹配（含 §6.2 分流）补齐 providerId/协议/默认端点
+        ProviderMatch match = matchWithEndpoint(
+                StringUtils.hasText(view.getProviderAlias()) ? view.getProviderAlias() : providerIdStored, endpoint);
+        String providerId = StringUtils.hasText(providerIdStored)
+                ? providerIdStored : (match != null ? match.providerId : "");
+        view.setProviderId(providerId);
+        if (!protocolText.isEmpty()) {
+            view.setProtocol(LlmProtocol.parse(protocolText, null));
+        } else if (match != null) {
+            view.setProtocol(match.protocol);
+        }
+        if (StringUtils.hasText(endpoint)) {
+            view.setEndpoint(endpoint);
+        } else if (match != null) {
+            view.setEndpoint(match.defaultEndpoint != null ? match.defaultEndpoint : "");
+        }
+        String encrypted = read(KEY_API_KEY_ENC, "").trim();
+        view.setApiKeyConfigured(StringUtils.hasText(encrypted));
+        if (view.isApiKeyConfigured()) {
+            try {
+                view.setApiKey(secretCipher.decrypt(encrypted));
+                if (!StringUtils.hasText(view.getApiKey())) {
+                    view.setApiKey("");
+                }
+            } catch (Exception e) {
+                log.warn("共享模型配置 API Key 解密失败: {}", e.getMessage());
+                view.setApiKey("");
+            }
+        }
+        view.setModel(firstNonBlank(read(KEY_AUDIT_MODEL, ""), read(DIFY_KEY_CUSTOM_MODEL, "")).trim());
+        if (StringUtils.hasText(providerId)) {
+            view.setProviderBinding(providerBinding(providerId, view.getEndpoint()));
+        }
+        return view;
+    }
+
+    public String readAuditModel() {
+        return read(KEY_AUDIT_MODEL, "").trim();
+    }
+
+    public boolean sharedKeysPresent() {
+        return StringUtils.hasText(read(KEY_PROVIDER_ID, ""))
+                || StringUtils.hasText(read(KEY_ENDPOINT, ""))
+                || StringUtils.hasText(read(KEY_API_KEY_ENC, ""))
+                || StringUtils.hasText(read(KEY_AUDIT_MODEL, ""));
+    }
+
+    private static String normalizeProvider(String provider) {
+        if (provider == null || provider.trim().isEmpty()) {
+            return null;
+        }
+        return provider.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String providerTail(String normalized) {
+        // langgenius/tongyi/tongyi → tongyi；langgenius/zhipuai/zhipuai → zhipuai
+        String value = normalized;
+        if (value.startsWith("langgenius/")) {
+            value = value.substring("langgenius/".length());
+        }
+        int slash = value.lastIndexOf('/');
+        return slash >= 0 ? value.substring(slash + 1) : value;
+    }
+
+    private String read(String key, String defaultVal) {
+        EnvVariable ev = envRepo.findByVarName(key).orElse(null);
+        if (ev != null && ev.isEnabled() && StringUtils.hasText(ev.getVarValue())) {
+            return ev.getVarValue();
+        }
+        return defaultVal;
+    }
+
+    /** 条件写入：overwrite=false 时已有非空不覆盖；空值仅在 overwrite 时用于清除陈旧状态。 */
+    private void write(String key, String value, boolean overwrite) {
+        String trimmed = value == null ? "" : value.trim();
+        if (!overwrite && !StringUtils.hasText(trimmed)) {
+            return;
+        }
+        if (!overwrite && StringUtils.hasText(read(key, ""))) {
+            return;
+        }
+        if (StringUtils.hasText(trimmed) || overwrite) {
+            EnvVariable ev = envRepo.findByVarName(key).orElse(new EnvVariable());
+            ev.setVarName(key);
+            ev.setVarValue(trimmed);
+            ev.setVarType("STRING");
+            ev.setEnabled(true);
+            if (ev.getVarDescription() == null || ev.getVarDescription().isEmpty()) {
+                ev.setVarDescription("技能引擎共享模型配置");
+            }
+            envRepo.save(ev);
+        }
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) {
+                return value;
+            }
+        }
+        return "";
+    }
+}

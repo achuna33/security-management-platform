@@ -1,0 +1,154 @@
+# =============================================================================
+# 安全综合管理平台 — Git 忽略清单
+# 说明：已跟踪文件需配合 `git rm -r --cached <path>` 才会从后续提交中消失
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 环境与密钥（不能推送）
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+!.env.example
+**/application-local.properties
+**/application-*.local.properties
+**/application-dev-local.properties
+**/.mysql-install.env
+**/.neo4j-install.env
+**/.install-ai-enabled
+
+# License 私钥与客户授权
+**/license-generator/keys/*.pem
+**/license-generator/keys/private.pem
+*.lic
+!**/*.license.example
+
+# -----------------------------------------------------------------------------
+# 不能推送：超大二进制 / 离线包 / 依赖缓存（GitHub 单文件 ≤100MB）
+# -----------------------------------------------------------------------------
+# pnpm 本地 store（约 7.5 万文件）
+AICodeaudit/.pnpm-store/
+
+# 构建/解压临时目录（含多份 Dify 源码拷贝）
+AICodeaudit/.tmp/
+
+# 本机工具链（Lima 等）
+AICodeaudit/.tools/
+
+# Docker 本机状态
+AICodeaudit/.docker-home/
+
+# 第三方运行时产物（rootfs / RPM / OCI / 二进制）
+AICodeaudit/third-party/*
+!AICodeaudit/third-party/README.md
+AICodeaudit/third-party-arm64/
+
+# 离线安装包与未完成下载
+AICodeaudit/*.tar.gz
+AICodeaudit/*.tar.gz.partial
+AICodeaudit/*-offline-*
+AICodeaudit/**/*.tar.gz
+AICodeaudit/**/*.tgz
+
+# CodeQL / 发布二进制
+AICodeaudit/tools/codeql/
+AICodeaudit/codeql-codeql-cli-v*/
+AICodeaudit/Releases/*
+!AICodeaudit/Releases/README.md
+!AICodeaudit/Releases/.gitkeep
+!AICodeaudit/Releases/latest.txt
+AICodeaudit/Releases/dist/
+
+# 根目录与各模块构建产物
+dist/
+**/dist/
+**/dist-ssr/
+
+# -----------------------------------------------------------------------------
+# 不需要推送：构建依赖与运行时数据
+# -----------------------------------------------------------------------------
+**/target/
+**/.m2-repo/
+**/node_modules/
+**/vendor/
+*.class
+*.jar
+*.war
+!**/maven-wrapper.jar
+
+**/uploads/*
+!**/uploads/.gitkeep
+**/logs/
+*.log
+**/*.db
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite3
+
+# -----------------------------------------------------------------------------
+# 不需要推送：本地工具 / 草稿 / 导出垃圾
+# -----------------------------------------------------------------------------
+.codex-*/
+.codex-*
+.workbuddy/
+.zcode/
+.integrated-dev/
+.cursor/
+.trae/
+.claude/
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+!.vscode/extensions.json
+.vite/
+.git.bak/
+**/.git.bak/
+
+.DS_Store
+Thumbs.db
+*.bak
+ehthumbs.db
+Desktop.ini
+
+# 本地导出与脚本调试残留
+outputs/
+scripts/bak*.txt
+scripts/cur.txt
+scripts/dump_*.txt
+scripts/richtext_dump.txt
+*.pptx.inspect.ndjson
+*.inspect.ndjson
+
+# PPT / 演示稿（体积大、含截图，不进仓库）
+*.pptx
+*.pptx.*
+
+# 根目录本地草稿 / 周报（非产品源码）
+/本周更新.md
+/增量扫描*.md
+
+# docs 本地生成物与待办（保留正式方案 md，排除 docx / 待办 / 构建依赖缓存）
+docs/**/*.docx
+docs/AI审计问题待办处理.md
+docs/node_modules/
+
+# PPT 排版一次性调试脚本（dump_/check_i_/edit_/restructure_ 等）
+scripts/check_i_*.py
+scripts/dump_*.py
+scripts/edit_security_design.py
+scripts/expert_revise_security_design.py
+scripts/filter_security_test_2nd.py
+scripts/finalize_clean_strike.py
+scripts/patch_f10.py
+scripts/restructure_architecture.py
+scripts/restructure_security_design.py
+scripts/verify_final.py
+
+# 误生成的空名文件 / 本地 agent 草稿
+/=
+=
+findings.md
+progress.md
+task_plan.md

@@ -1,0 +1,84 @@
+package com.codeaudit.code_audit_backend.analysis;
+
+import org.springframework.util.StringUtils;
+
+/**
+ * Static analysis engine codes and compatibility aliases.
+ */
+public final class AnalysisEngineCodes {
+
+    public static final String INTERNAL = "INTERNAL";
+    public static final String INTERNAL_FAST = "INTERNAL_FAST";
+    public static final String CODEQL = "CODEQL";
+    public static final String JAVA_DEEP = "JAVA_DEEP";
+    public static final String GO_DEEP = "GO_DEEP";
+    public static final String PHP_SAST = "PHP_SAST";
+    public static final String EXTERNAL_SARIF = "EXTERNAL_SARIF";
+    public static final String HYBRID = "HYBRID";
+    public static final String HYBRID_CODEQL = "HYBRID_CODEQL";
+
+    private AnalysisEngineCodes() {
+    }
+
+    public static String normalize(String engineCode) {
+        if (!StringUtils.hasText(engineCode)) {
+            return INTERNAL;
+        }
+        String code = engineCode.trim();
+        if ("codeql".equalsIgnoreCase(code)) {
+            return CODEQL;
+        }
+        if ("builtin".equalsIgnoreCase(code)
+                || "internal".equalsIgnoreCase(code)
+                || "内置引擎".equals(code)) {
+            return INTERNAL;
+        }
+        if ("internal-fast".equalsIgnoreCase(code) || "internal_fast".equalsIgnoreCase(code)) {
+            return INTERNAL_FAST;
+        }
+        if ("java-deep".equalsIgnoreCase(code)
+                || "java_deep".equalsIgnoreCase(code)
+                || "java高精度引擎".equalsIgnoreCase(code)
+                || "java 高精度引擎".equalsIgnoreCase(code)
+                || "高精度引擎".equalsIgnoreCase(code)) {
+            return JAVA_DEEP;
+        }
+        if ("go-deep".equalsIgnoreCase(code)
+                || "go_deep".equalsIgnoreCase(code)
+                || "go高精度引擎".equalsIgnoreCase(code)
+                || "go 高精度引擎".equalsIgnoreCase(code)) {
+            return GO_DEEP;
+        }
+        if ("php-sast".equalsIgnoreCase(code)
+                || "php_sast".equalsIgnoreCase(code)
+                || "php".equalsIgnoreCase(code)
+                || "php内置引擎".equalsIgnoreCase(code)
+                || "php 内置引擎".equalsIgnoreCase(code)
+                || "php商业级引擎".equalsIgnoreCase(code)
+                || "php 商业级引擎".equalsIgnoreCase(code)) {
+            return PHP_SAST;
+        }
+        return code.toUpperCase();
+    }
+
+    public static boolean isCodeQl(String engineCode) {
+        return CODEQL.equals(normalize(engineCode));
+    }
+
+    public static boolean isInternalFast(String engineCode) {
+        String normalized = normalize(engineCode);
+        return INTERNAL.equals(normalized) || INTERNAL_FAST.equals(normalized);
+    }
+
+    public static boolean isJavaDeep(String engineCode) {
+        return JAVA_DEEP.equals(normalize(engineCode));
+    }
+
+    public static boolean isGoDeep(String engineCode) {
+        return GO_DEEP.equals(normalize(engineCode));
+    }
+
+    public static boolean isPhpSast(String engineCode) {
+        return PHP_SAST.equals(normalize(engineCode));
+    }
+}

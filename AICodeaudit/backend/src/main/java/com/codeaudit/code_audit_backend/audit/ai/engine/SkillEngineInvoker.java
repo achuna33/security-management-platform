@@ -1,0 +1,285 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine;
+
+import com.codeaudit.code_audit_backend.audit.ai.engine.client.AnthropicLlmClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.client.DashScopeLlmClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.client.OpenAiCompatibleLlmClient;
+import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
+import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
+import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * SKILL 模式调用器：组装（历史回放 + 本轮 prompt）→ 直连 Provider 流式调用 →
+ * thinking/answer 增量实时外抛 → 聚合为编排层可用的结果。
+ * <p>
+ * 与 DIFY 链路对齐：内联 {@code <think>} 标签经 StreamThinkAnswerSplitter 切分；
+ * 限流/瞬时错误按同款退避重试；总超时断流保留部分内容。
+ */
+@Service
+@Slf4j
+public class SkillEngineInvoker {
+
+    private final SkillEngineConfigService configService;
+    private final AuditChatHistoryReplayer historyReplayer;
+    private final SharedModelConfigResolver modelConfigResolver;
+
+    @Value("${ai.audit.dify-timeout-seconds:180}")
+    private int timeoutSeconds;
+
+    @Value("${ai.audit.rate-limit-max-retries:3}")
+    private int rateLimitMaxRetries;
+
+    @Value("${ai.audit.rate-limit-retry-base-delay-seconds:20}")
+    private int rateLimitRetryBaseDelaySeconds;
+
+    public SkillEngineInvoker(SkillEngineConfigService configService,
+                              AuditChatHistoryReplayer historyReplayer,
+                              SharedModelConfigResolver modelConfigResolver) {
+        this.configService = configService;
+        this.historyReplayer = historyReplayer;
+        this.modelConfigResolver = modelConfigResolver;
+    }
+
+    /** 与 DifyStreamOutcome 字段语义对齐的结果（conversationId 恒为 null：无服务端会话）。 */
+    @Data
+    public static class EngineStreamOutcome {
+        private String fullAnswer;
+        private String fullThinking;
+        private String error;
+        private String errorCode;
+        private String model;
+        /** 模型来源：SHARED / DEDICATED（审计日志追溯用） */
+        private String modelSource;
+        /** 模型名解析来源：SNAPSHOT/LLM_AUDIT_MODEL/DIFY_CUSTOM_MODEL_NAME/DEDICATED_CONFIG */
+        private String modelNameSource;
+        private String providerId;
+        private String protocol;
+        private String providerCheck;
+
+        public boolean hasPartial() {
+            return fullAnswer != null && !fullAnswer.trim().isEmpty();
+        }
+    }
+
+    /**
+     * SKILL 模式流式调用（无请求级模型覆盖）。
+     */
+    public EngineStreamOutcome stream(Long sessionId, String prompt, StreamDeltaListener listener) {
+        return stream(sessionId, prompt, null, null, null, listener);
+    }
+
+    /**
+     * SKILL 模式流式调用。模型经 SharedModelConfigResolver 解析：
+     * SHARED 来源下 snapshotModel（审计页本次选择）优先于共享默认模型；DEDICATED 完全用独立档案。
+     */
+    public EngineStreamOutcome stream(Long sessionId, String prompt, String snapshotModel,
+                                      String snapshotProvider, String snapshotBinding,
+                                      StreamDeltaListener listener) {
+        SkillEngineConfig config = configService.get();
+        SharedModelConfig resolved = modelConfigResolver != null
+                ? modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding)
+                : legacyDedicatedResolve(config);
+        if (!resolved.isOk()) {
+            EngineStreamOutcome failed = new EngineStreamOutcome();
+            failed.setError(resolved.getMessage());
+            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode() : "ENGINE_NOT_CONFIGURED");
+            failed.setModelSource(resolved.getSource());
+            return failed;
+        }
+        // §4.2：多轮续跑前校验上下文链完整性；破链（版本回退/调用链载体被裁剪）快速失败，
+        // 不允许带残缺调用链继续增量补码（重新审计将以 FULL_ONCE 重建）
+        if (sessionId != null && historyReplayer != null) {
+            AuditChatHistoryReplayer.ContextChainReport chain =
+                    historyReplayer.inspectContextChain(sessionId);
+            if (!chain.isIntact()) {
+                EngineStreamOutcome failed = new EngineStreamOutcome();
+                failed.setError("会话上下文链不完整（" + chain.getReason()
+                        + "），已终止本轮以防基于残缺调用链推理；请重新发起审计以 FULL_ONCE 重建完整上下文");
+                failed.setErrorCode(SharedModelConfig.CODE_AUDIT_CONTEXT_INCOMPLETE);
+                failed.setModelSource(resolved.getSource());
+                log.warn("SKILL 上下文链不完整，快速失败 sessionId={} reason={}", sessionId, chain.getReason());
+                return failed;
+            }
+        }
+        LlmProtocol protocol = resolved.getProtocol();
+        AuditLlmClient client = clientFor(protocol);
+        List<AuditLlmMessage> messages = historyReplayer.buildMessages(sessionId, prompt);
+        AuditLlmRequest request = AuditLlmRequest.builder()
+                .messages(messages)
+                .model(resolved.getModel())
+                .temperature(config.getSkillTemperature())
+                .maxTokens(config.getSkillMaxTokens() != null && config.getSkillMaxTokens() > 0
+                        ? config.getSkillMaxTokens() : null)
+                .timeoutSeconds(timeoutSeconds)
+                .endpoint(resolved.getEndpoint())
+                .apiKey(resolved.getApiKey())
+                .userId("skill-engine")
+                .build();
+
+        int attemptLimit = Math.max(0, rateLimitMaxRetries);
+        for (int attempt = 0; ; attempt++) {
+            // 每次尝试前刷新解析结果（配置可能并发变更；预览与真实调用同源）
+            StreamThinkAnswerSplitter splitter = new StreamThinkAnswerSplitter();
+            AuditLlmStreamCallback streamCallback = new AuditLlmStreamCallback() {
+                @Override
+                public void onThinkingDelta(String delta) {
+                    if (listener != null) {
+                        listener.onThinkingDelta(delta);
+                    }
+                }
+
+                @Override
+                public void onAnswerDelta(String delta) {
+                    StreamThinkAnswerSplitter.Delta split = splitter.appendAnswerChunk(delta);
+                    if (listener == null || split.isEmpty()) {
+                        return;
+                    }
+                    if (split.getThinkingDelta() != null && !split.getThinkingDelta().isEmpty()) {
+                        listener.onThinkingDelta(split.getThinkingDelta());
+                    }
+                    if (split.getAnswerDelta() != null && !split.getAnswerDelta().isEmpty()) {
+                        listener.onAnswerDelta(split.getAnswerDelta());
+                    }
+                }
+            };
+            AuditLlmResult result = client.sendBlocking(request, streamCallback);
+            EngineStreamOutcome outcome = toOutcome(result);
+            boolean rateLimited = result.getError() != null
+                    && DifyStreamClient.isRateLimitMessage(String.valueOf(result.getError()));
+            boolean transientError = result.getError() != null
+                    && DifyStreamClient.isTransientStreamError(String.valueOf(result.getError()));
+            boolean retriable = !result.isTimedOut() && !result.hasAnswer()
+                    && (rateLimited || transientError) && attempt < attemptLimit;
+            if (!retriable) {
+                outcome.setModelSource(resolved.getSource());
+                outcome.setModelNameSource(resolved.getModelNameSource());
+                outcome.setProviderId(resolved.getProviderId());
+                outcome.setProtocol(resolved.getProtocol() != null ? resolved.getProtocol().name() : null);
+                outcome.setProviderCheck(resolved.getProviderCheck());
+                return outcome;
+            }
+            long backoffSeconds = Math.min(120L,
+                    (long) rateLimitRetryBaseDelaySeconds * (1L << attempt));
+            log.warn("技能引擎调用可重试错误，退避重试 attempt={}/{} backoff={}s error={}",
+                    attempt + 1, attemptLimit, backoffSeconds, result.getError());
+            if (listener != null) {
+                listener.onRetryNotice(String.format("【限流退避】技能引擎调用被限流/瞬时错误，%d 秒后第 %d 次重试…",
+                        backoffSeconds, attempt + 1));
+            }
+            try {
+                Thread.sleep(backoffSeconds * 1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return outcome;
+            }
+        }
+    }
+
+    /** 连通性测试：按解析结果直连探活（maxTokens=16、无历史），供设置页「测试连接」使用。 */
+    public EngineStreamOutcome testConnection(SharedModelConfig resolved) {
+        if (resolved == null || !resolved.isOk()) {
+            EngineStreamOutcome failed = new EngineStreamOutcome();
+            failed.setError(resolved != null ? resolved.getMessage() : "解析结果为空");
+            failed.setErrorCode("ENGINE_NOT_CONFIGURED");
+            failed.setModelSource(resolved != null ? resolved.getSource() : null);
+            return failed;
+        }
+        AuditLlmClient client = clientFor(resolved.getProtocol());
+        List<AuditLlmMessage> messages = new ArrayList<>();
+        messages.add(AuditLlmMessage.user("ping"));
+        AuditLlmRequest request = AuditLlmRequest.builder()
+                .messages(messages)
+                .model(resolved.getModel())
+                .temperature(0d)
+                .maxTokens(16)
+                .timeoutSeconds(30)
+                .endpoint(resolved.getEndpoint())
+                .apiKey(resolved.getApiKey())
+                .userId("skill-engine-test")
+                .build();
+        AuditLlmResult result = client.sendBlocking(request, null);
+        EngineStreamOutcome outcome = toOutcome(result);
+        outcome.setModelSource(resolved.getSource());
+        return outcome;
+    }
+
+    /** 当前共享 Provider 绑定指纹（供 snapshot 一次性写入；解析器未装配或共享未就绪返回 null）。 */
+    public String sharedProviderBinding() {
+        if (modelConfigResolver == null) {
+            return null;
+        }
+        try {
+            SharedModelConfig shared = modelConfigResolver.resolve(null);
+            return shared.isOk() ? shared.getProviderBinding() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 解析生效模型名（快照写回用；不可解析返回 null，调用方保留原快照）。 */
+    public String resolveEffectiveModelName(String snapshotModel, String snapshotProvider, String snapshotBinding) {
+        if (modelConfigResolver == null) {
+            return snapshotModel;
+        }
+        SharedModelConfig resolved = modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding);
+        return resolved.isOk() ? resolved.getModel() : null;
+    }
+
+    /** 解析器未装配时的独立档案兜底（测试/降级路径）。 */
+    private SharedModelConfig legacyDedicatedResolve(SkillEngineConfig config) {
+        SharedModelConfig view = new SharedModelConfig();
+        view.setSource(SharedModelConfig.SOURCE_DEDICATED);
+        view.setProtocol(LlmProtocol.parse(config.getSkillProtocol(), LlmProtocol.OPENAI_COMPATIBLE));
+        view.setEndpoint(config.getSkillEndpoint());
+        view.setApiKey(configService.decryptApiKey(config));
+        view.setApiKeyConfigured(StringUtils.hasText(view.getApiKey()));
+        view.setModel(config.getSkillModel());
+        view.setOk(configService.isSkillEngineReady(config));
+        if (!view.isOk()) {
+            view.setMessage("技能引擎未配置完整（SKILL 模式需 endpoint + model），请到设置页「技能检测引擎」完成配置");
+        }
+        return view;
+    }
+
+    private static EngineStreamOutcome toOutcome(AuditLlmResult result) {
+        EngineStreamOutcome outcome = new EngineStreamOutcome();
+        outcome.setFullAnswer(result.getFullAnswer() != null ? result.getFullAnswer() : "");
+        outcome.setFullThinking(result.getFullThinking() != null ? result.getFullThinking() : "");
+        outcome.setError(result.getError());
+        outcome.setErrorCode(result.getErrorCode() != null ? result.getErrorCode()
+                : (result.isTimedOut() ? "TIMEOUT" : null));
+        outcome.setModel(result.getModel());
+        return outcome;
+    }
+
+    /** 按协议取客户端（无状态轻量对象，直接构造）。 */
+    public static AuditLlmClient clientFor(LlmProtocol protocol) {
+        switch (protocol) {
+            case DASHSCOPE:
+                return new DashScopeLlmClient();
+            case ANTHROPIC:
+                return new AnthropicLlmClient();
+            case OPENAI_COMPATIBLE:
+            default:
+                return new OpenAiCompatibleLlmClient();
+        }
+    }
+
+    /** 流式增量监听（编排层转发给进度上报）。 */
+    public interface StreamDeltaListener {
+
+        void onThinkingDelta(String delta);
+
+        void onAnswerDelta(String delta);
+
+        default void onRetryNotice(String message) {
+        }
+    }
+}

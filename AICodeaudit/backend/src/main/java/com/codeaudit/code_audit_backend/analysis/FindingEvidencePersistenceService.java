@@ -1,0 +1,143 @@
+package com.codeaudit.code_audit_backend.analysis;
+
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.model.FindingEvidence;
+import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.time.LocalDateTime;
+
+/** Atomically stores the compatibility vulnerability row and its replayable evidence. */
+@Service
+@RequiredArgsConstructor
+public class FindingEvidencePersistenceService {
+
+    private final VulnerabilityService vulnerabilityService;
+    private final FindingEvidenceRepository findingEvidenceRepository;
+    private final ObjectMapper objectMapper;
+
+    @Transactional
+    public Long persist(String analysisRunId,
+                        UnifiedFinding finding,
+                        String callGraphJson,
+                        boolean persistVulnerability) {
+        if (finding == null) {
+            throw new IllegalArgumentException("finding must not be null");
+        }
+        String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "unknown-run";
+        FindingVerdict verdict = finding.getProofStatus() != null
+                ? finding.getProofStatus() : FindingVerdict.CANDIDATE;
+        String fingerprint = StringUtils.hasText(finding.getFindingKey())
+                ? finding.getFindingKey() : UnifiedFindingFingerprint.compute(finding);
+        Long vulnerabilityId = finding.getVulnerabilityId();
+        if (persistVulnerability) {
+            VulnerabilityDTO dto = toVulnerabilityDto(finding, verdict, callGraphJson);
+            vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, finding.getAuditTaskId());
+            finding.setVulnerabilityId(vulnerabilityId);
+        }
+
+        FindingEvidence evidence = findingEvidenceRepository
+                .findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                        runId, fingerprint, defaultText(finding.getEngine(), "INTERNAL_FAST"))
+                .orElseGet(FindingEvidence::new);
+        evidence.setAnalysisRunId(runId);
+        evidence.setProjectId(finding.getProjectId());
+        evidence.setAuditTaskId(finding.getAuditTaskId());
+        evidence.setVulnerabilityId(vulnerabilityId);
+        evidence.setFindingFingerprint(fingerprint);
+        evidence.setEngine(defaultText(finding.getEngine(), "INTERNAL_FAST"));
+        evidence.setRuleCode(finding.getRuleCode());
+        evidence.setRuleVersion(finding.getRuleVersion());
+        evidence.setEngineVersion(finding.getEngineVersion());
+        evidence.setAlgorithmVersion(finding.getAlgorithmVersion());
+        evidence.setProofStatus(verdict.name());
+        evidence.setConfidenceScore(finding.getConfidenceScore());
+        evidence.setDegradationReason(finding.getDegradationReason());
+        evidence.setEvidenceJson(toEvidenceJson(finding, callGraphJson));
+        findingEvidenceRepository.save(evidence);
+        return vulnerabilityId;
+    }
+
+    public List<FindingEvidence> listByVulnerabilityId(Long vulnerabilityId) {
+        return findingEvidenceRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+    }
+
+    public List<FindingEvidence> listByRun(String analysisRunId, String proofStatus) {
+        if (StringUtils.hasText(proofStatus)) {
+            return findingEvidenceRepository.findByAnalysisRunIdAndProofStatusOrderByIdAsc(
+                    analysisRunId, proofStatus.trim().toUpperCase());
+        }
+        return findingEvidenceRepository.findByAnalysisRunIdOrderByIdAsc(analysisRunId);
+    }
+
+    private VulnerabilityDTO toVulnerabilityDto(UnifiedFinding finding,
+                                                 FindingVerdict verdict,
+                                                 String callGraphJson) {
+        VulnerabilityDTO dto = new VulnerabilityDTO();
+        dto.setProjectId(finding.getProjectId());
+        dto.setFile(defaultText(finding.getFile(), ""));
+        dto.setLine(finding.getLine() != null ? String.valueOf(finding.getLine()) : "");
+        dto.setMethodName(defaultText(finding.getMethodName(), ""));
+        dto.setType(defaultText(finding.getType(), "java_sast"));
+        dto.setSeverity(defaultText(finding.getSeverity(), "MEDIUM"));
+        dto.setName(defaultText(finding.getTitle(), finding.getRuleCode()));
+        dto.setDescription(defaultText(finding.getDescription(), defaultText(finding.getTitle(), "默认引擎发现")));
+        dto.setRecommendation(defaultText(finding.getRecommendation(), "查看证据链并修复 Sink"));
+        dto.setStatus("open");
+        dto.setDetectedTime(LocalDateTime.now());
+        dto.setHit(verdict.toLegacyHit());
+        dto.setProofStatus(verdict.name());
+        dto.setConfidenceScore(finding.getConfidenceScore());
+        dto.setFindingFingerprint(defaultText(finding.getFindingKey(), UnifiedFindingFingerprint.compute(finding)));
+        dto.setSlink(defaultText(finding.getRulePattern(), finding.getRuleCode()));
+        dto.setCallGraph(callGraphJson != null ? callGraphJson : toEvidenceJson(finding, null));
+        return dto;
+    }
+
+    private String toEvidenceJson(UnifiedFinding finding, String callGraphJson) {
+        Map<String, Object> envelope = new LinkedHashMap<String, Object>();
+        envelope.put("schemaVersion", "finding-evidence/v1");
+        Map<String, Object> coverage = new LinkedHashMap<String, Object>();
+        // Deep language workers currently provide project-local evidence; heap, dynamic dispatch
+        // and whole-pipeline coverage remain partial, so the envelope must not claim completeness.
+        coverage.put("complete", Boolean.FALSE);
+        coverage.put("reason", coverageReason(finding));
+        envelope.put("coverage", coverage);
+        envelope.put("finding", finding);
+        if (callGraphJson != null) {
+            envelope.put("callGraph", callGraphJson);
+        }
+        try {
+            return objectMapper.writeValueAsString(envelope);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("序列化统一漏洞证据失败", e);
+        }
+    }
+
+    private String defaultText(String value, String fallback) {
+        return StringUtils.hasText(value) ? value : fallback;
+    }
+
+    private String coverageReason(UnifiedFinding finding) {
+        if (finding != null
+                && StringUtils.hasText(finding.getAlgorithmVersion())
+                && finding.getAlgorithmVersion().startsWith("java-deep-semantic/")) {
+            return "VALUE_FLOW_PARTIAL";
+        }
+        if (finding != null
+                && StringUtils.hasText(finding.getAlgorithmVersion())
+                && finding.getAlgorithmVersion().startsWith("go-deep-semantic/")) {
+            return "GO_VALUE_FLOW_PARTIAL";
+        }
+        return "METHOD_PATH_ONLY";
+    }
+}

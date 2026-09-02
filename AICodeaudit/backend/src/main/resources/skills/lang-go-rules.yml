@@ -1,0 +1,18 @@
+id: lang-go-rules
+name: Go 审计增强规则
+version: 1.0.0
+tier: PROMPT
+description: Go 语言专项 Sink/过滤识别增强，覆盖 database/sql 与文本模板场景
+enabledByDefault: true
+order: 100
+triggers:
+  languages: [go]
+promptSection: |
+  Go 专项审计增强规则（用于更准确地识别 Sink 与有效过滤，不放宽结论纪律）：
+  - SQL 注入 Sink：database/sql 的 Query/Exec 与 fmt.Sprintf 拼接、字符串 + 拼接；
+    有效过滤：占位符参数化（?/$n 与 args 传参）、sqlx 的 NamedExec/BindNamed。
+  - 命令注入 Sink：os/exec 的 Command(name, args...) 当 name 或 args 含用户输入、sh -c 包装拼接；
+    有效过滤：固定子命令 + 枚举白名单；注意 exec.Command 本身不做 shell 转义，拼接即风险。
+  - 模板注入：text/template 渲染用户可控模板串（html/template 有上下文自动转义，仅对 HTML 场景视为缓解，不覆盖 SQL/命令）。
+  - 路径穿越：filepath.Join/os.Open 拼接用户输入；有效过滤：filepath.Clean 后判断未逃出基目录（strings.HasPrefix 于基目录 + 分隔符）。
+  - SSRF：net/http Get/Post 目标 URL 可控；有效过滤：scheme 白名单 + 域名/IP 白名单（含解析后校验，防 DNS rebinding 描述不充分时标注证据不足）。

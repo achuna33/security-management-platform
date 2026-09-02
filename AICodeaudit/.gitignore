@@ -1,0 +1,182 @@
+# =============================================================================
+# AICodeaudit — GitHub 上传忽略清单
+# 说明：带「已入库」的条目若曾被 git add，需执行 git rm -r --cached <path> 才会生效
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 环境与密钥（切勿提交）
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# 本地 Spring 配置覆盖（数据库密码、JWT、Dify Key 等）
+**/application-local.properties
+install/native/.install-ai-enabled
+install/native/.mysql-install.env
+install/native/.neo4j-install.env
+**/application-*.local.properties
+
+# Dify 运行时生成的项目/系统 DSL（外置 config/dify-dsl/，勿提交）
+config/dify-dsl/**
+!config/dify-dsl/.gitkeep
+**/AI代码审计应用.project-*.yml
+**/AI代码审计应用.system-*.yml
+
+# License 私钥与客户授权文件
+tools/license-generator/keys/private.pem
+**/license-generator/keys/private.pem
+tools/license-generator/keys/*.pem
+!tools/license-generator/keys/.gitkeep
+*.lic
+!**/*.license.example
+
+# -----------------------------------------------------------------------------
+# 不能推送：超大二进制 / 缓存 / 离线包（GitHub 单文件 ≤100MB）
+# -----------------------------------------------------------------------------
+# pnpm store、临时解压、本机工具链
+.pnpm-store/
+.tmp/
+.tools/
+.docker-home/
+
+# 第三方运行时产物（rootfs / RPM / OCI / 二进制）；仅保留说明
+third-party/*
+!third-party/README.md
+third-party-arm64/
+
+# 离线安装包
+*.tar.gz
+*.tar.gz.partial
+*-offline-*
+**/*.tgz
+
+# CodeQL 大体积二进制与源码树（通过 install 脚本自行安装）
+tools/codeql/
+codeql-codeql-cli-v*/
+
+# -----------------------------------------------------------------------------
+# 构建产物与依赖
+# -----------------------------------------------------------------------------
+# Java / Maven
+backend/target/
+.m2-repo/
+*.class
+*.jar
+!backend/.mvn/wrapper/maven-wrapper.jar
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+
+# 发布包（由 scripts/build-release.sh 生成，勿提交二进制）
+Releases/*
+!Releases/README.md
+!Releases/.gitkeep
+!Releases/latest.txt
+# CI 本地调试输出
+Releases/dist/
+
+# -----------------------------------------------------------------------------
+# 运行时数据与用户上传（业务数据，不应进版本库）
+# -----------------------------------------------------------------------------
+backend/uploads/*
+!backend/uploads/.gitkeep
+uploads/*
+!uploads/.gitkeep
+backend/logs/
+logs/
+*.log
+
+# 本地嵌入式数据库（若启用）
+backend/*.db
+backend/*.db-journal
+backend/*.sqlite
+backend/*.sqlite3
+
+# PHP analysis worker dependencies
+php-analysis-worker/vendor/
+php-analysis-worker/.phpunit.result.cache
+
+# -----------------------------------------------------------------------------
+# IDE、编辑器与 AI 助手本地配置（可能含 API Key、本机路径）
+# -----------------------------------------------------------------------------
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+!.vscode/extensions.json
+.cursor/
+.trae/
+.claude/
+*.bak
+
+# -----------------------------------------------------------------------------
+# 操作系统
+# -----------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# -----------------------------------------------------------------------------
+# 临时 / 规划草稿（本地协作用）
+# -----------------------------------------------------------------------------
+findings.md
+progress.md
+task_plan.md
+
+# 开发规划、设计评审、排查笔记（本地保留，不上传 GitHub）
+/plan/*.md
+/plan/**/*.md
+/release-notes-*.md
+/代码仓库功能开发计划*.md
+/更新日志.md
+/内存优化方案.md
+/backend/src/main/java/**/*.md
+/docs/development-*.md
+/docs/sca-*.md
+/docs/*-design.md
+/docs/*-plan.md
+/docs/*-analysis.md
+/docs/*-redesign.md
+/docs/*-fix.md
+/docs/bug-*.md
+/docs/code-audit-full-flow.md
+/docs/ai-audit-*.md
+/docs/codeql-failure-analysis.md
+/docs/codeql-integration-status.md
+/docs/codeql-runner-dual-mode-design.md
+/docs/defect-audit-*.md
+/docs/github-releases-design.md
+/docs/java-source-callgraph-*.md
+/docs/neo4j-*.md
+/docs/rag-kb-*.md
+/docs/relation-graph-parse-failures.md
+/docs/scan-async-architecture.md
+/docs/solution-*.md
+/docs/taint-tracking-*.md
+/docs/ast-callgraph-*.md
+/docs/audit-prompt-template.md
+/docs/ci-cd-design.md
+/docs/api/api-documentation-design.md
+/docs/controller-service-interface-impl-callgraph-fix.md
+/docs/sast-chain-break-architecture-redesign.md
+/docs/sast-chain-break-remediation-todo.md
+/docs/default-engine-hardening-todo.md
+/install/ISSUES.md
+/install/docker/ISSUES.md
+
+# -----------------------------------------------------------------------------
+# 根目录测试产物（已入库的 Sample/Test 等编译文件）
+# -----------------------------------------------------------------------------
+/Sample.class
+/Sample.java
+/Test.class
+/Test.java
+/sample.jar
+/test.jar
+/test-upload.js

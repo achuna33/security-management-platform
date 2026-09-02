@@ -1,0 +1,1099 @@
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Tabs,
+  Button,
+  Typography,
+  Space,
+  Tag,
+  Skeleton,
+  Spin,
+  message,
+} from 'antd';
+import {
+  AuditOutlined,
+  SafetyOutlined,
+  ExclamationCircleOutlined,
+  AlertOutlined,
+  InfoCircleOutlined,
+  DashboardOutlined,
+  UploadOutlined,
+  ArrowLeftOutlined,
+  FileProtectOutlined,
+  RobotOutlined,
+  EyeOutlined,
+} from '@ant-design/icons';
+import {
+  getAiConclusionTagPropsFromRecord,
+  useHitDefectsAudit,
+  type HitDefectsDonePayload,
+  type HitDefectsModelSnapshot,
+  type HitDefectsSavedPayload,
+} from '../hooks/useHitDefectsAudit';
+import { getRiskTagStyle, getTypeTagStyle } from '../themes/riskStyles';
+import { useThemeTokens } from '../hooks/useThemeTokens';
+import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
+import { hasMenu } from '../utils/authz';
+import {
+  countDefectsForTypeGroup,
+  formatVulnerabilityType,
+  getVulnerabilityTypeLabel,
+  matchesVulnerabilityTypeGroup,
+  resolveVulnerabilityTypeGroupKey,
+} from '../utils/vulnerabilityTypeDisplay';
+import {
+  countActiveDefectFilters,
+  EMPTY_DEFECT_FILTERS,
+  filterDefects,
+  type DefectFilterState,
+} from '../utils/defectFilters';
+import { get } from '../utils/api';
+import { extractAiAuditConclusion, hasAiAuditContent } from '../utils/aiAuditContent';
+import { buildDefectAuditUserQuestion } from '../utils/defectPanelHistory';
+import {
+  buildSourceCacheKey,
+  getCachedContentForClass,
+  getCachedSource,
+  setCachedSource,
+} from '../utils/sourceCodeCache';
+import VulnerabilityAiAuditDrawer, {
+  type AuditPathScope,
+} from '../components/VulnerabilityAiAuditDrawer';
+import { callGraphPathKey } from '../utils/defectLocation';
+import CodeAuditPage from './CodeAuditPage';
+import DefectAuditContent from './DefectAuditContent';
+import ProjectVulnerabilityList from './ProjectVulnerabilityList';
+import ProjectComponentVulnList from './ProjectComponentVulnList';
+import ProjectFindingsBoard from './ProjectFindingsBoard';
+import { analysisEngineLabel } from '../utils/analysisEngine';
+import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types/defectAudit';
+import { resolveDefectDisplayLocation } from '../utils/defectLocation';
+
+const { Title, Text } = Typography;
+
+const DefectAuditLoading: React.FC<{ tokens: ReturnType<typeof useThemeTokens> }> = ({ tokens }) => (
+  <div
+    style={{
+      minHeight: 520,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '48px 20px',
+      borderRadius: 12,
+      border: `1px solid ${tokens.color.border.default}`,
+      background: tokens.color.bg.elevated,
+      boxShadow: tokens.effect.shadowSm,
+    }}
+  >
+    <div style={{ width: 'min(720px, 100%)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 24 }}>
+        <Spin size="large" />
+        <div>
+          <div style={{ fontSize: 16, fontWeight: 600, color: tokens.color.text.primary }}>
+            正在加载缺陷审计数据
+          </div>
+          <div style={{ marginTop: 4, fontSize: 13, color: tokens.color.text.tertiary }}>
+            正在等待后端返回扫描结果，请稍候...
+          </div>
+        </div>
+      </div>
+      <Skeleton active paragraph={{ rows: 6 }} title={{ width: '38%' }} />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12, marginTop: 26 }}>
+        {[0, 1, 2, 3].map((item) => (
+          <div
+            key={item}
+            style={{
+              height: 88,
+              borderRadius: 10,
+              border: `1px solid ${tokens.color.border.default}`,
+              background: tokens.color.bg.muted,
+            }}
+          />
+        ))}
+      </div>
+    </div>
+  </div>
+);
+
+export type FetchSourceCodeOptions = {
+  methodName?: string;
+  calleeLogicalId?: string;
+  primaryLine?: number;
+  /** 强制重新请求（跳过 LRU / 同 class 复用） */
+  forceRefresh?: boolean;
+};
+
+type ProjectConfigLite = {
+  detectionMethod?: string;
+  fileUuid?: string;
+  sdkSourceSearchEnabled?: boolean;
+};
+
+const DefectAudit: React.FC = () => {
+  const tokens = useThemeTokens();
+  // 获取URL参数
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [mainTab, setMainTab] = useState('defect');
+  const [activeTab, setActiveTab] = useState('all');
+  const [defects, setDefects] = useState<DefectAuditRecord[]>([]);
+  const [filteredDefects, setFilteredDefects] = useState<DefectAuditRecord[]>([]);
+  const [filters, setFilters] = useState<DefectFilterState>(EMPTY_DEFECT_FILTERS);
+  const [isFilterVisible, setIsFilterVisible] = useState(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [hasLoadedDefects, setHasLoadedDefects] = useState<boolean>(false);
+  const [defectTypes, setDefectTypes] = useState<DefectTypeOption[]>([{ value: 'all', label: '所有', count: 0 }]);
+  const [totalDefects, setTotalDefects] = useState<number>(0);
+  const [componentSummary, setComponentSummary] = useState<{
+    totalComponents?: number;
+    totalComponentVulns?: number;
+  }>({ totalComponents: 0, totalComponentVulns: 0 });
+  const [scanScope, setScanScope] = useState<{ taskId?: number; engine?: string }>({});
+  const [selectedVulnerability, setSelectedVulnerability] = useState<DefectAuditRecord | null>(null);
+  const [defectTypeCollapseKeys, setDefectTypeCollapseKeys] = useState<string[]>([]);
+  const [autoExpandedDefectTypes, setAutoExpandedDefectTypes] = useState(false);
+  const [codeCollapseKeys, setCodeCollapseKeys] = useState<string[]>(['code-content']);
+  const [rightTabKey, setRightTabKey] = useState<string>('summary');
+  const [sourceCode, setSourceCode] = useState<string>('');
+  const [projectConfig, setProjectConfig] = useState<ProjectConfigLite | null>(null);
+  const [vulnerabilityTypes, setVulnerabilityTypes] = useState<SastRuleType[]>([]);
+  const [byTypeStats, setByTypeStats] = useState<Record<string, number>>({});
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+  const [auditPathScope, setAuditPathScope] = useState<AuditPathScope | null>(null);
+  const [auditingDefectId, setAuditingDefectId] = useState<number | null>(null);
+  const [auditPhase, setAuditPhase] = useState<string>('');
+  const [syncingDefectId, setSyncingDefectId] = useState<number | null>(null);
+  const [refreshingDefectId, setRefreshingDefectId] = useState<number | null>(null);
+  const [lastAuditIssue, setLastAuditIssue] = useState('');
+  const auditingDefectIdRef = useRef<number | null>(null);
+  const loadedDefectQueryKeyRef = useRef<string>('');
+  const loadedSourceRef = useRef<{ projectId: string; className: string; content: string } | null>(null);
+
+  const sourceProjectMode = projectConfig?.detectionMethod === 'Git拉取';
+  const defectQueryKey = useMemo(() => {
+    const projectId = searchParams.get('projectId') || '';
+    const taskId = searchParams.get('taskId') || '';
+    const engine = searchParams.get('engine') || '';
+    return `${projectId}|${taskId}|${engine}`;
+  }, [searchParams]);
+
+  useEffect(() => {
+    const projectId = searchParams.get('projectId');
+    if (!projectId) {
+      setProjectConfig(null);
+      return;
+    }
+    let cancelled = false;
+    get<ProjectConfigLite>(`/api/project-configs/project/${projectId}`)
+      .then((data) => {
+        if (!cancelled) {
+          setProjectConfig(data || null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProjectConfig(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams]);
+
+  const applySourceContent = useCallback(
+    (projectId: string, className: string, content: string) => {
+      const next = content || '暂无代码内容';
+      const loaded = loadedSourceRef.current;
+      if (
+        loaded &&
+        loaded.projectId === projectId &&
+        loaded.className === className &&
+        loaded.content === next
+      ) {
+        return false;
+      }
+      loadedSourceRef.current = { projectId, className, content: next };
+      setSourceCode(next);
+      return true;
+    },
+    []
+  );
+
+  const fetchSourceCode = async (
+    projectId: string,
+    className: string,
+    options?: FetchSourceCodeOptions | string
+  ): Promise<number> => {
+    const resolvedOptions: FetchSourceCodeOptions =
+      typeof options === 'string' ? { methodName: options } : options ?? {};
+    const cacheKey = buildSourceCacheKey({
+      projectId,
+      className,
+      methodName: resolvedOptions.methodName,
+      calleeLogicalId: resolvedOptions.calleeLogicalId,
+    });
+
+    try {
+      if (!resolvedOptions.forceRefresh) {
+        const exact = getCachedSource(cacheKey);
+        if (exact) {
+          applySourceContent(projectId, className, exact.content);
+          return exact.callSiteLine;
+        }
+
+        // 同 class 已加载：调用链跳转优先复用正文，只更新高亮
+        const loaded = loadedSourceRef.current;
+        if (loaded && loaded.projectId === projectId && loaded.className === className) {
+          // 无 calleeLogicalId 时可用前端按方法名定位次高亮，无需再拉整文件
+          if (!resolvedOptions.calleeLogicalId) {
+            return 0;
+          }
+          // 需要后端 callSiteLine：继续请求，但下方 apply 会跳过相同 content
+        }
+
+        const classCached = getCachedContentForClass(projectId, className);
+        if (classCached && !resolvedOptions.calleeLogicalId) {
+          applySourceContent(projectId, className, classCached.content);
+          setCachedSource(cacheKey, {
+            content: classCached.content,
+            callSiteLine: 0,
+          });
+          return 0;
+        }
+        if (classCached && resolvedOptions.calleeLogicalId) {
+          // 先展示缓存正文，后台补 callSiteLine
+          applySourceContent(projectId, className, classCached.content);
+        }
+      }
+
+      const params = new URLSearchParams({
+        projectId,
+        className,
+      });
+      if (sourceProjectMode) {
+        params.set('sourceProject', 'true');
+      }
+      if (resolvedOptions.methodName) {
+        params.set('methodName', resolvedOptions.methodName);
+      }
+      if (resolvedOptions.calleeLogicalId) {
+        params.set('calleeLogicalId', resolvedOptions.calleeLogicalId);
+      }
+      if (resolvedOptions.primaryLine && resolvedOptions.primaryLine > 0) {
+        params.set('primaryLine', String(resolvedOptions.primaryLine));
+      }
+      const token = localStorage.getItem('token');
+      const response = await fetch(
+        `/api/files/jar-file-content?${params.toString()}`,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const errorData = await response.json();
+          detail = errorData?.message || errorData?.error || '';
+        } catch {
+          detail = await response.text().catch(() => '');
+        }
+        throw new Error(detail || `获取源代码失败，状态码: ${response.status}`);
+      }
+      const data = await response.json();
+      const content = data.content || '暂无代码内容';
+      const callSiteLine =
+        typeof data.callSiteLine === 'number'
+          ? data.callSiteLine
+          : typeof data.callSiteLine === 'string'
+            ? parseInt(data.callSiteLine, 10)
+            : 0;
+      const normalizedCallSite = callSiteLine > 0 ? callSiteLine : 0;
+      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite });
+      // 同步一份无 method 维度的 class 级缓存，便于后续跳转复用正文
+      setCachedSource(
+        buildSourceCacheKey({ projectId, className }),
+        { content, callSiteLine: 0 }
+      );
+      applySourceContent(projectId, className, content);
+      return normalizedCallSite;
+    } catch (error) {
+      console.error('获取源代码失败:', error);
+      const messageText = error instanceof Error ? error.message : '获取源代码失败';
+      applySourceContent(projectId, className, messageText);
+      return 0;
+    }
+  };
+
+  // 获取漏洞类型
+  const fetchVulnerabilityTypes = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(
+        '/api/sast-rules/types',
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+      if (!response.ok) {
+        throw new Error('获取漏洞类型失败');
+      }
+      const data = await response.json() as { success?: boolean; data?: SastRuleType[] };
+      if (data.success) {
+        const types = data.data ?? [];
+        setVulnerabilityTypes(types);
+      }
+    } catch (error) {
+      console.error('获取漏洞类型失败:', error);
+    }
+  };
+
+  const fetchDefects = useCallback(async () => {
+    const projectId = searchParams.get('projectId');
+    if (!projectId) {
+      loadedDefectQueryKeyRef.current = defectQueryKey;
+      setHasLoadedDefects(true);
+      return;
+    }
+
+    const isFirstLoadForQuery = loadedDefectQueryKeyRef.current !== defectQueryKey;
+    if (isFirstLoadForQuery) {
+      setHasLoadedDefects(false);
+    }
+    setLoading(true);
+    try {
+      // 调用获取缺陷数据的接口
+      const token = localStorage.getItem('token');
+      const query = new URLSearchParams({ projectId });
+      const requestedTaskId = searchParams.get('taskId');
+      const requestedEngine = searchParams.get('engine');
+      if (requestedTaskId) query.set('taskId', requestedTaskId);
+      if (requestedEngine) query.set('engine', requestedEngine);
+      const response = await fetch(
+        `/api/defects?${query.toString()}`,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+
+      if (!response.ok) {
+        throw new Error('获取缺陷数据失败');
+      }
+
+      const data = await response.json() as {
+        taskId?: number;
+        engine?: string;
+        total?: number;
+        byType?: Record<string, number>;
+        defects?: DefectAuditRecord[];
+        componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
+      };
+      setScanScope({
+        taskId: typeof data.taskId === 'number' ? data.taskId : undefined,
+        engine: typeof data.engine === 'string' ? data.engine : requestedEngine || undefined,
+      });
+      setAutoExpandedDefectTypes(false);
+      const formattedDefects: DefectAuditRecord[] = (data.defects ?? []).map((item) => {
+        const displayLocation = resolveDefectDisplayLocation(item);
+        return {
+          id: item.id,
+          projectId: item.projectId,
+          type: item.ruleType || item.type,
+          ruleType: item.ruleType,
+          severity: item.severity,
+          risk: item.severity === 'CRITICAL' ? '高风险' :
+                item.severity === 'HIGH' ? '高风险' :
+                item.severity === 'MEDIUM' ? '中风险' : '低风险',
+          name: item.name,
+          title: item.ruleName || item.name,
+          location: displayLocation.displayLocation,
+          status: item.status,
+          className: item.className,
+          lineNumber: item.lineNumber,
+          methodName: item.methodName,
+          file: item.file,
+          recommendation: item.recommendation,
+          sourceLink: item.sourceLink,
+          callGraph: item.callGraph,
+          createTime: item.createTime,
+          hit: item.hit,
+          proofStatus: item.proofStatus,
+          confidenceScore: item.confidenceScore,
+          findingFingerprint: item.findingFingerprint,
+          aiAuditConclusion: item.aiAuditConclusion,
+          aiAuditResult: item.aiAuditResult,
+          aiAuditModelAudit: item.aiAuditModelAudit,
+          aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
+          aiAuditModelRag: item.aiAuditModelRag,
+          aiAuditModelRagProvider: item.aiAuditModelRagProvider,
+          findingId: item.findingId,
+          aiSuggestedStatus: item.aiSuggestedStatus,
+          diffStatus: item.diffStatus,
+        };
+      });
+
+      // 更新总缺陷数量
+      setTotalDefects(data.total ?? formattedDefects.length);
+
+      if (data.componentSummary) {
+        setComponentSummary({
+          totalComponents: data.componentSummary.totalComponents ?? 0,
+          totalComponentVulns: data.componentSummary.totalComponentVulns ?? 0,
+        });
+      }
+
+      setByTypeStats(data.byType || {});
+
+      setDefects(formattedDefects);
+      setSelectedVulnerability((prev) => {
+        if (!prev) return prev;
+        return formattedDefects.find((item) => item.id === prev.id) ?? prev;
+      });
+    } catch (error) {
+      console.error('获取缺陷数据失败:', error);
+    } finally {
+      loadedDefectQueryKeyRef.current = defectQueryKey;
+      setHasLoadedDefects(true);
+      setLoading(false);
+    }
+  }, [defectQueryKey, searchParams]);
+
+  useEffect(() => {
+    void fetchDefects();
+  }, [fetchDefects]);
+
+  const openAiAuditDrawer = useCallback((record: DefectAuditRecord) => {
+    setSelectedVulnerability(record);
+    setAuditDrawerOpen(true);
+  }, []);
+
+  const applyAiAuditToDefect = useCallback((payload: HitDefectsSavedPayload) => {
+    const defectId = payload.defectId;
+    const savedDefect = payload.defect as Partial<DefectAuditRecord> | undefined;
+    const conclusion =
+      payload.aiAuditConclusion?.trim() ||
+      extractAiAuditConclusion(payload.aiAuditResult, null) ||
+      undefined;
+    const patch = (d: DefectAuditRecord): DefectAuditRecord =>
+      d.id === defectId
+        ? {
+            ...d,
+            ...savedDefect,
+            aiAuditResult: payload.aiAuditResult ?? savedDefect?.aiAuditResult ?? d.aiAuditResult,
+            aiAuditConclusion: conclusion ?? d.aiAuditConclusion,
+            type: savedDefect?.type || savedDefect?.ruleType || d.type,
+            ruleType: savedDefect?.ruleType || savedDefect?.type || d.ruleType,
+          }
+        : d;
+    setDefects((prev) => prev.map(patch));
+    setSelectedVulnerability((prev) => (prev ? patch(prev) : prev));
+  }, []);
+
+  const refreshDefectById = useCallback(async (defectId: number, options?: { retries?: number; silent?: boolean }) => {
+    const retries = options?.retries ?? 0;
+    const silent = options?.silent ?? true;
+    try {
+      const latest = await get<Partial<DefectAuditRecord>>(`/api/vulnerabilities/${defectId}`);
+      const normalized = {
+        ...latest,
+        type: latest?.type || latest?.ruleType,
+        ruleType: latest?.ruleType || latest?.type || '',
+      };
+      const hasAuditResult = hasAiAuditContent(normalized.aiAuditResult, normalized.aiAuditConclusion);
+      if (!hasAuditResult && retries > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        await refreshDefectById(defectId, { retries: retries - 1, silent });
+        return;
+      }
+      setDefects((prev) => prev.map((item) => (item.id === defectId ? { ...item, ...normalized } : item)));
+      setSelectedVulnerability((prev) => (prev?.id === defectId ? { ...prev, ...normalized } : prev));
+      if (!silent) {
+        message.success(hasAuditResult ? '已同步最新 AI 审计结果' : '已刷新漏洞数据');
+      }
+    } catch {
+      if (retries > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        await refreshDefectById(defectId, { retries: retries - 1, silent });
+        return;
+      }
+      await fetchDefects();
+      if (!silent) {
+        message.warning('刷新结果失败，已回退为全量刷新');
+      }
+    }
+  }, [fetchDefects]);
+
+  const {
+    start: startHitDefectsAudit,
+    running: singleAuditRunning,
+    progress: singleAuditProgress,
+  } = useHitDefectsAudit({
+    useLayoutPanel: true,
+    onProgress: ({ phase }) => {
+      if (phase) setAuditPhase(phase);
+    },
+    onSaved: (payload) => {
+      applyAiAuditToDefect(payload);
+      setLastAuditIssue('');
+    },
+    onFailedEvent: ({ defectId, message, code }) => {
+      if (defectId == null || auditingDefectIdRef.current === defectId) {
+        setLastAuditIssue(code ? `${message} (${code})` : message);
+      }
+    },
+    onSkippedEvent: ({ defectId, message, code }) => {
+      if (defectId == null || auditingDefectIdRef.current === defectId) {
+        setLastAuditIssue(code ? `已跳过：${message} (${code})` : `已跳过：${message}`);
+      }
+    },
+    onComplete: (payload?: HitDefectsDonePayload) => {
+      setAuditPhase('');
+      const targetId = auditingDefectIdRef.current;
+      auditingDefectIdRef.current = null;
+      setAuditingDefectId(null);
+      setSyncingDefectId(targetId ?? null);
+      if (payload?.failedCount && payload.failedCount > 0) {
+        message.error('该漏洞 AI 审计失败，请查看 AI 面板详情后重试');
+        setSyncingDefectId(null);
+      } else if (payload?.skippedCount && payload.skippedCount > 0 && (payload.processed ?? 0) === 0) {
+        message.warning('该漏洞被跳过（可能缺少调用链/代码帧），未生成结论');
+        setSyncingDefectId(null);
+      } else if ((payload?.processed ?? 0) > 0) {
+        message.success('单漏洞 AI 审计完成，正在同步结果');
+      } else {
+        message.info('未找到可审计的漏洞条目');
+        setSyncingDefectId(null);
+      }
+      if (targetId != null) {
+        void refreshDefectById(targetId, { retries: 4, silent: true }).finally(() => {
+          setSyncingDefectId((current) => (current === targetId ? null : current));
+        });
+      } else {
+        void fetchDefects().finally(() => setSyncingDefectId(null));
+      }
+    },
+    onError: (msg) => {
+      setAuditPhase('');
+      auditingDefectIdRef.current = null;
+      setAuditingDefectId(null);
+      setSyncingDefectId(null);
+      message.error(msg || '单漏洞 AI 审计失败');
+    },
+  });
+
+  const handleRefreshAudit = useCallback(async (record: DefectAuditRecord) => {
+    setRefreshingDefectId(record.id);
+    try {
+      await refreshDefectById(record.id, { retries: 2, silent: false });
+    } finally {
+      setRefreshingDefectId((current) => (current === record.id ? null : current));
+    }
+  }, [refreshDefectById]);
+
+  const resolveOngoingAuditDefect = useCallback(
+    (fallback: DefectAuditRecord) => {
+      if (auditingDefectId == null) return fallback;
+      return defects.find((d) => Number(d.id) === auditingDefectId) ?? fallback;
+    },
+    [auditingDefectId, defects]
+  );
+
+  const launchSingleAiAudit = useCallback((
+    record: DefectAuditRecord,
+    modelSnapshot?: HitDefectsModelSnapshot,
+    pathScope?: AuditPathScope | null,
+  ) => {
+    const projectId = searchParams.get('projectId');
+    if (!projectId) {
+      message.warning('请先选择项目');
+      return;
+    }
+    if (singleAuditRunning) {
+      // 已有进行中的审计：打开抽屉展示进度，不重复发起
+      message.info('已有审计正在进行，已切换到其进度；待完成后再用新模型重新审计');
+      setSelectedVulnerability(resolveOngoingAuditDefect(record));
+      setAuditDrawerOpen(true);
+      return;
+    }
+    const systemId = searchParams.get('systemId');
+    setSelectedVulnerability(record);
+    setAuditDrawerOpen(true);
+    setLastAuditIssue('');
+    setAuditPhase('workflow_sync');
+    auditingDefectIdRef.current = Number(record.id);
+    setAuditingDefectId(Number(record.id));
+    void startHitDefectsAudit({
+      projectId: String(projectId),
+      systemId,
+      defectIds: [record.id],
+      pathId: pathScope?.pathId,
+      pathKeyHash: pathScope?.pathKeyHash,
+      force: true,
+      skipAudited: false,
+      concurrency: 1,
+      scene: 'defect_audit',
+      llmModelAudit: modelSnapshot?.llmModelAudit ?? undefined,
+      llmModelAuditProvider: modelSnapshot?.llmModelAuditProvider ?? undefined,
+      llmModelRag: modelSnapshot?.llmModelRag ?? undefined,
+      llmModelRagProvider: modelSnapshot?.llmModelRagProvider ?? undefined,
+      userQuestion: buildDefectAuditUserQuestion(record),
+    });
+  }, [searchParams, singleAuditRunning, startHitDefectsAudit, resolveOngoingAuditDefect]);
+
+  const startSingleAiAudit = useCallback((record: DefectAuditRecord) => {
+    if (singleAuditRunning) {
+      // 已有进行中的审计：打开抽屉展示进度，而非仅提示
+      message.info('已有审计正在进行，已切换到其进度');
+      setSelectedVulnerability(resolveOngoingAuditDefect(record));
+      setAuditDrawerOpen(true);
+      return;
+    }
+    setAuditPathScope(null);
+    setSelectedVulnerability(record);
+    setAuditDrawerOpen(true);
+    setLastAuditIssue('');
+  }, [singleAuditRunning, resolveOngoingAuditDefect]);
+
+  /**
+   * 侧栏路径右键「AI 审计（仅此路径）」：
+   * 先调路径接口（会按需物化），用与侧栏一致的路径 key 在 callGraphJson 上匹配出后端 pathId，
+   * 再打开抽屉并限定审计范围到该路径；用户在抽屉内点「开始/重新审计」后仅审计此路径。
+   */
+  const startSinglePathAiAudit = useCallback(async (record: DefectAuditRecord, pathKey: string) => {
+    if (singleAuditRunning) {
+      message.info('已有审计正在进行，已切换到其进度');
+      setSelectedVulnerability(resolveOngoingAuditDefect(record));
+      setAuditDrawerOpen(true);
+      return;
+    }
+    let scope: AuditPathScope | null = null;
+    try {
+      const data = await get<{
+        paths?: Array<{
+          pathId: number;
+          pathIndex?: number;
+          pathKeyHash?: string;
+          callGraphJson?: string;
+        }>;
+      }>(`/api/ai-audit/defects/${encodeURIComponent(String(record.id))}/paths`);
+      const paths = Array.isArray(data?.paths) ? data.paths : [];
+      scope =
+        paths.find((path) => {
+          if (!path.callGraphJson) return false;
+          try {
+            return callGraphPathKey(JSON.parse(path.callGraphJson)) === pathKey;
+          } catch {
+            return false;
+          }
+        }) ?? null;
+    } catch {
+      scope = null;
+    }
+    if (!scope) {
+      message.warning('未能定位该调用链路径，请尝试右键漏洞行选择「AI 审计（全部路径）」');
+      return;
+    }
+    setAuditPathScope(scope);
+    setSelectedVulnerability(record);
+    setAuditDrawerOpen(true);
+    setLastAuditIssue('');
+  }, [singleAuditRunning, resolveOngoingAuditDefect]);
+
+  const closeAuditDrawer = useCallback(() => {
+    setAuditDrawerOpen(false);
+    setAuditPathScope(null);
+  }, []);
+
+  // 过滤缺陷：高级筛选 + 类型分组（SQL_INJECTION 等引擎类型归入 injection 等子分类）
+  const advancedFilteredDefects = useMemo(
+    () => filterDefects(defects, filters),
+    [defects, filters]
+  );
+
+  const activeFilterCount = useMemo(() => countActiveDefectFilters(filters), [filters]);
+
+  useEffect(() => {
+    let result = [...advancedFilteredDefects];
+
+    if (activeTab !== 'all') {
+      result = result.filter((defect) =>
+        matchesVulnerabilityTypeGroup(defect.ruleType || defect.type, activeTab)
+      );
+    }
+
+    setFilteredDefects(result);
+  }, [activeTab, advancedFilteredDefects]);
+
+  // 当前选中项被筛掉时清空选择，避免右侧仍展示无关漏洞
+  const selectedDefectId = selectedVulnerability?.id;
+  useEffect(() => {
+    if (selectedDefectId == null) return;
+    const stillVisible = advancedFilteredDefects.some(
+      (defect) => defect.id === selectedDefectId
+    );
+    if (!stillVisible) {
+      setSelectedVulnerability(null);
+      setRightTabKey('summary');
+    }
+  }, [advancedFilteredDefects, selectedDefectId]);
+
+  // 侧边栏子分类：字典类型 + 引擎细粒度类型汇总计数（随高级筛选变化）
+  useEffect(() => {
+    const hasAdvancedFilters = activeFilterCount > 0;
+    const sourceForCounts = hasAdvancedFilters ? advancedFilteredDefects : defects;
+    const filteredByType: Record<string, number> = {};
+    sourceForCounts.forEach((defect) => {
+      const key = String(defect.ruleType || defect.type || 'unknown');
+      filteredByType[key] = (filteredByType[key] || 0) + 1;
+    });
+    const scopedTotal = hasAdvancedFilters
+      ? advancedFilteredDefects.length
+      : totalDefects;
+
+    const configuredTypes = vulnerabilityTypes.map((type) => ({
+      value: String(type.typeName || '').trim(),
+      label: getVulnerabilityTypeLabel(type.typeName),
+      count: hasAdvancedFilters
+        ? countDefectsForTypeGroup(filteredByType, type.typeName)
+        : countDefectsForTypeGroup(byTypeStats, type.typeName),
+    })).filter((type) => type.value && type.count > 0);
+    const configuredGroups = new Set(
+      configuredTypes.map((type) => resolveVulnerabilityTypeGroupKey(type.value))
+    );
+    const dynamicTypes = Object.keys(hasAdvancedFilters ? filteredByType : byTypeStats)
+      .map((rawType) => {
+        const value = String(rawType || '').trim();
+        const groupKey = resolveVulnerabilityTypeGroupKey(value);
+        return {
+          value,
+          groupKey,
+          label: getVulnerabilityTypeLabel(value),
+          count: hasAdvancedFilters
+            ? countDefectsForTypeGroup(filteredByType, value)
+            : countDefectsForTypeGroup(byTypeStats, value),
+        };
+      })
+      .filter((type) =>
+        type.value &&
+        type.count > 0 &&
+        !configuredGroups.has(type.groupKey)
+      );
+
+    const updatedDefectTypes = [
+      { value: 'all', label: '所有', count: scopedTotal },
+      ...configuredTypes,
+      ...dynamicTypes,
+    ];
+    setDefectTypes(updatedDefectTypes);
+  }, [
+    vulnerabilityTypes,
+    byTypeStats,
+    totalDefects,
+    advancedFilteredDefects,
+    defects,
+    activeFilterCount,
+  ]);
+
+  useEffect(() => {
+    if (autoExpandedDefectTypes) {
+      return;
+    }
+    const nonEmptyTypeKeys = defectTypes
+      .filter((type) => type.value !== 'all' && type.count > 0)
+      .map((type) => type.value);
+    if (nonEmptyTypeKeys.length > 0) {
+      // Keep one bounded navigation list visible by default. Users can open
+      // another category when they need a narrower view.
+      setDefectTypeCollapseKeys(['all']);
+      setActiveTab('all');
+      setAutoExpandedDefectTypes(true);
+    }
+  }, [autoExpandedDefectTypes, defectTypes]);
+
+  // 组件加载时获取漏洞类型
+  useEffect(() => {
+    fetchVulnerabilityTypes();
+  }, []);
+
+  // 表格列配置
+  const columns = [
+    {
+      title: '缺陷ID',
+      dataIndex: 'id',
+      key: 'id',
+      width: 70,
+      render: (id: string) => (
+        <Text style={{ fontSize: 12, color: tokens.color.text.tertiary }}>#{id}</Text>
+      )
+    },
+    {
+      title: '缺陷类型',
+      dataIndex: 'type',
+      key: 'type',
+      width: 120,
+        render: (type: string) => {
+        const displayType = formatVulnerabilityType(type, { includeCategory: true });
+        const highRiskTypes = ['注入攻击', '注入漏洞 / SQL注入', '跨站脚本', '认证缺陷', 'XML外部实体', '不安全的反序列化'];
+        const mediumRiskTypes = ['敏感数据暴露', '访问控制缺陷', '安全配置错误', '使用含有已知漏洞的组件'];
+
+        let color = 'blue';
+        if (highRiskTypes.includes(displayType) || highRiskTypes.includes(type)) color = 'red';
+        else if (mediumRiskTypes.includes(displayType) || mediumRiskTypes.includes(type)) color = 'orange';
+
+        return (
+          <Tag style={{ ...getTypeTagStyle(tokens, color), fontSize: 11, padding: '0 6px' }}>
+            {displayType}
+          </Tag>
+        );
+      }
+    },
+    {
+      title: '风险等级',
+      dataIndex: 'risk',
+      key: 'risk',
+      width: 90,
+      render: (risk: string) => (
+        <Tag style={{ ...getRiskTagStyle(tokens, risk), fontSize: 11, padding: '0 6px' }}>
+          {risk === '高风险' ? <ExclamationCircleOutlined style={{ marginRight: 3 }} /> :
+           risk === '中风险' ? <AlertOutlined style={{ marginRight: 3 }} /> :
+           <InfoCircleOutlined style={{ marginRight: 3 }} />}
+          {risk}
+        </Tag>
+      )
+    },
+    {
+      title: '缺陷标题',
+      dataIndex: 'title',
+      key: 'title',
+      ellipsis: true,
+      render: (title: string) => (
+        <Text style={{ fontSize: 12 }} ellipsis={{ tooltip: title }}>{title}</Text>
+      )
+    },
+    {
+      title: '位置',
+      dataIndex: 'location',
+      key: 'location',
+      ellipsis: true,
+      render: (location: string) => (
+        <Text style={{ fontSize: 11, color: tokens.color.text.tertiary, fontFamily: 'monospace' }} ellipsis={{ tooltip: location }}>{location}</Text>
+      )
+    },
+    {
+      title: 'AI 结论',
+      dataIndex: 'aiAuditConclusion',
+      key: 'aiAuditConclusion',
+      width: 110,
+      render: (_conclusion: string, record: DefectAuditRecord) => {
+        const resolved = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
+        return (
+          <Tag
+            color={resolved.color}
+            style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, maxWidth: 100, cursor: 'pointer' }}
+            title={resolved.label}
+            onClick={() => openAiAuditDrawer(record)}
+          >
+            {resolved.label}
+          </Tag>
+        );
+      },
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 80,
+      render: (status: string) => (
+        <Tag style={{ color: tokens.color.text.tertiary, background: tokens.color.bg.muted, border: `1px solid ${tokens.color.border.default}`, borderRadius: 4, fontSize: 11, padding: '0 6px' }}>
+          {status || 'open'}
+        </Tag>
+      ),
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 110,
+      render: (_: unknown, record: DefectAuditRecord) => (
+        <Space size={6}>
+          <Button
+            type="primary"
+            size="small"
+            icon={<RobotOutlined />}
+            loading={singleAuditRunning && auditingDefectId === record.id}
+            disabled={singleAuditRunning && auditingDefectId !== record.id}
+            style={{ fontSize: 11, height: 24, padding: '0 8px' }}
+            onClick={() => void startSingleAiAudit(record)}
+          >
+            审计
+          </Button>
+          <Button
+            size="small"
+            icon={<EyeOutlined />}
+            style={{ fontSize: 11, height: 24, padding: '0 8px' }}
+            onClick={() => openAiAuditDrawer(record)}
+          >
+            详情
+          </Button>
+        </Space>
+      )
+    }
+  ];
+
+  const projectId = searchParams.get('projectId');
+  const projectName = searchParams.get('projectName');
+  const canOpenVulnOps = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+
+  const handleOpenVulnOps = () => {
+    navigate(buildVulnOpsUrl({
+      projectId,
+      projectName,
+      targetPath: '/vulnerabilities',
+    }));
+  };
+
+  const handleBack = () => {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate('/system-management');
+    }
+  };
+
+  return (
+    <div style={{ padding: '24px' }}>
+      {/* 页头 */}
+      <div style={{ marginBottom: 20 }}>
+        <Button
+          type="text"
+          icon={<ArrowLeftOutlined />}
+          onClick={handleBack}
+          style={{ color: tokens.color.text.tertiary, paddingLeft: 0, marginBottom: 10 }}
+        >
+          返回
+        </Button>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{
+              width: 40,
+              height: 40,
+              background: tokens.color.interactive.selectedBg,
+              borderRadius: 10,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}>
+              <AuditOutlined style={{ fontSize: 20, color: tokens.color.primary }} />
+            </div>
+            <div>
+              <Title level={4} style={{ fontWeight: 600, margin: 0, color: tokens.color.text.primary, lineHeight: 1.4 }}>
+                缺陷审计
+              </Title>
+              <Space size={6} wrap>
+                <Text type="secondary" style={{ fontSize: 12 }}>代码安全扫描与漏洞分析</Text>
+                <Tag color="processing" style={{ margin: 0 }}>
+                  {analysisEngineLabel(scanScope.engine)}
+                </Tag>
+                {scanScope.taskId && <Tag style={{ margin: 0 }}>任务 #{scanScope.taskId}</Tag>}
+              </Space>
+            </div>
+          </div>
+          {canOpenVulnOps && (
+            <Button type="primary" icon={<FileProtectOutlined />} onClick={handleOpenVulnOps}>
+              进入漏洞运营
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <Tabs
+        activeKey={mainTab}
+        onChange={(key) => {
+          setMainTab(key);
+          if (key === 'defect' || key === 'component-vulns') {
+            fetchDefects();
+          }
+        }}
+        style={{ marginBottom: '24px' }}
+        items={[
+          {
+            key: 'code',
+            label: <span><UploadOutlined style={{ marginRight: 6 }} />代码审计</span>,
+            children: <CodeAuditPage />,
+          },
+          {
+            key: 'defect',
+            label: <span><AuditOutlined style={{ marginRight: 6 }} />缺陷审计</span>,
+            children: !hasLoadedDefects ? (
+              <DefectAuditLoading tokens={tokens} />
+            ) : (
+              <DefectAuditContent
+                searchParams={searchParams}
+                setActiveTab={setActiveTab}
+                defectTypeCollapseKeys={defectTypeCollapseKeys}
+                setDefectTypeCollapseKeys={setDefectTypeCollapseKeys}
+                codeCollapseKeys={codeCollapseKeys}
+                setCodeCollapseKeys={setCodeCollapseKeys}
+                defectTypes={defectTypes}
+                defects={advancedFilteredDefects}
+                allDefects={defects}
+                filters={filters}
+                setFilters={setFilters}
+                isFilterVisible={isFilterVisible}
+                setIsFilterVisible={setIsFilterVisible}
+                activeFilterCount={activeFilterCount}
+                setSelectedVulnerability={setSelectedVulnerability}
+                setRightTabKey={setRightTabKey}
+                fetchSourceCode={fetchSourceCode}
+                selectedVulnerability={selectedVulnerability}
+                columns={columns}
+                filteredDefects={filteredDefects}
+                loading={loading}
+                rightTabKey={rightTabKey}
+                totalDefects={totalDefects}
+                setDefects={setDefects}
+                sourceCode={sourceCode}
+                componentSummary={componentSummary}
+                taskId={scanScope.taskId}
+                engine={scanScope.engine}
+                onStartAiAudit={startSingleAiAudit}
+                onStartPathAiAudit={startSinglePathAiAudit}
+              />
+            ),
+          },
+          {
+            key: 'component-vulns',
+            label: <span><SafetyOutlined style={{ marginRight: 6 }} />组件漏洞</span>,
+            children: <ProjectComponentVulnList taskId={scanScope.taskId} engine={scanScope.engine} />,
+          },
+          {
+            key: 'project-vulns',
+            label: <span><UploadOutlined style={{ marginRight: 6 }} />项目漏洞列表</span>,
+            children: <ProjectVulnerabilityList taskId={scanScope.taskId} engine={scanScope.engine} />,
+          },
+          {
+            key: 'ops-board',
+            label: <span><DashboardOutlined style={{ marginRight: 6 }} />运营看板</span>,
+            children: <ProjectFindingsBoard taskId={scanScope.taskId} engine={scanScope.engine} />,
+          },
+        ]}
+      />
+
+      <VulnerabilityAiAuditDrawer
+        open={auditDrawerOpen}
+        onClose={closeAuditDrawer}
+        record={selectedVulnerability}
+        projectId={projectId}
+        auditState={
+          selectedVulnerability != null && auditingDefectId === selectedVulnerability.id
+            ? 'auditing'
+            : selectedVulnerability != null && syncingDefectId === selectedVulnerability.id
+              ? 'syncing'
+              : 'idle'
+        }
+        auditProgress={singleAuditProgress}
+        auditPhase={auditPhase}
+        onStartAudit={(record, modelSnapshot, pathScope) => launchSingleAiAudit(record, modelSnapshot, pathScope ?? auditPathScope)}
+        onRefreshAudit={(record) => void handleRefreshAudit(record)}
+        refreshingAudit={selectedVulnerability != null && refreshingDefectId === selectedVulnerability.id}
+        auditIssue={selectedVulnerability != null && lastAuditIssue ? lastAuditIssue : undefined}
+        pathScope={auditPathScope}
+      />
+    </div>
+  );
+};
+
+export default DefectAudit;

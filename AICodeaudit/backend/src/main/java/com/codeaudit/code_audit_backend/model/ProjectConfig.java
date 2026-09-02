@@ -1,0 +1,139 @@
+package com.codeaudit.code_audit_backend.model;
+
+import lombok.Data;
+import javax.persistence.*;
+import java.time.LocalDateTime;
+
+@Data
+@Entity
+@Table(name = "project_configs")
+public class ProjectConfig {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id; // 项目配置ID
+
+    @Column(name = "project_id", nullable = false, unique = true)
+    private Long projectId; // 项目ID
+
+    @Column(name = "project_name", nullable = false)
+    private String projectName; // 项目名称
+
+    @Column(name = "system_id", nullable = false)
+    private Long systemId; // 系统ID
+
+    @Column(nullable = false)
+    private String version; // 项目版本
+
+    @Column(nullable = false)
+    private String language; // 项目语言
+
+    @Column(nullable = false)
+    private String engine; // 使用的引擎
+
+    @Column(name = "security_level", nullable = false)
+    private Integer securityLevel; // 安全级别
+
+    @Column(name = "send_email", nullable = false)
+    private String sendEmail; // 发送邮件
+
+    @Column(name = "detection_method", nullable = false)
+    private String detectionMethod; // 检测方法
+
+    @Column(name = "git_config_id")
+    private Long gitConfigId; // Git配置ID
+
+    @Column(name = "file_uuid")
+    private String fileUuid; // 文件UUID
+
+    /** 上次成功构建 Neo4j 调用图时对应的版本化语义指纹：cg:v2 + 制品摘要 + profile。 */
+    @Column(name = "call_graph_content_sha256", length = 96)
+    private String callGraphContentSha256;
+
+    /** 调用图语义配置与完整解析统计；缺失时缓存不得命中。 */
+    @Column(name = "call_graph_cache_metadata_json", columnDefinition = "TEXT")
+    private String callGraphCacheMetadataJson;
+
+    /** 最近一次调用图构建状态：running | success | partial | failed。 */
+    @Column(name = "call_graph_build_status", length = 16)
+    private String callGraphBuildStatus;
+
+    /** 最近一次全量调用图构建 ID。 */
+    @Column(name = "call_graph_build_id", length = 128)
+    private String callGraphBuildId;
+
+    @Column(name = "call_graph_build_started_at")
+    private LocalDateTime callGraphBuildStartedAt;
+
+    @Column(name = "call_graph_build_finished_at")
+    private LocalDateTime callGraphBuildFinishedAt;
+
+    @Column(name = "call_graph_build_error", columnDefinition = "TEXT")
+    private String callGraphBuildError;
+
+    /** 项目默认扫描模式：full | incremental */
+    @Column(name = "default_scan_mode", length = 16)
+    private String defaultScanMode;
+
+    /** 是否已完成至少一次成功扫描（首次扫描强制全量） */
+    @Column(name = "first_scan_completed", nullable = false)
+    private Boolean firstScanCompleted = false;
+
+    /** 旧兼容字段；依赖代码是否参与分析由 scanComponentVulnerabilities 统一控制。 */
+    @Column(name = "scan_dependencies", nullable = false)
+    private Boolean scanDependencies = false;
+
+    /** 源码工程跳转定义时是否允许搜索项目内 SDK/JAR 包；默认开启。 */
+    @Column(name = "sdk_source_search_enabled", nullable = false)
+    private Boolean sdkSourceSearchEnabled = true;
+
+    /** Git 拉取项目保存时是否强制重新拉取并打包源码。 */
+    @Column(name = "force_git_refresh", nullable = false)
+    private Boolean forceGitRefresh = true;
+
+    /** 是否扫描组件漏洞；默认关闭，避免 SCA 影响纯 SAST 扫描流程。 */
+    @Column(name = "scan_component_vulnerabilities", nullable = false)
+    private Boolean scanComponentVulnerabilities = false;
+
+    /** 是否将静态污点未命中的漏洞也纳入 AI 审计；默认关闭。 */
+    @Column(name = "include_unhit_findings_in_ai_audit", nullable = false)
+    private Boolean includeUnhitFindingsInAiAudit = false;
+
+    /** 是否在基础扫描完成后启用 Security Agent 子任务。 */
+    @Column(name = "security_agent_enabled", nullable = false)
+    private Boolean securityAgentEnabled = false;
+
+    /** 是否在扫描完成后自动派发 Security Agent。 */
+    @Column(name = "security_agent_auto_run", nullable = false)
+    private Boolean securityAgentAutoRun = true;
+
+    /** AUTHZ,CONFIG,CRYPTO_PRIVACY */
+    @Column(name = "security_agent_modules", length = 128, nullable = false)
+    private String securityAgentModules = "CONFIG";
+
+    /** STATIC_ONLY | STATIC_AI | VERIFY */
+    @Column(name = "security_agent_run_mode", length = 32, nullable = false)
+    private String securityAgentRunMode = "STATIC_ONLY";
+
+    /** 低于该可信度的候选不进入项目漏洞台账。 */
+    @Column(name = "security_agent_confidence_threshold", nullable = false)
+    private Double securityAgentConfidenceThreshold = 0.75D;
+
+    /** 是否沿用现有漏洞运营同步链路。 */
+    @Column(name = "security_agent_sync_to_vuln_ops", nullable = false)
+    private Boolean securityAgentSyncToVulnOps = true;
+
+    /** 项目级解压黑名单，按行/逗号分隔；与全局 Unzip_file_blackList 合并。 */
+    @Column(name = "unzip_file_blacklist", columnDefinition = "TEXT")
+    private String unzipFileBlacklist;
+
+    @Column(name = "create_time", nullable = false, updatable = false)
+    private LocalDateTime createTime = LocalDateTime.now(); // 创建时间
+
+    @Column(name = "update_time", nullable = false)
+    private LocalDateTime updateTime = LocalDateTime.now(); // 更新时间
+
+    @PreUpdate
+    protected void onUpdate() {
+        updateTime = LocalDateTime.now();
+    }
+}

@@ -1,0 +1,184 @@
+{
+  "baselineVersion": "lightweight-detector-quality/v1",
+  "engineVersion": "lightweight-detector/simple-audit-engine/1",
+  "minimumPrecision": 0.85,
+  "minimumRecall": 0.80,
+  "cases": [
+    {
+      "caseId": "sql-source-direct-positive",
+      "ruleCode": "SQL_INJECTION",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/SqlInjectionDirect.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "sql-source-parameterized-negative",
+      "ruleCode": "SQL_INJECTION",
+      "category": "sanitizer-or-safe-api",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/SqlInjectionParameterized.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "sql-source-jdbc-batch-positive",
+      "ruleCode": "SQL_INJECTION",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/SqlInjectionJdbcBatch.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "sql-source-prepare-call-positive",
+      "ruleCode": "SQL_INJECTION",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/SqlInjectionPrepareCall.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "sql-source-framework-raw-positive",
+      "ruleCode": "SQL_INJECTION",
+      "category": "framework-entry",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/SqlInjectionFrameworkRaw.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "sql-source-jdbc-client-positive",
+      "ruleCode": "SQL_INJECTION",
+      "category": "framework-entry",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/SqlInjectionJdbcClient.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "sql-source-whitelist-negative",
+      "ruleCode": "SQL_INJECTION",
+      "category": "sanitizer",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/SqlInjectionWhitelist.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "command-source-direct-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionDirect.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-source-constant-negative",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "constant-negative",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/CommandInjectionConstant.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "command-jar-multihop-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "multi-hop",
+      "artifactKind": "JAR",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionMultiHop.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-class-overload-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "overload",
+      "artifactKind": "CLASS",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionOverload.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "path-source-direct-positive",
+      "ruleCode": "PATH_TRAVERSAL",
+      "category": "framework-entry",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/PathTraversalDirect.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "path-source-normalized-negative",
+      "ruleCode": "PATH_TRAVERSAL",
+      "category": "sanitizer",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/PathTraversalNormalized.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "path-war-exception-positive",
+      "ruleCode": "PATH_TRAVERSAL",
+      "category": "exception-flow",
+      "artifactKind": "WAR",
+      "fixturePath": "default-engine-quality/v1/java/positive/PathTraversalExceptionFlow.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "file-write-source-direct-positive",
+      "ruleCode": "ARBITRARY_FILE_WRITE",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/ArbitraryFileWriteDirect.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "file-write-source-whitelist-negative",
+      "ruleCode": "ARBITRARY_FILE_WRITE",
+      "category": "validator-negative",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/ArbitraryFileWriteWhitelist.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "file-write-mixed-field-positive",
+      "ruleCode": "ARBITRARY_FILE_WRITE",
+      "category": "field-propagation",
+      "artifactKind": "MIXED",
+      "fixturePath": "default-engine-quality/v1/java/positive/ArbitraryFileWriteField.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "deserialize-source-direct-positive",
+      "ruleCode": "UNSAFE_DESERIALIZATION",
+      "category": "single-method",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/UnsafeDeserializationDirect.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "deserialize-source-filtered-negative",
+      "ruleCode": "UNSAFE_DESERIALIZATION",
+      "category": "filter-negative",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/negative/UnsafeDeserializationFiltered.java",
+      "expectedVulnerable": false
+    },
+    {
+      "caseId": "deserialize-nested-jar-framework-positive",
+      "ruleCode": "UNSAFE_DESERIALIZATION",
+      "category": "framework-entry",
+      "artifactKind": "SPRING_BOOT_NESTED_JAR",
+      "fixturePath": "default-engine-quality/v1/java/positive/UnsafeDeserializationFramework.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-jar-polymorphic-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "polymorphism",
+      "artifactKind": "JAR",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionPolymorphic.java",
+      "expectedVulnerable": true
+    },
+    {
+      "caseId": "command-source-collection-positive",
+      "ruleCode": "COMMAND_INJECTION",
+      "category": "collection-propagation",
+      "artifactKind": "SOURCE",
+      "fixturePath": "default-engine-quality/v1/java/positive/CommandInjectionCollection.java",
+      "expectedVulnerable": true
+    }
+  ]
+}

@@ -1,0 +1,601 @@
+package com.codeaudit.code_audit_backend.audit.detector;
+
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Lightweight Java source detector for dangerous APIs that the default artifact
+ * scanner can run without a full call graph.
+ */
+public class JavaDangerousApiDetector implements SecurityIssueDetector {
+
+    private static final Pattern REQUEST_SOURCE_PATTERN = Pattern.compile(
+            "(?i)\\b(?:request|req)\\s*\\.\\s*(?:getParameter|getParameterValues|getParameterMap|getHeader|getCookies|getInputStream|getReader)\\s*\\("
+    );
+    private static final Pattern FRAMEWORK_SOURCE_PARAMETER_PATTERN = Pattern.compile(
+            "(?i)@(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:RequestParam|PathVariable|RequestHeader|CookieValue|RequestBody|ModelAttribute|MatrixVariable)\\b"
+    );
+    private static final Pattern CLASS_PATTERN = Pattern.compile(
+            "\\bclass\\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s+extends\\s+([A-Za-z_$][A-Za-z0-9_$.]*))?"
+    );
+    private static final Pattern ASSIGNMENT_PATTERN = Pattern.compile("(?s)^\\s*(.+?)\\s*=\\s*(.+?)\\s*;?\\s*$");
+    private static final Pattern LOCAL_CALL_PATTERN = Pattern.compile(
+            "\\b(?:[A-Za-z_$][A-Za-z0-9_$]*\\s*\\.\\s*)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\((.*)\\)"
+    );
+    private static final Pattern COLLECTION_ADD_PATTERN = Pattern.compile(
+            "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*add\\s*\\((.*)\\)"
+    );
+    private static final Pattern COMMAND_SINK_PATTERN = Pattern.compile(
+            "(?:Runtime\\s*\\.\\s*getRuntime\\s*\\(\\s*\\)\\s*\\.\\s*exec"
+                    + "|[A-Za-z_$][A-Za-z0-9_$]*\\s*\\.\\s*exec"
+                    + "|new\\s+ProcessBuilder)\\s*\\("
+    );
+    private static final Pattern PATH_READ_SINK_PATTERN = Pattern.compile(
+            "(?:Files\\s*\\.\\s*(?:readAllBytes|readAllLines|lines|newInputStream)"
+                    + "|new\\s+(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:FileInputStream|FileReader|RandomAccessFile))\\s*\\("
+    );
+    private static final Pattern FILE_WRITE_SINK_PATTERN = Pattern.compile(
+            "(?:Files\\s*\\.\\s*(?:write|writeString|newOutputStream)"
+                    + "|new\\s+(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*(?:FileOutputStream|FileWriter|PrintWriter))\\s*\\("
+    );
+    private static final Pattern OBJECT_INPUT_STREAM_PATTERN = Pattern.compile(
+            "new\\s+java\\.io\\.ObjectInputStream\\s*\\(|new\\s+ObjectInputStream\\s*\\("
+    );
+    private static final Pattern OBJECT_INPUT_STREAM_DECLARATION_PATTERN = Pattern.compile(
+            "\\b(?:[A-Za-z_$][A-Za-z0-9_$]*\\.)*ObjectInputStream\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*="
+    );
+    private static final Pattern READ_OBJECT_PATTERN = Pattern.compile(
+            "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*readObject\\s*\\("
+    );
+    private static final Pattern ANY_READ_OBJECT_PATTERN = Pattern.compile("\\.\\s*readObject\\s*\\(");
+    private static final Pattern STRING_LITERAL_PATTERN = Pattern.compile(
+            "\"(?:\\\\.|[^\\\\\"])*\"|'(?:\\\\.|[^\\\\'])*'"
+    );
+    private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
+
+    @Override
+    public List<VulnerabilityDTO> detect(String code, String language, String filePath) {
+        List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>();
+        if (!isJava(language, filePath) || code == null || code.trim().isEmpty()) {
+            return findings;
+        }
+
+        String[] lines = code.split("\\r?\\n", -1);
+        Set<String> pendingTaintedMethods = new HashSet<String>();
+        Set<String> fingerprints = new HashSet<String>();
+
+        for (int pass = 0; pass < 3; pass++) {
+            int before = findings.size() + pendingTaintedMethods.size();
+            scanPass(lines, findings, fingerprints, pendingTaintedMethods, filePath);
+            if (findings.size() + pendingTaintedMethods.size() == before) {
+                break;
+            }
+        }
+        return findings;
+    }
+
+    private void scanPass(String[] lines,
+                          List<VulnerabilityDTO> findings,
+                          Set<String> fingerprints,
+                          Set<String> pendingTaintedMethods,
+                          String filePath) {
+        Set<String> taintedVariables = new HashSet<String>();
+        Set<String> taintedFields = new HashSet<String>();
+        Set<String> deserializerVariables = new HashSet<String>();
+        String currentMethod = "";
+        String methodDeclarationBuffer = "";
+        String pendingDeserializerAssignmentVariable = null;
+        boolean frameworkActionClass = false;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line = stripLineComment(lines[i]);
+            Matcher classMatcher = CLASS_PATTERN.matcher(line);
+            if (classMatcher.find()) {
+                String className = classMatcher.group(1);
+                String parentName = classMatcher.group(2);
+                frameworkActionClass = className.endsWith("Action")
+                        || className.endsWith("Controller")
+                        || (parentName != null && (parentName.endsWith("ActionSupport")
+                        || parentName.endsWith("BaseController")));
+            }
+            MethodDeclaration method = null;
+            if (!methodDeclarationBuffer.isEmpty()) {
+                methodDeclarationBuffer = methodDeclarationBuffer + " " + line.trim();
+                if (hasBalancedParentheses(methodDeclarationBuffer)) {
+                    method = methodDeclaration(methodDeclarationBuffer, frameworkActionClass);
+                    methodDeclarationBuffer = "";
+                }
+            } else if (looksLikeMethodDeclarationStart(line)) {
+                if (hasBalancedParentheses(line)) {
+                    method = methodDeclaration(line, frameworkActionClass);
+                } else {
+                    methodDeclarationBuffer = line.trim();
+                }
+            }
+            if (method != null) {
+                currentMethod = method.name;
+                taintedVariables.clear();
+                deserializerVariables.clear();
+                taintedVariables.addAll(method.taintedParameters);
+                if (pendingTaintedMethods.contains(method.name)) {
+                    taintedVariables.addAll(method.parameters);
+                }
+            }
+
+            detectSinks(findings, fingerprints, filePath, i + 1, currentMethod,
+                    line, taintedVariables, taintedFields, deserializerVariables);
+            if (pendingDeserializerAssignmentVariable != null
+                    && OBJECT_INPUT_STREAM_PATTERN.matcher(line).find()
+                    && isTaintedExpression(line, taintedVariables, taintedFields)) {
+                deserializerVariables.add(pendingDeserializerAssignmentVariable);
+                pendingDeserializerAssignmentVariable = null;
+            }
+            Matcher deserializerDeclaration = OBJECT_INPUT_STREAM_DECLARATION_PATTERN.matcher(line);
+            if (deserializerDeclaration.find()) {
+                pendingDeserializerAssignmentVariable = deserializerDeclaration.group(1);
+            }
+            updateTaintState(line, taintedVariables, taintedFields, deserializerVariables);
+            collectTaintedCalls(line, taintedVariables, taintedFields, pendingTaintedMethods);
+        }
+    }
+
+    private void detectSinks(List<VulnerabilityDTO> findings,
+                             Set<String> fingerprints,
+                             String filePath,
+                             int lineNumber,
+                             String methodName,
+                             String line,
+                             Set<String> taintedVariables,
+                             Set<String> taintedFields,
+                             Set<String> deserializerVariables) {
+        if (isTaintedSink(line, COMMAND_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "COMMAND_INJECTION", "high",
+                    "可能的命令注入漏洞：用户可控数据进入系统命令执行 API。",
+                    "固定可执行文件和参数模板；对允许的参数做白名单映射，避免拼接 shell 命令。",
+                    "java-command-injection", filePath, lineNumber, methodName);
+        }
+        if (isTaintedSink(line, PATH_READ_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "PATH_TRAVERSAL", "high",
+                    "可能的路径遍历漏洞：用户可控路径进入文件读取 API。",
+                    "将外部文件标识映射到服务端白名单路径，并校验规范化后的路径仍位于允许目录内。",
+                    "java-path-traversal", filePath, lineNumber, methodName);
+        }
+        if (isTaintedSink(line, FILE_WRITE_SINK_PATTERN, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "ARBITRARY_FILE_WRITE", "high",
+                    "可能的任意文件写入漏洞：用户可控路径进入文件写入 API。",
+                    "使用白名单文件名或服务端生成路径，禁止外部输入直接决定写入目标。",
+                    "java-arbitrary-file-write", filePath, lineNumber, methodName);
+        }
+
+        if (OBJECT_INPUT_STREAM_PATTERN.matcher(line).find()
+                && ANY_READ_OBJECT_PATTERN.matcher(line).find()
+                && isTaintedExpression(line, taintedVariables, taintedFields)) {
+            addFinding(findings, fingerprints, "UNSAFE_DESERIALIZATION", "critical",
+                    "可能的不安全反序列化漏洞：用户可控输入进入 ObjectInputStream.readObject。",
+                    "避免反序列化不可信数据；必须使用 ObjectInputFilter 或类型白名单限制可反序列化类型。",
+                    "java-unsafe-deserialization", filePath, lineNumber, methodName);
+        }
+
+        Matcher readObject = READ_OBJECT_PATTERN.matcher(line);
+        while (readObject.find()) {
+            if (deserializerVariables.contains(readObject.group(1))) {
+                addFinding(findings, fingerprints, "UNSAFE_DESERIALIZATION", "critical",
+                        "可能的不安全反序列化漏洞：用户可控输入进入 ObjectInputStream.readObject。",
+                        "避免反序列化不可信数据；必须使用 ObjectInputFilter 或类型白名单限制可反序列化类型。",
+                        "java-unsafe-deserialization", filePath, lineNumber, methodName);
+            }
+        }
+    }
+
+    private void updateTaintState(String line,
+                                  Set<String> taintedVariables,
+                                  Set<String> taintedFields,
+                                  Set<String> deserializerVariables) {
+        Matcher collectionAdd = COLLECTION_ADD_PATTERN.matcher(line);
+        while (collectionAdd.find()) {
+            if (isTaintedExpression(collectionAdd.group(2), taintedVariables, taintedFields)) {
+                taintedVariables.add(collectionAdd.group(1));
+            }
+        }
+
+        Assignment assignment = parseAssignment(line);
+        if (assignment == null) {
+            return;
+        }
+
+        boolean taintedExpression = !isSanitizedExpression(assignment.expression)
+                && isTaintedExpression(assignment.expression, taintedVariables, taintedFields);
+        taintedVariables.remove(assignment.variableName);
+        deserializerVariables.remove(assignment.variableName);
+        if (taintedExpression) {
+            taintedVariables.add(assignment.variableName);
+            if (isFieldAssignment(assignment.leftHandSide) || !isDeclaredLocal(assignment.leftHandSide)) {
+                taintedFields.add(assignment.variableName);
+            }
+        }
+        if (OBJECT_INPUT_STREAM_PATTERN.matcher(assignment.expression).find()
+                && isTaintedExpression(assignment.expression, taintedVariables, taintedFields)) {
+            deserializerVariables.add(assignment.variableName);
+        }
+    }
+
+    private void collectTaintedCalls(String line,
+                                     Set<String> taintedVariables,
+                                     Set<String> taintedFields,
+                                     Set<String> pendingTaintedMethods) {
+        if (line == null || line.contains("new ") || line.contains("if ")
+                || COMMAND_SINK_PATTERN.matcher(line).find()
+                || PATH_READ_SINK_PATTERN.matcher(line).find()
+                || FILE_WRITE_SINK_PATTERN.matcher(line).find()
+                || OBJECT_INPUT_STREAM_PATTERN.matcher(line).find()) {
+            return;
+        }
+        Matcher matcher = LOCAL_CALL_PATTERN.matcher(line);
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (isControlKeyword(name) || "getParameter".equals(name) || "getHeader".equals(name)
+                    || "getInputStream".equals(name) || "get".equals(name) || "add".equals(name)) {
+                continue;
+            }
+            if (isTaintedExpression(matcher.group(2), taintedVariables, taintedFields)) {
+                pendingTaintedMethods.add(name);
+            }
+        }
+    }
+
+    private boolean isTaintedSink(String line,
+                                  Pattern sinkPattern,
+                                  Set<String> taintedVariables,
+                                  Set<String> taintedFields) {
+        Matcher matcher = sinkPattern.matcher(line);
+        if (!matcher.find()) {
+            return false;
+        }
+        String arguments = argumentsAfter(line, matcher.end());
+        return !isSanitizedExpression(arguments) && isTaintedExpression(arguments, taintedVariables, taintedFields);
+    }
+
+    private boolean isTaintedExpression(String expression, Set<String> taintedVariables, Set<String> taintedFields) {
+        String text = expression != null ? expression : "";
+        return REQUEST_SOURCE_PATTERN.matcher(text).find()
+                || containsAnyIdentifier(removeStringLiterals(text), taintedVariables)
+                || containsAnyIdentifier(removeStringLiterals(text), taintedFields)
+                || containsAnyGetterForField(removeStringLiterals(text), taintedFields);
+    }
+
+    private boolean isSanitizedExpression(String expression) {
+        String text = expression != null ? expression : "";
+        return text.contains(".getFileName()")
+                || text.contains(".normalize()")
+                || text.contains("ObjectInputFilter")
+                || text.contains("setObjectInputFilter");
+    }
+
+    private Assignment parseAssignment(String line) {
+        Matcher matcher = ASSIGNMENT_PATTERN.matcher(line != null ? line : "");
+        if (!matcher.matches()) {
+            return null;
+        }
+        String variableName = lastIdentifier(matcher.group(1));
+        if (variableName == null || "return".equals(variableName)) {
+            return null;
+        }
+        return new Assignment(matcher.group(1), variableName, matcher.group(2));
+    }
+
+    private String lastIdentifier(String text) {
+        Matcher matcher = IDENTIFIER_PATTERN.matcher(text != null ? text : "");
+        String last = null;
+        while (matcher.find()) {
+            last = matcher.group();
+        }
+        return last;
+    }
+
+    private MethodDeclaration methodDeclaration(String line, boolean frameworkActionClass) {
+        String text = line != null ? line.trim() : "";
+        int open = text.indexOf('(');
+        int close = matchingCloseParen(text, open);
+        if (open <= 0 || close <= open) {
+            return null;
+        }
+        String name = lastIdentifier(text.substring(0, open));
+        if (isControlKeyword(name)) {
+            return null;
+        }
+        String parametersText = text.substring(open + 1, close);
+        List<String> parameters = parameterNames(parametersText);
+        List<String> taintedParameters = taintedParameterNames(parametersText);
+        if (frameworkActionClass && name.startsWith("set") && parameters.size() == 1) {
+            taintedParameters.add(parameters.get(0));
+        }
+        return new MethodDeclaration(name, parameters, taintedParameters);
+    }
+
+    private int matchingCloseParen(String text, int open) {
+        if (text == null || open < 0 || open >= text.length() || text.charAt(open) != '(') {
+            return -1;
+        }
+        int depth = 0;
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private List<String> taintedParameterNames(String parameters) {
+        List<String> names = new ArrayList<String>();
+        if (parameters == null || parameters.trim().isEmpty()) {
+            return names;
+        }
+        for (String part : parameters.split(",")) {
+            if (!FRAMEWORK_SOURCE_PARAMETER_PATTERN.matcher(part).find()) {
+                continue;
+            }
+            String name = lastIdentifier(part);
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    private boolean looksLikeMethodDeclarationStart(String line) {
+        String text = line != null ? line.trim() : "";
+        if (text.isEmpty() || text.startsWith("@") || text.startsWith("new ")) {
+            return false;
+        }
+        if (text.startsWith("return ") || text.startsWith("throw ")) {
+            return false;
+        }
+        int assignment = text.indexOf('=');
+        int openParen = text.indexOf('(');
+        if (assignment >= 0 && openParen >= 0 && assignment < openParen) {
+            return false;
+        }
+        return text.matches("^(?:(?:public|protected|private|static|final|synchronized|abstract|default)\\s+)+.*\\(")
+                || text.matches("^[A-Za-z_$][A-Za-z0-9_$<>\\[\\]., ?]*\\s+[A-Za-z_$][A-Za-z0-9_$]*\\s*\\(.*");
+    }
+
+    private boolean hasBalancedParentheses(String text) {
+        int depth = 0;
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = 0; i < (text != null ? text.length() : 0); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        return depth == 0 && text != null && text.indexOf('(') >= 0;
+    }
+
+    private boolean isControlKeyword(String name) {
+        return "if".equals(name) || "for".equals(name) || "while".equals(name)
+                || "switch".equals(name) || "catch".equals(name);
+    }
+
+    private List<String> parameterNames(String parameters) {
+        List<String> names = new ArrayList<String>();
+        if (parameters == null || parameters.trim().isEmpty()) {
+            return names;
+        }
+        String[] parts = parameters.split(",");
+        for (String part : parts) {
+            String name = lastIdentifier(part);
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
+    }
+
+    private boolean isDeclaredLocal(String leftHandSide) {
+        String text = leftHandSide != null ? leftHandSide.trim() : "";
+        return text.contains(" ") || text.contains(".") || text.contains("[");
+    }
+
+    private boolean isFieldAssignment(String leftHandSide) {
+        String text = leftHandSide != null ? leftHandSide.trim() : "";
+        return text.startsWith("this.") || text.matches("[A-Za-z_$][A-Za-z0-9_$]*\\s*\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*");
+    }
+
+    private String argumentsAfter(String line, int start) {
+        StringBuilder argument = new StringBuilder();
+        int depth = 0;
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = start; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quote != 0) {
+                argument.append(c);
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                argument.append(c);
+            } else if (c == '(') {
+                depth++;
+                argument.append(c);
+            } else if (c == ')') {
+                if (depth == 0) {
+                    return argument.toString();
+                }
+                depth--;
+                argument.append(c);
+            } else {
+                argument.append(c);
+            }
+        }
+        return argument.toString();
+    }
+
+    private String stripLineComment(String line) {
+        if (line == null) {
+            return "";
+        }
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = 0; i + 1 < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '/' && line.charAt(i + 1) == '/') {
+                return line.substring(0, i);
+            }
+        }
+        return line;
+    }
+
+    private String removeStringLiterals(String text) {
+        return STRING_LITERAL_PATTERN.matcher(text != null ? text : "").replaceAll("\"\"");
+    }
+
+    private boolean containsAnyIdentifier(String text, Set<String> identifiers) {
+        if (text == null || identifiers == null || identifiers.isEmpty()) {
+            return false;
+        }
+        for (String identifier : identifiers) {
+            if (Pattern.compile("\\b" + Pattern.quote(identifier) + "\\b").matcher(text).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean containsAnyGetterForField(String text, Set<String> fields) {
+        if (text == null || fields == null || fields.isEmpty()) {
+            return false;
+        }
+        for (String field : fields) {
+            if (field == null || field.isEmpty()) {
+                continue;
+            }
+            String suffix = Character.toUpperCase(field.charAt(0)) + field.substring(1);
+            if (Pattern.compile("\\b(?:get|is)" + Pattern.quote(suffix) + "\\s*\\(").matcher(text).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isJava(String language, String filePath) {
+        String normalizedLanguage = language != null ? language.trim().toLowerCase(Locale.ROOT) : "";
+        String normalizedPath = filePath != null ? filePath.trim().toLowerCase(Locale.ROOT) : "";
+        return "java".equals(normalizedLanguage) || normalizedPath.endsWith(".java");
+    }
+
+    private void addFinding(List<VulnerabilityDTO> findings,
+                            Set<String> fingerprints,
+                            String type,
+                            String severity,
+                            String description,
+                            String recommendation,
+                            String slink,
+                            String filePath,
+                            int lineNumber,
+                            String methodName) {
+        String fingerprint = type + "|" + (filePath != null ? filePath : "") + "|" + lineNumber;
+        if (!fingerprints.add(fingerprint)) {
+            return;
+        }
+        VulnerabilityDTO finding = new VulnerabilityDTO();
+        finding.setType(type);
+        finding.setSeverity(severity);
+        finding.setDescription(description);
+        finding.setRecommendation(recommendation);
+        finding.setStatus("open");
+        finding.setDetectedTime(LocalDateTime.now());
+        finding.setFile(filePath);
+        finding.setLine(String.valueOf(lineNumber));
+        finding.setMethodName(methodName != null ? methodName : "");
+        finding.setHit(Boolean.TRUE);
+        finding.setProofStatus("PROVEN");
+        finding.setConfidenceScore(0.9D);
+        finding.setSlink(slink);
+        findings.add(finding);
+    }
+
+    private static final class Assignment {
+        private final String leftHandSide;
+        private final String variableName;
+        private final String expression;
+
+        private Assignment(String leftHandSide, String variableName, String expression) {
+            this.leftHandSide = leftHandSide;
+            this.variableName = variableName;
+            this.expression = expression;
+        }
+    }
+
+    private static final class MethodDeclaration {
+        private final String name;
+        private final List<String> parameters;
+        private final List<String> taintedParameters;
+
+        private MethodDeclaration(String name, List<String> parameters, List<String> taintedParameters) {
+            this.name = name;
+            this.parameters = parameters;
+            this.taintedParameters = taintedParameters;
+        }
+    }
+}

@@ -1,0 +1,79 @@
+# Vuln-ops overlay for full docker-compose.yml (Dify + AICodeaudit + 漏洞运营).
+# Usage (from AICodeaudit repo root):
+#   docker compose -f docker-compose.yml -f docker-compose.vuln-ops.yml up -d --build
+# Standalone 模式已内置 vuln-ops，无需此 overlay。
+
+services:
+  mysql:
+    volumes:
+      - ./docker/mysql/init-vuln-ops-db.sql:/docker-entrypoint-initdb.d/02-vuln-ops.sql:ro
+
+  backend:
+    environment:
+      INTEGRATION_SYNC_TOKEN: ${INTEGRATION_SYNC_TOKEN}
+      VULN_OPS_API_BASE_URL: http://vuln-ops-backend:8881
+    depends_on:
+      vuln-ops-backend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      dockerfile: docker/frontend.Dockerfile.integrated
+    depends_on:
+      vuln-ops-backend:
+        condition: service_healthy
+      vuln-ops-frontend:
+        condition: service_started
+
+  vuln-ops-backend:
+    build:
+      context: ../code-audit-report-system
+      dockerfile: docker/backend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      VULN_OPS_MYSQL_DATABASE: audit-report-system
+      JWT_SECRET: ${JWT_SECRET}
+      INTEGRATION_SYNC_TOKEN: ${INTEGRATION_SYNC_TOKEN}
+      CORS_ALLOWED_ORIGINS: http://localhost:${APP_PORT:-8081},http://127.0.0.1:${APP_PORT:-8081}
+    volumes:
+      - vuln_ops_uploads:/app/uploads
+    expose:
+      - "8881"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s --connect-timeout 3 http://127.0.0.1:8881/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1"
+
+  vuln-ops-frontend:
+    build:
+      context: ../code-audit-report-system
+      dockerfile: docker/frontend.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      vuln-ops-backend:
+        condition: service_healthy
+    expose:
+      - "8080"
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+          cpus: "0.25"
+
+volumes:
+  vuln_ops_uploads:

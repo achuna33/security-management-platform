@@ -1,0 +1,20 @@
+id: lang-java-rules
+name: Java 审计增强规则
+version: 1.0.0
+tier: PROMPT
+description: Java 语言专项 Sink/过滤识别增强，与基础污点三条件裁决叠加生效
+enabledByDefault: true
+order: 100
+triggers:
+  languages: [java]
+promptSection: |
+  Java 专项审计增强规则（用于更准确地识别 Sink 与有效过滤，不放宽结论纪律）：
+  - SQL 注入 Sink 识别：Statement.execute/executeQuery/executeUpdate 与字符串拼接、MyBatis ${}（#{} 为参数化占位，不构成拼接）、JPA createNativeQuery 拼接；
+    有效过滤：PreparedStatement/#{} 参数化、白名单校验（如仅允许数字/固定枚举）、ORM Query.setParameter。
+  - 命令注入 Sink：Runtime.exec、ProcessBuilder.start；有效过滤：固定命令字 + 参数白名单数组（逐个校验而非整体拼接转义）。
+  - 表达式/反序列化 Sink：SpEL parseExpression、OGNL、MVEL、XMLDecoder、ObjectInputStream.readObject、Fastjson/Jackson autoType；
+    有效过滤：ObjectInputFilter 白名单类、autoType 关闭、@JsonTypeInfo 使用显式受控子类。
+  - JNDI/SSRF/路径穿越：InitialContext.lookup 参数可控、URL/HttpClient/RestTemplate 目标可控、new File/Paths.get 拼接用户输入（重点甄别 .. 与绝对路径）；
+    有效过滤：协议/主机白名单、规范化后前缀校验（getCanonicalPath + startsWith）。
+  - XXE：DocumentBuilderFactory/SAXParser 未禁用外部实体（setFeature disallow-doctype-decl / external-general-entities）；禁用即视为有效过滤。
+  - 过滤识别通则：仅输出编码（如 HTML 转义）对 SQL/命令场景不算有效过滤；校验必须发生在污点流入 Sink 之前的必经路径上，旁路校验不算。
