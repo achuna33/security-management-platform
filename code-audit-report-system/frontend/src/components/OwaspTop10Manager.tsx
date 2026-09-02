@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Table, Button, Modal, Form, Input, Select, message, Card } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
+import { Table, Button, Modal, Form, Input, Select, message, Card, Space } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
 import { owaspTop10Api } from '../services/api';
 
 const { TextArea } = Input;
@@ -22,6 +22,7 @@ const OwaspTop10Manager: React.FC = () => {
   const [vulnerabilities, setVulnerabilities] = useState<OwaspTop10Vulnerability[]>([]);
   const [loading, setLoading] = useState(true);
   const [visible, setVisible] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [editingVulnerability, setEditingVulnerability] = useState<OwaspTop10Vulnerability | null>(null);
   const [form] = Form.useForm();
 
@@ -125,6 +126,19 @@ const OwaspTop10Manager: React.FC = () => {
     });
   };
 
+  const handleExport = async () => {
+    try {
+      setExporting(true);
+      await owaspTop10Api.exportVulnerabilities();
+      message.success('OWASP Top 10 导出成功');
+    } catch (error: any) {
+      message.error(error?.message || '导出失败，请稍后重试');
+      console.error('导出失败:', error);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   // 表格列配置
   const columns = [
     {
@@ -192,7 +206,19 @@ const OwaspTop10Manager: React.FC = () => {
 
   return (
     <div style={{ padding: 24 }}>
-      <Card title="内置漏洞信息管理" extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => showModal()}>新增漏洞类型</Button>}>
+      <Card
+        title="内置漏洞信息管理"
+        extra={(
+          <Space>
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
+              导出
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => showModal()}>
+              新增漏洞类型
+            </Button>
+          </Space>
+        )}
+      >
         <Table
           columns={columns}
           dataSource={vulnerabilities}

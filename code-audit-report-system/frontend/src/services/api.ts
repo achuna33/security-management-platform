@@ -344,22 +344,28 @@ export const userBusinessLineApi = {
 export const owaspTop10Api = {
   // 获取所有漏洞
   getAllVulnerabilities: () => request('/owasp-top10'),
-  
+
   // 根据ID获取单个漏洞
   getVulnerabilityById: (id: number) => request(`/owasp-top10/${encodeURIComponent(id)}`, {}, true),
-  
+
+  // 导出全部漏洞
+  exportVulnerabilities: async () => {
+    const response = await downloadRequest('/owasp-top10/export', { method: 'GET' });
+    await downloadFetchResponse(response, `owasp_top10_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`);
+  },
+
   // 创建漏洞
   createVulnerability: (vulnerabilityData: any) => request('/owasp-top10', {
     method: 'POST',
     body: JSON.stringify(vulnerabilityData),
   }, true),
-  
+
   // 更新漏洞
   updateVulnerability: (id: number, vulnerabilityData: any) => request(`/owasp-top10/${encodeURIComponent(id)}`, {
     method: 'PUT',
     body: JSON.stringify(vulnerabilityData),
   }, true),
-  
+
   // 删除漏洞
   deleteVulnerability: (id: number) => request(`/owasp-top10/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -1765,6 +1771,15 @@ export const passwordDictionaryApi = {
     return request(`/password-dictionary/entries?${query.toString()}`);
   },
   stats: () => request('/password-dictionary/stats'),
+  exportEntries: async (keyword?: string) => {
+    const query = new URLSearchParams();
+    if (keyword?.trim()) query.append('keyword', keyword.trim());
+    const qs = query.toString();
+    const response = await downloadRequest(`/password-dictionary/export${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+    await downloadFetchResponse(response, `password_dictionary_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`);
+  },
   addEntries: (passwords: string) =>
     request('/password-dictionary/entries', {
       method: 'POST',

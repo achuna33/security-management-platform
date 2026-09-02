@@ -9,15 +9,24 @@ import com.audit.passwordaudit.model.PasswordDictionaryEntry;
 import com.audit.passwordaudit.repository.PasswordDictionaryEntryRepository;
 import com.audit.service.OperationAuditLogService;
 import com.audit.util.SecurityUtils;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.Font;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -32,6 +41,8 @@ public class PasswordDictionaryManagementService {
     private static final String MODULE = "弱口令字典";
     private static final String BUILTIN_SOURCE = "BUILTIN";
     private static final String CUSTOM_SOURCE = "CUSTOM";
+    private static final String[] EXPORT_HEADERS = {"弱口令", "来源", "添加人", "添加时间"};
+    private static final int EXPORT_WINDOW_SIZE = 200;
 
     @Autowired
     private PasswordDictionaryEntryRepository repository;
@@ -149,6 +160,74 @@ public class PasswordDictionaryManagementService {
             current.add(entry.getPasswordValue());
         }
         return current;
+    }
+
+    public byte[] exportXlsx(String keyword) throws IOException {
+        String normalizedKeyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        int exported = 0;
+
+        try (SXSSFWorkbook workbook = new SXSSFWorkbook(EXPORT_WINDOW_SIZE);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            workbook.setCompressTempFiles(true);
+            Sheet sheet = workbook.createSheet("弱口令字典");
+            CellStyle headerStyle = workbook.createCellStyle();
+            Font headerFont = workbook.createFont();
+            headerFont.setBold(true);
+            headerStyle.setFont(headerFont);
+
+            Row headerRow = sheet.createRow(0);
+            for (int i = 0; i < EXPORT_HEADERS.length; i++) {
+                Cell cell = headerRow.createCell(i);
+                cell.setCellValue(EXPORT_HEADERS[i]);
+                cell.setCellStyle(headerStyle);
+            }
+
+            int rowIndex = 1;
+            Set<String> builtin = builtinPasswordSet();
+            List<PasswordDictionaryEntry> customEntries = normalizedKeyword.isEmpty()
+                    ? repository.findAllByOrderByPasswordValueAsc()
+                    : repository.findByPasswordValueContainingIgnoreCaseOrderByPasswordValueAsc(normalizedKeyword);
+            for (PasswordDictionaryEntry entry : customEntries) {
+                if (builtin.contains(entry.getPasswordValue())) {
+                    continue;
+                }
+                writeExportRow(sheet, rowIndex++, entry.getPasswordValue(), "后台新增",
+                        entry.getCreatedByName(),
+                        entry.getCreatedAt() == null ? "" : dateFormat.format(entry.getCreatedAt()));
+                exported++;
+            }
+
+            for (String password : builtinPasswordList()) {
+                if (!normalizedKeyword.isEmpty() && !password.toLowerCase(Locale.ROOT).contains(normalizedKeyword)) {
+                    continue;
+                }
+                writeExportRow(sheet, rowIndex++, password, "内置字典", "", "");
+                exported++;
+            }
+
+            sheet.setColumnWidth(0, 8000);
+            sheet.setColumnWidth(1, 4000);
+            sheet.setColumnWidth(2, 4000);
+            sheet.setColumnWidth(3, 5500);
+
+            workbook.write(out);
+            workbook.dispose();
+
+            User currentUser = SecurityUtils.getCurrentUserOrNull();
+            operationAuditLogService.record(MODULE, "导出词条", "PasswordDictionaryEntry", null, currentUser, "anonymous",
+                    "导出 " + exported + " 条" + (normalizedKeyword.isEmpty() ? "" : "（关键词：" + keyword.trim() + "）"));
+            return out.toByteArray();
+        }
+    }
+
+    private void writeExportRow(Sheet sheet, int rowIndex, String password, String source,
+                                String createdByName, String createdAt) {
+        Row row = sheet.createRow(rowIndex);
+        row.createCell(0).setCellValue(password == null ? "" : password);
+        row.createCell(1).setCellValue(source == null ? "" : source);
+        row.createCell(2).setCellValue(createdByName == null || createdByName.isEmpty() ? "-" : createdByName);
+        row.createCell(3).setCellValue(createdAt == null || createdAt.isEmpty() ? "-" : createdAt);
     }
 
     private List<String> builtinPasswordList() throws IOException {

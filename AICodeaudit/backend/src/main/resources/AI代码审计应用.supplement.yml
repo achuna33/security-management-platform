@@ -209,8 +209,8 @@ workflow:
           completion_params:
             temperature: 0.7
           mode: chat
-          name: deepseek-ai/DeepSeek-R1-0528
-          provider: langgenius/modelscope/modelscope
+          name: deepseek-v4-flash
+          provider: langgenius/openai_api_compatible/openai_api_compatible
         prompt_template:
         - id: 04768a54-c89a-4a0f-b826-7530d3df1b39
           role: system
@@ -708,8 +708,8 @@ workflow:
           completion_params:
             temperature: 0.7
           mode: chat
-          name: deepseek-ai/DeepSeek-R1-0528
-          provider: langgenius/modelscope/modelscope
+          name: deepseek-v4-flash
+          provider: langgenius/openai_api_compatible/openai_api_compatible
         prompt_template:
         - role: system
           text: '{{#1788001000004.output#}}'

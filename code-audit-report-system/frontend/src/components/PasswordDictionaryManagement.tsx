@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  DatabaseOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
+  DatabaseOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { passwordDictionaryApi } from '../services/api';
 import './PasswordDictionaryManagement.css';
@@ -41,6 +41,7 @@ const PasswordDictionaryManagement: React.FC = () => {
   const [total, setTotal] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [addLoading, setAddLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [form] = Form.useForm();
 
   const loadStats = useCallback(async () => {
@@ -98,6 +99,18 @@ const PasswordDictionaryManagement: React.FC = () => {
     }
   };
 
+  const handleExport = async () => {
+    try {
+      setExporting(true);
+      await passwordDictionaryApi.exportEntries(keyword);
+      message.success('弱口令字典导出成功');
+    } catch (error: any) {
+      message.error(error?.message || '导出失败，请稍后重试');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const columns: ColumnsType<DictionaryEntry> = [
     {
       title: '弱口令',
@@ -151,9 +164,14 @@ const PasswordDictionaryManagement: React.FC = () => {
         className="password-dictionary__table-card"
         title="当前字典"
         extra={(
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
-            批量新增
-          </Button>
+          <Space>
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
+              导出
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
+              批量新增
+            </Button>
+          </Space>
         )}
       >
         <div className="password-dictionary__toolbar">
