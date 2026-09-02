@@ -162,7 +162,7 @@ type DefectAuditContentProps = {
   /** 打开选中漏洞的 AI 审计抽屉（图2） */
   onStartAiAudit?: (record: DefectAuditRecord) => void;
   /** 打开选中漏洞单条调用链路径的 AI 审计抽屉（仅审计该路径） */
-  onStartPathAiAudit?: (record: DefectAuditRecord, pathKey: string) => void;
+  onStartPathAiAudit?: (record: DefectAuditRecord, pathKey: string, displayIndex: number) => void;
 };
 
 // 区块标题组件
@@ -1703,11 +1703,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         }
                         onPathAiAudit={
                           props.onStartPathAiAudit
-                            ? (id, pathKey) => {
+                            ? (id, pathKey, displayIndex) => {
                                 const selectedDefect = defectsById.get(id);
                                 if (selectedDefect) {
                                   handleDefectItemClick(selectedDefect);
-                                  props.onStartPathAiAudit?.(selectedDefect, pathKey);
+                                  props.onStartPathAiAudit?.(selectedDefect, pathKey, displayIndex);
                                 }
                               }
                             : undefined

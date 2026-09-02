@@ -296,6 +296,26 @@ public final class AiAuditAnswerParser {
         if (isBlank(isVulnerable)) {
             isVulnerable = inferConclusionFromText(cleanAnswer);
         }
+        requestedMethods = uniqueStrings(requestedMethods);
+        NeedMoreNormalization normalized = normalizeNeedMoreConsistency(
+                isVulnerable, status, needMoreInformation, informationRequestReason,
+                requestedMethods, method);
+        isVulnerable = normalized.isVulnerable;
+        status = normalized.status;
+        needMoreInformation = normalized.needMoreInformation;
+        informationRequestReason = normalized.informationRequestReason;
+        requestedMethods = normalized.requestedMethods;
+        method = normalized.method;
+        if (normalized.rewritten) {
+            String rewritten = rewriteAuditJsonFields(cleanAnswer,
+                    isVulnerable, status, needMoreInformation, informationRequestReason,
+                    requestedMethods, method);
+            if (!isBlank(rewritten)) {
+                cleanAnswer = rewritten;
+                JSONObject rewrittenObject = parseStrictJsonObject(cleanAnswer);
+                strictJson = rewrittenObject != null;
+            }
+        }
         return new ParsedAiAnswer(
                 cleanAnswer,
                 blankToNull(isVulnerable),
@@ -307,10 +327,135 @@ public final class AiAuditAnswerParser {
                 blankToNull(method),
                 needMoreInformation,
                 blankToNull(informationRequestReason),
-                uniqueStrings(requestedMethods),
+                requestedMethods,
                 strictJson,
                 uniqueStrings(skillsUsed)
         );
+    }
+
+    /**
+     * 纠偏模型常见非法组合：
+     * <ul>
+     *   <li>「需要人工复核」+ 点名方法 → 视为缺码，改写为「还不确定～」+ processing</li>
+     *   <li>「需要人工复核」+ need_more/processing 但未点名方法 → 收束为终局 success</li>
+     *   <li>need_more=true 但未点名任何方法（且非「还不确定」引导场景）→ 同上收束</li>
+     * </ul>
+     * 「还不确定～」+ need_more + 空 methods 保留原样，供编排层发送引导补全。
+     */
+    static NeedMoreNormalization normalizeNeedMoreConsistency(String isVulnerable,
+                                                              String status,
+                                                              boolean needMoreInformation,
+                                                              String informationRequestReason,
+                                                              List<String> requestedMethods,
+                                                              String method) {
+        List<String> methods = requestedMethods != null
+                ? new ArrayList<>(requestedMethods) : new ArrayList<>();
+        String conclusion = isVulnerable;
+        String normalizedStatus = status;
+        boolean needMore = needMoreInformation;
+        String reason = informationRequestReason;
+        String singleMethod = method;
+        boolean rewritten = false;
+
+        String lowerConclusion = conclusion != null ? conclusion.toLowerCase() : "";
+        boolean hasHints = !methods.isEmpty() || !isBlank(singleMethod);
+        boolean needsReview = containsAny(lowerConclusion, REVIEW_CONCLUSION_HINTS)
+                && !containsAny(lowerConclusion, UNCERTAIN_CONCLUSION_HINTS);
+        boolean uncertain = containsAny(lowerConclusion, UNCERTAIN_CONCLUSION_HINTS);
+        boolean definitive = containsAny(lowerConclusion, POSITIVE_CONCLUSION_HINTS)
+                || containsAny(lowerConclusion, NEGATIVE_CONCLUSION_HINTS);
+
+        if (definitive) {
+            boolean dirty = needMore
+                    || (normalizedStatus != null && !"success".equalsIgnoreCase(normalizedStatus))
+                    || !methods.isEmpty()
+                    || !isBlank(singleMethod)
+                    || !isBlank(reason);
+            if (!dirty) {
+                return new NeedMoreNormalization(conclusion,
+                        normalizedStatus != null ? normalizedStatus : "success",
+                        false, reason, methods, singleMethod, false);
+            }
+            return new NeedMoreNormalization(conclusion, "success", false, null,
+                    Collections.emptyList(), null, true);
+        }
+
+        if (needsReview) {
+            if (hasHints) {
+                // 旧协议：用「需要人工复核」表示还要代码 → 改写为还不确定～
+                String fixedReason = !isBlank(reason)
+                        ? reason
+                        : "缺点名方法实现，需补码后继续核对三条件";
+                return new NeedMoreNormalization(
+                        "还不确定～", "processing", true, fixedReason,
+                        methods, blankToNull(singleMethod), true);
+            }
+            boolean dirty = needMore
+                    || !"success".equalsIgnoreCase(normalizedStatus)
+                    || !isBlank(reason)
+                    || !methods.isEmpty()
+                    || !isBlank(singleMethod);
+            // 声称还要信息却未点名方法：不合理，收束为真正的终局人工复核
+            return new NeedMoreNormalization(
+                    CONCLUSION_NEEDS_REVIEW, "success", false, null,
+                    Collections.emptyList(), null, dirty);
+        }
+
+        // need_more=true 但完全未点名方法：除「还不确定」留给引导外，收束终局复核
+        if (needMore && !hasHints && !uncertain) {
+            return new NeedMoreNormalization(
+                    CONCLUSION_NEEDS_REVIEW, "success", false, null,
+                    Collections.emptyList(), null, true);
+        }
+
+        return new NeedMoreNormalization(conclusion, normalizedStatus, needMore, reason,
+                methods, singleMethod, rewritten);
+    }
+
+    private static String rewriteAuditJsonFields(String cleanAnswer,
+                                                 String isVulnerable,
+                                                 String status,
+                                                 boolean needMoreInformation,
+                                                 String informationRequestReason,
+                                                 List<String> requestedMethods,
+                                                 String method) {
+        JSONObject object = parseJsonObject(stripCodeFence(cleanAnswer));
+        if (object == null || !hasAuditShape(object)) {
+            return null;
+        }
+        object.put("is_vulnerable", isVulnerable != null ? isVulnerable : "");
+        object.put("status", status != null ? status : "success");
+        object.put("need_more_information", needMoreInformation);
+        object.put("information_request_reason",
+                informationRequestReason != null ? informationRequestReason : "");
+        object.put("requested_methods", requestedMethods != null
+                ? new JSONArray(requestedMethods) : new JSONArray());
+        object.put("method", method != null ? method : "");
+        return JSON.toJSONString(object);
+    }
+
+    static final class NeedMoreNormalization {
+        final String isVulnerable;
+        final String status;
+        final boolean needMoreInformation;
+        final String informationRequestReason;
+        final List<String> requestedMethods;
+        final String method;
+        final boolean rewritten;
+
+        NeedMoreNormalization(String isVulnerable, String status, boolean needMoreInformation,
+                              String informationRequestReason, List<String> requestedMethods,
+                              String method, boolean rewritten) {
+            this.isVulnerable = isVulnerable;
+            this.status = status;
+            this.needMoreInformation = needMoreInformation;
+            this.informationRequestReason = informationRequestReason;
+            this.requestedMethods = requestedMethods != null
+                    ? Collections.unmodifiableList(new ArrayList<>(requestedMethods))
+                    : Collections.emptyList();
+            this.method = method;
+            this.rewritten = rewritten;
+        }
     }
 
     /** 日志预览：压缩空白并截断，避免刷屏。 */

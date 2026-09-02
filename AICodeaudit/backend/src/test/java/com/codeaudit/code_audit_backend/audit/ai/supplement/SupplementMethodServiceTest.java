@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainCodeExtractor;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainFrame;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -121,7 +122,9 @@ class SupplementMethodServiceTest {
                         .build());
 
         assertEquals(SupplementMethodStatus.ALREADY_SENT, result.getItems().get(0).getStatus());
-        assertNull(result.getSupplementText());
+        // 全部已提供时不再静默空补码：返回引导文案让模型基于已有代码收束
+        assertEquals(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE,
+                result.getSupplementText());
         assertEquals(0, result.getSentThisRound());
     }
 

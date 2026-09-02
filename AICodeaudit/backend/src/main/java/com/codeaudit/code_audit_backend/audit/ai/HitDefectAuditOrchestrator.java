@@ -36,6 +36,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -554,6 +555,10 @@ public class HitDefectAuditOrchestrator {
         try {
             int difyCalls = 0;
             Set<String> supplementedSignatures = new HashSet<>();
+            // 初始 prompt 已嵌入方法体的帧视为「已提供」：模型重复索要时按 ALREADY_SENT 处理，
+            // 避免为初始上下文里已有的实现再消耗一整轮补码（如 RewardServiceImpl.getList 场景）
+            seedAlreadyProvidedFrameSignatures(ctx, supplementedSignatures);
+            syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
             String lastFullAnswer = null;
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
             String pendingDeltaChunk = null;
@@ -764,11 +769,15 @@ public class HitDefectAuditOrchestrator {
             String prompt;
             if (round == 0) {
                 applyBatchToContext(ctx, batches.get(0));
+                addFrameSignatures(batches.get(0), supplementedSignatures);
+                syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 prompt = appendSkillSection(auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan), skills);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
                 List<CallChainFrame> batch = filterSupplementedFrames(
                         batches.get(nextBatchIndex), supplementedSignatures);
+                addFrameSignatures(batch, supplementedSignatures);
+                syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 String blocks = callChainCodeExtractor.formatCodeBlocks(batch);
                 prompt = auditPromptBuilder.buildSegmentedFollowUpPrompt(
                         nextBatchIndex, batches.size(), blocks);
@@ -1053,6 +1062,7 @@ public class HitDefectAuditOrchestrator {
         }
         StringBuilder chunks = new StringBuilder();
         int requested = 0;
+        int alreadyProvided = 0;
         for (String methodHint : hints) {
             if (methodHint == null || methodHint.trim().isEmpty() || requested++ >= 8) {
                 continue;
@@ -1085,6 +1095,7 @@ public class HitDefectAuditOrchestrator {
             }
             String sig = frame.getLogicalSignature();
             if (supplementedSignatures.contains(sig)) {
+                alreadyProvided++;
                 continue;
             }
             supplementedSignatures.add(sig);
@@ -1119,7 +1130,52 @@ public class HitDefectAuditOrchestrator {
             }
             appendSupplementLine(chunks, chunk);
         }
+        if (chunks.length() == 0 && alreadyProvided > 0) {
+            // 点名方法均已提供过（含初始 prompt 已嵌入的帧）：引导模型基于已有代码收束，而不是静默空转
+            return AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE;
+        }
         return chunks.length() == 0 ? null : chunks.toString();
+    }
+
+    /**
+     * 初始 prompt 已嵌入方法体的帧计入「已提供」集合：含控制链、值依赖帧与当前生效帧。
+     */
+    static void seedAlreadyProvidedFrameSignatures(CallChainAuditContext ctx, Set<String> target) {
+        if (ctx == null || target == null) {
+            return;
+        }
+        for (List<CallChainFrame> frames : Arrays.asList(
+                ctx.getChainFrames(), ctx.getRelatedFrames(), ctx.getFrames())) {
+            addFrameSignatures(frames, target);
+        }
+    }
+
+    /** 仅有方法体（模型可见代码）的帧才计入；渲染用的去重键同时登记逻辑签名与规范化签名。 */
+    static void addFrameSignatures(List<CallChainFrame> frames, Set<String> target) {
+        if (frames == null || target == null) {
+            return;
+        }
+        for (CallChainFrame frame : frames) {
+            if (frame == null || frame.getMethodBlock() == null || frame.getMethodBlock().isEmpty()) {
+                continue;
+            }
+            if (frame.getLogicalSignature() != null) {
+                target.add(frame.getLogicalSignature());
+            }
+            if (frame.getNormalizedSignature() != null) {
+                target.add(frame.getNormalizedSignature());
+            }
+        }
+    }
+
+    /**
+     * Java 外循环的去重状态同步进补码会话，保证 Dify 旁路 HTTP 不重复补发已提供代码。
+     */
+    static void syncSessionSupplementSeeds(AuditSupplementSession session, Set<String> seeds) {
+        if (session == null || session.getSupplementedSignatures() == null || seeds == null || seeds.isEmpty()) {
+            return;
+        }
+        session.getSupplementedSignatures().addAll(seeds);
     }
 
     private String loadClassSourceSupplement(ProjectArchiveSession archiveSession,
@@ -1201,6 +1257,8 @@ public class HitDefectAuditOrchestrator {
         }
         String hint = methodHint.trim();
         List<String> candidates = buildFallbackSignatureCandidates(hint, ctx);
+        String declarationOnly = null;
+        String declarationOnlyLabel = null;
         for (String candidate : candidates) {
             if (candidate == null || candidate.isEmpty()) {
                 continue;
@@ -1212,8 +1270,20 @@ public class HitDefectAuditOrchestrator {
             if (block != null && !block.isEmpty()) {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
-                return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                if (block.indexOf('{') >= 0) {
+                    return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                }
+                if (declarationOnly == null) {
+                    declarationOnly = block;
+                    declarationOnlyLabel = label;
+                }
             }
+        }
+        if (declarationOnly != null) {
+            // 只命中接口/抽象声明（无方法体）：附带引导，避免模型把声明当实现再原样索要一轮
+            return "### 补充方法实现: " + declarationOnlyLabel + "\n```java\n" + declarationOnly
+                    + "\n```\n【注意：上述为接口/抽象方法声明（无方法体）。请改点名其实现类方法"
+                    + "（如 XxxImpl.同名方法），勿重复请求该接口签名】";
         }
         return null;
     }
@@ -1264,6 +1334,22 @@ public class HitDefectAuditOrchestrator {
         }
         String methodName = parts[parts.length - 1];
         String innerClassName = parts.length >= 2 ? parts[parts.length - 2] : null;
+
+        // 直接实现类优先：链上类简单名等于提示类名（含「接口名+Impl」的常规实现命名），
+        // 避免模型点名接口（如 com.xq.tmall.service.RewardService.getList）时只回拿到无方法体的声明
+        for (String outerFqn : chainClassFqns) {
+            if (innerClassName == null || innerClassName.isEmpty()) {
+                continue;
+            }
+            String simpleName = outerFqn.contains(".")
+                    ? outerFqn.substring(outerFqn.lastIndexOf('.') + 1) : outerFqn;
+            if (simpleName.equals(innerClassName) || simpleName.equals(innerClassName + "Impl")) {
+                String fqVariant = outerFqn + "." + methodName + params;
+                if (!candidates.contains(fqVariant)) {
+                    candidates.add(fqVariant);
+                }
+            }
+        }
 
         // For each chain class, try Outer$InnerClass.method
         for (String outerFqn : chainClassFqns) {
@@ -1328,8 +1414,10 @@ public class HitDefectAuditOrchestrator {
         }
         String trimmed = chunk.trim();
         return trimmed.equals(AuditPromptDefaults.EMPTY_REQUESTED_METHODS_GUIDANCE)
+                || trimmed.equals(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE)
                 || trimmed.startsWith("【模型声明需要更多信息")
-                || trimmed.startsWith("【你声明需要更多信息");
+                || trimmed.startsWith("【你声明需要更多信息")
+                || trimmed.startsWith("【你请求的方法此前已提供过");
     }
 
     static String applySupplementCharCap(String chunk, int maxChars) {

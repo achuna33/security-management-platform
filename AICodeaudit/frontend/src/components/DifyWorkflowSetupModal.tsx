@@ -24,6 +24,8 @@ type ModelOption = { value: string; label: string; provider?: string };
 type ModelConfig = {
   llmModelRag: string;
   llmModelAudit: string;
+  llmModelAuditProvider?: string;
+  llmModelRagProvider?: string;
   embeddingModel: string;
   embeddingProvider: string;
 };
@@ -55,6 +57,8 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
   const [modelConfig, setModelConfig] = useState<ModelConfig>({
     llmModelRag: '',
     llmModelAudit: '',
+    llmModelAuditProvider: '',
+    llmModelRagProvider: '',
     embeddingModel: '',
     embeddingProvider: '',
   });
@@ -77,6 +81,8 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
         setModelConfig({
           llmModelRag: cfg.llmModelRag || '',
           llmModelAudit: cfg.llmModelAudit || ready.llmModelAudit || '',
+          llmModelAuditProvider: cfg.llmModelAuditProvider || '',
+          llmModelRagProvider: cfg.llmModelRagProvider || '',
           embeddingModel: cfg.embeddingModel || '',
           embeddingProvider: cfg.embeddingProvider || '',
         });
@@ -97,6 +103,24 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
     setModelsLoading(true);
     void load();
   }, [open, load]);
+
+  useEffect(() => {
+    if (!llmOptions.length) return;
+    setModelConfig((prev) => {
+      const auditProvider =
+        prev.llmModelAuditProvider?.trim() ||
+        llmOptions.find((item) => item.value === prev.llmModelAudit)?.provider ||
+        '';
+      const ragProvider =
+        prev.llmModelRagProvider?.trim() ||
+        llmOptions.find((item) => item.value === prev.llmModelRag)?.provider ||
+        '';
+      if (auditProvider === prev.llmModelAuditProvider && ragProvider === prev.llmModelRagProvider) {
+        return prev;
+      }
+      return { ...prev, llmModelAuditProvider: auditProvider, llmModelRagProvider: ragProvider };
+    });
+  }, [llmOptions]);
 
   const needsWorkflowCreate = Boolean(readiness && !readiness.ready);
 
@@ -121,8 +145,14 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
         projectId: String(projectId),
         llmModelAudit: modelConfig.llmModelAudit.trim(),
       });
+      if (modelConfig.llmModelAuditProvider?.trim()) {
+        ensureParams.set('llmModelAuditProvider', modelConfig.llmModelAuditProvider.trim());
+      }
       if (modelConfig.llmModelRag?.trim()) {
         ensureParams.set('llmModelRag', modelConfig.llmModelRag.trim());
+      }
+      if (modelConfig.llmModelRagProvider?.trim()) {
+        ensureParams.set('llmModelRagProvider', modelConfig.llmModelRagProvider.trim());
       }
       const result = await post<WorkflowReadiness>(
         `/api/ai-audit/workflow/ensure?${ensureParams.toString()}`,
@@ -214,7 +244,14 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
             notFoundContent={modelsLoading ? '加载中…' : '未获取到模型，请检查 Dify 连接'}
             options={llmOptions}
             value={modelConfig.llmModelAudit || undefined}
-            onChange={(v) => setModelConfig((p) => ({ ...p, llmModelAudit: v ?? '' }))}
+            onChange={(v) => {
+              const matched = llmOptions.find((item) => item.value === v);
+              setModelConfig((p) => ({
+                ...p,
+                llmModelAudit: v ?? '',
+                llmModelAuditProvider: matched?.provider || '',
+              }));
+            }}
           />
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
             写入 DIFY_LLM_MODEL_AUDIT，审计请求通过 llm_model 输入传给 Dify
@@ -234,7 +271,14 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
             optionFilterProp="label"
             options={llmOptions}
             value={modelConfig.llmModelRag || undefined}
-            onChange={(v) => setModelConfig((p) => ({ ...p, llmModelRag: v ?? '' }))}
+            onChange={(v) => {
+              const matched = llmOptions.find((item) => item.value === v);
+              setModelConfig((p) => ({
+                ...p,
+                llmModelRag: v ?? '',
+                llmModelRagProvider: matched?.provider || '',
+              }));
+            }}
           />
         </div>
       </Space>

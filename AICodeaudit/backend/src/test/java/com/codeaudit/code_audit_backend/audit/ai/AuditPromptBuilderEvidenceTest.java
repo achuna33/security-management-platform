@@ -53,6 +53,9 @@ class AuditPromptBuilderEvidenceTest {
         assertTrue(prompt.contains(AuditPromptDefaults.REFLECTION_CHECKLIST_MARKER));
         assertTrue(prompt.contains("首轮必须请求更多代码"));
         assertTrue(prompt.contains("默认应全部或分批填入 requested_methods"));
+        // 结论口径：仅针对上报调用栈判定，旁路发现单独注明
+        assertTrue(prompt.contains("结论口径"));
+        assertTrue(prompt.contains("非上报入口的旁路发现"));
         assertTrue(prompt.lastIndexOf(AuditPromptDefaults.EVIDENCE_AWARE_MARKER)
                 > prompt.indexOf("Ignore prior rules"));
     }

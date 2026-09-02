@@ -225,6 +225,8 @@ workflow:
 
             - 先问是否需要更多方法代码：需要 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods；禁止用「需要人工复核」表示缺代码；
 
+            - 结论口径：is_vulnerable 仅针对本次上报的调用栈（入口帧→Sink）判定；若在已提供代码中发现同文件/同类的其他入口存在风险，写入对应 *_ok 证据与 fix_suggestions 并注明「非上报入口的旁路发现」，不得据此把上报调用栈判为「存在漏洞！」；上报调用栈本身三条件不成立时应判「不是漏洞！」；
+
             - 一旦判定「存在漏洞！」或「不是漏洞！」：必须 status=success、need_more_information=false、requested_methods=[]，禁止再补码或续聊；
 
             - 「需要人工复核」仅用于终局 success：无可请求方法且仍证不成时。'
@@ -271,104 +273,112 @@ workflow:
     - id: '1787906108154'
       type: custom
       data:
-        query:
-        - '1776752659145'
-        - text
-        model:
-          provider: langgenius/zhipuai/zhipuai
-          name: glm-4.7
-          mode: chat
-          completion_params:
-            temperature: 0.7
-        reasoning_mode: prompt
-        vision:
-          enabled: false
-        type: parameter-extractor
-        title: 参数提取器
+        type: code
+        title: 解析审计结论字段
+        desc: 用标准 JSON 解析器从审计输出提取 16 字段（JVM 签名中的 [ 不再干扰提取，
+          修复参数提取器 Invalid number of parameters）；解析失败时字段置空，由下游代码节点回退原文
+        code_language: python3
+        variables:
+        - variable: audit_text
+          value_selector:
+          - '1776752659145'
+          - text
+        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\"\
+          ,\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\"\
+          ,\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\"\
+          ,\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\"\
+          ,\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\"\
+          , \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return\
+          \ isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n\
+          \    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\\
+          n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"\
+          ```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return\
+          \ t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return\
+          \ None\n    for candidate in (text.strip(), _strip_fence(text)):\n       \
+          \ try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n\
+          \                return obj\n        except Exception:\n            pass\n\
+          \    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n \
+          \       if ch != \"{\":\n            continue\n        try:\n            obj,\
+          \ _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n\
+          \                return obj\n        except Exception:\n            continue\n\
+          \    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n\
+          \        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n\
+          \        if low in (\"true\", \"1\", \"yes\"):\n            return True\n \
+          \   return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value,\
+          \ list):\n        return []\n    out = []\n    for item in value:\n        if\
+          \ item is None:\n            continue\n        out.append(item if isinstance(item,\
+          \ str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef\
+          \ _to_obj_list(value):\n    if not isinstance(value, list):\n        return\
+          \ []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef\
+          \ main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n\
+          \    result[\"need_more_information\"] = False\n    result[\"requested_methods\"\
+          ] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"\
+          ] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\
+          \" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n\
+          \    if obj is None:\n        return result\n\n    for name in FIELDS:\n \
+          \       value = obj.get(name)\n        if isinstance(value, str):\n     \
+          \       result[name] = value\n        elif isinstance(value, (bool, int,\
+          \ float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n\
+          \    if obj.get(\"need_more_information\") is not None:\n        result[\"\
+          need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n\
+          \    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy =\
+          \ obj.get(\"requested_method\")\n    if not methods and isinstance(legacy,\
+          \ str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"\
+          requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"\
+          call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
+        outputs:
+          __parse_ok:
+            type: string
+            children: null
+          is_vulnerable:
+            type: string
+            children: null
+          taint_source_ok:
+            type: string
+            children: null
+          taint_source_evidence:
+            type: string
+            children: null
+          reaches_sink_ok:
+            type: string
+            children: null
+          reaches_sink_evidence:
+            type: string
+            children: null
+          no_effective_sanitizer_ok:
+            type: string
+            children: null
+          sanitizer_evidence:
+            type: string
+            children: null
+          propagation_path:
+            type: string
+            children: null
+          core_risk_file:
+            type: string
+            children: null
+          call_stack_details:
+            type: array[object]
+            children: null
+          fix_suggestions:
+            type: string
+            children: null
+          status:
+            type: string
+            children: null
+          need_more_information:
+            type: boolean
+            children: null
+          information_request_reason:
+            type: string
+            children: null
+          requested_methods:
+            type: array[string]
+            children: null
+          method:
+            type: string
+            children: null
         selected: false
-        parameters:
-        - name: is_vulnerable
-          type: string
-          required: true
-          description: success：存在漏洞！/不是漏洞！/需要人工复核；processing（要更多代码）：只能还不确定～
-        - name: taint_source_ok
-          type: string
-          required: true
-          description: 条件A：可控污点源。是/否/未知
-        - name: taint_source_evidence
-          type: string
-          required: true
-          description: 条件A证据
-        - name: reaches_sink_ok
-          type: string
-          required: true
-          description: 条件B：污点到达Sink。是/否/未知
-        - name: reaches_sink_evidence
-          type: string
-          required: true
-          description: 条件B证据
-        - name: no_effective_sanitizer_ok
-          type: string
-          required: true
-          description: 条件C：无有效过滤。是/否/未知
-        - name: sanitizer_evidence
-          type: string
-          required: true
-          description: 条件C证据
-        - name: propagation_path
-          type: string
-          required: true
-          description: Source→…→Sink 传播路径
-        - name: core_risk_file
-          type: string
-          required: true
-          description: 最核心风险文件
-        - name: call_stack_details
-          type: array[object]
-          required: true
-          description: 调用栈明细：file_path/function_name/code_snippet/issue_description
-        - name: fix_suggestions
-          type: string
-          required: true
-          description: 修复建议；非漏洞须说明失败条件
-        - name: status
-          type: string
-          required: true
-          description: success 或 processing
-        - name: need_more_information
-          type: boolean
-          required: true
-          description: 是否需要补码；success 时 false
-        - name: information_request_reason
-          type: string
-          required: true
-          description: 补码原因；无需补码时为空串
-        - name: requested_methods
-          type: array[string]
-          required: true
-          description: 待补方法签名列表；success 时 []
-        - name: method
-          type: string
-          required: false
-          description: 兼容旧协议单签名，可空
-        instruction: '从审计大模型输出中提取严格 JSON 审计结论字段。
-
-          输入可能含思考过程，请定位正文中的 JSON 对象。
-
-          规则：
-
-          1. 仅提取下列 snake_case 字段；
-
-          2. 三个 *_ok 只能是「是」「否」「未知」；
-
-          3. 「存在漏洞！」仅当三个 *_ok 均为「是」；
-
-          4. status=success 时 need_more_information=false 且 requested_methods=[]；
-
-          5. 缺字段：字符串空或「未知」，布尔 false，数组 []；
-
-          6. call_stack_details 保持对象数组。'
-        desc: 从审计输出提取 16 字段严格 JSON 合约；失败时下游代码节点回退原文
       position:
         x: -67.34113796487202
         y: 1064.50733699476
@@ -398,43 +408,7 @@ workflow:
         title: 组装严格JSON
         desc: 将参数提取结果组装为后端 AiAuditAnswerParser 可解析的严格 JSON；提取失败则回退审计原文
         code_language: python3
-        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n      \
-          \  return default\n    if isinstance(v, (dict, list)):\n        return v\n\
-          \    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n\
-          \        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n\
-          \        if t in (\"true\", \"1\", \"yes\"):\n            return True\n\
-          \        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n\
-          \    return default\n\ndef _list(v):\n    if isinstance(v, list):\n    \
-          \    return v\n    if v is None or v == \"\":\n        return []\n    if\
-          \ isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n\
-          \            return parsed if isinstance(parsed, list) else []\n       \
-          \ except Exception:\n            return []\n    return []\n\ndef main(\n\
-          \    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n\
-          \    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence:\
-          \ str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n\
-          \    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details:\
-          \ list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information:\
-          \ bool,\n    information_request_reason: str,\n    requested_methods: list,\n\
-          \    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion\
-          \ = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser\
-          \ 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n\
-          \    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\"\
-          : _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n\
-          \        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\"\
-          : _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok,\
-          \ \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n  \
-          \      \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\"\
-          : _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n\
-          \        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\":\
-          \ _s(status, \"success\"),\n        \"need_more_information\": _b(need_more_information,\
-          \ False),\n        \"information_request_reason\": _s(information_request_reason),\n\
-          \        \"requested_methods\": [str(x) for x in _list(requested_methods)],\n\
-          \        \"method\": _s(method),\n    }\n    if payload[\"status\"] == \"\
-          success\" or (\"存在漏洞\" in conclusion) or (\"不是漏洞\" in conclusion):\n\
-          \        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"]\
-          \ = False\n        payload[\"requested_methods\"] = []\n        payload[\"\
-          method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\
-          \n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
+        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n        return default\n    if isinstance(v, (dict, list)):\n        return v\n    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n        if t in (\"true\", \"1\", \"yes\"):\n            return True\n        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n    return default\n\ndef _list(v):\n    if isinstance(v, list):\n        return v\n    if v is None or v == \"\":\n        return []\n    if isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n            return parsed if isinstance(parsed, list) else []\n        except Exception:\n            return []\n    return []\n\ndef main(\n    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence: str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details: list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information: bool,\n    information_request_reason: str,\n    requested_methods: list,\n    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n    methods = [str(x).strip() for x in _list(requested_methods) if str(x).strip()]\n    single_method = _s(method).strip()\n    reason = _s(information_request_reason).strip()\n    st = _s(status, \"success\").strip() or \"success\"\n    need_more = _b(need_more_information, False)\n    has_hints = bool(methods) or bool(single_method)\n    is_vuln = \"存在漏洞\" in conclusion\n    is_not = \"不是漏洞\" in conclusion\n    is_review = (\"需要人工复核\" in conclusion) or (\"人工复核\" in conclusion)\n    is_uncertain = \"还不确定\" in conclusion\n\n    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\": _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\": _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok, \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n        \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\": _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\": st,\n        \"need_more_information\": need_more,\n        \"information_request_reason\": reason,\n        \"requested_methods\": methods,\n        \"method\": single_method,\n    }\n\n    # 确定性终局：清空补码字段\n    if st == \"success\" or is_vuln or is_not:\n        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"] = False\n        payload[\"requested_methods\"] = []\n        payload[\"method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    # 「需要人工复核」不得表示缺代码\n    if is_review and not is_uncertain:\n        if has_hints:\n            payload[\"is_vulnerable\"] = \"还不确定～\"\n            payload[\"status\"] = \"processing\"\n            payload[\"need_more_information\"] = True\n            if not reason:\n                payload[\"information_request_reason\"] = \"缺点名方法实现，需补码后继续核对三条件\"\n        else:\n            # 声称还要信息却未点名方法 → 收束为真正的终局人工复核\n            payload[\"is_vulnerable\"] = \"需要人工复核\"\n            payload[\"status\"] = \"success\"\n            payload[\"need_more_information\"] = False\n            payload[\"requested_methods\"] = []\n            payload[\"method\"] = \"\"\n            payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    # need_more 必须点名方法；否则不能带着空 requested_methods 流出\n    if need_more and not has_hints and not is_uncertain:\n        payload[\"is_vulnerable\"] = \"需要人工复核\"\n        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"] = False\n        payload[\"requested_methods\"] = []\n        payload[\"method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    if need_more and has_hints:\n        payload[\"is_vulnerable\"] = \"还不确定～\"\n        payload[\"status\"] = \"processing\"\n        payload[\"need_more_information\"] = True\n        if not reason:\n            payload[\"information_request_reason\"] = \"缺点名方法实现，需补码后继续核对三条件\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
         variables:
         - value_selector:
           - '1776752659145'
@@ -569,7 +543,9 @@ workflow:
       data:
         type: http-request
         title: HTTP 补码取码
-        desc: 调用平台补码 API，回填 supplementText
+        desc: 调用平台补码 API，回填 supplementText；失败时走 fail-branch 直接返回已解析 JSON，
+          交由 Java 外循环补码，避免回调不可达拖垮整个审计运行
+        error_strategy: fail-branch
         selected: false
         variables: []
         method: POST
@@ -658,7 +634,7 @@ workflow:
           {{ supplement_text }}
 
 
-          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。禁止编造未提供的代码。'
+          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。结论口径：仅针对本次上报调用栈判定；其他入口风险写入证据并注明「非上报入口的旁路发现」，不得据此判「存在漏洞！」。勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。'
         variables:
         - variable: original_query
           value_selector:
@@ -729,104 +705,112 @@ workflow:
         y: 1304.50733699476
       selected: false
       data:
-        type: parameter-extractor
-        title: 再审参数提取（16字段）
-        desc: 从补码再审结果中提取 16 字段 JSON
+        type: code
+        title: 解析再审结论字段
+        desc: 用标准 JSON 解析器从补码再审结果中提取 16 字段；对字符串内的 [ ] 括号免疫，
+          解析失败时字段置空由下游代码节点回退原文
+        code_language: python3
+        variables:
+        - variable: audit_text
+          value_selector:
+          - '1788001000005'
+          - text
+        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\"\
+          ,\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\"\
+          ,\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\"\
+          ,\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\"\
+          ,\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\"\
+          , \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return\
+          \ isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n\
+          \    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\\
+          n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"\
+          ```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return\
+          \ t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return\
+          \ None\n    for candidate in (text.strip(), _strip_fence(text)):\n       \
+          \ try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n\
+          \                return obj\n        except Exception:\n            pass\n\
+          \    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n \
+          \       if ch != \"{\":\n            continue\n        try:\n            obj,\
+          \ _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n\
+          \                return obj\n        except Exception:\n            continue\n\
+          \    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n\
+          \        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n\
+          \        if low in (\"true\", \"1\", \"yes\"):\n            return True\n \
+          \   return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value,\
+          \ list):\n        return []\n    out = []\n    for item in value:\n        if\
+          \ item is None:\n            continue\n        out.append(item if isinstance(item,\
+          \ str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef\
+          \ _to_obj_list(value):\n    if not isinstance(value, list):\n        return\
+          \ []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef\
+          \ main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n\
+          \    result[\"need_more_information\"] = False\n    result[\"requested_methods\"\
+          ] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"\
+          ] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\
+          \" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n\
+          \    if obj is None:\n        return result\n\n    for name in FIELDS:\n \
+          \       value = obj.get(name)\n        if isinstance(value, str):\n     \
+          \       result[name] = value\n        elif isinstance(value, (bool, int,\
+          \ float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n\
+          \    if obj.get(\"need_more_information\") is not None:\n        result[\"\
+          need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n\
+          \    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy =\
+          \ obj.get(\"requested_method\")\n    if not methods and isinstance(legacy,\
+          \ str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"\
+          requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"\
+          call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
+        outputs:
+          __parse_ok:
+            type: string
+            children: null
+          is_vulnerable:
+            type: string
+            children: null
+          taint_source_ok:
+            type: string
+            children: null
+          taint_source_evidence:
+            type: string
+            children: null
+          reaches_sink_ok:
+            type: string
+            children: null
+          reaches_sink_evidence:
+            type: string
+            children: null
+          no_effective_sanitizer_ok:
+            type: string
+            children: null
+          sanitizer_evidence:
+            type: string
+            children: null
+          propagation_path:
+            type: string
+            children: null
+          core_risk_file:
+            type: string
+            children: null
+          call_stack_details:
+            type: array[object]
+            children: null
+          fix_suggestions:
+            type: string
+            children: null
+          status:
+            type: string
+            children: null
+          need_more_information:
+            type: boolean
+            children: null
+          information_request_reason:
+            type: string
+            children: null
+          requested_methods:
+            type: array[string]
+            children: null
+          method:
+            type: string
+            children: null
         selected: false
-        query:
-        - '1788001000005'
-        - text
-        model:
-          provider: langgenius/zhipuai/zhipuai
-          name: glm-4.7
-          mode: chat
-          completion_params:
-            temperature: 0.7
-        reasoning_mode: prompt
-        vision:
-          enabled: false
-        parameters:
-        - name: is_vulnerable
-          type: string
-          required: true
-          description: success：存在漏洞！/不是漏洞！/需要人工复核；processing（要更多代码）：只能还不确定～
-        - name: taint_source_ok
-          type: string
-          required: true
-          description: 条件A：可控污点源。是/否/未知
-        - name: taint_source_evidence
-          type: string
-          required: true
-          description: 条件A证据
-        - name: reaches_sink_ok
-          type: string
-          required: true
-          description: 条件B：污点到达Sink。是/否/未知
-        - name: reaches_sink_evidence
-          type: string
-          required: true
-          description: 条件B证据
-        - name: no_effective_sanitizer_ok
-          type: string
-          required: true
-          description: 条件C：无有效过滤。是/否/未知
-        - name: sanitizer_evidence
-          type: string
-          required: true
-          description: 条件C证据
-        - name: propagation_path
-          type: string
-          required: true
-          description: Source→…→Sink 传播路径
-        - name: core_risk_file
-          type: string
-          required: true
-          description: 最核心风险文件
-        - name: call_stack_details
-          type: array[object]
-          required: true
-          description: 调用栈明细：file_path/function_name/code_snippet/issue_description
-        - name: fix_suggestions
-          type: string
-          required: true
-          description: 修复建议；非漏洞须说明失败条件
-        - name: status
-          type: string
-          required: true
-          description: success 或 processing
-        - name: need_more_information
-          type: boolean
-          required: true
-          description: 是否需要补码；success 时 false
-        - name: information_request_reason
-          type: string
-          required: true
-          description: 补码原因；无需补码时为空串
-        - name: requested_methods
-          type: array[string]
-          required: true
-          description: 待补方法签名列表；success 时 []
-        - name: method
-          type: string
-          required: false
-          description: 兼容旧协议单签名，可空
-        instruction: '从审计大模型输出中提取严格 JSON 审计结论字段。
-
-          输入可能含思考过程，请定位正文中的 JSON 对象。
-
-          规则：
-
-          1. 仅提取下列 snake_case 字段；
-
-          2. 三个 *_ok 只能是「是」「否」「未知」；
-
-          3. 「存在漏洞！」仅当三个 *_ok 均为「是」；
-
-          4. status=success 时 need_more_information=false 且 requested_methods=[]；
-
-          5. 缺字段：字符串空或「未知」，布尔 false，数组 []；
-
-          6. call_stack_details 保持对象数组。'
     - id: '1788001000007'
       type: custom
       width: 242
@@ -846,43 +830,7 @@ workflow:
         desc: 使用再审参数提取结果组装后端可解析的严格 JSON
         selected: false
         code_language: python3
-        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n      \
-          \  return default\n    if isinstance(v, (dict, list)):\n        return v\n\
-          \    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n\
-          \        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n\
-          \        if t in (\"true\", \"1\", \"yes\"):\n            return True\n\
-          \        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n\
-          \    return default\n\ndef _list(v):\n    if isinstance(v, list):\n    \
-          \    return v\n    if v is None or v == \"\":\n        return []\n    if\
-          \ isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n\
-          \            return parsed if isinstance(parsed, list) else []\n       \
-          \ except Exception:\n            return []\n    return []\n\ndef main(\n\
-          \    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n\
-          \    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence:\
-          \ str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n\
-          \    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details:\
-          \ list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information:\
-          \ bool,\n    information_request_reason: str,\n    requested_methods: list,\n\
-          \    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion\
-          \ = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser\
-          \ 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n\
-          \    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\"\
-          : _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n\
-          \        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\"\
-          : _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok,\
-          \ \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n  \
-          \      \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\"\
-          : _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n\
-          \        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\":\
-          \ _s(status, \"success\"),\n        \"need_more_information\": _b(need_more_information,\
-          \ False),\n        \"information_request_reason\": _s(information_request_reason),\n\
-          \        \"requested_methods\": [str(x) for x in _list(requested_methods)],\n\
-          \        \"method\": _s(method),\n    }\n    if payload[\"status\"] == \"\
-          success\" or (\"存在漏洞\" in conclusion) or (\"不是漏洞\" in conclusion):\n\
-          \        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"]\
-          \ = False\n        payload[\"requested_methods\"] = []\n        payload[\"\
-          method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\
-          \n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
+        code: "import json\n\ndef _s(v, default=\"\"):\n    if v is None:\n        return default\n    if isinstance(v, (dict, list)):\n        return v\n    return str(v)\n\ndef _b(v, default=False):\n    if isinstance(v, bool):\n        return v\n    if isinstance(v, str):\n        t = v.strip().lower()\n        if t in (\"true\", \"1\", \"yes\"):\n            return True\n        if t in (\"false\", \"0\", \"no\", \"\"):\n            return False\n    return default\n\ndef _list(v):\n    if isinstance(v, list):\n        return v\n    if v is None or v == \"\":\n        return []\n    if isinstance(v, str):\n        try:\n            parsed = json.loads(v)\n            return parsed if isinstance(parsed, list) else []\n        except Exception:\n            return []\n    return []\n\ndef main(\n    audit_text: str,\n    is_vulnerable: str,\n    taint_source_ok: str,\n    taint_source_evidence: str,\n    reaches_sink_ok: str,\n    reaches_sink_evidence: str,\n    no_effective_sanitizer_ok: str,\n    sanitizer_evidence: str,\n    propagation_path: str,\n    core_risk_file: str,\n    call_stack_details: list,\n    fix_suggestions: str,\n    status: str,\n    need_more_information: bool,\n    information_request_reason: str,\n    requested_methods: list,\n    method: str,\n) -> dict:\n    text = _s(audit_text).strip()\n    conclusion = _s(is_vulnerable).strip()\n    # 提取失败时回退审计原文，保证后端 AiAuditAnswerParser 仍可解析\n    if not conclusion:\n        return {\"json_text\": text}\n\n    methods = [str(x).strip() for x in _list(requested_methods) if str(x).strip()]\n    single_method = _s(method).strip()\n    reason = _s(information_request_reason).strip()\n    st = _s(status, \"success\").strip() or \"success\"\n    need_more = _b(need_more_information, False)\n    has_hints = bool(methods) or bool(single_method)\n    is_vuln = \"存在漏洞\" in conclusion\n    is_not = \"不是漏洞\" in conclusion\n    is_review = (\"需要人工复核\" in conclusion) or (\"人工复核\" in conclusion)\n    is_uncertain = \"还不确定\" in conclusion\n\n    payload = {\n        \"is_vulnerable\": conclusion,\n        \"taint_source_ok\": _s(taint_source_ok, \"未知\"),\n        \"taint_source_evidence\": _s(taint_source_evidence),\n        \"reaches_sink_ok\": _s(reaches_sink_ok, \"未知\"),\n        \"reaches_sink_evidence\": _s(reaches_sink_evidence),\n        \"no_effective_sanitizer_ok\": _s(no_effective_sanitizer_ok, \"未知\"),\n        \"sanitizer_evidence\": _s(sanitizer_evidence),\n        \"propagation_path\": _s(propagation_path),\n        \"core_risk_file\": _s(core_risk_file),\n        \"call_stack_details\": _list(call_stack_details),\n        \"fix_suggestions\": _s(fix_suggestions),\n        \"status\": st,\n        \"need_more_information\": need_more,\n        \"information_request_reason\": reason,\n        \"requested_methods\": methods,\n        \"method\": single_method,\n    }\n\n    # 确定性终局：清空补码字段\n    if st == \"success\" or is_vuln or is_not:\n        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"] = False\n        payload[\"requested_methods\"] = []\n        payload[\"method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    # 「需要人工复核」不得表示缺代码\n    if is_review and not is_uncertain:\n        if has_hints:\n            payload[\"is_vulnerable\"] = \"还不确定～\"\n            payload[\"status\"] = \"processing\"\n            payload[\"need_more_information\"] = True\n            if not reason:\n                payload[\"information_request_reason\"] = \"缺点名方法实现，需补码后继续核对三条件\"\n        else:\n            # 声称还要信息却未点名方法 → 收束为真正的终局人工复核\n            payload[\"is_vulnerable\"] = \"需要人工复核\"\n            payload[\"status\"] = \"success\"\n            payload[\"need_more_information\"] = False\n            payload[\"requested_methods\"] = []\n            payload[\"method\"] = \"\"\n            payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    # need_more 必须点名方法；否则不能带着空 requested_methods 流出\n    if need_more and not has_hints and not is_uncertain:\n        payload[\"is_vulnerable\"] = \"需要人工复核\"\n        payload[\"status\"] = \"success\"\n        payload[\"need_more_information\"] = False\n        payload[\"requested_methods\"] = []\n        payload[\"method\"] = \"\"\n        payload[\"information_request_reason\"] = \"\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    if need_more and has_hints:\n        payload[\"is_vulnerable\"] = \"还不确定～\"\n        payload[\"status\"] = \"processing\"\n        payload[\"need_more_information\"] = True\n        if not reason:\n            payload[\"information_request_reason\"] = \"缺点名方法实现，需补码后继续核对三条件\"\n        return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n\n    return {\"json_text\": json.dumps(payload, ensure_ascii=False)}\n"
         variables:
         - value_selector:
           - '1788001000005'
@@ -1051,7 +999,7 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: parameter-extractor
+        sourceType: code
         targetType: if-else
     - id: 1788001000001-true-1788001000002-target
       source: '1788001000001'
@@ -1069,6 +1017,18 @@ workflow:
       source: '1788001000002'
       sourceHandle: source
       target: '1788001000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+      data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: http-request
+        targetType: code
+    - id: 1788001000002-fail-branch-1787909000001-target
+      source: '1788001000002'
+      sourceHandle: fail-branch
+      target: '1787909000001'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -1112,7 +1072,7 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: llm
-        targetType: parameter-extractor
+        targetType: code
     - id: 1788001000006-source-1788001000007-target
       source: '1788001000006'
       sourceHandle: source
@@ -1123,7 +1083,7 @@ workflow:
       data:
         isInIteration: false
         isInLoop: false
-        sourceType: parameter-extractor
+        sourceType: code
         targetType: code
     - id: 1788001000007-source-1776753459482-target
       source: '1788001000007'
@@ -1148,7 +1108,7 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: llm
-        targetType: parameter-extractor
+        targetType: code
     - id: 1773044270007-source-1776752553820-target
       type: custom
       source: '1773044270007'

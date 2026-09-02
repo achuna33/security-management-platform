@@ -287,7 +287,7 @@ class AiAuditAnswerParserTest {
     }
 
     @Test
-    void legacyProcessingNeedsReviewStillMeansMoreCodeRequested() {
+    void legacyProcessingNeedsReviewWithMethodsRewritesToUncertain() {
         String answer = "{\"is_vulnerable\":\"需要人工复核\",\"status\":\"processing\","
                 + "\"need_more_information\":true,"
                 + "\"requested_methods\":[\"org.example.Foo.bar()V\"],"
@@ -295,7 +295,28 @@ class AiAuditAnswerParserTest {
         AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(answer);
 
         assertTrue(parsed.needsMoreInformation());
-        assertTrue(parsed.isNeedsReviewConclusion());
+        assertTrue(parsed.isUncertainConclusion());
+        assertEquals("还不确定～", parsed.isVulnerable);
+        assertEquals(1, parsed.requestedMethods.size());
+    }
+
+    @Test
+    void needsReviewWithEmptyMethodsFoldsToTerminalSuccess() {
+        // 截图同类非法组合：要人工复核却 need_more=true 且未点名任何方法
+        String answer = "{\"is_vulnerable\":\"需要人工复核\",\"status\":\"processing\","
+                + "\"need_more_information\":true,"
+                + "\"information_request_reason\":\"\","
+                + "\"requested_methods\":[],"
+                + "\"method\":\"\"}";
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(answer);
+
+        assertEquals("需要人工复核", parsed.isVulnerable);
+        assertEquals("success", parsed.status);
+        assertFalse(parsed.needsMoreInformation());
+        assertFalse(parsed.needsMoreCode());
+        assertTrue(parsed.hasFinalConclusion());
+        assertTrue(parsed.cleanAnswer.contains("\"need_more_information\":false")
+                || parsed.cleanAnswer.contains("\"need_more_information\": false"));
     }
 
     @Test
@@ -313,7 +334,8 @@ class AiAuditAnswerParserTest {
                         + "\"method\":\"\"");
         AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(answer);
 
-        assertFalse(parsed.isStrictJson());
+        // 解析后改写为还不确定～；原非法组合不会被当成严格 JSON 放行
+        assertEquals("还不确定～", parsed.isVulnerable);
         assertTrue(parsed.needsMoreInformation());
     }
 

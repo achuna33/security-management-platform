@@ -802,15 +802,16 @@ public class ProjectArchiveSession implements AutoCloseable {
         }
         int index = 0;
         for (String sign : stainClassTrack) {
-            MethodResolveResult resolved = resolveMethodBlock(sign);
+            String sanitized = CallChainSignatureNormalizer.sanitizeJniArrayTypes(sign);
+            MethodResolveResult resolved = resolveMethodBlock(sanitized);
             String className = resolved.getResolvedClassName() != null
                     ? resolved.getResolvedClassName()
-                    : classFqnFromSignature(sign);
+                    : classFqnFromSignature(sanitized);
             String methodBlock = resolved.getMethodBlock();
             frames.add(CallChainFrame.builder()
-                    .logicalSignature(sign)
+                    .logicalSignature(sanitized)
                     .className(className)
-                    .methodName(extractMethodFromSignature(sign))
+                    .methodName(extractMethodFromSignature(sanitized))
                     .fullCode(methodBlock != null && !methodBlock.isEmpty())
                     .methodBlock(methodBlock)
                     .index(index++)

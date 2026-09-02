@@ -660,7 +660,7 @@ public class ModelConfigController {
         }
     }
 
-    private int patchDslModelsWithPlaceholders(Map<String, Object> root) {
+    int patchDslModelsWithPlaceholders(Map<String, Object> root) {
         Object workflowObj = root.get("workflow");
         if (!(workflowObj instanceof Map)) return 0;
         Map<String, Object> workflow = (Map<String, Object>) workflowObj;
@@ -682,7 +682,7 @@ public class ModelConfigController {
             if (!(modelObj instanceof Map)) continue;
             Map<String, Object> model = (Map<String, Object>) modelObj;
 
-            if (title.contains("代码审计大模型")) {
+            if (isAuditModelNodeTitle(title)) {
                 model.put("name", PH_AUDIT_LLM_MODEL);
                 model.put("provider", PH_AUDIT_LLM_PROVIDER);
                 changed++;
@@ -693,6 +693,13 @@ public class ModelConfigController {
             }
         }
         return changed;
+    }
+
+    private boolean isAuditModelNodeTitle(String title) {
+        return title.contains("代码审计大模型")
+                || title.contains("补码再审大模型")
+                || title.contains("参数提取器")
+                || title.contains("再审参数提取");
     }
 
     private Path ensureDslTemplateFile(Path dslPath) {

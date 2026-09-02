@@ -384,6 +384,8 @@ public class CallChainCodeExtractor {
             } else {
                 continue;
             }
+            // SAST 侧可能写出伪 JNI 数组描述符（如 Lpkg/Byte[];），此处修复后再进入渲染/去重/归档查找
+            logicalSignature = CallChainSignatureNormalizer.sanitizeJniArrayTypes(logicalSignature);
             String normalized = CallChainSignatureNormalizer.normalize(logicalSignature);
             String className = properties.get("className");
             if (className == null || className.isEmpty()) {

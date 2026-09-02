@@ -165,6 +165,9 @@ const DefectAudit: React.FC = () => {
   const [syncingDefectId, setSyncingDefectId] = useState<number | null>(null);
   const [refreshingDefectId, setRefreshingDefectId] = useState<number | null>(null);
   const [lastAuditIssue, setLastAuditIssue] = useState('');
+  /** 路径级落库后递增，驱动抽屉覆盖展示最新路径结果与对话 */
+  const [pathAuditRevision, setPathAuditRevision] = useState(0);
+  const [lastPathSaved, setLastPathSaved] = useState<HitDefectsSavedPayload | null>(null);
   const auditingDefectIdRef = useRef<number | null>(null);
   const loadedDefectQueryKeyRef = useRef<string>('');
   const loadedSourceRef = useRef<{ projectId: string; className: string; content: string } | null>(null);
@@ -529,6 +532,11 @@ const DefectAudit: React.FC = () => {
       applyAiAuditToDefect(payload);
       setLastAuditIssue('');
     },
+    onPathSaved: (payload) => {
+      setLastPathSaved(payload);
+      setPathAuditRevision((n) => n + 1);
+      setLastAuditIssue('');
+    },
     onFailedEvent: ({ defectId, message, code }) => {
       if (defectId == null || auditingDefectIdRef.current === defectId) {
         setLastAuditIssue(code ? `${message} (${code})` : message);
@@ -559,6 +567,7 @@ const DefectAudit: React.FC = () => {
       }
       if (targetId != null) {
         void refreshDefectById(targetId, { retries: 4, silent: true }).finally(() => {
+          setPathAuditRevision((n) => n + 1);
           setSyncingDefectId((current) => (current === targetId ? null : current));
         });
       } else {
@@ -578,6 +587,7 @@ const DefectAudit: React.FC = () => {
     setRefreshingDefectId(record.id);
     try {
       await refreshDefectById(record.id, { retries: 2, silent: false });
+      setPathAuditRevision((n) => n + 1);
     } finally {
       setRefreshingDefectId((current) => (current === record.id ? null : current));
     }
@@ -652,7 +662,11 @@ const DefectAudit: React.FC = () => {
    * 先调路径接口（会按需物化），用与侧栏一致的路径 key 在 callGraphJson 上匹配出后端 pathId，
    * 再打开抽屉并限定审计范围到该路径；用户在抽屉内点「开始/重新审计」后仅审计此路径。
    */
-  const startSinglePathAiAudit = useCallback(async (record: DefectAuditRecord, pathKey: string) => {
+  const startSinglePathAiAudit = useCallback(async (
+    record: DefectAuditRecord,
+    pathKey: string,
+    displayIndex?: number,
+  ) => {
     if (singleAuditRunning) {
       message.info('已有审计正在进行，已切换到其进度');
       setSelectedVulnerability(resolveOngoingAuditDefect(record));
@@ -670,7 +684,7 @@ const DefectAudit: React.FC = () => {
         }>;
       }>(`/api/ai-audit/defects/${encodeURIComponent(String(record.id))}/paths`);
       const paths = Array.isArray(data?.paths) ? data.paths : [];
-      scope =
+      const matched =
         paths.find((path) => {
           if (!path.callGraphJson) return false;
           try {
@@ -679,6 +693,14 @@ const DefectAudit: React.FC = () => {
             return false;
           }
         }) ?? null;
+      if (matched) {
+        scope = {
+          pathId: matched.pathId,
+          pathIndex: matched.pathIndex,
+          pathKeyHash: matched.pathKeyHash,
+          displayIndex: displayIndex ?? matched.pathIndex,
+        };
+      }
     } catch {
       scope = null;
     }
@@ -695,6 +717,7 @@ const DefectAudit: React.FC = () => {
   const closeAuditDrawer = useCallback(() => {
     setAuditDrawerOpen(false);
     setAuditPathScope(null);
+    setLastPathSaved(null);
   }, []);
 
   // 过滤缺陷：高级筛选 + 类型分组（SQL_INJECTION 等引擎类型归入 injection 等子分类）
@@ -1091,6 +1114,8 @@ const DefectAudit: React.FC = () => {
         refreshingAudit={selectedVulnerability != null && refreshingDefectId === selectedVulnerability.id}
         auditIssue={selectedVulnerability != null && lastAuditIssue ? lastAuditIssue : undefined}
         pathScope={auditPathScope}
+        pathAuditRevision={pathAuditRevision}
+        lastPathSaved={lastPathSaved}
       />
     </div>
   );

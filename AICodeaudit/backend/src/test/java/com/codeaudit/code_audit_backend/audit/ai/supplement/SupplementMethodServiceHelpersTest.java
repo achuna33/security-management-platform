@@ -46,4 +46,31 @@ class SupplementMethodServiceHelpersTest {
                 SupplementMethodService.classFqnFromSignature(
                         "org.example.Outer$Inner.m()V"));
     }
+
+    @Test
+    void fallbackCandidates_preferChainImplementationOverInterfaceHint() {
+        // 链上只有实现类 RewardServiceImpl，模型却点名接口 RewardService.getList：
+        // 候选必须派生出实现类全签名（含返回类型），避免只回拿到无方法体的接口声明
+        com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext ctx =
+                com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext.builder()
+                        .chainFrames(Collections.singletonList(
+                                com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
+                                        .logicalSignature("com.xq.tmall.service.impl.RewardServiceImpl.getList("
+                                                + "Lcom/xq/tmall/entity/Reward;[Ljava/lang/Byte;"
+                                                + "Lcom/xq/tmall/util/OrderUtil;Lcom/xq/tmall/util/PageUtil;"
+                                                + ")Ljava/util/List;")
+                                        .build()))
+                        .build();
+        String hint = "com.xq.tmall.service.RewardService.getList("
+                + "Lcom/xq/tmall/entity/Reward;[Ljava/lang/Byte;"
+                + "Lcom/xq/tmall/util/OrderUtil;Lcom/xq/tmall/util/PageUtil;)Ljava/util/List;";
+
+        java.util.List<String> candidates = SupplementMethodService.buildFallbackSignatureCandidates(hint, ctx);
+
+        assertEquals(hint, candidates.get(0));
+        assertTrue(candidates.contains("com.xq.tmall.service.impl.RewardServiceImpl.getList("
+                        + "Lcom/xq/tmall/entity/Reward;[Ljava/lang/Byte;"
+                        + "Lcom/xq/tmall/util/OrderUtil;Lcom/xq/tmall/util/PageUtil;)Ljava/util/List;"),
+                "接口提示应派生出 Impl 实现类候选: " + candidates);
+    }
 }

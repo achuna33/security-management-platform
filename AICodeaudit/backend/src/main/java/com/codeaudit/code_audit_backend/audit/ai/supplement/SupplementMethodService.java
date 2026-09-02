@@ -59,6 +59,7 @@ public class SupplementMethodService {
         StringBuilder chunks = new StringBuilder();
         int processed = 0;
         int sentThisRound = 0;
+        int alreadyProvided = 0;
 
         for (String methodHint : hints) {
             if (!StringUtils.hasText(methodHint)) {
@@ -95,6 +96,7 @@ public class SupplementMethodService {
 
             String sig = frame.getLogicalSignature();
             if (supplemented.contains(sig)) {
+                alreadyProvided++;
                 items.add(SupplementMethodItem.builder()
                         .requested(hint)
                         .resolvedSignature(sig)
@@ -154,6 +156,18 @@ public class SupplementMethodService {
             }
         }
 
+        if (chunks.length() == 0 && alreadyProvided > 0) {
+            // 点名方法均已补发过：返回引导文案（保留 items 明细），让模型基于已有代码收束而不是拿到空补码
+            return SupplementMethodResult.builder()
+                    .ok(true)
+                    .supplementText(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE)
+                    .guidance(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE)
+                    .items(items)
+                    .maxPerRound(MAX_METHODS_PER_ROUND)
+                    .sentThisRound(sentThisRound)
+                    .totalSent(supplemented.size())
+                    .build();
+        }
         return SupplementMethodResult.builder()
                 .ok(true)
                 .supplementText(chunks.length() == 0 ? null : chunks.toString())
@@ -349,6 +363,8 @@ public class SupplementMethodService {
         }
         String hint = methodHint.trim();
         List<String> candidates = buildFallbackSignatureCandidates(hint, ctx);
+        String declarationOnly = null;
+        String declarationOnlyLabel = null;
         for (String candidate : candidates) {
             if (!StringUtils.hasText(candidate)) {
                 continue;
@@ -360,8 +376,20 @@ public class SupplementMethodService {
             if (StringUtils.hasText(block)) {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
-                return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                if (block.indexOf('{') >= 0) {
+                    return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                }
+                if (declarationOnly == null) {
+                    declarationOnly = block;
+                    declarationOnlyLabel = label;
+                }
             }
+        }
+        if (declarationOnly != null) {
+            // 只命中接口/抽象声明（无方法体）：附带引导，避免模型把声明当实现再原样索要一轮
+            return "### 补充方法实现: " + declarationOnlyLabel + "\n```java\n" + declarationOnly
+                    + "\n```\n【注意：上述为接口/抽象方法声明（无方法体）。请改点名其实现类方法"
+                    + "（如 XxxImpl.同名方法），勿重复请求该接口签名】";
         }
         return null;
     }
@@ -413,7 +441,8 @@ public class SupplementMethodService {
             for (String outerFqn : chainClassFqns) {
                 String simpleName = outerFqn.contains(".")
                         ? outerFqn.substring(outerFqn.lastIndexOf('.') + 1) : outerFqn;
-                if (simpleName.equals(innerClassName)) {
+                // 命中提示类名本身，或其常规实现类（接口名+Impl）：优先给出有方法体的实现
+                if (simpleName.equals(innerClassName) || simpleName.equals(innerClassName + "Impl")) {
                     String fqVariant = outerFqn + "." + methodName + params;
                     if (!candidates.contains(fqVariant)) {
                         candidates.add(fqVariant);

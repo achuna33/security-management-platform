@@ -45,8 +45,8 @@ type DefectSidebarVirtualListProps = {
   onPathSelect?: (id: number, pathKey: string) => void;
   onStatusChange: (id: number, status: string) => void;
   onAiAudit?: (id: number) => void;
-  /** 路径子行右键「AI 审计（仅此路径）」：只审计右键的那条调用链路径 */
-  onPathAiAudit?: (id: number, pathKey: string) => void;
+  /** 路径子行右键「AI 审计（仅此路径）」：只审计右键的那条调用链路径；displayIndex 为侧栏展示序号（从 1 起） */
+  onPathAiAudit?: (id: number, pathKey: string, displayIndex: number) => void;
   statusDotColor: (status: string | undefined) => string;
 };
 
@@ -77,7 +77,7 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
   onPathSelect?: (id: number, pathKey: string) => void;
   onStatusChange: (id: number, status: string) => void;
   onAiAudit?: (id: number) => void;
-  onPathAiAudit?: (id: number, pathKey: string) => void;
+  onPathAiAudit?: (id: number, pathKey: string, displayIndex: number) => void;
 }) {
   const lineLabel = item.line > 0 ? `L${item.line}` : '';
   const titleText = `${item.displayTitle}${lineLabel ? `  ${lineLabel}` : ''}`;
@@ -203,7 +203,7 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
                   onClick: ({ key }) => {
                     if (key === AI_AUDIT_PATH_MENU_KEY) {
                       onPathSelect?.(item.id, path.key);
-                      onPathAiAudit(item.id, path.key);
+                      onPathAiAudit(item.id, path.key, index + 1);
                     }
                   },
                 }}

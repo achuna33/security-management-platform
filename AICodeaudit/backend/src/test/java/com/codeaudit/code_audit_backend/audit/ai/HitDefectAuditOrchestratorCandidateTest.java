@@ -210,6 +210,57 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
+    void seedingMarksOnlyFramesWithVisibleMethodBlocksAsProvided() {
+        CallChainFrame withCode = frame("com.example.Foo.a()V");
+        ReflectionTestUtils.setField(withCode, "methodBlock", "public void a() {}");
+        CallChainFrame withoutCode = frame("com.example.Bar.b()V");
+        CallChainFrame normalizedOnly = frame("com.example.Baz.c()V", "com.example.Baz$c()V");
+        ReflectionTestUtils.setField(normalizedOnly, "methodBlock", "void c() {}");
+
+        CallChainAuditContext ctx = CallChainAuditContext.builder()
+                .chainFrames(Collections.singletonList(withCode))
+                .relatedFrames(Arrays.asList(withoutCode, normalizedOnly))
+                .build();
+        Set<String> seeds = new HashSet<>();
+
+        HitDefectAuditOrchestrator.seedAlreadyProvidedFrameSignatures(ctx, seeds);
+
+        // 有方法体的帧按逻辑签名+规范化签名登记；无代码帧不登记（模型仍可按需索要）
+        assertEquals(new HashSet<>(Arrays.asList("com.example.Foo.a()V",
+                "com.example.Baz.c()V", "com.example.Baz$c()V")), seeds);
+    }
+
+    @Test
+    void duplicateRequestGuidanceIsRecognizedAsGuidanceOnly() {
+        assertTrue(HitDefectAuditOrchestrator.isGuidanceOnlySupplementChunk(
+                com.codeaudit.code_audit_backend.config.AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE));
+        assertTrue(HitDefectAuditOrchestrator.isGuidanceOnlySupplementChunk(
+                "【你请求的方法此前已提供过完整代码（略）】"));
+        assertFalse(HitDefectAuditOrchestrator.isGuidanceOnlySupplementChunk(
+                "### 补充方法实现: com.example.Foo.a()V\n```java\nvoid a() {}\n```"));
+        assertFalse(HitDefectAuditOrchestrator.isGuidanceOnlySupplementChunk(""));
+    }
+
+    @Test
+    void sessionSeedsAreSharedWithSupplementRuntime() {
+        AuditSupplementRuntimeStore store = runtimeStore();
+        HitDefectAuditOrchestrator orchestrator = orchestrator(store, policy(true, ""));
+        AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
+                "registerSupplementSessionIfNeeded",
+                9L, 99L, 1L, null, CallChainAuditContext.builder().defectId(99L).build(), null, new HashMap<>());
+
+        Set<String> seeds = new HashSet<>(Collections.singletonList("com.example.Foo.a()V"));
+        HitDefectAuditOrchestrator.syncSessionSupplementSeeds(session, seeds);
+
+        assertTrue(session.getSupplementedSignatures().contains("com.example.Foo.a()V"));
+        // 空输入/空会话不抛错
+        HitDefectAuditOrchestrator.syncSessionSupplementSeeds(null, seeds);
+        HitDefectAuditOrchestrator.syncSessionSupplementSeeds(session, null);
+
+        ReflectionTestUtils.invokeMethod(orchestrator, "removeSupplementSession", session);
+    }
+
+    @Test
     void pathScopeMatchesByPathIdFirstThenKeyHash() {
         VulnerabilityAuditPath path = new VulnerabilityAuditPath();
         path.setId(7L);

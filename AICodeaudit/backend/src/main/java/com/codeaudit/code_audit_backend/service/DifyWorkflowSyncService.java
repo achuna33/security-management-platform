@@ -768,7 +768,7 @@ public class DifyWorkflowSyncService {
         return result;
     }
 
-    private void patchLlmModels(Map<String, Object> root, HitDefectAuditModelSnapshot modelSnapshot) {
+    void patchLlmModels(Map<String, Object> root, HitDefectAuditModelSnapshot modelSnapshot) {
         if (root == null || modelSnapshot == null) {
             return;
         }
@@ -793,7 +793,7 @@ public class DifyWorkflowSyncService {
                 continue;
             }
             Map<String, Object> data = (Map<String, Object>) dataObj;
-            if (!"llm".equals(String.valueOf(data.getOrDefault("type", "")))) {
+            if (!isSupportedModelNode(data)) {
                 continue;
             }
             String title = String.valueOf(data.getOrDefault("title", ""));
@@ -802,7 +802,7 @@ public class DifyWorkflowSyncService {
                 continue;
             }
             Map<String, Object> model = (Map<String, Object>) modelObj;
-            if ("代码审计大模型".equals(title) || "补码再审大模型".equals(title)) {
+            if (isAuditModelNodeTitle(title)) {
                 if (hasText(modelSnapshot.getLlmModelAudit())) {
                     model.put("name", modelSnapshot.getLlmModelAudit().trim());
                 }
@@ -818,6 +818,25 @@ public class DifyWorkflowSyncService {
                 }
             }
         }
+    }
+
+    private boolean isSupportedModelNode(Map<String, Object> data) {
+        if (data == null) {
+            return false;
+        }
+        String type = String.valueOf(data.getOrDefault("type", ""));
+        if (!"llm".equals(type) && !"parameter-extractor".equals(type)) {
+            return false;
+        }
+        return isAuditModelNodeTitle(String.valueOf(data.getOrDefault("title", "")))
+                || "知识库生成大模型".equals(String.valueOf(data.getOrDefault("title", "")));
+    }
+
+    private boolean isAuditModelNodeTitle(String title) {
+        return "代码审计大模型".equals(title)
+                || "补码再审大模型".equals(title)
+                || "参数提取器".equals(title)
+                || "再审参数提取（16字段）".equals(title);
     }
 
     private String buildAppName(String systemName, String version) {
@@ -1542,7 +1561,9 @@ public class DifyWorkflowSyncService {
             if (text != null && !text.isEmpty()) {
                 // 统一走 renderDslPlaceholders：无模型占位符时它近似恒等替换，
                 // 但仍需覆盖内置回调地址，保证回调 URL 跟随配置
-                return ResolvedDslSource.ok(DSL_FLAVOR_SUPPLEMENT, rendered, renderDslPlaceholders(text, modelSnapshot));
+                String renderedText = renderDslPlaceholders(text, modelSnapshot);
+                renderedText = patchDslTextModels(renderedText, modelSnapshot);
+                return ResolvedDslSource.ok(DSL_FLAVOR_SUPPLEMENT, rendered, renderedText);
             }
         }
 
@@ -1552,7 +1573,35 @@ public class DifyWorkflowSyncService {
                     "未找到补码备用模版: " + DifyDslPaths.DSL_SUPPLEMENT_TEMPLATE_FILE_NAME);
         }
         String renderedText = renderDslPlaceholders(readFileAsString(template), modelSnapshot);
+        renderedText = patchDslTextModels(renderedText, modelSnapshot);
         return ResolvedDslSource.ok(DSL_FLAVOR_SUPPLEMENT, template, renderedText);
+    }
+
+    /**
+     * 兼容历史已渲染 DSL：旧文件可能没有模型占位符，仍需按本次选择覆盖所有模型节点。
+     * 解析后再序列化只用于内存中的同步输入，不改写源 DSL 文件。
+     */
+    @SuppressWarnings("unchecked")
+    private String patchDslTextModels(String yamlText, HitDefectAuditModelSnapshot modelSnapshot) {
+        if (!hasText(yamlText) || modelSnapshot == null) {
+            return yamlText;
+        }
+        try {
+            Object loaded = new Yaml().load(yamlText);
+            if (!(loaded instanceof Map)) {
+                return yamlText;
+            }
+            Map<String, Object> root = (Map<String, Object>) loaded;
+            patchLlmModels(root, modelSnapshot);
+            DumperOptions options = new DumperOptions();
+            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+            options.setPrettyFlow(true);
+            options.setAllowUnicode(true);
+            return new Yaml(options).dump(root);
+        } catch (Exception e) {
+            log.warn("兼容历史 DSL 模型回填失败，将保留原始文本: {}", e.getMessage());
+            return yamlText;
+        }
     }
 
     String renderDslPlaceholders(String templateText, HitDefectAuditModelSnapshot modelSnapshot) {
