@@ -7,11 +7,10 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 技能提示词组装器：把解析出的技能集渲染为注入首轮 prompt 的「审计技能」段，
- * 以及发送给 Dify 主干的 skill_manifest inputs JSON。
+ * 技能提示词组装器：把解析出的技能集渲染为「审计技能」段原文（现仅用于管理界面预览试算，
+ * 不再注入审计 prompt），以及构建发送给 Dify 主干的 skill_manifest inputs JSON。
  * <p>
- * 回归安全约束：技能集为空时 compose 返回空串、buildManifestJson 返回 null，
- * 保证 prompt 与 inputs 与技能框架引入前完全一致。
+ * 回归安全约束：技能集为空时 compose 返回空串、buildManifestJson 返回 null。
  */
 @Component
 public class SkillPromptComposer {

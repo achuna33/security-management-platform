@@ -191,8 +191,8 @@ public class AuditSkillController {
     }
 
     /**
-     * 注入预览（试算）：按解析上下文返回将被注入首轮 prompt 的技能段原文与 skill_manifest，
-     * 不落库、不触发审计，供管理界面核对插拔效果。
+     * 注入预览（试算）：按解析上下文返回技能段原文与 skill_manifest，
+     * 不落库、不触发审计。技能段当前不再注入审计 prompt，仅供管理界面核对技能内容。
      */
     @GetMapping("/preview")
     public ResponseEntity<Map<String, Object>> previewInjection(

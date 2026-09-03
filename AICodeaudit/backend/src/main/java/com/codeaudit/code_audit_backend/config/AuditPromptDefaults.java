@@ -192,7 +192,7 @@ public final class AuditPromptDefaults {
                     + "链上存在多个同名方法时禁止只填方法名；兼容旧协议时可同时填写 method 字段。\n"
                     + "\n"
                     + STRICT_JSON_CONTRACT_MARKER + "\n"
-                    + "- 回复必须是单个合法 JSON 对象；禁止 Markdown 代码围栏、注释、前后缀说明、自然语言总结。\n"
+                    + "- 回复必须包含完整合法 JSON 对象；可包含 ```json 围栏，但不得用纯文字叙述替代 JSON。\n"
                     + "- 顶层字段必须完整且只允许下方 16 个 snake_case 字段；禁止增加、删除、改名或使用 camelCase 字段。\n"
                     + "- 所有字符串字段必须使用 JSON 字符串；need_more_information 必须是布尔值；requested_methods 与 call_stack_details 必须是数组。\n"
                     + "- 固定字段文本不再允许作为正式输出；若无法判断，仍必须返回 JSON，并将未知项填「未知」或空字符串/空数组。\n"
@@ -254,7 +254,7 @@ public final class AuditPromptDefaults {
                     + "- 禁止只输出分析叙述而不给 JSON；禁止在 JSON 前后附加寒暄或「以上为结论」等说明。\n"
                     + "\n"
                     + "## 强制约束\n"
-                    + "1. 必须返回合法 JSON；固定字段文本、Markdown、注释和自然语言前后缀均不允许；\n"
+                    + "1. 必须包含完整合法 JSON 对象；可包含 ```json 围栏；不得用纯文字叙述替代 JSON；\n"
                     + "2. 顶层字段必须与严格 JSON 示例完全一致，字段顺序也保持一致；\n"
                     + "3. call_stack_details需覆盖调用栈中所有文件，无遗漏；\n"
                     + "4. 若 analysis_mode=quick，fix_suggestions 字段可简写，但不得省略字段名与三个 *_ok 字段；\n"
@@ -281,7 +281,7 @@ public final class AuditPromptDefaults {
                     + "- 已能按三条件判定：status=success，is_vulnerable 填「存在漏洞！」或「不是漏洞！」；"
                     + "「存在漏洞！」仅当三条件均成立。\n"
                     + "- 禁止在 processing 时填「需要人工复核」；「需要人工复核」只用于无法再补码的终局 success。\n"
-                    + "- 禁止返回固定字段文本、Markdown 或额外说明。\n";
+                    + "- 禁止返回固定字段文本或额外说明；可包含 ```json 围栏。\n";
 
     /**
      * 分段收束轮：与一次性对话相同；无可请求方法且仍证不成时才人工复核。
@@ -295,7 +295,7 @@ public final class AuditPromptDefaults {
                     + "「存在漏洞！」 ⇔ taint_source_ok=是 ∧ reaches_sink_ok=是 ∧ no_effective_sanitizer_ok=是。\n"
                     + "任一条件有证据明确不成立才可「不是漏洞！」；"
                     + "无可请求方法且仍证不成 →「需要人工复核」。禁止用置信度百分比放宽。\n"
-                    + "请仅输出合法 JSON，不要再输出长篇推理。\n";
+                    + "请输出完整合法 JSON，可包含 ```json 围栏；不要输出长篇推理。\n";
 
     /**
      * 模型只回了推理、未给结构化结论时的短收束提示（同一 conversation 再发一轮）。

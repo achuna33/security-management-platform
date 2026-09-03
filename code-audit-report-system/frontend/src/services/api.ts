@@ -634,37 +634,47 @@ export const vulnerabilityApi = {
     discoveryDateTo?: string;
     remarks?: string;
     fields?: string[];
+    format?: 'csv' | 'xlsx';
   }) => {
     await ensureValidAccessToken(false);
     const token = getAccessToken();
-    const query = new URLSearchParams();
-    if (params.search) query.set('search', params.search);
-    appendQueryValues(query, 'type', params.type);
-    appendQueryValues(query, 'severity', params.severity);
-    appendQueryValues(query, 'status', params.status);
-    appendQueryValues(query, 'teamName', params.teamName);
-    appendQueryValues(query, 'systemName', params.systemName);
-    appendQueryValues(query, 'subsystemName', params.subsystemName);
-    if (params.discoveryType) query.set('discoveryType', params.discoveryType);
-    appendQueryValues(query, 'projectId', params.projectId);
-    if (params.sastProjectId != null) query.set('sastProjectId', String(params.sastProjectId));
-    if (params.sastSystemId != null) query.set('sastSystemId', String(params.sastSystemId));
-    appendQueryValues(query, 'tagId', params.tagId);
-    if (params.discoveryDateFrom) query.set('discoveryDateFrom', params.discoveryDateFrom);
-    if (params.discoveryDateTo) query.set('discoveryDateTo', params.discoveryDateTo);
-    if (params.remarks) query.set('remarks', params.remarks);
-    appendQueryValues(query, 'fields', params.fields);
-    const response = await fetch(`${resolveApiBaseUrl()}/vulnerabilities/export?${query.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    const format = params.format === 'xlsx' ? 'xlsx' : 'csv';
+    const body = {
+      search: params.search,
+      type: params.type,
+      severity: params.severity,
+      status: params.status,
+      teamName: params.teamName,
+      systemName: params.systemName,
+      subsystemName: params.subsystemName,
+      discoveryType: params.discoveryType,
+      projectId: params.projectId,
+      sastProjectId: params.sastProjectId,
+      sastSystemId: params.sastSystemId,
+      tagId: params.tagId,
+      discoveryDateFrom: params.discoveryDateFrom,
+      discoveryDateTo: params.discoveryDateTo,
+      remarks: params.remarks,
+      fields: params.fields,
+      format,
+    };
+    const response = await fetch(`${resolveApiBaseUrl()}/vulnerabilities/export`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
     });
     if (!response.ok) {
-      throw new Error(`导出失败 (${response.status})`);
+      const errorText = await response.text().catch(() => '');
+      throw new Error(errorText || `导出失败 (${response.status})`);
     }
     const blob = await response.blob();
     const url = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `vulnerabilities_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
+    link.download = `vulnerabilities_${dayjs().format('YYYYMMDD_HHmmss')}.${format}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

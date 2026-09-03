@@ -100,7 +100,7 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.dify-concurrency:4}")
     private int defaultDifyConcurrency;
 
-    @Value("${ai.audit.max-iterations:2}")
+    @Value("${ai.audit.max-iterations:3}")
     private int maxIterations;
 
     @Value("${ai.audit.supplement-max-chars-per-round:24000}")
@@ -577,7 +577,7 @@ public class HitDefectAuditOrchestrator {
             reporter.onStreamThinkingStart(defectId);
 
             String prompt = iteration == 0
-                    ? appendSkillSection(auditPromptBuilder.buildPrompt(ctx), skills)
+                    ? auditPromptBuilder.buildPrompt(ctx)
                     : buildDeltaSupplementPrompt(iteration, pendingDeltaChunk);
             String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
             if (skillEngine) {
@@ -746,6 +746,7 @@ public class HitDefectAuditOrchestrator {
             String lastFullAnswer = null;
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
             Set<String> supplementedSignatures = new HashSet<>();
+            boolean inConcludeRound = false;
             boolean difyOwnsSupplement = supplementInDifyPolicy.isEnabled(projectId);
 
             log.info("漏洞 AI 审计 SEGMENTED defectId={} batches={} frames={} reason={}",
@@ -771,7 +772,7 @@ public class HitDefectAuditOrchestrator {
                 applyBatchToContext(ctx, batches.get(0));
                 addFrameSignatures(batches.get(0), supplementedSignatures);
                 syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
-                prompt = appendSkillSection(auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan), skills);
+                prompt = auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
                 List<CallChainFrame> batch = filterSupplementedFrames(
@@ -784,6 +785,7 @@ public class HitDefectAuditOrchestrator {
                 nextBatchIndex++;
             } else {
                 prompt = auditPromptBuilder.buildSegmentedConcludePrompt();
+                inConcludeRound = true;
             }
 
             reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
@@ -873,7 +875,7 @@ public class HitDefectAuditOrchestrator {
                 chunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
                 if (chunk != null && !chunk.isEmpty()) {
                     // 模型明确点名方法时立即补发，不等待普通分段批次耗尽。
-                    String methodPrompt = buildDeltaSupplementPrompt(1, chunk);
+                    String methodPrompt = buildDeltaSupplementPrompt(round + 1, chunk);
                         // 将补码作为下一轮内容：回退 nextBatch 标记并改用临时单批
                         // 简化：直接在本循环末尾 continue 前把 prompt 换成补码——用再入一轮
                         reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
@@ -962,8 +964,7 @@ public class HitDefectAuditOrchestrator {
                 continue;
             }
             // 已发完所有批次且本轮已是 conclude 仍 processing → 落库最后回复
-            if (round > 0 && nextBatchIndex >= batches.size()
-                    && prompt.startsWith("## 分段审计收束")) {
+            if (inConcludeRound) {
                 break;
             }
         }
@@ -1070,6 +1071,18 @@ public class HitDefectAuditOrchestrator {
             CallChainFrame frame = ctx.resolveFrameByMethodHint(methodHint);
             if (frame == null || frame.getLogicalSignature() == null) {
                 // XML 路径 / 类 FQN：直接回传文件或整类源码（无需完整 JNI）
+                // loaders 对「重复请求」和「未找到」均返回 null，需在此区分并计入 alreadyProvided
+                if (ProjectArchiveSession.looksLikeXmlResourceHint(methodHint)
+                        && supplementedSignatures.contains("xml:" + methodHint.trim())) {
+                    alreadyProvided++;
+                    continue;
+                }
+                if (ProjectArchiveSession.looksLikeClassFqnHint(methodHint)
+                        && supplementedSignatures.contains(
+                                "class:" + ProjectArchiveSession.normalizeClassFqnHint(methodHint))) {
+                    alreadyProvided++;
+                    continue;
+                }
                 String resourceChunk = loadXmlResourceSupplement(
                         archiveSession, methodHint, supplementedSignatures);
                 if (resourceChunk == null || resourceChunk.isEmpty()) {
@@ -1629,14 +1642,14 @@ public class HitDefectAuditOrchestrator {
         }
         // codeBlocks 传空且禁止回退：SCA 上下文只通过 {Code} 发送一次，
         // 回退填充会让同一份 scaBody 再占据 {CodeBlocks}，整段重复两遍。
-        String prompt = appendSkillSection(auditPromptBuilder.buildPrompt(
+        String prompt = auditPromptBuilder.buildPrompt(
                 ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE,
                 vuln.getSlink(),
                 "",
                 scaBody,
                 "",
                 "第三方组件已知漏洞（SCA）",
-                false), skills);
+                false);
 
         reporter.onProcessing(defectIndex, defectTotal, defectId, "dify");
         reporter.onStreamThinkingStart(defectId);
@@ -2459,17 +2472,6 @@ public class HitDefectAuditOrchestrator {
         }
         return value.length() <= skillScriptContextMaxChars ? value
                 : value.substring(0, skillScriptContextMaxChars) + "...(truncated)";
-    }
-
-    /**
-     * 仅首轮 prompt 注入技能段；技能集为空时原样返回，保证与技能框架引入前逐字节一致。
-     */
-    private String appendSkillSection(String prompt, List<ResolvedSkill> skills) {
-        String section = skillPromptComposer != null ? skillPromptComposer.compose(skills) : "";
-        if (section == null || section.isEmpty()) {
-            return prompt;
-        }
-        return prompt + section;
     }
 
     /**

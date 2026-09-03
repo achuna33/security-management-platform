@@ -58,8 +58,15 @@ export const normalizeExportVulnFields = (keys: unknown): string[] => {
   }
   const allowed = new Set(VULN_EXPORT_FIELD_METAS.map((f) => f.key));
   const required = VULN_EXPORT_FIELD_METAS.filter((f) => f.required).map((f) => f.key);
+  const aliasMap: Record<string, string> = {
+    vulnContent: 'vulContent',
+    vul_content: 'vulContent',
+  };
   const selected = keys
-    .map((k) => String(k))
+    .map((k) => {
+      const raw = String(k);
+      return aliasMap[raw] || raw;
+    })
     .filter((k) => allowed.has(k));
   const merged = new Set([...selected, ...required]);
   return VULN_EXPORT_FIELD_METAS.map((f) => f.key).filter((k) => merged.has(k));

@@ -380,17 +380,33 @@ public class DifyStreamClient {
     }
 
     /**
-     * 从流式 JSON 提取应展示给用户的 answer 增量；过滤工作流控制事件名误写入 answer 的情况。
+     * Dify 回复模板里引用了未执行分支的变量时，流式 answer 会出现
+     * 「节点ID.变量名」占位符残片（如 1788001000007.json_text1776752651592.text）。
+     * 该残片会被拼接进正文并落库污染 aiAuditResult，必须整段丢弃。
+     */
+    static final java.util.regex.Pattern UNRESOLVED_SELECTOR_RESIDUE = java.util.regex.Pattern.compile(
+            "^(?:\\d{9,16}\\.[A-Za-z_][A-Za-z0-9_]*)+$");
+
+    /** 整段内容均为未解析变量占位符残片时返回 true。 */
+    static boolean isUnresolvedSelectorResidue(String text) {
+        return text != null && !text.trim().isEmpty()
+                && UNRESOLVED_SELECTOR_RESIDUE.matcher(text.trim()).matches();
+    }
+
+    /**
+     * 从流式 JSON 提取应展示给用户的 answer 增量；过滤工作流控制事件名误写入 answer、
+     * 以及未解析变量占位符残片的情况。
      */
     private String extractStreamAnswerText(JSONObject json, String eventType) {
         if (json == null) return null;
         String normalizedType = normalizeEventType(eventType);
         if ("text_chunk".equals(normalizedType)) {
             String text = getNestedString(json, "data", "text");
-            return text.isEmpty() ? null : text;
+            return text.isEmpty() || isUnresolvedSelectorResidue(text) ? null : text;
         }
         if ("workflow_finished".equals(normalizedType)) {
-            return extractWorkflowOutputsText(json);
+            String outputs = extractWorkflowOutputsText(json);
+            return outputs == null || isUnresolvedSelectorResidue(outputs) ? null : outputs;
         }
         if (isWorkflowControlEvent(normalizedType)) {
             return null;
@@ -407,6 +423,10 @@ public class DifyStreamClient {
             return null;
         }
         if (isWorkflowControlEvent(normalizeEventType(answer))) {
+            return null;
+        }
+        if (isUnresolvedSelectorResidue(answer)) {
+            log.warn("已丢弃 Dify 未解析变量占位符残片 answer=[{}]", answer);
             return null;
         }
         return answer;

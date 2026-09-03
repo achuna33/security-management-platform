@@ -97,8 +97,7 @@ workflow:
           required: false
           type: text-input
           variable: audit_token
-        desc: Java 后端传入 query=完整审计提示词；inputs.Model_LEVEL 分流 RAG/审计；inputs.llm_model
-          记录模型。多轮补码/分段由后端持 conversation_id 驱动。 [旁路] inputs.audit_token 供灰度补码 HTTP；默认后端仍自循环补码。
+        desc: Java 后端传入 query=完整审计提示词；inputs.Model_LEVEL 分流 RAG/审计；inputs.llm_model 记录模型。多轮补码/分段由后端持 conversation_id 驱动。 [旁路] inputs.audit_token 供灰度补码 HTTP；默认后端仍自循环补码。
       height: 269
       id: '1773044270007'
       position:
@@ -219,18 +218,13 @@ workflow:
 
             ## Dify 执行约束
 
-            1. 输出格式: 严格 JSON (16 字段，snake_case)，可包含 ```json 围栏
-            2. 补码决策: 需要更多代码 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods=[...]; 无需更多代码 → status=success + 给出明确结论
-            3. 结论标准: is_vulnerable 仅限本次上报调用链（入口→Sink）且仅针对疑似漏洞类型判定; 旁路发现写入 evidence 并注明「[旁路]」，不影响主链结论
-            4. 类型语义: 命中 Sink 签名不等于条件 B；任意文件读取须有读内容操作，仅 new File/transferTo 写盘对本类型 reaches_sink_ok=否；禁止用另一类漏洞话术证明本类型成立
-            5. 终局条件: 给出「存在漏洞！」或「不是漏洞！」→ status=success + need_more_information=false; 无可请求方法且证据不足 → is_vulnerable=需要人工复核 + status=success'
+            1. 输出格式: 严格 JSON (16 字段，snake_case)，可包含 ```json 围栏 2. 补码决策: 需要更多代码 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods=[...]; 无需更多代码 → status=success + 给出明确结论 3. 结论标准: is_vulnerable 仅限本次上报调用链（入口→Sink）且仅针对疑似漏洞类型判定; 旁路发现写入 evidence 并注明「[旁路]」，不影响主链结论 4. 类型语义: 命中 Sink 签名不等于条件 B；任意文件读取须有读内容操作，仅 new File/transferTo 写盘对本类型 reaches_sink_ok=否；禁止用另一类漏洞话术证明本类型成立 5. 终局条件: 给出「存在漏洞！」或「不是漏洞！」→ status=success + need_more_information=false; 无可请求方法且证据不足 → is_vulnerable=需要人工复核 + status=success'
         selected: false
         title: 代码审计大模型
         type: llm
         vision:
           enabled: false
-        desc: AI 审计主模型。Java 已将 Audit_prompt+证据+分段/补码规则填入 sys.query；本节点透传并开启会话记忆，支持
-          FULL_ONCE 补码与 SEGMENTED 多轮。
+        desc: AI 审计主模型。Java 已将 Audit_prompt+证据+分段/补码规则填入 sys.query；本节点透传并开启会话记忆，支持 FULL_ONCE 补码与 SEGMENTED 多轮。
       height: 180
       id: '1776752659145'
       position:
@@ -245,12 +239,12 @@ workflow:
       type: custom
       width: 242
     - data:
-        answer: '{{#1787909000001.json_text#}}{{#1788001000007.json_text#}}{{#1776752651592.text#}}'
+        answer: '{{#1787909000001.json_text#}}'
         selected: false
-        title: 直接回复
+        title: 直接回复（主审）
         type: answer
         variables: []
-        desc: 对外回复：首轮 JSON / 补码再审 JSON / RAG 文本三选一；Java 只消费 answer 文本。
+        desc: 对外回复：只引用主审分支输出，避免未执行分支变量渲染成占位符残片。
       height: 182
       id: '1776753459482'
       position:
@@ -269,57 +263,14 @@ workflow:
       data:
         type: code
         title: 解析审计结论字段
-        desc: 用标准 JSON 解析器从审计输出提取 16 字段（JVM 签名中的 [ 不再干扰提取，
-          修复参数提取器 Invalid number of parameters）；解析失败时字段置空，由下游代码节点回退原文
+        desc: 用标准 JSON 解析器从审计输出提取 16 字段（JVM 签名中的 [ 不再干扰提取， 修复参数提取器 Invalid number of parameters）；解析失败时字段置空，由下游代码节点回退原文
         code_language: python3
         variables:
         - variable: audit_text
           value_selector:
           - '1776752659145'
           - text
-        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\"\
-          ,\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\"\
-          ,\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\"\
-          ,\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\"\
-          ,\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\"\
-          , \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return\
-          \ isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n\
-          \    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\\
-          n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"\
-          ```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return\
-          \ t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return\
-          \ None\n    for candidate in (text.strip(), _strip_fence(text)):\n       \
-          \ try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n\
-          \                return obj\n        except Exception:\n            pass\n\
-          \    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n \
-          \       if ch != \"{\":\n            continue\n        try:\n            obj,\
-          \ _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n\
-          \                return obj\n        except Exception:\n            continue\n\
-          \    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n\
-          \        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n\
-          \        if low in (\"true\", \"1\", \"yes\"):\n            return True\n \
-          \   return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value,\
-          \ list):\n        return []\n    out = []\n    for item in value:\n        if\
-          \ item is None:\n            continue\n        out.append(item if isinstance(item,\
-          \ str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef\
-          \ _to_obj_list(value):\n    if not isinstance(value, list):\n        return\
-          \ []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef\
-          \ main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n\
-          \    result[\"need_more_information\"] = False\n    result[\"requested_methods\"\
-          ] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"\
-          ] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\
-          \" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n\
-          \    if obj is None:\n        return result\n\n    for name in FIELDS:\n \
-          \       value = obj.get(name)\n        if isinstance(value, str):\n     \
-          \       result[name] = value\n        elif isinstance(value, (bool, int,\
-          \ float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n\
-          \    if obj.get(\"need_more_information\") is not None:\n        result[\"\
-          need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n\
-          \    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy =\
-          \ obj.get(\"requested_method\")\n    if not methods and isinstance(legacy,\
-          \ str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"\
-          requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"\
-          call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
+        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\",\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\",\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\",\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\",\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\", \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return None\n    for candidate in (text.strip(), _strip_fence(text)):\n        try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n                return obj\n        except Exception:\n            pass\n    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n        if ch != \"{\":\n            continue\n        try:\n            obj, _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n                return obj\n        except Exception:\n            continue\n    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n        if low in (\"true\", \"1\", \"yes\"):\n            return True\n    return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value, list):\n        return []\n    out = []\n    for item in value:\n        if item is None:\n            continue\n        out.append(item if isinstance(item, str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef _to_obj_list(value):\n    if not isinstance(value, list):\n        return []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n    result[\"need_more_information\"] = False\n    result[\"requested_methods\"] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n    if obj is None:\n        return result\n\n    for name in FIELDS:\n        value = obj.get(name)\n        if isinstance(value, str):\n            result[name] = value\n        elif isinstance(value, (bool, int, float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n    if obj.get(\"need_more_information\") is not None:\n        result[\"need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy = obj.get(\"requested_method\")\n    if not methods and isinstance(legacy, str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
         outputs:
           __parse_ok:
             type: string
@@ -537,8 +488,7 @@ workflow:
       data:
         type: http-request
         title: HTTP 补码取码
-        desc: 调用平台补码 API，回填 supplementText；失败时走 fail-branch 直接返回已解析 JSON，
-          交由 Java 外循环补码，避免回调不可达拖垮整个审计运行
+        desc: 调用平台补码 API，回填 supplementText；失败时走 fail-branch 直接返回已解析 JSON， 交由 Java 外循环补码，避免回调不可达拖垮整个审计运行
         error_strategy: fail-branch
         selected: false
         variables: []
@@ -551,9 +501,7 @@ workflow:
         params: ''
         body:
           type: json
-          data: "{\n  \"auditToken\": \"{{#1773044270007.audit_token#}}\",\n  \"requestedMethods\"\
-            : {{#1787906108154.requested_methods#}},\n  \"reason\": \"{{#1787906108154.information_request_reason#}}\"\
-            ,\n  \"method\": \"{{#1787906108154.method#}}\"\n}"
+          data: "{\n  \"auditToken\": \"{{#1773044270007.audit_token#}}\",\n  \"requestedMethods\": {{#1787906108154.requested_methods#}},\n  \"reason\": \"{{#1787906108154.information_request_reason#}}\",\n  \"method\": \"{{#1787906108154.method#}}\"\n}"
         ssl_verify: true
         timeout:
           connect: 10
@@ -586,12 +534,7 @@ workflow:
         desc: 提取 supplementText 纯文本供模板继续审计
         selected: false
         code_language: python3
-        code: "import json\n\ndef main(http_body: str) -> dict:\n    text = http_body\
-          \ or \"\"\n    supplement = text\n    if text:\n        try:\n         \
-          \   payload = json.loads(text)\n            if isinstance(payload, dict):\n\
-          \                supplement = payload.get(\"supplementText\") or payload.get(\"\
-          supplement_text\") or text\n        except Exception:\n            supplement\
-          \ = text\n    return {\n        \"result\": supplement,\n    }\n"
+        code: "import json\n\ndef main(http_body: str) -> dict:\n    text = http_body or \"\"\n    supplement = text\n    if text:\n        try:\n            payload = json.loads(text)\n            if isinstance(payload, dict):\n                supplement = payload.get(\"supplementText\") or payload.get(\"supplement_text\") or text\n        except Exception:\n            supplement = text\n    return {\n        \"result\": supplement,\n    }\n"
         variables:
         - variable: http_body
           value_selector:
@@ -701,57 +644,14 @@ workflow:
       data:
         type: code
         title: 解析再审结论字段
-        desc: 用标准 JSON 解析器从补码再审结果中提取 16 字段；对字符串内的 [ ] 括号免疫，
-          解析失败时字段置空由下游代码节点回退原文
+        desc: 用标准 JSON 解析器从补码再审结果中提取 16 字段；对字符串内的 [ ] 括号免疫， 解析失败时字段置空由下游代码节点回退原文
         code_language: python3
         variables:
         - variable: audit_text
           value_selector:
           - '1788001000005'
           - text
-        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\"\
-          ,\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\"\
-          ,\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\"\
-          ,\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\"\
-          ,\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\"\
-          , \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return\
-          \ isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n\
-          \    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\\
-          n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"\
-          ```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return\
-          \ t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return\
-          \ None\n    for candidate in (text.strip(), _strip_fence(text)):\n       \
-          \ try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n\
-          \                return obj\n        except Exception:\n            pass\n\
-          \    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n \
-          \       if ch != \"{\":\n            continue\n        try:\n            obj,\
-          \ _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n\
-          \                return obj\n        except Exception:\n            continue\n\
-          \    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n\
-          \        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n\
-          \        if low in (\"true\", \"1\", \"yes\"):\n            return True\n \
-          \   return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value,\
-          \ list):\n        return []\n    out = []\n    for item in value:\n        if\
-          \ item is None:\n            continue\n        out.append(item if isinstance(item,\
-          \ str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef\
-          \ _to_obj_list(value):\n    if not isinstance(value, list):\n        return\
-          \ []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef\
-          \ main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n\
-          \    result[\"need_more_information\"] = False\n    result[\"requested_methods\"\
-          ] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"\
-          ] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\
-          \" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n\
-          \    if obj is None:\n        return result\n\n    for name in FIELDS:\n \
-          \       value = obj.get(name)\n        if isinstance(value, str):\n     \
-          \       result[name] = value\n        elif isinstance(value, (bool, int,\
-          \ float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n\
-          \    if obj.get(\"need_more_information\") is not None:\n        result[\"\
-          need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n\
-          \    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy =\
-          \ obj.get(\"requested_method\")\n    if not methods and isinstance(legacy,\
-          \ str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"\
-          requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"\
-          call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
+        code: "import json\n\nFIELDS = (\n    \"is_vulnerable\",\n    \"taint_source_ok\",\n    \"taint_source_evidence\",\n    \"reaches_sink_ok\",\n    \"reaches_sink_evidence\",\n    \"no_effective_sanitizer_ok\",\n    \"sanitizer_evidence\",\n    \"propagation_path\",\n    \"core_risk_file\",\n    \"fix_suggestions\",\n    \"status\",\n    \"information_request_reason\",\n    \"method\",\n)\n\nANCHOR_KEYS = (\"is_vulnerable\", \"need_more_information\", \"requested_methods\", \"status\")\n\n\ndef _looks_like_audit(obj):\n    return isinstance(obj, dict) and any(k in obj for k in ANCHOR_KEYS)\n\n\ndef _strip_fence(text):\n    t = text.strip()\n    if t.startswith(\"```\"):\n        nl = t.find(\"\\n\")\n        t = t[nl + 1:] if nl > 0 else \"\"\n        fence_end = t.rfind(\"```\")\n        if fence_end >= 0:\n            t = t[:fence_end]\n    return t.strip()\n\n\ndef _find_audit_json(text):\n    if not text:\n        return None\n    for candidate in (text.strip(), _strip_fence(text)):\n        try:\n            obj = json.loads(candidate)\n            if _looks_like_audit(obj):\n                return obj\n        except Exception:\n            pass\n    decoder = json.JSONDecoder()\n    for i, ch in enumerate(text):\n        if ch != \"{\":\n            continue\n        try:\n            obj, _ = decoder.raw_decode(text[i:])\n            if _looks_like_audit(obj):\n                return obj\n        except Exception:\n            continue\n    return None\n\n\ndef _to_bool(value):\n    if isinstance(value, bool):\n        return value\n    if isinstance(value, str):\n        low = value.strip().lower()\n        if low in (\"true\", \"1\", \"yes\"):\n            return True\n    return False\n\n\ndef _to_str_list(value):\n    if not isinstance(value, list):\n        return []\n    out = []\n    for item in value:\n        if item is None:\n            continue\n        out.append(item if isinstance(item, str) else json.dumps(item, ensure_ascii=False))\n    return out\n\n\ndef _to_obj_list(value):\n    if not isinstance(value, list):\n        return []\n    return [item for item in value if isinstance(item, dict)]\n\n\ndef main(audit_text: str) -> dict:\n    result = {name: \"\" for name in FIELDS}\n    result[\"need_more_information\"] = False\n    result[\"requested_methods\"] = []\n    result[\"call_stack_details\"] = []\n    result[\"__parse_ok\"] = \"0\"\n\n    text = audit_text if isinstance(audit_text, str) else (\"\" if audit_text is None else str(audit_text))\n    obj = _find_audit_json(text)\n    if obj is None:\n        return result\n\n    for name in FIELDS:\n        value = obj.get(name)\n        if isinstance(value, str):\n            result[name] = value\n        elif isinstance(value, (bool, int, float)):\n            result[name] = json.dumps(value, ensure_ascii=False)\n    if obj.get(\"need_more_information\") is not None:\n        result[\"need_more_information\"] = _to_bool(obj.get(\"need_more_information\"))\n    methods = _to_str_list(obj.get(\"requested_methods\"))\n    legacy = obj.get(\"requested_method\")\n    if not methods and isinstance(legacy, str) and legacy.strip():\n        methods = [legacy.strip()]\n    result[\"requested_methods\"] = methods\n    result[\"call_stack_details\"] = _to_obj_list(obj.get(\"call_stack_details\"))\n    result[\"__parse_ok\"] = \"1\"\n    return result\n"
         outputs:
           __parse_ok:
             type: string
@@ -934,6 +834,46 @@ workflow:
       targetPosition: left
       type: custom
       width: 242
+    - data:
+        answer: '{{#1776752651592.text#}}'
+        selected: false
+        title: 直接回复（RAG）
+        type: answer
+        variables: []
+        desc: RAG 分支对外回复：仅引用知识库生成大模型输出。
+      height: 120
+      id: '1776753459483'
+      position:
+        x: 696
+        y: -40
+      positionAbsolute:
+        x: 696
+        y: -40
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+    - data:
+        answer: '{{#1788001000007.json_text#}}'
+        selected: false
+        title: 直接回复（补码再审）
+        type: answer
+        variables: []
+        desc: 补码再审分支对外回复：仅引用组装严格JSON（补码后再审）输出。
+      height: 120
+      id: '1776753459484'
+      position:
+        x: 927.9444444444443
+        y: 682.2222222222222
+      positionAbsolute:
+        x: 927.9444444444443
+        y: 682.2222222222222
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
     edges:
     - id: 1776752553820-true-1776752651592-target
       source: '1776752553820'
@@ -947,10 +887,10 @@ workflow:
         isInLoop: false
         sourceType: if-else
         targetType: llm
-    - id: 1776752651592-source-1776753459482-target
+    - id: 1776752651592-source-1776753459483-target
       source: '1776752651592'
       sourceHandle: source
-      target: '1776753459482'
+      target: '1776753459483'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -1079,10 +1019,10 @@ workflow:
         isInLoop: false
         sourceType: code
         targetType: code
-    - id: 1788001000007-source-1776753459482-target
+    - id: 1788001000007-source-1776753459484-target
       source: '1788001000007'
       sourceHandle: source
-      target: '1776753459482'
+      target: '1776753459484'
       targetHandle: target
       type: custom
       zIndex: 0

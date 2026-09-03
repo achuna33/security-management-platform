@@ -14,10 +14,8 @@ dependencies:
 kind: app
 version: 0.5.0
 workflow:
-  conversation_variables: [
-    ]
-  environment_variables: [
-    ]
+  conversation_variables: []
+  environment_variables: []
   features:
     file_upload:
       allowed_file_extensions:
@@ -58,8 +56,7 @@ workflow:
       enabled: false
     speech_to_text:
       enabled: false
-    suggested_questions: [
-      ]
+    suggested_questions: []
     suggested_questions_after_answer:
       enabled: false
     text_to_speech:
@@ -132,10 +129,10 @@ workflow:
         isInLoop: false
         sourceType: llm
         targetType: answer
-      id: 1776752651592-source-1776753459482-target
+      id: 1776752651592-source-1776753459483-target
       source: '1776752651592'
       sourceHandle: source
-      target: '1776753459482'
+      target: '1776753459483'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -149,8 +146,7 @@ workflow:
           hint: ''
           label: 模型等级
           max_length: 48
-          options: [
-            ]
+          options: []
           placeholder: ''
           required: false
           type: text-input
@@ -204,10 +200,10 @@ workflow:
           - sys
           - query
         memory:
-          query_prompt_template: |-
-            {{#sys.query#}}
+          query_prompt_template: '{{#sys.query#}}
 
-            {{#sys.files#}}
+
+            {{#sys.files#}}'
           role_prefix:
             assistant: ''
             user: ''
@@ -249,10 +245,10 @@ workflow:
           - sys
           - query
         memory:
-          query_prompt_template: |-
-            {{#sys.query#}}
+          query_prompt_template: '{{#sys.query#}}
 
-            {{#sys.files#}}
+
+            {{#sys.files#}}'
           role_prefix:
             assistant: ''
             user: ''
@@ -288,12 +284,12 @@ workflow:
       type: custom
       width: 242
     - data:
-        answer: '{{#1776752659145.text#}}{{#1776752651592.text#}}'
+        answer: '{{#1776752659145.text#}}'
         selected: false
-        title: 直接回复 2
+        title: 直接回复
         type: answer
-        variables: [
-          ]
+        variables: []
+        desc: 对外回复：只引用主审分支输出，避免未执行分支变量渲染成占位符残片。
       height: 121
       id: '1776753459482'
       position:
@@ -322,8 +318,7 @@ workflow:
               embedding_provider_name: langgenius/zhipuai/zhipuai
               vector_weight: 1
             weight_type: customized
-        query_attachment_selector: [
-          ]
+        query_attachment_selector: []
         query_variable_selector:
         - '1773044270007'
         - sys.query
@@ -344,9 +339,28 @@ workflow:
       targetPosition: left
       type: custom
       width: 242
+    - data:
+        answer: '{{#1776752651592.text#}}'
+        selected: false
+        title: 直接回复（RAG）
+        type: answer
+        variables: []
+        desc: RAG 分支对外回复：仅引用知识库生成大模型输出。
+      height: 120
+      id: '1776753459483'
+      position:
+        x: 930.0159644034866
+        y: -26.88905285604085
+      positionAbsolute:
+        x: 930.0159644034866
+        y: -26.88905285604085
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
     viewport:
       x: 225.6619430193599
       y: 237.2707964345211
       zoom: 0.7026022804391389
-  rag_pipeline_variables: [
-    ]
+  rag_pipeline_variables: []
