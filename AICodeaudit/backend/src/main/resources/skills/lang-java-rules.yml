@@ -1,8 +1,8 @@
 id: lang-java-rules
 name: Java 审计增强规则
-version: 1.0.0
+version: 1.1.0
 tier: PROMPT
-description: Java 语言专项 Sink/过滤识别增强，与基础污点三条件裁决叠加生效
+description: Java 语言专项 Sink/过滤识别增强，与基础污点三条件裁决叠加生效；强调漏洞类型与操作语义对齐
 enabledByDefault: true
 order: 100
 triggers:
@@ -14,7 +14,17 @@ promptSection: |
   - 命令注入 Sink：Runtime.exec、ProcessBuilder.start；有效过滤：固定命令字 + 参数白名单数组（逐个校验而非整体拼接转义）。
   - 表达式/反序列化 Sink：SpEL parseExpression、OGNL、MVEL、XMLDecoder、ObjectInputStream.readObject、Fastjson/Jackson autoType；
     有效过滤：ObjectInputFilter 白名单类、autoType 关闭、@JsonTypeInfo 使用显式受控子类。
-  - JNDI/SSRF/路径穿越：InitialContext.lookup 参数可控、URL/HttpClient/RestTemplate 目标可控、new File/Paths.get 拼接用户输入（重点甄别 .. 与绝对路径）；
-    有效过滤：协议/主机白名单、规范化后前缀校验（getCanonicalPath + startsWith）。
+  - 路径/文件类（必须先对齐上报类型，再谈 Sink）：
+    · 「任意文件读取 / 路径遍历（读）」有效读 Sink：FileInputStream/FileReader/RandomAccessFile 读、
+      Files.readAllBytes/readString/newInputStream/newBufferedReader/lines、
+      FileSystemResource.getInputStream/getContentAsByteArray/getContentAsString 等**读内容或回传内容** API。
+      仅 new File / Paths.get 构造路径 **不构成**读漏洞条件 B；MultipartFile.transferTo、Files.write、
+      FileOutputStream/FileWriter 等写盘属于上传/任意写，若上报类型是读 → reaches_sink_ok=否。
+    · 「任意文件写入 / 文件上传」有效写 Sink：transferTo、Files.write/copy/move、FileOutputStream 等；
+      仅读文件不能证明写类型。扩展名未校验、可落盘 .jsp 等可作为写/上传旁路说明，不得用来证明「任意文件读取」。
+    · 路径穿越有效过滤：规范化后前缀校验（getCanonicalPath/toRealPath + startsWith）、安全拼接、文件名白名单（去路径段）。
+  - JNDI/SSRF：InitialContext.lookup 参数可控、URL/HttpClient/RestTemplate 目标可控；
+    有效过滤：协议/主机白名单。开放重定向另看 sendRedirect/Location，不可与 SSRF/读文件混判。
   - XXE：DocumentBuilderFactory/SAXParser 未禁用外部实体（setFeature disallow-doctype-decl / external-general-entities）；禁用即视为有效过滤。
-  - 过滤识别通则：仅输出编码（如 HTML 转义）对 SQL/命令场景不算有效过滤；校验必须发生在污点流入 Sink 之前的必经路径上，旁路校验不算。
+  - 过滤识别通则：仅输出编码（如 HTML 转义）对 SQL/命令/路径场景不算有效过滤；校验必须发生在污点流入本类型 Sink 之前的必经路径上，旁路校验不算。
+  - 类型错配禁令：证据字段描述的危害类别必须与「疑似漏洞类型」一致；禁止用另一类漏洞话术证明本类型成立。

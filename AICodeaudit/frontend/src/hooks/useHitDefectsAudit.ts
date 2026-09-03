@@ -35,6 +35,8 @@ export type HitDefectsStartParams = {
   llmModelRagProvider?: string;
   /** 单漏洞审计时写入面板的用户提问（一问一答） */
   userQuestion?: string;
+  /** 覆盖 hook 级 useLayoutPanel：批量静默审计时传 false，避免打开侧边栏 */
+  useLayoutPanel?: boolean;
 };
 
 export type HitDefectsDonePayload = {
@@ -441,6 +443,7 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
         llmModelRag,
         llmModelRagProvider,
         userQuestion,
+        useLayoutPanel: useLayoutPanelOverride,
       } = opts;
       if (!projectId || runningRef.current) return;
 
@@ -466,7 +469,11 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       runningRef.current = true;
       setRunning(true);
       setProgress({ current: 0, total: 0 });
-      const usePanel = callbacksRef.current.useLayoutPanel !== false && !callbacksRef.current.inlineStream;
+      const preferPanel =
+        useLayoutPanelOverride !== undefined
+          ? useLayoutPanelOverride
+          : callbacksRef.current.useLayoutPanel !== false;
+      const usePanel = preferPanel && !callbacksRef.current.inlineStream;
       if (usePanel) {
         aiPanel.openPanel();
         aiPanel.setLoading(true);
@@ -487,7 +494,6 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       const finishJob = (payload?: HitDefectsDonePayload) => {
         if (runId !== runIdRef.current || gotJobDone) return;
         gotJobDone = true;
-        const usePanel = callbacksRef.current.useLayoutPanel !== false && !callbacksRef.current.inlineStream;
         if (usePanel) {
           aiPanel.completeStreamMessage();
         }
@@ -498,7 +504,6 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       const failJob = (msg: string) => {
         if (runId !== runIdRef.current || gotJobDone) return;
         gotJobDone = true;
-        const usePanel = callbacksRef.current.useLayoutPanel !== false && !callbacksRef.current.inlineStream;
         if (usePanel) {
           aiPanel.completeStreamMessage();
         }

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { extractAiAuditConclusion } from '../utils/aiAuditContent';
-import { useNavigate } from 'react-router-dom';
 import {
   Card,
   Tabs,
@@ -27,7 +26,6 @@ import {
   FileTextOutlined,
   ClockCircleOutlined,
   CodeOutlined,
-  RobotOutlined,
   LeftOutlined,
   RightOutlined,
   FilterOutlined,
@@ -474,7 +472,6 @@ const toSidebarItem = (defect: {
 };
 
 const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
-  const navigate = useNavigate();
   const s = useDefectAuditStyles();
   const tokens = useThemeStyles();
   const [highlightTargets, setHighlightTargets] = useState<HighlightTarget[]>([]);
@@ -1771,51 +1768,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             <Card
               style={cardStyle}
               styles={{ header: s.cardHeader, body: { padding: '20px' } }}
-              title={
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <SectionTitle tokens={tokens}>检测结果摘要</SectionTitle>
-                  <Button
-                    type="primary"
-                    icon={<RobotOutlined />}
-                    disabled={!searchParams.get('projectId') || totalDefects === 0}
-                    style={{ background: tokens.color.primary, borderColor: tokens.color.primary, borderRadius: 6, fontSize: 13 }}
-                    onClick={() => {
-                      const projectId = searchParams.get('projectId');
-                      if (!projectId) {
-                        message.warning('请先选择项目');
-                        return;
-                      }
-                      const systemId = searchParams.get('systemId');
-                      const systemName = searchParams.get('systemName');
-                      const projectName = searchParams.get('projectName');
-                      const userRaw = localStorage.getItem('user');
-                      const currentUser = userRaw ? JSON.parse(userRaw) : {};
-                      const sastSummary = severityCounts;
-
-                      navigate('/ai-audit', {
-                        state: {
-                          from: 'defect-audit',
-                          systemInfo: {
-                            systemId: systemId || '',
-                            systemName: systemName || '',
-                            projectId,
-                            projectName: projectName || '',
-                            userId: currentUser.userId || '',
-                            username: currentUser.username || '',
-                            totalDefects,
-                            currentDefectCount: filteredDefects.length,
-                            selectedDefectId: selectedVulnerability?.id || '',
-                            selectedDefectType: selectedVulnerability?.type || '',
-                            sastSummary,
-                          },
-                        },
-                      });
-                    }}
-                  >
-                    AI 审查
-                  </Button>
-                </div>
-              }
+              title={<SectionTitle tokens={tokens}>检测结果摘要</SectionTitle>}
             >
               {/* 缺陷统计数量卡片 */}
               <Row gutter={[12, 12]} style={{ marginBottom: 24 }}>

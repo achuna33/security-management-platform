@@ -18,7 +18,9 @@ final class AuditPromptUpgradePolicy {
         if (trimmed.contains(AuditPromptDefaults.REFLECTION_AND_SUPPLEMENT_FIRST_MARKER)) {
             return !trimmed.contains("先问：是否需要更多方法代码")
                     || !trimmed.contains("mapper XML")
-                    || !trimmed.contains("类 FQN");
+                    || !trimmed.contains("类 FQN")
+                    || !trimmed.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_MARKER)
+                    || !trimmed.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_PHRASE);
         }
         if (trimmed.contains(AuditPromptDefaults.STRICT_JSON_CONTRACT_MARKER)) {
             return true;

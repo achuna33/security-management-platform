@@ -219,17 +219,11 @@ workflow:
 
             ## Dify 执行约束
 
-            - 必须输出严格 JSON（16 个 snake_case 字段），禁止 Markdown 围栏与前后缀说明；
-
-            - 输出 JSON 前须完成反思自检（反证、缺口枚举、是否需要更多信息、路径完整性、终局门禁）；
-
-            - 先问是否需要更多方法代码：需要 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods；禁止用「需要人工复核」表示缺代码；
-
-            - 结论口径：is_vulnerable 仅针对本次上报的调用栈（入口帧→Sink）判定；若在已提供代码中发现同文件/同类的其他入口存在风险，写入对应 *_ok 证据与 fix_suggestions 并注明「非上报入口的旁路发现」，不得据此把上报调用栈判为「存在漏洞！」；上报调用栈本身三条件不成立时应判「不是漏洞！」；
-
-            - 一旦判定「存在漏洞！」或「不是漏洞！」：必须 status=success、need_more_information=false、requested_methods=[]，禁止再补码或续聊；
-
-            - 「需要人工复核」仅用于终局 success：无可请求方法且仍证不成时。'
+            1. 输出格式: 严格 JSON (16 字段，snake_case)，可包含 ```json 围栏
+            2. 补码决策: 需要更多代码 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods=[...]; 无需更多代码 → status=success + 给出明确结论
+            3. 结论标准: is_vulnerable 仅限本次上报调用链（入口→Sink）且仅针对疑似漏洞类型判定; 旁路发现写入 evidence 并注明「[旁路]」，不影响主链结论
+            4. 类型语义: 命中 Sink 签名不等于条件 B；任意文件读取须有读内容操作，仅 new File/transferTo 写盘对本类型 reaches_sink_ok=否；禁止用另一类漏洞话术证明本类型成立
+            5. 终局条件: 给出「存在漏洞！」或「不是漏洞！」→ status=success + need_more_information=false; 无可请求方法且证据不足 → is_vulnerable=需要人工复核 + status=success'
         selected: false
         title: 代码审计大模型
         type: llm
@@ -549,7 +543,7 @@ workflow:
         selected: false
         variables: []
         method: POST
-        url: http://host.docker.internal:8080/api/ai-audit/supplement-methods
+        url: ${SUPPLEMENT_CALLBACK_URL}
         authorization:
           type: no-auth
           config: null
@@ -634,7 +628,7 @@ workflow:
           {{ supplement_text }}
 
 
-          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。结论口径：仅针对本次上报调用栈判定；其他入口风险写入证据并注明「非上报入口的旁路发现」，不得据此判「存在漏洞！」。勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。'
+          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先核对漏洞类型与 Sink 操作语义是否对齐（类型错配则 reaches_sink_ok=否）。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。结论口径：仅针对本次上报调用栈与上报漏洞类型判定；其他入口或其他类型风险写入证据并注明旁路发现，不得据此判「存在漏洞！」。勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。'
         variables:
         - variable: original_query
           value_selector:

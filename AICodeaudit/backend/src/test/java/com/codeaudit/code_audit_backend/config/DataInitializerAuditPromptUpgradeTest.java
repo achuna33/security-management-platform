@@ -32,6 +32,23 @@ class DataInitializerAuditPromptUpgradeTest {
     }
 
     @Test
+    void shouldUpgrade_whenMissingTypeSemanticAlignMarker() {
+        String withoutTypeAlign = AuditPromptDefaults.DEFAULT_TEMPLATE
+                .replace(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_MARKER, "### 1.4 REMOVED")
+                .replace(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_PHRASE, "REMOVED_PHRASE");
+        assertTrue(AuditPromptUpgradePolicy.shouldUpgrade(withoutTypeAlign));
+    }
+
+    @Test
+    void defaultTemplateContainsTypeSemanticAlignRules() {
+        String template = AuditPromptDefaults.DEFAULT_TEMPLATE;
+        assertTrue(template.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_MARKER));
+        assertTrue(template.contains(AuditPromptDefaults.TYPE_SEMANTIC_ALIGN_PHRASE));
+        assertTrue(template.contains("操作语义匹配上报类型"));
+        assertTrue(template.contains("MultipartFile.transferTo"));
+    }
+
+    @Test
     void shouldNotUpgrade_whenCustomTemplateWithEvidenceOnly() {
         String custom = "My custom audit prompt\n"
                 + AuditPromptDefaults.EVIDENCE_AWARE_MARKER + "\n"

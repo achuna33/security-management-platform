@@ -46,9 +46,7 @@ public class DifyWorkflowSyncService {
     private static final String PH_AUDIT_LLM_PROVIDER = "${AUDIT_LLM_PROVIDER}";
     private static final String PH_RAG_LLM_MODEL = "${RAG_LLM_MODEL}";
     private static final String PH_RAG_LLM_PROVIDER = "${RAG_LLM_PROVIDER}";
-    /** supplement 模板 http-request 节点的内置回调地址（仅适用于 Dify 与后端同宿主机 Docker 部署）。 */
-    private static final String DEFAULT_SUPPLEMENT_CALLBACK_URL =
-            "http://host.docker.internal:8080/api/ai-audit/supplement-methods";
+    private static final String PH_SUPPLEMENT_CALLBACK_URL = "${SUPPLEMENT_CALLBACK_URL}";
 
     /** 旁路补码回调地址（协议+主机+端口），按部署环境覆盖，如 http://audit-backend:8080。 */
     @Value("${ai.audit.supplement-callback-base-url:http://host.docker.internal:8080}")
@@ -1555,53 +1553,13 @@ public class DifyWorkflowSyncService {
             return ResolvedDslSource.ok(DSL_FLAVOR_DEFAULT, dslPath, readFileAsString(dslPath));
         }
 
-        Path rendered = DifyDslPaths.locateSupplementDslFile();
-        if (rendered != null && Files.isRegularFile(rendered)) {
-            String text = readFileAsString(rendered);
-            if (text != null && !text.isEmpty()) {
-                // 统一走 renderDslPlaceholders：无模型占位符时它近似恒等替换，
-                // 但仍需覆盖内置回调地址，保证回调 URL 跟随配置
-                String renderedText = renderDslPlaceholders(text, modelSnapshot);
-                renderedText = patchDslTextModels(renderedText, modelSnapshot);
-                return ResolvedDslSource.ok(DSL_FLAVOR_SUPPLEMENT, rendered, renderedText);
-            }
-        }
-
         Path template = DifyDslPaths.locateSupplementTemplateFile();
         if (template == null || !Files.isRegularFile(template)) {
             return ResolvedDslSource.error(DSL_FLAVOR_SUPPLEMENT,
                     "未找到补码备用模版: " + DifyDslPaths.DSL_SUPPLEMENT_TEMPLATE_FILE_NAME);
         }
         String renderedText = renderDslPlaceholders(readFileAsString(template), modelSnapshot);
-        renderedText = patchDslTextModels(renderedText, modelSnapshot);
         return ResolvedDslSource.ok(DSL_FLAVOR_SUPPLEMENT, template, renderedText);
-    }
-
-    /**
-     * 兼容历史已渲染 DSL：旧文件可能没有模型占位符，仍需按本次选择覆盖所有模型节点。
-     * 解析后再序列化只用于内存中的同步输入，不改写源 DSL 文件。
-     */
-    @SuppressWarnings("unchecked")
-    private String patchDslTextModels(String yamlText, HitDefectAuditModelSnapshot modelSnapshot) {
-        if (!hasText(yamlText) || modelSnapshot == null) {
-            return yamlText;
-        }
-        try {
-            Object loaded = new Yaml().load(yamlText);
-            if (!(loaded instanceof Map)) {
-                return yamlText;
-            }
-            Map<String, Object> root = (Map<String, Object>) loaded;
-            patchLlmModels(root, modelSnapshot);
-            DumperOptions options = new DumperOptions();
-            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
-            options.setPrettyFlow(true);
-            options.setAllowUnicode(true);
-            return new Yaml(options).dump(root);
-        } catch (Exception e) {
-            log.warn("兼容历史 DSL 模型回填失败，将保留原始文本: {}", e.getMessage());
-            return yamlText;
-        }
     }
 
     String renderDslPlaceholders(String templateText, HitDefectAuditModelSnapshot modelSnapshot) {
@@ -1624,8 +1582,7 @@ public class DifyWorkflowSyncService {
                 .replace(PH_AUDIT_LLM_PROVIDER, auditProvider == null ? "" : auditProvider)
                 .replace(PH_RAG_LLM_MODEL, ragModel == null ? "" : ragModel)
                 .replace(PH_RAG_LLM_PROVIDER, ragProvider == null ? "" : ragProvider)
-                // 模板内置回调地址按部署环境覆盖（默认值本身也是一个可替换标记）
-                .replace(DEFAULT_SUPPLEMENT_CALLBACK_URL, callbackUrl + "/api/ai-audit/supplement-methods");
+                .replace(PH_SUPPLEMENT_CALLBACK_URL, callbackUrl + "/api/ai-audit/supplement-methods");
     }
 
     static final class ResolvedDslSource {

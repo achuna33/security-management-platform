@@ -32,14 +32,40 @@ public final class AuditPromptDefaults {
     public static final String REFLECTION_AND_SUPPLEMENT_FIRST_MARKER = "### 1.2 反思自检与补码优先规则";
     /** 输出 JSON 前必须完成的反思自检清单标记。 */
     public static final String REFLECTION_CHECKLIST_MARKER = "### 1.3 输出前反思自检清单（必须逐项完成）";
+    /**
+     * 漏洞类型与 Sink 实际操作语义对齐标记。已落库模板若缺少此标记（或缺少关键禁令句），
+     * 启动时升级为当前默认模板。
+     */
+    public static final String TYPE_SEMANTIC_ALIGN_MARKER = "### 1.4 漏洞类型与 Sink 操作语义对齐（强制）";
+    /** 升级探测用：类型错配禁令句（须出现在默认模板与始终追加的结论口径中）。 */
+    public static final String TYPE_SEMANTIC_ALIGN_PHRASE =
+            "禁止用另一类漏洞话术证明本类型成立";
 
     /** 结论口径规则：审计结论仅针对上报调用栈，旁路发现单独注明（追加于所有模板之后）。 */
     public static final String CONCLUSION_SCOPE_RULES =
-            "结论口径（必须遵守）：is_vulnerable 仅针对本次上报的调用栈（入口帧→Sink）判定；"
-                    + "若在已提供代码中发现同文件/同类的其他入口存在风险，"
-                    + "写入对应 *_ok 证据与 fix_suggestions 并注明「非上报入口的旁路发现」，"
+            "结论口径（必须遵守）：is_vulnerable 仅针对本次上报的调用栈（入口帧→Sink）"
+                    + "且仅针对输入信息中的「疑似漏洞类型」判定；"
+                    + "若在已提供代码中发现同文件/同类的其他入口或其他漏洞类型风险，"
+                    + "写入对应 *_ok 证据与 fix_suggestions 并注明「非上报入口的旁路发现」"
+                    + "或「非上报类型的旁路发现」，"
                     + "不得据此把上报调用栈判为「存在漏洞！」；"
-                    + "上报调用栈本身三条件不成立时应判「不是漏洞！」。\n";
+                    + "上报调用栈对本类型三条件不成立时应判「不是漏洞！」。\n"
+                    + TYPE_SEMANTIC_ALIGN_MARKER + "\n"
+                    + "- SAST 命中 Sink 签名、调用了 File/Paths.get 等「看起来危险」的 API，"
+                    + "不等于条件 B 成立；必须核对 Sink 在本栈中的**实际操作语义**是否匹配上报类型。\n"
+                    + "- 「任意文件读取 / 路径遍历（读）」：须存在按不可信路径**读取或回传文件内容**的操作"
+                    + "（如 FileInputStream/FileReader/Files.read*/newInputStream 读内容、"
+                    + "FileSystemResource.getInputStream/getContentAs* 等）。"
+                    + "仅 new File/Paths.get 构造路径，或 MultipartFile.transferTo/Files.write/"
+                    + "FileOutputStream 等写盘，即使路径含污点，对本类型 reaches_sink_ok 必须为「否」。\n"
+                    + "- 「任意文件写入 / 文件上传」：须存在写盘/transferTo 等写操作；"
+                    + "仅读文件不能证明本类型。\n"
+                    + "- taint_*_evidence、issue_description、fix_suggestions 必须描述**本上报类型**的危害；"
+                    + TYPE_SEMANTIC_ALIGN_PHRASE
+                    + "（例如用「可上传 .jsp / 任意写」证明「任意文件读取」）。"
+                    + "类型错配时不得判「存在漏洞！」。\n"
+                    + "- Source 须是流入本类型危险操作关键参数的污点；"
+                    + "同方法其他无关参数（如仅在硬编码目录间切换的枚举字段）不能充当关键 Source。\n";
 
     private AuditPromptDefaults() {
     }
@@ -67,17 +93,26 @@ public final class AuditPromptDefaults {
                     + "- 必须指出攻击者/外部不可信方能够控制的具体输入（如 HTTP 参数/Header/Body、路径变量、上传文件名/内容、"
                     + "命令行参数、环境变量、消息队列载荷、反序列化入口、数据库读出后再次进入危险上下文的不可信数据等）。\n"
                     + "- 仅因调用链第 0 帧是「入口」位置标签，不能证明可控；必须结合代码证明该数据来自外部或不可信边界。\n"
+                    + "- Source 必须是最终流入本类型危险操作关键参数的那路数据；"
+                    + "同方法存在其他外部参数但未进入关键路径时，不得把其当作本漏洞关键 Source。\n"
                     + "- 若入口数据来自可信内部常量、硬编码、已鉴权且不可被外部改写的配置，则条件 A 不成立。\n"
                     + "\n"
-                    + "条件 B — 污点到达危险函数（Sink）\n"
-                    + "- 必须证明上述污点数据沿调用栈传播，并作为危险操作的关键参数/上下文到达 Sink"
-                    + "（如命令执行、SQL/LDAP/XPath 拼接、反序列化、文件读写路径、SSRF URL、模板渲染、"
-                    + "表达式执行、危险反射调用等，以本条疑似类型与 Sink 为准）。\n"
-                    + "- 若污点在中途被丢弃、未传入 Sink 关键参数、或 Sink 实际使用的是另一路可信数据，则条件 B 不成立。\n"
+                    + "条件 B — 污点到达危险函数（Sink），且操作语义匹配上报类型\n"
+                    + "- 必须证明上述污点数据沿调用栈传播，并作为**本条疑似漏洞类型所定义的危险操作**的关键参数/上下文到达 Sink"
+                    + "（如命令执行、SQL/LDAP/XPath 拼接、反序列化、文件读/写、SSRF URL、模板渲染、"
+                    + "表达式执行、危险反射调用等；语义以「疑似漏洞类型」为准，不以宽泛 Sink 签名为准）。\n"
+                    + "- 「污点进入了 Sink 签名/构造器」≠ 条件 B 成立：必须结合本栈后续/伴随调用判断实际危害是否属于上报类型。\n"
+                    + "- 强制反例（类型—语义错配 → reaches_sink_ok=否）：\n"
+                    + "  · 上报「任意文件读取/路径遍历读」，但本栈仅 new File/Paths.get，或仅 MultipartFile.transferTo/"
+                    + "Files.write/FileOutputStream 等写盘，无读内容/按路径回传 → B 不成立；\n"
+                    + "  · 上报「任意文件写入/文件上传」，但本栈仅读文件 → B 不成立；\n"
+                    + "  · 用上传落盘、可执行脚本扩展名、RCE 话术证明「任意文件读取」→ 类型错配，禁止「存在漏洞！」。\n"
+                    + "- 若污点在中途被丢弃、未传入危险操作关键参数、或 Sink 实际使用的是另一路可信数据，则条件 B 不成立。\n"
                     + "\n"
                     + "条件 C — 传播路径上没有有效安全过滤（Sanitizer / 防护）\n"
-                    + "- 「有效」指能针对本漏洞类型阻断利用的防护，例如：针对 XSS 的正确编码/转义、针对注入的参数化查询/预编译、"
+                    + "- 「有效」指能针对**本上报漏洞类型**阻断利用的防护，例如：针对 XSS 的正确编码/转义、针对注入的参数化查询/预编译、"
                     + "严格白名单校验、安全 API 替换危险 API、完备的权限/鉴权阻断、规范化后的路径约束等。\n"
+                    + "- 针对另一类漏洞的过滤（如 HTML 转义之于路径穿越）不算对本类型有效。\n"
                     + "- 无效或可绕过的检查（错误编码、黑名单残缺、校验位置错误、校验后再次拼接不可信数据等）视为无有效过滤。\n"
                     + "- 若路径上存在有效防护使利用不可达，则条件 C 不成立（应判「不是漏洞！」）。\n"
                     + "- 若数据经过内部帮助方法（如私有方法、内部类方法、同文件工具方法）传递，必须核查该方法的完整实现；"
@@ -96,13 +131,15 @@ public final class AuditPromptDefaults {
                     + "（无可请求签名，或已补码仍证不成安全/漏洞），且不能伪装成「不是漏洞！」。\n"
                     + "- 禁止把「缺代码」写成「需要人工复核」终局；缺代码必须先请求补码。\n"
                     + "- 禁止用「看起来危险」「调用了危险函数」「SAST 已命中」单独作为「存在漏洞！」的理由。\n"
+                    + "- 禁止用与上报类型不符的旁路风险（如上传写盘之于任意文件读取）单独作为「存在漏洞！」的理由。\n"
                     + "- 禁止使用置信度百分比或「更可能成立」来放宽上述三条件。\n"
                     + "\n"
                     + "分析步骤（在得出 is_vulnerable 之前必须完成）\n"
-                    + "1. 定位 Source：指出可控输入的文件/函数/参数/行，说明为何可控；\n"
+                    + "1. 定位 Source：指出可控输入的文件/函数/参数/行，说明为何可控且与本类型关键；\n"
                     + "2. 追踪传播：梳理 Source→中间帧→Sink 的数据流（变量/返回值/字段传递）；\n"
-                    + "3. 核对 Sink：说明污点如何进入危险操作的关键位置；\n"
-                    + "4. 核查过滤：逐段检查路径上是否存在有效 sanitizer/校验/安全 API；\n"
+                    + "3. 核对 Sink 与类型语义：说明污点如何进入**本上报类型**危险操作的关键位置；"
+                    + "若本栈实际是读/写/上传/重定向中的另一类，标记类型错配；\n"
+                    + "4. 核查过滤：逐段检查路径上是否存在针对**本类型**的有效 sanitizer/校验/安全 API；\n"
                     + "5. 先决定是否需要更多代码；不需要再按三条件给出最终结论。\n"
                     + "\n"
                     + REFLECTION_CHECKLIST_MARKER + "\n"
@@ -115,9 +152,16 @@ public final class AuditPromptDefaults {
                     + "3. 是否需要更多信息：对每个缺口判断——现有代码能否可靠推断？"
                     + "不能推断 → 写入 requested_methods（每轮最多 8 个，按影响排序）。\n"
                     + "4. 路径完整性：Source→Sink 每一跳是否有代码证据；断点在哪一帧、为何阻断判定。\n"
-                    + "5. 终局门禁：只要还能列出 1–8 个能帮助核对条件 A/B/C 的方法签名，"
+                    + "5. 类型语义对齐：上报「疑似漏洞类型」要求的危险操作是否在本栈真实发生？"
+                    + "证据/修复建议是否在用另一类漏洞话术支撑本类型？"
+                    + "错配 → reaches_sink_ok=否，不得「存在漏洞！」。\n"
+                    + "6. 终局门禁：只要还能列出 1–8 个能帮助核对条件 A/B/C 的方法签名，"
                     + "必须 status=processing + need_more_information=true + is_vulnerable=还不确定～；"
                     + "禁止 status=success + is_vulnerable=需要人工复核。\n"
+                    + "\n"
+                    + TYPE_SEMANTIC_ALIGN_MARKER + "\n"
+                    + "- 条件 B 与证据字段必须遵守：上报类型 ↔ Sink 实际操作语义一致；"
+                    + TYPE_SEMANTIC_ALIGN_PHRASE + "。\n"
                     + "\n"
                     + REFLECTION_AND_SUPPLEMENT_FIRST_MARKER + "\n"
                     + "- **先问是否需要更多代码，再谈人工复核**：只要还能列出 1–8 个能帮助核对条件 A/B/C 的方法签名，"
@@ -258,8 +302,10 @@ public final class AuditPromptDefaults {
      */
     public static final String STRUCTURED_REPAIR_PROMPT =
             "## 结构化结论补全（强制）\n"
-                    + "你上一轮回复缺少可解析的严格 JSON 结论。\n"
+                    +             "你上一轮回复缺少可解析的严格 JSON 结论。\n"
                     + "请基于对话中已有的代码与分析，**只输出**严格 JSON；不要思考过程、不要解释、不要 Markdown 代码围栏。\n"
+                    + "复核类型语义：结论必须针对上报漏洞类型；"
+                    + "读类型不可用写盘/上传证据证明，写/上传类型不可用纯读证据证明。\n"
                     + STRICT_JSON_CONTRACT_MARKER + "\n"
                     + "顶层字段必须完整且只允许下方字段；禁止额外字段、注释和前后缀文本：\n"
                     + "{\n"
@@ -313,10 +359,11 @@ public final class AuditPromptDefaults {
     public static final String SUPPLEMENT_REAUDIT_SUFFIX =
             "请结合会话历史中首轮审计与已补方法，重新执行「输出前反思自检清单」，"
                     + "仅依据本轮新增代码更新三条件字段。"
+                    + "先核对漏洞类型与 Sink 操作语义是否对齐（类型错配则 reaches_sink_ok=否）。"
                     + "先问：是否还需要更多方法代码？"
                     + "需要 → need_more_information=true、status=processing、is_vulnerable=还不确定～、继续 requested_methods；"
                     + "不需要 → status=success 并给出「存在漏洞！」「不是漏洞！」或（无可请求方法且仍证不成时）「需要人工复核」。"
-                    + "结论口径：仅针对本次上报调用栈判定，其他入口风险写入证据并注明「非上报入口的旁路发现」，"
+                    + "结论口径：仅针对本次上报调用栈与上报漏洞类型判定，其他入口或其他类型风险写入证据并注明旁路发现，"
                     + "不得据此判「存在漏洞！」。"
                     + "勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。";
 
