@@ -354,7 +354,7 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
         copy.setDefaultScanMode(source.getDefaultScanMode());
         copy.setScanDependencies(source.getScanDependencies());
         copy.setScanComponentVulnerabilities(source.getScanComponentVulnerabilities());
-        copy.setIncludeUnhitFindingsInAiAudit(source.getIncludeUnhitFindingsInAiAudit());
+        copy.setAiAuditConfidenceThreshold(source.getAiAuditConfidenceThreshold());
         copy.setSecurityAgentEnabled(source.getSecurityAgentEnabled());
         copy.setSecurityAgentAutoRun(source.getSecurityAgentAutoRun());
         copy.setSecurityAgentModules(source.getSecurityAgentModules());
@@ -467,7 +467,9 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
         config.setScanDependencies(template.getScanDependencies());
         config.setSdkSourceSearchEnabled(template.getSdkSourceSearchEnabled());
         config.setScanComponentVulnerabilities(template.getScanComponentVulnerabilities());
-        config.setIncludeUnhitFindingsInAiAudit(template.getIncludeUnhitFindingsInAiAudit());
+        config.setAiAuditConfidenceThreshold(template.getAiAuditConfidenceThreshold() != null
+                ? Math.max(0D, Math.min(1D, template.getAiAuditConfidenceThreshold()))
+                : 0.5D);
         config.setSecurityAgentEnabled(template.getSecurityAgentEnabled());
         config.setSecurityAgentAutoRun(template.getSecurityAgentAutoRun());
         config.setSecurityAgentModules(template.getSecurityAgentModules());

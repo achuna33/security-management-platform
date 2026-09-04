@@ -37,7 +37,8 @@ public class ProjectConfigDTO {
 
     private Boolean scanComponentVulnerabilities;
 
-    private Boolean includeUnhitFindingsInAiAudit;
+    /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
+    private Double aiAuditConfidenceThreshold;
 
     private Boolean securityAgentEnabled;
 

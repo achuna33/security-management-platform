@@ -160,3 +160,6 @@ task_plan.md
 
 # 本地协作临时包
 github-todo-collaboration.zip
+
+# 本地前端联调临时目录
+.frontend-dev/

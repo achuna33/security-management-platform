@@ -32,6 +32,9 @@ public final class LicenseBypassRegistry {
         if (HttpMethod.POST.matches(method) && path.startsWith("/api/integrations/vuln-ops/systems/")) {
             return true;
         }
+        if (HttpMethod.GET.matches(method) && path.startsWith("/api/taint-trace/vuln/")) {
+            return true;
+        }
         return path.startsWith("/api/auth/");
     }
 }

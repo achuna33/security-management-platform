@@ -11,10 +11,24 @@ public final class TaintEvidenceVerdictPolicy {
     public static FindingVerdict resolveFinal(boolean sinkArgumentHit,
                                               boolean assumedSource,
                                               boolean incompleteBinding) {
+        return resolveFinal(sinkArgumentHit, assumedSource, incompleteBinding, false);
+    }
+
+    /**
+     * 证据层扩展：sanitizerIntercepted 表示链内有污点流被净化函数截断。
+     * 未确认命中但确被净化 → SANITIZED（区别于"不可达"，多跳路径由此复活 SANITIZED 维度）。
+     */
+    public static FindingVerdict resolveFinal(boolean sinkArgumentHit,
+                                              boolean assumedSource,
+                                              boolean incompleteBinding,
+                                              boolean sanitizerIntercepted) {
         if (sinkArgumentHit) {
             return assumedSource || incompleteBinding
                     ? FindingVerdict.CANDIDATE
                     : FindingVerdict.PROVEN;
+        }
+        if (sanitizerIntercepted && !assumedSource && !incompleteBinding) {
+            return FindingVerdict.SANITIZED;
         }
         return assumedSource || incompleteBinding
                 ? FindingVerdict.INCONCLUSIVE

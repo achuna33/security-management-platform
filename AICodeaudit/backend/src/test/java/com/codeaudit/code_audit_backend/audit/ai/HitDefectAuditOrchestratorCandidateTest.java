@@ -1,7 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
-import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementTokenService;
@@ -27,31 +26,55 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class HitDefectAuditOrchestratorCandidateTest {
 
     @Test
-    void projectScopeControlsWhetherUnhitFindingsEnterBatchAudit() {
-        VulnerabilityDTO hit = vulnerability(1L, true, "injection");
-        VulnerabilityDTO unhit = vulnerability(2L, false, "xss");
-        VulnerabilityDTO pending = vulnerability(3L, null, "path_traversal");
-        VulnerabilityDTO taintFailed = vulnerability(4L, null, "sql_injection");
-        taintFailed.setProofStatus(FindingVerdict.INCONCLUSIVE.name());
-        List<VulnerabilityDTO> findings = Arrays.asList(hit, unhit, pending, taintFailed);
+    void confidenceThresholdControlsBatchAdmission() {
+        // 可信度口径：贯通确认=1.0、Web 入口无传播=0.5、ASSUMED 入口无传播=0.3、无污点数据=null(按 0.5 判定)
+        VulnerabilityDTO proven = vulnerability(1L, true, "injection");
+        proven.setConfidenceScore(1.0D);
+        VulnerabilityDTO webEntryNoPropagation = vulnerability(2L, false, "xss");
+        webEntryNoPropagation.setConfidenceScore(0.5D);
+        VulnerabilityDTO assumedEntryNoPropagation = vulnerability(3L, false, "path_traversal");
+        assumedEntryNoPropagation.setConfidenceScore(0.3D);
+        VulnerabilityDTO legacyNoTaintData = vulnerability(4L, false, "sql_injection");
+        // confidenceScore 保持 null
+        List<VulnerabilityDTO> findings = Arrays.asList(proven, webEntryNoPropagation,
+                assumedEntryNoPropagation, legacyNoTaintData);
 
+        // 默认阈值 0.5（Web 入口基准可信度）：1.0 / 0.5 / null(→0.5) 入选，0.3 被拦
         List<VulnerabilityDTO> defaultScope = HitDefectAuditOrchestrator.selectCandidates(
-                findings, Collections.emptySet(), false, false, false);
-        List<VulnerabilityDTO> expandedScope = HitDefectAuditOrchestrator.selectCandidates(
-                findings, Collections.emptySet(), true, false, false);
+                findings, Collections.emptySet(), 0.5D, false, false);
+        assertEquals(Arrays.asList(1L, 2L, 4L), ids(defaultScope));
 
-        assertEquals(Collections.singletonList(1L), ids(defaultScope));
-        assertEquals(Arrays.asList(1L, 2L, 4L), ids(expandedScope));
+        // 阈值 0.8：只留高可信度
+        List<VulnerabilityDTO> strictScope = HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.8D, false, false);
+        assertEquals(Collections.singletonList(1L), ids(strictScope));
+
+        // 阈值 1.0：只留贯通确认（100%）
+        List<VulnerabilityDTO> provenOnly = HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 1.0D, false, false);
+        assertEquals(Collections.singletonList(1L), ids(provenOnly));
     }
 
     @Test
-    void explicitSelectionStillAllowsAnUnhitFinding() {
-        VulnerabilityDTO unhit = vulnerability(2L, false, "xss");
+    void hitBooleanNoLongerBypassesTheConfidenceGate() {
+        // hit=true 旁路机制已取消：无污点数据(hit=true, confidence=null→0.5)在阈值 0.8 下不入选
+        VulnerabilityDTO hitWithoutTaint = vulnerability(5L, true, "injection");
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                Collections.singletonList(unhit),
+                Collections.singletonList(hitWithoutTaint), Collections.emptySet(), 0.8D, false, false);
+
+        assertTrue(selected.isEmpty());
+    }
+
+    @Test
+    void explicitSelectionStillAllowsALowConfidenceFinding() {
+        VulnerabilityDTO lowConfidence = vulnerability(2L, false, "xss");
+        lowConfidence.setConfidenceScore(0.3D);
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(lowConfidence),
                 new HashSet<>(Collections.singletonList(2L)),
-                false,
+                0.9D,
                 false,
                 false);
 
@@ -59,14 +82,46 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
-    void scaFindingsRemainEligibleWithoutTheProjectFlag() {
+    void scaFindingsRemainEligibleBelowThreshold() {
         VulnerabilityDTO sca = vulnerability(
                 3L, null, ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE);
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                Collections.singletonList(sca), Collections.emptySet(), false, false, false);
+                Collections.singletonList(sca), Collections.emptySet(), 0.9D, false, false);
 
         assertEquals(Collections.singletonList(3L), ids(selected));
+    }
+
+    @Test
+    void verdictWithoutScoreIsGradedBelowTheUntaintedFallback() {
+        // 跑过污点追踪（有 proofStatus）但分数缺失：按 verdict 分档，不再享受 0.5 兜底
+        VulnerabilityDTO provenNoScore = vulnerability(11L, true, "injection");
+        provenNoScore.setProofStatus("PROVEN");
+        VulnerabilityDTO candidateNoScore = vulnerability(12L, null, "injection");
+        candidateNoScore.setProofStatus("CANDIDATE");
+        VulnerabilityDTO inconclusiveNoScore = vulnerability(13L, null, "injection");
+        inconclusiveNoScore.setProofStatus("INCONCLUSIVE");
+        VulnerabilityDTO sanitizedNoScore = vulnerability(14L, false, "injection");
+        sanitizedNoScore.setProofStatus("SANITIZED");
+        VulnerabilityDTO notReachableNoScore = vulnerability(15L, false, "injection");
+        notReachableNoScore.setProofStatus("NOT_REACHABLE");
+        VulnerabilityDTO neverTracked = vulnerability(16L, null, "injection");
+
+        assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(provenNoScore));
+        assertEquals(0.4D, HitDefectAuditOrchestrator.effectiveAuditConfidence(candidateNoScore));
+        assertEquals(0.3D, HitDefectAuditOrchestrator.effectiveAuditConfidence(inconclusiveNoScore));
+        assertEquals(0.0D, HitDefectAuditOrchestrator.effectiveAuditConfidence(sanitizedNoScore));
+        assertEquals(0.0D, HitDefectAuditOrchestrator.effectiveAuditConfidence(notReachableNoScore));
+        // 未跑污点：仍按 0.5 兜底
+        assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(neverTracked));
+        assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(null));
+
+        // 阈值 0.5 批量准入：proven 与未追踪者入选，降级/否定结论被拦
+        List<VulnerabilityDTO> all = Arrays.asList(provenNoScore, candidateNoScore,
+                inconclusiveNoScore, sanitizedNoScore, notReachableNoScore, neverTracked);
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                all, Collections.emptySet(), 0.5D, false, false);
+        assertEquals(Arrays.asList(11L, 16L), ids(selected));
     }
 
     @Test

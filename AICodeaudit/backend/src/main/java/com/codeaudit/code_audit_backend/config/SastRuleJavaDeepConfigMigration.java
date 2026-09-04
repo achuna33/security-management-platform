@@ -86,51 +86,88 @@ public class SastRuleJavaDeepConfigMigration implements ApplicationRunner {
     }
 
     /**
-     * Upgrade the old built-in path rule on existing installations. The old
+     * Upgrade stale built-in rules on existing installations. The old path rule
      * sink included Paths.get/File constructors, which are path builders rather
-     * than reads and created a very large candidate set. Match the exact
-     * managed default shape so an operator's same-named custom rule is kept.
+     * than reads and created a very large candidate set; other managed defaults
+     * can equally be frozen on legacy shapes (historically because stored rows
+     * used unescaped dots). Match the exact managed default shape so an
+     * operator's same-named custom rule is kept. Only upgrades recognized
+     * managed rows whose content drifted; never inserts new rules.
      */
     private void migrateBroadPathTraversalRule(Connection conn) throws Exception {
-        DefaultSastRuleCatalog.Definition definition =
-                DefaultSastRuleCatalog.findByName("路径遍历检测");
-        if (definition == null) {
-            return;
-        }
-        String select = "SELECT id, pattern, method_sink_pattern FROM sast_rules WHERE rule_name = ?";
-        try (PreparedStatement ps = conn.prepareStatement(select)) {
-            ps.setString(1, definition.getRuleName());
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    SastRule existing = new SastRule();
-                    existing.setRuleName(definition.getRuleName());
-                    existing.setPattern(rs.getString("pattern"));
-                    existing.setMethodSinkPattern(rs.getString("method_sink_pattern"));
-                    if (!DefaultSastRuleCatalog.isManagedDefault(existing, definition)) {
-                        continue;
-                    }
-                    SastRule upgraded = definition.newRule();
-                    String update = "UPDATE sast_rules SET pattern = ?, method_sink_pattern = ?, "
-                            + "rule_description = ?, source_pattern = ?, sanitizer_pattern = ?, "
-                            + "source_code_pattern = ?, rule_schema_version = ? WHERE id = ?";
-                    try (PreparedStatement updatePs = conn.prepareStatement(update)) {
-                        updatePs.setString(1, upgraded.getPattern());
-                        updatePs.setString(2, upgraded.getMethodSinkPattern());
-                        updatePs.setString(3, upgraded.getRuleDescription());
-                        updatePs.setString(4, upgraded.getSourcePattern());
-                        updatePs.setString(5, upgraded.getSanitizerPattern());
-                        updatePs.setString(6, upgraded.getSourceCodePattern());
-                        updatePs.setInt(7, upgraded.getRuleSchemaVersion());
-                        updatePs.setLong(8, rs.getLong("id"));
-                        int updated = updatePs.executeUpdate();
-                        if (updated > 0) {
-                            log.info("Upgraded built-in Java path traversal rule to read-only sinks, id={}",
-                                    rs.getLong("id"));
+        String select = "SELECT id, pattern, method_sink_pattern, source_pattern, sanitizer_pattern, "
+                + "rule_type FROM sast_rules WHERE rule_name = ?";
+        String update = "UPDATE sast_rules SET pattern = ?, method_sink_pattern = ?, "
+                + "rule_description = ?, source_pattern = ?, sanitizer_pattern = ?, "
+                + "source_code_pattern = ?, rule_type = ?, rule_schema_version = ? WHERE id = ?";
+        for (DefaultSastRuleCatalog.Definition definition : DefaultSastRuleCatalog.definitions()) {
+            try (PreparedStatement ps = conn.prepareStatement(select)) {
+                ps.setString(1, definition.getRuleName());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        SastRule existing = new SastRule();
+                        existing.setRuleName(definition.getRuleName());
+                        existing.setPattern(rs.getString("pattern"));
+                        existing.setMethodSinkPattern(rs.getString("method_sink_pattern"));
+                        existing.setSourcePattern(rs.getString("source_pattern"));
+                        existing.setSanitizerPattern(rs.getString("sanitizer_pattern"));
+                        existing.setRuleType(rs.getString("rule_type"));
+                        if (!DefaultSastRuleCatalog.isManagedDefault(existing, definition)) {
+                            continue;
+                        }
+                        SastRule upgraded = definition.newRule();
+                        if (!contentDrifted(existing, upgraded)) {
+                            continue;
+                        }
+                        try (PreparedStatement updatePs = conn.prepareStatement(update)) {
+                            updatePs.setString(1, upgraded.getPattern());
+                            updatePs.setString(2, upgraded.getMethodSinkPattern());
+                            updatePs.setString(3, upgraded.getRuleDescription());
+                            updatePs.setString(4, upgraded.getSourcePattern());
+                            updatePs.setString(5, upgraded.getSanitizerPattern());
+                            updatePs.setString(6, upgraded.getSourceCodePattern());
+                            updatePs.setString(7, upgraded.getRuleType());
+                            updatePs.setInt(8, upgraded.getRuleSchemaVersion());
+                            updatePs.setLong(9, rs.getLong("id"));
+                            int updated = updatePs.executeUpdate();
+                            if (updated > 0) {
+                                log.info("Upgraded stale managed default SAST rule, id={}, name={}",
+                                        rs.getLong("id"), definition.getRuleName());
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /** 比较库行与默认定义是否漂移（`\\.`→`.` 归一化，容忍历史未转义存储形态）。 */
+    private boolean contentDrifted(SastRule existing, SastRule upgraded) {
+        return !patternEquals(upgraded.getPattern(), existing.getPattern())
+                || !patternEquals(upgraded.getMethodSinkPattern(), existing.getMethodSinkPattern())
+                || !patternEquals(upgraded.getSourcePattern(), existing.getSourcePattern())
+                || !patternEquals(upgraded.getSanitizerPattern(), existing.getSanitizerPattern())
+                || textDrifted(upgraded.getRuleType(), existing.getRuleType());
+    }
+
+    /**
+     * 非正则文本字段（rule_type）漂移判定：去空白精确比较。
+     * rule_type 参与 finding 指纹计算，同型规则错配会导致跨规则指纹碰撞
+     * （如「任意文件写入检测」被错置为「任意文件上传漏洞」后与上传规则指纹一致被去重吞掉）。
+     */
+    static boolean textDrifted(String expected, String actual) {
+        if (expected == null || actual == null) {
+            return expected != actual;
+        }
+        return !expected.trim().equals(actual.trim());
+    }
+
+    private boolean patternEquals(String expected, String actual) {
+        if (expected == null || actual == null) {
+            return expected == actual;
+        }
+        return expected.trim().equals(actual.trim())
+                || expected.trim().replace("\\.", ".").equals(actual.trim());
     }
 
     private boolean tableExists(Connection conn, String schema) throws Exception {

@@ -17,13 +17,18 @@ import java.time.LocalDateTime;
 @Table(name = "finding_evidence", indexes = {
         @Index(name = "idx_finding_evidence_run", columnList = "analysis_run_id"),
         @Index(name = "idx_finding_evidence_vulnerability", columnList = "vulnerability_id"),
-        @Index(name = "idx_finding_evidence_fingerprint", columnList = "finding_fingerprint")
+        @Index(name = "idx_finding_evidence_fingerprint", columnList = "finding_fingerprint"),
+        @Index(name = "idx_finding_evidence_vuln_no", columnList = "vuln_no")
 })
 public class FindingEvidence {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    /** 独立漏洞编号（VN-00000042），首次落库后按主键生成，对外查询使用。 */
+    @Column(name = "vuln_no", length = 32)
+    private String vulnNo;
 
     @Column(name = "analysis_run_id", nullable = false, length = 128)
     private String analysisRunId;
@@ -64,7 +69,10 @@ public class FindingEvidence {
     @Column(name = "degradation_reason", columnDefinition = "TEXT")
     private String degradationReason;
 
-    @Column(name = "evidence_json", columnDefinition = "TEXT")
+    /** 证据 envelope（finding 步骤 + callGraph 双份内容）可能超过 TEXT 64KB（如制品检测链携带
+     *  mapperCallerGraph），与 ai_audit_result（TT-21）同因扩为 MEDIUMTEXT；存量库由
+     *  FindingEvidenceJsonColumnMigration 在启动时 MODIFY。 */
+    @Column(name = "evidence_json", columnDefinition = "MEDIUMTEXT")
     private String evidenceJson;
 
     @Column(name = "created_at", nullable = false)

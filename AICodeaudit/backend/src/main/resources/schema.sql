@@ -23,6 +23,8 @@ ALTER TABLE scan_config_templates ADD COLUMN IF NOT EXISTS
     force_git_refresh BOOLEAN NOT NULL DEFAULT TRUE COMMENT '批量 Git 扫描是否每次重新拉取源码';
 ALTER TABLE scan_config_templates ADD COLUMN IF NOT EXISTS
     sdk_source_search_enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '源码工程跳转定义时是否允许搜索项目内 SDK/JAR 包';
+ALTER TABLE scan_config_templates ADD COLUMN IF NOT EXISTS
+    ai_audit_confidence_threshold DOUBLE NULL COMMENT 'AI 审计污点可信度准入阈值（应用到项目时兜底 0.5）';
 ALTER TABLE scan_config_templates MODIFY COLUMN
     sdk_source_search_enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '源码工程跳转定义时是否允许搜索项目内 SDK/JAR 包';
 ALTER TABLE project_configs ADD COLUMN IF NOT EXISTS
@@ -231,7 +233,7 @@ ALTER TABLE project_configs ADD COLUMN IF NOT EXISTS
     scan_component_vulnerabilities BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否扫描组件漏洞';
 
 ALTER TABLE project_configs ADD COLUMN IF NOT EXISTS
-    include_unhit_findings_in_ai_audit BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否将静态污点未命中的漏洞纳入 AI 审计';
+    ai_audit_confidence_threshold DOUBLE NOT NULL DEFAULT 0.5 COMMENT 'AI 审计污点可信度准入阈值（默认 0.5=Web 入口基准可信度；旧布尔列 include_unhit_findings_in_ai_audit 已退役不删除）';
 
 ALTER TABLE project_configs ADD COLUMN IF NOT EXISTS
     security_agent_enabled BOOLEAN NOT NULL DEFAULT FALSE COMMENT '是否启用 Security Agent';
@@ -432,7 +434,7 @@ CREATE TABLE IF NOT EXISTS finding_evidence (
     proof_status VARCHAR(32) NULL,
     confidence_score DOUBLE NULL,
     degradation_reason TEXT NULL,
-    evidence_json TEXT NULL,
+    evidence_json MEDIUMTEXT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_finding_evidence_run (analysis_run_id),
     INDEX idx_finding_evidence_vulnerability (vulnerability_id),
@@ -481,6 +483,16 @@ ALTER TABLE vulnerabilities ADD COLUMN IF NOT EXISTS
     finding_fingerprint VARCHAR(64) NULL COMMENT '跨行号和引擎稳定的语义路径指纹';
 
 ALTER TABLE vulnerabilities MODIFY COLUMN slink TEXT NULL;
+
+-- TT-21：AI 审计结果携带污点证据 JSON，TEXT(64KB) 反复触发 Data too long for column 'ai_audit_result'，
+-- 升级为 MEDIUMTEXT（存量表由 MODIFY 生效；新库由 JPA columnDefinition 直接建列）
+ALTER TABLE vulnerabilities MODIFY COLUMN ai_audit_result MEDIUMTEXT NULL;
+ALTER TABLE component_vulnerabilities MODIFY COLUMN ai_audit_result MEDIUMTEXT NULL;
+ALTER TABLE vulnerability_audit_paths MODIFY COLUMN ai_audit_result MEDIUMTEXT NULL;
+
+-- 证据 envelope（finding 步骤 + callGraph 双份内容，制品检测链含 mapperCallerGraph）同样会超过
+-- TEXT 64KB；与 TT-21 同因扩为 MEDIUMTEXT（存量库另由 FindingEvidenceJsonColumnMigration 兜底）
+ALTER TABLE finding_evidence MODIFY COLUMN evidence_json MEDIUMTEXT NULL;
 
 ALTER TABLE finding_evidence ADD COLUMN IF NOT EXISTS
     rule_code VARCHAR(128) NULL;

@@ -19,7 +19,7 @@ public final class RbacDefaults {
             "system_management", "system_management_systems", "business_line_management",
             "system_monitor", "system_monitor_task",
             "system_monitor_resource", "system_monitor_host", "system_monitor_connection", "settings",
-            "defect_audit", "taint_tracking", "cpg_visualization",
+            "defect_audit", "cpg_visualization",
             "vuln_ops", "vuln_ops_dashboard", "vuln_ops_vulnerabilities", "vuln_ops_my",
             "vuln_ops_approvals", "vuln_ops_projects", "vuln_ops_systems", "vuln_ops_reports",
             "vuln_ops_sla"
@@ -35,7 +35,7 @@ public final class RbacDefaults {
 
     public static final List<String> USER_MENUS = Collections.unmodifiableList(Arrays.asList(
             "dashboard", "ai_audit", "projects", "audit_tasks", "vulnerabilities", "component_risk", "repositories",
-            "relation_graph_query", "defect_audit", "taint_tracking", "cpg_visualization",
+            "relation_graph_query", "defect_audit", "cpg_visualization",
             "vuln_ops", "vuln_ops_dashboard", "vuln_ops_my"
     ));
 

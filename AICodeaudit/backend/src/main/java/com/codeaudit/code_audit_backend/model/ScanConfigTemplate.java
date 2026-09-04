@@ -55,8 +55,9 @@ public class ScanConfigTemplate {
     @Column(name = "scan_component_vulnerabilities", nullable = false)
     private Boolean scanComponentVulnerabilities = Boolean.FALSE;
 
-    @Column(name = "include_unhit_findings_in_ai_audit", nullable = false)
-    private Boolean includeUnhitFindingsInAiAudit = Boolean.FALSE;
+    /** AI 审计污点可信度准入阈值（nullable，应用到项目时兜底 0.5）；取代原 include_unhit 布尔开关。 */
+    @Column(name = "ai_audit_confidence_threshold")
+    private Double aiAuditConfidenceThreshold;
 
     @Column(name = "security_agent_enabled", nullable = false)
     private Boolean securityAgentEnabled = Boolean.FALSE;

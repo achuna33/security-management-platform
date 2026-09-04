@@ -3,7 +3,7 @@
  * 显示顺序由此文件控制；权限由登录返回的 menus[] 过滤。
  *
  * 以下菜单仅作路由权限控制，不在侧边栏展示（由工作流内跳转访问）：
- * projects、audit_tasks、defect_audit、taint_tracking、cpg_visualization
+ * projects、audit_tasks、defect_audit、cpg_visualization
  */
 import {
   VULN_OPS_NAV_ITEMS,

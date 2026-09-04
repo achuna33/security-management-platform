@@ -274,6 +274,9 @@ public class AuditEvidenceContextService {
         text.append("schemaVersion: ").append(schemaVersion).append('\n');
         text.append("engine: ").append(firstText(evidence.getEngine(), "unknown", null)).append('\n');
         text.append("engineProofStatus: ").append(proofStatus).append('\n');
+        if (evidence.getConfidenceScore() != null) {
+            text.append("engineConfidence: ").append(evidence.getConfidenceScore()).append('\n');
+        }
         text.append("evidenceComplete: ").append(complete).append('\n');
         text.append("degradationReason: ")
                 .append(firstText(degradationReason, "none", null)).append('\n');

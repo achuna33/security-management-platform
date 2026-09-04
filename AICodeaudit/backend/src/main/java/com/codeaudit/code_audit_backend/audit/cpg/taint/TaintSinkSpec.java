@@ -1,7 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taint;
 
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 
@@ -48,48 +47,37 @@ public final class TaintSinkSpec {
         return new TaintSinkSpec(ruleId, sinkPattern, sanitizerPattern, candidateSinkLogicalId);
     }
 
+    /**
+     * 危险参数位判定（M1 修复：委托给可配置的 {@link TaintSinkCatalog}，
+     * 未知 Sink 不再返回空集——默认 {0}，消除"清单外 Sink 永远无法 PROVEN"的结构性漏报）。
+     */
     public Set<Integer> dangerousArgumentIndices(String sinkId) {
         String normalized = ((sinkId != null ? sinkId : sinkLogicalId) + " " + sinkPattern)
                 .toLowerCase(Locale.ROOT)
                 .replace("\\", "");
-        if (normalized.isEmpty()) {
+        if (normalized.trim().isEmpty()) {
             return Collections.emptySet();
         }
-        if (normalized.contains("processbuilder.start")
-                || normalized.contains("objectinputstream.readobject")
-                || normalized.contains("xmldecoder.readobject")) {
-            Set<Integer> indices = new LinkedHashSet<Integer>();
-            indices.add(Integer.valueOf(RECEIVER_INDEX));
-            return indices;
-        }
-        if (TaintSinkArgumentPolicy.requiresSqlTextArgument(normalized)
-                || normalized.contains("runtime.exec")
-                || normalized.contains("processbuilder.<init>")
-                || normalized.contains("fileinputstream")
-                || normalized.contains("fileoutputstream")
-                || normalized.contains("filewriter")
-                || normalized.contains("randomaccessfile")
-                || normalized.contains("java.io.file.<init>")
-                || normalized.contains("paths.get")
-                || normalized.contains("files.read")
-                || normalized.contains("files.write")
-                || normalized.contains("filesystemresource")
-                || normalized.contains("sendredirect")
-                || normalized.contains("transferto")
-                || normalized.contains("yaml.load")
-                || normalized.contains("fastjson.json.parse")
-                || normalized.contains("xstream.fromxml")
-                || normalized.contains("initialcontext.lookup")
-                || normalized.contains("printwriter.print")
-                || normalized.contains("writer.write")) {
-            Set<Integer> indices = new LinkedHashSet<Integer>();
-            indices.add(Integer.valueOf(0));
-            return indices;
-        }
-        return Collections.emptySet();
+        return TaintSinkCatalog.getInstance().dangerousArgumentIndices(normalized);
     }
 
     public boolean hasSinkPattern() {
         return !sinkPattern.trim().isEmpty();
+    }
+
+    /**
+     * 零参数 Sink 判定（模式型规则短路）：签名为 "x.y.Z()" 形（参数列表为空）时，
+     * 不存在可被污染的实参位，污点命中/净化判定结构性不适用
+     * （如 java.util.Random.&lt;init&gt;()、java.lang.Math.random() 这类
+     * 弱随机/模式型规则的 Sink）。
+     */
+    public static boolean isZeroArgumentSignature(String logicalId) {
+        if (logicalId == null) {
+            return false;
+        }
+        int open = logicalId.lastIndexOf('(');
+        int close = logicalId.lastIndexOf(')');
+        return open >= 0 && close == logicalId.length() - 1 && close > open
+                && logicalId.substring(open + 1, close).trim().isEmpty();
     }
 }

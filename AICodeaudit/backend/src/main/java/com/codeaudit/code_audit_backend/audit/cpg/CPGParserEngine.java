@@ -5,7 +5,6 @@ import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 import com.codeaudit.code_audit_backend.neo4j.entity.Method;
 import com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService;
 import com.codeaudit.code_audit_backend.neo4j.service.MethodCallGraphService;
-import com.codeaudit.code_audit_backend.neo4j.service.TaintGraphService;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,7 +30,6 @@ public class CPGParserEngine {
     
     private final CodeParser codeParser = new DefaultCodeParser();
     private final MethodCallGraphService methodCallGraphService;
-    private final TaintGraphService taintGraphService;
     private final CPGNeo4jService cpgNeo4jService;
     private final MethodCallGraphGenerator methodCallGraphGenerator = new MethodCallGraphGenerator();
     private final CPGBuilder cpgBuilder = new CPGBuilder();
@@ -305,7 +303,6 @@ public class CPGParserEngine {
     public void clearCPG(Long projectId) {
         log.info("Clearing CPG data for project {}", projectId);
         methodCallGraphService.deleteMethodCallGraphByProjectId(projectId);
-        taintGraphService.deleteTaintGraphByProjectId(projectId);
         cpgNeo4jService.deleteCPGByProjectId(projectId);
     }
     

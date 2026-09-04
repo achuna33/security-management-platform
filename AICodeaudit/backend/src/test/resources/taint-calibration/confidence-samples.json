@@ -1,0 +1,129 @@
+{
+  "version": "taint-confidence-calibration/v1",
+  "description": "污点可信度评分标注样本集：每条 case 重放一组链轨迹，断言聚合后的 confidence 与期望一致。调整评分公式或入口分值后必须同步复核本表——分数变化即校准信号。",
+  "cases": [
+    {
+      "name": "web-entry-no-propagation",
+      "note": "Web 入口、链首跳即断：只有基础分",
+      "expectedScore": 0.5,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "propagatedHops": 0}
+      ]
+    },
+    {
+      "name": "web-entry-half-progress",
+      "note": "Web 入口、4 跳传播 2 跳：50 + 50×0.5",
+      "expectedScore": 0.75,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2}
+      ]
+    },
+    {
+      "name": "sink-confirmed-short-circuit",
+      "note": "任一链贯通确认命中 → 直接 100%，不受其他断链拖累",
+      "expectedScore": 1.0,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "propagatedHops": 0},
+        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "fullyPropagated": true, "sinkConfirmed": true}
+      ]
+    },
+    {
+      "name": "assumed-entry-no-propagation",
+      "note": "ASSUMED 全参回退入口（两档口径下界）",
+      "expectedScore": 0.3,
+      "chains": [
+        {"entryAssumed": true, "totalHops": 2, "propagatedHops": 0}
+      ]
+    },
+    {
+      "name": "file-upload-entry",
+      "note": "文件上传入口基础分 45，半进度：45 + 55×0.5 = 72.5 → 0.73（四舍五入到百分位）",
+      "expectedScore": 0.73,
+      "chains": [
+        {"sourceKind": "FILE_UPLOAD", "totalHops": 2, "propagatedHops": 1}
+      ]
+    },
+    {
+      "name": "rpc-entry-full-propagation-no-hit",
+      "note": "RPC 入口贯通但未确认命中：35 + 65×1 = 100？——贯通即进度 1，达 1.0 上限",
+      "expectedScore": 1.0,
+      "chains": [
+        {"sourceKind": "RPC", "totalHops": 2, "fullyPropagated": true}
+      ]
+    },
+    {
+      "name": "mq-entry-quarter-progress",
+      "note": "MQ 入口 4 跳传播 1 跳：35 + 65×0.25 = 51.25 → 0.51",
+      "expectedScore": 0.51,
+      "chains": [
+        {"sourceKind": "MQ", "totalHops": 4, "propagatedHops": 1}
+      ]
+    },
+    {
+      "name": "scheduled-entry-broken-at-zero",
+      "note": "定时任务入口、首跳即断：35 + 65×0 = 0.35",
+      "expectedScore": 0.35,
+      "chains": [
+        {"sourceKind": "SCHEDULED", "totalHops": 3, "propagatedHops": 0}
+      ]
+    },
+    {
+      "name": "unknown-entry",
+      "note": "未分类入口（UNKNOWN 20）：20 + 80×0.5 = 0.6",
+      "expectedScore": 0.6,
+      "chains": [
+        {"sourceKind": "UNKNOWN", "totalHops": 2, "propagatedHops": 1}
+      ]
+    },
+    {
+      "name": "mixed-entries-weakest-wins",
+      "note": "Web + ASSUMED 混合：基础分取最低 30；两条链均无进度 → 0.3",
+      "expectedScore": 0.3,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 1, "propagatedHops": 0},
+        {"sourceKind": "ASSUMED_ALL_PARAMS", "entryAssumed": true, "totalHops": 1, "propagatedHops": 0}
+      ]
+    },
+    {
+      "name": "multi-chain-average-progress",
+      "note": "两条 Web 链：一条贯通、一条首跳断 → 进度 (1+0)/2=0.5 → 0.75",
+      "expectedScore": 0.75,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 2, "fullyPropagated": true},
+        {"sourceKind": "WEB_REQUEST", "totalHops": 2, "propagatedHops": 0}
+      ]
+    },
+    {
+      "name": "single-method-chain-not-propagated",
+      "note": "单方法链（totalHops=0）未贯通：进度 0，只剩基础分",
+      "expectedScore": 0.5,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 0}
+      ]
+    },
+    {
+      "name": "engine-limit-break-half-gap-credit",
+      "note": "断因感知：Web 入口 4 跳传播 2 跳后词法失配（引擎局限，证据缺失≠不可达）→ 有效进度 0.5+0.5×0.5=0.75 → 50+50×0.75=87.5 → 0.88",
+      "expectedScore": 0.88,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2, "bindingCauses": ["LEXICAL_SUFFIX_MISS"]}
+      ]
+    },
+    {
+      "name": "parse-degraded-break-half-gap-credit",
+      "note": "断因感知：解析降级同属引擎局限 → MQ 入口 4 跳传播 1 跳 → 有效进度 0.25+0.75×0.5=0.625 → 35+65×0.625=75.625 → 0.76",
+      "expectedScore": 0.76,
+      "chains": [
+        {"sourceKind": "MQ", "totalHops": 4, "propagatedHops": 1, "bindingCauses": ["PARSE_DEGRADED"]}
+      ]
+    },
+    {
+      "name": "sanitizer-break-zero-gap-credit",
+      "note": "断因感知：净化截断是安全证据，剩余进度不补偿（与无断因口径一致）→ 50+50×0.5 = 0.75",
+      "expectedScore": 0.75,
+      "chains": [
+        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2, "bindingCauses": ["SANITIZER"]}
+      ]
+    }
+  ]
+}

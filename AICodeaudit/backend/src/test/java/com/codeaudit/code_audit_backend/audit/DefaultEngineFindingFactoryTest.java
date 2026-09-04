@@ -2,10 +2,15 @@ package com.codeaudit.code_audit_backend.audit;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.ChainTrace;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +74,32 @@ class DefaultEngineFindingFactoryTest {
     }
 
     @Test
+    void scoreBreakdownRidesIntoTheFindingWhenProvided() {
+        TaintConfidencePolicy.ChainTraceSummary summary =
+                TaintConfidencePolicy.ChainTraceSummary.merge(null, null);
+        ChainTrace trace = new ChainTrace(1L, "service.forward:91", 2);
+        trace.markHopPropagated();
+        trace.markBroken(1);
+        summary = TaintConfidencePolicy.ChainTraceSummary.merge(summary, trace);
+        TaintConfidencePolicy.ScoreBreakdown breakdown = TaintConfidencePolicy.decompose(summary);
+
+        UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
+                7L, 42L, "INTERNAL_FAST", "neo4j-callgraph+taint-v2", rule(null), "java.sql.*",
+                row("12", "91", "service.forward()V"), FindingVerdict.NOT_REACHABLE, null, false,
+                breakdown.getScore(), breakdown);
+
+        assertEquals(Double.valueOf(breakdown.getScore()), finding.getConfidenceScore());
+        assertEquals(breakdown.getScore(), finding.getScoreBreakdown().get("score"));
+        assertEquals(50d, finding.getScoreBreakdown().get("basePercent"));
+        assertEquals(false, finding.getScoreBreakdown().get("sinkConfirmed"));
+
+        UnifiedFinding noBreakdown = DefaultEngineFindingFactory.createWithVerdict(
+                7L, 42L, "INTERNAL_FAST", "neo4j-callgraph+taint-v2", rule(null), "java.sql.*",
+                row("12", "91", "service.forward()V"), FindingVerdict.CANDIDATE, null, false);
+        assertNull(noBreakdown.getScoreBreakdown());
+    }
+
+    @Test
     void missingStructuredTaintVerdictWithFailureIsInconclusive() {
         UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
                 7L, 42L, "INTERNAL_FAST", "neo4j-callgraph+taint-v2", rule(null), "java.sql.*",
@@ -104,6 +135,42 @@ class DefaultEngineFindingFactoryTest {
         assertEquals(Boolean.TRUE,
                 finding.getEvidence().get(1).getAttributes().get("localMethodAnalysis"));
         assertNull(finding.getDegradationReason());
+    }
+
+    @Test
+    void taintLookupKeysFallBackToEngineClassNameKeyWhenFileDiffers() {
+        Map<String, Object> row = new HashMap<String, Object>();
+        row.put("relationship", "x");
+        row.put("x", node("app.Controller", "entry", "12", "app.Controller.entry()V"));
+        // 节点带 file 路径属性时，与引擎记录用的 className 键不同，需两个候选键
+        Map<String, Object> sourceProperties = sourceNodeProperties(row);
+        sourceProperties.put("file", "src/main/java/app/Controller.java");
+
+        List<String> keys = DefaultEngineFindingFactory.legacyTaintLookupKeys(row);
+
+        assertEquals(Arrays.asList(
+                "src/main/java/app/Controller.java:entry:12", "app.Controller:entry:12"), keys);
+        assertEquals("src/main/java/app/Controller.java:entry:12",
+                DefaultEngineFindingFactory.legacyTaintLookupKey(row));
+    }
+
+    @Test
+    void taintLookupKeysStaySingleWhenFileMatchesOrAbsent() {
+        // node() 只放 className、无 file：file 回退为 className，仅产出单键（历史行为不变）
+        assertEquals(Collections.singletonList("app.Controller:entry:12"),
+                DefaultEngineFindingFactory.legacyTaintLookupKeys(row("12", "91", "service.clean()V")));
+        // file 与 className 相同：同样只产出单键
+        Map<String, Object> row = new HashMap<String, Object>();
+        row.put("relationship", "x");
+        row.put("x", node("app.Controller", "entry", "12", "app.Controller.entry()V"));
+        sourceNodeProperties(row).put("file", "app.Controller");
+        assertEquals(Collections.singletonList("app.Controller:entry:12"),
+                DefaultEngineFindingFactory.legacyTaintLookupKeys(row));
+    }
+
+    private static Map<String, Object> sourceNodeProperties(Map<String, Object> row) {
+        Map<?, ?> node = (Map<?, ?>) row.get("x");
+        return (Map<String, Object>) node.get("properties");
     }
 
     private UnifiedFinding create(SastRule rule,

@@ -566,6 +566,19 @@ const SystemOverview: React.FC = () => {
                                 ),
                               },
                               {
+                                title: '编号',
+                                dataIndex: 'vulnNo',
+                                width: 150,
+                                render: (v: string) => (
+                                  <Text
+                                    copyable={v ? { text: v } : undefined}
+                                    style={{ fontFamily: 'monospace', fontSize: 11 }}
+                                  >
+                                    {v || '-'}
+                                  </Text>
+                                ),
+                              },
+                              {
                                 title: '版本',
                                 dataIndex: 'projectVersion',
                                 width: 100,

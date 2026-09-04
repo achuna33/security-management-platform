@@ -13,6 +13,18 @@ public final class TaintFindingKeys {
         return findingKey + RULE_SEPARATOR + String.valueOf(ruleId);
     }
 
+    /**
+     * 引擎记录侧与落库查找侧共用的 vulnKey 构造（M3 修复）：
+     * 缺失字段一律渲染为空串，避免一侧 "" 另一侧 "null" 导致键不匹配或碰撞。
+     */
+    public static String vulnKey(Object location, Object methodName, Object line) {
+        return text(location) + ":" + text(methodName) + ":" + text(line);
+    }
+
+    private static String text(Object value) {
+        return value != null ? String.valueOf(value) : "";
+    }
+
     public static void record(Map<String, Boolean> verdicts,
                               Long ruleId,
                               String findingKey,

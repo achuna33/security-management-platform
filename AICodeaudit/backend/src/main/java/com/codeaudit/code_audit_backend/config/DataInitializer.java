@@ -430,7 +430,6 @@ public class DataInitializer implements ApplicationRunner {
         seedMenu("system_monitor_connection", "连接状态监控", "system_monitor", "/system-monitor/connection-status", 18);
         seedMenu("settings", "系统设置", null, "/settings", 19);
         seedMenu("defect_audit", "缺陷审计", null, "/defect-audit", 20);
-        seedMenu("taint_tracking", "污点追踪", null, "/taint-tracking", 21);
         seedMenu("cpg_visualization", "CPG可视化", null, "/cpg-visualization", 22);
         seedMenu("vuln_ops", "漏洞运营", null, "/vuln-ops/dashboard", 23);
         seedMenu("vuln_ops_dashboard", "运营看板", "vuln_ops", "/vuln-ops/dashboard", 24);

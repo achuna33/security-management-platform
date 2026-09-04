@@ -29,6 +29,7 @@ export type DefectAuditRecord = {
   aiAuditModelRag?: string | null;
   aiAuditModelRagProvider?: string | null;
   findingId?: number;
+  vulnNo?: string;
   aiSuggestedStatus?: string;
   diffStatus?: string;
 };

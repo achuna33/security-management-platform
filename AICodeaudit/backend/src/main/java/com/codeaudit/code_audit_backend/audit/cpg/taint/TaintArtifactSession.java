@@ -49,6 +49,10 @@ public final class TaintArtifactSession implements AutoCloseable {
     private final ClassDecompileCacheService classDecompileCacheService;
     private final Map<String, ClassSource> cacheByFqn = new ConcurrentHashMap<String, ClassSource>();
     private final Map<String, Boolean> missingByFqn = new ConcurrentHashMap<String, Boolean>();
+    /** L8：zip 条目索引（会话建立时一次构建），避免每个类加载都全量遍历条目。 */
+    private final Map<String, ZipEntry> entryIndex = new HashMap<String, ZipEntry>();
+    /** L8：伴生内部类索引（外部类路径 → 该类及内部类条目），替代逐类全表扫描。 */
+    private final Map<String, List<ZipEntry>> companionIndex = new HashMap<String, List<ZipEntry>>();
     private List<String> nestedArchiveEntryNames;
 
     private TaintArtifactSession(ArchiveReadHandle handle,
@@ -60,6 +64,41 @@ public final class TaintArtifactSession implements AutoCloseable {
         this.parser = new DefaultCodeParser();
         this.artifactKey = artifactKey;
         this.classDecompileCacheService = classDecompileCacheService;
+        buildEntryIndexes();
+    }
+
+    /** L8：一次遍历建立条目索引与伴生类索引（外层路径为键，含外部类自身）。 */
+    private void buildEntryIndexes() {
+        Enumeration<? extends ZipEntry> entries = zipFile.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry entry = entries.nextElement();
+            if (entry.isDirectory()) {
+                continue;
+            }
+            String normalized = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+            entryIndex.put(normalized, entry);
+            String outer = outerClassPathOf(normalized);
+            if (outer != null) {
+                companionIndex.computeIfAbsent(outer, k -> new ArrayList<ZipEntry>()).add(entry);
+            }
+        }
+    }
+
+    /** .class 条目的外部类路径（去 .class 后缀、截 '$'）；非 class 条目返回 null。 */
+    private static String outerClassPathOf(String normalizedEntryName) {
+        int extensionIndex = normalizedEntryName.lastIndexOf(".class");
+        if (extensionIndex < 0) {
+            return null;
+        }
+        String classPath = normalizedEntryName.substring(0, extensionIndex);
+        int innerSeparator = classPath.indexOf('$');
+        return innerSeparator >= 0 ? classPath.substring(0, innerSeparator) : classPath;
+    }
+
+    /** 索引优先的条目查找；索引未命中时回退到兼容后缀匹配（语义同 ArchiveEntryUtils.findZipEntry）。 */
+    private ZipEntry findEntry(String path) {
+        ZipEntry indexed = entryIndex.get(ArchiveEntryUtils.normalizeEntryPath(path));
+        return indexed != null ? indexed : ArchiveEntryUtils.findZipEntry(zipFile, path);
     }
 
     public static TaintArtifactSession open(String uploadFilePath,
@@ -67,8 +106,17 @@ public final class TaintArtifactSession implements AutoCloseable {
                                             ClassDecompileCacheService classDecompileCacheService) throws IOException {
         Path filePath = Paths.get(uploadFilePath, filename);
         ArchiveReadHandle handle = ArchiveResolver.resolveForRead(filePath);
-        ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile());
-        return new TaintArtifactSession(handle, zipFile, filename, classDecompileCacheService);
+        try {
+            // M7 修复：new ZipFile 抛异常时必须关闭 handle（可能持有解压临时目录），否则资源泄漏
+            ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile());
+            return new TaintArtifactSession(handle, zipFile, filename, classDecompileCacheService);
+        } catch (IOException openFailure) {
+            handle.close();
+            throw openFailure;
+        } catch (RuntimeException openFailure) {
+            handle.close();
+            throw openFailure;
+        }
     }
 
     /**
@@ -123,7 +171,7 @@ public final class TaintArtifactSession implements AutoCloseable {
     }
 
     private ClassArtifactContent loadTopLevelContent(String classRelPath) throws IOException {
-        ZipEntry sourceEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".java");
+        ZipEntry sourceEntry = findEntry(classRelPath + ".java");
         if (sourceEntry != null) {
             try (InputStream inputStream = zipFile.getInputStream(sourceEntry)) {
                 return new ClassArtifactContent(
@@ -132,10 +180,10 @@ public final class TaintArtifactSession implements AutoCloseable {
             }
         }
 
-        ZipEntry classEntry = ArchiveEntryUtils.findZipEntry(zipFile, classRelPath + ".class");
+        ZipEntry classEntry = findEntry(classRelPath + ".class");
         if (classEntry == null) {
-            classEntry = ArchiveEntryUtils.findZipEntry(
-                    zipFile, "BOOT-INF/classes/" + classRelPath + ".class");
+            classEntry = findEntry(
+                    "BOOT-INF/classes/" + classRelPath + ".class");
         }
         if (classEntry == null) {
             return null;
@@ -148,11 +196,24 @@ public final class TaintArtifactSession implements AutoCloseable {
     }
 
     private Map<String, byte[]> loadTopLevelCompanionClasses(String targetEntryName) throws IOException {
+        // L8：伴生类从索引取（精确外部类路径 + 目录前缀后缀两种口径），不再全表遍历
+        String targetOuter = outerClassPathOf(ArchiveEntryUtils.normalizeEntryPath(targetEntryName));
+        if (targetOuter == null) {
+            return Collections.emptyMap();
+        }
+        List<ZipEntry> candidates = new ArrayList<ZipEntry>();
+        List<ZipEntry> exact = companionIndex.get(targetOuter);
+        if (exact != null) {
+            candidates.addAll(exact);
+        }
+        for (Map.Entry<String, List<ZipEntry>> indexed : companionIndex.entrySet()) {
+            if (!indexed.getKey().equals(targetOuter) && indexed.getKey().endsWith("/" + targetOuter)) {
+                candidates.addAll(indexed.getValue());
+            }
+        }
         Map<String, byte[]> companions = new HashMap<String, byte[]>();
-        Enumeration<? extends ZipEntry> entries = zipFile.entries();
-        while (entries.hasMoreElements()) {
-            ZipEntry entry = entries.nextElement();
-            if (entry.isDirectory() || !isCompanionClass(entry.getName(), targetEntryName)) {
+        for (ZipEntry entry : candidates) {
+            if (!isCompanionClass(entry.getName(), targetEntryName)) {
                 continue;
             }
             try (InputStream inputStream = zipFile.getInputStream(entry)) {
@@ -182,16 +243,12 @@ public final class TaintArtifactSession implements AutoCloseable {
         if (nestedArchiveEntryNames != null) {
             return nestedArchiveEntryNames;
         }
+        // L8：复用条目索引，不再重复遍历 zipFile.entries()
         List<String> names = new ArrayList<String>();
-        Enumeration<? extends ZipEntry> entries = zipFile.entries();
-        while (entries.hasMoreElements()) {
-            ZipEntry entry = entries.nextElement();
-            if (entry.isDirectory()) {
-                continue;
-            }
-            String lower = entry.getName().toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, ZipEntry> indexed : entryIndex.entrySet()) {
+            String lower = indexed.getKey().toLowerCase(Locale.ROOT);
             if (lower.endsWith(".jar") || lower.endsWith(".war")) {
-                names.add(entry.getName());
+                names.add(indexed.getValue().getName());
             }
         }
         nestedArchiveEntryNames = Collections.unmodifiableList(names);

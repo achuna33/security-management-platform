@@ -124,7 +124,8 @@ interface ScanConfigTemplate {
   defaultScanMode?: 'full' | 'incremental';
   scanDependencies?: boolean;
   scanComponentVulnerabilities?: boolean;
-  includeUnhitFindingsInAiAudit?: boolean;
+  /** AI 审计污点可信度准入阈值（默认 0.5） */
+  aiAuditConfidenceThreshold?: number;
   securityAgentEnabled?: boolean;
   securityAgentAutoRun?: boolean;
   securityAgentModules?: string;
@@ -175,7 +176,7 @@ const defaultBatchTemplate = (): ScanConfigTemplate => ({
   defaultScanMode: 'incremental',
   scanDependencies: false,
   scanComponentVulnerabilities: false,
-  includeUnhitFindingsInAiAudit: false,
+  aiAuditConfidenceThreshold: 0.5,
   securityAgentEnabled: false,
   securityAgentAutoRun: true,
   securityAgentModules: 'CONFIG',
@@ -2181,10 +2182,17 @@ const SystemManagement: React.FC = () => {
                 })}
               />
             </Form.Item>
-            <Form.Item label="AI 全量漏洞审计" style={{ marginBottom: 12 }}>
-              <Switch
-                checked={Boolean(batchTemplate.includeUnhitFindingsInAiAudit)}
-                onChange={(checked) => updateBatchTemplate({ includeUnhitFindingsInAiAudit: checked })}
+            <Form.Item label="AI 审计可信度阈值" style={{ marginBottom: 12 }}>
+              <Input
+                type="number"
+                min={0}
+                max={1}
+                step={0.05}
+                value={batchTemplate.aiAuditConfidenceThreshold}
+                onChange={(event) => updateBatchTemplate({
+                  aiAuditConfidenceThreshold: Number(event.target.value),
+                })}
+                placeholder="0 - 1，默认 0.5（Web 入口基准可信度）"
               />
             </Form.Item>
             <Form.Item label="Security Agent" style={{ marginBottom: 12 }}>

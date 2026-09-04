@@ -25,16 +25,29 @@ public class CrossHopTaintState {
     @Builder.Default
     Map<Integer, String> taintedArgVarNames = Collections.emptyMap();
 
+    /**
+     * 调用点实参下标 → 类型（B5：下一跳变量名弱绑定的类型校验；未知为 "&lt;unknown&gt;" 或 null）。
+     */
+    @Builder.Default
+    Map<Integer, String> taintedArgVarTypes = Collections.emptyMap();
+
     public static CrossHopTaintState empty() {
         return CrossHopTaintState.builder().build();
     }
 
     public static CrossHopTaintState fromHopResult(Set<Integer> indices, Map<Integer, String> varNames) {
+        return fromHopResult(indices, varNames, null);
+    }
+
+    public static CrossHopTaintState fromHopResult(Set<Integer> indices, Map<Integer, String> varNames,
+            Map<Integer, String> varTypes) {
         Set<Integer> idx = indices != null ? new LinkedHashSet<>(indices) : new LinkedHashSet<Integer>();
         Map<Integer, String> names = varNames != null ? new LinkedHashMap<>(varNames) : new LinkedHashMap<Integer, String>();
+        Map<Integer, String> types = varTypes != null ? new LinkedHashMap<>(varTypes) : new LinkedHashMap<Integer, String>();
         return CrossHopTaintState.builder()
                 .taintedParamIndices(idx)
                 .taintedArgVarNames(names)
+                .taintedArgVarTypes(types)
                 .build();
     }
 

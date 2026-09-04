@@ -22,7 +22,6 @@ const CodeAuditPage = lazy(() => import('./pages/CodeAuditPage'));
 const RelationGraphQuery = lazy(() => import('./pages/RelationGraphQuery'));
 const SastRules = lazy(() => import('./pages/SastRules'));
 const DefectAudit = lazy(() => import('./pages/DefectAudit'));
-const TaintTrackingPage = lazy(() => import('./pages/TaintTrackingPage'));
 const CPGVisualizationPage = lazy(() => import('./pages/CPGVisualizationPage'));
 const EnvVariables = lazy(() => import('./pages/EnvVariables'));
 const ProjectVulnerabilityList = lazy(() => import('./pages/ProjectVulnerabilityList'));
@@ -356,18 +355,6 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="defect_audit">
               <Layout>
                 <DefectAudit />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-
-        {/* 污点追踪页面 */}
-        <Route
-          path="/taint-tracking"
-          element={
-            <ProtectedRoute requiredMenu="taint_tracking">
-              <Layout>
-                <TaintTrackingPage />
               </Layout>
             </ProtectedRoute>
           }

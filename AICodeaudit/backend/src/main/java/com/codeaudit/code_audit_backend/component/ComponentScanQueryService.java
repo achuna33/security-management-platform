@@ -260,10 +260,15 @@ public class ComponentScanQueryService {
             finding.put("findingId", v.getFindingId());
             finding.put("diffStatus", v.getDiffStatus());
             if (v.getFindingId() != null) {
+                finding.put("vulnNo", com.codeaudit.code_audit_backend.finding.VulnNumberGenerator
+                        .format("SCA", v.getFindingId()));
                 com.codeaudit.code_audit_backend.dto.ProjectFindingDTO registry =
                         findingTriageService.resolveFindingDto(v.getFindingId());
                 if (registry != null) {
                     finding.put("aiSuggestedStatus", registry.getAiSuggestedStatus());
+                    if (StringUtils.hasText(registry.getVulnNo())) {
+                        finding.put("vulnNo", registry.getVulnNo());
+                    }
                 }
             }
             if (StringUtils.hasText(v.getAffectedVersions())) {

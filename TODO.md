@@ -99,6 +99,37 @@
   - [ ] CI 与本地检查命令保持一致
   - [ ] 将常见失败原因补充到开发文档
 
+### TODO-007 污点追踪问题治理
+
+- 状态：`[~]`
+- 负责人：ZCode（本轮整改）
+- 分支：`codex/dify-workflow-sync-fix` 工作区（提交方式待定）
+- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（TT-01 ~ TT-22 完整台账，2026-09-03 综合审计，含第 0 节修复进展）
+- 目标：按优先级治理污点追踪当前存在的正确性、工程链路、稳定性与质量问题；并完成引擎整合（V2 唯一）与可信度机制。
+- 验收标准：
+  - [x] P0 止血：`/api/taint/clear` 不再误删 SAST 调用图，mock 分析链路下线；`ai_audit_result` 落库超长修复；taint 版本切换拆除
+  - [x] P1 正确性：多跳路径接入 Sanitizer 判定；解析失败改判 INCONCLUSIVE；void Sink 签名提取修复
+  - [x] 引擎整合：V1 引擎删除、V2 唯一，死代码（audit/rule、TaintGraphService、TaintAnalyzer 等）清理
+  - [x] 可信度机制：入口基础分（Web 50%/ASSUMED 30%）+ 链路传播占比加分、贯通即 100%，落库 + 前端展示 + AI 审计/诊断感知
+  - [x] P3 部分：超时保留部分结果；谎报日志修正
+  - [ ] P2 能力：Source 模型可配置并覆盖非 Web 入口（RPC/MQ/定时任务/反序列化）；各引擎统一产出 EvidenceStep
+  - [ ] P4 质量：系统性补强 `taintedArgIndices` 精确断言与 `diagnoseChain` 测试，移除 `TaintTrackingMultiHopTest` 中的 `add(0)` 拐棍
+- 最近进展：2026-09-03 完成引擎整合、mock 链路删除、可信度机制与 P1 修复（TT-01/05/06/10/11/12/14/15/16/21），后端全量测试与前端构建验证中；TT-02/03/04/07/08/09/13/17/18/20/22 仍开放。
+
+### TODO-008 AI 审计按污点可信度准入
+
+- 状态：`[~]`
+- 负责人：ZCode（本轮整改）
+- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（可信度口径）
+- 目标：AI 审计候选准入由「AI全量漏洞审计」布尔开关改为污点可信度阈值门控，默认 0.5（= 确认为 Web 入口的基准可信度）。
+- 验收标准：
+  - [x] 准入规则：手动勾选/SCA 组件漏洞旁路保留；其余按 `confidence_score ≥ 阈值`（null 按 0.5 判定）；hit=true 旁路机制取消
+  - [x] 项目配置 `ai_audit_confidence_threshold`（默认 0.5，clamp 0..1），含批量模板与拷贝链
+  - [x] 项目配置页开关替换为「AI 审计可信度准入」滑块；系统管理批量模板改数值输入
+  - [x] 退役 include_unhit_findings_in_ai_audit（实体/DTO/Service/迁移类删除，存量列保留不删）
+  - [x] CandidateTest 全口径断言（0.5/0.8/1.0 阈值、null→0.5、hit 旁路取消、勾选/SCA 旁路）
+- 最近进展：2026-09-03 完成后端与前端改造，定向测试通过；后端全量测试与前端构建验证中。
+
 ## 已完成
 
 - `[x]` `a4ebe24`：完成 OWASP/弱口令字典导出与离线校验脚本入库。

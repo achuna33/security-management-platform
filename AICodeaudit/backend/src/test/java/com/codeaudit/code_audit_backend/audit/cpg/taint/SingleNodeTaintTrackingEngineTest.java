@@ -2,7 +2,6 @@ package com.codeaudit.code_audit_backend.audit.cpg.taint;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
-import com.codeaudit.code_audit_backend.audit.cpg.StainTrackingEngine;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.StainTrackingEngineV2;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingProperties;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
@@ -46,21 +45,8 @@ class SingleNodeTaintTrackingEngineTest {
                 report.lookupReason(11L, "app.Demo:run:4"));
         assertEquals("PROVEN", fixture.relationships.get(11L).get(0).get("localTaintVerdict"));
         assertEquals(Integer.valueOf(6), fixture.relationships.get(11L).get(0).get("localSinkLine"));
-    }
-
-    @Test
-    void v1UsesSameConservativeSingleNodeAnalyzer() throws Exception {
-        Fixture fixture = fixture();
-        StainTrackingEngine engine = new StainTrackingEngine(
-                fixture.projectConfigService, mock(CPGFlowService.class), fixture.properties,
-                mock(ClassDecompileCacheService.class), mock(ScanStageExecutorService.class));
-        ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
-
-        TaintTrackingReport report = engine.parseDetailed(7, fixture.relationships);
-
-        assertEquals(FindingVerdict.PROVEN, report.lookupVerdict(11L, "app.Demo:run:4"),
-                report.lookupReason(11L, "app.Demo:run:4"));
-        assertEquals("PROVEN", fixture.relationships.get(11L).get(0).get("localTaintVerdict"));
+        // 单方法链 PROVEN = 贯通确认命中，可信度应为 100%
+        assertEquals(Double.valueOf(1.0d), report.lookupConfidence(11L, "app.Demo:run:4"));
     }
 
     private Fixture fixture() throws Exception {

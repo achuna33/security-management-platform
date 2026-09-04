@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.cpg;
 
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintBindingCause;
 import lombok.Data;
 
 import java.util.ArrayList;
@@ -29,11 +30,25 @@ public class CPGGraph {
      */
     private Map<Integer, String> taintedArgVarNames = new LinkedHashMap<>();
 
+    /**
+     * 污染实参下标 → 类型（B5：跨跳弱绑定的类型校验用；未知类型为 "&lt;unknown&gt;" 或 null）。
+     */
+    private Map<Integer, String> taintedArgVarTypes = new LinkedHashMap<>();
+
     /** True when the hop used all parameters because no explicit external Source was proven. */
     private boolean assumedTaintSource;
 
     /** True when a continuing hop could not bind taint to a concrete callee argument index. */
     private boolean incompleteTaintBinding;
+
+    /** 证据层：本跳内有污点流在净化函数（sanitizer）处被截断，供多跳 SANITIZED 判定。 */
+    private boolean sanitizerIntercepted;
+
+    /** 入口层：链首入口分类（SourceClassifier.SourceKind 名称，仅链首跳有值）。 */
+    private String sourceKind;
+
+    /** 本跳绑定/续链失败的具体原因（NONE=未失败或未判定），供诊断与断因分布统计。 */
+    private TaintBindingCause bindingFailCause = TaintBindingCause.NONE;
 
     /**
      * 添加节点

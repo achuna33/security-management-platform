@@ -128,8 +128,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setSdkSourceSearchEnabled(Boolean.TRUE.equals(projectConfig.getSdkSourceSearchEnabled()));
         dto.setForceGitRefresh(Boolean.TRUE.equals(projectConfig.getForceGitRefresh()));
         dto.setScanComponentVulnerabilities(Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities()));
-        dto.setIncludeUnhitFindingsInAiAudit(
-                Boolean.TRUE.equals(projectConfig.getIncludeUnhitFindingsInAiAudit()));
+        dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
         dto.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfig.getSecurityAgentEnabled()));
         dto.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfig.getSecurityAgentAutoRun()));
         dto.setSecurityAgentModules(SecurityAgentModules.normalizeCsv(projectConfig.getSecurityAgentModules()));
@@ -199,9 +198,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             projectConfig.setScanComponentVulnerabilities(enabled);
             projectConfig.setScanDependencies(enabled);
         }
-        if (projectConfigDTO.getIncludeUnhitFindingsInAiAudit() != null) {
-            projectConfig.setIncludeUnhitFindingsInAiAudit(
-                    Boolean.TRUE.equals(projectConfigDTO.getIncludeUnhitFindingsInAiAudit()));
+        if (projectConfigDTO.getAiAuditConfidenceThreshold() != null) {
+            projectConfig.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(
+                    projectConfigDTO.getAiAuditConfidenceThreshold()));
         }
         if (projectConfigDTO.getSecurityAgentEnabled() != null) {
             projectConfig.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentEnabled()));
@@ -287,5 +286,11 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             return right == null;
         }
         return left.equals(right);
+    }
+
+    /** AI 审计准入阈值归一化：null → 0.5（Web 入口基准可信度），再 clamp 到 [0,1]。 */
+    public static double normalizeAiAuditThreshold(Double value) {
+        double threshold = value != null ? value.doubleValue() : 0.5D;
+        return Math.max(0D, Math.min(1D, threshold));
     }
 }

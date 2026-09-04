@@ -63,8 +63,18 @@ public class FindingEvidencePersistenceService {
         evidence.setConfidenceScore(finding.getConfidenceScore());
         evidence.setDegradationReason(finding.getDegradationReason());
         evidence.setEvidenceJson(toEvidenceJson(finding, callGraphJson));
+        if (!StringUtils.hasText(evidence.getVulnNo())) {
+            evidence.setVulnNo(generateVulnNo());
+        }
         findingEvidenceRepository.save(evidence);
         return vulnerabilityId;
+    }
+
+    /** 漏洞编号：VN-日期-6 位随机十六进制（如 VN-20260903-7K3X9Q 风格），单次落库前生成。 */
+    public static String generateVulnNo() {
+        return "VN-" + LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"))
+                + "-" + java.util.UUID.randomUUID().toString().replace("-", "")
+                .substring(0, 6).toUpperCase();
     }
 
     public List<FindingEvidence> listByVulnerabilityId(Long vulnerabilityId) {

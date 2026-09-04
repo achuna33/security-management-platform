@@ -52,6 +52,7 @@ public class FindingTriageService {
     private final FindingEventPublisher findingEventPublisher;
     private final FindingQueryService findingQueryService;
     private final FindingDiffResultCache findingDiffResultCache;
+    private final VulnNumberAssignService vulnNumberAssignService;
     private final ObjectProvider<VulnOpsFindingSyncService> vulnOpsFindingSyncServiceProvider;
 
     @Transactional
@@ -308,7 +309,7 @@ public class FindingTriageService {
         }
         ProjectFinding finding = createFinding(vulnerability.getProject(), "sast", fp,
                 vulnerability.getSeverity(), vulnerability.getName(), status, operator);
-        return projectFindingRepository.save(finding);
+        return vulnNumberAssignService.ensureAssigned(finding);
     }
 
     private ProjectFinding resolveExistingSastFinding(Long projectId, Vulnerability vulnerability) {
@@ -355,7 +356,7 @@ public class FindingTriageService {
             return changeFindingStatus(existing.getId(), status, operator, null);
         }
         ProjectFinding finding = createFinding(row.getProject(), "sca", fp, row.getSeverity(), title, status, operator);
-        return projectFindingRepository.save(finding);
+        return vulnNumberAssignService.ensureAssigned(finding);
     }
 
     private ProjectFinding changeFindingStatus(Long findingId, String status, String operator, String remark) {

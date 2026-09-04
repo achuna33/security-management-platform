@@ -49,6 +49,8 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             .antMatchers("/api/integrations/vuln-ops/systems/**").permitAll()
             // Dify HTTP 节点无用户 JWT；鉴权依赖请求体内短 TTL audit_token + Controller 开关门禁
             .antMatchers(HttpMethod.POST, "/api/ai-audit/supplement-methods").permitAll()
+            // 按漏洞编号查询污点追踪明细：对外只读接口，免 token
+            .antMatchers(HttpMethod.GET, "/api/taint-trace/vuln/**").permitAll()
             .antMatchers(HttpMethod.GET, "/api/rbac/roles").authenticated()
             .antMatchers(HttpMethod.GET, "/api/rbac/me").authenticated()
             .antMatchers("/api/rbac/**").hasAnyAuthority("ROLE_SUPER_ADMIN", "perm:role:assign")

@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.audit.cpg;
 
+import com.codeaudit.code_audit_backend.audit.cpg.taint.SanitizerInterceptionPolicy;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintBindingCause;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSanitizerRegistry;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintHopOptions;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.V2TaintSourceInitializer;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
@@ -90,7 +93,19 @@ public class CPGFlowService {
 
         String className = parseResult.getClassName();
 
+        // TT-01 修复：跨跳 sanitizer 判定。hopOptions 为 null（mid-chain 全参回退跳）时不判定，
+        // 该跳的净化拦截缺失已在诊断 fallback 标记中可见。
+        final TaintSanitizerRegistry sanitizerRegistry = hopOptions != null
+                ? TaintSanitizerRegistry.create(hopOptions.getSanitizerPattern())
+                : null;
+
         // 处理每个方法的数据流
+        // Phase A：方法体过滤命中统计（整跳被过滤 → OVERLOAD_SKIP 断因）
+        int methodsTotal = parseResult.getMethods() != null ? parseResult.getMethods().size() : 0;
+        int methodsMatchedFilter = 0;
+        boolean classNameMismatchSeen = false;
+        boolean classNameMismatchSoftContinued = false;
+        boolean sinkFallbackContinued = false;
         if (parseResult.getMethods() != null) {
             for (CodeParser.MethodInfo method : parseResult.getMethods()) {
 
@@ -101,11 +116,15 @@ public class CPGFlowService {
                     String returnType = parseReturnTypeFromSignature(method.getSignature());
                     List<String> paramTypes = parseParameterTypesFromSignature(method.getSignature());
                     String jniSignature = generateJNISignature(className, method.getName(), paramTypes, returnType);
-                    if (!matchesMethodFilter(methodNameString, jniSignature, className, method.getName())) {
+                    // B1：同名方法唯一时允许按 方法名+参数个数 兜底匹配（防描述符漂移整跳 skip）
+                    boolean uniqueNameFallback = countMethodsWithName(parseResult.getMethods(), methodName) == 1;
+                    if (!matchesMethodFilter(methodNameString, jniSignature, className, method.getName(),
+                            paramTypes.size(), uniqueNameFallback)) {
                         continue;
                     }
                     belongingMethod = jniSignature;
                 }
+                methodsMatchedFilter++;
 
                 // ── 污点表 ──
                 // H8 修复：pollutionSourceMap value 语义统一。
@@ -125,7 +144,8 @@ public class CPGFlowService {
 
                 if (hopOptions != null && hopOptions.isV2Mode()) {
                     // ── 方案 2：首跳 Web/Request 源；后续跳 incoming ∪ Web ∪ 跨跳变量名 ──
-                    boolean assumedSource = V2TaintSourceInitializer.applyInitialSources(
+                    V2TaintSourceInitializer.InitialSourceResult initialSources =
+                            V2TaintSourceInitializer.applyInitialSources(
                             pollutionSourceMap,
                             paramList,
                             method,
@@ -133,8 +153,16 @@ public class CPGFlowService {
                             incomingTaintedParamIndices,
                             hopOptions.safeCrossHopState(),
                             hopOptions.isChainEntryHop());
-                    if (assumedSource) {
+                    if (initialSources.isAssumedSource()) {
                         cpgGraph.setAssumedTaintSource(true);
+                    }
+                    if (initialSources.isNameMatchedOnlyBinding()) {
+                        // M6 修复：仅变量名兜底命中的跨跳绑定降信，不得据此产出权威 PROVEN
+                        cpgGraph.setIncompleteTaintBinding(true);
+                    }
+                    if (initialSources.getSourceKind() != null) {
+                        // 入口层：链首入口分类（taxonomy 多档化基础分）
+                        cpgGraph.setSourceKind(initialSources.getSourceKind().name());
                     }
                     for (int i = 0; i < paramList.size(); i++) {
                         CodeParser.ParameterInfo parameterInfo = paramList.get(i);
@@ -173,6 +201,12 @@ public class CPGFlowService {
                     dataFlowRelations = parser.analyzeDataFlow(method, fullCode);
                 } else {
                     dataFlowRelations = parser.analyzeDataFlow(method);
+                }
+                // TT-01：DefaultCodeParser 对 `var x = f(a)` 会额外生成 a→x 的实参直连边（D-IV），
+                // 该边绕过方法调用语义，导致净化调用 f=sanitizer 时污点仍直达赋值目标。
+                // 此处剔除"流入净化调用的实参"对应的直连边。
+                if (sanitizerRegistry != null) {
+                    dataFlowRelations = removeSanitizerBypassEdges(dataFlowRelations, sanitizerRegistry);
                 }
 
                 log.debug("Data Flow Relations ({} total):", dataFlowRelations.size());
@@ -233,16 +267,28 @@ public class CPGFlowService {
                         if (!taintPassThroughClassWhitelist.contains(tgtPrefix1)) {
                             // 复用 D-new3 的逻辑：剥去括号后提取 resolvedClass + methodPart
                             String tgtNoArgs1Final = tgtClean1.contains("(") ? tgtClean1.substring(0, tgtClean1.indexOf("(")) : tgtClean1;
+                            String candidateKey;
+                            String containerVar = null;
                             if (tgtNoArgs1Final.contains(".")) {
                                 String vp = tgtNoArgs1Final.substring(0, tgtNoArgs1Final.indexOf("."));
                                 String resolved = variableClassMap.getOrDefault(vp, tgtNoArgs1Final.substring(0, tgtNoArgs1Final.lastIndexOf(".")));
                                 String mp = tgtNoArgs1Final.substring(tgtNoArgs1Final.lastIndexOf("."));
-                                pollutionMethod.add(resolved + mp);
-                                // 容器传播
-                                pollutionSourceMap.putIfAbsent(vp,
-                                        variableClassMap.getOrDefault(vp, TAINT_UNKNOWN_TYPE));
+                                candidateKey = resolved + mp;
+                                containerVar = vp;
                             } else {
-                                pollutionMethod.add(tgtNoArgs1Final);
+                                candidateKey = tgtNoArgs1Final;
+                            }
+                            // TT-01：污点流入净化调用 → 不续链、不容器传播（污点在此中断）
+                            if (SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, candidateKey)) {
+                                // 证据层：记录 sanitizer 截断事件（供多跳 SANITIZED 判定）
+                                cpgGraph.setSanitizerIntercepted(true);
+                                continue;
+                            }
+                            pollutionMethod.add(candidateKey);
+                            // 容器传播
+                            if (containerVar != null) {
+                                pollutionSourceMap.putIfAbsent(containerVar,
+                                        variableClassMap.getOrDefault(containerVar, TAINT_UNKNOWN_TYPE));
                             }
                         }
                     } else {
@@ -405,10 +451,16 @@ public class CPGFlowService {
                                     }
                                     String methodPart = targetVarNoArgs.substring(targetVarNoArgs.lastIndexOf("."));
                                     pollu_Class_method = resolvedClass + methodPart;
-                                    // D-new: 容器传播修复 — 当污染变量传入 obj.method() 时（如 commands.add(command)），
-                                    // 同时将接收者对象 obj（如 commands）标记为污点，防止追踪中断。
-                                    // 场景：command(污点) → commands.add() 后，commands → ProcessBuilder 时需继续传播。
-                                    if (!varPrefix.isEmpty()) {
+                                    // TT-01：污点传入净化调用（如 escapeHtml(input)）时不做容器传播，
+                                    // 接收者对象不得因净化调用被整体标污。
+                                    if (SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, pollu_Class_method)) {
+                                        // 证据层：记录 sanitizer 截断事件（供多跳 SANITIZED 判定）
+                                        cpgGraph.setSanitizerIntercepted(true);
+                                        pollu_Class_method = "";
+                                    } else if (!varPrefix.isEmpty()) {
+                                        // D-new: 容器传播修复 — 当污染变量传入 obj.method() 时（如 commands.add(command)），
+                                        // 同时将接收者对象 obj（如 commands）标记为污点，防止追踪中断。
+                                        // 场景：command(污点) → commands.add() 后，commands → ProcessBuilder 时需继续传播。
                                         pollutionSourceMap.putIfAbsent(varPrefix,
                                                 variableClassMap.getOrDefault(varPrefix, TAINT_UNKNOWN_TYPE));
                                         log.debug("容器传播：污点传递到接收者对象 varPrefix={}", varPrefix);
@@ -423,6 +475,13 @@ public class CPGFlowService {
                             // 中 sinkSimpleName 提取和 target 比较时因格式差异而漏匹配。
                             if (pollu_Class_method.contains("(")) {
                                 pollu_Class_method = pollu_Class_method.substring(0, pollu_Class_method.indexOf("(")).trim();
+                            }
+                            // TT-01：净化调用不进入 pollutionMethod（污点在净化处中断，不再续链）
+                            if (!pollu_Class_method.isEmpty()
+                                    && SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, pollu_Class_method)) {
+                                // 证据层：记录 sanitizer 截断事件（供多跳 SANITIZED 判定）
+                                cpgGraph.setSanitizerIntercepted(true);
+                                pollu_Class_method = "";
                             }
                             if (!pollu_Class_method.isEmpty()) {
                                 log.debug("pollutionMethod.add: {}", pollu_Class_method);
@@ -483,6 +542,10 @@ public class CPGFlowService {
                             log.debug("pollutionMethod 条目方法名清理后为空，跳过: k={}", k);
                             continue;
                         }
+                        // TT-01 防御：净化调用不得作为 Sink 续链
+                        if (SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, k)) {
+                            continue;
+                        }
 
                         if (!nextMethod.equals(kMethod)) {
                             continue;
@@ -499,6 +562,9 @@ public class CPGFlowService {
 
                         // D9 修复：优先 FQN 完全匹配；仅当 FQN 不一致时才降级到简单名匹配
                         boolean classMatch;
+                        String nextClassSimple = nextClass.contains(".")
+                                ? nextClass.substring(nextClass.lastIndexOf(".") + 1)
+                                : nextClass;
                         if (nextClass.equals(kClass)) {
                             classMatch = true;
                         } else {
@@ -513,14 +579,15 @@ public class CPGFlowService {
                                     kClassSimple += kClassSimpleList + ".";
                                 }
                             }
-                            kClassSimple = kClassSimple.substring(0, kClassSimple.length() - 1);
+                            // L5 修复：各段均含 "(" 时 kClassSimple 仍为空串，
+                            // 原 substring(0, -1) 会抛 StringIndexOutOfBoundsException
+                            if (!kClassSimple.isEmpty()) {
+                                kClassSimple = kClassSimple.substring(0, kClassSimple.length() - 1);
+                            }
                             if (kClassSimple.isEmpty()) {
                                 log.debug("kClassSimple 清理后为空，降级为方法名匹配: k={}", k);
                                 classMatch = true;  // 无类信息，方法名已匹配，视为通过
                             } else {
-                                String nextClassSimple = nextClass.contains(".")
-                                        ? nextClass.substring(nextClass.lastIndexOf(".") + 1)
-                                        : nextClass;
                                 classMatch = nextClass.equals(kClassSimple)? true : nextClassSimple.equals(kClassSimple.substring(kClassSimple.lastIndexOf(".")+1));
                                 if (classMatch) {
                                     log.debug("Sink 回退简单名匹配: kClass={} nextClass={}", kClass, nextClass);
@@ -528,20 +595,52 @@ public class CPGFlowService {
                             }
                         }
 
+                        // B3：同类内部调用（this.x()/super.x()/未解析裸名）—— kClass 为 this/super/裸类名，
+                        // 而 nextClass 与当前类简单名一致时视为命中（此前必失配，只能靠 H11 兜底）
+                        if (!classMatch && ("this".equals(kClass) || "super".equals(kClass))
+                                && className != null && className.contains(".")
+                                && className.substring(className.lastIndexOf(".") + 1).equals(nextClassSimple)) {
+                            classMatch = true;
+                            log.debug("同类内部调用命中: kClass={} 当前类={} nextClass={}", kClass, className, nextClass);
+                        }
+
                         if (classMatch) {
                             cpgGraph.setIsContinue(true);
                             collectTaintedArgIndices(cpgGraph, dataFlowRelations, k, pollutionSourceMap,
                                     pollutionMethod);
+                        } else {
+                            // B2 断因跟踪：方法名命中但类名双失配（接口→实现类 / this / 裸静态名）
+                            classNameMismatchSeen = true;
+                        }
+                    }
+
+                    // B2 类名失配软化续链：数据流证明污点实参确实流入了同名方法调用时允许续链，
+                    // 但绑定证据降为中等（incompleteTaintBinding → verdict 闸门保持，至多 CANDIDATE，
+                    // 除非 Sink 确认命中）。此前这类跳直接断链（仅靠下方 H11 兜底且不降信）。
+                    if (!Boolean.TRUE.equals(cpgGraph.getIsContinue()) && classNameMismatchSeen
+                            && !SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, nextMethod)) {
+                        collectTaintedArgIndicesFromSinkCall(cpgGraph, dataFlowRelations, nextMethod,
+                                pollutionSourceMap, pollutionMethod);
+                        if (!cpgGraph.getTaintedArgIndices().isEmpty()) {
+                            log.debug("类名失配软化续链: nextClass={} method={}（实参数据流证据充分，降信续链）",
+                                    nextClass, nextMethod);
+                            cpgGraph.setIsContinue(true);
+                            cpgGraph.setIncompleteTaintBinding(true);
+                            classNameMismatchSoftContinued = true;
                         }
                     }
                 }
 
                 // H11：pollutionMethod 类名匹配失败时，若数据流显示污点实参已流入 nextMethod 调用，仍判定可继续
-                if (!Boolean.TRUE.equals(cpgGraph.getIsContinue()) && nextMethod != null) {
+                if (!Boolean.TRUE.equals(cpgGraph.getIsContinue()) && nextMethod != null
+                        && !SanitizerInterceptionPolicy.intercepts(sanitizerRegistry, nextMethod)) {
                     if (attemptSinkReachViaTaintedArgs(dataFlowRelations, nextMethod, pollutionSourceMap,
                             pollutionMethod)) {
                         log.debug("Sink 数据流回退命中: method={}", nextMethod);
                         cpgGraph.setIsContinue(true);
+                        // B2 保守对齐：数据流回退续链的类名同样未证实，降信（闸门保持）
+                        cpgGraph.setIncompleteTaintBinding(true);
+                        sinkFallbackContinued = true;
                         collectTaintedArgIndicesFromSinkCall(cpgGraph, dataFlowRelations, nextMethod,
                                 pollutionSourceMap, pollutionMethod);
                     }
@@ -555,15 +654,131 @@ public class CPGFlowService {
             log.debug("Sink 命中但 collectTaintedArgIndices 未收集到具体参数索引，indices=[]，由调用方决定降级策略");
         }
 
+        // TT-05 修复：解析降级（类名未知 = JavaParser 解析失败 / 方法集缺失）时，
+        // 该跳的"未继续"是证据缺失而非真实不可达，标记证据不完整 → 引擎最终裁决 INCONCLUSIVE，
+        // 不再产生权威 NOT_REACHABLE 阴性。
+        if (isParseDegraded(parseResult)) {
+            cpgGraph.setIncompleteTaintBinding(true);
+            log.warn("当前跳解析降级（className={}），污点结论降级为 INCONCLUSIVE，不产生权威阴性",
+                    parseResult.getClassName());
+        }
+
+        // Phase A：本跳绑定/续链失败原因归类（供逐跳诊断与扫描级断因分布统计）
+        cpgGraph.setBindingFailCause(resolveBindingFailCause(cpgGraph, parseResult, nextMethod,
+                classNameMismatchSeen, classNameMismatchSoftContinued, sinkFallbackContinued,
+                methodsMatchedFilter, methodsTotal));
+
         log.info("Built flow graph with {} nodes and {} edges", cpgGraph.getNodeCount(), cpgGraph.getEdgeCount());
         return cpgGraph;
     }
 
+    /** TT-05：识别解析失败降级（DefaultCodeParser 解析失败时类名回落 "UnknownClass"）。 */
+    private static boolean isParseDegraded(CodeParser.ParseResult parseResult) {
+        if (parseResult == null) {
+            return true;
+        }
+        String className = parseResult.getClassName();
+        return className == null || className.trim().isEmpty() || "UnknownClass".equals(className.trim())
+                || parseResult.getMethods() == null;
+    }
+
+    /**
+     * Phase A：按优先级归类本跳绑定/续链失败原因。
+     * NONE=正常续链且绑定成功；软化续链（B2/H11）虽继续传播，仍如实报告其根因。
+     */
+    private static TaintBindingCause resolveBindingFailCause(CPGGraph cpgGraph,
+            CodeParser.ParseResult parseResult, String nextMethod,
+            boolean classNameMismatchSeen, boolean classNameMismatchSoftContinued,
+            boolean sinkFallbackContinued, int methodsMatchedFilter, int methodsTotal) {
+        boolean continued = Boolean.TRUE.equals(cpgGraph.getIsContinue());
+        if (isParseDegraded(parseResult)) {
+            return TaintBindingCause.PARSE_DEGRADED;
+        }
+        if (!continued && cpgGraph.isSanitizerIntercepted()) {
+            return TaintBindingCause.SANITIZER;
+        }
+        if (!continued && classNameMismatchSeen) {
+            return TaintBindingCause.CLASS_NAME_MISMATCH;
+        }
+        if (!continued && methodsTotal > 0 && methodsMatchedFilter == 0) {
+            return TaintBindingCause.OVERLOAD_SKIP;
+        }
+        if (!continued && nextMethod != null) {
+            return TaintBindingCause.LEXICAL_SUFFIX_MISS;
+        }
+        if (continued && classNameMismatchSoftContinued) {
+            return TaintBindingCause.CLASS_NAME_MISMATCH;
+        }
+        if (continued && sinkFallbackContinued) {
+            return TaintBindingCause.LEXICAL_SUFFIX_MISS;
+        }
+        if (continued && cpgGraph.getTaintedArgIndices().isEmpty()) {
+            return TaintBindingCause.EMPTY_INDICES;
+        }
+        return TaintBindingCause.NONE;
+    }
+
+    /** B1：统计同名方法个数（唯一时允许 方法名+参数个数 兜底匹配，消除重载歧义）。 */
+    private static int countMethodsWithName(List<CodeParser.MethodInfo> methods, String name) {
+        int count = 0;
+        for (CodeParser.MethodInfo m : methods) {
+            if (name != null && name.equals(m.getName())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * TT-01：剔除净化调用的实参直连边。
+     * DefaultCodeParser 为 `Type x = f(a)` 生成两类关系：a→[method]f()（真实流入）与 a→x（直连，
+     * 对未知方法的过近似）。若 a 实际流入的是净化调用，直连边会让污点绕过净化直达 x，
+     * 因此按 (line, source, argIndex) 对齐剔除对应直连边。
+     */
+    private static List<CodeParser.DataFlowRelation> removeSanitizerBypassEdges(
+            List<CodeParser.DataFlowRelation> relations, TaintSanitizerRegistry registry) {
+        Set<String> sanitizedArgKeys = new HashSet<String>();
+        for (CodeParser.DataFlowRelation relation : relations) {
+            String target = relation.getTargetVariable() != null ? relation.getTargetVariable().trim() : "";
+            if (!target.startsWith("[method]")) {
+                continue;
+            }
+            String key = target.replace("[method]", "");
+            int paren = key.indexOf('(');
+            if (paren >= 0) {
+                key = key.substring(0, paren).trim();
+            }
+            if (!SanitizerInterceptionPolicy.intercepts(registry, key)) {
+                continue;
+            }
+            String source = relation.getSourceVariable() != null
+                    ? relation.getSourceVariable().trim().replace("[method]", "") : "";
+            sanitizedArgKeys.add(relation.getLine() + "|" + source + "|" + relation.getArgIndex());
+        }
+        if (sanitizedArgKeys.isEmpty()) {
+            return relations;
+        }
+        List<CodeParser.DataFlowRelation> filtered = new ArrayList<CodeParser.DataFlowRelation>(relations.size());
+        for (CodeParser.DataFlowRelation relation : relations) {
+            String target = relation.getTargetVariable() != null ? relation.getTargetVariable().trim() : "";
+            boolean bypassEdge = !target.startsWith("[method]");
+            String source = relation.getSourceVariable() != null
+                    ? relation.getSourceVariable().trim().replace("[method]", "") : "";
+            String edgeKey = relation.getLine() + "|" + source + "|" + relation.getArgIndex();
+            if (bypassEdge && sanitizedArgKeys.contains(edgeKey)) {
+                continue;
+            }
+            filtered.add(relation);
+        }
+        return filtered;
+    }
+
     /**
      * Neo4j logicalId 与解析器 JNI 前缀可能不一致（含返回类型描述符等），多级匹配避免整跳被 skip。
+     * B1：前缀均未命中时，若同名方法唯一且参数个数一致，按 方法名+arity 兜底（消除描述符漂移）。
      */
     private boolean matchesMethodFilter(String methodNameString, String jniSignature, String className,
-            String methodName) {
+            String methodName, int paramCount, boolean uniqueNameFallback) {
         if (methodNameString == null || methodNameString.isEmpty()) {
             return true;
         }
@@ -574,7 +789,61 @@ public class CPGFlowService {
             return true;
         }
         String prefix = className + "." + methodName + "(";
-        return methodNameString.startsWith(prefix);
+        if (methodNameString.startsWith(prefix)) {
+            return true;
+        }
+        if (!uniqueNameFallback) {
+            return false;
+        }
+        Integer wantedArity = descriptorArity(methodNameString);
+        return wantedArity != null && wantedArity.intValue() == paramCount
+                && methodName.equals(descriptorMethodName(methodNameString));
+    }
+
+    /** 从 logicalId（如 com.x.Foo.bar(Ljava/lang/String;I)V）解析参数个数；无描述符返回 null。 */
+    static Integer descriptorArity(String logicalId) {
+        if (logicalId == null) {
+            return null;
+        }
+        int open = logicalId.indexOf('(');
+        if (open < 0) {
+            return null;
+        }
+        int count = 0;
+        boolean inRefType = false;
+        for (int i = open + 1; i < logicalId.length(); i++) {
+            char c = logicalId.charAt(i);
+            if (c == ')') {
+                break;
+            }
+            if (inRefType) {
+                if (c == ';') {
+                    inRefType = false;
+                }
+                continue;
+            }
+            if (c == 'L') {
+                inRefType = true;
+                count++;
+            } else if (c == '[') {
+                // 数组前缀挂在下一个类型上，不单独计数
+                continue;
+            } else {
+                count++;
+            }
+        }
+        return Integer.valueOf(count);
+    }
+
+    /** 从 logicalId 提取方法名（最后一个 '.' 到 '(' 之间）；无描述符时取最后一段。 */
+    static String descriptorMethodName(String logicalId) {
+        if (logicalId == null) {
+            return null;
+        }
+        int open = logicalId.indexOf('(');
+        String base = open > 0 ? logicalId.substring(0, open) : logicalId;
+        int dot = base.lastIndexOf('.');
+        return dot >= 0 ? base.substring(dot + 1) : base;
     }
 
     /**
@@ -584,12 +853,16 @@ public class CPGFlowService {
             String nextMethod, HashMap<String, String> pollutionSourceMap, Set<String> pollutionMethod) {
         String sinkSuffix = "." + nextMethod + "(";
         String sinkSuffixNoP = "." + nextMethod;
+        String barePrefix = nextMethod + "(";
         for (CodeParser.DataFlowRelation relation : dataFlowRelations) {
             if (relation.getArgIndex() < 0) {
                 continue;
             }
             String target = relation.getTargetVariable().trim().replace("[method]", "");
-            if (!target.contains(sinkSuffix) && !target.endsWith(sinkSuffixNoP)) {
+            boolean matched = target.contains(sinkSuffix) || target.endsWith(sinkSuffixNoP)
+                    // 同类裸调用 target 无类前缀无点号（如 "doPost()"），补齐第三种形态
+                    || (target.indexOf('.') < 0 && target.startsWith(barePrefix));
+            if (!matched) {
                 continue;
             }
             if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod)) {
@@ -650,8 +923,7 @@ public class CPGFlowService {
                 continue;
             }
             String target = relation.getTargetVariable().trim().replace("[method]", "");
-            // H1 精确匹配：target 必须包含 ".methodName(" 或以方法名结尾（无括号格式兼容）
-            if (!target.contains(sinkSuffix) && !target.endsWith(sinkSuffixNoP)) {
+            if (!matchesSinkCallTarget(target, sinkSimpleName, sinkSuffix, sinkSuffixNoP)) {
                 continue;
             }
             if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod)) {
@@ -660,6 +932,8 @@ public class CPGFlowService {
                 String varName = source.contains(" ") ? source.substring(source.indexOf(" ") + 1) : source;
                 if (collectedIndices.add(idx)) {
                     cpgGraph.getTaintedArgVarNames().put(idx, varName);
+                    // B5：携带实参类型（未知为 "<unknown>"），供下一跳弱绑定做类型校验
+                    cpgGraph.getTaintedArgVarTypes().put(idx, pollutionSourceMap.get(varName));
                     log.debug("Sink {} 第 {} 号参数被污染（来源变量={}）", sinkSimpleName, idx, varName);
                 }
             }
@@ -672,7 +946,7 @@ public class CPGFlowService {
             log.debug("Sink {} 精确参数索引未命中，使用降级模式", sinkSimpleName);
             for (CodeParser.DataFlowRelation relation : dataFlowRelations) {
                 String target = relation.getTargetVariable().trim().replace("[method]", "");
-                if (!target.contains(sinkSuffix) && !target.endsWith(sinkSuffixNoP)) {
+                if (!matchesSinkCallTarget(target, sinkSimpleName, sinkSuffix, sinkSuffixNoP)) {
                     continue;
                 }
                 if (isRelationSourceTainted(relation, pollutionSourceMap, pollutionMethod)) {
@@ -681,6 +955,8 @@ public class CPGFlowService {
                     String varName = source.contains(" ") ? source.substring(source.indexOf(" ") + 1) : source;
                     if (collectedIndices.add(idx)) {
                         cpgGraph.getTaintedArgVarNames().put(idx, varName);
+                        // B5：携带实参类型（未知为 "<unknown>"），供下一跳弱绑定做类型校验
+                        cpgGraph.getTaintedArgVarTypes().put(idx, pollutionSourceMap.get(varName));
                         log.debug("Sink {} 降级模式：第 {} 号参数被污染（来源变量={}）", sinkSimpleName, idx, varName);
                     }
                 }
@@ -690,6 +966,20 @@ public class CPGFlowService {
         // 将 Set 结果同步回 cpgGraph（保持 List 接口不变）
         cpgGraph.getTaintedArgIndices().clear();
         cpgGraph.getTaintedArgIndices().addAll(collectedIndices);
+    }
+
+    /**
+     * arg→method 关系 target 与 sink 调用的匹配。
+     * 三种合法形态：".name("（类前缀带参）、".name"（无括号残留）、以及
+     * "name("（同类裸调用 —— arg 关系 target 无类前缀无点号，如 "doPost()"；
+     * 此前仅匹配带点后缀导致裸调用实参索引永不收集，EMPTY_INDICES 主因）。
+     */
+    private static boolean matchesSinkCallTarget(String target, String sinkSimpleName,
+            String sinkSuffix, String sinkSuffixNoP) {
+        if (target.contains(sinkSuffix) || target.endsWith(sinkSuffixNoP)) {
+            return true;
+        }
+        return target.indexOf('.') < 0 && target.startsWith(sinkSimpleName + "(");
     }
 
     /**
@@ -735,8 +1025,9 @@ public class CPGFlowService {
             Set<Integer> incomingTaintedParamIndices, TaintHopOptions hopOptions) {
         CPGGraph cpgGraph = buildFlowGraphFromDataFlow(parseResult, projectId, fullCode, methodNameString,
                 nextEntryName, incomingTaintedParamIndices, hopOptions);
-        //cpgNeo4jService.saveCPGToNeo4j(cpgGraph, projectId);
-        log.info("Flow graph saved to Neo4j for project {}", projectId);
+        // TT-12 修复：扫描主链路不再把逐跳数据流图写入 Neo4j（污点结论落 MySQL/finding_evidence），
+        // 日志不得再谎称 "saved to Neo4j"。
+        log.debug("Flow graph built for project {} (Neo4j persistence disabled)", projectId);
         return cpgGraph;
     }
 

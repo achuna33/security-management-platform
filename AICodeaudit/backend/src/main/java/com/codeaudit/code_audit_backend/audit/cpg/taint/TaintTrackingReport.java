@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Structured taint outcomes while preserving the legacy Boolean projection. */
@@ -12,15 +13,27 @@ public final class TaintTrackingReport {
     private final Map<String, Boolean> legacyVerdicts;
     private final Map<String, FindingVerdict> verdicts;
     private final Map<String, String> reasons;
+    private final Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries;
     private final String globalDegradationReason;
 
     public TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
                                Map<String, FindingVerdict> verdicts,
                                Map<String, String> reasons,
                                String globalDegradationReason) {
+        this(legacyVerdicts, verdicts, reasons,
+                Collections.<String, TaintConfidencePolicy.ChainTraceSummary>emptyMap(),
+                globalDegradationReason);
+    }
+
+    public TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
+                               Map<String, FindingVerdict> verdicts,
+                               Map<String, String> reasons,
+                               Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
+                               String globalDegradationReason) {
         this.legacyVerdicts = immutableCopy(legacyVerdicts);
         this.verdicts = immutableCopy(verdicts);
         this.reasons = immutableCopy(reasons);
+        this.traceSummaries = immutableCopy(traceSummaries);
         this.globalDegradationReason = globalDegradationReason;
     }
 
@@ -48,17 +61,64 @@ public final class TaintTrackingReport {
         return legacyVerdicts;
     }
 
+    /** Phase A：按 vulnKey 聚合的链轨迹统计（含绑定断因分布），供扫描级汇总日志。 */
+    public Map<String, TaintConfidencePolicy.ChainTraceSummary> getTraceSummaries() {
+        return traceSummaries;
+    }
+
     public String getGlobalDegradationReason() {
         return globalDegradationReason;
     }
 
     public FindingVerdict lookupVerdict(Long ruleId, String findingKey) {
-        return lookup(verdicts, ruleId, findingKey);
+        return lookup(verdicts, ruleId, Collections.singletonList(findingKey));
+    }
+
+    public FindingVerdict lookupVerdict(Long ruleId, List<String> findingKeys) {
+        return lookup(verdicts, ruleId, findingKeys);
     }
 
     public String lookupReason(Long ruleId, String findingKey) {
-        String reason = lookup(reasons, ruleId, findingKey);
+        return lookupReason(ruleId, Collections.singletonList(findingKey));
+    }
+
+    public String lookupReason(Long ruleId, List<String> findingKeys) {
+        String reason = lookup(reasons, ruleId, findingKeys);
         return reason != null ? reason : globalDegradationReason;
+    }
+
+    /**
+     * 查询该漏洞（ruleId + findingKey）的可信度（0..1）。
+     * 无轨迹（降级报告、legacy 报告、非污点路径）返回 null，调用方沿用静态映射。
+     */
+    public Double lookupConfidence(Long ruleId, String findingKey) {
+        return lookupConfidence(ruleId, Collections.singletonList(findingKey));
+    }
+
+    /** 多候选键版本：按列表顺序尝试（file 键在前、引擎记录的 className 键兜底），首个命中生效。 */
+    public Double lookupConfidence(Long ruleId, List<String> findingKeys) {
+        TaintConfidencePolicy.ChainTraceSummary summary = lookup(traceSummaries, ruleId, findingKeys);
+        return TaintConfidencePolicy.resolveConfidence(summary);
+    }
+
+    /**
+     * 查询该漏洞的评分分解（base/ratio/confirmed 等因子），随 confidence 一起落库到证据 JSON。
+     * 无轨迹返回 null。
+     */
+    public TaintConfidencePolicy.ScoreBreakdown lookupScoreBreakdown(Long ruleId, List<String> findingKeys) {
+        TaintConfidencePolicy.ChainTraceSummary summary = lookup(traceSummaries, ruleId, findingKeys);
+        return TaintConfidencePolicy.decompose(summary);
+    }
+
+    /** 将一条链的传播轨迹并入聚合统计（线程安全，供并行链任务调用）。 */
+    public static void recordTrace(Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
+                                   ChainTrace trace) {
+        if (traceSummaries == null || trace == null) {
+            return;
+        }
+        String qualifiedKey = TaintFindingKeys.qualified(trace.getRuleId(), trace.getFindingKey());
+        traceSummaries.compute(qualifiedKey, (key, previous) ->
+                TaintConfidencePolicy.ChainTraceSummary.merge(previous, trace));
     }
 
     public static void record(Map<String, Boolean> legacyVerdicts,
@@ -110,15 +170,23 @@ public final class TaintTrackingReport {
         return verdict == FindingVerdict.NOT_REACHABLE ? 1 : 0;
     }
 
-    private static <T> T lookup(Map<String, T> values, Long ruleId, String findingKey) {
-        if (values == null || values.isEmpty()) {
+    private static <T> T lookup(Map<String, T> values, Long ruleId, List<String> findingKeys) {
+        if (values == null || values.isEmpty() || findingKeys == null) {
             return null;
         }
-        String qualifiedKey = TaintFindingKeys.qualified(ruleId, findingKey);
-        if (values.containsKey(qualifiedKey)) {
-            return values.get(qualifiedKey);
+        for (String findingKey : findingKeys) {
+            if (findingKey == null) {
+                continue;
+            }
+            String qualifiedKey = TaintFindingKeys.qualified(ruleId, findingKey);
+            if (values.containsKey(qualifiedKey)) {
+                return values.get(qualifiedKey);
+            }
+            if (values.containsKey(findingKey)) {
+                return values.get(findingKey);
+            }
         }
-        return values.get(findingKey);
+        return null;
     }
 
     private static <K, V> Map<K, V> immutableCopy(Map<K, V> source) {

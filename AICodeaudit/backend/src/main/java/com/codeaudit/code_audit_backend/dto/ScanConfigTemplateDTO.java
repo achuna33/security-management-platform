@@ -19,7 +19,7 @@ public class ScanConfigTemplateDTO {
     private String defaultScanMode;
     private Boolean scanDependencies;
     private Boolean scanComponentVulnerabilities;
-    private Boolean includeUnhitFindingsInAiAudit;
+    private Double aiAuditConfidenceThreshold;
     private Boolean securityAgentEnabled;
     private Boolean securityAgentAutoRun;
     private String securityAgentModules;

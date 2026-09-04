@@ -53,6 +53,7 @@ type ComponentFinding = {
   aiAuditConclusion?: string;
   aiAuditResult?: string;
   findingId?: number;
+  vulnNo?: string;
   aiSuggestedStatus?: string;
 };
 
@@ -350,6 +351,20 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
   }, [data, showVulnerableOnly, ecosystemFilter]);
 
   const findingColumns: ColumnsType<ComponentFinding> = [
+    {
+      title: '漏洞编号',
+      dataIndex: 'vulnNo',
+      key: 'vulnNo',
+      width: 165,
+      render: (vulnNo?: string, record) => (
+        <Text
+          copyable={vulnNo ? { text: vulnNo } : undefined}
+          style={{ fontFamily: 'monospace', fontSize: 11 }}
+        >
+          {vulnNo || (record.findingId ? `#${record.findingId}` : '—')}
+        </Text>
+      ),
+    },
     {
       title: 'CVE / ID',
       dataIndex: 'vulnId',

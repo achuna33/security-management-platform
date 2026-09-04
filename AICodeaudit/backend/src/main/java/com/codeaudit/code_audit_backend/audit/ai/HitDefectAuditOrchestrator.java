@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
@@ -146,8 +147,9 @@ public class HitDefectAuditOrchestrator {
             return;
         }
         ProjectConfigDTO projectConfig = projectConfigService.getProjectConfigByProjectId(projectId);
-        boolean includeUnhitFindings = projectConfig != null
-                && Boolean.TRUE.equals(projectConfig.getIncludeUnhitFindingsInAiAudit());
+        // AI 审计准入阈值：默认 0.5（Web 入口基准可信度），clamp [0,1]
+        double aiAuditConfidenceThreshold = ProjectConfigServiceImpl.normalizeAiAuditThreshold(
+                projectConfig != null ? projectConfig.getAiAuditConfidenceThreshold() : null);
 
         String scene = options.getScene() != null ? options.getScene() : SCENE_DEFECT_AUDIT;
         reporter.onStart(sessionId, scene);
@@ -173,6 +175,7 @@ public class HitDefectAuditOrchestrator {
                 .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
                 .detail("force", options.isForce())
                 .detail("skipAudited", options.isSkipAudited())
+                .detail("confidenceThreshold", aiAuditConfidenceThreshold)
                 .detail("defectIds", options.getDefectIds()));
 
         reporter.onProcessing(0, 0, null, "workflow_sync");
@@ -205,7 +208,7 @@ public class HitDefectAuditOrchestrator {
         List<VulnerabilityDTO> candidates = selectCandidates(
                 all,
                 selectedIds,
-                includeUnhitFindings,
+                aiAuditConfidenceThreshold,
                 options.isSkipAudited(),
                 options.isForce());
 
@@ -1713,7 +1716,7 @@ public class HitDefectAuditOrchestrator {
 
     static List<VulnerabilityDTO> selectCandidates(List<VulnerabilityDTO> vulnerabilities,
                                                    Set<Long> selectedIds,
-                                                   boolean includeUnhitFindings,
+                                                   double confidenceThreshold,
                                                    boolean skipAudited,
                                                    boolean force) {
         Set<Long> normalizedSelectedIds = selectedIds != null ? selectedIds : Collections.emptySet();
@@ -1721,14 +1724,50 @@ public class HitDefectAuditOrchestrator {
         return vulnerabilities.stream()
                 .filter(v -> !explicitSelection
                         || (v.getId() != null && normalizedSelectedIds.contains(v.getId())))
-                // 显式指定漏洞时允许进入；批量范围由项目级 AI 审计设置控制。
+                // 显式指定漏洞时允许进入；批量范围按污点可信度阈值准入
+                // （手动勾选与 SCA 组件漏洞不受阈值限制；hit 布尔旁路已由置信度机制取代）。
                 .filter(v -> explicitSelection
                         || isScaVulnerability(v)
-                        || Boolean.TRUE.equals(v.getHit())
-                        || (includeUnhitFindings && (Boolean.FALSE.equals(v.getHit()) || isInconclusiveFinding(v))))
+                        || effectiveAuditConfidence(v) >= confidenceThreshold)
                 .filter(v -> !skipAudited || force
                         || v.getAiAuditConclusion() == null || v.getAiAuditConclusion().trim().isEmpty())
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * AI 审计准入可信度：
+     * <ul>
+     *   <li>有 confidence_score：如实使用；</li>
+     *   <li>无分数且无污染点判定（未跑污点追踪的引擎结果/历史存量）：按 0.5 兜底；</li>
+     *   <li>无分数但已有污点判定（跑过追踪但分数缺失/降级）：按 verdict 分档，
+     *       不再享受 0.5 兜底——PROVEN 0.5 / CANDIDATE 0.4 / INCONCLUSIVE 0.3 /
+     *       SANITIZED、NOT_REACHABLE 0.0。</li>
+     * </ul>
+     */
+    static double effectiveAuditConfidence(VulnerabilityDTO vuln) {
+        if (vuln == null) {
+            return 0.5D;
+        }
+        if (vuln.getConfidenceScore() != null) {
+            return vuln.getConfidenceScore().doubleValue();
+        }
+        String proofStatus = vuln.getProofStatus();
+        if (proofStatus == null || proofStatus.trim().isEmpty()) {
+            return 0.5D;
+        }
+        switch (FindingVerdict.resolve(proofStatus, null)) {
+            case PROVEN:
+                return 0.5D;
+            case CANDIDATE:
+                return 0.4D;
+            case INCONCLUSIVE:
+                return 0.3D;
+            case SANITIZED:
+            case NOT_REACHABLE:
+                return 0.0D;
+            default:
+                return 0.5D;
+        }
     }
 
     private static boolean isInconclusiveFinding(VulnerabilityDTO vuln) {
@@ -2352,6 +2391,8 @@ public class HitDefectAuditOrchestrator {
         defect.put("slink", vulnerability.getSlink());
         defect.put("callGraph", vulnerability.getCallGraph());
         defect.put("hit", vulnerability.getHit());
+        defect.put("proofStatus", vulnerability.getProofStatus());
+        defect.put("confidenceScore", vulnerability.getConfidenceScore());
         return defect;
     }
 

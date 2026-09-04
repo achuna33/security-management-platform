@@ -2196,6 +2196,20 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                               || selectedVulnerability.hit === '0'
                               || selectedVulnerability.hit === 'false'
                             }
+                          />
+                          <InfoRow
+                            tokens={tokens}
+                            label="可信度"
+                            value={(() => {
+                              const score = selectedVulnerability.confidenceScore;
+                              if (score == null || score < 0) return '暂无';
+                              const pct = Math.round(score * 100);
+                              const grade = pct >= 100 ? '污点贯通确认'
+                                : pct >= 80 ? '高'
+                                  : pct >= 50 ? '中'
+                                    : '低';
+                              return `${pct}%（${grade}）`;
+                            })()}
                             isLast
                           />
                         </div>

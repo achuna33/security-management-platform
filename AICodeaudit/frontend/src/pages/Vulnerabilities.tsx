@@ -31,6 +31,7 @@ interface VulnerabilityDTO {
   detectedTime: string;
   sourceLink: string;
   slink: string;
+  vulnNo?: string;
   aiAuditResult?: string;
   aiAuditConclusion?: string;
   hit?: boolean;
@@ -371,6 +372,20 @@ const Vulnerabilities: React.FC = () => {
 
   // 表格列定义
   const columns = [
+    {
+      title: '漏洞编号',
+      dataIndex: 'vulnNo',
+      key: 'vulnNo',
+      width: 170,
+      render: (vulnNo?: string) => (
+        <Text
+          copyable={vulnNo ? { text: vulnNo } : undefined}
+          style={{ fontFamily: 'monospace' }}
+        >
+          {vulnNo || '-'}
+        </Text>
+      ),
+    },
     {
       title: '漏洞类型',
       dataIndex: 'type',

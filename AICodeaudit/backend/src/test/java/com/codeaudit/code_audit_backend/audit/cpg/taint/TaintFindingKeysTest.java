@@ -44,4 +44,13 @@ class TaintFindingKeysTest {
         assertEquals(Boolean.TRUE,
                 TaintFindingKeys.lookup(verdicts, 10L, "app.Controller:run:12"));
     }
+
+    @Test
+    void vulnKeyRendersMissingFieldsAsEmptyString() {
+        // M3 修复：记录侧与查找侧共用该构造，缺失字段必须统一为空串（而非 "null"）
+        assertEquals("app.Foo:run:12", TaintFindingKeys.vulnKey("app.Foo", "run", Integer.valueOf(12)));
+        assertEquals("app.Foo:run:", TaintFindingKeys.vulnKey("app.Foo", "run", null));
+        assertEquals("app.Foo:run:", TaintFindingKeys.vulnKey("app.Foo", "run", ""));
+        assertEquals("::", TaintFindingKeys.vulnKey(null, null, null));
+    }
 }

@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.audit;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGParserEngine;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.ConfidenceDistributionMonitor;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintTrackingReport;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
@@ -428,11 +430,15 @@ public class SastRuleNeo4jEngine {
                     continue;
                 }
                 try {
-                    String vulnKey = DefaultEngineFindingFactory.legacyTaintLookupKey(vul);
+                    List<String> vulnKeys = DefaultEngineFindingFactory.legacyTaintLookupKeys(vul);
                     FindingVerdict verdict = taintReport != null
-                            ? taintReport.lookupVerdict(ruleId, vulnKey) : null;
+                            ? taintReport.lookupVerdict(ruleId, vulnKeys) : null;
                     String findingDegradationReason = taintReport != null
-                            ? taintReport.lookupReason(ruleId, vulnKey) : null;
+                            ? taintReport.lookupReason(ruleId, vulnKeys) : null;
+                    Double taintConfidence = taintReport != null
+                            ? taintReport.lookupConfidence(ruleId, vulnKeys) : null;
+                    TaintConfidencePolicy.ScoreBreakdown scoreBreakdown = taintReport != null
+                            ? taintReport.lookupScoreBreakdown(ruleId, vulnKeys) : null;
                     String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
                     UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
                             Long.valueOf(projectId),
@@ -444,7 +450,9 @@ public class SastRuleNeo4jEngine {
                             vul,
                             verdict,
                             findingDegradationReason != null ? findingDegradationReason : taintFailureReason,
-                            executionState.isRuleTruncated(ruleId));
+                            executionState.isRuleTruncated(ruleId),
+                            taintConfidence,
+                            scoreBreakdown);
                     if (!summary.recordFinding(finding)) {
                         continue;
                     }
@@ -505,14 +513,11 @@ public class SastRuleNeo4jEngine {
         return error.getMessage();
     }
 
-    private String taintAlgorithmVersion() {
-        try {
-            Object version = taintTrackingCoordinator.activeVersion();
-            return "neo4j-callgraph+taint-" + (version != null
-                    ? String.valueOf(version).toLowerCase(Locale.ROOT) : "unknown");
-        } catch (Exception ignored) {
-            return "neo4j-callgraph+taint-unknown";
-        }
+    public static String taintAlgorithmVersion() {
+        // 2026-09 引擎整合：V1 已删除，V2 为唯一污点引擎，算法版本不再按配置切换。
+        // 供 ScanScopeVersionService 并入分析模型版本：污点判定/可信度语义变化时，
+        // 增量/identical-replay 基线自动失效，避免克隆旧的 proofStatus/confidenceScore。
+        return "neo4j-callgraph+taint-v2";
     }
 
     private static final class RuleExecutionState {
@@ -621,6 +626,7 @@ public class SastRuleNeo4jEngine {
         private int sampledFailureCount;
         private final List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
         private final Set<String> fingerprints = new HashSet<String>();
+        private final ConfidenceDistributionMonitor confidenceMonitor = new ConfidenceDistributionMonitor();
 
         private PersistenceSummary(RuleExecutionState executionState) {
             this.executionState = executionState;
@@ -634,11 +640,15 @@ public class SastRuleNeo4jEngine {
             if (finding == null || finding.getFindingKey() == null) {
                 return false;
             }
-            if (!fingerprints.add(finding.getFindingKey())) {
+            // 跨规则碰撞修复：指纹输入为 type+证据链，两条规则若 ruleType 相同且命中
+            // 同一条链（如 MultipartFile-文件上传 与 任意文件写入检测 同命中 transferTo），
+            // 指纹会完全一致；去重键必须包含 ruleCode，否则后一条规则的被静默吞掉。
+            if (!fingerprints.add(finding.getRuleCode() + "|" + finding.getFindingKey())) {
                 deduplicatedFindingCount++;
                 return false;
             }
             findings.add(finding);
+            confidenceMonitor.record(finding.getRuleCode(), finding.getConfidenceScore());
             return true;
         }
 
@@ -661,6 +671,7 @@ public class SastRuleNeo4jEngine {
         }
 
         private void finishWarnings() {
+            logConfidenceDistribution();
             int omitted = failureCount - sampledFailureCount;
             if (omitted <= 0) {
                 return;
@@ -672,6 +683,17 @@ public class SastRuleNeo4jEngine {
                     .severity("ERROR")
                     .count(omitted)
                     .build());
+        }
+
+        /** P3 评分分布监控：按规则输出 confidence 分布，满分占比过高的规则打 WARN。 */
+        private void logConfidenceDistribution() {
+            for (String line : confidenceMonitor.buildReportLines()) {
+                if (line.contains("[ALERT]")) {
+                    log.warn("{}", line);
+                } else {
+                    log.info("{}", line);
+                }
+            }
         }
     }
 }

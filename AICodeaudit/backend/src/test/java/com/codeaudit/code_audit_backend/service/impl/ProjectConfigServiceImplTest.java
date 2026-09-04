@@ -60,7 +60,7 @@ class ProjectConfigServiceImplTest {
         when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         ProjectConfigDTO request = baseConfig(projectId);
-        request.setIncludeUnhitFindingsInAiAudit(true);
+        request.setAiAuditConfidenceThreshold(0.8D);
         request.setSecurityAgentEnabled(true);
         request.setSecurityAgentAutoRun(true);
         request.setSecurityAgentModules("AUTHZ,CONFIG");
@@ -73,8 +73,10 @@ class ProjectConfigServiceImplTest {
 
         ArgumentCaptor<ProjectConfig> captor = ArgumentCaptor.forClass(ProjectConfig.class);
         verify(projectConfigRepository).save(captor.capture());
-        assertTrue(Boolean.TRUE.equals(captor.getValue().getIncludeUnhitFindingsInAiAudit()));
-        assertTrue(Boolean.TRUE.equals(result.getIncludeUnhitFindingsInAiAudit()));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Double.valueOf(0.8D), captor.getValue().getAiAuditConfidenceThreshold());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Double.valueOf(0.8D), result.getAiAuditConfidenceThreshold());
         assertTrue(Boolean.TRUE.equals(captor.getValue().getSecurityAgentEnabled()));
         assertTrue(Boolean.TRUE.equals(result.getSecurityAgentEnabled()));
         assertTrue(Boolean.FALSE.equals(captor.getValue().getForceGitRefresh()));
@@ -97,7 +99,7 @@ class ProjectConfigServiceImplTest {
         existing.setProjectId(projectId);
         existing.setScanDependencies(true);
         existing.setScanComponentVulnerabilities(true);
-        existing.setIncludeUnhitFindingsInAiAudit(true);
+        existing.setAiAuditConfidenceThreshold(0.6D);
         existing.setSecurityAgentEnabled(true);
         existing.setSecurityAgentAutoRun(true);
         existing.setSecurityAgentModules("AUTHZ,CONFIG");
@@ -116,8 +118,11 @@ class ProjectConfigServiceImplTest {
 
         assertTrue(Boolean.TRUE.equals(existing.getScanDependencies()));
         assertTrue(Boolean.TRUE.equals(existing.getScanComponentVulnerabilities()));
-        assertTrue(Boolean.TRUE.equals(existing.getIncludeUnhitFindingsInAiAudit()));
-        assertTrue(Boolean.TRUE.equals(result.getIncludeUnhitFindingsInAiAudit()));
+        // 请求未携带阈值（null）时不重置已有配置
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Double.valueOf(0.6D), existing.getAiAuditConfidenceThreshold());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                Double.valueOf(0.6D), result.getAiAuditConfidenceThreshold());
         assertTrue(Boolean.TRUE.equals(existing.getSecurityAgentEnabled()));
         assertTrue(Boolean.FALSE.equals(existing.getForceGitRefresh()));
         assertTrue(Boolean.FALSE.equals(result.getForceGitRefresh()));
@@ -125,6 +130,15 @@ class ProjectConfigServiceImplTest {
                 "AUTHZ,CONFIG", result.getSecurityAgentModules());
         org.junit.jupiter.api.Assertions.assertEquals(
                 Double.valueOf(0.85D), result.getSecurityAgentConfidenceThreshold());
+    }
+
+    @Test
+    void aiAuditThresholdNormalizesNullAndClampsOutOfRange() {
+        // null → 0.5（Web 入口基准可信度）；越界 clamp 到 [0,1]
+        org.junit.jupiter.api.Assertions.assertEquals(0.5D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(null), 1e-9);
+        org.junit.jupiter.api.Assertions.assertEquals(0.5D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(0.5D), 1e-9);
+        org.junit.jupiter.api.Assertions.assertEquals(0D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(-1D), 1e-9);
+        org.junit.jupiter.api.Assertions.assertEquals(1D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(2D), 1e-9);
     }
 
     private ProjectConfigDTO baseConfig(Long projectId) {

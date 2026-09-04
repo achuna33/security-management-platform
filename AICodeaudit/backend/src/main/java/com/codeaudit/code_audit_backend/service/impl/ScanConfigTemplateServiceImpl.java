@@ -84,7 +84,7 @@ public class ScanConfigTemplateServiceImpl implements ScanConfigTemplateService 
         dto.setDefaultScanMode(template.getDefaultScanMode());
         dto.setScanDependencies(template.getScanComponentVulnerabilities());
         dto.setScanComponentVulnerabilities(template.getScanComponentVulnerabilities());
-        dto.setIncludeUnhitFindingsInAiAudit(template.getIncludeUnhitFindingsInAiAudit());
+        dto.setAiAuditConfidenceThreshold(template.getAiAuditConfidenceThreshold());
         dto.setSecurityAgentEnabled(template.getSecurityAgentEnabled());
         dto.setSecurityAgentAutoRun(template.getSecurityAgentAutoRun());
         dto.setSecurityAgentModules(template.getSecurityAgentModules());
@@ -120,7 +120,9 @@ public class ScanConfigTemplateServiceImpl implements ScanConfigTemplateService 
         boolean scanComponentVulnerabilities = Boolean.TRUE.equals(dto.getScanComponentVulnerabilities());
         template.setScanDependencies(scanComponentVulnerabilities);
         template.setScanComponentVulnerabilities(scanComponentVulnerabilities);
-        template.setIncludeUnhitFindingsInAiAudit(Boolean.TRUE.equals(dto.getIncludeUnhitFindingsInAiAudit()));
+        template.setAiAuditConfidenceThreshold(dto.getAiAuditConfidenceThreshold() != null
+                ? Math.max(0D, Math.min(1D, dto.getAiAuditConfidenceThreshold()))
+                : 0.5D);
         template.setSecurityAgentEnabled(Boolean.TRUE.equals(dto.getSecurityAgentEnabled()));
         template.setSecurityAgentAutoRun(dto.getSecurityAgentAutoRun() == null
                 || Boolean.TRUE.equals(dto.getSecurityAgentAutoRun()));

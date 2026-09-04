@@ -39,7 +39,7 @@ public final class V2TaintSourceInitializer {
      *
      * @param chainEntryHop true 表示 Neo4j 链上首个被分析的方法
      */
-    public static boolean applyInitialSources(
+    public static InitialSourceResult applyInitialSources(
             Map<String, String> pollutionSourceMap,
             List<CodeParser.ParameterInfo> paramList,
             CodeParser.MethodInfo method,
@@ -54,37 +54,118 @@ public final class V2TaintSourceInitializer {
                 : java.util.Collections.<String, String>emptyMap();
 
         if (chainEntryHop) {
-            return applyChainEntrySources(pollutionSourceMap, paramList, webSources, method);
-        } else {
-            CrossHopTaintState hop = crossHopState != null ? crossHopState : CrossHopTaintState.empty();
-            Set<Integer> effectiveIncoming = buildEffectiveIncomingIndices(incomingTaintedParamIndices, hop);
+            boolean assumed = applyChainEntrySources(pollutionSourceMap, paramList, webSources, method);
+            // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用
+            SourceClassifier.SourceKind sourceKind = SourceClassifier.classify(
+                    webSources, paramList, fullCode, assumed);
+            return new InitialSourceResult(assumed, false, sourceKind);
+        }
+        CrossHopTaintState hop = crossHopState != null ? crossHopState : CrossHopTaintState.empty();
+        Set<Integer> effectiveIncoming = buildEffectiveIncomingIndices(incomingTaintedParamIndices, hop);
 
-            if (effectiveIncoming != null) {
-                for (int i = 0; i < paramList.size(); i++) {
-                    if (effectiveIncoming.contains(i)) {
-                        CodeParser.ParameterInfo p = paramList.get(i);
-                        pollutionSourceMap.put(p.getName(), p.getType());
-                    }
-                }
-            }
-            for (Map.Entry<String, String> web : webSources.entrySet()) {
-                pollutionSourceMap.put(web.getKey(), web.getValue());
-            }
-            for (Map.Entry<Integer, String> binding : hop.getTaintedArgVarNames().entrySet()) {
-                int idx = binding.getKey();
-                if (idx >= 0 && idx < paramList.size()) {
-                    CodeParser.ParameterInfo p = paramList.get(idx);
-                    pollutionSourceMap.put(p.getName(), p.getType());
-                }
-            }
-            Set<String> taintedVarNameSet = new HashSet<String>(hop.getTaintedArgVarNames().values());
+        Set<Integer> indexBoundParams = new HashSet<Integer>();
+        if (effectiveIncoming != null) {
             for (int i = 0; i < paramList.size(); i++) {
-                CodeParser.ParameterInfo p = paramList.get(i);
-                if (taintedVarNameSet.contains(p.getName())) {
+                if (effectiveIncoming.contains(i)) {
+                    CodeParser.ParameterInfo p = paramList.get(i);
                     pollutionSourceMap.put(p.getName(), p.getType());
+                    indexBoundParams.add(Integer.valueOf(i));
                 }
             }
-            return false;
+        }
+        for (Map.Entry<String, String> web : webSources.entrySet()) {
+            pollutionSourceMap.put(web.getKey(), web.getValue());
+        }
+        for (Map.Entry<Integer, String> binding : hop.getTaintedArgVarNames().entrySet()) {
+            int idx = binding.getKey();
+            if (idx >= 0 && idx < paramList.size()) {
+                CodeParser.ParameterInfo p = paramList.get(idx);
+                pollutionSourceMap.put(p.getName(), p.getType());
+                indexBoundParams.add(Integer.valueOf(idx));
+            }
+        }
+        // M6 修复：变量名匹配仅作兜底 —— 调用点污染实参名与本跳形参名碰巧相同但位置不对应时，
+        // 仍标污（保召回）但标记为弱绑定（降信：incompleteTaintBinding → 不产出权威 PROVEN）
+        boolean nameMatchedOnlyBinding = false;
+        Set<String> taintedVarNameSet = new HashSet<String>(hop.getTaintedArgVarNames().values());
+        // B5：按实参类型做弱绑定校验 —— 名字撞车但类型明显不符（如 String 实参对上 int 形参）时不标污，
+        // 减少假绑定；任一侧类型未知则保持原召回行为。
+        Map<String, String> argTypeByName = new java.util.HashMap<String, String>();
+        for (Map.Entry<Integer, String> nameEntry : hop.getTaintedArgVarNames().entrySet()) {
+            String type = hop.getTaintedArgVarTypes().get(nameEntry.getKey());
+            if (type != null && !type.isEmpty()) {
+                argTypeByName.put(nameEntry.getValue(), type);
+            }
+        }
+        for (int i = 0; i < paramList.size(); i++) {
+            CodeParser.ParameterInfo p = paramList.get(i);
+            if (!taintedVarNameSet.contains(p.getName())) {
+                continue;
+            }
+            if (!nameTypeCompatible(argTypeByName.get(p.getName()), p.getType())) {
+                log.debug("弱绑定类型不符，跳过标污: param={}({}) argType={}",
+                        p.getName(), p.getType(), argTypeByName.get(p.getName()));
+                continue;
+            }
+            pollutionSourceMap.put(p.getName(), p.getType());
+            if (!indexBoundParams.contains(Integer.valueOf(i))) {
+                nameMatchedOnlyBinding = true;
+            }
+        }
+        return new InitialSourceResult(false, nameMatchedOnlyBinding, null);
+    }
+
+    /**
+     * B5：变量名弱绑定的类型兼容性检查 —— 两端类型都已知且简单名不一致时视为不兼容
+     * （如 "java.lang.String" vs "int"）；任一端未知（null/""/&lt;unknown&gt;）时放行（保持召回）。
+     */
+    static boolean nameTypeCompatible(String argType, String paramType) {
+        String arg = simpleTypeName(argType);
+        String param = simpleTypeName(paramType);
+        if (arg == null || param == null) {
+            return true;
+        }
+        return arg.equals(param);
+    }
+
+    private static String simpleTypeName(String type) {
+        if (type == null) {
+            return null;
+        }
+        String t = type.trim();
+        if (t.isEmpty() || "<unknown>".equals(t)) {
+            return null;
+        }
+        t = t.split("<")[0].trim();
+        int dot = t.lastIndexOf('.');
+        return dot >= 0 ? t.substring(dot + 1) : t;
+    }
+
+    /** 初始源装配结果：assumedSource（仅链首有意义）+ 变量名兜底弱绑定标记（M6）+ 链首入口分类。 */
+    public static final class InitialSourceResult {
+        private final boolean assumedSource;
+        private final boolean nameMatchedOnlyBinding;
+        private final SourceClassifier.SourceKind sourceKind;
+
+        InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
+                            SourceClassifier.SourceKind sourceKind) {
+            this.assumedSource = assumedSource;
+            this.nameMatchedOnlyBinding = nameMatchedOnlyBinding;
+            this.sourceKind = sourceKind;
+        }
+
+        public boolean isAssumedSource() {
+            return assumedSource;
+        }
+
+        /** true 表示有形参仅因变量名与上一跳污染实参相同而被标污（位置未对应），应降信。 */
+        public boolean isNameMatchedOnlyBinding() {
+            return nameMatchedOnlyBinding;
+        }
+
+        /** 链首入口分类（非链首跳为 null）。 */
+        public SourceClassifier.SourceKind getSourceKind() {
+            return sourceKind;
         }
     }
 

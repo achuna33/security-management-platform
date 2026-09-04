@@ -25,6 +25,16 @@ public final class DefaultSastRuleCatalog {
                     + "|java\\.nio\\.file\\.(?:Files\\.(?:readAllBytes|readString|newInputStream|newBufferedReader)"
                     + "|Paths\\.get)|org\\.springframework\\.core\\.io\\.FileSystemResource\\.<init>).*";
 
+    /**
+     * 另一历史变体：同上但末尾追加了 sendRedirect（开放重定向）。开放重定向已由独立的
+     * 「开放重定向检测」规则覆盖，该变体同样应被升级为只读 sink 的新版路径遍历规则。
+     */
+    private static final String LEGACY_PATH_TRAVERSAL_SINK_WITH_REDIRECT =
+            "(?:java\\.io\\.(?:File|FileInputStream|RandomAccessFile)\\.(?:<init>|open)"
+                    + "|java\\.nio\\.file\\.(?:Files\\.(?:readAllBytes|readString|newInputStream|newBufferedReader)"
+                    + "|Paths\\.get)|org\\.springframework\\.core\\.io\\.FileSystemResource\\.<init>"
+                    + "|javax\\.servlet\\.http\\.HttpServletResponse\\.sendRedirect).*";
+
     private static final List<Definition> DEFINITIONS = Collections.unmodifiableList(Arrays.asList(
             new Definition(
                     "SQL注入检测",
@@ -346,7 +356,7 @@ public final class DefaultSastRuleCatalog {
         String pattern = trim(rule.getPattern());
         for (Definition definition : DEFINITIONS) {
             if (definition.ruleName.equals(ruleName)
-                    && definition.legacyPattern.equals(pattern)) {
+                    && patternEquals(definition.legacyPattern, pattern)) {
                 return definition;
             }
         }
@@ -365,11 +375,34 @@ public final class DefaultSastRuleCatalog {
             return false;
         }
         if (definition == findKnownLegacyRule(rule)
-                || definition.methodSinkPattern.equals(trim(rule.getMethodSinkPattern()))) {
+                || patternEquals(definition.methodSinkPattern, trim(rule.getMethodSinkPattern()))) {
             return true;
         }
+        // 历史行的宽 sink 可能只落在 pattern 列（method_sink_pattern 为空），两列都要识别。
         return "路径遍历检测".equals(definition.ruleName)
-                && LEGACY_PATH_TRAVERSAL_SINK.equals(trim(rule.getMethodSinkPattern()));
+                && (isLegacyPathTraversalSink(trim(rule.getMethodSinkPattern()))
+                        || isLegacyPathTraversalSink(trim(rule.getPattern())));
+    }
+
+    private static boolean isLegacyPathTraversalSink(String value) {
+        return value != null && (matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK)
+                || matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK_WITH_REDIRECT));
+    }
+
+    /** 历史库行可能存的是未转义形态（java.io. 而非 java\\.io\\.），比较前按 `\\.`→`.` 归一化。 */
+    private static boolean matchesLegacySink(String candidate, String legacy) {
+        return legacy.equals(candidate) || legacy.replace("\\.", ".").equals(candidate);
+    }
+
+    /**
+     * 模式串等价比较：完全相等，或归一化 `\\.`→`.` 后相等。
+     * 历史库行可能存未转义形态；仍要求整体形状完全一致，不会误吞运营自定义规则。
+     */
+    private static boolean patternEquals(String expected, String actual) {
+        if (expected == null || actual == null) {
+            return false;
+        }
+        return expected.equals(actual) || expected.replace("\\.", ".").equals(actual);
     }
 
     public static Definition findByName(String ruleName) {

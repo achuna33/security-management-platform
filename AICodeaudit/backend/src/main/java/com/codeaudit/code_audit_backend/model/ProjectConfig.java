@@ -94,9 +94,13 @@ public class ProjectConfig {
     @Column(name = "scan_component_vulnerabilities", nullable = false)
     private Boolean scanComponentVulnerabilities = false;
 
-    /** 是否将静态污点未命中的漏洞也纳入 AI 审计；默认关闭。 */
-    @Column(name = "include_unhit_findings_in_ai_audit", nullable = false)
-    private Boolean includeUnhitFindingsInAiAudit = false;
+    /**
+     * AI 审计污点可信度准入阈值：可信度 ≥ 阈值的漏洞进入 AI 审计（手动勾选与 SCA 组件漏洞不受限）。
+     * 默认 0.5 = 确认为 Web 入口的基准可信度；无可信度数据（未跑污点/历史存量）按 0.5 参与判定。
+     * 取代原 include_unhit_findings_in_ai_audit 布尔开关（hit 旁路机制已由置信度机制取代）。
+     */
+    @Column(name = "ai_audit_confidence_threshold", nullable = false)
+    private Double aiAuditConfidenceThreshold = 0.5D;
 
     /** 是否在基础扫描完成后启用 Security Agent 子任务。 */
     @Column(name = "security_agent_enabled", nullable = false)

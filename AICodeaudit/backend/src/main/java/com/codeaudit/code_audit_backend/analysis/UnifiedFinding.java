@@ -34,4 +34,6 @@ public class UnifiedFinding {
     private Double confidenceScore;
     private String degradationReason;
     private List<EvidenceStep> evidence;
+    /** 可信度评分分解（base/ratio/confirmed 等因子），随证据 JSON 落库；非污点路径为 null。 */
+    private java.util.Map<String, Object> scoreBreakdown;
 }

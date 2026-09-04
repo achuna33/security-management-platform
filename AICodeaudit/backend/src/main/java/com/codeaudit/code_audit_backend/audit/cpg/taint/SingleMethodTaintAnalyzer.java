@@ -70,13 +70,15 @@ public final class SingleMethodTaintAnalyzer {
         boolean incomplete = false;
         Integer sinkLine = null;
         Pattern sanitizer = compile(sinkSpec.getSanitizerPattern());
+        // L1：isTainted 的 key 正则缓存（随 analyze 调用生命周期，键只增不改）
+        Map<String, Pattern> taintedKeyPatternCache = new HashMap<String, Pattern>();
 
         for (int pass = 0; pass < Math.max(2, relations.size() + 1); pass++) {
             boolean changed = false;
             for (CodeParser.DataFlowRelation relation : relations) {
                 String source = clean(relation.getSourceVariable());
                 String target = clean(relation.getTargetVariable());
-                boolean sourceTainted = isTainted(source, tainted, taintedMethods)
+                boolean sourceTainted = isTainted(source, tainted, taintedMethods, taintedKeyPatternCache)
                         && !cleanValues.contains(source);
                 boolean targetIsMethod = relation.getTargetVariable() != null
                         && relation.getTargetVariable().contains("[method]");
@@ -126,12 +128,13 @@ public final class SingleMethodTaintAnalyzer {
         }
 
         if (!sinkFound) {
-            return assumedSource
+            return Result.withFlags(assumedSource
                     ? Result.inconclusive("方法内未匹配到规则 Sink，且 Source 使用了全参数回退")
-                    : Result.notReachable("方法内未匹配到规则 Sink");
+                    : Result.notReachable("方法内未匹配到规则 Sink"), assumedSource, false);
         }
         if (dangerous.isEmpty()) {
-            return Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位");
+            return Result.withFlags(
+                    Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位"), assumedSource, incomplete);
         }
         boolean hit = false;
         for (Integer index : sinkIndices) {
@@ -141,13 +144,16 @@ public final class SingleMethodTaintAnalyzer {
             }
         }
         if (sanitizerFound && !hit) {
-            return Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine);
+            return Result.withFlags(
+                    Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine), assumedSource, false);
         }
         if (!hit) {
-            return Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine);
+            return Result.withFlags(
+                    Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine), assumedSource, false);
         }
         if (assumedSource || incomplete) {
-            return Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine);
+            return Result.withFlags(
+                    Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine), assumedSource, incomplete);
         }
         return Result.proven("Source 已到达本方法 Sink 危险参数槽位", sinkLine);
     }
@@ -181,7 +187,8 @@ public final class SingleMethodTaintAnalyzer {
 
     private static boolean isTainted(String value,
                                      Map<String, String> tainted,
-                                     Set<String> taintedMethods) {
+                                     Set<String> taintedMethods,
+                                     Map<String, Pattern> keyPatternCache) {
         if (value == null || value.isEmpty()) {
             return false;
         }
@@ -192,8 +199,15 @@ public final class SingleMethodTaintAnalyzer {
         if (tainted.containsKey(variable)) {
             return true;
         }
+        // L1 修复：key 正则按 key 预编译缓存（tainted 键只增不改，缓存全程有效），
+        // 不再每次调用 String.matches 重复编译
         for (String key : tainted.keySet()) {
-            if (value.matches(".*\\b" + Pattern.quote(key) + "\\b.*")) {
+            Pattern pattern = keyPatternCache.get(key);
+            if (pattern == null) {
+                pattern = Pattern.compile(".*\\b" + Pattern.quote(key) + "\\b.*");
+                keyPatternCache.put(key, pattern);
+            }
+            if (pattern.matcher(value).matches()) {
                 return true;
             }
         }
@@ -333,8 +347,10 @@ public final class SingleMethodTaintAnalyzer {
         if (variable.isEmpty() || block == null || block.isEmpty()) {
             return false;
         }
+        // L2 修复：前后否定环视排除 == / != / <= / >= / => 等比较或箭头写法，
+        // 只匹配真正的赋值（方向保守，原为把 a == b; 误当赋值）
         Pattern assignment = Pattern.compile("(?:[A-Za-z_$][A-Za-z0-9_$.<>?]*\\s+)?"
-                + Pattern.quote(variable) + "\\s*=\\s*(.+?);$");
+                + Pattern.quote(variable) + "\\s*(?<![=!<>])=(?![=>])\\s*(.+?);$");
         String[] lines = block.split("\\r?\\n");
         int baseLine = Math.max(1, method.getStartLine());
         String latest = null;
@@ -357,11 +373,15 @@ public final class SingleMethodTaintAnalyzer {
         return sanitizer != null && sanitizer.matcher(latest).find();
     }
 
+    private static final Pattern STRING_LITERAL = Pattern.compile("\"(?:\\\\.|[^\"])*\"");
+    private static final Pattern CHAR_LITERAL = Pattern.compile("'(?:\\\\.|[^'])'");
+    private static final Pattern NUMERIC_LITERAL = Pattern.compile("[-+]?\\d+(?:\\.\\d+)?[fFdDlL]?");
+
     private static boolean isLiteralOrConstant(String expression) {
         String value = expression != null ? expression.trim() : "";
-        return value.matches("\"(?:\\\\.|[^\"])*\"")
-                || value.matches("'(?:\\\\.|[^'])'")
-                || value.matches("[-+]?\\d+(?:\\.\\d+)?[fFdDlL]?")
+        return STRING_LITERAL.matcher(value).matches()
+                || CHAR_LITERAL.matcher(value).matches()
+                || NUMERIC_LITERAL.matcher(value).matches()
                 || "true".equals(value)
                 || "false".equals(value)
                 || "null".equals(value);
@@ -371,11 +391,28 @@ public final class SingleMethodTaintAnalyzer {
         private final FindingVerdict verdict;
         private final String reason;
         private final Integer sinkLine;
+        /** M5 修复：透出 Source 是否为全参数回退（ASSUMED），供可信度基础分判定。 */
+        private final boolean assumedSource;
+        /** M5 修复：透出 Sink 参数绑定是否不完整（receiver 污染但规则未声明 receiver 危险位等）。 */
+        private final boolean incompleteBinding;
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine) {
+            this(verdict, reason, sinkLine, false, false);
+        }
+
+        private Result(FindingVerdict verdict, String reason, Integer sinkLine,
+                       boolean assumedSource, boolean incompleteBinding) {
             this.verdict = verdict;
             this.reason = reason;
             this.sinkLine = sinkLine;
+            this.assumedSource = assumedSource;
+            this.incompleteBinding = incompleteBinding;
+        }
+
+        /** 保留判定/原因/行号，附加 Source/Sink 绑定标志。 */
+        private static Result withFlags(Result result, boolean assumedSource, boolean incompleteBinding) {
+            return new Result(result.verdict, result.reason, result.sinkLine,
+                    assumedSource, incompleteBinding);
         }
 
         public static Result proven(String reason) { return proven(reason, null); }
@@ -397,5 +434,7 @@ public final class SingleMethodTaintAnalyzer {
         public FindingVerdict getVerdict() { return verdict; }
         public String getReason() { return reason; }
         public Integer getSinkLine() { return sinkLine; }
+        public boolean isAssumedSource() { return assumedSource; }
+        public boolean isIncompleteBinding() { return incompleteBinding; }
     }
 }

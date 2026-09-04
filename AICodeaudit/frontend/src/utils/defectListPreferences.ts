@@ -3,6 +3,7 @@
  */
 
 export type DefectColumnKey =
+  | 'vulnNo'
   | 'ruleType'
   | 'file'
   | 'name'
@@ -28,6 +29,7 @@ export type DefectQuickFilterKey =
   | 'suggestion-mismatch';
 
 export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string }> = [
+  { key: 'vulnNo', label: '漏洞编号' },
   { key: 'ruleType', label: '漏洞类型' },
   { key: 'file', label: '文件' },
   { key: 'name', label: '漏洞名称' },

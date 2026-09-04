@@ -65,7 +65,7 @@ class V2TaintSourceInitializerTest {
                 "public void run(String userInput, String configToken) { }",
                 null,
                 CrossHopTaintState.empty(),
-                true);
+                true).isAssumedSource();
 
         assertTrue(assumed);
         assertTrue(map.containsKey("userInput"));
@@ -93,12 +93,71 @@ class V2TaintSourceInitializerTest {
                 code,
                 null,
                 CrossHopTaintState.empty(),
-                true);
+                true).isAssumedSource();
 
         assertFalse(assumed);
         assertTrue(map.containsKey("request"));
         assertFalse(map.containsKey("configToken"));
         assertFalse(map.containsKey("userId"));
+    }
+
+    @Test
+    void nonEntryHop_nameOnlyBindingIsFlaggedForDemotion() {
+        // M6 修复：形参仅因与上一跳污染实参同名（位置不对应）被标污时，必须标记弱绑定
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo token = param("token", "String");
+        CodeParser.ParameterInfo userId = param("userId", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("execute");
+
+        CrossHopTaintState state = CrossHopTaintState.builder()
+                .taintedParamIndices(new LinkedHashSet<Integer>(Arrays.asList(0)))
+                .taintedArgVarNames(new LinkedHashMap<Integer, String>() {{
+                    put(0, "userId");
+                }})
+                .build();
+
+        V2TaintSourceInitializer.InitialSourceResult result = V2TaintSourceInitializer.applyInitialSources(
+                map,
+                Arrays.asList(token, userId),
+                method,
+                "public void execute(String token, String userId) { }",
+                state.getTaintedParamIndices(),
+                state,
+                false);
+
+        assertTrue(map.containsKey("token"), "索引映射仍为准：arg0 → 形参 token");
+        assertTrue(map.containsKey("userId"), "变量名兜底仍标污（保召回）");
+        assertTrue(result.isNameMatchedOnlyBinding(), "仅变量名命中的绑定必须标记降信");
+        assertFalse(result.isAssumedSource());
+    }
+
+    @Test
+    void nonEntryHop_indexAlignedBindingIsNotFlagged() {
+        // 索引映射已覆盖同名形参时，不算弱绑定
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo userId = param("userId", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("find");
+
+        CrossHopTaintState state = CrossHopTaintState.builder()
+                .taintedParamIndices(new LinkedHashSet<Integer>(Arrays.asList(0)))
+                .taintedArgVarNames(new LinkedHashMap<Integer, String>() {{
+                    put(0, "userId");
+                }})
+                .build();
+
+        V2TaintSourceInitializer.InitialSourceResult result = V2TaintSourceInitializer.applyInitialSources(
+                map,
+                java.util.Collections.singletonList(userId),
+                method,
+                "public void find(String userId) { }",
+                state.getTaintedParamIndices(),
+                state,
+                false);
+
+        assertTrue(map.containsKey("userId"));
+        assertFalse(result.isNameMatchedOnlyBinding(), "索引与名称一致时不应标记弱绑定");
     }
 
     private static CodeParser.ParameterInfo param(String name, String type) {

@@ -713,7 +713,10 @@ public class DefaultCodeParser implements CodeParser {
                             // 与嵌套构造函数的处理保持一致：arg → [method].<init> → varDisplay，
                             // 使污点追踪能识别"commands 进入 ProcessBuilder.<init>"这条关系。
                             String constructorInitTarget = "[method]" + constructorType.trim() + ".<init>";
-                            for (com.github.javaparser.ast.expr.Expression argExpr : objectCreationExpr.getArguments()) {
+                            List<com.github.javaparser.ast.expr.Expression> constructorArgs =
+                                    objectCreationExpr.getArguments();
+                            for (int argIdx = 0; argIdx < constructorArgs.size(); argIdx++) {
+                                com.github.javaparser.ast.expr.Expression argExpr = constructorArgs.get(argIdx);
                                 if (argExpr.isNameExpr()) {
                                     String sourceVar = argExpr.asNameExpr().getNameAsString();
                                     // 检查源变量是否在映射中，如果在则显示类型
@@ -722,6 +725,7 @@ public class DefaultCodeParser implements CodeParser {
                                     relation.setSourceVariable(sourceDisplay);
                                     relation.setTargetVariable(constructorInitTarget);
                                     relation.setLine(line);
+                                    relation.setArgIndex(argIdx);  // 构造器参数索引（修复 File 包装漏报）
                                     dataFlowRelations.add(relation);
                                 } else if (argExpr.isMethodCallExpr()) {
                                     com.github.javaparser.ast.expr.MethodCallExpr nestedMethodCall = argExpr.asMethodCallExpr();
@@ -731,6 +735,7 @@ public class DefaultCodeParser implements CodeParser {
                                     relation.setSourceVariable(nestedMethodWithClass);
                                     relation.setTargetVariable(constructorInitTarget);
                                     relation.setLine(line);
+                                    relation.setArgIndex(argIdx);
                                     dataFlowRelations.add(relation);
                                     // D-new4: 传递闭包修复 — 提取嵌套方法调用中所有叶子变量，直接连接到构造函数。
                                     // 例：new ProcessBuilder(Arrays.asList(command.split(" "))) 中
@@ -742,6 +747,7 @@ public class DefaultCodeParser implements CodeParser {
                                         leafRelation.setSourceVariable(leafDisplay);
                                         leafRelation.setTargetVariable(constructorInitTarget);
                                         leafRelation.setLine(line);
+                                        leafRelation.setArgIndex(argIdx);
                                         dataFlowRelations.add(leafRelation);
                                     }
                                 } else if (argExpr.isObjectCreationExpr()) {
@@ -764,7 +770,10 @@ public class DefaultCodeParser implements CodeParser {
                                     dataFlowRelations.add(nestedConstructorRelation);
                                     
                                     // 递归处理嵌套对象创建表达式的参数
-                                    for (com.github.javaparser.ast.expr.Expression nestedArgExpr : nestedObjectCreation.getArguments()) {
+                                    List<com.github.javaparser.ast.expr.Expression> nestedArgs =
+                                            nestedObjectCreation.getArguments();
+                                    for (int nestedArgIdx = 0; nestedArgIdx < nestedArgs.size(); nestedArgIdx++) {
+                                        com.github.javaparser.ast.expr.Expression nestedArgExpr = nestedArgs.get(nestedArgIdx);
                                         if (nestedArgExpr.isNameExpr()) {
                                             String sourceVar = nestedArgExpr.asNameExpr().getNameAsString();
                                             String sourceDisplay = variableTypes.containsKey(sourceVar) ? variableTypes.get(sourceVar) + " " + sourceVar : sourceVar;
@@ -772,6 +781,7 @@ public class DefaultCodeParser implements CodeParser {
                                             relation.setSourceVariable(sourceDisplay);
                                             relation.setTargetVariable("[method]" + nestedConstructorType + ".<init>");
                                             relation.setLine(line);
+                                            relation.setArgIndex(nestedArgIdx);
                                             dataFlowRelations.add(relation);
                                         } else if (nestedArgExpr.isMethodCallExpr()) {
                                             com.github.javaparser.ast.expr.MethodCallExpr nestedMethodCall = nestedArgExpr.asMethodCallExpr();
@@ -781,6 +791,7 @@ public class DefaultCodeParser implements CodeParser {
                                             relation.setSourceVariable(nestedMethodWithClass);
                                             relation.setTargetVariable("[method]" + nestedConstructorType + ".<init>");
                                             relation.setLine(line);
+                                            relation.setArgIndex(nestedArgIdx);
                                             dataFlowRelations.add(relation);
                                         } else {
                                             List<String> sourceVars = extractVariablesFromExpression(nestedArgExpr);
@@ -790,6 +801,7 @@ public class DefaultCodeParser implements CodeParser {
                                                 relation.setSourceVariable(sourceDisplay);
                                                 relation.setTargetVariable("[method]" + nestedConstructorType + ".<init>");
                                                 relation.setLine(line);
+                                                relation.setArgIndex(nestedArgIdx);
                                                 dataFlowRelations.add(relation);
                                             }
                                         }
@@ -803,6 +815,7 @@ public class DefaultCodeParser implements CodeParser {
                                         relation.setSourceVariable(sourceDisplay);
                                         relation.setTargetVariable(constructorInitTarget);
                                         relation.setLine(line);
+                                        relation.setArgIndex(argIdx);
                                         dataFlowRelations.add(relation);
                                     }
                                 }
@@ -1219,9 +1232,13 @@ public class DefaultCodeParser implements CodeParser {
         // D-I 修复：无论是否有赋值目标（targetVar），都统一剥去 methodWithClass 的类型前缀，
         // 确保 arg→method 关系的 target 格式为 [method]varName.method()，而非
         // [method]TypeName varName.method()（void sink 漏报的根因）。
+        // TT-06 加固：用 lastIndexOf 而非 split(" ",2) —— 泛型类型本身含空格
+        // （如 "Map<String, String> m"）时 split 会剥错段；变量名/方法名不含空格，
+        // 取最后一个空格之后的内容恒为 "varName.method()"。
         if (methodWithClass.endsWith("()") && !methodWithClass.startsWith("[method]")) {
-            String stripped = methodWithClass.contains(" ")
-                    ? methodWithClass.split(" ", 2)[1]   // 剥去 "Type " 前缀，保留 varName.method()
+            int lastSpace = methodWithClass.lastIndexOf(' ');
+            String stripped = lastSpace >= 0
+                    ? methodWithClass.substring(lastSpace + 1)
                     : methodWithClass;
             methodWithClass = "[method]" + stripped;
         }

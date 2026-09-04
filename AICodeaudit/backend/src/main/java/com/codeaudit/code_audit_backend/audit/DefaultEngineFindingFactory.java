@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import org.springframework.util.StringUtils;
 
@@ -52,6 +53,42 @@ public final class DefaultEngineFindingFactory {
                                                    FindingVerdict taintVerdict,
                                                    String taintFailureReason,
                                                    boolean queryTruncated) {
+        return createWithVerdict(projectId, auditTaskId, engine, algorithmVersion, rule, resolvedSinkPattern,
+                row, taintVerdict, taintFailureReason, queryTruncated, null);
+    }
+
+    public static UnifiedFinding createWithVerdict(Long projectId,
+                                                   Long auditTaskId,
+                                                   String engine,
+                                                   String algorithmVersion,
+                                                   SastRule rule,
+                                                   String resolvedSinkPattern,
+                                                   Map<String, Object> row,
+                                                   FindingVerdict taintVerdict,
+                                                   String taintFailureReason,
+                                                   boolean queryTruncated,
+                                                   Double taintConfidence) {
+        return createWithVerdict(projectId, auditTaskId, engine, algorithmVersion, rule, resolvedSinkPattern,
+                row, taintVerdict, taintFailureReason, queryTruncated, taintConfidence, null);
+    }
+
+    /**
+     * @param taintConfidence 污点引擎按链路占比计算的可信度（0..1）；null 时沿用判定枚举的静态映射
+     * @param scoreBreakdown  可信度评分分解（base/ratio/confirmed），随证据 JSON 落库；可为 null
+     */
+    public static UnifiedFinding createWithVerdict(Long projectId,
+                                                   Long auditTaskId,
+                                                   String engine,
+                                                   String algorithmVersion,
+                                                   SastRule rule,
+                                                   String resolvedSinkPattern,
+                                                   Map<String, Object> row,
+                                                   FindingVerdict taintVerdict,
+                                                   String taintFailureReason,
+                                                   boolean queryTruncated,
+                                                   Double taintConfidence,
+                                                   com.codeaudit.code_audit_backend.audit.cpg.taint
+                                                           .TaintConfidencePolicy.ScoreBreakdown scoreBreakdown) {
         List<PathNode> path = readPath(row);
         if (path.isEmpty()) {
             throw new IllegalArgumentException("调用链未包含可解析的方法节点");
@@ -99,8 +136,9 @@ public final class DefaultEngineFindingFactory {
                 .line(primaryLocation.line)
                 .methodName(primaryLocation.methodName)
                 .proofStatus(verdict)
-                .confidenceScore(confidence(verdict))
+                .confidenceScore(taintConfidence != null ? taintConfidence : confidence(verdict))
                 .degradationReason(degradationReason)
+                .scoreBreakdown(scoreBreakdown != null ? scoreBreakdown.toMap() : null)
                 .evidence(evidence)
                 .build();
         finding.setFindingKey(UnifiedFindingFingerprint.compute(finding));
@@ -117,13 +155,31 @@ public final class DefaultEngineFindingFactory {
     }
 
     static String legacyTaintLookupKey(Map<String, Object> row) {
+        List<String> keys = legacyTaintLookupKeys(row);
+        return keys.isEmpty() ? null : keys.get(0);
+    }
+
+    /**
+     * 落库查表的候选键：首键沿用历史口径 file:方法:行号；节点同时带 className 属性且与 file
+     * 不同时，追加引擎实际记录用的 类名:方法:行号，避免两类键不一致导致判定/可信度查空。
+     */
+    static List<String> legacyTaintLookupKeys(Map<String, Object> row) {
         List<PathNode> path = readPath(row);
         if (path.isEmpty()) {
-            return null;
+            return Collections.emptyList();
         }
         PathNode root = path.get(0);
-        return String.valueOf(root.file) + ":" + String.valueOf(root.methodName) + ":"
-                + (root.line != null ? root.line : "null");
+        List<String> keys = new ArrayList<String>();
+        keys.add(taintLookupKey(root.file, root));
+        if (StringUtils.hasText(root.className) && !root.className.equals(root.file)) {
+            keys.add(taintLookupKey(root.className, root));
+        }
+        return keys;
+    }
+
+    private static String taintLookupKey(String location, PathNode root) {
+        // M3 修复：与引擎记录侧共用 TaintFindingKeys.vulnKey，缺失字段统一渲染为空串
+        return TaintFindingKeys.vulnKey(location, root.methodName, root.line);
     }
 
     private static FindingVerdict resolveVerdict(Boolean taintHit,
@@ -307,15 +363,16 @@ public final class DefaultEngineFindingFactory {
             }
             Map<?, ?> properties = (Map<?, ?>) propertiesObject;
             String file = text(properties.get("file"));
+            String className = text(properties.get("className"));
             if (!StringUtils.hasText(file)) {
-                file = text(properties.get("className"));
+                file = className;
             }
             String methodName = text(properties.get("name"));
             String logicalId = text(properties.get("logicalId"));
             if (!StringUtils.hasText(logicalId)) {
                 logicalId = text(properties.get("id"));
             }
-            path.add(new PathNode(file, integer(properties.get("line")), methodName, logicalId));
+            path.add(new PathNode(file, integer(properties.get("line")), methodName, logicalId, className));
         }
         return path;
     }
@@ -370,12 +427,18 @@ public final class DefaultEngineFindingFactory {
         private final Integer line;
         private final String methodName;
         private final String logicalId;
+        private final String className;
 
         private PathNode(String file, Integer line, String methodName, String logicalId) {
+            this(file, line, methodName, logicalId, null);
+        }
+
+        private PathNode(String file, Integer line, String methodName, String logicalId, String className) {
             this.file = file;
             this.line = line;
             this.methodName = methodName;
             this.logicalId = logicalId;
+            this.className = className;
         }
     }
 }

@@ -77,6 +77,7 @@ public class DefectController {
             defect.put("aiAuditResult", vulnerability.getAiAuditResult());
             defect.put("aiAuditConclusion", vulnerability.getAiAuditConclusion());
             defect.put("findingId", vulnerability.getFindingId());
+            defect.put("vulnNo", vulnerability.getVulnNo());
             defect.put("diffStatus", vulnerability.getDiffStatus());
             defect.put("aiSuggestedStatus", vulnerability.getAiSuggestedStatus());
             return defect;

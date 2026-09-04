@@ -2,21 +2,29 @@ package com.codeaudit.code_audit_backend.scan;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRunService;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngine;
 import com.codeaudit.code_audit_backend.analysis.StaticAnalysisEngineRegistry;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
+import com.codeaudit.code_audit_backend.audit.DefaultEngineFindingFactory;
 import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintTrackingReport;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
 import com.codeaudit.code_audit_backend.component.ComponentPersistenceService;
 import com.codeaudit.code_audit_backend.component.ComponentScanEngine;
 import com.codeaudit.code_audit_backend.component.ComponentScanResult;
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+import com.codeaudit.code_audit_backend.finding.FindingFingerprintService;
 import com.codeaudit.code_audit_backend.finding.FindingMergeResult;
 import com.codeaudit.code_audit_backend.finding.FindingMergeCompleteness;
 import com.codeaudit.code_audit_backend.finding.FindingMergeService;
@@ -102,9 +110,14 @@ public class ScanPipelineWorker {
     private final VulnerabilityRepository vulnerabilityRepository;
     private final ProjectComponentRepository projectComponentRepository;
     private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
+    private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+    private final FindingFingerprintService findingFingerprintService;
 
     /** 附加 SQL 注入结果在污点引擎中的合成 ruleId（与内置 SAST 规则 ID 空间隔离）。 */
     private static final Long ARTIFACT_SQL_TAINT_RULE_ID = -1001L;
+
+    /** 附加检测器发现的规则码（不落 SastRule 表，仅用于证据行 rule_code 与检索）。 */
+    private static final String ARTIFACT_SQL_TAINT_RULE_CODE = "ARTIFACT-SQL-TAINT";
 
     @Value("${scan.component.stage-timeout-seconds:300}")
     private int componentScanStageTimeoutSeconds;
@@ -259,7 +272,7 @@ public class ScanPipelineWorker {
             result = analysisResult.getLegacyRuleResults();
             if (analysisEngine.capabilities().isLegacyNeo4jTaint()) {
                 ArtifactDetectorStageResult detectorResult = persistArtifactDetectorFindings(
-                        executionCtx, artifactPath, incrementalPlan);
+                        executionCtx, artifactPath, incrementalPlan, analysisResult.getAnalysisRunId());
                 pipelineWarnings.addAll(detectorResult.warnings);
                 mergeArtifactDetectorMetrics(analysisResult, detectorResult);
             }
@@ -734,7 +747,8 @@ public class ScanPipelineWorker {
 
     private ArtifactDetectorStageResult persistArtifactDetectorFindings(ScanExecutionContext ctx,
                                                                         Path artifactPath,
-                                                                        IncrementalScanPlan incrementalPlan)
+                                                                        IncrementalScanPlan incrementalPlan,
+                                                                        String analysisRunId)
             throws IOException {
         ScanProgressReporter reporter = ctx.getProgressReporter();
         if (reporter != null) {
@@ -762,21 +776,41 @@ public class ScanPipelineWorker {
         for (VulnerabilityDTO dto : findings) {
             decorateArtifactFinding(ctx, dto, artifactFilename);
         }
-        AnalysisWarning taintWarning = applyArtifactTaintTracking(ctx, findings);
-        if (taintWarning != null) {
-            warnings.add(taintWarning);
+        ArtifactTaintTrackingOutcome taintOutcome = applyArtifactTaintTracking(ctx, findings);
+        if (taintOutcome.warning != null) {
+            warnings.add(taintOutcome.warning);
         }
         int persistedCount = 0;
         int persistenceFailureCount = 0;
+        int evidencePersistedCount = 0;
+        int evidenceFailureCount = 0;
         for (VulnerabilityDTO dto : findings) {
             try {
-                vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
+                Long vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
                 persistedCount++;
+                try {
+                    persistArtifactFindingEvidence(ctx, analysisRunId, dto, vulnerabilityId, taintOutcome);
+                    evidencePersistedCount++;
+                } catch (Exception evidenceError) {
+                    // 证据落库失败不影响漏洞行本身，只降级为"无证据可回放"
+                    evidenceFailureCount++;
+                    log.warn("[ScanPipeline] Artifact detector evidence persistence failed projectId={} taskId={}: {}",
+                            ctx.getProjectId(), ctx.getTaskId(), evidenceError.getMessage(), evidenceError);
+                }
             } catch (Exception persistenceError) {
                 persistenceFailureCount++;
                 log.error("[ScanPipeline] Artifact detector finding persistence failed projectId={} taskId={}: {}",
                         ctx.getProjectId(), ctx.getTaskId(), persistenceError.getMessage(), persistenceError);
             }
+        }
+        if (evidenceFailureCount > 0) {
+            warnings.add(AnalysisWarning.builder()
+                    .code("ARTIFACT_EVIDENCE_PERSIST_FAILED")
+                    .message("附加检测器有 " + evidenceFailureCount + " 条污点证据落库失败")
+                    .stage(ScanStage.PERSIST.name())
+                    .severity("WARN")
+                    .count(evidenceFailureCount)
+                    .build());
         }
         if (persistenceFailureCount > 0) {
             warnings.add(AnalysisWarning.builder()
@@ -790,8 +824,9 @@ public class ScanPipelineWorker {
         if (reporter != null) {
             reporter.update(80, ScanStage.SAST_SCAN, "附加安全规则扫描完成");
         }
-        log.info("[ScanPipeline] Artifact detector findings persisted projectId={} taskId={} candidates={} persisted={} failed={} scanElapsedMs={} persistElapsedMs={}",
+        log.info("[ScanPipeline] Artifact detector findings persisted projectId={} taskId={} candidates={} persisted={} failed={} evidence={} evidenceFailed={} scanElapsedMs={} persistElapsedMs={}",
                 ctx.getProjectId(), ctx.getTaskId(), count, persistedCount, persistenceFailureCount,
+                evidencePersistedCount, evidenceFailureCount,
                 detectorElapsed, System.currentTimeMillis() - persistStart);
         return new ArtifactDetectorStageResult(count, persistedCount, warnings, scanMetrics);
     }
@@ -817,10 +852,12 @@ public class ScanPipelineWorker {
     /**
      * 对具备真实多跳调用链的附加检测结果执行跨方法污点追踪，写入 hit。
      * 单节点 fallback 保留检测器内的单文件污点结论（通常为 true）。
+     * 返回污点报告供证据落库复用（verdict/confidence/评分分解），追踪失败时 report 为空仅带告警。
      */
-    private AnalysisWarning applyArtifactTaintTracking(ScanExecutionContext ctx, List<VulnerabilityDTO> findings) {
+    private ArtifactTaintTrackingOutcome applyArtifactTaintTracking(ScanExecutionContext ctx,
+                                                                    List<VulnerabilityDTO> findings) {
         if (ctx == null || findings == null || findings.isEmpty()) {
-            return null;
+            return new ArtifactTaintTrackingOutcome(null, null);
         }
         List<Map<String, Object>> chainRows = new ArrayList<Map<String, Object>>();
         List<VulnerabilityDTO> multiHopFindings = new ArrayList<VulnerabilityDTO>();
@@ -835,40 +872,170 @@ public class ScanPipelineWorker {
         if (chainRows.isEmpty()) {
             log.info("[ScanPipeline] 附加检测结果无多跳调用链，跳过跨方法污点追踪 projectId={} taskId={} findings={}",
                     ctx.getProjectId(), ctx.getTaskId(), findings.size());
-            return null;
+            return new ArtifactTaintTrackingOutcome(null, null);
         }
 
         Map<Long, List<Map<String, Object>>> resultMap = new HashMap<Long, List<Map<String, Object>>>();
         resultMap.put(ARTIFACT_SQL_TAINT_RULE_ID, chainRows);
         try {
             long taintStart = System.currentTimeMillis();
-            Map<String, Boolean> taintHitMap = taintTrackingCoordinator.parse(ctx.projectIdAsInt(), resultMap);
+            TaintTrackingReport taintReport = taintTrackingCoordinator.parseDetailed(
+                    ctx.projectIdAsInt(), resultMap);
             int applied = 0;
             for (int i = 0; i < multiHopFindings.size(); i++) {
                 VulnerabilityDTO dto = multiHopFindings.get(i);
                 Map<String, Object> row = chainRows.get(i);
-                Boolean tracked = lookupTaintHit(taintHitMap, ARTIFACT_SQL_TAINT_RULE_ID, row);
+                Boolean tracked = lookupTaintHit(taintReport.getLegacyVerdicts(),
+                        ARTIFACT_SQL_TAINT_RULE_ID, row);
                 if (tracked == null) {
                     // 跨方法引擎未产出该链结果时，保留检测器内单文件污点结论
                     continue;
                 }
                 dto.setHit(tracked);
+                String vulnKey = buildTaintVulnKey(row);
+                if (StringUtils.hasText(vulnKey)) {
+                    Double confidence = taintReport.lookupConfidence(ARTIFACT_SQL_TAINT_RULE_ID, vulnKey);
+                    if (confidence != null) {
+                        dto.setConfidenceScore(confidence);
+                    }
+                }
                 applied++;
             }
             log.info("[ScanPipeline] 附加检测结果污点追踪完成 projectId={} taskId={} chains={} applied={} elapsedMs={}",
                     ctx.getProjectId(), ctx.getTaskId(), chainRows.size(), applied,
                     System.currentTimeMillis() - taintStart);
-            return null;
+            return new ArtifactTaintTrackingOutcome(taintReport, null);
         } catch (Exception e) {
             log.warn("[ScanPipeline] 附加检测结果污点追踪失败，保留检测器内结论 projectId={} taskId={} msg={}",
                     ctx.getProjectId(), ctx.getTaskId(), e.getMessage());
-            return AnalysisWarning.builder()
+            return new ArtifactTaintTrackingOutcome(null, AnalysisWarning.builder()
                     .code("ARTIFACT_TAINT_TRACKING_FAILED")
                     .message("附加检测器污点追踪失败，已保留文本检测候选: " + e.getMessage())
                     .stage(ScanStage.SAST_SCAN.name())
                     .severity("ERROR")
                     .count(1)
-                    .build();
+                    .build());
+        }
+    }
+
+    /** 附加检测器污点追踪产物：报告（可空）+ 告警（可空）。 */
+    private static final class ArtifactTaintTrackingOutcome {
+        private final TaintTrackingReport report;
+        private final AnalysisWarning warning;
+
+        private ArtifactTaintTrackingOutcome(TaintTrackingReport report, AnalysisWarning warning) {
+            this.report = report;
+            this.warning = warning;
+        }
+    }
+
+    /**
+     * 附加检测器发现的污点证据落库：把检测器结果（含解析出的调用链）包装为 UnifiedFinding
+     * 走统一证据表，令 AVUL 编号能按指纹回放调用链与逐跳判定。
+     * 指纹必须对齐 triage 体系（project_findings.fingerprint 同源），否则编号→证据连接结构性失败。
+     */
+    private void persistArtifactFindingEvidence(ScanExecutionContext ctx,
+                                                String analysisRunId,
+                                                VulnerabilityDTO dto,
+                                                Long vulnerabilityId,
+                                                ArtifactTaintTrackingOutcome taintOutcome) {
+        if (dto == null) {
+            return;
+        }
+        Map<String, Object> row = parseCallGraphAsHashMap(dto.getCallGraph());
+        if (row == null) {
+            row = parseCallGraphAsHashMap(buildArtifactFindingCallGraph(dto));
+        }
+        String vulnKey = buildTaintVulnKey(row);
+        TaintTrackingReport report = taintOutcome != null ? taintOutcome.report : null;
+        FindingVerdict verdict = null;
+        String engineReason = null;
+        Double confidence = null;
+        TaintConfidencePolicy.ScoreBreakdown breakdown = null;
+        if (report != null && StringUtils.hasText(vulnKey)) {
+            verdict = report.lookupVerdict(ARTIFACT_SQL_TAINT_RULE_ID, vulnKey);
+            engineReason = report.lookupReason(ARTIFACT_SQL_TAINT_RULE_ID, vulnKey);
+            confidence = report.lookupConfidence(ARTIFACT_SQL_TAINT_RULE_ID, vulnKey);
+            breakdown = report.lookupScoreBreakdown(
+                    ARTIFACT_SQL_TAINT_RULE_ID, Collections.singletonList(vulnKey));
+        }
+        if (verdict == null) {
+            // 跨方法引擎未覆盖该链（单节点回退或未产出结果）：保留检测器模式命中结论，标 CANDIDATE 待确认
+            verdict = FindingVerdict.CANDIDATE;
+            engineReason = "跨方法污点追踪未覆盖该链（检测器单节点/未产出结果），保留模式命中结论待确认";
+        }
+        UnifiedFinding finding = DefaultEngineFindingFactory.createWithVerdict(
+                ctx.getProjectId(),
+                ctx.getTaskId(),
+                AnalysisEngineCodes.INTERNAL_FAST,
+                "artifact-detector+taint-v2",
+                null,
+                "mybatis-${}",
+                row,
+                verdict,
+                engineReason,
+                false,
+                confidence,
+                breakdown);
+        // 检测器语义以 DTO 为准（XML 文件/语句 id 不在 SastRule 表体系内）
+        finding.setRuleCode(ARTIFACT_SQL_TAINT_RULE_CODE);
+        finding.setTitle(StringUtils.hasText(dto.getName()) ? dto.getName() : dto.getType());
+        finding.setDescription(dto.getDescription());
+        finding.setRecommendation(dto.getRecommendation());
+        finding.setRulePattern(dto.getSlink());
+        finding.setType(dto.getType());
+        finding.setSeverity(dto.getSeverity());
+        finding.setFile(dto.getFile());
+        finding.setLine(parseIntegerOrNull(dto.getLine()));
+        finding.setMethodName(dto.getMethodName());
+        finding.setVulnerabilityId(vulnerabilityId);
+        finding.setFindingKey(findingFingerprintService.sastFingerprint(ctx.getProjectId(), dto));
+        String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "scan-task-" + ctx.getTaskId();
+        String boundedCallGraphJson = buildBoundedArtifactCallGraphJson(row);
+        findingEvidencePersistenceService.persist(
+                runId, finding,
+                boundedCallGraphJson != null ? boundedCallGraphJson : dto.getCallGraph(),
+                false);
+    }
+
+    /** 证据 envelope 内 callGraph 的备选链数上限：主链必须完整（finding.evidence 已承载），
+     *  mapperCallerGraph 备选链只保留头部，超限以 chainsTotal/chainsTruncated 标注，
+     *  防止热点 mapper 的上百条备选链把 evidence_json 撑到列上限。 */
+    private static final int EVIDENCE_CALLGRAPH_MAX_CHAINS = 10;
+
+    /** 超限时返回裁剪后的 callGraph JSON；未超限返回 null（沿用原始 JSON，避免多余序列化）。 */
+    @SuppressWarnings("unchecked")
+    private static String buildBoundedArtifactCallGraphJson(Map<String, Object> row) {
+        if (row == null || !(row.get("mapperCallerGraph") instanceof Map)) {
+            return null;
+        }
+        Map<String, Object> mapperGraph = (Map<String, Object>) row.get("mapperCallerGraph");
+        Object chainsObj = mapperGraph.get("chains");
+        if (!(chainsObj instanceof List)) {
+            return null;
+        }
+        List<Object> chains = (List<Object>) chainsObj;
+        if (chains.size() <= EVIDENCE_CALLGRAPH_MAX_CHAINS) {
+            return null;
+        }
+        Map<String, Object> boundedGraph = new LinkedHashMap<String, Object>(mapperGraph);
+        boundedGraph.put("chains",
+                new ArrayList<Object>(chains.subList(0, EVIDENCE_CALLGRAPH_MAX_CHAINS)));
+        boundedGraph.put("chainsTotal", Integer.valueOf(chains.size()));
+        boundedGraph.put("chainsTruncated", Boolean.TRUE);
+        Map<String, Object> boundedRow = new LinkedHashMap<String, Object>(row);
+        boundedRow.put("mapperCallerGraph", boundedGraph);
+        return JSONObject.toJSONString(boundedRow);
+    }
+
+    private static Integer parseIntegerOrNull(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
         }
     }
 

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.scan.incremental;
 
+import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.scan.CallGraphSemanticProfile;
 import com.codeaudit.code_audit_backend.scan.CallGraphSemanticProfileProvider;
@@ -48,7 +49,10 @@ class ScanScopeVersionServiceTest {
 
         service.capture("INTERNAL", "java", options);
 
-        assertEquals("model-v2", options.getAnalysisModelVersion());
+        // 污点算法版本必须并入模型版本：语义变化后 identical-replay/增量基线自动失效，
+        // 重扫才能用新的 proofStatus/confidenceScore 覆盖旧值。
+        assertEquals("model-v2+taint:" + SastRuleNeo4jEngine.taintAlgorithmVersion(),
+                options.getAnalysisModelVersion());
         assertNotNull(options.getRuleSetVersion());
         assertEquals(64, options.getRuleSetVersion().length());
         assertEquals(profile().getFingerprint(), options.getCallGraphSemanticVersion());
@@ -65,7 +69,8 @@ class ScanScopeVersionServiceTest {
 
         service.capture("INTERNAL", "java", options);
 
-        assertEquals("model-v2", options.getAnalysisModelVersion());
+        assertEquals("model-v2+taint:" + SastRuleNeo4jEngine.taintAlgorithmVersion(),
+                options.getAnalysisModelVersion());
         assertNull(options.getRuleSetVersion());
     }
 

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.scan.incremental;
 
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
 import com.codeaudit.code_audit_backend.audit.SastRuleVersioning;
 import com.codeaudit.code_audit_backend.scan.CallGraphSemanticProfileProvider;
 import com.codeaudit.code_audit_backend.service.SastRuleService;
@@ -61,7 +62,10 @@ public class ScanScopeVersionService {
 
     private String resolveModelVersion(String normalizedEngine) {
         if (AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
-            return normalized(defaultEngineModelVersion, "default-engine-analysis-2");
+            // 污点算法版本必须并入：identical-replay/增量基线会原样克隆 proofStatus 与
+            // confidenceScore，污点判定/可信度语义一变，历史基线必须整体失效重扫覆盖。
+            return normalized(defaultEngineModelVersion, "default-engine-analysis-2")
+                    + "+taint:" + SastRuleNeo4jEngine.taintAlgorithmVersion();
         }
         if (AnalysisEngineCodes.isJavaDeep(normalizedEngine)) {
             return normalized(javaDeepModelVersion, "java-deep-contract-1");

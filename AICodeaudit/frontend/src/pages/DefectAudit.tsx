@@ -834,12 +834,17 @@ const DefectAudit: React.FC = () => {
   // 表格列配置
   const columns = [
     {
-      title: '缺陷ID',
-      dataIndex: 'id',
-      key: 'id',
-      width: 70,
-      render: (id: string) => (
-        <Text style={{ fontSize: 12, color: tokens.color.text.tertiary }}>#{id}</Text>
+      title: '漏洞编号',
+      dataIndex: 'vulnNo',
+      key: 'vulnNo',
+      width: 165,
+      render: (vulnNo: string | undefined, record: DefectAuditRecord) => (
+        <Text
+          copyable={vulnNo ? { text: vulnNo } : undefined}
+          style={{ fontSize: 12, fontFamily: 'monospace', color: tokens.color.text.tertiary }}
+        >
+          {vulnNo || (record.findingId ? `#${record.findingId}` : `#${record.id}`)}
+        </Text>
       )
     },
     {

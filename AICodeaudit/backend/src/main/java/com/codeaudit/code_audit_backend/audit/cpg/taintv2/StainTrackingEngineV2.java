@@ -3,9 +3,14 @@ package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGFlowService;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGGraph;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.ChainTrace;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.EvidenceAggregator;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.SinkMatcher;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintArtifactSession;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintChainParallelExecutor;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintEvidenceVerdictPolicy;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintFindingKeys;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSinkArgumentPolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.SingleMethodTaintAnalyzer;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSinkSpec;
@@ -29,10 +34,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 污点追踪方案 2：与 {@link com.codeaudit.code_audit_backend.audit.cpg.StainTrackingEngine} 并行，
- * 通过 {@link TaintTrackingCoordinator} 按配置切换，默认启用（{@code audit.taint-tracking.version=v2}）。
+ * 污点追踪引擎（2026-09 整合后为唯一引擎，原 V1 StainTrackingEngine 已删除）。
+ *
+ * <p>除结构化判定（PROVEN/CANDIDATE/...）外，逐链产出 {@link ChainTrace} 传播轨迹，
+ * 由 {@link TaintConfidencePolicy} 聚合为漏洞可信度（confidence_score）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -56,7 +65,7 @@ public class StainTrackingEngineV2 {
     public TaintTrackingReport parseDetailed(int projectId,
                                              Map<Long, List<Map<String, Object>>> relationships)
             throws IOException {
-        log.info("污点追踪方案 2 开始，projectId={} parallelism={}",
+        log.info("污点追踪开始，projectId={} parallelism={}",
                 projectId, taintTrackingProperties.resolvedParallelism());
 
         ProjectConfigDTO projectConfigDTO = projectConfigService.getProjectConfigByProjectId(Long.valueOf(projectId));
@@ -73,6 +82,8 @@ public class StainTrackingEngineV2 {
         final List<ChainWork> works = collectChainWorks(projectId, relationships);
         try (TaintArtifactSession artifactSession = TaintArtifactSession.open(
                 uploadFilePath, filename, classDecompileCacheService)) {
+            // H3 修复：超时标志透出给链任务 —— 超时后残余任务不得再写非线程安全的 resultRow
+            final AtomicBoolean timeoutFlag = new AtomicBoolean(false);
             List<TaintChainParallelExecutor.DetailedChainTracker> tasks =
                     new ArrayList<TaintChainParallelExecutor.DetailedChainTracker>();
             for (final ChainWork work : works) {
@@ -81,14 +92,19 @@ public class StainTrackingEngineV2 {
                     public void track(TaintArtifactSession session,
                                       Map<String, Boolean> legacyVerdicts,
                                       Map<String, FindingVerdict> verdicts,
-                                      Map<String, String> reasons) throws Exception {
-                        trackSingleResult(work, session, legacyVerdicts, verdicts, reasons);
+                                      Map<String, String> reasons,
+                                      Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries)
+                            throws Exception {
+                        trackSingleResult(work, session, legacyVerdicts, verdicts, reasons, traceSummaries,
+                                timeoutFlag);
                     }
                 });
             }
             TaintTrackingReport result = TaintChainParallelExecutor.runDetailed(
-                    tasks, artifactSession, taintTrackingProperties.resolvedParallelism(), scanStageExecutorService);
-            log.info("方案2 污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
+                    tasks, artifactSession, taintTrackingProperties.resolvedParallelism(), scanStageExecutorService,
+                    timeoutFlag);
+            log.info("污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
+            logTaintBindingCauseSummary(projectId, result);
             return result;
         } catch (java.util.zip.ZipException ze) {
             log.error("无法打开压缩包 {}：{}", filename, ze.getMessage());
@@ -99,6 +115,27 @@ public class StainTrackingEngineV2 {
             }
             throw new IOException("方案2 污点追踪失败: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Phase A：扫描级污点绑定断因分布（每次扫描一行 INFO 日志），
+     * 用于持续度量跨跳绑定加强的效果与剩余瓶颈。
+     */
+    private static void logTaintBindingCauseSummary(int projectId, TaintTrackingReport report) {
+        if (report == null || report.getTraceSummaries().isEmpty()) {
+            return;
+        }
+        Map<String, Integer> causes = new TreeMap<String, Integer>();
+        int chains = 0;
+        for (TaintConfidencePolicy.ChainTraceSummary summary : report.getTraceSummaries().values()) {
+            chains += summary.getTotalChains();
+            for (Map.Entry<String, Integer> entry : summary.getBindingCauseCounts().entrySet()) {
+                Integer previous = causes.get(entry.getKey());
+                causes.put(entry.getKey(), previous == null ? entry.getValue()
+                        : Integer.valueOf(previous.intValue() + entry.getValue().intValue()));
+            }
+        }
+        log.info("event=taint.binding-causes projectId={} chains={} causes={}", projectId, chains, causes);
     }
 
     public Map<String, Object> diagnoseChain(int projectId, List<String> stainClassTrack) throws IOException {
@@ -120,6 +157,12 @@ public class StainTrackingEngineV2 {
 
         List<Map<String, Object>> hops = new ArrayList<Map<String, Object>>();
         diagnostics.put("chain", new ArrayList<String>(stainClassTrack));
+        int totalHops = stainClassTrack.size() - 1;
+        boolean entryAssumed = false;
+        boolean firstHop = true;
+        int propagatedHops = 0;
+        String lastSinkMethod = null;
+        List<Integer> lastTaintedArgIndices = null;
         try (TaintArtifactSession artifactSession =
                      TaintArtifactSession.open(uploadFilePath, projectConfigDTO.getFileUuid(), classDecompileCacheService)) {
             CrossHopTaintState crossHopState = null;
@@ -142,13 +185,16 @@ public class StainTrackingEngineV2 {
                     diagnostics.put("status", "BROKEN");
                     diagnostics.put("brokenHopIndex", Integer.valueOf(hops.size() - 1));
                     diagnostics.put("hops", hops);
+                    putDiagnosticsConfidence(diagnostics, entryAssumed, false, false,
+                            propagatedHops, totalHops);
                     return diagnostics;
                 }
 
                 TaintHopOptions hopOptions;
                 Set<Integer> incomingIndices;
                 if (nextHopV1Fallback) {
-                    hopOptions = null;
+                    // B4 对齐：诊断路径同样用 v1Fallback（保留通用净化白名单判定）
+                    hopOptions = TaintHopOptions.v1Fallback(null);
                     incomingIndices = null;
                     nextHopV1Fallback = false;
                     hop.put("fallback", "V1_ALL_PARAMS");
@@ -179,6 +225,17 @@ public class StainTrackingEngineV2 {
                 hop.put("taintedArgIndices", new ArrayList<Integer>(hopResult.getTaintedArgIndices()));
                 hop.put("taintedArgVarNames",
                         new HashMap<Integer, String>(hopResult.getTaintedArgVarNames()));
+                // Phase A：逐跳绑定失败原因与证据层标记透出，便于定位断点
+                hop.put("bindingFailCause", hopResult.getBindingFailCause().name());
+                hop.put("incompleteTaintBinding", Boolean.valueOf(hopResult.isIncompleteTaintBinding()));
+                hop.put("sanitizerIntercepted", Boolean.valueOf(hopResult.isSanitizerIntercepted()));
+                if (firstHop) {
+                    entryAssumed = hopResult.isAssumedTaintSource();
+                    firstHop = false;
+                    if (hopResult.getSourceKind() != null) {
+                        hop.put("sourceKind", hopResult.getSourceKind());
+                    }
+                }
 
                 boolean isContinue = Boolean.TRUE.equals(hopResult.getIsContinue());
                 if (!isContinue) {
@@ -188,14 +245,20 @@ public class StainTrackingEngineV2 {
                     diagnostics.put("status", "BROKEN");
                     diagnostics.put("brokenHopIndex", Integer.valueOf(hops.size() - 1));
                     diagnostics.put("hops", hops);
+                    putDiagnosticsConfidence(diagnostics, entryAssumed, false, false,
+                            propagatedHops, totalHops);
                     return diagnostics;
                 }
 
                 hop.put("status", "PASS");
                 hops.add(hop);
+                propagatedHops++;
+                lastSinkMethod = nextEntryName;
+                lastTaintedArgIndices = hopResult.getTaintedArgIndices();
                 crossHopState = CrossHopTaintState.fromHopResult(
                         new LinkedHashSet<Integer>(hopResult.getTaintedArgIndices()),
-                        hopResult.getTaintedArgVarNames());
+                        hopResult.getTaintedArgVarNames(),
+                        hopResult.getTaintedArgVarTypes());
                 if (crossHopState.isEmpty()) {
                     crossHopState = null;
                     nextHopV1Fallback = true;
@@ -207,7 +270,29 @@ public class StainTrackingEngineV2 {
 
         diagnostics.put("status", "PASS");
         diagnostics.put("hops", hops);
+        boolean sinkConfirmed = lastSinkMethod != null && TaintSinkArgumentPolicy.isConfirmedHit(
+                lastSinkMethod, lastTaintedArgIndices);
+        putDiagnosticsConfidence(diagnostics, entryAssumed, true, sinkConfirmed,
+                propagatedHops, totalHops);
         return diagnostics;
+    }
+
+    /** 逐跳诊断输出：按单链轨迹计算可信度（0..1）与传播进度。 */
+    private static void putDiagnosticsConfidence(Map<String, Object> diagnostics,
+                                                 boolean entryAssumed,
+                                                 boolean fullyPropagated,
+                                                 boolean sinkConfirmed,
+                                                 int propagatedHops,
+                                                 int totalHops) {
+        ChainTrace trace = new ChainTrace(null, "diagnostics", totalHops);
+        trace.setEntryAssumed(entryAssumed);
+        trace.setFullyPropagated(fullyPropagated);
+        trace.setSinkConfirmed(sinkConfirmed);
+        Double confidence = TaintConfidencePolicy.resolveConfidence(
+                TaintConfidencePolicy.ChainTraceSummary.merge(null, trace));
+        diagnostics.put("confidence", confidence);
+        diagnostics.put("propagatedHops", Integer.valueOf(propagatedHops));
+        diagnostics.put("totalHops", Integer.valueOf(totalHops));
     }
 
     @SuppressWarnings("unchecked")
@@ -240,15 +325,20 @@ public class StainTrackingEngineV2 {
         String[] relationshipParts = ((String) relationshipObj).split("->");
 
         List<String> stainClassTrack = new ArrayList<String>();
+        // M4 修复：链中间节点缺失时不再静默压缩链路（A→B→C 被压成 A→C 会导致跨跳参数绑定错位），
+        // 标记 chainIncomplete，由 trackSingleResult 降级为 INCONCLUSIVE 并透出原因
+        boolean chainIncomplete = false;
         for (String v : relationshipParts) {
             Object classInfoObj = result.get(v);
             if (!(classInfoObj instanceof Map)) {
-                log.warn("关系路径节点 '{}' 在 result 中不存在或类型不正确，跳过", v);
+                log.warn("关系路径节点 '{}' 在 result 中不存在或类型不正确，标记链路不完整", v);
+                chainIncomplete = true;
                 continue;
             }
             Map<String, Object> classInfo = (Map<String, Object>) classInfoObj;
             Object propsObj = classInfo.get("properties");
             if (!(propsObj instanceof Map)) {
+                chainIncomplete = true;
                 continue;
             }
             Map<String, Object> props = (Map<String, Object>) propsObj;
@@ -261,6 +351,7 @@ public class StainTrackingEngineV2 {
                 }
             }
             if (classNameMethod == null || classNameMethod.isEmpty()) {
+                chainIncomplete = true;
                 continue;
             }
             stainClassTrack.add(classNameMethod);
@@ -274,120 +365,193 @@ public class StainTrackingEngineV2 {
                 ? (Map<String, Object>) result.get(firstVar) : null;
         Map<String, Object> properties = rootNodeMap != null && rootNodeMap.get("properties") instanceof Map
                 ? (Map<String, Object>) rootNodeMap.get("properties") : null;
+        if (properties == null) {
+            // M3 修复：根节点属性缺失时无法构造稳定 vulnKey，记录只会造成键碰撞，直接跳过
+            log.warn("关系路径根节点 '{}' 缺少 properties，无法构造 vulnKey，跳过本条结果，ruleId={}",
+                    firstVar, ruleId);
+            return null;
+        }
         String className = propertyText(properties, "className");
         String methodName = propertyText(properties, "name");
         String line = propertyText(properties, "line");
-        String vulnKey = className + ":" + methodName + ":" + line;
+        // M3 修复：与落库查找侧（DefaultEngineFindingFactory）共用同一个键构造函数
+        String vulnKey = TaintFindingKeys.vulnKey(className, methodName, line);
         String sinkPattern = result.get("sinkPattern") != null
                 ? String.valueOf(result.get("sinkPattern")) : "";
         String sanitizerPattern = result.get("sanitizerPattern") != null
                 ? String.valueOf(result.get("sanitizerPattern")) : "";
         TaintSinkSpec sinkSpec = new TaintSinkSpec(ruleId, sinkPattern, sanitizerPattern,
                 stainClassTrack.get(stainClassTrack.size() - 1));
-        return new ChainWork(projectId, ruleId, stainClassTrack, vulnKey, sinkSpec, result);
+        return new ChainWork(projectId, ruleId, stainClassTrack, vulnKey, sinkSpec, result, chainIncomplete);
     }
 
     private void trackSingleResult(ChainWork work,
                                    TaintArtifactSession artifactSession,
                                    Map<String, Boolean> legacyVerdicts,
                                    Map<String, FindingVerdict> verdicts,
-                                   Map<String, String> reasons) throws IOException {
+                                   Map<String, String> reasons,
+                                   Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
+                                   AtomicBoolean timeoutFlag)
+            throws IOException {
         CrossHopTaintState crossHopState = null;
         boolean nextHopV1Fallback = false;
         boolean assumedSource = false;
         boolean incompleteBinding = false;
+        // 模块层收尾：verdict 落账与链轨迹记账收口到 EvidenceAggregator（verdict 降级为证据投影）
+        EvidenceAggregator aggregator = new EvidenceAggregator(
+                legacyVerdicts, verdicts, reasons, traceSummaries);
 
         Iterator<String> iterator = work.stainClassTrack.iterator();
         if (!iterator.hasNext()) {
             return;
         }
         String entryName = iterator.next();
-        if (work.stainClassTrack.size() == 1) {
-            TaintArtifactSession.ClassSource classSource = artifactSession.loadForMethodEntry(entryName);
-            if (classSource == null) {
-                TaintTrackingReport.record(legacyVerdicts, verdicts, reasons, work.ruleId, work.vulnKey,
-                        FindingVerdict.INCONCLUSIVE,
-                        "缺少单方法 Sink 所需的类源码或字节码: " + entryName);
+        ChainTrace trace = new ChainTrace(work.ruleId, work.vulnKey,
+                work.stainClassTrack.size() - 1);
+        boolean firstHop = true;
+        try {
+            if (work.chainIncomplete) {
+                // M4 修复：链路存在缺失节点 —— 静默压缩会导致跨跳参数绑定错位，显式降级并透出原因
+                aggregator.settle(work.ruleId, work.vulnKey, trace,
+                        FindingVerdict.INCONCLUSIVE, "调用链存在缺失节点，链路不完整，未执行逐跳追踪");
                 return;
             }
-            SingleMethodTaintAnalyzer.Result local = SingleMethodTaintAnalyzer.analyze(
-                    classSource.parseResult, classSource.fullCode, entryName,
-                    work.sinkSpec.forCandidate(entryName));
-            work.resultRow.put("localTaintVerdict", local.getVerdict().name());
-            work.resultRow.put("localTaintReason", local.getReason());
-            if (local.getSinkLine() != null) {
-                work.resultRow.put("localSinkLine", local.getSinkLine());
-            }
-            TaintTrackingReport.record(legacyVerdicts, verdicts, reasons, work.ruleId, work.vulnKey,
-                    local.getVerdict(), local.getVerdict() == FindingVerdict.PROVEN ? null : local.getReason());
-            return;
-        }
-        while (iterator.hasNext()) {
-            String sign = entryName;
-            TaintArtifactSession.ClassSource classSource = artifactSession.loadForMethodEntry(sign);
-            if (classSource == null) {
-                log.error("找不到类文件 {}，中断链", sign);
-                TaintTrackingReport.record(legacyVerdicts, verdicts, reasons, work.ruleId, work.vulnKey,
-                        FindingVerdict.INCONCLUSIVE, "缺少污点追踪所需的类源码或字节码: " + sign);
-                return;
-            }
-
-            String nextEntryName = iterator.next();
-            TaintHopOptions hopOptions;
-            Set<Integer> incomingIndices;
-            if (nextHopV1Fallback) {
-                hopOptions = null;
-                incomingIndices = null;
-                nextHopV1Fallback = false;
-            } else if (crossHopState == null) {
-                hopOptions = TaintHopOptions.v2ChainEntry();
-                incomingIndices = null;
-            } else {
-                hopOptions = TaintHopOptions.v2(crossHopState);
-                incomingIndices = crossHopState.getTaintedParamIndices();
-            }
-
-            CodeParser.ParseResult parseResult = classSource.parseResult;
-            String fullCode = classSource.fullCode;
-
-            CPGGraph hopResult = cpgFlowService.buildAndSaveFlowGraphFull(
-                    parseResult,
-                    Long.valueOf(work.projectId),
-                    fullCode,
-                    sign,
-                    nextEntryName,
-                    incomingIndices,
-                    hopOptions);
-
-            boolean isContinue = Boolean.TRUE.equals(hopResult.getIsContinue());
-            assumedSource |= hopResult.isAssumedTaintSource();
-            incompleteBinding |= hopResult.isIncompleteTaintBinding();
-            if (isContinue) {
-                crossHopState = CrossHopTaintState.fromHopResult(
-                        new LinkedHashSet<Integer>(hopResult.getTaintedArgIndices()),
-                        hopResult.getTaintedArgVarNames());
-                if (crossHopState.isEmpty()) {
-                    crossHopState = null;
-                    nextHopV1Fallback = true;
+            if (work.stainClassTrack.size() == 1) {
+                TaintArtifactSession.ClassSource classSource = artifactSession.loadForMethodEntry(entryName);
+                if (classSource == null) {
+                    aggregator.settle(work.ruleId, work.vulnKey, trace, FindingVerdict.INCONCLUSIVE,
+                            "缺少单方法 Sink 所需的类源码或字节码: " + entryName);
+                    return;
                 }
-                entryName = nextEntryName;
-                if (!iterator.hasNext()) {
-                    boolean hit = TaintSinkArgumentPolicy.isConfirmedHit(
-                            nextEntryName, hopResult.getTaintedArgIndices());
-                    TaintTrackingReport.record(legacyVerdicts, verdicts, reasons, work.ruleId, work.vulnKey,
-                            TaintEvidenceVerdictPolicy.resolveFinal(hit, assumedSource, incompleteBinding),
-                            TaintEvidenceVerdictPolicy.degradationReason(
-                                    hit, assumedSource, incompleteBinding));
+                SingleMethodTaintAnalyzer.Result local = SingleMethodTaintAnalyzer.analyze(
+                        classSource.parseResult, classSource.fullCode, entryName,
+                        work.sinkSpec.forCandidate(entryName));
+                // H3 修复：超时后主线程可能正在序列化 resultRow（普通 HashMap），残余任务不得再写
+                if (timeoutFlag == null || !timeoutFlag.get()) {
+                    work.resultRow.put("localTaintVerdict", local.getVerdict().name());
+                    work.resultRow.put("localTaintReason", local.getReason());
+                    if (local.getSinkLine() != null) {
+                        work.resultRow.put("localSinkLine", local.getSinkLine());
+                    }
                 }
-            } else {
-                TaintTrackingReport.record(legacyVerdicts, verdicts, reasons, work.ruleId, work.vulnKey,
-                        TaintEvidenceVerdictPolicy.resolveFinal(false, assumedSource, incompleteBinding),
-                        assumedSource || incompleteBinding
-                                ? TaintEvidenceVerdictPolicy.degradationReason(
-                                        false, assumedSource, incompleteBinding)
-                                : "当前调用链跳转未确认污染数据流入下一跳");
+                aggregator.settle(work.ruleId, work.vulnKey, trace,
+                        local.getVerdict(), local.getVerdict() == FindingVerdict.PROVEN ? null : local.getReason());
+                // 单方法链：PROVEN 视为贯通命中；
+                // M5 修复：入口性质取自分析器透出的 assumedSource（全参数回退入口），
+                // 不再恒为 false —— Result 只会产出 PROVEN/SANITIZED/NOT_REACHABLE/INCONCLUSIVE
+                trace.setEntryAssumed(local.isAssumedSource());
+                trace.setSinkConfirmed(local.getVerdict() == FindingVerdict.PROVEN);
+                trace.setFullyPropagated(local.getVerdict() == FindingVerdict.PROVEN
+                        || local.getVerdict() == FindingVerdict.CANDIDATE);
                 return;
             }
+            int hopIndex = 0;
+            while (iterator.hasNext()) {
+                String sign = entryName;
+                int lastDotIdx = sign.lastIndexOf('.');
+                if (lastDotIdx <= 0) {
+                    log.error("调用链节点标识格式异常，entryName={}，中断链", sign);
+                    aggregator.settle(work.ruleId, work.vulnKey, trace,
+                            FindingVerdict.INCONCLUSIVE, "调用链节点标识格式异常: " + sign);
+                    trace.markBroken(hopIndex);
+                    return;
+                }
+                TaintArtifactSession.ClassSource classSource = artifactSession.loadForMethodEntry(sign);
+                if (classSource == null) {
+                    log.error("找不到类文件 {}，中断链", sign);
+                    aggregator.settle(work.ruleId, work.vulnKey, trace,
+                            FindingVerdict.INCONCLUSIVE, "缺少污点追踪所需的类源码或字节码: " + sign);
+                    trace.markBroken(hopIndex);
+                    return;
+                }
+
+                String nextEntryName = iterator.next();
+                TaintHopOptions hopOptions;
+                Set<Integer> incomingIndices;
+                String sanitizerPattern = work.sinkSpec.getSanitizerPattern();
+                if (nextHopV1Fallback) {
+                    // B4：mid-chain 全参回退跳改用 v1Fallback（保留 sanitizer 判定，
+                    // 原 hopOptions=null 会让回退跳完全跳过净化拦截）
+                    hopOptions = TaintHopOptions.v1Fallback(sanitizerPattern);
+                    incomingIndices = null;
+                    nextHopV1Fallback = false;
+                } else if (crossHopState == null) {
+                    hopOptions = TaintHopOptions.v2ChainEntry(sanitizerPattern);
+                    incomingIndices = null;
+                } else {
+                    hopOptions = TaintHopOptions.v2(crossHopState, sanitizerPattern);
+                    incomingIndices = crossHopState.getTaintedParamIndices();
+                }
+
+                CodeParser.ParseResult parseResult = classSource.parseResult;
+                String fullCode = classSource.fullCode;
+
+                CPGGraph hopResult = cpgFlowService.buildAndSaveFlowGraphFull(
+                        parseResult,
+                        Long.valueOf(work.projectId),
+                        fullCode,
+                        sign,
+                        nextEntryName,
+                        incomingIndices,
+                        hopOptions);
+
+                boolean isContinue = Boolean.TRUE.equals(hopResult.getIsContinue());
+                if (firstHop) {
+                    // 入口可信度与 verdict 降级都只看链首是否真 Web 源，
+                    // 避免被中间跳 V1_ALL_PARAMS 回退污染（M8 修复：assumedSource 不再累计所有跳）
+                    trace.setEntryAssumed(hopResult.isAssumedTaintSource());
+                    // 入口层：链首 taxonomy 分类（多档基础分）
+                    trace.setSourceKind(hopResult.getSourceKind());
+                    assumedSource = hopResult.isAssumedTaintSource();
+                    firstHop = false;
+                }
+                incompleteBinding |= hopResult.isIncompleteTaintBinding();
+                // Phase A：逐跳绑定失败原因入轨迹（供断因分布统计与诊断）
+                if (hopResult.getBindingFailCause() != null) {
+                    trace.recordBindingCause(hopResult.getBindingFailCause().name());
+                }
+                if (isContinue) {
+                    trace.markHopPropagated();
+                    crossHopState = CrossHopTaintState.fromHopResult(
+                            new LinkedHashSet<Integer>(hopResult.getTaintedArgIndices()),
+                            hopResult.getTaintedArgVarNames(),
+                            hopResult.getTaintedArgVarTypes());
+                    if (crossHopState.isEmpty()) {
+                        crossHopState = null;
+                        nextHopV1Fallback = true;
+                    }
+                    entryName = nextEntryName;
+                    if (!iterator.hasNext()) {
+                        // 模块层拆分试点：末跳判定收口到 SinkMatcher（M2 危险参数位口径也在此统一）
+                        SinkMatcher.Outcome outcome = SinkMatcher.evaluateLastHop(
+                                nextEntryName, hopResult.getTaintedArgIndices(), work.sinkSpec,
+                                assumedSource, incompleteBinding);
+                        aggregator.settle(work.ruleId, work.vulnKey, trace, outcome);
+                        trace.setFullyPropagated(true);
+                        trace.setSinkConfirmed(outcome.isHit());
+                    }
+                } else {
+                    // 模块层拆分试点：断跳判定收口到 SinkMatcher（含 SANITIZED 区分）
+                    // 模式型短路：断跳目标即最终 Sink 时传入其签名，供零参数 Sink 判定
+                    SinkMatcher.Outcome outcome = SinkMatcher.evaluateBrokenHop(
+                            assumedSource, incompleteBinding, hopResult.isSanitizerIntercepted(),
+                            !iterator.hasNext() ? nextEntryName : null);
+                    aggregator.settle(work.ruleId, work.vulnKey, trace, outcome);
+                    trace.markBroken(hopIndex);
+                    return;
+                }
+                hopIndex++;
+            }
+        } catch (Exception chainFailure) {
+            // H2 修复：链级异常隔离 —— 单条链失败（类文件损坏/反编译异常/解析边界等）
+            // 只把该链降级为 INCONCLUSIVE，不再上抛导致 invokeAll 的 firstFailure
+            // 让已完成的 N-1 条链结果被整阶段丢弃
+            log.warn("污点链分析异常，按 INCONCLUSIVE 降级，ruleId={} vulnKey={}: {}",
+                    work.ruleId, work.vulnKey, chainFailure.getMessage(), chainFailure);
+            aggregator.settle(work.ruleId, work.vulnKey, trace,
+                    FindingVerdict.INCONCLUSIVE, "链级污点分析异常: " + safeMessage(chainFailure));
+        } finally {
+            aggregator.recordTrace(trace);
         }
     }
 
@@ -408,15 +572,18 @@ public class StainTrackingEngineV2 {
         private final String vulnKey;
         private final TaintSinkSpec sinkSpec;
         private final Map<String, Object> resultRow;
+        /** M4：关系路径中存在无法解析的节点（链路被截断/压缩的风险），追踪时降级为 INCONCLUSIVE。 */
+        private final boolean chainIncomplete;
 
         private ChainWork(int projectId, Long ruleId, List<String> stainClassTrack, String vulnKey,
-                          TaintSinkSpec sinkSpec, Map<String, Object> resultRow) {
+                          TaintSinkSpec sinkSpec, Map<String, Object> resultRow, boolean chainIncomplete) {
             this.projectId = projectId;
             this.ruleId = ruleId;
             this.stainClassTrack = stainClassTrack;
             this.vulnKey = vulnKey;
             this.sinkSpec = sinkSpec;
             this.resultRow = resultRow;
+            this.chainIncomplete = chainIncomplete;
         }
     }
 }

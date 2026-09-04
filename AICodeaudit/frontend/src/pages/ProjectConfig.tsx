@@ -70,7 +70,8 @@ interface ProjectConfigResponse {
   sdkSourceSearchEnabled?: boolean;
   forceGitRefresh?: boolean;
   scanComponentVulnerabilities?: boolean;
-  includeUnhitFindingsInAiAudit?: boolean;
+  /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
+  aiAuditConfidenceThreshold?: number;
   securityAgentEnabled?: boolean;
   securityAgentAutoRun?: boolean;
   securityAgentModules?: string;
@@ -161,7 +162,7 @@ const ProjectConfig: React.FC = () => {
     sdkSourceSearchEnabled: true,
     forceGitRefresh: false,
     scanComponentVulnerabilities: false,
-    includeUnhitFindingsInAiAudit: false,
+    aiAuditConfidenceThreshold: 0.5,
     securityAgentEnabled: false,
     securityAgentAutoRun: true,
     securityAgentModules: ['CONFIG'] as string[],
@@ -314,7 +315,7 @@ const ProjectConfig: React.FC = () => {
           sdkSourceSearchEnabled: true,
           forceGitRefresh: false,
           scanComponentVulnerabilities: false,
-          includeUnhitFindingsInAiAudit: false,
+          aiAuditConfidenceThreshold: 0.5,
           securityAgentEnabled: false,
           securityAgentAutoRun: true,
           securityAgentModules: ['CONFIG'],
@@ -357,7 +358,9 @@ const ProjectConfig: React.FC = () => {
               sdkSourceSearchEnabled: configData.sdkSourceSearchEnabled !== false,
               forceGitRefresh: false,
               scanComponentVulnerabilities: Boolean(configData.scanComponentVulnerabilities),
-              includeUnhitFindingsInAiAudit: Boolean(configData.includeUnhitFindingsInAiAudit),
+              aiAuditConfidenceThreshold: typeof configData.aiAuditConfidenceThreshold === 'number'
+                ? configData.aiAuditConfidenceThreshold
+                : 0.5,
               securityAgentEnabled: Boolean(configData.securityAgentEnabled),
               securityAgentAutoRun: configData.securityAgentAutoRun !== false,
               securityAgentModules: (configData.securityAgentModules || 'CONFIG')
@@ -419,7 +422,7 @@ const ProjectConfig: React.FC = () => {
               sdkSourceSearchEnabled: true,
               forceGitRefresh: false,
               scanComponentVulnerabilities: false,
-              includeUnhitFindingsInAiAudit: false,
+              aiAuditConfidenceThreshold: 0.5,
               securityAgentEnabled: false,
               securityAgentAutoRun: true,
               securityAgentModules: ['CONFIG'],
@@ -451,7 +454,7 @@ const ProjectConfig: React.FC = () => {
             sdkSourceSearchEnabled: true,
             forceGitRefresh: false,
             scanComponentVulnerabilities: false,
-            includeUnhitFindingsInAiAudit: false,
+            aiAuditConfidenceThreshold: 0.5,
             securityAgentEnabled: false,
             securityAgentAutoRun: true,
             securityAgentModules: ['CONFIG'],
@@ -491,7 +494,7 @@ const ProjectConfig: React.FC = () => {
         sdkSourceSearchEnabled: true,
         forceGitRefresh: false,
         scanComponentVulnerabilities: false,
-        includeUnhitFindingsInAiAudit: false,
+        aiAuditConfidenceThreshold: 0.5,
         securityAgentEnabled: false,
         securityAgentAutoRun: true,
         securityAgentModules: ['CONFIG'],
@@ -785,7 +788,7 @@ const ProjectConfig: React.FC = () => {
         sdkSourceSearchEnabled: formData.sdkSourceSearchEnabled,
         forceGitRefresh: formData.forceGitRefresh,
         scanComponentVulnerabilities: formData.scanComponentVulnerabilities,
-        includeUnhitFindingsInAiAudit: formData.includeUnhitFindingsInAiAudit,
+        aiAuditConfidenceThreshold: formData.aiAuditConfidenceThreshold,
         securityAgentEnabled: formData.securityAgentEnabled,
         securityAgentAutoRun: formData.securityAgentAutoRun,
         securityAgentModules: formData.securityAgentModules.join(','),
@@ -1095,25 +1098,25 @@ const ProjectConfig: React.FC = () => {
             <Divider style={{ margin: '16px 0' }} />
 
             <div style={formRowStyle}>
-              <Text style={labelStyle}>AI全量漏洞审计</Text>
+              <Text style={labelStyle}>AI 审计可信度准入</Text>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <Switch
-                    checked={formData.includeUnhitFindingsInAiAudit}
-                    checkedChildren="开启"
-                    unCheckedChildren="关闭"
-                    onChange={(checked) => setFormData((prev) => ({
-                      ...prev,
-                      includeUnhitFindingsInAiAudit: checked,
-                    }))}
-                  />
-                  <Text strong>
-                    {formData.includeUnhitFindingsInAiAudit ? '已开启' : '已关闭'}
-                  </Text>
-                </div>
+                <Text strong>
+                  可信度 ≥ {formData.aiAuditConfidenceThreshold.toFixed(2)} 的漏洞进入 AI 审计
+                </Text>
+                <Slider
+                  min={0.5}
+                  max={1}
+                  step={0.05}
+                  value={formData.aiAuditConfidenceThreshold}
+                  onChange={(value) => setFormData((prev) => ({
+                    ...prev,
+                    aiAuditConfidenceThreshold: value,
+                  }))}
+                />
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  原环境变量 Hit_faile_to_ai。开启后会将静态污点未命中的漏洞也送入 AI 审计，
-                  并增加模型调用量与消耗。
+                  取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；
+                  污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；
+                  手动勾选与 SCA 组件漏洞不受此阈值限制。
                 </Text>
               </div>
             </div>

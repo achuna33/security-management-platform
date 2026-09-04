@@ -22,4 +22,12 @@ public interface FindingEvidenceRepository extends JpaRepository<FindingEvidence
 
     Optional<FindingEvidence> findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
             String analysisRunId, String findingFingerprint, String engine);
+
+    Optional<FindingEvidence> findFirstByVulnNoOrderByIdDesc(String vulnNo);
+
+    Optional<FindingEvidence> findFirstByProjectIdAndFindingFingerprintOrderByIdDesc(
+            Long projectId, String findingFingerprint);
+
+    List<FindingEvidence> findTop20ByProjectIdAndEvidenceJsonContainingOrderByIdDesc(
+            Long projectId, String keyword);
 }

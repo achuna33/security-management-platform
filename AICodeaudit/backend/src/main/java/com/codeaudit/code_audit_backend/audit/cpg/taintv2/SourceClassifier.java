@@ -1,0 +1,129 @@
+package com.codeaudit.code_audit_backend.audit.cpg.taintv2;
+
+import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 入口层：污点链首 Source 分类器（taxonomy 多档化，替代"Web=50 / 其他=30"两档）。
+ *
+ * <p>每档对应明确的识别器；基础分先按保守插值给定，后续由校准体系（标注样本回归 +
+ * 评分分布监控）修正。识别依据：Web 源收集结果、形参类型、类源码文本中的框架注解。</p>
+ */
+public final class SourceClassifier {
+
+    private SourceClassifier() {
+    }
+
+    /** 入口类型与可信度基础分（百分比）。 */
+    public enum SourceKind {
+        /** 真实 Web 入口：识别到 Web 源或 Request 类型形参。 */
+        WEB_REQUEST(50d),
+        /** 文件上传入口：MultipartFile / Part 形参。 */
+        FILE_UPLOAD(45d),
+        /** RPC 入口：Dubbo / Feign / gRPC 等注解。 */
+        RPC(35d),
+        /** MQ 消息体入口：Kafka / Rabbit / RocketMQ / JMS 监听注解。 */
+        MQ(35d),
+        /** 定时任务入口：@Scheduled / XxlJob / Quartz。 */
+        SCHEDULED(35d),
+        /** 内部调用全参回退（无法识别具体入口类型）。 */
+        ASSUMED_ALL_PARAMS(30d),
+        /** 无参方法等完全未知入口。 */
+        UNKNOWN(20d);
+
+        private final double basePercent;
+
+        SourceKind(double basePercent) {
+            this.basePercent = basePercent;
+        }
+
+        public double getBasePercent() {
+            return basePercent;
+        }
+    }
+
+    private static final String[] FILE_UPLOAD_TYPES = {"MultipartFile", "Part", "FileItem"};
+    private static final String[] RPC_MARKERS = {"@Reference", "@DubboReference", "@DubboService",
+            "@FeignClient", "@GrpcService", "Grpc"};
+    private static final String[] MQ_MARKERS = {"@KafkaListener", "@RabbitListener",
+            "@RocketMQMessageListener", "@JmsListener", "@StreamListener", "MessageListener"};
+    private static final String[] SCHEDULED_MARKERS = {"@Scheduled", "@XxlJob", "@JobHandler",
+            "QuartzJobBean", "QuartzJob"};
+
+    /**
+     * 链首入口分类。
+     *
+     * @param webSources   Web 源收集结果（非空即有 Web 输入）
+     * @param paramList    方法形参
+     * @param fullCode     类源码文本（可空，用于注解启发式）
+     * @param assumedSource 是否发生了全参回退
+     */
+    public static SourceKind classify(Map<String, String> webSources,
+                                      List<CodeParser.ParameterInfo> paramList,
+                                      String fullCode,
+                                      boolean assumedSource) {
+        if (webSources != null && !webSources.isEmpty()) {
+            return SourceKind.WEB_REQUEST;
+        }
+        if (paramList != null) {
+            for (CodeParser.ParameterInfo param : paramList) {
+                if (hasType(param, FILE_UPLOAD_TYPES)) {
+                    return SourceKind.FILE_UPLOAD;
+                }
+            }
+            for (CodeParser.ParameterInfo param : paramList) {
+                if (isHttpRequestParameterType(param != null ? param.getType() : null)) {
+                    return SourceKind.WEB_REQUEST;
+                }
+            }
+        }
+        if (fullCode != null && !fullCode.isEmpty()) {
+            if (containsAny(fullCode, MQ_MARKERS)) {
+                return SourceKind.MQ;
+            }
+            if (containsAny(fullCode, RPC_MARKERS)) {
+                return SourceKind.RPC;
+            }
+            if (containsAny(fullCode, SCHEDULED_MARKERS)) {
+                return SourceKind.SCHEDULED;
+            }
+        }
+        if (assumedSource) {
+            return SourceKind.ASSUMED_ALL_PARAMS;
+        }
+        return paramList == null || paramList.isEmpty() ? SourceKind.UNKNOWN : SourceKind.ASSUMED_ALL_PARAMS;
+    }
+
+    private static boolean hasType(CodeParser.ParameterInfo param, String[] candidates) {
+        if (param == null || param.getType() == null) {
+            return false;
+        }
+        String base = param.getType().split("<")[0].trim();
+        for (String candidate : candidates) {
+            if (base.equals(candidate) || base.endsWith("." + candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isHttpRequestParameterType(String type) {
+        if (type == null || type.isEmpty()) {
+            return false;
+        }
+        String base = type.split("<")[0].trim();
+        return base.contains("HttpServletRequest") || base.contains("ServletRequest")
+                || base.contains("WebRequest");
+    }
+
+    private static boolean containsAny(String text, String[] markers) {
+        for (String marker : markers) {
+            if (text.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
