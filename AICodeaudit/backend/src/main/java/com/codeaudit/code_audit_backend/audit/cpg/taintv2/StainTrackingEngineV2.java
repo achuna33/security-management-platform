@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.audit.cpg.taint.ChainTrace;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.EvidenceAggregator;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.SinkMatcher;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintArtifactSession;
+import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintBindingCause;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintChainParallelExecutor;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintEvidenceVerdictPolicy;
@@ -158,8 +159,13 @@ public class StainTrackingEngineV2 {
         List<Map<String, Object>> hops = new ArrayList<Map<String, Object>>();
         diagnostics.put("chain", new ArrayList<String>(stainClassTrack));
         int totalHops = stainClassTrack.size() - 1;
+        // 2026-09-05 整改：诊断与扫描同口径记账（verdict/断因/sourceKind 全量进轨迹），
+        // 诊断端点输出的 confidence 与落库 confidence 对得上账
+        ChainTrace diagTrace = new ChainTrace(null, "diagnostics", totalHops);
+        diagTrace.setChainNodes(stainClassTrack);
         boolean entryAssumed = false;
         boolean firstHop = true;
+        boolean incompleteBinding = false;
         int propagatedHops = 0;
         String lastSinkMethod = null;
         List<Integer> lastTaintedArgIndices = null;
@@ -182,11 +188,14 @@ public class StainTrackingEngineV2 {
                     hop.put("status", "MISSING_CLASS_SOURCE");
                     hop.put("message", "找不到当前跳方法所属类源码/字节码。");
                     hops.add(hop);
+                    diagTrace.recordBindingCause(TaintBindingCause.MISSING_CLASS_SOURCE.name());
+                    markUnclassifiedEntryUnknown(diagTrace);
+                    diagTrace.setVerdict(FindingVerdict.INCONCLUSIVE);
+                    diagTrace.markBroken(hops.size() - 1);
                     diagnostics.put("status", "BROKEN");
                     diagnostics.put("brokenHopIndex", Integer.valueOf(hops.size() - 1));
                     diagnostics.put("hops", hops);
-                    putDiagnosticsConfidence(diagnostics, entryAssumed, false, false,
-                            propagatedHops, totalHops);
+                    putDiagnosticsConfidence(diagnostics, diagTrace, propagatedHops, totalHops);
                     return diagnostics;
                 }
 
@@ -229,8 +238,12 @@ public class StainTrackingEngineV2 {
                 hop.put("bindingFailCause", hopResult.getBindingFailCause().name());
                 hop.put("incompleteTaintBinding", Boolean.valueOf(hopResult.isIncompleteTaintBinding()));
                 hop.put("sanitizerIntercepted", Boolean.valueOf(hopResult.isSanitizerIntercepted()));
+                incompleteBinding |= hopResult.isIncompleteTaintBinding();
+                diagTrace.recordBindingCause(hopResult.getBindingFailCause().name());
                 if (firstHop) {
                     entryAssumed = hopResult.isAssumedTaintSource();
+                    diagTrace.setEntryAssumed(entryAssumed);
+                    diagTrace.setSourceKind(hopResult.getSourceKind());
                     firstHop = false;
                     if (hopResult.getSourceKind() != null) {
                         hop.put("sourceKind", hopResult.getSourceKind());
@@ -242,17 +255,26 @@ public class StainTrackingEngineV2 {
                     hop.put("status", "TAINT_BREAK");
                     hop.put("message", "当前跳未确认污染数据流入下一跳调用。");
                     hops.add(hop);
+                    // 与扫描同口径：断因感知断跳判定（引擎局限 → INCONCLUSIVE，非 NOT_REACHABLE）
+                    SinkMatcher.Outcome outcome = SinkMatcher.evaluateBrokenHop(
+                            entryAssumed, incompleteBinding, hopResult.isSanitizerIntercepted(),
+                            iterator.hasNext() ? null : nextEntryName,
+                            hopResult.getBindingFailCause());
+                    diagTrace.setVerdict(outcome.getVerdict());
+                    diagTrace.markBroken(hops.size() - 1);
                     diagnostics.put("status", "BROKEN");
                     diagnostics.put("brokenHopIndex", Integer.valueOf(hops.size() - 1));
                     diagnostics.put("hops", hops);
-                    putDiagnosticsConfidence(diagnostics, entryAssumed, false, false,
-                            propagatedHops, totalHops);
+                    diagnostics.put("breakVerdict", outcome.getVerdict().name());
+                    diagnostics.put("breakReason", outcome.getReason());
+                    putDiagnosticsConfidence(diagnostics, diagTrace, propagatedHops, totalHops);
                     return diagnostics;
                 }
 
                 hop.put("status", "PASS");
                 hops.add(hop);
                 propagatedHops++;
+                diagTrace.markHopPropagated();
                 lastSinkMethod = nextEntryName;
                 lastTaintedArgIndices = hopResult.getTaintedArgIndices();
                 crossHopState = CrossHopTaintState.fromHopResult(
@@ -272,27 +294,31 @@ public class StainTrackingEngineV2 {
         diagnostics.put("hops", hops);
         boolean sinkConfirmed = lastSinkMethod != null && TaintSinkArgumentPolicy.isConfirmedHit(
                 lastSinkMethod, lastTaintedArgIndices);
-        putDiagnosticsConfidence(diagnostics, entryAssumed, true, sinkConfirmed,
-                propagatedHops, totalHops);
+        // 与扫描同口径收尾：零参数 Sink 模式型短路判候选；其余按证据层终判
+        diagTrace.setSinkConfirmed(sinkConfirmed);
+        diagTrace.setFullyPropagated(true);
+        if (!sinkConfirmed && TaintSinkSpec.isZeroArgumentSignature(lastSinkMethod)) {
+            diagTrace.setVerdict(FindingVerdict.CANDIDATE);
+        } else {
+            diagTrace.setVerdict(TaintEvidenceVerdictPolicy.resolveFinal(
+                    sinkConfirmed, entryAssumed, incompleteBinding));
+        }
+        putDiagnosticsConfidence(diagnostics, diagTrace, propagatedHops, totalHops);
         return diagnostics;
     }
 
-    /** 逐跳诊断输出：按单链轨迹计算可信度（0..1）与传播进度。 */
+    /** 逐跳诊断输出：按单链轨迹计算可信度（0..1）与传播进度（与落库口径一致）。 */
     private static void putDiagnosticsConfidence(Map<String, Object> diagnostics,
-                                                 boolean entryAssumed,
-                                                 boolean fullyPropagated,
-                                                 boolean sinkConfirmed,
+                                                 ChainTrace trace,
                                                  int propagatedHops,
                                                  int totalHops) {
-        ChainTrace trace = new ChainTrace(null, "diagnostics", totalHops);
-        trace.setEntryAssumed(entryAssumed);
-        trace.setFullyPropagated(fullyPropagated);
-        trace.setSinkConfirmed(sinkConfirmed);
-        Double confidence = TaintConfidencePolicy.resolveConfidence(
-                TaintConfidencePolicy.ChainTraceSummary.merge(null, trace));
+        Double confidence = TaintConfidencePolicy.resolveChainConfidence(trace);
         diagnostics.put("confidence", confidence);
         diagnostics.put("propagatedHops", Integer.valueOf(propagatedHops));
         diagnostics.put("totalHops", Integer.valueOf(totalHops));
+        if (trace.getSourceKind() != null) {
+            diagnostics.put("sourceKind", trace.getSourceKind());
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -408,10 +434,15 @@ public class StainTrackingEngineV2 {
         String entryName = iterator.next();
         ChainTrace trace = new ChainTrace(work.ruleId, work.vulnKey,
                 work.stainClassTrack.size() - 1);
+        trace.setChainNodes(work.stainClassTrack);
         boolean firstHop = true;
         try {
             if (work.chainIncomplete) {
                 // M4 修复：链路存在缺失节点 —— 静默压缩会导致跨跳参数绑定错位，显式降级并透出原因
+                // 2026-09-05 整改：记录 CHAIN_INCOMPLETE 断因（引擎局限），入口未分类标 UNKNOWN——
+                // 未执行任何跳分析的链不再按 legacy 两档冒充 Web 入口拿 50 基础分
+                trace.recordBindingCause(TaintBindingCause.CHAIN_INCOMPLETE.name());
+                markUnclassifiedEntryUnknown(trace);
                 aggregator.settle(work.ruleId, work.vulnKey, trace,
                         FindingVerdict.INCONCLUSIVE, "调用链存在缺失节点，链路不完整，未执行逐跳追踪");
                 return;
@@ -440,6 +471,10 @@ public class StainTrackingEngineV2 {
                 // M5 修复：入口性质取自分析器透出的 assumedSource（全参数回退入口），
                 // 不再恒为 false —— Result 只会产出 PROVEN/SANITIZED/NOT_REACHABLE/INCONCLUSIVE
                 trace.setEntryAssumed(local.isAssumedSource());
+                // 2026-09-05 整改：单方法链与多跳链首同口径记录入口 taxonomy 分类
+                if (local.getSourceKind() != null) {
+                    trace.setSourceKind(local.getSourceKind());
+                }
                 trace.setSinkConfirmed(local.getVerdict() == FindingVerdict.PROVEN);
                 trace.setFullyPropagated(local.getVerdict() == FindingVerdict.PROVEN
                         || local.getVerdict() == FindingVerdict.CANDIDATE);
@@ -451,6 +486,8 @@ public class StainTrackingEngineV2 {
                 int lastDotIdx = sign.lastIndexOf('.');
                 if (lastDotIdx <= 0) {
                     log.error("调用链节点标识格式异常，entryName={}，中断链", sign);
+                    trace.recordBindingCause(TaintBindingCause.NODE_ID_INVALID.name());
+                    markUnclassifiedEntryUnknown(trace);
                     aggregator.settle(work.ruleId, work.vulnKey, trace,
                             FindingVerdict.INCONCLUSIVE, "调用链节点标识格式异常: " + sign);
                     trace.markBroken(hopIndex);
@@ -459,6 +496,9 @@ public class StainTrackingEngineV2 {
                 TaintArtifactSession.ClassSource classSource = artifactSession.loadForMethodEntry(sign);
                 if (classSource == null) {
                     log.error("找不到类文件 {}，中断链", sign);
+                    // 2026-09-05 整改：缺类源码是制品/引擎局限（证据缺失≠真实不可达），记录断因
+                    trace.recordBindingCause(TaintBindingCause.MISSING_CLASS_SOURCE.name());
+                    markUnclassifiedEntryUnknown(trace);
                     aggregator.settle(work.ruleId, work.vulnKey, trace,
                             FindingVerdict.INCONCLUSIVE, "缺少污点追踪所需的类源码或字节码: " + sign);
                     trace.markBroken(hopIndex);
@@ -533,9 +573,12 @@ public class StainTrackingEngineV2 {
                 } else {
                     // 模块层拆分试点：断跳判定收口到 SinkMatcher（含 SANITIZED 区分）
                     // 模式型短路：断跳目标即最终 Sink 时传入其签名，供零参数 Sink 判定
+                    // 2026-09-05 整改：透传断因——引擎局限断链判 INCONCLUSIVE（证据缺失≠不可达），
+                    // 否定性封顶只作用于真否定
                     SinkMatcher.Outcome outcome = SinkMatcher.evaluateBrokenHop(
                             assumedSource, incompleteBinding, hopResult.isSanitizerIntercepted(),
-                            !iterator.hasNext() ? nextEntryName : null);
+                            !iterator.hasNext() ? nextEntryName : null,
+                            hopResult.getBindingFailCause());
                     aggregator.settle(work.ruleId, work.vulnKey, trace, outcome);
                     trace.markBroken(hopIndex);
                     return;
@@ -548,10 +591,23 @@ public class StainTrackingEngineV2 {
             // 让已完成的 N-1 条链结果被整阶段丢弃
             log.warn("污点链分析异常，按 INCONCLUSIVE 降级，ruleId={} vulnKey={}: {}",
                     work.ruleId, work.vulnKey, chainFailure.getMessage(), chainFailure);
+            trace.recordBindingCause(TaintBindingCause.ANALYSIS_ERROR.name());
+            markUnclassifiedEntryUnknown(trace);
             aggregator.settle(work.ruleId, work.vulnKey, trace,
                     FindingVerdict.INCONCLUSIVE, "链级污点分析异常: " + safeMessage(chainFailure));
         } finally {
             aggregator.recordTrace(trace);
+        }
+    }
+
+    /**
+     * 引擎局限导致的未执行/未分类入口标 UNKNOWN：链没跑起来（链路不完整/节点格式异常/
+     * 缺类源码）时无从判断入口是否外部输入，不得按 legacy 两档冒充 Web 入口拿 50 基础分
+     * （修复"未分析的链比分析过的链分数还高"的倒挂）。
+     */
+    private static void markUnclassifiedEntryUnknown(ChainTrace trace) {
+        if (trace.getSourceKind() == null || trace.getSourceKind().isEmpty()) {
+            trace.setSourceKind(SourceClassifier.SourceKind.UNKNOWN.name());
         }
     }
 

@@ -102,6 +102,40 @@ class MyBatisSqlInjectionDetectorTest {
     }
 
     @Test
+    void ignoresMyBatisGlobalConfigPlaceholders() {
+        // 取自实际 WAR 包的 mybatis-config.xml：`<mappers>` 引用 + `${jdbc.*}` 数据源属性占位符
+        String code = "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n"
+                + "<!DOCTYPE configuration\n"
+                + "        PUBLIC \"-//mybatis.org//DTD Config 3.0//EN\"\n"
+                + "        \"http://mybatis.org/dtd/mybatis-3-config.dtd\">\n"
+                + "<configuration>\n"
+                + "    <settings>\n"
+                + "        <setting name=\"mapUnderscoreToCamelCase\" value=\"true\"/>\n"
+                + "    </settings>\n"
+                + "    <environments default=\"slaveRead\">\n"
+                + "        <environment id=\"masterWrite\">\n"
+                + "            <dataSource type=\"UNPOOLED\">\n"
+                + "                <property name=\"driver\" value=\"${jdbc.masterWrite.driver}\"/>\n"
+                + "                <property name=\"url\" value=\"${jdbc.masterWrite.url}\"/>\n"
+                + "                <property name=\"password\" value=\"${jdbc.masterWrite.password}\"/>\n"
+                + "            </dataSource>\n"
+                + "        </environment>\n"
+                + "    </environments>\n"
+                + "    <mappers>\n"
+                + "        <mapper resource=\"mapper/usersMapper.xml\"/>\n"
+                + "    </mappers>\n"
+                + "</configuration>";
+
+        List<VulnerabilityDTO> findings = detector.detect(
+                code,
+                "xml",
+                "WEB-INF/classes/mybatis-config.xml"
+        );
+
+        assertTrue(findings.isEmpty());
+    }
+
+    @Test
     void ignoresHashPlaceholderInMapperXml() {
         String code = "<mapper namespace=\"demo.UserMapper\">\n"
                 + "  <select id=\"getUser\">select * from users where id = #{id}</select>\n"

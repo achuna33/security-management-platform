@@ -1739,9 +1739,11 @@ public class HitDefectAuditOrchestrator {
      * <ul>
      *   <li>有 confidence_score：如实使用；</li>
      *   <li>无分数且无污染点判定（未跑污点追踪的引擎结果/历史存量）：按 0.5 兜底；</li>
-     *   <li>无分数但已有污点判定（跑过追踪但分数缺失/降级）：按 verdict 分档，
-     *       不再享受 0.5 兜底——PROVEN 0.5 / CANDIDATE 0.4 / INCONCLUSIVE 0.3 /
-     *       SANITIZED、NOT_REACHABLE 0.0。</li>
+     *   <li>无分数但已有污点判定（跑过追踪但分数缺失/降级）：按全系统唯一静态刻度
+     *       {@code TaintConfidencePolicy.staticVerdictConfidence} 分档——PROVEN 0.95 /
+     *       CANDIDATE 0.45 / INCONCLUSIVE 0.3 / SANITIZED、NOT_REACHABLE 0.4。
+     *       2026-09-05 整改：旧分档（PROVEN 0.5 / 否定 0.0）与落库兜底刻度方向相反，
+     *       同一 verdict 在不同链路拿到相反的准入裁决，已统一。</li>
      * </ul>
      */
     static double effectiveAuditConfidence(VulnerabilityDTO vuln) {
@@ -1755,19 +1757,8 @@ public class HitDefectAuditOrchestrator {
         if (proofStatus == null || proofStatus.trim().isEmpty()) {
             return 0.5D;
         }
-        switch (FindingVerdict.resolve(proofStatus, null)) {
-            case PROVEN:
-                return 0.5D;
-            case CANDIDATE:
-                return 0.4D;
-            case INCONCLUSIVE:
-                return 0.3D;
-            case SANITIZED:
-            case NOT_REACHABLE:
-                return 0.0D;
-            default:
-                return 0.5D;
-        }
+        return com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy
+                .staticVerdictConfidence(FindingVerdict.resolve(proofStatus, null));
     }
 
     private static boolean isInconclusiveFinding(VulnerabilityDTO vuln) {

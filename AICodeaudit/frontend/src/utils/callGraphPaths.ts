@@ -1,0 +1,143 @@
+/**
+ * 调用图（callGraph JSON）多路径解析：供缺陷审计侧栏与项目漏洞列表行展开共用。
+ * callGraph 结构：{ relationship: "k1->k2->...", "<nodeKey>": {properties, name...},
+ *                  mapperCallerGraph?: { chains: CallGraphRecord[] } }
+ */
+
+export type CallGraphRecord = {
+  relationship?: string;
+  mapperCallerGraph?: {
+    chains?: Array<CallGraphRecord>;
+    pathCount?: number;
+    callerCount?: number;
+    directCallerCount?: number;
+    limit?: number;
+    maxDepth?: number;
+    truncated?: boolean;
+  };
+  [key: string]: unknown;
+};
+
+export type CallGraphPathItem = {
+  key: string;
+  /** 展示标题：首节点 -> 末节点（紧凑类名.方法名()） */
+  label: string;
+  /** 展示副标题：N 个节点[ · 最长调用链] */
+  subtitle: string;
+  nodeCount: number;
+  isLongest: boolean;
+};
+
+export const callGraphPathKey = (callGraph: CallGraphRecord): string => {
+  if (!callGraph.relationship) return '';
+  return callGraph.relationship
+    .split('->')
+    .map((nodeKey) => {
+      const node = callGraph[nodeKey] as {
+        properties?: Record<string, unknown>;
+        id?: string | number;
+      } | undefined;
+      const properties = node?.properties || {};
+      return String(properties.logicalId || properties.id || node?.id || nodeKey);
+    })
+    .join('->');
+};
+
+export const callGraphNodeCompactDisplayName = (callGraph: CallGraphRecord, nodeKey: string): string => {
+  const node = callGraph[nodeKey] as {
+    properties?: Record<string, unknown>;
+    name?: string;
+  } | undefined;
+  const properties = node?.properties || {};
+  const className = typeof properties.className === 'string' ? properties.className : '';
+  const methodName =
+    (typeof properties.name === 'string' ? properties.name : '') || node?.name || '';
+  const simpleClassName = className.split(/[./\\]/).filter(Boolean).pop() || className;
+  if (simpleClassName && methodName) return `${simpleClassName}.${methodName}()`;
+  return methodName || simpleClassName || nodeKey;
+};
+
+export const callGraphPathNodes = (callGraph: CallGraphRecord): string[] =>
+  callGraph.relationship
+    ? callGraph.relationship.split('->').map((nodeKey) => nodeKey.trim()).filter(Boolean)
+    : [];
+
+/** Mapper 结果包含多条证据链，但主视图沿用 SAST：只展示最长、最完整的一条链。 */
+export const selectLongestCallGraph = (callGraph: CallGraphRecord): CallGraphRecord => {
+  const candidates = [
+    callGraph,
+    ...(callGraph.mapperCallerGraph?.chains || []),
+  ].filter((candidate) => Boolean(candidate?.relationship));
+  if (candidates.length <= 1) return callGraph;
+
+  return candidates.slice(1).reduce((longest, candidate) => {
+    const longestDepth = longest.relationship?.split('->').length || 0;
+    const candidateDepth = candidate.relationship?.split('->').length || 0;
+    if (candidateDepth > longestDepth) return candidate;
+    if (candidateDepth < longestDepth) return longest;
+    return callGraphPathKey(candidate).localeCompare(callGraphPathKey(longest)) < 0
+      ? candidate
+      : longest;
+  }, candidates[0]);
+};
+
+/** 按路径 key 定位链；pathKey 为空或找不到时回退最长链。 */
+export const resolveCallGraphForPath = (
+  callGraph: CallGraphRecord,
+  pathKey: string | null
+): CallGraphRecord => {
+  if (!pathKey) {
+    return selectLongestCallGraph(callGraph);
+  }
+  const candidates = [
+    callGraph,
+    ...(callGraph.mapperCallerGraph?.chains || []),
+  ].filter((candidate) => Boolean(candidate?.relationship));
+  return candidates.find((candidate) => callGraphPathKey(candidate) === pathKey)
+    || selectLongestCallGraph(callGraph);
+};
+
+/**
+ * 从 callGraph JSON 字符串提取去重后的路径列表（最长链排第一）。
+ * 解析失败或无链时返回空数组——调用方按单路径/无路径兼容展示。
+ */
+export const extractCallGraphPaths = (callGraphJson?: string | null): CallGraphPathItem[] => {
+  if (!callGraphJson) return [];
+  try {
+    const rawCallGraph = JSON.parse(callGraphJson) as CallGraphRecord;
+    if (!rawCallGraph.mapperCallerGraph?.chains?.length) return [];
+    const candidates = [
+      rawCallGraph,
+      ...rawCallGraph.mapperCallerGraph.chains,
+    ].filter((candidate) => Boolean(candidate?.relationship));
+    const unique = new Map<string, CallGraphRecord>();
+    candidates.forEach((candidate) => {
+      const key = callGraphPathKey(candidate);
+      if (key && !unique.has(key)) unique.set(key, candidate);
+    });
+    const paths = Array.from(unique.values());
+    const longestKey = callGraphPathKey(selectLongestCallGraph(rawCallGraph));
+    return paths
+      .map((path) => {
+        const nodes = callGraphPathNodes(path);
+        const firstNode = nodes[0] || '';
+        const lastNode = nodes[nodes.length - 1] || '';
+        const isLongest = callGraphPathKey(path) === longestKey;
+        return {
+          key: callGraphPathKey(path),
+          label: `${callGraphNodeCompactDisplayName(path, firstNode)} -> ${callGraphNodeCompactDisplayName(path, lastNode)}`,
+          subtitle: `${nodes.length} 个节点${isLongest ? ' · 最长调用链' : ''}`,
+          nodeCount: nodes.length,
+          isLongest,
+        };
+      })
+      .sort((left, right) => {
+        if (left.key === longestKey) return -1;
+        if (right.key === longestKey) return 1;
+        return left.key.localeCompare(right.key);
+      });
+  } catch {
+    // 单条漏洞的调用图异常不影响其它内容
+    return [];
+  }
+};

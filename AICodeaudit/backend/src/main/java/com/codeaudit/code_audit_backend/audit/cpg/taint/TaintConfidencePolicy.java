@@ -1,23 +1,37 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taint;
 
 /**
- * 污点追踪可信度（confidence）口径（2026-09 证据层第二步修订：断因感知）：
+ * 污点追踪可信度（confidence）口径（2026-09-05 整改：断因感知 + 刻度统一）：
  *
  * <blockquote>confidence = 基础分 + (100 − 基础分) × Σ(传播进度 + 剩余进度补偿) / 总链路数</blockquote>
  *
  * <ul>
- *   <li>链入口识别为真实 Web 源：基础分 50；ASSUMED 全参回退（非 Web 入口，如 RPC/MQ/定时任务）：基础分 30；</li>
- *   <li>任一链污点从入口贯通到 Sink 且确认命中（isConfirmedHit）：直接 100%（贯通即坐实，不受入口拖累）；</li>
+ *   <li>链入口按 taxonomy 多档基础分（{@code SourceClassifier.SourceKind}）：
+ *       WEB_REQUEST 50 / FILE_UPLOAD 45 / RPC、MQ、SCHEDULED 35 / ASSUMED 30 / UNKNOWN 20；
+ *       无分类的 legacy 轨迹回退两档（非 ASSUMED 按 Web 50 / ASSUMED 30）；</li>
+ *   <li>任一链贯通且 sink 确认命中、verdict 为 PROVEN：直接 100%（贯通即坐实）；
+ *       sink 命中但 verdict 被 assumed/不完整绑定拖成 CANDIDATE 时封顶
+ *       {@link #SINK_UNCONFIRMED_CONFIDENCE_CAP}——100% 只留给权威确认，
+ *       消除"CANDIDATE·100%"的层间矛盾；未确认命中同样封顶 0.9；</li>
+ *   <li>否定性判定封顶：链 verdict 为 NOT_REACHABLE（不可达）或 SANITIZED（已净化）时，
+ *       单链与聚合（全部链均否定）可信度封顶 {@link #NEGATIVE_VERDICT_CONFIDENCE_CAP}——
+ *       判定不成立的发现不得展示高可信度。引擎局限断链（见下）已改判 INCONCLUSIVE，
+ *       不再被此封顶吞掉补偿——封顶只作用于真否定；</li>
  *   <li>单链传播进度：贯通链 = 1；中断链 = propagatedHops / totalHops（部分传播计分，
  *       断在第 3/5 跳与第 0 跳不再同分；被 sanitizer 截断的链同样按进度计分——降分但不计零）；</li>
  *   <li>剩余进度补偿（断因感知）：中断链的未传播剩余部分按断因折算补偿——
- *       引擎局限类断因（LEXICAL_SUFFIX_MISS/EMPTY_INDICES/CLASS_NAME_MISMATCH/OVERLOAD_SKIP/PARSE_DEGRADED，
- *       即"证据缺失≠真实不可达"）补偿 {@link #ENGINE_LIMIT_GAP_CREDIT}；
- *       净化截断（SANITIZER，安全证据）与未记录断因（legacy 轨迹）补偿 0，维持既有口径。</li>
+ *       引擎局限类断因（{@code TaintBindingCause.isEngineLimit()}，即"证据缺失≠真实不可达"）
+ *       补偿 {@link #ENGINE_LIMIT_GAP_CREDIT}，但<b>仅对 Web 入口</b>
+ *       （WEB_REQUEST/FILE_UPLOAD，legacy 轨迹按非 ASSUMED 判定）生效；非 Web 入口断链不予补偿；
+ *       净化截断（SANITIZER，安全证据）与未记录断因（legacy 轨迹）补偿 0。</li>
  *   <li>单方法链（totalHops=0）：贯通为 1，否则为 0。</li>
  * </ul>
  *
- * <p>返回 0..1（落库 confidence_score）；无轨迹返回 null，调用方沿用判定枚举的静态映射。
+ * <p>返回 0..1（落库 confidence_score）；无轨迹返回 null，调用方沿用
+ * {@link #staticVerdictConfidence}——全系统唯一的 verdict→可信度静态映射
+ * （语义统一为"漏洞为真的可信度"：否定性判定低分，PROVEN 高分），
+ * 落库兜底（DefaultEngineFindingFactory）与 AI 审计准入兜底（HitDefectAuditOrchestrator）
+ * 均从这里取值，不再各持一套刻度。
  * verdict 体系（PROVEN/CANDIDATE/...）不受影响，可信度是平行数值维度。</p>
  */
 public final class TaintConfidencePolicy {
@@ -31,7 +45,47 @@ public final class TaintConfidencePolicy {
     /** 引擎局限类断因对中断链剩余进度的补偿系数（占剩余部分的比例）。 */
     public static final double ENGINE_LIMIT_GAP_CREDIT = 0.5d;
 
+    /** sink 未确认时的可信度封顶：100%（贯通确认）只留给 sink 确认命中，
+     *  未确认再高传播完整度也不能满分（修复"贯通未确认=100%"的顶格矛盾）。 */
+    public static final double SINK_UNCONFIRMED_CONFIDENCE_CAP = 0.9d;
+
+    /** 否定性判定（NOT_REACHABLE 不可达 / SANITIZED 已净化）的可信度封顶：
+     *  判定不成立的发现，可信度不得进入"中"档以上（修复"不可达·100%"式自相矛盾）。 */
+    public static final double NEGATIVE_VERDICT_CONFIDENCE_CAP = 0.4d;
+
+    /** 静态兜底刻度：无轨迹（降级报告/legacy 投影/历史存量行）时按 verdict 取可信度。
+     *  方向与轨迹口径一致——"漏洞为真的可信度"：否定性判定压到否定封顶档，
+     *  PROVEN 略低于 1.0（满分只留给轨迹层 sink 确认命中），
+     *  修复旧兜底 SANITIZED=0.95 / NOT_REACHABLE=0.75 与否定封顶 0.4 的自相矛盾。 */
+    private static final double STATIC_VERDICT_PROVEN = 0.95d;
+    private static final double STATIC_VERDICT_CANDIDATE = 0.45d;
+    private static final double STATIC_VERDICT_INCONCLUSIVE = 0.3d;
+    private static final double STATIC_VERDICT_NEGATIVE = 0.4d;
+
     private TaintConfidencePolicy() {
+    }
+
+    /**
+     * verdict → 可信度的全系统唯一静态映射（无轨迹时的兜底刻度）。
+     * 落库兜底与 AI 审计准入兜底共用，保证同一 verdict 在任何链路拿到同一分数。
+     */
+    public static double staticVerdictConfidence(
+            com.codeaudit.code_audit_backend.analysis.FindingVerdict verdict) {
+        if (verdict == null) {
+            return 0.5d;
+        }
+        switch (verdict) {
+            case PROVEN:
+                return STATIC_VERDICT_PROVEN;
+            case CANDIDATE:
+                return STATIC_VERDICT_CANDIDATE;
+            case INCONCLUSIVE:
+                return STATIC_VERDICT_INCONCLUSIVE;
+            case SANITIZED:
+            case NOT_REACHABLE:
+            default:
+                return STATIC_VERDICT_NEGATIVE;
+        }
     }
 
     /**
@@ -53,11 +107,6 @@ public final class TaintConfidencePolicy {
         if (summary == null || summary.getTotalChains() <= 0) {
             return null;
         }
-        if (summary.getSinkConfirmedChains() > 0) {
-            return new ScoreBreakdown(1.0d, 100d, 1d, true, summary.getTotalChains(),
-                    summary.getCompletedChains(), summary.getSinkConfirmedChains(),
-                    0d, summary.getBindingCauseCounts());
-        }
         double base = summary.getMinEntryBasePercent() != null
                 ? summary.getMinEntryBasePercent().doubleValue()
                 : summary.isEntryAssumed()
@@ -69,10 +118,39 @@ public final class TaintConfidencePolicy {
                 summary.getPropagatedFractionSum() / (double) summary.getTotalChains());
         double gapCreditRatio = Math.min(1d - propagationRatio,
                 summary.getGapCreditFractionSum() / (double) summary.getTotalChains());
+        boolean sinkConfirmed = summary.getSinkConfirmedChains() > 0;
+        if (summary.getSinkConfirmedProvenChains() > 0) {
+            // 贯通且权威确认（PROVEN）即坐实：分数钉在 1.0，因子仍按真实值落库供对账
+            return new ScoreBreakdown(1.0d, base, propagationRatio, true, summary.getTotalChains(),
+                    summary.getCompletedChains(), summary.getSinkConfirmedChains(),
+                    gapCreditRatio, summary.getBindingCauseCounts());
+        }
         double percent = Math.min(100d, base + (100d - base) * (propagationRatio + gapCreditRatio));
-        return new ScoreBreakdown(Math.round(percent) / 100.0d, base, propagationRatio, false,
-                summary.getTotalChains(), summary.getCompletedChains(), 0,
+        // sink 命中但非 PROVEN（assumed/不完整绑定拖成 CANDIDATE）→ 封顶 0.9：
+        // 100% 只留给权威确认，消除"CANDIDATE·100%"层间矛盾
+        double capPercent = sinkConfirmed
+                ? SINK_UNCONFIRMED_CONFIDENCE_CAP * 100d
+                : unconfirmedCapPercent(summary);
+        percent = Math.min(percent, capPercent);
+        return new ScoreBreakdown(Math.round(percent) / 100.0d, base, propagationRatio, sinkConfirmed,
+                summary.getTotalChains(), summary.getCompletedChains(),
+                summary.getSinkConfirmedChains(),
                 gapCreditRatio, summary.getBindingCauseCounts());
+    }
+
+    /** 否定性判定（不可达/已净化）：漏洞不成立的结论，可信度按低档封顶。 */
+    private static boolean isNegativeVerdict(
+            com.codeaudit.code_audit_backend.analysis.FindingVerdict verdict) {
+        return verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.NOT_REACHABLE
+                || verdict == com.codeaudit.code_audit_backend.analysis.FindingVerdict.SANITIZED;
+    }
+
+    /** 未确认封顶（百分比）：全部链均为否定性判定时再降到否定性封顶（仅未确认链使用）。 */
+    private static double unconfirmedCapPercent(ChainTraceSummary summary) {
+        if (summary.getNegativeVerdictChains() == summary.getTotalChains()) {
+            return NEGATIVE_VERDICT_CONFIDENCE_CAP * 100d;
+        }
+        return SINK_UNCONFIRMED_CONFIDENCE_CAP * 100d;
     }
 
     /** 评分分解：score 为最终可信度（0..1），其余为因子。 */
@@ -165,9 +243,38 @@ public final class TaintConfidencePolicy {
                 map.put("bindingCauseCounts", bindingCauseCounts);
             }
             map.put("formula", "base + (100 - base) * Σ(传播进度+断因补偿)/总链数; "
-                    + "引擎局限断因补偿剩余进度×" + ENGINE_LIMIT_GAP_CREDIT + "; sinkConfirmed => 1.0");
+                    + "引擎局限断因补偿剩余进度×" + ENGINE_LIMIT_GAP_CREDIT + "（仅 Web 入口）; "
+                    + "sink 命中非 PROVEN 封顶 " + SINK_UNCONFIRMED_CONFIDENCE_CAP
+                    + "，未确认同封顶（全部链否定时 " + NEGATIVE_VERDICT_CONFIDENCE_CAP + "）; "
+                    + "sink 确认且 PROVEN => 1.0");
             return map;
         }
+    }
+
+    /**
+     * 单链口径可信度：与 {@link #decompose} 同一公式，但只作用于一条链——
+     * 入口基础分取该链自身分类（不做跨链保守取低），传播进度/断因补偿均为单链值。
+     * sink 确认且 verdict=PROVEN 直接 1.0；sink 命中但被拖成 CANDIDATE 封顶 0.9
+     * （100% 只留给权威确认）。供逐路径展示（路径卡片置信度徽章）。
+     */
+    public static Double resolveChainConfidence(ChainTrace trace) {
+        if (trace == null) {
+            return null;
+        }
+        if (trace.isSinkConfirmed()) {
+            return Double.valueOf(trace.getVerdict() == com.codeaudit.code_audit_backend.analysis.FindingVerdict.PROVEN
+                    ? 1.0d : SINK_UNCONFIRMED_CONFIDENCE_CAP);
+        }
+        Double chainBase = entryBasePercent(trace);
+        double base = chainBase != null ? chainBase.doubleValue()
+                : (trace.isEntryAssumed() ? ASSUMED_ENTRY_BASE_PERCENT : WEB_ENTRY_BASE_PERCENT);
+        double fraction = propagationFraction(trace);
+        double gapCredit = (1d - fraction) * gapCreditFactor(trace);
+        double percent = Math.min(100d, base + (100d - base) * Math.min(1d, fraction + gapCredit));
+        double capPercent = isNegativeVerdict(trace.getVerdict())
+                ? NEGATIVE_VERDICT_CONFIDENCE_CAP * 100d
+                : SINK_UNCONFIRMED_CONFIDENCE_CAP * 100d;
+        return Double.valueOf(Math.round(Math.min(percent, capPercent)) / 100.0d);
     }
 
     /** 单链入口基础分：有 taxonomy 分类用多档分值，否则沿用 entryAssumed 两档口径。 */
@@ -200,20 +307,55 @@ public final class TaintConfidencePolicy {
     }
 
     /**
-     * 中断链剩余进度的断因补偿（占剩余部分的比例）：引擎局限类断因给
-     * {@link #ENGINE_LIMIT_GAP_CREDIT}（证据缺失≠真实不可达）；净化截断是安全证据、
-     * 未记录断因维持 legacy 口径，均补偿 0。贯通链/单方法链无剩余进度，恒为 0。
+     * 中断链剩余进度的断因补偿（占剩余部分的比例）：引擎局限类断因
+     * （{@link TaintBindingCause#isEngineLimit()}，证据缺失≠真实不可达）给
+     * {@link #ENGINE_LIMIT_GAP_CREDIT}；净化截断是安全证据，补偿 0；
+     * 未记录断因维持 legacy 口径，补偿 0。贯通链/单方法链无剩余进度，恒为 0。
+     *
+     * <p>口径（2026-09-05 确认）：补偿仅对 Web 入口生效——非 Web 入口
+     * （RPC/MQ/定时任务/ASSUMED 回退/UNKNOWN）"看不见污点"更接近真实不可达，
+     * 不享受 0.5 兜底补偿，避免 hop 0 即断的内部任务链拿到虚高分。
+     * 未知断因名（旧数据/未来枚举）按引擎局限宽容处理，与既有口径一致。</p>
      */
     private static double gapCreditFactor(ChainTrace trace) {
         if (trace.isFullyPropagated() || trace.getTotalHops() <= 0 || trace.getBindingCauses().isEmpty()) {
             return 0d;
         }
+        if (!isWebEntry(trace)) {
+            return 0d;
+        }
+        boolean engineLimitCause = false;
         for (String cause : trace.getBindingCauses()) {
             if (TaintBindingCause.SANITIZER.name().equals(cause)) {
                 return 0d;
             }
+            TaintBindingCause parsed = parseCause(cause);
+            if (parsed == null || parsed.isEngineLimit()) {
+                engineLimitCause = true;
+            }
         }
-        return ENGINE_LIMIT_GAP_CREDIT;
+        return engineLimitCause ? ENGINE_LIMIT_GAP_CREDIT : 0d;
+    }
+
+    /** 宽容解析断因名：无法识别的名称返回 null（由调用方按引擎局限处理，兼容旧数据）。 */
+    private static TaintBindingCause parseCause(String cause) {
+        try {
+            return TaintBindingCause.valueOf(cause);
+        } catch (IllegalArgumentException unknown) {
+            return null;
+        }
+    }
+
+    /**
+     * Web 入口判定：taxonomy 分类为 WEB_REQUEST / FILE_UPLOAD（HTTP 外部输入入口）；
+     * 无分类的 legacy 轨迹回退两档口径（非 ASSUMED 即 Web）。
+     */
+    private static boolean isWebEntry(ChainTrace trace) {
+        String kind = trace.getSourceKind();
+        if (kind != null && !kind.isEmpty()) {
+            return "WEB_REQUEST".equals(kind) || "FILE_UPLOAD".equals(kind);
+        }
+        return !trace.isEntryAssumed();
     }
 
     /**
@@ -221,15 +363,24 @@ public final class TaintConfidencePolicy {
      */
     public static final class ChainTraceSummary {
 
+        /** 每漏洞最多保留的链快照数；超出部分仍计入统计量，但不再保留明细。 */
+        static final int MAX_CHAIN_SNAPSHOTS = 10;
+
         private int totalChains;
         private int completedChains;
         private int sinkConfirmedChains;
+        /** sink 确认且 verdict=PROVEN 的链数：仅这类链把聚合分数钉在 1.0（权威坐实）。 */
+        private int sinkConfirmedProvenChains;
+        /** 否定性判定（NOT_REACHABLE/SANITIZED）的链数：全部链均否定时聚合可信度按低档封顶。 */
+        private int negativeVerdictChains;
         private double propagatedFractionSum;
         private double gapCreditFractionSum;
         private boolean entryAssumed;
         private Double minEntryBasePercent;
         /** Phase A：绑定失败原因 → 出现该原因的链数（供扫描级断因分布）。 */
         private final java.util.Map<String, Integer> bindingCauseCounts = new java.util.LinkedHashMap<String, Integer>();
+        /** 逐链明细快照（有界，按记录顺序），供逐路径展示与落库。 */
+        private final java.util.List<ChainSnapshot> chainSnapshots = new java.util.ArrayList<ChainSnapshot>();
 
         /** 将一条链的轨迹并入统计（首次调用可传 null summary，返回新实例）。 */
         public static ChainTraceSummary merge(ChainTraceSummary summary, ChainTrace trace) {
@@ -243,6 +394,12 @@ public final class TaintConfidencePolicy {
             }
             if (trace.isSinkConfirmed()) {
                 target.sinkConfirmedChains++;
+                if (trace.getVerdict() == com.codeaudit.code_audit_backend.analysis.FindingVerdict.PROVEN) {
+                    target.sinkConfirmedProvenChains++;
+                }
+            }
+            if (isNegativeVerdict(trace.getVerdict())) {
+                target.negativeVerdictChains++;
             }
             double fraction = propagationFraction(trace);
             target.propagatedFractionSum += fraction;
@@ -261,7 +418,16 @@ public final class TaintConfidencePolicy {
                 target.bindingCauseCounts.put(cause, previous == null ? Integer.valueOf(1)
                         : Integer.valueOf(previous.intValue() + 1));
             }
+            // 逐链快照：recordTrace 在链收尾（finally）时调用，verdict/断点等字段已最终化
+            if (target.chainSnapshots.size() < MAX_CHAIN_SNAPSHOTS) {
+                target.chainSnapshots.add(ChainSnapshot.from(trace, fraction));
+            }
             return target;
+        }
+
+        /** 逐链明细快照（不可变视图，最多 {@link #MAX_CHAIN_SNAPSHOTS} 条）。 */
+        public java.util.List<ChainSnapshot> getChainSnapshots() {
+            return java.util.Collections.unmodifiableList(chainSnapshots);
         }
 
         public int getTotalChains() {
@@ -274,6 +440,16 @@ public final class TaintConfidencePolicy {
 
         public int getSinkConfirmedChains() {
             return sinkConfirmedChains;
+        }
+
+        /** sink 确认且 verdict=PROVEN 的链数（聚合分数钉 1.0 的唯一来源）。 */
+        public int getSinkConfirmedProvenChains() {
+            return sinkConfirmedProvenChains;
+        }
+
+        /** 否定性判定（NOT_REACHABLE/SANITIZED）的链数。 */
+        public int getNegativeVerdictChains() {
+            return negativeVerdictChains;
         }
 
         /** 所有链的传播进度之和（贯通链=1，中断链=propagatedHops/totalHops）。 */
@@ -298,6 +474,72 @@ public final class TaintConfidencePolicy {
         /** Phase A：绑定失败原因 → 出现该原因的链数（不可变视图）。 */
         public java.util.Map<String, Integer> getBindingCauseCounts() {
             return java.util.Collections.unmodifiableMap(bindingCauseCounts);
+        }
+    }
+
+    /**
+     * 单条链的不可变明细快照：recordTrace 收尾时从 {@link ChainTrace} 拷贝，
+     * 供逐路径展示与 evidence_json 落库（finding.chains）。
+     */
+    public static final class ChainSnapshot {
+
+        private final java.util.List<String> nodes;
+        private final String verdict;
+        private final boolean fullyPropagated;
+        private final boolean sinkConfirmed;
+        private final boolean entryAssumed;
+        private final String sourceKind;
+        private final int totalHops;
+        private final int propagatedHops;
+        private final Integer brokenHopIndex;
+        private final double propagatedFraction;
+        private final java.util.List<String> bindingCauses;
+        /** 单链口径可信度（0..1），见 {@link TaintConfidencePolicy#resolveChainConfidence}。 */
+        private final Double confidence;
+
+        private ChainSnapshot(ChainTrace trace, double propagatedFraction) {
+            this.nodes = trace.getChainNodes();
+            this.verdict = trace.getVerdict() != null ? trace.getVerdict().name() : null;
+            this.fullyPropagated = trace.isFullyPropagated();
+            this.sinkConfirmed = trace.isSinkConfirmed();
+            this.entryAssumed = trace.isEntryAssumed();
+            this.sourceKind = trace.getSourceKind();
+            this.totalHops = trace.getTotalHops();
+            this.propagatedHops = trace.getPropagatedHops();
+            this.brokenHopIndex = trace.getBrokenHopIndex();
+            this.propagatedFraction = propagatedFraction;
+            this.bindingCauses = trace.getBindingCauses();
+            this.confidence = resolveChainConfidence(trace);
+        }
+
+        static ChainSnapshot from(ChainTrace trace, double propagatedFraction) {
+            return new ChainSnapshot(trace, propagatedFraction);
+        }
+
+        /** 序列化为 evidence_json finding.chains 的元素结构。 */
+        public java.util.Map<String, Object> toMap() {
+            java.util.Map<String, Object> map = new java.util.LinkedHashMap<String, Object>();
+            map.put("nodes", nodes);
+            map.put("verdict", verdict);
+            map.put("fullyPropagated", fullyPropagated);
+            map.put("sinkConfirmed", sinkConfirmed);
+            map.put("entryAssumed", entryAssumed);
+            if (sourceKind != null) {
+                map.put("sourceKind", sourceKind);
+            }
+            map.put("totalHops", totalHops);
+            map.put("propagatedHops", propagatedHops);
+            if (brokenHopIndex != null) {
+                map.put("brokenHopIndex", brokenHopIndex);
+            }
+            map.put("propagatedFraction", propagatedFraction);
+            if (confidence != null) {
+                map.put("confidence", confidence);
+            }
+            if (!bindingCauses.isEmpty()) {
+                map.put("bindingCauses", bindingCauses);
+            }
+            return map;
         }
     }
 }

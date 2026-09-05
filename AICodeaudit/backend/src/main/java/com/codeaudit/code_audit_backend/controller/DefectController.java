@@ -80,6 +80,11 @@ public class DefectController {
             defect.put("vulnNo", vulnerability.getVulnNo());
             defect.put("diffStatus", vulnerability.getDiffStatus());
             defect.put("aiSuggestedStatus", vulnerability.getAiSuggestedStatus());
+            // 多路径污点统计（来自最新证据的 scoreBreakdown；无证据为 null，前端按单路径展示）
+            defect.put("pathTotal", vulnerability.getPathTotal());
+            defect.put("pathCompleted", vulnerability.getPathCompleted());
+            defect.put("pathSinkConfirmed", vulnerability.getPathSinkConfirmed());
+            defect.put("pathChains", vulnerability.getPathChains());
             return defect;
         }).collect(Collectors.toList());
 

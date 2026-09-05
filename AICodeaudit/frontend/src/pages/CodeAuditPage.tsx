@@ -158,7 +158,12 @@ function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolea
   return tokens.color.text.tertiary;
 }
 
-const CodeAuditPage: React.FC = () => {
+type CodeAuditPageProps = {
+  /** 扫描任务到达终态（成功/失败/超时/取消）后回调，父级可借此刷新扫描范围等派生状态 */
+  onScanTaskSettled?: () => void;
+};
+
+const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const tokens = useThemeTokens();
   // 获取URL参数
   const [searchParams, setSearchParams] = useSearchParams();
@@ -343,6 +348,8 @@ const CodeAuditPage: React.FC = () => {
           message.error(failMsg);
           setTimeout(() => setError(null), 5000);
         }
+        // 无论成败，任务终态后旧任务快照可能已被清理，通知父级重新解析扫描范围
+        onScanTaskSettled?.();
       } catch (err) {
         if (seq !== scanPollSeqRef.current) return;
         const msg = err instanceof Error ? err.message : '自动化审计失败';
@@ -359,7 +366,7 @@ const CodeAuditPage: React.FC = () => {
         }
       }
     },
-    [showScanSuccessSummary]
+    [showScanSuccessSummary, onScanTaskSettled]
   );
 
   useEffect(() => {

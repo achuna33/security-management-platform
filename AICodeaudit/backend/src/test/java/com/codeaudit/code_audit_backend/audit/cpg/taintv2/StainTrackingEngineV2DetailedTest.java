@@ -67,6 +67,9 @@ class StainTrackingEngineV2DetailedTest {
         assertEquals(FindingVerdict.INCONCLUSIVE, report.lookupVerdict(11L, key));
         assertNull(TaintFindingKeys.lookup(report.getLegacyVerdicts(), 11L, key));
         assertTrue(report.lookupReason(11L, key).contains("app.Missing.entry"));
+        // 2026-09-05 整改：缺类源码记录 MISSING_CLASS_SOURCE 断因 + 入口标 UNKNOWN（基础分 20），
+        // 不再按 legacy 两档冒充 Web 入口拿 50；INCONCLUSIVE 不触发否定封顶
+        assertEquals(Double.valueOf(0.2d), report.lookupConfidence(11L, key));
     }
 
     /**
@@ -221,8 +224,9 @@ class StainTrackingEngineV2DetailedTest {
 
         assertEquals(FindingVerdict.SANITIZED, report.lookupVerdict(11L, "app.A:entry:5"));
         assertTrue(report.lookupReason(11L, "app.A:entry:5").contains("sanitizer"));
-        // 被净化链：0/1 跳传播 → 基础分 50，不计零也不加分
-        assertEquals(Double.valueOf(0.5d), report.lookupConfidence(11L, "app.A:entry:5"));
+        // 被净化链（否定性判定）：0/1 跳传播 → 基础分 50，否定封顶 40%
+        // （2026-09-05 整改：旧断言 0.5 是否定封顶引入前的过期口径）
+        assertEquals(Double.valueOf(0.4d), report.lookupConfidence(11L, "app.A:entry:5"));
     }
 
     private StainTrackingEngineV2 newEngine(CPGFlowService cpgFlowService) {

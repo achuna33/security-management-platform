@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { extractAiAuditConclusion } from '../utils/aiAuditContent';
 import {
+  callGraphNodeCompactDisplayName,
+  callGraphPathKey,
+  callGraphPathNodes,
+  resolveCallGraphForPath,
+  selectLongestCallGraph,
+  type CallGraphRecord,
+} from '../utils/callGraphPaths';
+import {
   Card,
   Tabs,
   Table,
@@ -76,6 +84,7 @@ import {
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
+import { VERDICT_META, confidenceGrade, confidencePercent, resolveFindingVerdict } from '../utils/verdictDisplay';
 
 const { Text } = Typography;
 
@@ -291,73 +300,6 @@ type CallGraphNodeInfo = {
   className: string;
   methodName: string;
   line: number;
-};
-
-type CallGraphRecord = {
-  relationship?: string;
-  mapperCallerGraph?: {
-    chains?: Array<CallGraphRecord>;
-    pathCount?: number;
-    callerCount?: number;
-    directCallerCount?: number;
-    limit?: number;
-    maxDepth?: number;
-    truncated?: boolean;
-  };
-  [key: string]: unknown;
-};
-
-const callGraphPathKey = (callGraph: CallGraphRecord): string => {
-  if (!callGraph.relationship) return '';
-  return callGraph.relationship
-    .split('->')
-    .map((nodeKey) => {
-      const node = callGraph[nodeKey] as {
-        properties?: Record<string, unknown>;
-        id?: string | number;
-      } | undefined;
-      const properties = node?.properties || {};
-      return String(properties.logicalId || properties.id || node?.id || nodeKey);
-    })
-    .join('->');
-};
-
-const callGraphNodeCompactDisplayName = (callGraph: CallGraphRecord, nodeKey: string): string => {
-  const node = callGraph[nodeKey] as {
-    properties?: Record<string, unknown>;
-    name?: string;
-  } | undefined;
-  const properties = node?.properties || {};
-  const className = typeof properties.className === 'string' ? properties.className : '';
-  const methodName =
-    (typeof properties.name === 'string' ? properties.name : '') || node?.name || '';
-  const simpleClassName = className.split(/[./\\]/).filter(Boolean).pop() || className;
-  if (simpleClassName && methodName) return `${simpleClassName}.${methodName}()`;
-  return methodName || simpleClassName || nodeKey;
-};
-
-const callGraphPathNodes = (callGraph: CallGraphRecord): string[] =>
-  callGraph.relationship
-    ? callGraph.relationship.split('->').map((nodeKey) => nodeKey.trim()).filter(Boolean)
-    : [];
-
-/** Mapper 结果包含多条证据链，但主视图沿用 SAST：只展示最长、最完整的一条链。 */
-const selectLongestCallGraph = (callGraph: CallGraphRecord): CallGraphRecord => {
-  const candidates = [
-    callGraph,
-    ...(callGraph.mapperCallerGraph?.chains || []),
-  ].filter((candidate) => Boolean(candidate?.relationship));
-  if (candidates.length <= 1) return callGraph;
-
-  return candidates.slice(1).reduce((longest, candidate) => {
-    const longestDepth = longest.relationship?.split('->').length || 0;
-    const candidateDepth = candidate.relationship?.split('->').length || 0;
-    if (candidateDepth > longestDepth) return candidate;
-    if (candidateDepth < longestDepth) return longest;
-    return callGraphPathKey(candidate).localeCompare(callGraphPathKey(longest)) < 0
-      ? candidate
-      : longest;
-  }, candidates[0]);
 };
 
 const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number => {
@@ -698,21 +640,6 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         );
       }
     });
-  };
-
-  const resolveCallGraphForPath = (
-    callGraph: CallGraphRecord,
-    pathKey: string | null
-  ): CallGraphRecord => {
-    if (!pathKey) {
-      return selectLongestCallGraph(callGraph);
-    }
-    const candidates = [
-      callGraph,
-      ...(callGraph.mapperCallerGraph?.chains || []),
-    ].filter((candidate) => Boolean(candidate?.relationship));
-    return candidates.find((candidate) => callGraphPathKey(candidate) === pathKey)
-      || selectLongestCallGraph(callGraph);
   };
 
   const renderCallChain = (
@@ -2179,36 +2106,26 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                             tokens={tokens}
                             label="分析判定"
                             value={(() => {
-                              const verdict = String(selectedVulnerability.proofStatus || '').toUpperCase();
-                              if (verdict === 'PROVEN') return '已证明';
-                              if (verdict === 'CANDIDATE') return '候选';
-                              if (verdict === 'SANITIZED') return '已净化';
-                              if (verdict === 'NOT_REACHABLE') return '不可达';
-                              if (verdict === 'INCONCLUSIVE') return '证据不足';
-                              const hit = selectedVulnerability.hit;
-                              if (hit === true || hit === 1 || hit === '1' || hit === 'true') return '已证明';
-                              if (hit === false || hit === 0 || hit === '0' || hit === 'false') return '不可达';
-                              return '候选';
+                              const meta = VERDICT_META[resolveFindingVerdict(
+                                selectedVulnerability.proofStatus,
+                                selectedVulnerability.hit
+                              )];
+                              return (
+                                <Tag color={meta.color} style={{ margin: 0 }} title={meta.description}>
+                                  {meta.label}
+                                </Tag>
+                              );
                             })()}
-                            highlight={
-                              selectedVulnerability.hit === false
-                              || selectedVulnerability.hit === 0
-                              || selectedVulnerability.hit === '0'
-                              || selectedVulnerability.hit === 'false'
-                            }
                           />
                           <InfoRow
                             tokens={tokens}
                             label="可信度"
                             value={(() => {
                               const score = selectedVulnerability.confidenceScore;
-                              if (score == null || score < 0) return '暂无';
-                              const pct = Math.round(score * 100);
-                              const grade = pct >= 100 ? '污点贯通确认'
-                                : pct >= 80 ? '高'
-                                  : pct >= 50 ? '中'
-                                    : '低';
-                              return `${pct}%（${grade}）`;
+                              const pct = confidencePercent(score);
+                              if (!pct) return '暂无';
+                              const grade = confidenceGrade(score);
+                              return grade ? `${pct}（${grade}）` : pct;
                             })()}
                             isLast
                           />

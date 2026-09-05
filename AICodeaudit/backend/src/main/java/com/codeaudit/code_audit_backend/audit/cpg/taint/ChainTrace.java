@@ -23,11 +23,23 @@ public final class ChainTrace {
     private FindingVerdict verdict = FindingVerdict.INCONCLUSIVE;
     /** Phase A：逐跳绑定失败原因（去重，按发生顺序）。 */
     private final java.util.List<String> bindingCauses = new java.util.ArrayList<String>();
+    /** 链节点（方法条目序列，即 stainClassTrack），作为路径身份供逐路径展示与前端 callGraph 路径匹配。 */
+    private java.util.List<String> chainNodes = java.util.Collections.emptyList();
 
     public ChainTrace(Long ruleId, String findingKey, int totalHops) {
         this.ruleId = ruleId;
         this.findingKey = findingKey;
         this.totalHops = Math.max(0, totalHops);
+    }
+
+    public void setChainNodes(java.util.List<String> chainNodes) {
+        this.chainNodes = chainNodes == null
+                ? java.util.Collections.<String>emptyList()
+                : java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(chainNodes));
+    }
+
+    public java.util.List<String> getChainNodes() {
+        return chainNodes;
     }
 
     /** 当前跳污点传播成功（isContinue=true）后调用。 */

@@ -87,16 +87,34 @@ public final class SinkMatcher {
                                             boolean incompleteBinding,
                                             boolean sanitizerIntercepted,
                                             String sinkLogicalId) {
+        return evaluateBrokenHop(assumedSource, incompleteBinding, sanitizerIntercepted,
+                sinkLogicalId, null);
+    }
+
+    /**
+     * 断跳判定（断因感知，2026-09-05 整改）：bindingFailCause 为引擎/制品局限类断因时
+     * 判 INCONCLUSIVE 而非 NOT_REACHABLE——"证据缺失≠真实不可达"，否定性封顶
+     * 只作用于真否定（无断因的断链 = 引擎看见了、污点确实没流过去）。
+     */
+    public static Outcome evaluateBrokenHop(boolean assumedSource,
+                                            boolean incompleteBinding,
+                                            boolean sanitizerIntercepted,
+                                            String sinkLogicalId,
+                                            TaintBindingCause bindingFailCause) {
         if (TaintSinkSpec.isZeroArgumentSignature(sinkLogicalId)) {
             // 模式型短路：Sink 由调用图可达性确认存在（零参数，无实参可污染），
             // 污点断链/净化拦截均不改变结论，统一判候选，消除 SANITIZED/NOT_REACHABLE 摇摆
             return new Outcome(false, FindingVerdict.CANDIDATE, PATTERN_ONLY_SINK_REASON);
         }
+        boolean engineLimitBreak = bindingFailCause != null && bindingFailCause.isEngineLimit();
         FindingVerdict verdict = TaintEvidenceVerdictPolicy.resolveFinal(
-                false, assumedSource, incompleteBinding, sanitizerIntercepted);
+                false, assumedSource, incompleteBinding, sanitizerIntercepted, bindingFailCause);
         String reason;
         if (verdict == FindingVerdict.SANITIZED) {
             reason = "污点经净化函数清洗，链路在 sanitizer 处中断";
+        } else if (verdict == FindingVerdict.INCONCLUSIVE && engineLimitBreak) {
+            reason = "引擎/制品证据缺失（" + bindingFailCause.name()
+                    + "）：未确认污点流入下一跳，不判定为不可达";
         } else if (assumedSource || incompleteBinding) {
             reason = TaintEvidenceVerdictPolicy.degradationReason(false, assumedSource, incompleteBinding);
         } else {

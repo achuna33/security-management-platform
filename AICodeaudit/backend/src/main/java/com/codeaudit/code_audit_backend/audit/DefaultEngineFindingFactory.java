@@ -384,20 +384,14 @@ public final class DefaultEngineFindingFactory {
         return rule.getId() != null ? "DEFAULT-" + rule.getId() : defaultText(rule.getRuleName(), "DEFAULT-UNKNOWN");
     }
 
+    /**
+     * 无轨迹时的 verdict→可信度兜底：全系统唯一静态刻度（TaintConfidencePolicy），
+     * 语义与轨迹口径一致（"漏洞为真的可信度"：否定性判定 0.4、PROVEN 0.95）。
+     * 2026-09-05 整改：旧刻度 SANITIZED=0.95/NOT_REACHABLE=0.75 与否定封顶 0.4 自相矛盾，已废。
+     */
     private static double confidence(FindingVerdict verdict) {
-        switch (verdict) {
-            case PROVEN:
-                return 0.95d;
-            case SANITIZED:
-                return 0.95d;
-            case NOT_REACHABLE:
-                return 0.75d;
-            case INCONCLUSIVE:
-                return 0.25d;
-            case CANDIDATE:
-            default:
-                return 0.45d;
-        }
+        return com.codeaudit.code_audit_backend.audit.cpg.taint.TaintConfidencePolicy
+                .staticVerdictConfidence(verdict);
     }
 
     private static Integer integer(Object value) {

@@ -110,6 +110,22 @@ public final class TaintTrackingReport {
         return TaintConfidencePolicy.decompose(summary);
     }
 
+    /**
+     * 查询该漏洞的逐链明细快照（最多 ChainTraceSummary.MAX_CHAIN_SNAPSHOTS 条，按记录顺序）。
+     * 无轨迹返回空列表；链总数超过快照上限时以 scoreBreakdown.totalChains 为准对账。
+     */
+    public List<Map<String, Object>> lookupChainSnapshots(Long ruleId, List<String> findingKeys) {
+        TaintConfidencePolicy.ChainTraceSummary summary = lookup(traceSummaries, ruleId, findingKeys);
+        if (summary == null || summary.getChainSnapshots().isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> chains = new java.util.ArrayList<Map<String, Object>>();
+        for (TaintConfidencePolicy.ChainSnapshot snapshot : summary.getChainSnapshots()) {
+            chains.add(snapshot.toMap());
+        }
+        return chains;
+    }
+
     /** 将一条链的传播轨迹并入聚合统计（线程安全，供并行链任务调用）。 */
     public static void recordTrace(Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
                                    ChainTrace trace) {
@@ -154,17 +170,24 @@ public final class TaintTrackingReport {
         return strength(current) > strength(previous) ? current : previous;
     }
 
+    /**
+     * 多链聚合时的判定优先级（2026-09-05 整改：发现视角的正面证据优先）——
+     * PROVEN（权威坐实）＞ CANDIDATE（真实到达 Sink 的候选，需人工复核）＞
+     * INCONCLUSIVE（引擎没看清，保持发现开放）＞ SANITIZED（有净化证据的否定）＞
+     * NOT_REACHABLE（污点确实未流过）。修复旧序中 INCONCLUSIVE 压过 CANDIDATE、
+     * 把"到达 Sink 的候选证据"藏进"引擎没分析"的问题。
+     */
     private static int strength(FindingVerdict verdict) {
         if (verdict == FindingVerdict.PROVEN) {
             return 5;
         }
-        if (verdict == FindingVerdict.SANITIZED) {
+        if (verdict == FindingVerdict.CANDIDATE) {
             return 4;
         }
         if (verdict == FindingVerdict.INCONCLUSIVE) {
             return 3;
         }
-        if (verdict == FindingVerdict.CANDIDATE) {
+        if (verdict == FindingVerdict.SANITIZED) {
             return 2;
         }
         return verdict == FindingVerdict.NOT_REACHABLE ? 1 : 0;

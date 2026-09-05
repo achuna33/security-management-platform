@@ -22,6 +22,21 @@ public final class TaintEvidenceVerdictPolicy {
                                               boolean assumedSource,
                                               boolean incompleteBinding,
                                               boolean sanitizerIntercepted) {
+        return resolveFinal(sinkArgumentHit, assumedSource, incompleteBinding,
+                sanitizerIntercepted, null);
+    }
+
+    /**
+     * 断因感知终判（2026-09-05 整改）：engineLimitBreakCause 为引擎/制品局限类断因
+     * （{@link TaintBindingCause#isEngineLimit()}）时，断链只说明"证据缺失"，
+     * 不构成不可达结论——verdict 判 INCONCLUSIVE 而非 NOT_REACHABLE，
+     * 使否定性封顶只作用于真否定（引擎看见了、污点确实没流过去/被净化）。
+     */
+    public static FindingVerdict resolveFinal(boolean sinkArgumentHit,
+                                              boolean assumedSource,
+                                              boolean incompleteBinding,
+                                              boolean sanitizerIntercepted,
+                                              TaintBindingCause engineLimitBreakCause) {
         if (sinkArgumentHit) {
             return assumedSource || incompleteBinding
                     ? FindingVerdict.CANDIDATE
@@ -29,6 +44,9 @@ public final class TaintEvidenceVerdictPolicy {
         }
         if (sanitizerIntercepted && !assumedSource && !incompleteBinding) {
             return FindingVerdict.SANITIZED;
+        }
+        if (engineLimitBreakCause != null && engineLimitBreakCause.isEngineLimit()) {
+            return FindingVerdict.INCONCLUSIVE;
         }
         return assumedSource || incompleteBinding
                 ? FindingVerdict.INCONCLUSIVE

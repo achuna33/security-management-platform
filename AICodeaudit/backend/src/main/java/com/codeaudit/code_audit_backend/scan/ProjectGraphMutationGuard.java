@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -46,6 +47,39 @@ public class ProjectGraphMutationGuard {
         if (!projectLock.tryLock()) {
             allProjectsLock.readLock().unlock();
             throw new IllegalStateException("项目 " + projectId + " 的 Neo4j 图正在变更，请稍后重试");
+        }
+        return new Lease(allProjectsLock.readLock(), projectLock, projectId, projectLocks);
+    }
+
+    /**
+     * 扫描流水线专用：等待式获取项目图锁。同项目扫描冲突时挂起等待（最长 waitMillis），
+     * 直到前一个扫描释放锁后串行执行；超时或全库清理进行中仍快速失败。
+     * 交互式入口（清库/CPG 重建等）保持使用 {@link #acquireProject(Long)} 快速失败语义。
+     */
+    public Lease acquireProject(Long projectId, long waitMillis) throws InterruptedException {
+        if (projectId == null) {
+            return Lease.noop();
+        }
+        if (waitMillis <= 0) {
+            return acquireProject(projectId);
+        }
+
+        if (!allProjectsLock.readLock().tryLock(waitMillis, TimeUnit.MILLISECONDS)) {
+            throw new IllegalStateException("Neo4j 全库清理正在进行，等待超时，请稍后重试");
+        }
+
+        ReentrantLock projectLock = projectLocks.computeIfAbsent(projectId,
+                ignored -> new ReentrantLock());
+        try {
+            if (!projectLock.tryLock(waitMillis, TimeUnit.MILLISECONDS)) {
+                allProjectsLock.readLock().unlock();
+                throw new IllegalStateException("项目 " + projectId + " 的 Neo4j 图正在变更，等待 "
+                        + waitMillis + "ms 后仍未释放，请稍后重试");
+            }
+        } catch (InterruptedException interrupted) {
+            allProjectsLock.readLock().unlock();
+            Thread.currentThread().interrupt();
+            throw interrupted;
         }
         return new Lease(allProjectsLock.readLock(), projectLock, projectId, projectLocks);
     }

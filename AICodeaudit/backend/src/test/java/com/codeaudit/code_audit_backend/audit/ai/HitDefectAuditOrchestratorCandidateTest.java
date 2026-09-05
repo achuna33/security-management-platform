@@ -93,8 +93,10 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
-    void verdictWithoutScoreIsGradedBelowTheUntaintedFallback() {
-        // 跑过污点追踪（有 proofStatus）但分数缺失：按 verdict 分档，不再享受 0.5 兜底
+    void verdictWithoutScoreUsesTheUnifiedStaticScale() {
+        // 跑过污点追踪（有 proofStatus）但分数缺失：按全系统唯一静态刻度分档
+        // （2026-09-05 整改：与落库兜底同刻度——PROVEN 0.95 / CANDIDATE 0.45 / INCONCLUSIVE 0.3 /
+        //  否定性判定 0.4；未跑污点仍 0.5 兜底）
         VulnerabilityDTO provenNoScore = vulnerability(11L, true, "injection");
         provenNoScore.setProofStatus("PROVEN");
         VulnerabilityDTO candidateNoScore = vulnerability(12L, null, "injection");
@@ -107,16 +109,16 @@ class HitDefectAuditOrchestratorCandidateTest {
         notReachableNoScore.setProofStatus("NOT_REACHABLE");
         VulnerabilityDTO neverTracked = vulnerability(16L, null, "injection");
 
-        assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(provenNoScore));
-        assertEquals(0.4D, HitDefectAuditOrchestrator.effectiveAuditConfidence(candidateNoScore));
+        assertEquals(0.95D, HitDefectAuditOrchestrator.effectiveAuditConfidence(provenNoScore));
+        assertEquals(0.45D, HitDefectAuditOrchestrator.effectiveAuditConfidence(candidateNoScore));
         assertEquals(0.3D, HitDefectAuditOrchestrator.effectiveAuditConfidence(inconclusiveNoScore));
-        assertEquals(0.0D, HitDefectAuditOrchestrator.effectiveAuditConfidence(sanitizedNoScore));
-        assertEquals(0.0D, HitDefectAuditOrchestrator.effectiveAuditConfidence(notReachableNoScore));
+        assertEquals(0.4D, HitDefectAuditOrchestrator.effectiveAuditConfidence(sanitizedNoScore));
+        assertEquals(0.4D, HitDefectAuditOrchestrator.effectiveAuditConfidence(notReachableNoScore));
         // 未跑污点：仍按 0.5 兜底
         assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(neverTracked));
         assertEquals(0.5D, HitDefectAuditOrchestrator.effectiveAuditConfidence(null));
 
-        // 阈值 0.5 批量准入：proven 与未追踪者入选，降级/否定结论被拦
+        // 阈值 0.5 批量准入结论不变：proven 与未追踪者入选，降级/否定结论被拦
         List<VulnerabilityDTO> all = Arrays.asList(provenNoScore, candidateNoScore,
                 inconclusiveNoScore, sanitizedNoScore, notReachableNoScore, neverTracked);
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(

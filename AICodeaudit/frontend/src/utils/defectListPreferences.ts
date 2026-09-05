@@ -26,7 +26,9 @@ export type DefectQuickFilterKey =
   | 'unaudited'
   | 'taint-hit'
   | 'ai-pending'
-  | 'suggestion-mismatch';
+  | 'suggestion-mismatch'
+  | 'multi-path'
+  | 'partial-path';
 
 export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string }> = [
   { key: 'vulnNo', label: '漏洞编号' },
@@ -61,6 +63,8 @@ export const DEFECT_QUICK_FILTER_OPTIONS: Array<{
   { key: 'taint-hit', label: '污点命中' },
   { key: 'ai-pending', label: 'AI 确认漏洞待处理' },
   { key: 'suggestion-mismatch', label: '建议状态待确认' },
+  { key: 'multi-path', label: '多路径漏洞' },
+  { key: 'partial-path', label: '部分路径走通' },
 ];
 
 export const DEFAULT_DEFECT_COLUMN_KEYS: DefectColumnKey[] =

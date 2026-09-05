@@ -32,6 +32,7 @@ import {
 } from '@ant-design/icons';
 import type { UploadProps } from 'antd';
 import { get, post, put, del, getToken } from '../utils/api';
+import { VERDICT_META, resolveFindingVerdict } from '../utils/verdictDisplay';
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
@@ -1847,8 +1848,8 @@ const SastRules: React.FC = () => {
                 {javaDeepPreviewResult.success ? '完成' : '失败'}
               </Tag>
               <Tag color="blue">命中 {javaDeepPreviewResult.findingCount || 0}</Tag>
-              <Tag color="green">已证明 {javaDeepPreviewResult.provenFindingCount || 0}</Tag>
-              <Tag color="orange">候选 {javaDeepPreviewResult.candidateFindingCount || 0}</Tag>
+              <Tag color={VERDICT_META.PROVEN.color}>已证明 {javaDeepPreviewResult.provenFindingCount || 0}</Tag>
+              <Tag color={VERDICT_META.CANDIDATE.color}>候选 {javaDeepPreviewResult.candidateFindingCount || 0}</Tag>
               {javaDeepPreviewResult.rulePackVersion && <Text code>{javaDeepPreviewResult.rulePackVersion}</Text>}
             </Space>
             {javaDeepPreviewResult.message && (
@@ -1867,7 +1868,14 @@ const SastRules: React.FC = () => {
                   dataIndex: 'proofStatus',
                   key: 'proofStatus',
                   width: 90,
-                  render: (value: string) => <Tag color={value === 'PROVEN' ? 'green' : 'orange'}>{value || 'CANDIDATE'}</Tag>,
+                  render: (value: string) => {
+                    const meta = VERDICT_META[resolveFindingVerdict(value || 'CANDIDATE')];
+                    return (
+                      <Tag color={meta.color} title={meta.description}>
+                        {meta.label}
+                      </Tag>
+                    );
+                  },
                 },
                 {
                   title: '位置',

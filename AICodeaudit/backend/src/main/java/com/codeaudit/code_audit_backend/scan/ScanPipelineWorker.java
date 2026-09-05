@@ -62,10 +62,12 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -125,9 +127,20 @@ public class ScanPipelineWorker {
     @Value("${scan.artifact-detector.stage-timeout-seconds:180}")
     private int artifactDetectorStageTimeoutSeconds;
 
+    /** 检测器通道多调用链污点追踪开关：开启后 mapperCallerGraph.chains 的备选链逐条喂引擎，
+     *  统一聚合到主链 vulnKey（strongest-wins）；默认关闭，灰度按项目开启。 */
+    @Value("${scan.artifact-taint.multi-chain.enabled:false}")
+    private boolean artifactTaintMultiChainEnabled;
+
+    /** 同项目扫描冲突时等待前一个扫描释放图锁的最长时间；
+     *  快速失败的重试退避只有秒级，而一次扫描长达分钟级，失败即浪费一次重试。 */
+    @Value("${scan.graph-mutation-wait-seconds:600}")
+    private long graphMutationWaitSeconds;
+
     public ScanPipelineResult run(ScanExecutionContext ctx) throws Exception {
         try (ProjectGraphMutationGuard.Lease ignored =
-                     projectGraphMutationGuard.acquireProject(ctx.getProjectId())) {
+                     projectGraphMutationGuard.acquireProject(
+                             ctx.getProjectId(), graphMutationWaitSeconds * 1000L)) {
             return runLocked(ctx);
         }
     }
@@ -859,24 +872,32 @@ public class ScanPipelineWorker {
         if (ctx == null || findings == null || findings.isEmpty()) {
             return new ArtifactTaintTrackingOutcome(null, null);
         }
-        List<Map<String, Object>> chainRows = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> engineRows = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> primaryRows = new ArrayList<Map<String, Object>>();
         List<VulnerabilityDTO> multiHopFindings = new ArrayList<VulnerabilityDTO>();
+        int extraChainCount = 0;
         for (VulnerabilityDTO dto : findings) {
             Map<String, Object> row = parseCallGraphAsHashMap(dto != null ? dto.getCallGraph() : null);
             if (row == null || !isMultiHopCallGraph(row)) {
                 continue;
             }
-            chainRows.add(primaryCallGraphRow(row));
+            Map<String, Object> primary = primaryCallGraphRow(row);
+            primaryRows.add(primary);
+            engineRows.add(primary);
             multiHopFindings.add(dto);
+            if (artifactTaintMultiChainEnabled) {
+                // 多调用链模式：mapperCallerGraph.chains 备选链逐条喂引擎，统一聚合到主链 vulnKey
+                extraChainCount += appendMapperCallerChainRows(row, primary, engineRows);
+            }
         }
-        if (chainRows.isEmpty()) {
+        if (engineRows.isEmpty()) {
             log.info("[ScanPipeline] 附加检测结果无多跳调用链，跳过跨方法污点追踪 projectId={} taskId={} findings={}",
                     ctx.getProjectId(), ctx.getTaskId(), findings.size());
             return new ArtifactTaintTrackingOutcome(null, null);
         }
 
         Map<Long, List<Map<String, Object>>> resultMap = new HashMap<Long, List<Map<String, Object>>>();
-        resultMap.put(ARTIFACT_SQL_TAINT_RULE_ID, chainRows);
+        resultMap.put(ARTIFACT_SQL_TAINT_RULE_ID, engineRows);
         try {
             long taintStart = System.currentTimeMillis();
             TaintTrackingReport taintReport = taintTrackingCoordinator.parseDetailed(
@@ -884,7 +905,7 @@ public class ScanPipelineWorker {
             int applied = 0;
             for (int i = 0; i < multiHopFindings.size(); i++) {
                 VulnerabilityDTO dto = multiHopFindings.get(i);
-                Map<String, Object> row = chainRows.get(i);
+                Map<String, Object> row = primaryRows.get(i);
                 Boolean tracked = lookupTaintHit(taintReport.getLegacyVerdicts(),
                         ARTIFACT_SQL_TAINT_RULE_ID, row);
                 if (tracked == null) {
@@ -901,9 +922,9 @@ public class ScanPipelineWorker {
                 }
                 applied++;
             }
-            log.info("[ScanPipeline] 附加检测结果污点追踪完成 projectId={} taskId={} chains={} applied={} elapsedMs={}",
-                    ctx.getProjectId(), ctx.getTaskId(), chainRows.size(), applied,
-                    System.currentTimeMillis() - taintStart);
+            log.info("[ScanPipeline] 附加检测结果污点追踪完成 projectId={} taskId={} findings={} chains={} extraChains={} applied={} elapsedMs={}",
+                    ctx.getProjectId(), ctx.getTaskId(), multiHopFindings.size(), engineRows.size(),
+                    extraChainCount, applied, System.currentTimeMillis() - taintStart);
             return new ArtifactTaintTrackingOutcome(taintReport, null);
         } catch (Exception e) {
             log.warn("[ScanPipeline] 附加检测结果污点追踪失败，保留检测器内结论 projectId={} taskId={} msg={}",
@@ -990,6 +1011,15 @@ public class ScanPipelineWorker {
         finding.setMethodName(dto.getMethodName());
         finding.setVulnerabilityId(vulnerabilityId);
         finding.setFindingKey(findingFingerprintService.sastFingerprint(ctx.getProjectId(), dto));
+        // 逐链污点轨迹：与主通道（SastRuleNeo4jEngine）同口径落库，
+        // 修复检测器通道 chains 缺失导致前端路径卡片无状态/置信度徽章的问题
+        if (report != null && StringUtils.hasText(vulnKey)) {
+            java.util.List<java.util.Map<String, Object>> chainSnapshots = report.lookupChainSnapshots(
+                    ARTIFACT_SQL_TAINT_RULE_ID, Collections.singletonList(vulnKey));
+            if (!chainSnapshots.isEmpty()) {
+                finding.setChains(chainSnapshots);
+            }
+        }
         String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "scan-task-" + ctx.getTaskId();
         String boundedCallGraphJson = buildBoundedArtifactCallGraphJson(row);
         findingEvidencePersistenceService.persist(
@@ -1045,7 +1075,7 @@ public class ScanPipelineWorker {
         return relationship instanceof String && ((String) relationship).contains("->");
     }
 
-    private static Map<String, Object> primaryCallGraphRow(Map<String, Object> row) {
+    static Map<String, Object> primaryCallGraphRow(Map<String, Object> row) {
         Map<String, Object> primary = new HashMap<String, Object>();
         if (row == null) {
             return primary;
@@ -1076,6 +1106,122 @@ public class ScanPipelineWorker {
         if (source != null && target != null && source.containsKey(key)) {
             target.put(key, source.get(key));
         }
+    }
+
+    /**
+     * 多调用链模式：把 mapperCallerGraph.chains 的备选调用链逐条构造为引擎链行并追加到 engineRows。
+     *
+     * <p>备选链首节点（入口）各不相同，若不处理会被引擎拆成多个 vulnKey 各自的 summary，
+     * 与"一个漏洞一份追踪结论"的口径分裂。因此所有备选链统一覆盖主链 vulnKey 锚点
+     * （仅链首 className/name/line 键三元组），使多链聚合进同一个 ChainTraceSummary，
+     * verdict 按 strongest-wins 合并，与主通道（SastRuleNeo4jEngine）多链口径一致。</p>
+     *
+     * <p>链数上限对齐 {@link #EVIDENCE_CALLGRAPH_MAX_CHAINS}（主链已占 1 条），超限截断并记日志。</p>
+     *
+     * @return 实际追加的备选链数
+     */
+    @SuppressWarnings("unchecked")
+    static int appendMapperCallerChainRows(Map<String, Object> row,
+                                           Map<String, Object> primary,
+                                           List<Map<String, Object>> engineRows) {
+        if (row == null || primary == null || engineRows == null) {
+            return 0;
+        }
+        Object graphObj = row.get("mapperCallerGraph");
+        if (!(graphObj instanceof Map)) {
+            return 0;
+        }
+        Object chainsObj = ((Map<String, Object>) graphObj).get("chains");
+        if (!(chainsObj instanceof List)) {
+            return 0;
+        }
+        String primaryRelationship = primary.get("relationship") instanceof String
+                ? (String) primary.get("relationship") : "";
+        Set<String> seenRelationships = new HashSet<String>();
+        seenRelationships.add(primaryRelationship);
+        int budget = EVIDENCE_CALLGRAPH_MAX_CHAINS - 1;
+        int appended = 0;
+        int skippedByBudget = 0;
+        for (Object chainObj : (List<Object>) chainsObj) {
+            if (!(chainObj instanceof Map)) {
+                continue;
+            }
+            Map<String, Object> chain = (Map<String, Object>) chainObj;
+            Object relationshipObj = chain.get("relationship");
+            if (!(relationshipObj instanceof String) || !StringUtils.hasText((String) relationshipObj)) {
+                continue;
+            }
+            // 与主链或已追加备选链重复的路径不再追踪
+            if (!seenRelationships.add((String) relationshipObj)) {
+                continue;
+            }
+            if (budget <= 0) {
+                skippedByBudget++;
+                continue;
+            }
+            Map<String, Object> chainRow = primaryCallGraphRow(chain);
+            if (chainRow.isEmpty()) {
+                continue;
+            }
+            // 备选链自身不携带链级上下文时继承父行（sink/sanitizer/本地污点结论）
+            inheritIfAbsent(row, chainRow, "sinkPattern");
+            inheritIfAbsent(row, chainRow, "sanitizerPattern");
+            inheritIfAbsent(row, chainRow, "localTaintVerdict");
+            inheritIfAbsent(row, chainRow, "localTaintReason");
+            inheritIfAbsent(row, chainRow, "localSinkLine");
+            overrideVulnKeyAnchor(chainRow, primary);
+            engineRows.add(chainRow);
+            appended++;
+            budget--;
+        }
+        if (skippedByBudget > 0) {
+            log.warn("[ScanPipeline] mapper 备选调用链超上限截断 maxChains={} skipped={} primary={}",
+                    EVIDENCE_CALLGRAPH_MAX_CHAINS, skippedByBudget, primaryRelationship);
+        }
+        return appended;
+    }
+
+    private static void inheritIfAbsent(Map<String, Object> source,
+                                        Map<String, Object> target,
+                                        String key) {
+        if (source != null && target != null && !target.containsKey(key) && source.containsKey(key)) {
+            target.put(key, source.get(key));
+        }
+    }
+
+    /**
+     * 统一 vulnKey 锚点：把备选链首节点的 className/name/line 覆盖为主链链首的值。
+     * 仅覆盖键三元组，保留 logicalId/id —— 引擎逐跳追踪与链轨迹（chainNodes）使用 logicalId，
+     * 前端按入口 logicalId 匹配路径，均不受影响；只有 vulnKey 派生读取该三元组。
+     * 覆盖发生在拷贝上，不污染原始 callGraph 树。
+     */
+    @SuppressWarnings("unchecked")
+    private static void overrideVulnKeyAnchor(Map<String, Object> chainRow, Map<String, Object> primary) {
+        Object relationshipObj = chainRow.get("relationship");
+        Object primaryRelationshipObj = primary.get("relationship");
+        if (!(relationshipObj instanceof String) || !(primaryRelationshipObj instanceof String)) {
+            return;
+        }
+        String firstVar = ((String) relationshipObj).split("->", 2)[0];
+        String primaryFirstVar = ((String) primaryRelationshipObj).split("->", 2)[0];
+        Object chainNodeObj = chainRow.get(firstVar);
+        Object primaryNodeObj = primary.get(primaryFirstVar);
+        if (!(chainNodeObj instanceof Map) || !(primaryNodeObj instanceof Map)) {
+            return;
+        }
+        Object chainPropsObj = ((Map<String, Object>) chainNodeObj).get("properties");
+        Object primaryPropsObj = ((Map<String, Object>) primaryNodeObj).get("properties");
+        if (!(chainPropsObj instanceof Map) || !(primaryPropsObj instanceof Map)) {
+            return;
+        }
+        Map<String, Object> primaryProps = (Map<String, Object>) primaryPropsObj;
+        Map<String, Object> propsCopy = new HashMap<String, Object>((Map<String, Object>) chainPropsObj);
+        propsCopy.put("className", primaryProps.get("className"));
+        propsCopy.put("name", primaryProps.get("name"));
+        propsCopy.put("line", primaryProps.get("line"));
+        Map<String, Object> nodeCopy = new HashMap<String, Object>((Map<String, Object>) chainNodeObj);
+        nodeCopy.put("properties", propsCopy);
+        chainRow.put(firstVar, nodeCopy);
     }
 
     private static Boolean lookupTaintHit(Map<String, Boolean> taintHitMap,

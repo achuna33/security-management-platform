@@ -36,4 +36,7 @@ public class UnifiedFinding {
     private List<EvidenceStep> evidence;
     /** 可信度评分分解（base/ratio/confirmed 等因子），随证据 JSON 落库；非污点路径为 null。 */
     private java.util.Map<String, Object> scoreBreakdown;
+    /** 逐链污点轨迹快照（同一 sink 多条路径时逐条记录；有界，最多 10 条），随证据 JSON 落库。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private java.util.List<java.util.Map<String, Object>> chains;
 }

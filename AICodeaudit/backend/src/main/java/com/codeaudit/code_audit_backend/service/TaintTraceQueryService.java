@@ -99,6 +99,20 @@ public class TaintTraceQueryService {
                             List<FindingEvidence> candidates = findingEvidenceRepository
                                     .findTop20ByProjectIdAndEvidenceJsonContainingOrderByIdDesc(
                                             projectId, methodName);
+                            // 类名精确过滤：方法名在 Benchmark 这类项目里成百上千个类共有（doGet/doPost），
+                            // 仅按方法名回退会抓到别的类的证据（张冠李戴）。
+                            // 标题首段（类名/文件名）必须出现在证据 JSON 中才认为是同一发现。
+                            String classToken = extractClassTokenFromTitle(finding.getTitle());
+                            if (classToken != null) {
+                                List<FindingEvidence> classMatched = new ArrayList<FindingEvidence>();
+                                for (FindingEvidence candidate : candidates) {
+                                    if (candidate.getEvidenceJson() != null
+                                            && candidate.getEvidenceJson().contains(classToken)) {
+                                        classMatched.add(candidate);
+                                    }
+                                }
+                                candidates = classMatched;
+                            }
                             if (!candidates.isEmpty()) {
                                 // 同一方法可能命中多条规则（如上传/读取各一条）：
                                 // 优先选证据 JSON 中含漏洞类型标签（标题末段）的那条，避免错配规则。
@@ -116,6 +130,8 @@ public class TaintTraceQueryService {
                                 evidence = Optional.of(selected);
                                 matchNote = "fingerprint 未匹配，按方法名 " + methodName + " 回退命中证据";
                             }
+                            // 类名过滤后无候选：宁缺毋滥，走 evidenceMissing 提示，
+                            // 不展示其他发现的证据（00008167 教训：展示别人的 100% 比没有证据更误导）
                         }
                     }
                     Map<String, Object> detail = evidence.map(this::toDetail)
@@ -166,6 +182,19 @@ public class TaintTraceQueryService {
         String[] parts = title.trim().split("\\.");
         String last = parts[parts.length - 1];
         return parts.length >= 2 && StringUtils.hasText(last) ? last : null;
+    }
+
+    /**
+     * 标题首段为类名/文件名 token（如 "AccountController" / "BenchmarkTest00021"），
+     * 用于回退匹配的同类过滤：方法名在多类共有的项目中必须叠加类名约束才不会错配。
+     * 首段为空或过短（<3 字符）时返回 null——不施加类名过滤（退化为原方法名匹配）。
+     */
+    static String extractClassTokenFromTitle(String title) {
+        if (!StringUtils.hasText(title)) {
+            return null;
+        }
+        String first = title.trim().split("\\.")[0];
+        return StringUtils.hasText(first) && first.trim().length() > 2 ? first.trim() : null;
     }
 
     /** 历史数据兜底：缺失漏洞编号的记录在查询时补号并落库。 */
@@ -239,6 +268,11 @@ public class TaintTraceQueryService {
             JsonNode breakdown = finding.get("scoreBreakdown");
             if (breakdown != null && breakdown.isObject()) {
                 detail.put("scoreBreakdown", objectMapper.convertValue(breakdown, Map.class));
+            }
+            // 逐链污点轨迹（同一 sink 多路径）：供前端逐路径展示断点/断因/净化切断
+            JsonNode chains = finding.get("chains");
+            if (chains != null && chains.isArray()) {
+                detail.put("chains", objectMapper.convertValue(chains, List.class));
             }
             detail.put("finding", objectMapper.convertValue(finding, Map.class));
         }

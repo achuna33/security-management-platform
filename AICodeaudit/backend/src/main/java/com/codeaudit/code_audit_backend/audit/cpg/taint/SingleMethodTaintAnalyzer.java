@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.cpg.taint;
 
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.audit.cpg.taintv2.SourceClassifier;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 
@@ -54,8 +55,12 @@ public final class SingleMethodTaintAnalyzer {
             assumedSource = true;
         }
         if (tainted.isEmpty()) {
-            return Result.notReachable("方法内未发现可识别的 Source");
+            return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false);
         }
+        // 入口层（2026-09-05 整改）：单方法链与多跳链首同口径做 taxonomy 分类，
+        // 供置信度多档基础分使用（此前单方法链恒走两档回退，同一入口两种分数）
+        final String entryKind = SourceClassifier.classify(
+                webSources, method.getParameters(), fullCode, assumedSource).name();
 
         List<CodeParser.DataFlowRelation> relations = fullCode != null
                 ? parser.analyzeDataFlow(method, fullCode)
@@ -128,13 +133,14 @@ public final class SingleMethodTaintAnalyzer {
         }
 
         if (!sinkFound) {
-            return Result.withFlags(assumedSource
+            return withEntryKind(Result.withFlags(assumedSource
                     ? Result.inconclusive("方法内未匹配到规则 Sink，且 Source 使用了全参数回退")
-                    : Result.notReachable("方法内未匹配到规则 Sink"), assumedSource, false);
+                    : Result.notReachable("方法内未匹配到规则 Sink"), assumedSource, false), entryKind);
         }
         if (dangerous.isEmpty()) {
-            return Result.withFlags(
-                    Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位"), assumedSource, incomplete);
+            return withEntryKind(
+                    Result.withFlags(Result.inconclusive("规则未声明可确认的危险 Sink 参数槽位"),
+                            assumedSource, incomplete), entryKind);
         }
         boolean hit = false;
         for (Integer index : sinkIndices) {
@@ -144,18 +150,37 @@ public final class SingleMethodTaintAnalyzer {
             }
         }
         if (sanitizerFound && !hit) {
-            return Result.withFlags(
-                    Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine), assumedSource, false);
+            return withEntryKind(
+                    Result.withFlags(Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine),
+                            assumedSource, false), entryKind);
         }
         if (!hit) {
-            return Result.withFlags(
-                    Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine), assumedSource, false);
+            return withEntryKind(
+                    Result.withFlags(Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine),
+                            assumedSource, false), entryKind);
         }
         if (assumedSource || incomplete) {
-            return Result.withFlags(
-                    Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine), assumedSource, incomplete);
+            return withEntryKind(
+                    Result.withFlags(Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine),
+                            assumedSource, incomplete), entryKind);
         }
-        return Result.proven("Source 已到达本方法 Sink 危险参数槽位", sinkLine);
+        return withEntryKind(Result.proven("Source 已到达本方法 Sink 危险参数槽位", sinkLine), entryKind);
+    }
+
+    /** 早退路径（Source 未识别）兜底分类：method 可用时按其形参/源码分类，否则 UNKNOWN。 */
+    private static Result withEntryKind(Result result,
+                                        CodeParser.MethodInfo method,
+                                        String fullCode,
+                                        Map<String, String> webSources,
+                                        boolean assumedSource) {
+        return withEntryKind(result, SourceClassifier.classify(
+                webSources, method != null ? method.getParameters() : null,
+                fullCode, assumedSource).name());
+    }
+
+    /** 把入口 taxonomy 分类附到结果上（供引擎写入链轨迹，多档基础分用）。 */
+    private static Result withEntryKind(Result result, String entryKind) {
+        return Result.withSourceKind(result, entryKind);
     }
 
     private static CodeParser.MethodInfo findMethod(CodeParser.ParseResult parseResult, String methodEntry) {
@@ -395,6 +420,8 @@ public final class SingleMethodTaintAnalyzer {
         private final boolean assumedSource;
         /** M5 修复：透出 Sink 参数绑定是否不完整（receiver 污染但规则未声明 receiver 危险位等）。 */
         private final boolean incompleteBinding;
+        /** 入口 taxonomy 分类（SourceClassifier.SourceKind 名称，可空；空时按两档回退）。 */
+        private final String sourceKind;
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine) {
             this(verdict, reason, sinkLine, false, false);
@@ -402,17 +429,29 @@ public final class SingleMethodTaintAnalyzer {
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine,
                        boolean assumedSource, boolean incompleteBinding) {
+            this(verdict, reason, sinkLine, assumedSource, incompleteBinding, null);
+        }
+
+        private Result(FindingVerdict verdict, String reason, Integer sinkLine,
+                       boolean assumedSource, boolean incompleteBinding, String sourceKind) {
             this.verdict = verdict;
             this.reason = reason;
             this.sinkLine = sinkLine;
             this.assumedSource = assumedSource;
             this.incompleteBinding = incompleteBinding;
+            this.sourceKind = sourceKind;
         }
 
         /** 保留判定/原因/行号，附加 Source/Sink 绑定标志。 */
         private static Result withFlags(Result result, boolean assumedSource, boolean incompleteBinding) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    assumedSource, incompleteBinding);
+                    assumedSource, incompleteBinding, result.sourceKind);
+        }
+
+        /** 保留既有字段，附加入口 taxonomy 分类。 */
+        private static Result withSourceKind(Result result, String sourceKind) {
+            return new Result(result.verdict, result.reason, result.sinkLine,
+                    result.assumedSource, result.incompleteBinding, sourceKind);
         }
 
         public static Result proven(String reason) { return proven(reason, null); }
@@ -436,5 +475,6 @@ public final class SingleMethodTaintAnalyzer {
         public Integer getSinkLine() { return sinkLine; }
         public boolean isAssumedSource() { return assumedSource; }
         public boolean isIncompleteBinding() { return incompleteBinding; }
+        public String getSourceKind() { return sourceKind; }
     }
 }

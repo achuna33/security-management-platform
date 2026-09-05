@@ -458,6 +458,12 @@ const DefectAudit: React.FC = () => {
     void fetchDefects();
   }, [fetchDefects]);
 
+  // 扫描任务到达终态后旧任务数据已被覆盖清理，必须重新解析 scanScope，
+  // 否则“项目漏洞列表/组件漏洞/运营看板”仍固定在旧 taskId 上展示空数据
+  const handleScanTaskSettled = useCallback(() => {
+    void fetchDefects();
+  }, [fetchDefects]);
+
   const openAiAuditDrawer = useCallback((record: DefectAuditRecord) => {
     setSelectedVulnerability(record);
     setAuditDrawerOpen(true);
@@ -1031,7 +1037,8 @@ const DefectAudit: React.FC = () => {
         activeKey={mainTab}
         onChange={(key) => {
           setMainTab(key);
-          if (key === 'defect' || key === 'component-vulns') {
+          // 非“代码审计”tab 都依赖 scanScope 圈定数据范围，进入时重新解析最新成功任务
+          if (key !== 'code') {
             fetchDefects();
           }
         }}
@@ -1040,7 +1047,7 @@ const DefectAudit: React.FC = () => {
           {
             key: 'code',
             label: <span><UploadOutlined style={{ marginRight: 6 }} />代码审计</span>,
-            children: <CodeAuditPage />,
+            children: <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} />,
           },
           {
             key: 'defect',
@@ -1090,7 +1097,13 @@ const DefectAudit: React.FC = () => {
           {
             key: 'project-vulns',
             label: <span><UploadOutlined style={{ marginRight: 6 }} />项目漏洞列表</span>,
-            children: <ProjectVulnerabilityList taskId={scanScope.taskId} engine={scanScope.engine} />,
+            children: (
+              <ProjectVulnerabilityList
+                taskId={scanScope.taskId}
+                engine={scanScope.engine}
+                active={mainTab === 'project-vulns'}
+              />
+            ),
           },
           {
             key: 'ops-board',

@@ -19,6 +19,10 @@ export type DefectFilterable = {
   aiAuditConclusion?: string;
   aiAuditResult?: string;
   aiSuggestedStatus?: string;
+  /** 污点路径统计（无证据时为 null/缺省，视为单路径） */
+  pathTotal?: number | null;
+  pathCompleted?: number | null;
+  pathSinkConfirmed?: number | null;
 };
 
 export type DefectFilterState = {
@@ -29,6 +33,10 @@ export type DefectFilterState = {
   aiConclusions: AiConclusionFilter[];
   hits: HitFilter[];
   suggestionMismatch: boolean;
+  /** 多路径漏洞：pathTotal > 1 */
+  pathMulti: boolean;
+  /** 部分路径走通：0 < pathCompleted < pathTotal（重点排查对象） */
+  pathPartial: boolean;
 };
 
 export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
@@ -39,6 +47,8 @@ export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
   aiConclusions: [],
   hits: [],
   suggestionMismatch: false,
+  pathMulti: false,
+  pathPartial: false,
 };
 
 export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
@@ -106,6 +116,8 @@ export const countActiveDefectFilters = (filters: DefectFilterState): number => 
   if (filters.aiConclusions.length) count += 1;
   if (filters.hits.length) count += 1;
   if (filters.suggestionMismatch) count += 1;
+  if (filters.pathMulti) count += 1;
+  if (filters.pathPartial) count += 1;
   return count;
 };
 
@@ -130,6 +142,14 @@ export const filterDefects = <T extends DefectFilterable>(
     if (
       filters.suggestionMismatch &&
       !(item.aiSuggestedStatus && item.aiSuggestedStatus !== (item.status || 'open'))
+    ) {
+      return false;
+    }
+    // 多路径筛选：无路径统计（存量/无证据）一律不匹配，避免混入单路径漏洞
+    if (filters.pathMulti && !((item.pathTotal ?? 0) > 1)) return false;
+    if (
+      filters.pathPartial &&
+      !((item.pathCompleted ?? 0) > 0 && (item.pathCompleted ?? 0) < (item.pathTotal ?? 0))
     ) {
       return false;
     }

@@ -78,6 +78,10 @@ class TaintConfidenceCalibrationTest {
             if (chainSpec.path("sinkConfirmed").asBoolean(false)) {
                 trace.setSinkConfirmed(true);
             }
+            if (chainSpec.hasNonNull("verdict")) {
+                trace.setVerdict(com.codeaudit.code_audit_backend.analysis.FindingVerdict
+                        .valueOf(chainSpec.get("verdict").asText()));
+            }
             for (JsonNode cause : chainSpec.path("bindingCauses")) {
                 trace.recordBindingCause(cause.asText());
             }

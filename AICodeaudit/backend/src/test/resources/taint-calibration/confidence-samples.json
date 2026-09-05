@@ -1,13 +1,17 @@
 {
-  "version": "taint-confidence-calibration/v1",
-  "description": "污点可信度评分标注样本集：每条 case 重放一组链轨迹，断言聚合后的 confidence 与期望一致。调整评分公式或入口分值后必须同步复核本表——分数变化即校准信号。",
+  "version": "taint-confidence-calibration/v2",
+  "description": "污点可信度评分标注样本集：每条 case 重放一组链轨迹，断言聚合后的 confidence 与期望一致。调整评分公式或入口分值后必须同步复核本表——分数变化即校准信号。v2（2026-09-05 整改）：sink 命中非 PROVEN 封顶 0.9、真否定封顶 0.4、引擎局限断链判 INCONCLUSIVE 后补偿生效。",
   "cases": [
     {
       "name": "web-entry-no-propagation",
       "note": "Web 入口、链首跳即断：只有基础分",
       "expectedScore": 0.5,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "propagatedHops": 0}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 3,
+          "propagatedHops": 0
+        }
       ]
     },
     {
@@ -15,16 +19,58 @@
       "note": "Web 入口、4 跳传播 2 跳：50 + 50×0.5",
       "expectedScore": 0.75,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 4,
+          "propagatedHops": 2
+        }
       ]
     },
     {
       "name": "sink-confirmed-short-circuit",
-      "note": "任一链贯通确认命中 → 直接 100%，不受其他断链拖累",
+      "note": "任一链贯通确认命中且 verdict=PROVEN → 直接 100%，不受其他断链拖累（2026-09-05 整改：1.0 只留给权威确认）",
       "expectedScore": 1.0,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "propagatedHops": 0},
-        {"sourceKind": "WEB_REQUEST", "totalHops": 3, "fullyPropagated": true, "sinkConfirmed": true}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 3,
+          "propagatedHops": 0
+        },
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 3,
+          "fullyPropagated": true,
+          "sinkConfirmed": true,
+          "verdict": "PROVEN"
+        }
+      ]
+    },
+    {
+      "name": "sink-confirmed-candidate-capped",
+      "note": "sink 命中但 verdict 被 assumed 入口拖成 CANDIDATE → 封顶 0.9（100% 只留给权威确认，消除 CANDIDATE·100% 层间矛盾）",
+      "expectedScore": 0.9,
+      "chains": [
+        {
+          "sourceKind": "ASSUMED_ALL_PARAMS",
+          "entryAssumed": true,
+          "totalHops": 2,
+          "fullyPropagated": true,
+          "sinkConfirmed": true,
+          "verdict": "CANDIDATE"
+        }
+      ]
+    },
+    {
+      "name": "true-negative-not-reachable-capped",
+      "note": "真否定：Web 入口贯通到 Sink 但危险参数位未命中（无引擎局限断因）→ NOT_REACHABLE，否定封顶 0.4",
+      "expectedScore": 0.4,
+      "chains": [
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 2,
+          "fullyPropagated": true,
+          "verdict": "NOT_REACHABLE"
+        }
       ]
     },
     {
@@ -32,7 +78,11 @@
       "note": "ASSUMED 全参回退入口（两档口径下界）",
       "expectedScore": 0.3,
       "chains": [
-        {"entryAssumed": true, "totalHops": 2, "propagatedHops": 0}
+        {
+          "entryAssumed": true,
+          "totalHops": 2,
+          "propagatedHops": 0
+        }
       ]
     },
     {
@@ -40,15 +90,23 @@
       "note": "文件上传入口基础分 45，半进度：45 + 55×0.5 = 72.5 → 0.73（四舍五入到百分位）",
       "expectedScore": 0.73,
       "chains": [
-        {"sourceKind": "FILE_UPLOAD", "totalHops": 2, "propagatedHops": 1}
+        {
+          "sourceKind": "FILE_UPLOAD",
+          "totalHops": 2,
+          "propagatedHops": 1
+        }
       ]
     },
     {
       "name": "rpc-entry-full-propagation-no-hit",
-      "note": "RPC 入口贯通但未确认命中：35 + 65×1 = 100？——贯通即进度 1，达 1.0 上限",
-      "expectedScore": 1.0,
+      "note": "RPC 入口贯通但未确认命中：35 + 65×1 = 100，但 sink 未确认封顶 90%——100% 只留给 sink 确认命中",
+      "expectedScore": 0.9,
       "chains": [
-        {"sourceKind": "RPC", "totalHops": 2, "fullyPropagated": true}
+        {
+          "sourceKind": "RPC",
+          "totalHops": 2,
+          "fullyPropagated": true
+        }
       ]
     },
     {
@@ -56,7 +114,11 @@
       "note": "MQ 入口 4 跳传播 1 跳：35 + 65×0.25 = 51.25 → 0.51",
       "expectedScore": 0.51,
       "chains": [
-        {"sourceKind": "MQ", "totalHops": 4, "propagatedHops": 1}
+        {
+          "sourceKind": "MQ",
+          "totalHops": 4,
+          "propagatedHops": 1
+        }
       ]
     },
     {
@@ -64,7 +126,11 @@
       "note": "定时任务入口、首跳即断：35 + 65×0 = 0.35",
       "expectedScore": 0.35,
       "chains": [
-        {"sourceKind": "SCHEDULED", "totalHops": 3, "propagatedHops": 0}
+        {
+          "sourceKind": "SCHEDULED",
+          "totalHops": 3,
+          "propagatedHops": 0
+        }
       ]
     },
     {
@@ -72,7 +138,11 @@
       "note": "未分类入口（UNKNOWN 20）：20 + 80×0.5 = 0.6",
       "expectedScore": 0.6,
       "chains": [
-        {"sourceKind": "UNKNOWN", "totalHops": 2, "propagatedHops": 1}
+        {
+          "sourceKind": "UNKNOWN",
+          "totalHops": 2,
+          "propagatedHops": 1
+        }
       ]
     },
     {
@@ -80,8 +150,17 @@
       "note": "Web + ASSUMED 混合：基础分取最低 30；两条链均无进度 → 0.3",
       "expectedScore": 0.3,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 1, "propagatedHops": 0},
-        {"sourceKind": "ASSUMED_ALL_PARAMS", "entryAssumed": true, "totalHops": 1, "propagatedHops": 0}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 1,
+          "propagatedHops": 0
+        },
+        {
+          "sourceKind": "ASSUMED_ALL_PARAMS",
+          "entryAssumed": true,
+          "totalHops": 1,
+          "propagatedHops": 0
+        }
       ]
     },
     {
@@ -89,8 +168,16 @@
       "note": "两条 Web 链：一条贯通、一条首跳断 → 进度 (1+0)/2=0.5 → 0.75",
       "expectedScore": 0.75,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 2, "fullyPropagated": true},
-        {"sourceKind": "WEB_REQUEST", "totalHops": 2, "propagatedHops": 0}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 2,
+          "fullyPropagated": true
+        },
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 2,
+          "propagatedHops": 0
+        }
       ]
     },
     {
@@ -98,7 +185,10 @@
       "note": "单方法链（totalHops=0）未贯通：进度 0，只剩基础分",
       "expectedScore": 0.5,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 0}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 0
+        }
       ]
     },
     {
@@ -106,15 +196,29 @@
       "note": "断因感知：Web 入口 4 跳传播 2 跳后词法失配（引擎局限，证据缺失≠不可达）→ 有效进度 0.5+0.5×0.5=0.75 → 50+50×0.75=87.5 → 0.88",
       "expectedScore": 0.88,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2, "bindingCauses": ["LEXICAL_SUFFIX_MISS"]}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 4,
+          "propagatedHops": 2,
+          "bindingCauses": [
+            "LEXICAL_SUFFIX_MISS"
+          ]
+        }
       ]
     },
     {
-      "name": "parse-degraded-break-half-gap-credit",
-      "note": "断因感知：解析降级同属引擎局限 → MQ 入口 4 跳传播 1 跳 → 有效进度 0.25+0.75×0.5=0.625 → 35+65×0.625=75.625 → 0.76",
-      "expectedScore": 0.76,
+      "name": "parse-degraded-non-web-no-gap-credit",
+      "note": "断因感知（2026-09-05 口径）：引擎局限断因补偿仅对 Web 入口生效；MQ 入口不补偿 → 有效进度 0.25 → 35+65×0.25=51.25 → 0.51",
+      "expectedScore": 0.51,
       "chains": [
-        {"sourceKind": "MQ", "totalHops": 4, "propagatedHops": 1, "bindingCauses": ["PARSE_DEGRADED"]}
+        {
+          "sourceKind": "MQ",
+          "totalHops": 4,
+          "propagatedHops": 1,
+          "bindingCauses": [
+            "PARSE_DEGRADED"
+          ]
+        }
       ]
     },
     {
@@ -122,7 +226,14 @@
       "note": "断因感知：净化截断是安全证据，剩余进度不补偿（与无断因口径一致）→ 50+50×0.5 = 0.75",
       "expectedScore": 0.75,
       "chains": [
-        {"sourceKind": "WEB_REQUEST", "totalHops": 4, "propagatedHops": 2, "bindingCauses": ["SANITIZER"]}
+        {
+          "sourceKind": "WEB_REQUEST",
+          "totalHops": 4,
+          "propagatedHops": 2,
+          "bindingCauses": [
+            "SANITIZER"
+          ]
+        }
       ]
     }
   ]

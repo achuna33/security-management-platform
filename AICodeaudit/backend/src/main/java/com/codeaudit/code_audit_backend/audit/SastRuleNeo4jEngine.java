@@ -453,6 +453,14 @@ public class SastRuleNeo4jEngine {
                             executionState.isRuleTruncated(ruleId),
                             taintConfidence,
                             scoreBreakdown);
+                    // 逐链污点轨迹：同一 sink 多路径时随证据落库，供前端逐路径展示断点/断因
+                    if (taintReport != null) {
+                        java.util.List<java.util.Map<String, Object>> chainSnapshots =
+                                taintReport.lookupChainSnapshots(ruleId, vulnKeys);
+                        if (!chainSnapshots.isEmpty()) {
+                            finding.setChains(chainSnapshots);
+                        }
+                    }
                     if (!summary.recordFinding(finding)) {
                         continue;
                     }
@@ -515,9 +523,11 @@ public class SastRuleNeo4jEngine {
 
     public static String taintAlgorithmVersion() {
         // 2026-09 引擎整合：V1 已删除，V2 为唯一污点引擎，算法版本不再按配置切换。
-        // 供 ScanScopeVersionService 并入分析模型版本：污点判定/可信度语义变化时，
-        // 增量/identical-replay 基线自动失效，避免克隆旧的 proofStatus/confidenceScore。
-        return "neo4j-callgraph+taint-v2";
+        // 2026-09-05 整改（v2.1）：断因感知 verdict（引擎局限断链 INCONCLUSIVE）、
+        // sink 命中非 PROVEN 封顶 0.9、静态兜底刻度统一——污点判定/可信度语义变化，
+        // 供 ScanScopeVersionService 并入分析模型版本：增量/identical-replay 基线自动失效，
+        // 避免克隆旧的 proofStatus/confidenceScore。
+        return "neo4j-callgraph+taint-v2.1";
     }
 
     private static final class RuleExecutionState {
