@@ -53,6 +53,7 @@ const GO_RULE_KEYS = [
   {
     value: 'go-sql-injection',
     label: 'go-sql-injection',
+    taint: true,
     ruleName: 'Go SQL注入检测',
     ruleType: 'SQL_INJECTION',
     typeLabel: 'SQL注入',
@@ -62,6 +63,7 @@ const GO_RULE_KEYS = [
   {
     value: 'go-command-injection',
     label: 'go-command-injection',
+    taint: true,
     ruleName: 'Go 命令注入检测',
     ruleType: 'COMMAND_INJECTION',
     typeLabel: '命令注入',
@@ -71,6 +73,7 @@ const GO_RULE_KEYS = [
   {
     value: 'go-path-traversal',
     label: 'go-path-traversal',
+    taint: true,
     ruleName: 'Go 路径遍历检测',
     ruleType: 'PATH_TRAVERSAL',
     typeLabel: '路径遍历',
@@ -80,11 +83,32 @@ const GO_RULE_KEYS = [
   {
     value: 'go-ssrf',
     label: 'go-ssrf',
+    taint: true,
     ruleName: 'Go SSRF检测',
     ruleType: 'SSRF',
     typeLabel: 'SSRF',
     severity: 'HIGH',
     description: '检测 HTTP 输入进入服务端出站请求 URL 的 SSRF 风险',
+  },
+  {
+    value: 'go-xss',
+    label: 'go-xss',
+    taint: true,
+    ruleName: 'Go 反射型XSS检测',
+    ruleType: 'XSS',
+    typeLabel: '反射型XSS',
+    severity: 'HIGH',
+    description: '检测用户输入未转义直接写入 fmt.Fprintf/Fprint/Fprintln HTML 响应的反射型 XSS 风险',
+  },
+  {
+    value: 'go-open-redirect',
+    label: 'go-open-redirect',
+    taint: true,
+    ruleName: 'Go 开放重定向检测',
+    ruleType: 'OPEN_REDIRECT',
+    typeLabel: '开放重定向',
+    severity: 'MEDIUM',
+    description: '检测用户输入直接进入 http.Redirect 跳转目标的开放重定向风险',
   },
   {
     value: 'go-insecure-tls',
@@ -139,6 +163,78 @@ const GO_RULE_KEYS = [
     typeLabel: '鉴权绕过',
     severity: 'HIGH',
     description: '检测认证失败后写入 401/403 响应但仍继续执行后续 handler 的风险',
+  },
+  {
+    value: 'go-unsafe-usage',
+    label: 'go-unsafe-usage',
+    ruleName: 'Go unsafe滥用检测',
+    ruleType: 'UNSAFE_USAGE',
+    typeLabel: 'unsafe滥用',
+    severity: 'MEDIUM',
+    description: '检测 unsafe.Pointer/String/Slice 等绕过类型系统的内存安全风险',
+  },
+  {
+    value: 'go-race-condition',
+    label: 'go-race-condition',
+    ruleName: 'Go 竞态条件检测',
+    ruleType: 'RACE_CONDITION',
+    typeLabel: '竞态条件',
+    severity: 'MEDIUM',
+    description: '检测并发上下文中包级变量 read-modify-write 无锁的丢失更新风险',
+  },
+  {
+    value: 'go-goroutine-leak',
+    label: 'go-goroutine-leak',
+    ruleName: 'Go goroutine泄漏检测',
+    ruleType: 'RESOURCE_LEAK',
+    typeLabel: 'goroutine泄漏',
+    severity: 'MEDIUM',
+    description: '检测 goroutine 阻塞在无取消出口的裸 channel 接收上导致的资源泄漏',
+  },
+  {
+    value: 'go-csrf',
+    label: 'go-csrf',
+    ruleName: 'Go CSRF检测',
+    ruleType: 'CSRF',
+    typeLabel: 'CSRF',
+    severity: 'HIGH',
+    description: '检测 Cookie 会话认证的状态变更请求缺少 CSRF Token 或 SameSite/Origin 校验',
+  },
+  {
+    value: 'go-insecure-deserialization',
+    label: 'go-insecure-deserialization',
+    ruleName: 'Go 不安全反序列化检测',
+    ruleType: 'UNSAFE_DESERIALIZATION',
+    typeLabel: '不安全反序列化',
+    severity: 'HIGH',
+    description: '检测不受信数据进入 gob 等危险格式反序列化的风险',
+  },
+  {
+    value: 'go-information-leak',
+    label: 'go-information-leak',
+    ruleName: 'Go 信息泄露检测',
+    ruleType: 'INFORMATION_LEAK',
+    typeLabel: '信息泄露',
+    severity: 'MEDIUM',
+    description: '检测错误详情、环境变量、panic 堆栈等敏感信息返回给客户端的风险',
+  },
+  {
+    value: 'go-template-injection',
+    label: 'go-template-injection',
+    ruleName: 'Go 模板注入检测',
+    ruleType: 'TEMPLATE_INJECTION',
+    typeLabel: '模板注入',
+    severity: 'HIGH',
+    description: '检测用户输入拼接进 text/html template.Parse 模板串的注入风险',
+  },
+  {
+    value: 'go-idor',
+    label: 'go-idor',
+    ruleName: 'Go IDOR越权检测',
+    ruleType: 'IDOR',
+    typeLabel: 'IDOR越权',
+    severity: 'HIGH',
+    description: '检测用户可控对象标识未做归属校验即返回敏感数据的越权风险',
   }
 ];
 
@@ -146,6 +242,22 @@ const GO_RULE_TYPES = GO_RULE_KEYS.map(rule => ({
   value: rule.ruleType,
   label: rule.typeLabel,
 }));
+
+/** 从 javaDeepOptionsJson 中提取 sinkArgumentIndices，转为 "1,2" 的输入框展示格式 */
+const extractSinkArgumentIndices = (raw: any): string => {
+  if (!raw || typeof raw !== 'string') {
+    return '';
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.sinkArgumentIndices)) {
+      return parsed.sinkArgumentIndices.join(',');
+    }
+  } catch {
+    // 非 JSON 或结构不符时按空处理
+  }
+  return '';
+};
 
 // 严重程度选项
 const SEVERITY_LEVELS = [
@@ -187,6 +299,11 @@ const SastRules: React.FC = () => {
   const [importMode, setImportMode] = useState<'overwrite' | 'add'>('overwrite');
   const importModeRef = useRef<'overwrite' | 'add'>('overwrite');
   const uploadTriggerRef = useRef<HTMLButtonElement | null>(null);
+  /** Go 规则弹窗模式：builtin 内置检测器 / custom 自定义污点规则 */
+  const [goRuleMode, setGoRuleMode] = useState<'builtin' | 'custom'>('builtin');
+  const [goDeepPreviewLoading, setGoDeepPreviewLoading] = useState(false);
+  const [goDeepPreviewVisible, setGoDeepPreviewVisible] = useState(false);
+  const [goDeepPreviewResult, setGoDeepPreviewResult] = useState<any>(null);
 
   // 获取规则列表
   const fetchRules = async () => {
@@ -319,6 +436,7 @@ const SastRules: React.FC = () => {
       severity: firstGoRule.severity,
       ruleDescription: firstGoRule.description,
     });
+    setGoRuleMode('builtin');
     setRuleFormLanguage('go');
     setCurrentRule(null);
     setRuleModalScope('builtin');
@@ -343,16 +461,26 @@ const SastRules: React.FC = () => {
     }
     const editingGoRule = String(rule?.language || '').toLowerCase() === 'go';
     if (editingGoRule) {
-      const selected =
-        GO_RULE_KEYS.find(item => item.value === rule?.pattern)
-        || GO_RULE_KEYS.find(item => item.ruleType === rule?.ruleType);
-      form.setFieldsValue(selected ? {
-        ...rule,
-        pattern: selected.value,
-        ruleType: selected.ruleType,
-        severity: rule?.severity || selected.severity,
-        ruleDescription: rule?.ruleDescription || selected.description,
-      } : rule);
+      const isCustomGo = !GO_RULE_KEYS.some(item => item.value === rule?.pattern);
+      setGoRuleMode(isCustomGo ? 'custom' : 'builtin');
+      if (isCustomGo) {
+        // 自定义污点规则：保留规则代码与正则字段原样回显
+        form.setFieldsValue({
+          ...rule,
+          sinkArgumentIndicesInput: extractSinkArgumentIndices(rule?.javaDeepOptionsJson),
+        });
+      } else {
+        const selected =
+          GO_RULE_KEYS.find(item => item.value === rule?.pattern)
+          || GO_RULE_KEYS.find(item => item.ruleType === rule?.ruleType);
+        form.setFieldsValue(selected ? {
+          ...rule,
+          pattern: selected.value,
+          ruleType: selected.ruleType,
+          severity: rule?.severity || selected.severity,
+          ruleDescription: rule?.ruleDescription || selected.description,
+        } : rule);
+      }
     } else {
       form.setFieldsValue({
         ...rule,
@@ -381,9 +509,75 @@ const SastRules: React.FC = () => {
   };
 
   const handleGoRuleTypeChange = (value: string) => {
+    if (goRuleMode !== 'builtin') {
+      return;
+    }
     const selected = GO_RULE_KEYS.find(rule => rule.ruleType === value);
     if (selected) {
       handleGoRuleKeyChange(selected.value);
+    }
+  };
+
+  const handleGoRuleModeChange = (mode: 'builtin' | 'custom') => {
+    setGoRuleMode(mode);
+    if (mode === 'custom') {
+      form.setFieldsValue({
+        pattern: undefined,
+        methodSinkPattern: undefined,
+        sourcePattern: undefined,
+        sanitizerPattern: undefined,
+        sinkArgumentIndicesInput: undefined,
+      });
+    } else {
+      handleGoRuleKeyChange(GO_RULE_KEYS[0].value);
+    }
+  };
+
+  /** Go 自定义规则试跑：单规则 + 样例代码 → GO_DEEP worker */
+  const handleGoDeepPreview = async () => {
+    try {
+      if (ruleFormLanguage !== 'go' || goRuleMode !== 'custom') {
+        messageApi.warning('请先切换到自定义污点规则模式');
+        return;
+      }
+      const values = await form.validateFields();
+      const sampleCode = String(values.goDeepPreviewSampleCode || '').trim();
+      if (!sampleCode) {
+        messageApi.warning('请先填写 Go 规则试跑样例代码');
+        return;
+      }
+      setGoDeepPreviewLoading(true);
+      const indicesInput = String(values.sinkArgumentIndicesInput || '').trim();
+      const indices = indicesInput
+        ? indicesInput.split(',').map((v) => Number(v.trim())).filter((v) => Number.isInteger(v) && v >= 0)
+        : [];
+      const payload: Record<string, any> = {
+        ruleName: values.ruleName || 'Go 规则试跑',
+        ruleDescription: values.ruleDescription,
+        severity: values.severity || 'HIGH',
+        ruleType: values.ruleType || 'go_deep_preview',
+        pattern: values.pattern,
+        methodSinkPattern: values.methodSinkPattern,
+        sourcePattern: values.sourcePattern,
+        sanitizerPattern: values.sanitizerPattern,
+        samplePath: values.goDeepPreviewSamplePath,
+        sampleCode,
+      };
+      if (indices.length > 0) {
+        payload.javaDeepOptionsJson = JSON.stringify({ sinkArgumentIndices: indices });
+      }
+      const data = await post('/api/sast-rules/go-deep/preview', payload);
+      setGoDeepPreviewResult(data);
+      setGoDeepPreviewVisible(true);
+      if (data?.success) {
+        messageApi.success(data.message || 'Go 规则试跑完成');
+      } else {
+        messageApi.error(data?.message || 'Go 规则试跑失败');
+      }
+    } catch (error) {
+      messageApi.error((error as Error).message || 'Go 规则试跑失败');
+    } finally {
+      setGoDeepPreviewLoading(false);
     }
   };
 
@@ -403,7 +597,25 @@ const SastRules: React.FC = () => {
       if (payload.language !== 'go' && payload.methodSinkPattern && !payload.pattern) {
         payload.pattern = payload.methodSinkPattern;
       }
+      if (payload.language === 'go') {
+        // Go 自定义规则：参数位输入序列化为高级选项 JSON；内置模式由后端清空 javaDeep 字段
+        const indicesInput = String(payload.sinkArgumentIndicesInput || '').trim();
+        if (goRuleMode === 'custom' && indicesInput) {
+          const indices = indicesInput
+            .split(',')
+            .map((v: string) => Number(v.trim()))
+            .filter((v: number) => Number.isInteger(v) && v >= 0);
+          payload.javaDeepOptionsJson = indices.length > 0
+            ? JSON.stringify({ sinkArgumentIndices: indices })
+            : undefined;
+        } else {
+          payload.javaDeepOptionsJson = undefined;
+        }
+      }
       delete payload.functionInput;
+      delete payload.sinkArgumentIndicesInput;
+      delete payload.goDeepPreviewSamplePath;
+      delete payload.goDeepPreviewSampleCode;
       delete payload.javaDeepPreviewSamplePath;
       delete payload.javaDeepPreviewSampleCode;
       setConfirmLoading(true);
@@ -801,6 +1013,42 @@ const SastRules: React.FC = () => {
     }));
   }, [rules]);
 
+  /** Go 规则按漏洞类型分组：内置类型顺序在前（与 GO_RULE_TYPES 一致），其余按名称排序，未设置置底 */
+  const groupedGoRules = useMemo(() => {
+    const UNCATEGORIZED = '__uncategorized__';
+    const map = new Map<string, any[]>();
+    for (const r of goRules) {
+      const raw = r?.ruleType;
+      const key =
+        raw != null && String(raw).trim() !== '' ? String(raw) : UNCATEGORIZED;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(r);
+    }
+    const typeOrder = GO_RULE_TYPES.map((t) => t.value);
+    const keys = Array.from(map.keys());
+    keys.sort((a, b) => {
+      if (a === UNCATEGORIZED) return 1;
+      if (b === UNCATEGORIZED) return -1;
+      const ai = typeOrder.indexOf(a);
+      const bi = typeOrder.indexOf(b);
+      const aKnown = ai !== -1;
+      const bKnown = bi !== -1;
+      if (aKnown && bKnown) return ai - bi;
+      if (aKnown) return -1;
+      if (bKnown) return 1;
+      return a.localeCompare(b);
+    });
+    return keys.map((key) => ({
+      key,
+      ruleTypeRaw: key === UNCATEGORIZED ? '' : key,
+      items: map.get(key)!,
+    }));
+  }, [goRules]);
+
+  /** Go 规则分组的展示名：内置类型码映射中文名，其余原样展示 */
+  const goRuleTypeLabel = (ruleType: string) =>
+    GO_RULE_KEYS.find(rule => rule.ruleType === ruleType)?.typeLabel || ruleType;
+
   // 表格列配置
   const columns = [
     {
@@ -909,11 +1157,131 @@ const SastRules: React.FC = () => {
   ];
 
   const columnsWithoutRuleType = columns.filter((c) => c.key !== 'ruleType');
-  const goColumns = columns.map((column) =>
-    column.key === 'methodSinkPattern'
-      ? { ...column, title: 'Go规则键', width: 190 }
-      : column
-  );
+
+  // Go 规则列：规则来源区分内置检测器与自定义污点规则，Sink 列展示调用点正则
+  const goColumns = [
+    {
+      title: '规则名称',
+      dataIndex: 'ruleName',
+      key: 'ruleName',
+      width: 200,
+      render: (text: string) => <Text strong>{text}</Text>
+    },
+    {
+      title: '规则来源',
+      key: 'ruleSource',
+      width: 100,
+      render: (_: any, record: any) =>
+        GO_RULE_KEYS.some(item => item.value === record?.pattern) ? (
+          <Tag color="geekblue">内置</Tag>
+        ) : (
+          <Tag color="blue">自定义</Tag>
+        ),
+    },
+    {
+      title: '严重程度',
+      dataIndex: 'severity',
+      key: 'severity',
+      width: 100,
+      render: (text: string) => getSeverityTag(text)
+    },
+    {
+      title: 'Method Sink 正则',
+      dataIndex: 'methodSinkPattern',
+      key: 'methodSinkPattern',
+      ellipsis: true,
+      render: (text: string, record: any) => {
+        if (text && String(text).trim()) {
+          return (
+            <Tooltip title={text}>
+              <Text code>{text}</Text>
+            </Tooltip>
+          );
+        }
+        if (GO_RULE_KEYS.some(item => item.value === record?.pattern)) {
+          const builtin = GO_RULE_KEYS.find(item => item.value === record?.pattern)!;
+          if (record?.defaultSinkPattern) {
+            const patterns = String(record.defaultSinkPattern).split('\n').filter(Boolean);
+            return (
+              <Tooltip title={patterns.join('\n')}>
+                <Space size={4}>
+                  <Tag color="default">默认</Tag>
+                  <Text code>{patterns[0]}</Text>
+                  {patterns.length > 1 && (
+                    <Text type="secondary">等 {patterns.length} 条</Text>
+                  )}
+                </Space>
+              </Tooltip>
+            );
+          }
+          if (builtin.taint) {
+            return (
+              <Tooltip title="内置检测器使用引擎默认 sink 正则">
+                <Text type="secondary">—（引擎默认）</Text>
+              </Tooltip>
+            );
+          }
+          return (
+            <Tooltip title="该检测器基于 AST 结构匹配（如 InsecureSkipVerify=true、凭证命名、算法调用），不使用污点 Sink 正则">
+              <Text type="secondary">AST 结构检测</Text>
+            </Tooltip>
+          );
+        }
+        return <Text type="secondary">未配置</Text>;
+      },
+    },
+    {
+      title: '描述',
+      dataIndex: 'ruleDescription',
+      key: 'ruleDescription',
+      ellipsis: true,
+      render: (text: string) => (
+        <Tooltip title={text}>
+          <Text type="secondary">{text}</Text>
+        </Tooltip>
+      )
+    },
+    {
+      title: '状态',
+      dataIndex: 'enabled',
+      key: 'enabled',
+      width: 100,
+      render: (enabled: boolean, record: any) => (
+        <Switch
+          checked={enabled}
+          onChange={(checked) => handleToggleSastRuleStatus(record.id, checked)}
+        />
+      )
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 150,
+      render: (_: any, record: any) => (
+        <Space size="middle">
+          <Button
+            type="primary"
+            icon={<EditOutlined />}
+            size="small"
+            onClick={() => showEditModal(record)}
+          />
+          <Popconfirm
+            title="确认删除"
+            description="确定要删除此规则吗？"
+            onConfirm={() => handleDelete(record.id)}
+            okText="确认"
+            cancelText="取消"
+          >
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              size="small"
+            />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
 
   const showCodeqlPreview = (query: string) => {
     setCodeqlPreviewText(query || '');
@@ -1302,23 +1670,48 @@ const SastRules: React.FC = () => {
             }
           >
             <Paragraph type="secondary" style={{ marginBottom: '24px' }}>
-              维护 Go 语言轻量 SAST 规则元数据，规则键与后端 Go 检测器 slink 对应，可用于启停、严重级别、漏洞类型和规则说明管理。
+              这里可以配置 Go 高精度引擎（GO_DEEP）的 SAST 规则：内置检测器支持启停与元数据维护，自定义污点规则支持自由编写 Source/Sink/Sanitizer 正则。
             </Paragraph>
 
             <Divider titlePlacement="left">Go 规则列表</Divider>
 
-            <Table
-              columns={goColumns}
-              dataSource={goRules}
-              rowKey="id"
-              loading={loading}
-              locale={{ emptyText: '暂无Go规则' }}
-              pagination={{
-                pageSize: 10,
-                showSizeChanger: true,
-                showTotal: (total) => `共 ${total} 条Go规则`,
-              }}
-            />
+            <Spin spinning={loading}>
+              {goRules.length === 0 && !loading ? (
+                <Empty description="暂无Go规则" />
+              ) : goRules.length > 0 ? (
+                <Collapse
+                  bordered={false}
+                  defaultActiveKey={groupedGoRules.map((g) => g.key)}
+                  style={{ background: 'transparent' }}
+                  items={groupedGoRules.map((g) => ({
+                    key: g.key,
+                    label: (
+                      <Space wrap>
+                        {g.ruleTypeRaw ? (
+                          <Tag color="blue">{goRuleTypeLabel(g.ruleTypeRaw)}</Tag>
+                        ) : (
+                          <Tag color="default">未设置类型</Tag>
+                        )}
+                        <Text type="secondary">（{g.items.length} 条）</Text>
+                      </Space>
+                    ),
+                    children: (
+                      <Table
+                        columns={goColumns}
+                        dataSource={g.items}
+                        rowKey="id"
+                        pagination={{
+                          pageSize: 10,
+                          showSizeChanger: true,
+                          showTotal: (total) => `本组共 ${total} 条规则`,
+                        }}
+                        locale={{ emptyText: '暂无规则' }}
+                      />
+                    ),
+                  }))}
+                />
+              ) : null}
+            </Spin>
           </Card>
 
           <Card
@@ -1326,14 +1719,21 @@ const SastRules: React.FC = () => {
             style={{ borderRadius: '8px' }}
             title={<Text strong>Go规则维护说明</Text>}
           >
-            <Title level={5}>维护建议</Title>
+            <Title level={5}>规则模式</Title>
             <ul style={{ marginBottom: '24px' }}>
-              <li>Go规则键填写后端检测器的规则键，例如 go-ssrf、go-jwt-auth-bypass。</li>
-              <li>规则类型使用 Go 检测结果类型，例如 SSRF、JWT_AUTH_BYPASS、AUTH_BYPASS。</li>
-              <li>启用状态用于规则运营维护；后续可继续接入扫描时的动态启停策略。</li>
+              <li><b>内置检测器</b>：规则键对应后端内置检测器（如 go-ssrf、go-jwt-auth-bypass），支持启停、严重级别、漏洞类型和规则说明维护。</li>
+              <li><b>自定义污点规则</b>：自行编写 Method Sink 正则（必填）与 Source/Sanitizer 正则（可选），可配置 Sink 参数位；仅支持污点类规则，模式类检测（不安全TLS、弱加密等）请使用内置检测器。</li>
+            </ul>
+            <Title level={5}>正则书写须知</Title>
+            <ul style={{ marginBottom: '24px' }}>
+              <li>正则匹配的是<b>调用点源码文本</b>（如 db.Raw(、http.Get(），不是解析后的方法签名；大小写不敏感，且同时尝试去空格变体。</li>
+              <li>注意包别名：`import f &quot;net/http&quot;` 后写 `f.Get(` 不会被 `\bhttp\.` 命中。</li>
+              <li>正则须使用 RE2 语法（与 Go 引擎一致）：不支持 lookahead（(?=）、lookbehind（(?&lt;=）与反向引用（\1）。</li>
+              <li>多个正则可用换行分隔；Source 留空表示使用平台默认 Web 输入源（全局并集语义）。</li>
+              <li>示例：GORM 原生查询 `\.Raw\s*\(`、os/exec `\bexec\.(Command|CommandContext)\s*\(`。</li>
             </ul>
             <Paragraph>
-              Go 规则维护复用 SAST 规则表，但通过 language=go 与 Java 规则隔离，便于统一导入导出和台账分类。
+              Go 规则维护复用 SAST 规则表，通过 language=go 与 Java 规则隔离，便于统一导入导出和台账分类。
             </Paragraph>
           </Card>
         </>
@@ -1530,18 +1930,31 @@ const SastRules: React.FC = () => {
           <Form.Item
             name="ruleType"
             label="规则类型"
-            extra={ruleFormLanguage === 'go' ? '由 Go 规则键自动带出。' : undefined}
+            extra={
+              ruleFormLanguage === 'go'
+                ? (goRuleMode === 'builtin' ? '由 Go 规则键自动带出。' : '用于规则分组展示，可选内置类型或漏洞类型。')
+                : undefined
+            }
             rules={[{ required: true, message: '请选择规则类型' }]}
           >
             <Select
               placeholder="请选择规则类型"
-              disabled={ruleFormLanguage === 'go'}
-              onChange={ruleFormLanguage === 'go' ? handleGoRuleTypeChange : undefined}
+              disabled={ruleFormLanguage === 'go' && goRuleMode === 'builtin'}
+              onChange={ruleFormLanguage === 'go' && goRuleMode === 'builtin' ? handleGoRuleTypeChange : undefined}
             >
               {ruleFormLanguage === 'go'
-                ? GO_RULE_TYPES.map(type => (
-                    <Option key={type.value} value={type.value}>{type.label}</Option>
-                  ))
+                ? (goRuleMode === 'custom'
+                    ? [
+                        ...GO_RULE_TYPES,
+                        ...vulnerabilityTypes
+                          .filter((type: any) => !GO_RULE_TYPES.some(t => t.value === type.typeName))
+                          .map((type: any) => ({ value: type.typeName, label: type.typeName })),
+                      ].map(type => (
+                        <Option key={type.value} value={type.value}>{type.label}</Option>
+                      ))
+                    : GO_RULE_TYPES.map(type => (
+                        <Option key={type.value} value={type.value}>{type.label}</Option>
+                      )))
                 : vulnerabilityTypes.map(type => (
                     <Option key={type.id} value={type.typeName}>{type.typeName}</Option>
                   ))}
@@ -1580,28 +1993,146 @@ const SastRules: React.FC = () => {
           )}
 
           {ruleModalScope === 'builtin' && ruleFormLanguage === 'go' && (
-            <Form.Item
-              name="pattern"
-              label="Go规则键"
-              extra="该值对应后端 Go 检测器 slink，用于控制扫描结果启停。"
-              rules={[
-                {
-                  required: true,
-                  message: '请选择 Go 规则键',
-                },
-              ]}
-            >
-              <Select
-                placeholder="请选择 Go 检测器规则键"
-                showSearch
-                optionFilterProp="label"
-                onChange={handleGoRuleKeyChange}
-                options={GO_RULE_KEYS.map(rule => ({
-                  value: rule.value,
-                  label: `${rule.label}（${rule.typeLabel}）`,
-                }))}
-              />
-            </Form.Item>
+            <>
+              <Form.Item label="规则模式">
+                <Select
+                  value={goRuleMode}
+                  onChange={(value) => handleGoRuleModeChange(value as 'builtin' | 'custom')}
+                  options={[
+                    { value: 'builtin', label: '内置检测器（规则键 + 引擎默认正则）' },
+                    { value: 'custom', label: '自定义污点规则（自由编写 Sink 正则）' },
+                  ]}
+                />
+              </Form.Item>
+
+              {goRuleMode === 'builtin' && (
+                <Form.Item
+                  name="pattern"
+                  label="Go规则键"
+                  extra="该值对应后端 Go 检测器规则键，用于控制扫描结果启停。"
+                  rules={[
+                    {
+                      required: true,
+                      message: '请选择 Go 规则键',
+                    },
+                  ]}
+                >
+                  <Select
+                    placeholder="请选择 Go 检测器规则键"
+                    showSearch
+                    optionFilterProp="label"
+                    onChange={handleGoRuleKeyChange}
+                    options={GO_RULE_KEYS.map(rule => ({
+                      value: rule.value,
+                      label: `${rule.label}（${rule.typeLabel}）`,
+                    }))}
+                  />
+                </Form.Item>
+              )}
+
+              {goRuleMode === 'custom' && (
+                <>
+                  <Form.Item
+                    name="pattern"
+                    label="规则代码"
+                    extra="小写字母开头，仅字母/数字/连字符（3-64位），用于扫描结果归组与展示，例如 go-custom-gorm-raw。"
+                    rules={[
+                      { required: true, message: '请输入规则代码' },
+                      {
+                        pattern: /^[a-z][a-z0-9-]{2,63}$/,
+                        message: '规则代码须为小写字母开头的字母/数字/连字符（3-64位）',
+                      },
+                      {
+                        validator: async (_, value) => {
+                          if (value && GO_RULE_KEYS.some(rule => rule.value === value)) {
+                            throw new Error('规则代码不能与内置检测器规则键重名');
+                          }
+                        },
+                      },
+                    ]}
+                  >
+                    <Input placeholder="go-custom-gorm-raw" />
+                  </Form.Item>
+                  <Form.Item
+                    name="methodSinkPattern"
+                    label="Method Sink 正则"
+                    rules={[
+                      { required: true, message: '请输入 Method Sink 正则' },
+                      {
+                        validator: async (_, value) => {
+                          if (!value || !String(value).trim()) return;
+                          const patterns = String(value).split(/[\r\n,]+/).map(v => v.trim()).filter(Boolean);
+                          for (const p of patterns) {
+                            try {
+                              new RegExp(p);
+                            } catch {
+                              throw new Error(`正则无法编译: ${p}（以服务端 RE2 校验为准）`);
+                            }
+                          }
+                        },
+                      },
+                    ]}
+                    extra="匹配调用点文本，例如 \.Raw\s*\( 或 \bexec\.Command\s*\(；多个正则换行分隔。"
+                  >
+                    <TextArea rows={3} placeholder={'\\.Raw\\s*\\(\n\\.Exec\\s*\\('} />
+                  </Form.Item>
+                  <Form.Item
+                    name="sourcePattern"
+                    label="Source 正则"
+                    extra="污点入口正则；留空使用平台默认 Web 输入源。多个正则换行分隔。"
+                  >
+                    <TextArea rows={2} placeholder={'\\.FormValue\\s*\\(\nr\\.Body'} />
+                  </Form.Item>
+                  <Form.Item
+                    name="sanitizerPattern"
+                    label="Sanitizer 正则"
+                    extra="命中后该规则的发现将被抑制（仅抑制本规则）；留空表示不识别净化器。"
+                  >
+                    <TextArea rows={2} placeholder="sanitize\.Clean\s*\(" />
+                  </Form.Item>
+                  <Form.Item
+                    name="sinkArgumentIndicesInput"
+                    label="Sink 参数位"
+                    extra="逗号分隔的参数下标（从 0 开始），如 1 表示仅检查第 2 个参数；留空表示任一污染参数命中即报。"
+                    rules={[
+                      {
+                        validator: async (_, value) => {
+                          if (!value || !String(value).trim()) return;
+                          const parts = String(value).split(',').map((v: string) => v.trim()).filter(Boolean);
+                          if (parts.length === 0 || parts.some((v: string) => !/^\d+$/.test(v))) {
+                            throw new Error('请输入逗号分隔的非负整数，例如 1 或 0,1');
+                          }
+                        },
+                      },
+                    ]}
+                  >
+                    <Input placeholder="1" />
+                  </Form.Item>
+                  <Form.Item
+                    name="goDeepPreviewSamplePath"
+                    label="试跑文件名"
+                    initialValue="Preview.go"
+                  >
+                    <Input placeholder="Preview.go" />
+                  </Form.Item>
+                  <Form.Item
+                    name="goDeepPreviewSampleCode"
+                    label="试跑样例代码"
+                    extra="须为带 package 子句的完整 .go 文件内容。"
+                  >
+                    <TextArea
+                      rows={8}
+                      placeholder={'package main\n\nimport "net/http"\n\nfunc Handler(w http.ResponseWriter, r *http.Request) {\n  query := r.FormValue("q")\n  db.Raw(query)\n}'}
+                    />
+                  </Form.Item>
+                  <Form.Item>
+                    <Button loading={goDeepPreviewLoading} onClick={handleGoDeepPreview}>
+                      Go 规则试跑
+                    </Button>
+                  </Form.Item>
+                </>
+              )}
+            </>
           )}
 
           {ruleModalScope === 'builtin' && ruleFormLanguage !== 'go' && (
@@ -1918,6 +2449,101 @@ const SastRules: React.FC = () => {
         )}
       </Modal>
       
+      <Modal
+        title="Go 规则试跑结果"
+        open={goDeepPreviewVisible}
+        onCancel={() => setGoDeepPreviewVisible(false)}
+        footer={null}
+        width={900}
+      >
+        {goDeepPreviewResult ? (
+          <>
+            <Space wrap style={{ marginBottom: 16 }}>
+              <Tag color={goDeepPreviewResult.success ? 'green' : 'red'}>
+                {goDeepPreviewResult.success ? '完成' : '失败'}
+              </Tag>
+              <Tag color="blue">命中 {goDeepPreviewResult.findingCount || 0}</Tag>
+              <Tag color={VERDICT_META.PROVEN.color}>已证明 {goDeepPreviewResult.provenFindingCount || 0}</Tag>
+              <Tag color={VERDICT_META.CANDIDATE.color}>候选 {goDeepPreviewResult.candidateFindingCount || 0}</Tag>
+              {goDeepPreviewResult.rulePackVersion && <Text code>{goDeepPreviewResult.rulePackVersion}</Text>}
+            </Space>
+            {goDeepPreviewResult.message && (
+              <Paragraph type={goDeepPreviewResult.success ? undefined : 'danger'}>
+                {goDeepPreviewResult.message}
+              </Paragraph>
+            )}
+            {Array.isArray(goDeepPreviewResult.warnings) && goDeepPreviewResult.warnings.length > 0 && (
+              <Paragraph type="warning" style={{ whiteSpace: 'pre-wrap' }}>
+                {goDeepPreviewResult.warnings
+                  .map((w: any) => `[${w.code || 'WARNING'}] ${w.message || ''}`)
+                  .join('\n')}
+              </Paragraph>
+            )}
+            <Table
+              rowKey={(record, idx) => `${record.file}-${record.line}-${idx}`}
+              size="small"
+              pagination={{ pageSize: 5 }}
+              dataSource={Array.isArray(goDeepPreviewResult.findings) ? goDeepPreviewResult.findings : []}
+              columns={[
+                {
+                  title: '状态',
+                  dataIndex: 'proofStatus',
+                  key: 'proofStatus',
+                  width: 90,
+                  render: (value: string) => {
+                    const meta = VERDICT_META[resolveFindingVerdict(value || 'CANDIDATE')];
+                    return (
+                      <Tag color={meta.color} title={meta.description}>
+                        {meta.label}
+                      </Tag>
+                    );
+                  },
+                },
+                {
+                  title: '位置',
+                  key: 'location',
+                  width: 180,
+                  render: (_: any, record: any) => `${record.file || '-'}:${record.line || '-'}`,
+                },
+                {
+                  title: '方法',
+                  dataIndex: 'methodName',
+                  key: 'methodName',
+                  width: 140,
+                },
+                {
+                  title: '说明',
+                  dataIndex: 'description',
+                  key: 'description',
+                  ellipsis: true,
+                  render: (text: string) => (
+                    <Tooltip title={text}>
+                      <Text type="secondary">{text}</Text>
+                    </Tooltip>
+                  ),
+                },
+              ]}
+              expandable={{
+                expandedRowRender: (record: any) => (
+                  <div>
+                    {record.title && <Paragraph>规则: <Text code>{record.ruleCode}</Text> {record.title}</Paragraph>}
+                    {Array.isArray(record.evidence) && record.evidence.length > 0 && (
+                      <TextArea
+                        value={JSON.stringify(record.evidence, null, 2)}
+                        autoSize={{ minRows: 4, maxRows: 12 }}
+                        readOnly
+                      />
+                    )}
+                  </div>
+                ),
+              }}
+            />
+          </>
+        ) : (
+          <Empty description="暂无试跑结果" />
+        )}
+      </Modal>
+
       {/* 添加/编辑漏洞类型模态框 */}
       <Modal
         title={currentType ? '编辑漏洞类型' : '添加漏洞类型'}

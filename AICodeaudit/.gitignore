@@ -185,3 +185,6 @@ task_plan.md
 /sample.jar
 /test.jar
 /test-upload.js
+
+# Go worker 本地构建产物
+go-analysis-worker/bin/

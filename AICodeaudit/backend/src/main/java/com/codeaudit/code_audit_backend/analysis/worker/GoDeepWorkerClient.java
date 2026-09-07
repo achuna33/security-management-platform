@@ -89,6 +89,15 @@ public class GoDeepWorkerClient {
         return result;
     }
 
+    /**
+     * 规则试跑：请求携带内联样例工件（inlineTextArtifacts），复用标准
+     * analysis-runs 流程提交并阻塞等待完成。
+     */
+    public AnalysisResult preview(AnalysisRequest request) {
+        AnalysisHandle handle = submit(request);
+        return collectBlocking(handle.getAnalysisRunId());
+    }
+
     public void cancel(String analysisRunId) {
         if (!remoteAvailable()) {
             return;

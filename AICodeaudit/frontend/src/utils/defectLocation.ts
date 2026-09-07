@@ -60,12 +60,17 @@ const nodeInfo = (node: unknown): CallGraphNodeInfo => {
     nodeRecord.properties && typeof nodeRecord.properties === 'object'
       ? (nodeRecord.properties as Record<string, unknown>)
       : {};
+  // Go 深度引擎节点的 className 是包路径（如 go_vuln/vulnerabilities/04_ssrf），
+  // 定位/取源码必须用 file（完整 .go 文件路径）；Java 节点的 className 就是类名，保持原优先级。
+  const isGoNode = properties.language === 'go' || properties.language === 'GO';
   const className =
-    typeof properties.className === 'string'
-      ? properties.className
-      : typeof properties.file === 'string'
-        ? properties.file
-        : '';
+    isGoNode && typeof properties.file === 'string' && properties.file
+      ? properties.file
+      : typeof properties.className === 'string'
+        ? properties.className
+        : typeof properties.file === 'string'
+          ? properties.file
+          : '';
   const methodName =
     typeof properties.name === 'string'
       ? properties.name

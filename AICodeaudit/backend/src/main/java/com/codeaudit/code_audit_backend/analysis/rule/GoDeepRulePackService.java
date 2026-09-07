@@ -31,6 +31,16 @@ public class GoDeepRulePackService {
         return buildPack(sastRuleService.getEnabledRulesForLanguage("go"), "sast_rules");
     }
 
+    /**
+     * 构建单条规则的试跑 rulePack（校验已由 GoDeepRuleFieldValidator 完成）。
+     */
+    public GoDeepRulePack buildPreviewRulePack(SastRule rule) {
+        return buildPack(rule == null
+                        ? Collections.<SastRule>emptyList()
+                        : Collections.singletonList(rule),
+                "preview");
+    }
+
     private GoDeepRulePack buildPack(List<SastRule> rules, String source) {
         List<GoDeepRuleSpec> specs = new ArrayList<GoDeepRuleSpec>();
         if (rules != null) {
@@ -120,23 +130,9 @@ public class GoDeepRulePackService {
     }
 
     private List<String> defaultSinkPatterns(String key, String type) {
-        List<String> patterns = new ArrayList<String>();
-        String normalized = (key + " " + (type == null ? "" : type)).toLowerCase();
-        if (normalized.contains("sql")) {
-            patterns.add("(?s)\\.(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext)\\s*\\(");
-            patterns.add("(?s)\\b(db|tx|conn)\\.(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext)\\s*\\(");
-        } else if (normalized.contains("command")) {
-            patterns.add("\\bexec\\.(Command|CommandContext)\\s*\\(");
-        } else if (normalized.contains("path")) {
-            patterns.add("\\bos\\.(ReadFile|WriteFile|Open|OpenFile|Create|Stat|Lstat)\\s*\\(");
-            patterns.add("\\bhttp\\.ServeFile\\s*\\(");
-        } else if (normalized.contains("ssrf")) {
-            patterns.add("\\bhttp\\.(Get|Post|PostForm|NewRequest|NewRequestWithContext)\\s*\\(");
-            patterns.add("\\bclient\\.Do\\s*\\(");
-        } else {
-            patterns.add(key);
-        }
-        return patterns;
+        // 模式类检测器返回空列表，由 toSpec 的 key 占位兜底（保持 worker sink 列表非空的历史行为）；
+        // 包装为可变列表以支持 toSpec 的 add 兜底
+        return new ArrayList<String>(GoDeepRuleCatalog.defaultSinkPatterns(key, type));
     }
 
     private List<String> defaultSanitizerPatterns(String key, String type) {

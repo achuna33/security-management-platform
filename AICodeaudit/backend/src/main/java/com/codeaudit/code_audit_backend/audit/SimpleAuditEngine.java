@@ -58,6 +58,10 @@ public class SimpleAuditEngine implements AuditEngine {
         VULNERABILITY_TYPES.put("PATH_TRAVERSAL", "路径遍历漏洞");
         VULNERABILITY_TYPES.put("UNSAFE_DESERIALIZATION", "不安全反序列化漏洞");
         VULNERABILITY_TYPES.put("SSRF", "服务端请求伪造漏洞");
+        VULNERABILITY_TYPES.put("OPEN_REDIRECT", "开放重定向漏洞");
+        VULNERABILITY_TYPES.put("UNSAFE_USAGE", "unsafe内存安全风险");
+        VULNERABILITY_TYPES.put("RACE_CONDITION", "竞态条件漏洞");
+        VULNERABILITY_TYPES.put("RESOURCE_LEAK", "资源泄漏漏洞");
         VULNERABILITY_TYPES.put("INSECURE_TLS_CONFIG", "不安全TLS配置");
         VULNERABILITY_TYPES.put("WEAK_RANDOMNESS", "弱随机数");
         VULNERABILITY_TYPES.put("JWT_AUTH_BYPASS", "JWT鉴权绕过风险");

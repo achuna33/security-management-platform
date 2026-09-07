@@ -85,6 +85,12 @@ func Hash(input []byte) []byte {
 	if len(result.Findings) != 1 || result.Findings[0].RuleCode != "go-weak-crypto" {
 		t.Fatalf("unexpected findings: %#v", result.Findings)
 	}
+	// v2：直接模式规则一律走静态兜底 CANDIDATE 0.45（替代旧 0.68 常数）。
+	finding := result.Findings[0]
+	if finding.ProofStatus != "CANDIDATE" || finding.ConfidenceScore != 0.45 ||
+		finding.AlgorithmVersion != "go-deep-ast-pattern/1" {
+		t.Fatalf("direct pattern finding should use static CANDIDATE/0.45: %#v", finding)
+	}
 }
 
 func TestAnalyzeReportsInsecureTLSLiteral(t *testing.T) {
@@ -239,7 +245,14 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("Analyze() error = %v", err)
 	}
 	if !hasFinding(result.Findings, "go-path-traversal") {
-		t.Fatalf("URL path escaping alone should not suppress path traversal: %#v", result.Findings)
+		t.Fatalf("path input should still produce a finding: %#v", result.Findings)
+	}
+	// v2：PathEscape 在净化白名单内（强编码转义）→ SANITIZED 判定（只落证据），
+	// 与 v1"仍报漏洞"的口径差异属设计内变更（go-deep-taint-tracking-v2 §3.5）。
+	for _, finding := range result.Findings {
+		if finding.RuleCode == "go-path-traversal" && finding.ProofStatus != "SANITIZED" {
+			t.Fatalf("PathEscape should downgrade the finding to SANITIZED: %#v", finding)
+		}
 	}
 }
 
@@ -264,8 +277,17 @@ func Handler(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	if err != nil {
 		t.Fatalf("Analyze() error = %v", err)
 	}
-	if hasFinding(result.Findings, "go-sql-injection") {
-		t.Fatalf("tainted bind args should not be treated as SQL text: %#v", result.Findings)
+	// v2：tainted bind args 不进 SQL 文本参数位 → NOT_REACHABLE 真否定 finding（只落证据）。
+	if len(result.Findings) != 1 {
+		t.Fatalf("expected exactly one NOT_REACHABLE finding: %#v", result.Findings)
+	}
+	finding := result.Findings[0]
+	if finding.RuleCode != "go-sql-injection" || finding.ProofStatus != "NOT_REACHABLE" ||
+		finding.ConfidenceScore != 0.4 {
+		t.Fatalf("tainted bind args should yield NOT_REACHABLE/0.4: %#v", finding)
+	}
+	if finding.DegradationReason != "NO_TAINT_AT_SINK" {
+		t.Fatalf("unexpected degradationReason: %q", finding.DegradationReason)
 	}
 }
 
@@ -364,8 +386,19 @@ func SafeHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		t.Fatalf("safe Analyze() error = %v", err)
 	}
-	if len(safeResult.Findings) != 1 {
-		t.Fatalf("expected the original vulnerable handler only, got: %#v", safeResult.Findings)
+	// v2：净化后的 handler 产出 SANITIZED 判定 finding（只落证据），不再静默不报。
+	if len(safeResult.Findings) != 2 {
+		t.Fatalf("expected vulnerable PROVEN + sanitized SANITIZED findings, got: %#v", safeResult.Findings)
+	}
+	verdicts := map[string]int{}
+	for _, finding := range safeResult.Findings {
+		if finding.RuleCode != "custom-header-sink" {
+			t.Fatalf("unexpected rule: %#v", finding)
+		}
+		verdicts[finding.ProofStatus]++
+	}
+	if verdicts["PROVEN"] != 1 || verdicts["SANITIZED"] != 1 {
+		t.Fatalf("unexpected verdict distribution: %#v", verdicts)
 	}
 }
 
@@ -409,6 +442,278 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.Completeness != "PARTIAL" {
 		t.Fatalf("invalid rule pattern should make completeness partial: %q", result.Completeness)
+	}
+}
+
+func TestCustomRuleCodeDoesNotTriggerBuiltinDetectors(t *testing.T) {
+	root := t.TempDir()
+	writeGoFile(t, root, "go.mod", "module example.com/custom-gate\n\ngo 1.22\n")
+	writeGoFile(t, root, "auth.go", `package customgate
+
+import "net/http"
+
+func Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+`)
+	result, err := New().Analyze(context.Background(), model.AnalysisRequest{
+		AnalysisRunID: "custom-gate-run",
+		Engine:        "GO_DEEP",
+		ArtifactPath:  root,
+		Language:      "go",
+		AnalyzerOptions: map[string]any{
+			"rulePack": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"ruleCode": "go-oauth-redirect",
+						"name":     "OAuth redirect",
+						"type":     "AUTH",
+						"severity": "HIGH",
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(result.Findings) != 0 {
+		t.Fatalf("custom rule code containing 'auth' must not trigger builtin detectors: %#v", result.Findings)
+	}
+	if !hasWarning(result.Warnings, "GO_RULE_NOT_EXECUTABLE") {
+		t.Fatalf("expected GO_RULE_NOT_EXECUTABLE warning: %#v", result.Warnings)
+	}
+}
+
+func TestCustomSinkRuleEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	writeGoFile(t, root, "go.mod", "module example.com/custom-sink\n\ngo 1.22\n")
+	writeGoFile(t, root, "handler.go", `package customsink
+
+import "net/http"
+
+func Handler(w http.ResponseWriter, r *http.Request) {
+	query := r.FormValue("q")
+	db.Raw(query)
+}
+`)
+	result, err := New().Analyze(context.Background(), model.AnalysisRequest{
+		AnalysisRunID: "custom-sink-run",
+		Engine:        "GO_DEEP",
+		ArtifactPath:  root,
+		Language:      "go",
+		AnalyzerOptions: map[string]any{
+			"rulePack": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"ruleCode":     "go-custom-gorm-raw",
+						"name":         "GORM raw SQL",
+						"description":  "User input reaches GORM raw SQL API.",
+						"type":         "SQL_INJECTION",
+						"severity":     "HIGH",
+						"sinkPatterns": []any{`\.Raw\s*\(`},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(result.Findings) != 1 {
+		t.Fatalf("expected exactly one custom rule finding: %#v", result.Findings)
+	}
+	finding := result.Findings[0]
+	if finding.RuleCode != "go-custom-gorm-raw" || finding.Title != "GORM raw SQL" ||
+		finding.Severity != "HIGH" || finding.Type != "SQL_INJECTION" {
+		t.Fatalf("rule metadata was not carried into the finding: %#v", finding)
+	}
+	if finding.ProofStatus != "PROVEN" || len(finding.Evidence) != 2 ||
+		finding.Evidence[0].Kind != "TAINT_SOURCE" || finding.Evidence[1].Kind != "TAINT_SINK" {
+		t.Fatalf("unexpected evidence: %#v", finding)
+	}
+}
+
+func TestCustomRuleWithSinkArgumentIndices(t *testing.T) {
+	root := t.TempDir()
+	writeGoFile(t, root, "go.mod", "module example.com/custom-args\n\ngo 1.22\n")
+	writeGoFile(t, root, "handler.go", `package customargs
+
+import (
+	"net/http"
+	"os/exec"
+)
+
+func Handler(w http.ResponseWriter, r *http.Request) {
+	user := r.FormValue("user")
+	_ = exec.Command("echo", user)
+	_ = exec.Command(user, "x")
+}
+`)
+	result, err := New().Analyze(context.Background(), model.AnalysisRequest{
+		AnalysisRunID: "custom-args-run",
+		Engine:        "GO_DEEP",
+		ArtifactPath:  root,
+		Language:      "go",
+		AnalyzerOptions: map[string]any{
+			"rulePack": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"ruleCode":     "go-custom-cmd",
+						"name":         "Custom command sink",
+						"severity":     "CRITICAL",
+						"sinkPatterns": []any{`\bexec\.Command\s*\(`},
+						"options":      map[string]any{"sinkArgumentIndices": []any{1}},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	// v2：arg[1] 污染的调用产出 PROVEN；arg[0] 污染的调用（危险位 [1] 未命中）
+	// 因函数内确有污点产出 NOT_REACHABLE 真否定。
+	if len(result.Findings) != 2 {
+		t.Fatalf("expected PROVEN + NOT_REACHABLE findings: %#v", result.Findings)
+	}
+	verdicts := map[string]model.UnifiedFinding{}
+	for _, finding := range result.Findings {
+		verdicts[finding.ProofStatus] = finding
+	}
+	proven, ok := verdicts["PROVEN"]
+	if !ok {
+		t.Fatalf("missing PROVEN finding: %#v", result.Findings)
+	}
+	if !strings.Contains(proven.Evidence[len(proven.Evidence)-1].Description, "exec.Command") {
+		t.Fatalf("unexpected sink evidence: %#v", proven.Evidence)
+	}
+	if _, ok := verdicts["NOT_REACHABLE"]; !ok {
+		t.Fatalf("missing NOT_REACHABLE finding for tainted argument[0]: %#v", result.Findings)
+	}
+}
+
+func TestCustomSanitizerSuppressesOnlyItsOwnRule(t *testing.T) {
+	root := t.TempDir()
+	writeGoFile(t, root, "go.mod", "module example.com/custom-sanitizer\n\ngo 1.22\n")
+	writeGoFile(t, root, "handler.go", `package customsanitizer
+
+import "net/http"
+
+func Handler(w http.ResponseWriter, r *http.Request) {
+	value := sanitize.Clean(r.Header.Get("X-User"))
+	audit.Execute(value)
+}
+`)
+	result, err := New().Analyze(context.Background(), model.AnalysisRequest{
+		AnalysisRunID: "custom-sanitizer-run",
+		Engine:        "GO_DEEP",
+		ArtifactPath:  root,
+		Language:      "go",
+		AnalyzerOptions: map[string]any{
+			"rulePack": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"ruleCode":          "custom-rule-a",
+						"name":              "Sanitized rule",
+						"severity":          "HIGH",
+						"sinkPatterns":      []any{`audit\.Execute\s*\(`},
+						"sanitizerPatterns": []any{`sanitize\.Clean\s*\(`},
+					},
+					map[string]any{
+						"ruleCode":     "custom-rule-b",
+						"name":         "Unsanitized rule",
+						"severity":     "HIGH",
+						"sinkPatterns": []any{`audit\.Execute\s*\(`},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	// v2：sanitizer 不再静默抑制，而是产出本规则的 SANITIZED finding（只落证据）；
+	// 另一规则不受影响仍为 PROVEN。
+	if len(result.Findings) != 2 {
+		t.Fatalf("expected SANITIZED + PROVEN findings: %#v", result.Findings)
+	}
+	byRule := map[string]model.UnifiedFinding{}
+	for _, finding := range result.Findings {
+		byRule[finding.RuleCode] = finding
+	}
+	sanitized, ok := byRule["custom-rule-a"]
+	if !ok || sanitized.ProofStatus != "SANITIZED" || sanitized.ConfidenceScore != 0.4 {
+		t.Fatalf("custom-rule-a should be SANITIZED/0.4: %#v", sanitized)
+	}
+	hasBreak := false
+	for _, step := range sanitized.Evidence {
+		if step.Kind == "TAINT_BREAK" {
+			hasBreak = true
+		}
+	}
+	if !hasBreak {
+		t.Fatalf("SANITIZED finding should carry TAINT_BREAK evidence: %#v", sanitized.Evidence)
+	}
+	if proven, ok := byRule["custom-rule-b"]; !ok || proven.ProofStatus != "PROVEN" {
+		t.Fatalf("custom-rule-b should remain PROVEN: %#v", byRule["custom-rule-b"])
+	}
+}
+
+func TestAnalyzeInlineTextArtifacts(t *testing.T) {
+	request := model.AnalysisRequest{
+		AnalysisRunID: "inline-run",
+		Engine:        "GO_DEEP",
+		Language:      "go",
+		AnalyzerOptions: map[string]any{
+			"inlineTextArtifacts": []any{
+				map[string]any{
+					"path":    "Preview.go",
+					"content": "package preview\n\nimport \"net/http\"\n\nfunc Handler(w http.ResponseWriter, r *http.Request) {\n\tquery := r.FormValue(\"q\")\n\tdb.Raw(query)\n}\n",
+				},
+				map[string]any{"path": "../escape.go", "content": "package preview\n"},
+				map[string]any{"path": "notes.txt", "content": "not go source"},
+			},
+			"rulePack": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"ruleCode":     "go-custom-gorm-raw",
+						"name":         "GORM raw SQL",
+						"severity":     "HIGH",
+						"sinkPatterns": []any{`\.Raw\s*\(`},
+					},
+				},
+			},
+		},
+	}
+	result, err := New().Analyze(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].RuleCode != "go-custom-gorm-raw" {
+		t.Fatalf("inline artifact was not analyzed: %#v", result.Findings)
+	}
+	if result.Findings[0].File != "Preview.go" {
+		t.Fatalf("unexpected finding file: %q", result.Findings[0].File)
+	}
+
+	noGoFiles := request
+	noGoFiles.AnalyzerOptions = map[string]any{
+		"inlineTextArtifacts": []any{map[string]any{"path": "notes.txt", "content": "not go"}},
+	}
+	if _, err := New().Analyze(context.Background(), noGoFiles); err == nil {
+		t.Fatalf("inline artifacts without .go files should fail with no source files")
+	}
+
+	noArtifact := request
+	noArtifact.AnalyzerOptions = nil
+	if _, err := New().Analyze(context.Background(), noArtifact); err == nil || !strings.Contains(err.Error(), "artifactPath") {
+		t.Fatalf("missing artifactPath without inline artifacts should be rejected: %v", err)
 	}
 }
 

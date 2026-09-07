@@ -121,6 +121,12 @@ public class SastRule {
     private boolean enabled = true;
 
     /**
+     * 展示用瞬态字段（不落库）：内置 Go 检测器未配置 Method Sink 时实际生效的引擎默认正则，多条换行分隔。
+     */
+    @Transient
+    private String defaultSinkPattern;
+
+    /**
      * 创建时间
      */
     @CreatedDate

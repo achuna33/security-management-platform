@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,15 @@ const (
 	authHeaderName = "X-Worker-Token"
 )
 
+// GO-017 运行记录治理默认值（环境变量可覆盖）：
+// 终态任务保留 TTL 与最大保留条数，防止长期运行内存持续增长。
+const (
+	defaultRunTTLSecs   = 1800
+	defaultMaxRuns      = 256
+	maxTombstones       = 4096
+	janitorIntervalSecs = 30
+)
+
 type Server struct {
 	analyzer analyzer.Analyzer
 	token    string
@@ -28,6 +38,14 @@ type Server struct {
 	queueCap int
 	mu       sync.RWMutex
 	runs     map[string]*run
+	// expired 已按 TTL 清理的 runID 墓碑（有界环形），用于区分
+	// "任务不存在" 与 "任务已被清理"（GO-017）。
+	expired   map[string]time.Time
+	expiredMu sync.Mutex
+	ttl       time.Duration
+	maxRuns   int
+	stop      chan struct{}
+	stopOnce  sync.Once
 }
 
 type run struct {
@@ -57,13 +75,106 @@ func NewWithConfig(engine analyzer.Analyzer, token string, maxConcurrent, queueC
 	if queueCapacity < 0 {
 		queueCapacity = 0
 	}
-	return &Server{
+	ttl := time.Duration(envPositive("GO_ANALYSIS_WORKER_RUN_TTL_SECONDS", defaultRunTTLSecs)) * time.Second
+	maxRuns := envPositive("GO_ANALYSIS_WORKER_MAX_RETAINED_RUNS", defaultMaxRuns)
+	server := &Server{
 		analyzer: engine,
 		token:    strings.TrimSpace(token),
 		slots:    make(chan struct{}, maxConcurrent),
 		queueCap: queueCapacity,
 		runs:     make(map[string]*run),
+		expired:  make(map[string]time.Time),
+		ttl:      ttl,
+		maxRuns:  maxRuns,
+		stop:     make(chan struct{}),
 	}
+	go server.janitor()
+	return server
+}
+
+// Stop 终止后台清理协程（测试与优雅退出用）。
+func (s *Server) Stop() {
+	s.stopOnce.Do(func() { close(s.stop) })
+}
+
+// janitor 周期清理终态任务（GO-017）：超 TTL 或超容量时删除运行记录并留墓碑。
+func (s *Server) janitor() {
+	ticker := time.NewTicker(janitorIntervalSecs * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-ticker.C:
+			s.sweep(time.Now())
+		}
+	}
+}
+
+// sweep 清理一轮：删除 completed/failed/cancelled 且完成时间早于 now-TTL 的任务；
+// 若终态任务总数仍超容量，按完成时间从旧到新继续淘汰。
+func (s *Server) sweep(now time.Time) {
+	type eviction struct {
+		id        string
+		completed time.Time
+	}
+	s.mu.Lock()
+	var evictions []eviction
+	terminal := 0
+	var withinTTL []eviction
+	for id, current := range s.runs {
+		if !current.status.State.IsTerminal() {
+			continue
+		}
+		terminal++
+		completed := current.completed
+		if completed.IsZero() {
+			completed = current.submitted
+		}
+		if now.Sub(completed) > s.ttl {
+			evictions = append(evictions, eviction{id, completed})
+		} else {
+			withinTTL = append(withinTTL, eviction{id, completed})
+		}
+	}
+	// 容量淘汰：TTL 之外再按最旧淘汰至容量内。
+	if overflow := terminal - len(evictions) - s.maxRuns; overflow > 0 {
+		sort.Slice(withinTTL, func(i, j int) bool { return withinTTL[i].completed.Before(withinTTL[j].completed) })
+		for index := 0; index < overflow && index < len(withinTTL); index++ {
+			evictions = append(evictions, withinTTL[index])
+		}
+	}
+	for _, item := range evictions {
+		delete(s.runs, item.id)
+	}
+	s.mu.Unlock()
+	for _, item := range evictions {
+		s.markExpired(item.id, now)
+	}
+}
+
+// markExpired 记录清理墓碑（有界：超限按最旧淘汰）。
+func (s *Server) markExpired(id string, now time.Time) {
+	s.expiredMu.Lock()
+	defer s.expiredMu.Unlock()
+	if len(s.expired) >= maxTombstones {
+		oldestID := ""
+		var oldest time.Time
+		for existing, at := range s.expired {
+			if oldestID == "" || at.Before(oldest) {
+				oldestID, oldest = existing, at
+			}
+		}
+		delete(s.expired, oldestID)
+	}
+	s.expired[id] = now
+}
+
+func (s *Server) expiredAt(id string) (time.Time, bool) {
+	s.expiredMu.Lock()
+	defer s.expiredMu.Unlock()
+	at, ok := s.expired[id]
+	return at, ok
 }
 
 func (s *Server) Routes() http.Handler {
@@ -99,7 +210,9 @@ func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, http.StatusBadRequest, "invalid analysis request: "+err.Error())
 		return
 	}
-	if strings.TrimSpace(input.ArtifactPath) == "" {
+	// GO-001：artifactPath 与 inlineTextArtifacts 至少其一即可提交；
+	// 仅内联样例（规则试跑）不再被 HTTP 层拒绝，Analyze 侧负责校验两者皆空的情况。
+	if strings.TrimSpace(input.ArtifactPath) == "" && !hasInlineArtifacts(input.AnalyzerOptions) {
 		writeError(writer, http.StatusBadRequest, "artifactPath is required")
 		return
 	}
@@ -216,33 +329,44 @@ func (s *Server) execute(ctx context.Context, runID string) {
 func (s *Server) status(writer http.ResponseWriter, runID string) {
 	s.mu.RLock()
 	current := s.runs[runID]
+	s.mu.RUnlock()
 	if current == nil {
-		s.mu.RUnlock()
-		writeError(writer, http.StatusNotFound, "analysis run not found")
+		s.writeMissingRun(writer, runID)
 		return
 	}
-	status := current.status
-	s.mu.RUnlock()
-	writeJSON(writer, http.StatusOK, status)
+	writeJSON(writer, http.StatusOK, current.status)
 }
 
 func (s *Server) result(writer http.ResponseWriter, runID string) {
 	s.mu.RLock()
 	current := s.runs[runID]
+	s.mu.RUnlock()
 	if current == nil {
-		s.mu.RUnlock()
-		writeError(writer, http.StatusNotFound, "analysis run not found")
+		s.writeMissingRun(writer, runID)
 		return
 	}
 	if current.status.State != model.StateCompleted || current.result == nil {
 		state := current.status.State
-		s.mu.RUnlock()
 		writeError(writer, http.StatusConflict, "analysis result is not available; state="+string(state))
 		return
 	}
 	result := current.result
-	s.mu.RUnlock()
 	writeJSON(writer, http.StatusOK, result)
+}
+
+// writeMissingRun 区分"任务不存在"（404）与"任务已按 TTL 清理"（410，GO-017）。
+func (s *Server) writeMissingRun(writer http.ResponseWriter, runID string) {
+	if at, expired := s.expiredAt(runID); expired {
+		writeError(writer, http.StatusGone, "analysis run expired and was cleaned up at "+at.UTC().Format(time.RFC3339))
+		return
+	}
+	writeError(writer, http.StatusNotFound, "analysis run not found")
+}
+
+// hasInlineArtifacts 判断 analyzerOptions 是否携带非空 inlineTextArtifacts。
+func hasInlineArtifacts(options map[string]any) bool {
+	entries, ok := options["inlineTextArtifacts"].([]any)
+	return ok && len(entries) > 0
 }
 
 func (s *Server) cancel(writer http.ResponseWriter, runID string) {
@@ -359,6 +483,25 @@ func envInt(key string, fallback int) int {
 		if parsed > 100000 {
 			return fallback
 		}
+	}
+	return parsed
+}
+
+// envPositive 正整数环境变量（≤0 或非法回退默认值）。
+func envPositive(key string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed := 0
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return fallback
+		}
+		parsed = parsed*10 + int(char-'0')
+	}
+	if parsed <= 0 {
+		return fallback
 	}
 	return parsed
 }

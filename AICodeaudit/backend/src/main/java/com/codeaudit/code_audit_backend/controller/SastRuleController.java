@@ -5,6 +5,8 @@ import com.codeaudit.code_audit_backend.audit.codeql.CodeQlFailureClassifier;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
 import com.codeaudit.code_audit_backend.dto.JavaDeepRulePreviewRequest;
 import com.codeaudit.code_audit_backend.dto.JavaDeepRulePreviewResponse;
+import com.codeaudit.code_audit_backend.dto.GoDeepRulePreviewRequest;
+import com.codeaudit.code_audit_backend.dto.GoDeepRulePreviewResponse;
 import com.codeaudit.code_audit_backend.dto.PatternCandidateDTO;
 import com.codeaudit.code_audit_backend.dto.PatternGenerateRequest;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
@@ -13,6 +15,7 @@ import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.entity.VulnerabilityType;
 import com.codeaudit.code_audit_backend.service.PatternGenerationService;
 import com.codeaudit.code_audit_backend.analysis.rule.JavaDeepRulePreviewService;
+import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRulePreviewService;
 import com.codeaudit.code_audit_backend.component.ComponentPersistenceService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
@@ -60,6 +63,7 @@ public class SastRuleController {
     private final VulnerabilityTypeService vulnerabilityTypeService;
     private final PatternGenerationService patternGenerationService;
     private final JavaDeepRulePreviewService javaDeepRulePreviewService;
+    private final GoDeepRulePreviewService goDeepRulePreviewService;
     private final ObjectMapper objectMapper;
 
     @PostMapping("/pattern/generate")
@@ -97,6 +101,25 @@ public class SastRuleController {
             return ResponseEntity.status(500).body(JavaDeepRulePreviewResponse.builder()
                     .success(false)
                     .message("JavaDeep 规则试跑失败: " + e.getMessage())
+                    .build());
+        }
+    }
+
+    @PostMapping("/go-deep/preview")
+    public ResponseEntity<GoDeepRulePreviewResponse> previewGoDeepRule(
+            @RequestBody GoDeepRulePreviewRequest request) {
+        try {
+            return ResponseEntity.ok(goDeepRulePreviewService.preview(request));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(GoDeepRulePreviewResponse.builder()
+                    .success(false)
+                    .message(e.getMessage())
+                    .build());
+        } catch (Exception e) {
+            log.warn("GoDeep 规则试跑失败: {}", e.getMessage(), e);
+            return ResponseEntity.status(500).body(GoDeepRulePreviewResponse.builder()
+                    .success(false)
+                    .message("GoDeep 规则试跑失败: " + e.getMessage())
                     .build());
         }
     }

@@ -103,6 +103,9 @@ public class GoHardcodedCredentialDetector implements SecurityIssueDetector {
                 || value.contains("credential");
     }
 
+    private static final Pattern ALL_CAPS_LABEL_PATTERN = Pattern.compile("^[A-Z][A-Z0-9_]*_[A-Z0-9_]*$");
+    private static final Pattern WINDOWS_PATH_PATTERN = Pattern.compile("^[A-Za-z]:[\\\\/]");
+
     private boolean isSensitiveLiteral(String literal) {
         if (literal == null) {
             return false;
@@ -115,6 +118,18 @@ public class GoHardcodedCredentialDetector implements SecurityIssueDetector {
         if (lower.contains("example") || lower.contains("placeholder")
                 || lower.contains("change_me") || lower.contains("changeme")
                 || lower.contains("your_") || lower.contains("dummy")) {
+            return false;
+        }
+        // 排除文件路径形态：/abs/path、./rel、../rel、~/home、C:\win。
+        // 真实凭证不会以路径形态出现，路径即便含 secret 字样也只是演示/配置文件位置。
+        if (trimmed.startsWith("/") || trimmed.startsWith("./") || trimmed.startsWith("../")
+                || trimmed.startsWith("~/") || WINDOWS_PATH_PATTERN.matcher(trimmed).find()) {
+            return false;
+        }
+        // 排除全大写标签/枚举形态（TOP_SECRET_PATH_TRAVERSAL 等）：全为大写字母、
+        // 数字与下划线且至少含一个下划线。典型密钥（AKIA…、十六进制串、Base64）
+        // 不含下划线或混入小写，不受影响；AKIA/私钥头仍由 isKnownSecretValue 兜底。
+        if (ALL_CAPS_LABEL_PATTERN.matcher(trimmed).matches()) {
             return false;
         }
         return true;

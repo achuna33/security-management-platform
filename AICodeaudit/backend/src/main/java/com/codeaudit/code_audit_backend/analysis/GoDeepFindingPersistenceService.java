@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Service
@@ -21,6 +23,15 @@ public class GoDeepFindingPersistenceService {
 
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
     private final ObjectMapper objectMapper;
+
+    /**
+     * 否定判定（SANITIZED/NOT_REACHABLE）落库闸门（go-deep taint v2 §6.2）：
+     * true（默认）= 否定 finding 只落证据不落漏洞行；
+     * false = 回退为不持久化否定 finding（v1 现状行为）。
+     * SQL 注入精度闸门（非 PROVEN 只落证据）与该开关无关，始终生效（对齐 Java taint-v2.1）。
+     */
+    @Value("${analysis.go-deep.evidence-only-verdicts:true}")
+    private boolean evidenceOnlyVerdicts = true;
 
     public int persist(AnalysisRequest request, AnalysisResult result) {
         if (request == null || result == null || result.getFindings() == null) {
@@ -32,10 +43,13 @@ public class GoDeepFindingPersistenceService {
                 continue;
             }
             applyDefaults(request, result, finding);
+            if (isNegativeVerdict(finding.getProofStatus()) && !evidenceOnlyVerdicts) {
+                continue;
+            }
             try {
                 String callGraphJson = toFindingCallGraphJson(result.getCallGraph(), finding);
                 findingEvidencePersistenceService.persist(
-                        request.getAnalysisRunId(), finding, callGraphJson, true);
+                        request.getAnalysisRunId(), finding, callGraphJson, persistVulnerability(finding));
                 saved++;
             } catch (Exception e) {
                 log.warn("GO_DEEP 漏洞候选入库失败 analysisRunId={} ruleCode={} file={} line={} reason={}",
@@ -44,6 +58,37 @@ public class GoDeepFindingPersistenceService {
             }
         }
         return saved;
+    }
+
+    /**
+     * 漏洞行落库闸门：
+     * 1. 否定判定（SANITIZED/NOT_REACHABLE）只落证据——否则"已净化"会以漏洞形式制造噪音；
+     * 2. INCONCLUSIVE 只落证据——Worker 注释（go-analysis-worker newNegativeTaintFinding）
+     *    明确要求"否定/INCONCLUSIVE finding 由后端落库闸门控制只落证据不落漏洞行"：
+     *    INCONCLUSIVE 是引擎局限（UNRESOLVED_CALL 等）导致的无法判定，不是漏洞结论；
+     * 3. SQL 注入精度闸门：非 PROVEN 的 SQL 注入只落证据（对齐 Java SastRuleNeo4jEngine）。
+     */
+    private boolean persistVulnerability(UnifiedFinding finding) {
+        FindingVerdict verdict = finding.getProofStatus();
+        if (isNegativeVerdict(verdict)) {
+            return false;
+        }
+        return !isSqlInjectionFinding(finding) || verdict == FindingVerdict.PROVEN;
+    }
+
+    private static boolean isNegativeVerdict(FindingVerdict verdict) {
+        return verdict == FindingVerdict.SANITIZED || verdict == FindingVerdict.NOT_REACHABLE
+                || verdict == FindingVerdict.INCONCLUSIVE;
+    }
+
+    private static boolean isSqlInjectionFinding(UnifiedFinding finding) {
+        String type = finding.getType() == null ? ""
+                : finding.getType().trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        if ("SQL_INJECTION".equals(type) || "SQLI".equals(type)) {
+            return true;
+        }
+        String ruleCode = finding.getRuleCode() == null ? "" : finding.getRuleCode().toLowerCase(Locale.ROOT);
+        return ruleCode.contains("sql") && ruleCode.contains("injection");
     }
 
     private void applyDefaults(AnalysisRequest request, AnalysisResult result, UnifiedFinding finding) {

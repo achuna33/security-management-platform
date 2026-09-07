@@ -75,7 +75,8 @@ class CypherQueryValidatorTest {
     void stripCommentsAndStrings_removesCommentsAndStrings() {
         String stripped = CypherQueryValidator.stripCommentsAndStrings(
                 "MATCH (n) WHERE n.name = 'CREATE' /* DELETE */ RETURN n");
-        assertEquals("MATCH (n) WHERE n.name =   RETURN n", stripped);
+        // 字符串字面量以单空格占位替换（防 token 粘连），注释整体移除
+        assertEquals("MATCH (n) WHERE n.name =    RETURN n", stripped);
     }
 
     private static void assertReadOnlyFails(String query) {

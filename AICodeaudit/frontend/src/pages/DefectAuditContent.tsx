@@ -348,8 +348,13 @@ const extractCallGraphNodeInfo = (node: {
   name?: string;
 } | null | undefined): CallGraphNodeInfo => {
   const properties = node?.properties || {};
+  // Go 深度引擎节点 className 是包路径，取源码须用完整 .go 文件路径（与 defectLocation.nodeInfo 保持一致）
+  const isGoNode = properties.language === 'go' || properties.language === 'GO';
+  const className = isGoNode && typeof properties.file === 'string' && properties.file
+    ? properties.file
+    : typeof properties.className === 'string' ? properties.className : '';
   return {
-    className: typeof properties.className === 'string' ? properties.className : '',
+    className,
     methodName:
       (typeof properties.name === 'string' ? properties.name : '') || node?.name || '',
     line: resolveNodeLineNumber(properties),
@@ -678,11 +683,15 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           }
 
           const properties = node.properties || {};
-          const className = typeof properties.className === 'string' ? properties.className : 'Unknown';
+          // Go 深度引擎节点 className 是包路径，展示与跳转须用完整 .go 文件路径
+          const isGoNode = properties.language === 'go' || properties.language === 'GO';
+          const className = isGoNode && typeof properties.file === 'string' && properties.file
+            ? properties.file
+            : typeof properties.className === 'string' ? properties.className : 'Unknown';
           const methodName =
             (typeof properties.name === 'string' ? properties.name : '') || node.name || '';
           const displayText = methodName ? `${className}.${methodName}` : className;
-          const filePath = typeof properties.className === 'string' ? properties.className : '';
+          const filePath = className !== 'Unknown' ? className : '';
 
           const handleNodeClick = () => {
             navigator.clipboard.writeText(displayText).then(() => {

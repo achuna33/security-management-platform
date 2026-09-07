@@ -3,6 +3,8 @@ package com.codeaudit.code_audit_backend.service.impl;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.rule.DefaultSastRuleCatalog;
+import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleCatalog;
+import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleFieldValidator;
 import com.codeaudit.code_audit_backend.analysis.rule.JavaDeepRuleFieldValidator;
 import com.codeaudit.code_audit_backend.analysis.rule.SastRuleSchemaValidator;
 import com.codeaudit.code_audit_backend.repository.SastRuleRepository;
@@ -13,51 +15,22 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 @Service
 public class SastRuleServiceImpl implements SastRuleService {
 
     private static final Logger log = LoggerFactory.getLogger(SastRuleServiceImpl.class);
-    private static final GoRuleDefinition[] GO_RULE_DEFINITIONS = new GoRuleDefinition[]{
-            new GoRuleDefinition("Go SQL注入检测", "SQL_INJECTION", "CRITICAL", "go-sql-injection",
-                    "检测用户输入拼接进入 database/sql Query/Exec 的 SQL 注入风险"),
-            new GoRuleDefinition("Go 命令注入检测", "COMMAND_INJECTION", "CRITICAL", "go-command-injection",
-                    "检测用户输入进入 os/exec 命令或 shell -c 的命令注入风险"),
-            new GoRuleDefinition("Go 路径遍历检测", "PATH_TRAVERSAL", "HIGH", "go-path-traversal",
-                    "检测用户输入进入 os.ReadFile/Open/Stat 或 http.ServeFile 的路径遍历风险"),
-            new GoRuleDefinition("Go SSRF检测", "SSRF", "HIGH", "go-ssrf",
-                    "检测 HTTP 输入进入服务端出站请求 URL 的 SSRF 风险"),
-            new GoRuleDefinition("Go 不安全TLS配置", "INSECURE_TLS_CONFIG", "HIGH", "go-insecure-tls",
-                    "检测 tls.Config.InsecureSkipVerify=true 导致的证书校验绕过风险"),
-            new GoRuleDefinition("Go 硬编码凭证检测", "HARDCODED_CREDENTIALS", "HIGH", "go-hardcoded-credential",
-                    "检测 Go 源码中的硬编码口令、令牌、密钥和典型云访问密钥"),
-            new GoRuleDefinition("Go 弱加密检测", "INSECURE_ENCRYPTION", "MEDIUM", "go-weak-crypto",
-                    "检测 MD5、SHA-1、DES、RC4 等弱加密或弱哈希使用"),
-            new GoRuleDefinition("Go 弱随机数检测", "WEAK_RANDOMNESS", "HIGH", "go-weak-random",
-                    "检测 math/rand 被用于 token、session、nonce 等安全敏感值"),
-            new GoRuleDefinition("Go JWT鉴权绕过检测", "JWT_AUTH_BYPASS", "HIGH", "go-jwt-auth-bypass",
-                    "检测 JWT 解析缺少签名算法白名单或显式接受 none 签名算法"),
-            new GoRuleDefinition("Go 鉴权中间件绕过检测", "AUTH_BYPASS", "HIGH", "go-auth-middleware-bypass",
-                    "检测认证失败后写入 401/403 响应但仍继续执行后续 handler 的风险")
-    };
-    private static final Map<String, GoRuleDefinition> GO_RULES_BY_PATTERN = buildGoRulesByPattern();
-    private static final Map<String, GoRuleDefinition> GO_RULES_BY_TYPE = buildGoRulesByType();
-    private static final String GO_RULE_KEY_HINT = Arrays.stream(GO_RULE_DEFINITIONS)
-            .map(definition -> definition.pattern)
-            .collect(Collectors.joining(", "));
 
     @Autowired
     private SastRuleRepository sastRuleRepository;
 
     @Autowired
     private JavaDeepRuleFieldValidator javaDeepRuleFieldValidator;
+
+    @Autowired
+    private GoDeepRuleFieldValidator goDeepRuleFieldValidator;
 
     @Autowired
     private SastRuleSchemaValidator sastRuleSchemaValidator = new SastRuleSchemaValidator();
@@ -85,7 +58,32 @@ public class SastRuleServiceImpl implements SastRuleService {
 
     @Override
     public List<SastRule> getRulesByLanguage(String language) {
-        return sastRuleRepository.findForManagementByLanguage(normalizeLanguage(language));
+        String normalized = normalizeLanguage(language);
+        List<SastRule> rules = sastRuleRepository.findForManagementByLanguage(normalized);
+        enrichGoRuleDefaultSink(rules, normalized);
+        return rules;
+    }
+
+    /**
+     * 管理列表展示用：内置 Go 检测器未显式配置 Method Sink 时，
+     * 填充引擎实际生效的默认 Sink 正则（模式类检测器无默认 Sink，保持为空由前端提示）。
+     */
+    private void enrichGoRuleDefaultSink(List<SastRule> rules, String language) {
+        if (!"go".equals(language) || rules == null) {
+            return;
+        }
+        for (SastRule rule : rules) {
+            if (!GoDeepRuleCatalog.isBuiltinPattern(rule.getPattern())) {
+                continue;
+            }
+            if (StringUtils.hasText(rule.getMethodSinkPattern())) {
+                continue;
+            }
+            List<String> defaults = GoDeepRuleCatalog.defaultSinkPatterns(rule.getPattern(), rule.getRuleType());
+            if (!defaults.isEmpty()) {
+                rule.setDefaultSinkPattern(String.join("\n", defaults));
+            }
+        }
     }
 
     @Override
@@ -115,6 +113,7 @@ public class SastRuleServiceImpl implements SastRuleService {
         normalizeGoRule(rule);
         sastRuleSchemaValidator.prepareForWrite(rule);
         javaDeepRuleFieldValidator.validate(rule);
+        goDeepRuleFieldValidator.validate(rule);
         return sastRuleRepository.save(rule);
     }
 
@@ -151,7 +150,8 @@ public class SastRuleServiceImpl implements SastRuleService {
             normalizeGoRule(existingRule);
             sastRuleSchemaValidator.prepareForWrite(existingRule);
             javaDeepRuleFieldValidator.validate(existingRule);
-            
+            goDeepRuleFieldValidator.validate(existingRule);
+
             return sastRuleRepository.save(existingRule);
         }
         return null;
@@ -171,6 +171,7 @@ public class SastRuleServiceImpl implements SastRuleService {
             if (enabled) {
                 sastRuleSchemaValidator.prepareForWrite(rule);
                 javaDeepRuleFieldValidator.validate(rule);
+                goDeepRuleFieldValidator.validate(rule);
             }
             return sastRuleRepository.save(rule);
         }
@@ -188,6 +189,7 @@ public class SastRuleServiceImpl implements SastRuleService {
                     if (enabled) {
                         sastRuleSchemaValidator.prepareForWrite(rule);
                         javaDeepRuleFieldValidator.validate(rule);
+                        goDeepRuleFieldValidator.validate(rule);
                     }
                     sastRuleRepository.save(rule);
                 }
@@ -236,6 +238,11 @@ public class SastRuleServiceImpl implements SastRuleService {
     public boolean initializeDefaultGoRules() {
         try {
             for (SastRule existing : sastRuleRepository.findByLanguageIgnoreCase("go")) {
+                if (isCustomGoRule(existing)) {
+                    log.info("跳过自定义Go规则: ruleName={}, pattern={}",
+                            existing.getRuleName(), existing.getPattern());
+                    continue;
+                }
                 try {
                     existing.setLanguage("go");
                     normalizeGoRule(existing);
@@ -245,7 +252,7 @@ public class SastRuleServiceImpl implements SastRuleService {
                             existing.getRuleName(), existing.getPattern(), e.getMessage());
                 }
             }
-            for (GoRuleDefinition definition : GO_RULE_DEFINITIONS) {
+            for (GoDeepRuleCatalog.Definition definition : GoDeepRuleCatalog.definitions()) {
                 upsertGoRule(definition);
             }
             log.info("默认Go SAST规则初始化完成");
@@ -256,20 +263,20 @@ public class SastRuleServiceImpl implements SastRuleService {
         }
     }
 
-    private void upsertGoRule(GoRuleDefinition definition) {
-        SastRule rule = sastRuleRepository.findByRuleName(definition.ruleName);
+    private void upsertGoRule(GoDeepRuleCatalog.Definition definition) {
+        SastRule rule = sastRuleRepository.findByRuleName(definition.getRuleName());
         boolean enabled = true;
         if (rule == null) {
             rule = new SastRule();
         } else {
             enabled = rule.isEnabled();
         }
-        rule.setRuleName(definition.ruleName);
+        rule.setRuleName(definition.getRuleName());
         rule.setLanguage("go");
-        rule.setRuleType(definition.ruleType);
-        rule.setSeverity(definition.severity);
-        rule.setPattern(definition.pattern);
-        rule.setRuleDescription(definition.description);
+        rule.setRuleType(definition.getRuleType());
+        rule.setSeverity(definition.getSeverity());
+        rule.setPattern(definition.getPattern());
+        rule.setRuleDescription(definition.getDescription());
         rule.setCallChainLimit(null);
         rule.setJavaDeepSourcePatterns(null);
         rule.setJavaDeepSinkPatterns(null);
@@ -309,29 +316,43 @@ public class SastRuleServiceImpl implements SastRuleService {
         return LanguageCodes.normalize(language);
     }
 
+    /**
+     * Go 规则双模式收敛：
+     * pattern 命中内置键（或缺键但类型可识别）→ 内置检测器模式（schema v1，沿用旧行为）；
+     * 其余 → 自定义污点规则模式（schema v2，保留正则与高级选项字段）。
+     */
     private void normalizeGoRule(SastRule rule) {
         if (rule == null || !"go".equals(normalizeLanguage(rule.getLanguage()))) {
             return;
         }
         rule.setLanguage("go");
         String pattern = trimToNull(rule.getPattern());
-        GoRuleDefinition definition = pattern == null ? null : GO_RULES_BY_PATTERN.get(pattern);
-        if (definition == null) {
-            String ruleType = trimToNull(rule.getRuleType());
-            definition = ruleType == null ? null : GO_RULES_BY_TYPE.get(ruleType);
-            if (definition == null) {
-                throw new IllegalArgumentException("Go规则键必须使用后端检测器规则键，可选值: " + GO_RULE_KEY_HINT);
+        GoDeepRuleCatalog.Definition definition = pattern == null
+                ? null : GoDeepRuleCatalog.findByPattern(pattern);
+        if (definition == null && pattern == null) {
+            // 仅当规则键缺失时按类型回填内置键（兼容旧客户端提交）；
+            // 存在自定义规则键时不按类型劫持。
+            definition = GoDeepRuleCatalog.findByRuleType(rule.getRuleType());
+            if (definition != null) {
+                log.info("自动修复Go规则键: ruleName={}, newPattern={}",
+                        rule.getRuleName(), definition.getPattern());
             }
-            log.info("自动修复Go规则键: ruleName={}, oldPattern={}, newPattern={}",
-                    rule.getRuleName(), rule.getPattern(), definition.pattern);
         }
-        rule.setPattern(definition.pattern);
-        rule.setRuleType(definition.ruleType);
+        if (definition != null) {
+            normalizeBuiltinGoRule(rule, definition);
+            return;
+        }
+        normalizeCustomGoRule(rule, pattern);
+    }
+
+    private void normalizeBuiltinGoRule(SastRule rule, GoDeepRuleCatalog.Definition definition) {
+        rule.setPattern(definition.getPattern());
+        rule.setRuleType(definition.getRuleType());
         if (!StringUtils.hasText(rule.getSeverity())) {
-            rule.setSeverity(definition.severity);
+            rule.setSeverity(definition.getSeverity());
         }
         if (!StringUtils.hasText(rule.getRuleDescription())) {
-            rule.setRuleDescription(definition.description);
+            rule.setRuleDescription(definition.getDescription());
         }
         rule.setCallChainLimit(null);
         rule.setJavaDeepSourcePatterns(null);
@@ -345,36 +366,37 @@ public class SastRuleServiceImpl implements SastRuleService {
         rule.setRuleSchemaVersion(1);
     }
 
-    private static Map<String, GoRuleDefinition> buildGoRulesByPattern() {
-        Map<String, GoRuleDefinition> result = new LinkedHashMap<>();
-        for (GoRuleDefinition definition : GO_RULE_DEFINITIONS) {
-            result.put(definition.pattern, definition);
-        }
-        return result;
+    private void normalizeCustomGoRule(SastRule rule, String pattern) {
+        // pattern 为空且类型无法识别为内置时，交由 GoDeepRuleFieldValidator 给出明确报错
+        rule.setCallChainLimit(null);
+        rule.setJavaDeepSourcePatterns(null);
+        rule.setJavaDeepSinkPatterns(null);
+        rule.setJavaDeepSanitizerPatterns(null);
+        rule.setJavaDeepOptionsJson(trimToNull(rule.getJavaDeepOptionsJson()));
+        rule.setMethodSinkPattern(trimToNull(rule.getMethodSinkPattern()));
+        rule.setSourcePattern(trimToNull(rule.getSourcePattern()));
+        rule.setSanitizerPattern(trimToNull(rule.getSanitizerPattern()));
+        rule.setSourceCodePattern(trimToNull(rule.getSourceCodePattern()));
+        rule.setRuleSchemaVersion(2);
     }
 
-    private static Map<String, GoRuleDefinition> buildGoRulesByType() {
-        Map<String, GoRuleDefinition> result = new HashMap<>();
-        for (GoRuleDefinition definition : GO_RULE_DEFINITIONS) {
-            result.put(definition.ruleType, definition);
+    /**
+     * 仅 schema v2 规则视为自定义污点规则（由新版管理端写入）；
+     * 存量 v1 规则即使规则键非内置也保留旧的自动修复行为。
+     */
+    private boolean isCustomGoRule(SastRule rule) {
+        if (rule == null) {
+            return false;
         }
-        return result;
-    }
-
-    private static final class GoRuleDefinition {
-        private final String ruleName;
-        private final String ruleType;
-        private final String severity;
-        private final String pattern;
-        private final String description;
-
-        private GoRuleDefinition(String ruleName, String ruleType, String severity, String pattern, String description) {
-            this.ruleName = ruleName;
-            this.ruleType = ruleType;
-            this.severity = severity;
-            this.pattern = pattern;
-            this.description = description;
+        String language = normalizeLanguage(rule.getLanguage());
+        if (!"go".equals(language)) {
+            return false;
         }
+        if (rule.getRuleSchemaVersion() == null || rule.getRuleSchemaVersion().intValue() != 2) {
+            return false;
+        }
+        String pattern = trimToNull(rule.getPattern());
+        return pattern != null && !GoDeepRuleCatalog.isBuiltinPattern(pattern);
     }
 
 }

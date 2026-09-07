@@ -60,6 +60,8 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
     public AnalysisCapabilities capabilities() {
         return AnalysisCapabilities.builder()
                 .languages(new HashSet<String>(Collections.singletonList("go")))
+                // GO-003：Worker 当前为 AST + 静态类型提示的启发式分析（无 go/types/SSA/指针分析）
+                .analysisLevel("AST_HEURISTIC")
                 .sourceAnalysis(true)
                 .bytecodeAnalysis(false)
                 .mixedArtifactAnalysis(false)
@@ -168,6 +170,9 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
             result.setEffectiveEngine(AnalysisEngineCodes.INTERNAL);
             result.setDegradedReason(fallbackReason);
             result.setEngine(AnalysisEngineCodes.INTERNAL);
+            // GO-018：降级结果不得宣称 GO_DEEP 的调用链/污点覆盖——能力分级
+            // 显式标注为 PATTERN（detector 文本级），供列表与报告区分解读。
+            result.setAnalysisLevel("PATTERN");
             result.getMetrics().setCandidateFindingCount(detectorFindings.size());
             result.getMetrics().setPersistedFindingCount(0);
             int persistedCount = findingPersistenceService.persist(request, result);
@@ -391,6 +396,15 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
         return total;
     }
 
+
+    /** GO-018：降级通道置信度封顶（null 视为按封顶值）。 */
+    private static Double capConfidence(Double value, double ceiling) {
+        if (value == null) {
+            return ceiling;
+        }
+        return Math.min(value, ceiling);
+    }
+
     private List<UnifiedFinding> toUnifiedFindings(AnalysisRequest request,
                                                     List<VulnerabilityDTO> dtos) {
         List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
@@ -427,8 +441,11 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                     .line(line)
                     .methodName(dto.getMethodName())
                     .proofStatus(verdict)
-                    .confidenceScore(dto.getConfidenceScore())
-                    .degradationReason("GO_DEEP Worker unavailable")
+                    // GO-018：降级结果统一降低置信度（封顶 0.5）并声明缺失能力，
+                    // 不得与 GO_DEEP 的调用链/污点结果混同解读。
+                    .confidenceScore(capConfidence(dto.getConfidenceScore(), 0.5d))
+                    .degradationReason("GO_DEEP_WORKER_FALLBACK:"
+                            + "missing=call_graph,taint_propagation,sanitizer_semantics")
                     .build();
             if (!StringUtils.hasText(finding.getFindingKey())) {
                 finding.setFindingKey(UnifiedFindingFingerprint.compute(finding));

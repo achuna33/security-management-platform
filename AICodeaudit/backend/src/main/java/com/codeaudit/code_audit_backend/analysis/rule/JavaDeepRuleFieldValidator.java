@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis.rule;
 
+import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,10 @@ public class JavaDeepRuleFieldValidator {
 
     public void validate(SastRule rule) {
         if (rule == null) {
+            return;
+        }
+        if ("go".equals(LanguageCodes.normalize(rule.getLanguage()))) {
+            // Go 规则（含复用 javaDeepOptionsJson 承载高级选项的自定义规则）由 GoDeepRuleFieldValidator 校验
             return;
         }
         validateOptionsJson(rule.getJavaDeepOptionsJson());

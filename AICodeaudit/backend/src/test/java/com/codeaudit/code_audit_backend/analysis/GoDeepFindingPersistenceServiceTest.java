@@ -69,6 +69,105 @@ class GoDeepFindingPersistenceServiceTest {
         assertTrue(graph.path("workerGraph").path("nodes").isArray());
     }
 
+    @Test
+    void negativeVerdictsPersistEvidenceOnlyByDefault() {
+        FindingEvidencePersistenceService evidenceService = mock(FindingEvidencePersistenceService.class);
+        GoDeepFindingPersistenceService service = new GoDeepFindingPersistenceService(
+                evidenceService, new ObjectMapper());
+
+        AnalysisResult result = AnalysisResult.builder()
+                .findings(Arrays.asList(
+                        finding("go-path-traversal", "PATH_TRAVERSAL", FindingVerdict.SANITIZED),
+                        finding("go-path-traversal", "PATH_TRAVERSAL", FindingVerdict.NOT_REACHABLE)))
+                .build();
+
+        assertEquals(2, service.persist(request(), result));
+        // 否定判定（SANITIZED/NOT_REACHABLE）只落证据不落漏洞行
+        verify(evidenceService, org.mockito.Mockito.times(2))
+                .persist(any(String.class), any(UnifiedFinding.class), any(), eq(false));
+    }
+
+    @Test
+    void sqlInjectionPrecisionGateKeepsNonProvenEvidenceOnly() {
+        FindingEvidencePersistenceService evidenceService = mock(FindingEvidencePersistenceService.class);
+        GoDeepFindingPersistenceService service = new GoDeepFindingPersistenceService(
+                evidenceService, new ObjectMapper());
+
+        AnalysisResult result = AnalysisResult.builder()
+                .findings(Arrays.asList(
+                        finding("go-sql-injection", "SQL_INJECTION", FindingVerdict.CANDIDATE),
+                        finding("go-sql-injection", "SQL_INJECTION", FindingVerdict.PROVEN),
+                        finding("go-weak-random", "WEAK_RANDOMNESS", FindingVerdict.CANDIDATE)))
+                .build();
+
+        assertEquals(3, service.persist(request(), result));
+        ArgumentCaptor<Boolean> persistFlag = ArgumentCaptor.forClass(Boolean.class);
+        verify(evidenceService, org.mockito.Mockito.times(3))
+                .persist(any(String.class), any(UnifiedFinding.class), any(), persistFlag.capture());
+        // 非 PROVEN 的 SQL 注入只落证据；PROVEN 与非 SQL 规则照常落漏洞行
+        assertEquals(Arrays.asList(false, true, true), persistFlag.getAllValues());
+    }
+
+    @Test
+    void inconclusiveVerdictsPersistEvidenceOnlyByDefault() {
+        FindingEvidencePersistenceService evidenceService = mock(FindingEvidencePersistenceService.class);
+        GoDeepFindingPersistenceService service = new GoDeepFindingPersistenceService(
+                evidenceService, new ObjectMapper());
+
+        AnalysisResult result = AnalysisResult.builder()
+                .findings(Arrays.asList(
+                        finding("go-xss", "XSS", FindingVerdict.INCONCLUSIVE),
+                        finding("go-xss", "XSS", FindingVerdict.CANDIDATE)))
+                .build();
+
+        assertEquals(2, service.persist(request(), result));
+        // INCONCLUSIVE 是引擎局限导致的无法判定（对齐 worker newNegativeTaintFinding
+        // 注释"否定/INCONCLUSIVE 只落证据不落漏洞行"），不得落成漏洞行；CANDIDATE 照常落库
+        ArgumentCaptor<Boolean> persistFlag = ArgumentCaptor.forClass(Boolean.class);
+        verify(evidenceService, org.mockito.Mockito.times(2))
+                .persist(any(String.class), any(UnifiedFinding.class), any(), persistFlag.capture());
+        assertEquals(Arrays.asList(false, true), persistFlag.getAllValues());
+    }
+
+    @Test
+    void negativeVerdictsAreSkippedWhenEvidenceOnlyGateDisabled() {
+        FindingEvidencePersistenceService evidenceService = mock(FindingEvidencePersistenceService.class);
+        GoDeepFindingPersistenceService service = new GoDeepFindingPersistenceService(
+                evidenceService, new ObjectMapper());
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "evidenceOnlyVerdicts", false);
+
+        AnalysisResult result = AnalysisResult.builder()
+                .findings(Arrays.asList(
+                        finding("go-path-traversal", "PATH_TRAVERSAL", FindingVerdict.NOT_REACHABLE),
+                        finding("go-weak-random", "WEAK_RANDOMNESS", FindingVerdict.CANDIDATE)))
+                .build();
+
+        // 回退为 v1 现状行为：否定 finding 不持久化，其余正常落漏洞行
+        assertEquals(1, service.persist(request(), result));
+        verify(evidenceService, org.mockito.Mockito.times(1))
+                .persist(any(String.class), any(UnifiedFinding.class), any(), eq(true));
+    }
+
+    private AnalysisRequest request() {
+        return AnalysisRequest.builder()
+                .analysisRunId("go-run-gate")
+                .projectId(7L)
+                .taskId(42L)
+                .build();
+    }
+
+    private UnifiedFinding finding(String ruleCode, String type, FindingVerdict verdict) {
+        return UnifiedFinding.builder()
+                .ruleCode(ruleCode)
+                .type(type)
+                .file("handler.go")
+                .line(12)
+                .methodName("Handler")
+                .proofStatus(verdict)
+                .confidenceScore(0.4)
+                .build();
+    }
+
     private Map<String, Object> workerGraph() {
         Map<String, Object> handler = node("go:example.com/audit#Handlerfunc(input string)",
                 "Handler", 3);

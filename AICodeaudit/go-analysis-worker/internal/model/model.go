@@ -62,12 +62,24 @@ const (
 	StateCancelled AnalysisState = "CANCELLED"
 )
 
+// IsTerminal 终态判定（Worker 运行记录 TTL 清理依据，GO-017）。
+func (state AnalysisState) IsTerminal() bool {
+	switch state {
+	case StateCompleted, StateFailed, StateCancelled:
+		return true
+	}
+	return false
+}
+
 type AnalysisResult struct {
-	AnalysisRunID     string                      `json:"analysisRunId"`
-	State             AnalysisState               `json:"state"`
-	Completeness      string                      `json:"completeness"`
-	Engine            string                      `json:"engine"`
-	AnalyzerVersion   string                      `json:"analyzerVersion"`
+	AnalysisRunID   string        `json:"analysisRunId"`
+	State           AnalysisState `json:"state"`
+	Completeness    string        `json:"completeness"`
+	Engine          string        `json:"engine"`
+	AnalyzerVersion string        `json:"analyzerVersion"`
+	// AnalysisLevel 能力分级（GO-003）：AST_HEURISTIC / TYPE_AWARE / SSA_AWARE，
+	// 结果与 UI 按该级别解读，未实现能力不得宣称高精度。
+	AnalysisLevel     string                      `json:"analysisLevel,omitempty"`
 	ModelPackVersion  string                      `json:"modelPackVersion"`
 	Profile           string                      `json:"profile"`
 	RequestedEngine   string                      `json:"requestedEngine"`
@@ -100,27 +112,29 @@ type AnalysisWarning struct {
 }
 
 type UnifiedFinding struct {
-	FindingKey        string         `json:"findingKey"`
-	ProjectID         int64          `json:"projectId"`
-	AuditTaskID       int64          `json:"auditTaskId"`
-	Engine            string         `json:"engine"`
-	EngineVersion     string         `json:"engineVersion"`
-	AlgorithmVersion  string         `json:"algorithmVersion"`
-	RuleCode          string         `json:"ruleCode"`
-	RuleVersion       string         `json:"ruleVersion"`
-	Title             string         `json:"title"`
-	Description       string         `json:"description"`
-	Recommendation    string         `json:"recommendation"`
-	RulePattern       string         `json:"rulePattern"`
-	Type              string         `json:"type"`
-	Severity          string         `json:"severity"`
-	File              string         `json:"file"`
-	Line              int            `json:"line"`
-	MethodName        string         `json:"methodName"`
-	ProofStatus       string         `json:"proofStatus"`
-	ConfidenceScore   float64        `json:"confidenceScore"`
-	DegradationReason string         `json:"degradationReason,omitempty"`
-	Evidence          []EvidenceStep `json:"evidence"`
+	FindingKey        string           `json:"findingKey"`
+	ProjectID         int64            `json:"projectId"`
+	AuditTaskID       int64            `json:"auditTaskId"`
+	Engine            string           `json:"engine"`
+	EngineVersion     string           `json:"engineVersion"`
+	AlgorithmVersion  string           `json:"algorithmVersion"`
+	RuleCode          string           `json:"ruleCode"`
+	RuleVersion       string           `json:"ruleVersion"`
+	Title             string           `json:"title"`
+	Description       string           `json:"description"`
+	Recommendation    string           `json:"recommendation"`
+	RulePattern       string           `json:"rulePattern"`
+	Type              string           `json:"type"`
+	Severity          string           `json:"severity"`
+	File              string           `json:"file"`
+	Line              int              `json:"line"`
+	MethodName        string           `json:"methodName"`
+	ProofStatus       string           `json:"proofStatus"`
+	ConfidenceScore   float64          `json:"confidenceScore"`
+	DegradationReason string           `json:"degradationReason,omitempty"`
+	Evidence          []EvidenceStep   `json:"evidence"`
+	Chains            []map[string]any `json:"chains,omitempty"`
+	ScoreBreakdown    map[string]any   `json:"scoreBreakdown,omitempty"`
 }
 
 type EvidenceStep struct {

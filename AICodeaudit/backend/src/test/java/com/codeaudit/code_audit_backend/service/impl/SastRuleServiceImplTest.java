@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.service.impl;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.rule.DefaultSastRuleCatalog;
+import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleFieldValidator;
 import com.codeaudit.code_audit_backend.analysis.rule.JavaDeepRuleFieldValidator;
 import com.codeaudit.code_audit_backend.repository.SastRuleRepository;
 import org.junit.jupiter.api.Test;
@@ -88,6 +89,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         SastRule saved = service.updateRule(42L, update);
 
@@ -113,6 +115,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertThrows(IllegalArgumentException.class, () -> service.createRule(rule));
     }
@@ -134,6 +137,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         SastRule saved = service.createRule(rule);
 
@@ -156,6 +160,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertThrows(IllegalArgumentException.class, () -> service.createRule(rule));
         verify(repository, never()).save(any(SastRule.class));
@@ -177,19 +182,21 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertThrows(IllegalArgumentException.class, () -> service.createRule(rule));
         verify(repository, never()).save(any(SastRule.class));
     }
 
     @Test
-    void createGoRuleRejectsUnknownDetectorKey() {
+    void createGoRuleRejectsMalformedCustomRuleCode() {
         SastRule rule = new SastRule();
         rule.setRuleName("错误Go规则");
         rule.setLanguage("go");
         rule.setRuleType("CUSTOM_GO_RULE");
         rule.setSeverity("HIGH");
         rule.setPattern("Runtime\\.getRuntime\\(\\)\\.exec");
+        rule.setMethodSinkPattern("\\.Exec\\s*\\(");
 
         SastRuleRepository repository = mock(SastRuleRepository.class);
         when(repository.findByRuleName("错误Go规则")).thenReturn(null);
@@ -197,19 +204,20 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service.createRule(rule));
-        assertTrue(ex.getMessage().contains("Go规则键必须使用后端检测器规则键"));
+        assertTrue(ex.getMessage().contains("Go自定义规则代码格式"));
     }
 
     @Test
-    void createGoRuleRepairsKnownTypeWithJavaLikePattern() {
+    void createGoRuleRepairsKnownTypeWhenPatternMissing() {
         SastRule rule = new SastRule();
         rule.setRuleName("Go SSRF自定义说明");
         rule.setLanguage("golang");
         rule.setRuleType("SSRF");
         rule.setSeverity("CRITICAL");
-        rule.setPattern("http\\.Get\\(");
+        rule.setPattern(null);
         rule.setJavaDeepSinkPatterns("http\\.Get\\(");
         rule.setSourcePattern("c\\.QueryParam\\s*\\(");
         rule.setMethodSinkPattern("client\\.Do\\s*\\(");
@@ -222,6 +230,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         SastRule saved = service.createRule(rule);
 
@@ -260,6 +269,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         SastRule saved = service.updateRule(7L, update);
 
@@ -275,9 +285,10 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertTrue(service.initializeDefaultGoRules());
-        verify(repository, times(10)).save(any(SastRule.class));
+        verify(repository, times(20)).save(any(SastRule.class));
     }
 
     @Test
@@ -294,6 +305,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertTrue(service.initializeDefaultRules());
         assertEquals(DefaultSastRuleCatalog.definitions().size(), savedRules.size());
@@ -336,6 +348,7 @@ class SastRuleServiceImplTest {
         SastRuleServiceImpl service = new SastRuleServiceImpl();
         ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
         ReflectionTestUtils.setField(service, "javaDeepRuleFieldValidator", new JavaDeepRuleFieldValidator());
+        ReflectionTestUtils.setField(service, "goDeepRuleFieldValidator", new GoDeepRuleFieldValidator());
 
         assertTrue(service.initializeDefaultGoRules());
         assertTrue(savedRules.stream().anyMatch(rule ->

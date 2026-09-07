@@ -4,6 +4,10 @@
  */
 
 export type TaintPathChain = {
+  /** 端到端稳定路径键（GO-008：引擎按节点序列 + 参数位派生） */
+  pathKey?: string;
+  /** 链节点 logicalId 序列（源 → 各跳 → sink），与 callGraph 路径 key 精确对齐 */
+  nodes?: string[];
   verdict?: string | null;
   sinkConfirmed?: boolean;
   fullyPropagated?: boolean;
@@ -27,15 +31,17 @@ export type PathTaintStatus = {
   title?: string;
 };
 
-/** callGraph 路径展示名（"OrderController.getOrderBySearch()"）归一为链节点口径（无括号）。 */
-const normalizeNodeName = (name: string): string => name.replace(/\(\)$/, '');
+/** 链节点序列 key：与 callGraphPaths.callGraphPathKey 同构（logicalId 以 -> 连接）。 */
+const chainNodesKey = (chain: TaintPathChain): string | null =>
+  Array.isArray(chain.nodes) && chain.nodes.length > 0 ? chain.nodes.join('->') : null;
 
 /**
- * 把污点链匹配到 callGraph 路径：按首节点压缩名精确匹配，多候选时取节点数最接近者；
- * 每条链最多匹配一次。返回 path.key -> chain 的映射。
+ * 把污点链匹配到 callGraph 路径（GO-008）：按链节点序列与路径 key 精确匹配，
+ * 每条链只消费一次。找不到精确匹配时不做"入口名 + 节点数"模糊回退——
+ * 错配的状态徽章比没有徽章更危险；未匹配的路径由调用方显示"链路未匹配"。
  */
 export const matchChainsToPaths = (
-  paths: Array<{ key: string; label: string; nodeCount: number }>,
+  paths: Array<{ key: string }>,
   chains: TaintPathChain[] | null | undefined
 ): Map<string, TaintPathChain> => {
   const result = new Map<string, TaintPathChain>();
@@ -44,25 +50,11 @@ export const matchChainsToPaths = (
   }
   const remaining = chains.slice();
   for (const path of paths) {
-    const [rawEntry] = path.label.split(' -> ');
-    const entry = normalizeNodeName((rawEntry || '').trim());
-    if (!entry) continue;
-    let bestIndex = -1;
-    let bestDistance = Number.MAX_SAFE_INTEGER;
-    for (let i = 0; i < remaining.length; i++) {
-      const chain = remaining[i];
-      if (!chain.entryNode || chain.entryNode !== entry) continue;
-      // 链节点数 = totalHops + 1；与路径节点数越接近越可信
-      const chainNodes = (chain.totalHops ?? 0) + 1;
-      const distance = Math.abs(chainNodes - path.nodeCount);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        bestIndex = i;
-      }
-    }
-    if (bestIndex >= 0) {
-      result.set(path.key, remaining[bestIndex]);
-      remaining.splice(bestIndex, 1);
+    if (!path.key) continue;
+    const index = remaining.findIndex((chain) => chainNodesKey(chain) === path.key);
+    if (index >= 0) {
+      result.set(path.key, remaining[index]);
+      remaining.splice(index, 1);
     }
   }
   return result;

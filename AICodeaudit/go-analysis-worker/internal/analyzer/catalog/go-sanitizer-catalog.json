@@ -1,0 +1,5 @@
+{
+  "comment": "Go 净化白名单（方法简单名精确匹配）。additional 追加方法简单名；excluded 剔除。环境变量 GO_ANALYSIS_WORKER_SANITIZER_CATALOG 可指向同格式 JSON 外部覆盖。",
+  "additional": [],
+  "excluded": []
+}

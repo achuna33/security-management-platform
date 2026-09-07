@@ -18,6 +18,8 @@ public class AnalysisResult {
     private AnalysisCompleteness completeness;
     private String engine;
     private String analyzerVersion;
+    /** 能力分级（GO-003）：随 Worker 结果透传，未声明时由引擎默认。 */
+    private String analysisLevel;
     private String modelPackVersion;
     private String profile;
     private String requestedEngine;

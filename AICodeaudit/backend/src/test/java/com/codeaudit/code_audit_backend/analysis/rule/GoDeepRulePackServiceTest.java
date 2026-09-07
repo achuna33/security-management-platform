@@ -72,4 +72,48 @@ class GoDeepRulePackServiceTest {
         assertFalse(spec.getSanitizerPatterns().stream().anyMatch(pattern -> pattern.contains("PathEscape")));
         assertFalse(spec.getSanitizerPatterns().stream().anyMatch(pattern -> pattern.contains("QueryEscape")));
     }
+
+    @Test
+    void builtinTaintRuleWithoutConfiguredSinkUsesCatalogDefaults() {
+        SastRule rule = new SastRule();
+        rule.setRuleName("Go SQL注入检测");
+        rule.setLanguage("go");
+        rule.setSeverity("CRITICAL");
+        rule.setRuleType("SQL_INJECTION");
+        rule.setPattern("go-sql-injection");
+
+        SastRuleService ruleService = mock(SastRuleService.class);
+        when(ruleService.getEnabledRulesForLanguage("go"))
+                .thenReturn(Collections.singletonList(rule));
+
+        GoDeepRuleSpec spec = new GoDeepRulePackService(ruleService)
+                .buildEnabledRulePack()
+                .getRules()
+                .get(0);
+
+        assertTrue(spec.getSinkPatterns().stream().anyMatch(p -> p.contains("Query")));
+        assertTrue(spec.getSinkPatterns().stream().anyMatch(p -> p.contains("db|tx|conn")));
+    }
+
+    @Test
+    void builtinPatternRuleKeepsRuleKeySinkPlaceholderAfterCatalogRefactor() {
+        SastRule rule = new SastRule();
+        rule.setRuleName("Go 不安全TLS配置");
+        rule.setLanguage("go");
+        rule.setSeverity("HIGH");
+        rule.setRuleType("INSECURE_TLS_CONFIG");
+        rule.setPattern("go-insecure-tls");
+
+        SastRuleService ruleService = mock(SastRuleService.class);
+        when(ruleService.getEnabledRulesForLanguage("go"))
+                .thenReturn(Collections.singletonList(rule));
+
+        GoDeepRuleSpec spec = new GoDeepRulePackService(ruleService)
+                .buildEnabledRulePack()
+                .getRules()
+                .get(0);
+
+        // worker 需要 sink 列表非空；模式类检测器保留规则键占位（不会匹配任何调用文本，实际由 AST 检测器生效）
+        assertEquals(Collections.singletonList("go-insecure-tls"), spec.getSinkPatterns());
+    }
 }

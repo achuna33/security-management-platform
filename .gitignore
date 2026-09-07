@@ -163,3 +163,6 @@ github-todo-collaboration.zip
 
 # 本地前端联调临时目录
 .frontend-dev/
+
+# 本地 Go 漏洞扫描样例目标（勿入库）
+go_vuln_scan_target/

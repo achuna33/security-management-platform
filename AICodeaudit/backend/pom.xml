@@ -145,6 +145,12 @@
 			<artifactId>fastjson2</artifactId>
 			<version>2.0.41</version>
 		</dependency>
+		<!-- RE2 正则（Go regexp 同语义，用于校验 Go 自定义规则的正则） -->
+		<dependency>
+			<groupId>com.google.re2j</groupId>
+			<artifactId>re2j</artifactId>
+			<version>1.7</version>
+		</dependency>
 		<!-- ANTLR 依赖 -->
 		<dependency>
 			<groupId>org.antlr</groupId>
