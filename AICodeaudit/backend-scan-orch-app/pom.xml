@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>2.7.18</version>
+		<relativePath/>
+	</parent>
+
+	<!--
+		scan-orchestrator 独立进程启动器（微服务改造 M1 收尾，TODO-012/方案 §7 M1）。
+		根包刻意用 com.codeaudit.scanorch（与域包 com.codeaudit.code_audit_backend 错开）：
+		backend 主进程组件扫描不会命中本启动器，双 @SpringBootApplication 冲突免疫；
+		域类经显式 @ComponentScan 装配。M1 观测灰度：ScanRequestedReconciliationHandler
+		对账消费 evt.scan.requested（计数/日志，不执行任务）；执行接管随切流开关交付。
+	-->
+	<groupId>com.codeaudit</groupId>
+	<artifactId>code-audit-backend-scan-orch-app</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<name>code-audit-backend-scan-orch-app</name>
+	<description>scan-orchestrator 服务启动器（M1：对账消费灰度）</description>
+
+	<properties>
+		<java.version>8</java.version>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>com.codeaudit</groupId>
+			<artifactId>code-audit-backend-scan-orch</artifactId>
+			<version>0.0.1-SNAPSHOT</version>
+		</dependency>
+		<!-- web 服务器(health 端点 + 非守护线程保持进程存活) -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-web</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+		</plugins>
+	</build>
+</project>

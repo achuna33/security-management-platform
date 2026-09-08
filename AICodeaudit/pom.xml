@@ -18,6 +18,7 @@
 	<modules>
 		<module>backend-common</module>
 		<module>backend-scan-orch</module>
+		<module>backend-scan-orch-app</module>
 		<module>backend</module>
 	</modules>
 </project>

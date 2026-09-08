@@ -1,6 +1,5 @@
 package com.codeaudit.code_audit_backend.vulnintel;
 
-import com.codeaudit.code_audit_backend.CodeAuditBackendApplication;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -100,10 +99,11 @@ public class VulnIntelWorkerProcessSpawner {
             return workerJarPath;
         }
         try {
-            if (CodeAuditBackendApplication.class.getProtectionDomain().getCodeSource() == null) {
+            // M1 拆分后启动类归 backend 进程;用本类定位 jar 等价(同一 classpath)
+            if (VulnIntelWorkerProcessSpawner.class.getProtectionDomain().getCodeSource() == null) {
                 return null;
             }
-            String path = CodeAuditBackendApplication.class.getProtectionDomain()
+            String path = VulnIntelWorkerProcessSpawner.class.getProtectionDomain()
                     .getCodeSource().getLocation().toURI().getPath();
             if (path != null && path.endsWith(".jar")) {
                 return path;
