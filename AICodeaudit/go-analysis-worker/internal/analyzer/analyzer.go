@@ -2629,7 +2629,14 @@ func (s *analysisState) matchesSinkCall(
 		if matchesAnyPattern(formatNode(s.fset, call), currentRule.sinkPatterns) {
 			return true, sinkIdentityRulePattern
 		}
-		return false, ""
+		// 内建污点规则：显式 pattern 未命中时回落内建匹配（并集而非替代）。
+		// 后端目录默认 sink 正则是对内建检测器的描述性近似（如 go-xss 只有
+		// fmt.Fprint*），若严格替代会把内建覆盖的 sink 形态（w.Write 等）静默丢掉；
+		// 内建匹配自带接收者类型守卫（.write([]byte( 仅认 http.ResponseWriter），
+		// 精度优于纯正则。非内建规则仍严格按显式 pattern 判定。
+		if !isBuiltinTaintRule(currentRule.code) {
+			return false, ""
+		}
 	}
 	if !isBuiltinTaintRule(currentRule.code) {
 		return false, ""

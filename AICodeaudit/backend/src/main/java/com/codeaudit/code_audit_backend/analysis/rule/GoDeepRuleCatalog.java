@@ -53,7 +53,10 @@ public final class GoDeepRuleCatalog {
         String normalized = ((key == null ? "" : key) + " " + (ruleType == null ? "" : ruleType)).toLowerCase();
         List<String> patterns = new ArrayList<String>();
         if (normalized.contains("sql")) {
-            patterns.add("(?s)\\.(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext)\\s*\\(");
+            // 注意：不要加入未锚定接收者的 \.(Query|Exec…)\s*\( 形态——它会对整个调用
+            // 表达式文本做匹配，误命中实参里嵌套的 r.URL.Query() 等非 SQL 调用
+            // （07_race_condition 的 fmt.Sscanf(r.URL.Query().Get(…)) 曾被误判为 SQL 注入）。
+            // 泛化的 Query/Exec 名称匹配由 worker 内建接收者类型判定兜底（*sql.DB 等）。
             patterns.add("(?s)\\b(db|tx|conn)\\.(Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext)\\s*\\(");
         } else if (normalized.contains("command")) {
             patterns.add("\\bexec\\.(Command|CommandContext)\\s*\\(");
