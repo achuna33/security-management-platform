@@ -88,8 +88,8 @@ services:
       # 注意：本服务 Dockerfile 用 exec 形式 ENTRYPOINT（不经 shell），JAVA_OPTS 不会被读取，
       # 必须用 JVM 原生识别的 JAVA_TOOL_OPTIONS。
       JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_REVIEWER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=60 -XX:MaxMetaspaceSize=192m -Xss512k}
-    ports:
-      - "18082:18082"
+    expose:
+      - "18082"
     deploy:
       resources:
         limits:
@@ -121,8 +121,15 @@ services:
       JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_VERIFIER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=192m}
     volumes:
       - uploads_data:/app/uploads:ro
-    ports:
-      - "18084:18084"
+    expose:
+      - "18084"
+    # 镜像无 curl/wget，用 bash /dev/tcp 探活（本方案 S3-7：纳入健康检查编排）
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/18084' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       resources:
         limits:
@@ -142,8 +149,8 @@ services:
       # 保持 2g limit 不变——启用后要跑深度分析，压缩上限会造成功能回归。
       # 同上：exec 形式 ENTRYPOINT，须用 JAVA_TOOL_OPTIONS。
       JAVA_TOOL_OPTIONS: ${JAVA_ANALYSIS_WORKER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=256m}
-    ports:
-      - "18083:18083"
+    expose:
+      - "18083"
     volumes:
       - uploads_data:/app/uploads:ro
     deploy:
@@ -151,6 +158,33 @@ services:
         limits:
           memory: 2g
           cpus: '2'
+
+  ai-audit-worker:
+    build:
+      context: ./ai-audit-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      AI_AUDIT_WORKER_ADMIN_TOKEN: ${AI_MEM_WORKER_TOKEN:-}
+      AI_AUDIT_WORKER_CORE_POOL_SIZE: ${AI_AUDIT_WORKER_CORE_POOL_SIZE:-1}
+      AI_AUDIT_WORKER_MAX_POOL_SIZE: ${AI_AUDIT_WORKER_MAX_POOL_SIZE:-2}
+      AI_AUDIT_WORKER_QUEUE_CAPACITY: ${AI_AUDIT_WORKER_QUEUE_CAPACITY:-16}
+      JAVA_TOOL_OPTIONS: ${AI_AUDIT_WORKER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=128m}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    expose:
+      - "18086"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/18086' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: '1'
 
   go-analysis-worker:
     build:
@@ -163,8 +197,8 @@ services:
       GO_ANALYSIS_WORKER_QUEUE_CAPACITY: ${GO_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
       GO_ANALYSIS_WORKER_MAX_SOURCE_FILES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_FILES:-20000}
       GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES:-268435456}
-    ports:
-      - "18085:18085"
+    expose:
+      - "18085"
     volumes:
       - uploads_data:/app/uploads:ro
     deploy:
@@ -186,7 +220,9 @@ services:
       security-agent-reviewer:
         condition: service_started
       security-agent-verifier:
-        condition: service_started
+        condition: service_healthy
+      ai-audit-worker:
+        condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
       # 留空时由 entrypoint 决定：本服务设有 memory limit，堆会按 limit 百分比自适应
@@ -224,6 +260,9 @@ services:
       JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT: ${JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT:-true}
       GO_DEEP_WORKER_ENABLED: ${GO_DEEP_WORKER_ENABLED:-true}
       GO_DEEP_WORKER_ENDPOINT: http://go-analysis-worker:18085
+      AI_MEM_WORKER_ENABLED: ${AI_MEM_WORKER_ENABLED:-false}
+      AI_MEM_WORKER_ENDPOINT: http://ai-audit-worker:18086
+      AI_MEM_WORKER_TOKEN: ${AI_MEM_WORKER_TOKEN:-}
       GO_DEEP_WORKER_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
       GO_DEEP_WORKER_FALLBACK_TO_DETECTOR: ${GO_DEEP_WORKER_FALLBACK_TO_DETECTOR:-true}
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}

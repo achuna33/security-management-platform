@@ -396,6 +396,7 @@ wait_for_services() {
     fi
     if [ "$app_ok" -eq 1 ]; then
       if [ "$check_dify" -eq 0 ] || [ "$dify_ok" -eq 1 ]; then
+        check_worker_containers
         return 0
       fi
     fi
@@ -416,6 +417,29 @@ wait_for_services() {
 
 json_escape_value() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+# 引擎/验证 worker 容器状态检查（方案 S3/S4-4a：worker 已收敛为仅 compose 内网暴露，
+# 宿主机无法 HTTP 探活，改为检查容器运行/健康状态；仅告警不阻断——引擎侧有降级链兜底）
+check_worker_containers() {
+  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker security-agent-reviewer"
+  problems=""
+  for svc in $workers; do
+    cid="$(compose ps -q "$svc" 2>/dev/null || true)"
+    # 当前 compose 模式不含该服务（standalone/完整版差异）时跳过
+    [ -z "$cid" ] && continue
+    status="$(docker inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || echo "unknown")"
+    health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid" 2>/dev/null || true)"
+    if [ "$status" != "running" ]; then
+      problems="${problems}${problems:+ }${svc}(${status})"
+    elif [ -n "$health" ] && [ "$health" != "healthy" ]; then
+      problems="${problems}${problems:+ }${svc}(health=${health})"
+    fi
+  done
+  if [ -n "$problems" ]; then
+    warn "以下 worker 容器未就绪: ${problems}"
+    warn "对应引擎将自动走降级链；排查: docker compose logs <service>"
+  fi
 }
 
 initialize_dify_console_account() {

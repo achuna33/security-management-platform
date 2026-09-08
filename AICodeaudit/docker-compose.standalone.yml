@@ -57,8 +57,8 @@ services:
       SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE: ${SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE:-true}
       AI_DASHSCOPE_API_KEY: ${AI_DASHSCOPE_API_KEY:-local-placeholder}
       JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_REVIEWER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=40 -XX:MaxMetaspaceSize=192m -Xss512k}
-    ports:
-      - "18082:18082"
+    expose:
+      - "18082"
 
   security-agent-verifier:
     build:
@@ -81,8 +81,24 @@ services:
       JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_VERIFIER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=40 -XX:MaxMetaspaceSize=192m -Xss512k}
     volumes:
       - uploads_data:/app/uploads:ro
-    ports:
-      - "18084:18084"
+    expose:
+      - "18084"
+
+  ai-audit-worker:
+    build:
+      context: ./ai-audit-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      AI_AUDIT_WORKER_ADMIN_TOKEN: ${AI_MEM_WORKER_TOKEN:-}
+      AI_AUDIT_WORKER_CORE_POOL_SIZE: ${AI_AUDIT_WORKER_CORE_POOL_SIZE:-1}
+      AI_AUDIT_WORKER_MAX_POOL_SIZE: ${AI_AUDIT_WORKER_MAX_POOL_SIZE:-2}
+      AI_AUDIT_WORKER_QUEUE_CAPACITY: ${AI_AUDIT_WORKER_QUEUE_CAPACITY:-16}
+      JAVA_TOOL_OPTIONS: ${AI_AUDIT_WORKER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=40 -XX:MaxMetaspaceSize=128m -Xss512k}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    expose:
+      - "18086"
 
   go-analysis-worker:
     build:
@@ -93,8 +109,8 @@ services:
       GO_ANALYSIS_WORKER_ADMIN_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
       GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: ${GO_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}
       GO_ANALYSIS_WORKER_QUEUE_CAPACITY: ${GO_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
-    ports:
-      - "18085:18085"
+    expose:
+      - "18085"
     volumes:
       - uploads_data:/app/uploads:ro
 
@@ -113,6 +129,8 @@ services:
       security-agent-reviewer:
         condition: service_started
       security-agent-verifier:
+        condition: service_started
+      ai-audit-worker:
         condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: docker
@@ -143,7 +161,13 @@ services:
       SECURITY_AGENT_VERIFIER_ASYNC_ENABLED: ${SECURITY_AGENT_VERIFIER_ASYNC_ENABLED:-false}
       SECURITY_AGENT_VERIFIER_ASYNC_POLL_INTERVAL_MS: ${SECURITY_AGENT_VERIFIER_ASYNC_POLL_INTERVAL_MS:-500}
       SECURITY_AGENT_VERIFIER_ASYNC_MAX_WAIT_MS: ${SECURITY_AGENT_VERIFIER_ASYNC_MAX_WAIT_MS:-30000}
+      SECURITY_AGENT_VERIFIER_BATCH_ENABLED: ${SECURITY_AGENT_VERIFIER_BATCH_ENABLED:-false}
+      SECURITY_AGENT_VERIFIER_BATCH_READ_TIMEOUT_MS: ${SECURITY_AGENT_VERIFIER_BATCH_READ_TIMEOUT_MS:-600000}
       SECURITY_AGENT_CONFIG_ENCRYPTION_KEY: ${SECURITY_AGENT_CONFIG_ENCRYPTION_KEY:-}
+      AI_MEM_WORKER_ENABLED: ${AI_MEM_WORKER_ENABLED:-false}
+      AI_MEM_WORKER_ENDPOINT: http://ai-audit-worker:18086
+      AI_MEM_WORKER_TOKEN: ${AI_MEM_WORKER_TOKEN:-}
+      AI_MEM_WORKER_FALLBACK_TO_INJVM: ${AI_MEM_WORKER_FALLBACK_TO_INJVM:-true}
       GO_DEEP_WORKER_ENABLED: ${GO_DEEP_WORKER_ENABLED:-true}
       GO_DEEP_WORKER_ENDPOINT: http://go-analysis-worker:18085
       GO_DEEP_WORKER_TOKEN: ${GO_DEEP_WORKER_TOKEN:-}
