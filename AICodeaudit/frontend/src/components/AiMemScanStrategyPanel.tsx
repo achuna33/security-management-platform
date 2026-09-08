@@ -121,7 +121,7 @@ const AiMemScanStrategyPanel: React.FC<AiMemScanStrategyPanelProps> = ({ compact
           type="warning"
           showIcon
           message="技能引擎模型未就绪"
-          description={model.message || '请先在设置中配置 GLM / OpenAI 兼容模型，否则扫描会失败。'}
+          description={model.message || '请先在设置中配置技能引擎模型（OpenAI 兼容 / DashScope / Anthropic 等），否则扫描会失败。'}
         />
       ) : null}
 

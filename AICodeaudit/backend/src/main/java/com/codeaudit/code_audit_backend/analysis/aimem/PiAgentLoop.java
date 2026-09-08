@@ -149,9 +149,9 @@ final class PiAgentLoop {
         if (!StringUtils.hasText(human)) {
             human = raw;
         }
-        if (human != null && human.startsWith("GLM 调用失败")) {
+        if (human != null && (human.startsWith("技能引擎模型调用失败") || human.startsWith("模型供应商"))) {
             return human;
         }
-        return "GLM 调用失败：" + human;
+        return "技能引擎模型调用失败：" + human;
     }
 }

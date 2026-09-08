@@ -49,7 +49,7 @@ class AuditTaskProcessorLimitFailureTest {
     @Test
     void glmQuotaFailuresAreNotRetryableThroughExecutionException() {
         Throwable failure = new ExecutionException(
-                new IllegalStateException("GLM 调用失败：模型供应商余额不足或无可用资源包（GLM 错误码 1113），请充值或更换模型后重试。"));
+                new IllegalStateException("技能引擎模型调用失败：模型供应商余额不足或无可用资源包（GLM 错误码 1113），请充值或更换模型后重试。"));
 
         assertTrue(AuditTaskProcessor.isNonRetryableModelFailure(failure));
         String message = AuditTaskProcessor.buildModelFailureMessage(failure);

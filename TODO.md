@@ -11,14 +11,15 @@
 - [~] **TODO-001** 将本地 AI 技能引擎改动合并到 GitHub `main`
   - 负责人: 1
   - 分支: `feature/ai-skill-engine-glm`
-  - 目标: 把本地 Pi Agent / GLM 扫描进度与报错展示合入 `achuna33/security-management-platform`
+  - 目标: 把本地 Pi Agent / 技能引擎扫描进度与模型报错展示合入 `achuna33/security-management-platform`
   - 影响范围: AICodeaudit 后端扫描流水线、前端代码审计页、AI 日志、技能目录
   - 验收标准:
     - 不提交 `.env`、License、Dify volumes
     - 功能分支已推送到 origin
     - 对 `main` 开出 Pull Request
-  - 最新进度: 分支已推送 origin/feature/ai-skill-engine-glm（3bde19f）
-  - 下一步: 开 PR 合入 main
+    - 报错文案不绑定单一供应商（GLM 仅为当前基础模型）
+  - 最新进度: 已提交 fbf340f，准备推送
+  - 下一步: 推送分支并开 PR 合入 main
 
 ## 待办
 
@@ -33,4 +34,5 @@
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-08 | 3bde19f | TODO-001 | 导入本地 AI 技能引擎、扫描进度与 GLM 报错展示 | 已推送 feature 分支；未提交 .env / License / Dify volumes | 开 PR 合入 main |
+| 2026-09-08 | 3bde19f | TODO-001 | 导入本地 AI 技能引擎、扫描进度与模型报错展示 | 已推送 feature 分支；未提交 .env / License / Dify volumes | 开 PR 合入 main |
+| 2026-09-08 | fbf340f | TODO-001 | 报错文案改为技能引擎通用，不绑定 GLM | 待推送 | 推送同分支并开 PR |

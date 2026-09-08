@@ -340,7 +340,8 @@ public class AuditTaskProcessor {
                         || normalized.contains("没有可用的模型")
                         || normalized.contains("指定的模型不存在")
                         || normalized.contains("glm 错误码 1113")
-                        || normalized.contains("glm 调用失败")) {
+                        || normalized.contains("glm 调用失败")
+                        || normalized.contains("技能引擎模型调用失败")) {
                     return true;
                 }
             }
@@ -354,12 +355,13 @@ public class AuditTaskProcessor {
         String raw = unwrapped.getMessage();
         String human = DifyStreamClient.humanizeModelError(raw);
         if (human != null && !human.trim().isEmpty()) {
-            if (human.startsWith("GLM 调用失败") || human.startsWith("模型供应商")) {
+            if (human.startsWith("技能引擎模型调用失败") || human.startsWith("GLM 调用失败")
+                    || human.startsWith("模型供应商")) {
                 return human;
             }
-            return "GLM 调用失败：" + human;
+            return "技能引擎模型调用失败：" + human;
         }
-        return raw != null && !raw.trim().isEmpty() ? raw : "GLM 调用失败";
+        return raw != null && !raw.trim().isEmpty() ? raw : "技能引擎模型调用失败";
     }
 
     static boolean isNonRetryableArtifactLimitFailure(Throwable failure) {

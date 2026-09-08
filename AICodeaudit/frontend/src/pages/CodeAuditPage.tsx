@@ -1623,7 +1623,7 @@ const CodeAuditPage: React.FC = () => {
           message={
             scanFailure || error
               ? scanEngineKind === 'ai-mem'
-                ? 'GLM / 技能引擎调用失败'
+                ? 'AI 技能引擎调用失败'
                 : '扫描失败'
               : '扫描完成'
           }
@@ -1643,7 +1643,7 @@ const CodeAuditPage: React.FC = () => {
                     )
                   }
                 >
-                  查看 GLM 调用日志
+                  查看 AI 调用日志
                 </Button>
               )}
             </div>

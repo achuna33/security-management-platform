@@ -263,14 +263,15 @@ export function formatScanErrorMessage(raw?: string | null, engineKind: ScanEngi
   text = text.replace(/^java\.lang\.\w+(Exception|Error):\s*/g, '');
   text = text.replace(/^Pi Agent 模型调用失败:\s*/i, '');
   text = text.replace(/^GLM 调用失败：\s*/i, '');
+  text = text.replace(/^技能引擎模型调用失败：\s*/i, '');
   if (!text) {
-    return engineKind === 'ai-mem' ? 'GLM 调用失败' : '扫描失败';
+    return engineKind === 'ai-mem' ? '技能引擎模型调用失败' : '扫描失败';
   }
   if (/余额不足|无可用资源包|1113|insufficient_quota|quota/i.test(text)) {
-    return 'GLM 调用失败：模型供应商余额不足或无可用资源包，请充值或更换模型后重试。';
+    return '技能引擎模型调用失败：模型供应商余额不足或无可用资源包，请充值或更换模型后重试。';
   }
   if (engineKind === 'ai-mem') {
-    return text.startsWith('GLM') || text.startsWith('模型') ? text : `GLM 调用失败：${text}`;
+    return text.startsWith('技能引擎') || text.startsWith('模型') ? text : `技能引擎模型调用失败：${text}`;
   }
   return text;
 }
