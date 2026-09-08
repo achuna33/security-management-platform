@@ -41,6 +41,12 @@ public class EventBusProperties {
     private boolean scanCompletedDualPublish = false;
 
     /**
+     * M3 生产侧事件链：漏洞台账状态确认为 confirmed 时双写 evt.finding.confirmed（默认关）。
+     * 仅在 {@code enabled=true}（事件总线存在）时有意义；发布为旁路（afterCommit），失败不影响状态流转。
+     */
+    private boolean findingConfirmedDualPublish = false;
+
+    /**
      * 扫描事件按项目灰度百分比（0~100，默认 100 全量）。仅在双写开关开启后生效；
      * 同一 projectId 确定性路由（见 ScanEventRoutingPolicy）。
      */
@@ -108,6 +114,14 @@ public class EventBusProperties {
 
     public void setScanCompletedDualPublish(boolean scanCompletedDualPublish) {
         this.scanCompletedDualPublish = scanCompletedDualPublish;
+    }
+
+    public boolean isFindingConfirmedDualPublish() {
+        return findingConfirmedDualPublish;
+    }
+
+    public void setFindingConfirmedDualPublish(boolean findingConfirmedDualPublish) {
+        this.findingConfirmedDualPublish = findingConfirmedDualPublish;
     }
 
     public int getScanRoutingPercent() {

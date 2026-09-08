@@ -23,12 +23,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+
+import com.alibaba.fastjson2.JSON;
 
 @Service
 public class VulnOpsFindingSyncService {
@@ -257,6 +262,42 @@ public class VulnOpsFindingSyncService {
                 .failed(aggregate.getFailed())
                 .syncedAt(LocalDateTime.now())
                 .build();
+    }
+
+    /**
+     * 计算漏洞运营 upsert 载荷的幂等哈希（evt.finding.confirmed 契约字段 upsertPayloadHash，
+     * 见 contracts/events/schema/evt.finding.confirmed.schema.json）。
+     *
+     * <p>复用 {@link #toSyncItem} 的真实载荷构建逻辑，对载荷 JSON 做 SHA-256：
+     * 载荷内容不变则哈希不变，消费方（vuln-ops 同步器/webhook）可据此幂等去重。
+     */
+    public String computeUpsertPayloadHash(ProjectFinding finding) {
+        if (finding == null || finding.getId() == null) {
+            throw new IllegalArgumentException("finding 不存在");
+        }
+        Project project = finding.getProject();
+        if (project == null || project.getId() == null) {
+            throw new IllegalArgumentException("finding 缺少项目信息: " + finding.getId());
+        }
+        System system = systemRepository.findById(project.getSystemId())
+                .orElseThrow(() -> new IllegalArgumentException("系统不存在: " + project.getSystemId()));
+        VulnOpsFindingSyncItem item = toSyncItem(finding, project, system, finding.getLastSeenTaskId());
+        return sha256Hex(JSON.toJSONString(item));
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 不可用", ex);
+        }
     }
 
     public void syncProjectIfEnabled(Long projectId, Long auditTaskId) {

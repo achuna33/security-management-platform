@@ -54,6 +54,7 @@ public class FindingTriageService {
     private final FindingDiffResultCache findingDiffResultCache;
     private final VulnNumberAssignService vulnNumberAssignService;
     private final ObjectProvider<VulnOpsFindingSyncService> vulnOpsFindingSyncServiceProvider;
+    private final FindingConfirmedDualPublisher findingConfirmedDualPublisher;
 
     @Transactional
     public VulnerabilityDTO updateSastStatus(Long vulnerabilityId, String status, String operator) {
@@ -401,6 +402,7 @@ public class FindingTriageService {
                 findingActivityService.snapshotFinding(finding), operator, finding.getLastSeenTaskId());
         if (!status.equals(oldStatus)) {
             findingEventPublisher.statusChanged(finding, oldStatus, status, operator);
+            scheduleFindingConfirmedEventAfterCommit(finding.getId(), oldStatus, status);
         }
     }
 
@@ -452,6 +454,23 @@ public class FindingTriageService {
     private void markVulnOpsSyncPending(ProjectFinding finding) {
         finding.setVulnOpsSyncStatus(VulnOpsFindingSyncStatus.PENDING);
         finding.setVulnOpsLastSyncError(null);
+    }
+
+    private void scheduleFindingConfirmedEventAfterCommit(Long findingId, String oldStatus, String newStatus) {
+        if (!FindingStatus.CONFIRMED.getValue().equals(newStatus) || findingId == null) {
+            return;
+        }
+        // 与 scheduleVulnOpsSyncAfterCommit 同款：事务提交后再双写，避免回滚产生幻影事件。
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    findingConfirmedDualPublisher.publishIfConfirmed(findingId, oldStatus, newStatus);
+                }
+            });
+            return;
+        }
+        findingConfirmedDualPublisher.publishIfConfirmed(findingId, oldStatus, newStatus);
     }
 
     private void scheduleVulnOpsSyncAfterCommit(Long findingId, boolean shouldSync) {

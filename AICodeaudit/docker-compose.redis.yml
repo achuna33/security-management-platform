@@ -23,6 +23,8 @@ services:
       AUDIT_EVENTBUS_SCAN_DUAL_PUBLISH: "true"
       # M1 事件链生产侧：扫描成功终态双写 evt.scan.completed（见 ScanCompletedDualPublisher）
       AUDIT_EVENTBUS_SCAN_COMPLETED_DUAL_PUBLISH: "true"
+      # M3 生产侧对拍：台账确认为 confirmed 即双写 evt.finding.confirmed（见 FindingConfirmedDualPublisher）
+      AUDIT_EVENTBUS_FINDING_CONFIRMED_DUAL_PUBLISH: "true"
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"
 
