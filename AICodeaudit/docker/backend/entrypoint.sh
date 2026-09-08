@@ -43,7 +43,14 @@ chown appuser:appuser "${UPLOAD_FILE_PATH:-/app/uploads}" /app/logs
 #   MaxMetaspaceSize      封住类元数据无限增长（本项目类文件上万，Metaspace 会持续爬升）。
 #   MaxDirectMemorySize   封住堆外直接内存。
 #   HeapDumpOnOutOfMemoryError  OOM 时留下现场，便于定位。
-JAVA_BASE_OPTS="${JAVA_BASE_OPTS:--XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/}"
+# G1PeriodicGCInterval is not recognized by JDK 8 (backend runtime is Temurin 8).
+if [ -z "${JAVA_BASE_OPTS:-}" ]; then
+  if java -version 2>&1 | grep -q 'version "1\.8'; then
+    JAVA_BASE_OPTS="-XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/"
+  else
+    JAVA_BASE_OPTS="-XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/"
+  fi
+fi
 
 # JAVA_OPTS：堆大小。
 # 仅当探测到「容器确实设置了内存 limit」时才用百分比自适应——这样调整 compose 的

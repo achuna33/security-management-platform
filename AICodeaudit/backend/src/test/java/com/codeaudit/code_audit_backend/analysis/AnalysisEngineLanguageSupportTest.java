@@ -64,4 +64,14 @@ class AnalysisEngineLanguageSupportTest {
         assertFalse(AnalysisEngineLanguageSupport.supports("CodeQL", "php"));
         assertFalse(AnalysisEngineLanguageSupport.supports("Java 高精度引擎", "php"));
     }
+
+    @Test
+    void aiMemEngineIsAvailableForEveryLanguage() {
+        assertTrue(AnalysisEngineLanguageSupport.supports("AI技能引擎", "java源码"));
+        assertTrue(AnalysisEngineLanguageSupport.supports("AI 技能引擎", "go"));
+        assertTrue(AnalysisEngineLanguageSupport.supports("ai-mem", "php"));
+        assertEquals(AnalysisEngineCodes.AI_MEM,
+                AnalysisEngineLanguageSupport.resolveEngineForLanguage("AI技能引擎", "go"));
+        assertEquals("AI 技能引擎", AnalysisEngineLanguageSupport.displayEngine("AI_MEM"));
+    }
 }

@@ -17,6 +17,7 @@ import {
 import { ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { formatStageForTaskList } from '../utils/scanTaskProgress';
 
 interface TaskItem {
   id: number;
@@ -25,6 +26,7 @@ interface TaskItem {
   status: string;
   progressPercent?: number;
   progressStage?: string;
+  engine?: string;
   retryCount?: number;
   errorMessage?: string;
   startTime?: string | null;
@@ -235,7 +237,7 @@ const TaskMonitor: React.FC = () => {
                 dataIndex: 'progressStage',
                 key: 'progressStage',
                 width: 140,
-                render: (stage?: string) => stage || '-',
+                render: (stage?: string, record?: TaskItem) => formatStageForTaskList(stage, record?.engine) || '-',
               },
               {
                 title: '重试',

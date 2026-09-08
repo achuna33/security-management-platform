@@ -32,6 +32,7 @@ import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
 import AiModelSettingsPanel from './settings/AiModelSettings';
 import AuditSkillSettingsPanel from './settings/AuditSkillSettings';
 import SkillEngineSettingsPanel from './settings/SkillEngineSettings';
+import AiMemDocumentSettingsPanel from './settings/AiMemDocumentSettings';
 import SecurityAgentModelSettingsPanel from './settings/SecurityAgentModelSettings';
 import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
 import SystemAppearanceSettings from '../components/SystemAppearanceSettings';
@@ -116,6 +117,7 @@ const SETTINGS_TAB_KEYS = [
   'security-agent-model',
   'audit-skills',
   'skill-engine',
+  'ai-mem-docs',
   'vuln-ops',
   'webhooks',
   'credentials',
@@ -155,6 +157,7 @@ const SETTINGS_NAV_GROUPS: {
       { key: 'security-agent-model', label: 'Security Agent 模型', icon: <AimOutlined /> },
       { key: 'audit-skills', label: '审计技能', icon: <ThunderboltOutlined /> },
       { key: 'skill-engine', label: '技能检测引擎', icon: <ThunderboltOutlined /> },
+      { key: 'ai-mem-docs', label: 'AI 技能文档', icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -881,6 +884,10 @@ const Settings: React.FC = () => {
           {
             key: 'skill-engine',
             content: <SkillEngineSettingsPanel />,
+          },
+          {
+            key: 'ai-mem-docs',
+            content: <AiMemDocumentSettingsPanel />,
           },
           {
             key: 'security-agent-model',

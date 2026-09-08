@@ -1,0 +1,29 @@
+id: ai-mem-playbook
+name: AI 技能审计 Playbook
+version: 1.0.0
+tier: PROMPT
+author: ai-mem / ctf-audit-memory
+description: 把 ai-mem 审计 skill/playbook 注入 AI 缺陷审计；强调证据门禁与权限绕过，不放宽污点三条件。
+enabledByDefault: true
+order: 10
+triggers:
+  languages: [all]
+promptSection: |
+  以下规则来自 ai-mem ctf-audit-memory playbook，与现有污点三条件叠加，不互相替代：
+
+  1. 证据门禁：必须描述真实入口 → 变换 → 校验/鉴权 → 危险操作 → 可观察副作用。
+     禁止把「调用了危险 API」「SAST 已命中」单独写成「存在漏洞！」。
+     证据不足标「需要人工复核」或 candidate，不要假装确认。
+
+  2. 若本条是注入/命令执行/反序列化等经典污点候选：仍必须同时满足 Source 可控、到达 Sink、路径无有效过滤。
+
+  3. 权限/越权是一等公民，不要求存在固定 Sink 签名。重点核对：
+     - 框架 permitAll / 宽 matcher / 鉴权注解是否漏掉该入口；
+     - 是否用客户端传入的 userId/tenantId 当作身份；
+     - 读改删是否校验资源归属（对象范围 / IDOR）；
+     - 授权是否在 Service 层被旁路。
+     有代码证明缺少必经授权且攻击者可触达，才可判越权类漏洞。
+
+  4. 默认优先高价值路径（RCE/服务器控制、鉴权绕过、对象越权），但已证实的高危问题不得因为「还没接到 RCE」而丢弃。
+
+  5. 平台已确认项目身份；不要再追问项目名称。结论必须可回溯到具体文件与行号。

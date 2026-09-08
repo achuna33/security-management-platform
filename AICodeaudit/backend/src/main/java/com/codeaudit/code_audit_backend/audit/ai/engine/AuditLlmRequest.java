@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.alibaba.fastjson2.JSONArray;
 import lombok.Builder;
 import lombok.Data;
 
@@ -12,6 +13,9 @@ public class AuditLlmRequest {
 
     /** 已回放的对话历史 + 本轮 user 消息（最后一条） */
     private List<AuditLlmMessage> messages;
+
+    /** OpenAI 兼容 tools；为空则不声明函数调用。 */
+    private JSONArray tools;
 
     private String model;
 

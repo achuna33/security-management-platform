@@ -427,7 +427,7 @@ public class ScanPipelineService {
     private boolean resolveSkipCallGraph(Boolean requested, String engine) {
         // GO_DEEP owns graph construction in the native Worker and persists it after SAST.
         // The existing parser only understands the Java artifact model.
-        if (AnalysisEngineCodes.isGoDeep(engine)) {
+        if (AnalysisEngineCodes.isGoDeep(engine) || AnalysisEngineCodes.isAiMem(engine)) {
             return true;
         }
         if (requested != null) {

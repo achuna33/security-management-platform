@@ -46,6 +46,22 @@ class LlmCodecsTest {
     }
 
     @Test
+    void openAiCodecAccumulatesStreamedToolCalls() {
+        OpenAiSseCodec codec = new OpenAiSseCodec();
+        Collector collector = new Collector();
+        codec.feed(null, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"pa\"}}]}}]}", collector);
+        codec.feed(null, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\":\\\"/skills/x\\\"}\"}}]}}]}", collector);
+        codec.feed(null, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", collector);
+        codec.feed(null, "[DONE]", collector);
+        assertTrue(codec.isDone());
+        assertEquals("tool_calls", codec.finishReason());
+        assertEquals(1, codec.snapshotToolCalls().size());
+        assertEquals("call_1", codec.snapshotToolCalls().get(0).getId());
+        assertEquals("read", codec.snapshotToolCalls().get(0).getName());
+        assertTrue(codec.snapshotToolCalls().get(0).getArguments().contains("/skills/x"));
+    }
+
+    @Test
     void openAiCodecIgnoresNoiseAndExtractsError() {
         OpenAiSseCodec codec = new OpenAiSseCodec();
         Collector collector = new Collector();

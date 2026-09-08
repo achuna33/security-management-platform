@@ -46,10 +46,15 @@ import { sha256HexFromFile } from '../utils/fileContentHash';
 import {
   createScanTask,
   fetchScanTaskDefaults,
+  formatScanButtonLabel,
+  formatScanErrorMessage,
+  formatScanFlowCaption,
   formatScanStatusLabel,
   isTerminalScanStatus,
   mapStageToScanStep,
   pollScanTaskUntilDone,
+  resolveScanEngineKind,
+  type ScanEngineKind,
   type ScanMode,
 } from '../utils/scanTaskProgress';
 import {
@@ -211,11 +216,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const [openFileTabs, setOpenFileTabs] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [scanFailure, setScanFailure] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<number | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanStep, setScanStep] = useState<1 | 2 | 3>(1);
   const [scanProgress, setScanProgress] = useState<number>(0);
   const [scanStatus, setScanStatus] = useState<string>('');
+  const [scanEngineKind, setScanEngineKind] = useState<ScanEngineKind>('sast');
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>('full');
   const [isFirstScan, setIsFirstScan] = useState<boolean>(true);
@@ -283,12 +290,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     }
   };
 
-  const loadIsCodeQlEngine = useCallback(async (targetProjectId: number): Promise<boolean> => {
+  const loadScanEngineKind = useCallback(async (targetProjectId: number): Promise<ScanEngineKind> => {
     try {
       const projectConfig = await get<ProjectConfigEngineResponse>(`/api/project-configs/project/${targetProjectId}`);
-      return String(projectConfig?.engine || '').trim().toLowerCase() === 'codeql';
+      return resolveScanEngineKind(projectConfig?.engine);
     } catch {
-      return false;
+      return 'sast';
     }
   }, []);
 
@@ -313,13 +320,21 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   }, []);
 
   const trackScanTaskUntilDone = useCallback(
-    async (taskId: number, targetProjectId: number, isCodeQlEngine: boolean, restored = false) => {
+    async (taskId: number, targetProjectId: number, engineKind: ScanEngineKind, restored = false) => {
       const seq = ++scanPollSeqRef.current;
+      setScanEngineKind(engineKind);
       setIsScanning(true);
       setScanStep(1);
       setScanProgress((prev) => (restored ? prev : 0));
-      setScanStatus(restored ? `已恢复扫描任务 #${taskId}，正在同步进度…` : '[1/3] 创建扫描任务…');
+      setScanStatus(
+        restored
+          ? `已恢复扫描任务 #${taskId}，正在同步进度…`
+          : engineKind === 'ai-mem'
+            ? '[1/2] 创建 AI 技能审计任务…'
+            : '[1/3] 创建扫描任务…'
+      );
       setError(null);
+      setScanFailure(null);
       setSuccessMessage(null);
 
       try {
@@ -327,13 +342,17 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
           taskId,
           (progress) => {
             if (seq !== scanPollSeqRef.current) return;
-            const step = mapStageToScanStep(progress.stage, isCodeQlEngine);
+            const kind = progress.engine
+              ? resolveScanEngineKind(progress.engine)
+              : engineKind;
+            const step = mapStageToScanStep(progress.stage, kind);
             const percent = Number(progress.progressPercent) || 0;
+            setScanEngineKind(kind);
             setScanStep(step);
             setScanProgress(percent);
-            setScanStatus(formatScanStatusLabel(progress.stage, isCodeQlEngine, percent));
+            setScanStatus(formatScanStatusLabel(progress.stage, kind, percent, progress.message));
           },
-          { intervalMs: 1000, maxWaitMs: PARSE_MAX_WAIT_MS }
+          { intervalMs: engineKind === 'ai-mem' ? 500 : 1000, maxWaitMs: PARSE_MAX_WAIT_MS }
         );
 
         if (seq !== scanPollSeqRef.current) return;
@@ -341,18 +360,23 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         if (finalProgress.status === 'success') {
           await showScanSuccessSummary(taskId, targetProjectId);
         } else {
-          const failMsg =
-            finalProgress.errorMessage ||
-            `扫描失败（${finalProgress.status}）`;
+          const failMsg = formatScanErrorMessage(
+            finalProgress.errorMessage || finalProgress.message || `扫描失败（${finalProgress.status}）`,
+            engineKind
+          );
+          setScanFailure(failMsg);
           setError(failMsg);
           message.error(failMsg);
-          setTimeout(() => setError(null), 5000);
         }
         // 无论成败，任务终态后旧任务快照可能已被清理，通知父级重新解析扫描范围
         onScanTaskSettled?.();
       } catch (err) {
         if (seq !== scanPollSeqRef.current) return;
-        const msg = err instanceof Error ? err.message : '自动化审计失败';
+        const msg = formatScanErrorMessage(
+          err instanceof Error ? err.message : '自动化审计失败',
+          engineKind
+        );
+        setScanFailure(msg);
         setError(msg);
         message.error(msg);
       } finally {
@@ -368,6 +392,21 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     },
     [showScanSuccessSummary, onScanTaskSettled]
   );
+
+  useEffect(() => {
+    if (projectId == null) {
+      return;
+    }
+    let active = true;
+    void loadScanEngineKind(projectId).then((kind) => {
+      if (active) {
+        setScanEngineKind(kind);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadScanEngineKind, projectId]);
 
   useEffect(() => {
     if (projectId == null || isScanning) {
@@ -389,9 +428,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         if (!activeTask) {
           return;
         }
-        const isCodeQlEngine = await loadIsCodeQlEngine(projectId);
+        const engineKind = await loadScanEngineKind(projectId);
         if (!active) return;
-        void trackScanTaskUntilDone(activeTask.id, projectId, isCodeQlEngine, true);
+        void trackScanTaskUntilDone(activeTask.id, projectId, engineKind, true);
       } catch (err) {
         console.error('恢复扫描任务状态失败:', err);
       }
@@ -400,7 +439,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     return () => {
       active = false;
     };
-  }, [isScanning, loadIsCodeQlEngine, projectId, trackScanTaskUntilDone]);
+  }, [isScanning, loadScanEngineKind, projectId, trackScanTaskUntilDone]);
 
   // 页面加载时检查是否有 fileUuid 参数
   useEffect(() => {
@@ -1465,10 +1504,15 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         `/api/sast-rules/check-vulnerabilities?projectId=${projectId}`
       )) as any;
 
+      const engineKind = await loadScanEngineKind(projectId);
+      setScanEngineKind(engineKind);
+
       let overwrite = false;
       if (checkData.success && checkData.exists) {
         const confirmOverride = window.confirm(
-          '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件漏洞快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
+          engineKind === 'ai-mem'
+            ? '该项目已存在审计结果，是否重新全量审计？\n\n系统将删除同一项目的旧漏洞快照后，重新执行 AI 技能审计（不构建调用图、不执行 SAST 规则）。'
+            : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件漏洞快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
         );
         if (!confirmOverride) {
           return;
@@ -1479,11 +1523,10 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       setIsScanning(true);
       setScanStep(1);
       setScanProgress(0);
-      setScanStatus('[1/3] 创建扫描任务…');
       setError(null);
+      setScanFailure(null);
       setSuccessMessage(null);
-
-      const isCodeQlEngine = await loadIsCodeQlEngine(projectId);
+      setScanStatus(engineKind === 'ai-mem' ? '[1/2] 创建 AI 技能审计任务…' : '[1/3] 创建扫描任务…');
 
       const task = await createScanTask({
         projectId,
@@ -1491,7 +1534,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         overwrite,
         force: true,
         triggerSource: 'web-ui',
-        scanMode: isFirstScan ? 'full' : scanMode,
+        scanMode: engineKind === 'ai-mem' || isFirstScan ? 'full' : scanMode,
       });
 
       if (task.replayed && isTerminalScanStatus(task.status)) {
@@ -1503,9 +1546,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         return;
       }
 
-      await trackScanTaskUntilDone(task.id, projectId, isCodeQlEngine);
+      await trackScanTaskUntilDone(task.id, projectId, engineKind);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '自动化审计失败');
+      const msg = formatScanErrorMessage(
+        err instanceof Error ? err.message : '自动化审计失败',
+        scanEngineKind
+      );
+      setScanFailure(msg);
+      setError(msg);
     } finally {
       setTimeout(() => {
         setIsScanning(false);
@@ -1534,23 +1582,27 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         </Title>
         <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
           <Segmented<ScanMode>
-            value={scanMode}
+            value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
             onChange={handleScanModeChange}
-            disabled={isScanning}
+            disabled={isScanning || scanEngineKind === 'ai-mem'}
             options={[
               { label: '全量扫描', value: 'full' },
               {
                 label: '增量扫描',
                 value: 'incremental',
-                disabled: isFirstScan,
+                disabled: isFirstScan || scanEngineKind === 'ai-mem',
               },
             ]}
           />
-          {isFirstScan && (
+          {scanEngineKind === 'ai-mem' ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              AI 技能审计每次重新执行，不复用上次结果
+            </Text>
+          ) : isFirstScan ? (
             <Text type="secondary" style={{ fontSize: 12 }}>
               首次扫描将使用全量模式
             </Text>
-          )}
+          ) : null}
           <Button
             type="primary"
             onClick={handleStartAutoAudit}
@@ -1560,30 +1612,71 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
               borderColor: tokens.color.status.success,
             }}
           >
-            {isScanning
-              ? scanStep === 1
-                ? '[1/3] 解析中…'
-                : scanStep === 2
-                  ? '[2/3] 审计中…'
-                  : '[3/3] 组件扫描中…'
-              : '自动化审计'}
+            {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
           </Button>
         </div>
       </div>
 
+      {(scanFailure || error || successMessage) && (
+        <Alert
+          type={scanFailure || error ? 'error' : 'success'}
+          showIcon
+          closable
+          onClose={() => {
+            setScanFailure(null);
+            setError(null);
+            setSuccessMessage(null);
+          }}
+          message={
+            scanFailure || error
+              ? scanEngineKind === 'ai-mem'
+                ? 'AI 技能引擎调用失败'
+                : '扫描失败'
+              : '扫描完成'
+          }
+          description={
+            <div>
+              <div>{scanFailure || error || successMessage}</div>
+              {(scanFailure || error) && scanEngineKind === 'ai-mem' && (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0, height: 'auto', marginTop: 8 }}
+                  onClick={() =>
+                    navigate(
+                      `/settings?tab=ai-logs&eventType=PI_AGENT_TURN&status=failed${
+                        projectId != null ? `&projectId=${projectId}` : ''
+                      }`
+                    )
+                  }
+                >
+                  查看 AI 调用日志
+                </Button>
+              )}
+            </div>
+          }
+          style={{ marginBottom: 16 }}
+        />
+      )}
+
       {isScanning && (
         <div style={{ marginBottom: 24 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
-            一键流程 · 步骤 {scanStep}/3
+            {formatScanFlowCaption(scanStep, scanEngineKind)}
           </Text>
           <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
             {scanStatus}
           </Text>
           <Progress
             percent={Math.min(100, Math.max(0, scanProgress))}
-            showInfo={false}
+            showInfo
             strokeLinecap="round"
             size="small"
+            status={
+              scanFailure || scanStatus.includes('失败') || scanStatus.includes('结束')
+                ? 'exception'
+                : undefined
+            }
           />
         </div>
       )}

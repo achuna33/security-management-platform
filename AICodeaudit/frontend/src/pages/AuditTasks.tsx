@@ -66,6 +66,7 @@ interface AuditTask {
   filePath: string;
   progressPercent?: number;
   progressStage?: string;
+  engine?: string;
   errorMessage?: string;
   resultSummary?: ResultSummary;
 }
@@ -459,7 +460,7 @@ const AuditTasks: React.FC = () => {
                       {(task.status === 'running' || task.status === 'pending') && (
                         <div>
                           <Text type="secondary">
-                            阶段: {formatStageForTaskList(task.progressStage)} (
+                            阶段: {formatStageForTaskList(task.progressStage, task.engine)} (
                             {task.progressPercent ?? 0}%)
                           </Text>
                         </div>

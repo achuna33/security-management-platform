@@ -11,6 +11,7 @@ public class DbScanProgressReporter implements ScanProgressReporter {
     private final AuditTaskServiceImpl auditTaskServiceImpl;
     private Integer lastProgressPercent;
     private String lastStage;
+    private String lastDetail;
 
     public DbScanProgressReporter(Long taskId, AuditTaskServiceImpl auditTaskServiceImpl) {
         this.taskId = taskId;
@@ -20,14 +21,17 @@ public class DbScanProgressReporter implements ScanProgressReporter {
     @Override
     public synchronized void update(int progressPercent, ScanStage stage, String detailMessage) {
         String stageName = stage.name();
+        String detail = detailMessage == null ? "" : detailMessage;
         if (lastProgressPercent != null
                 && lastProgressPercent == progressPercent
-                && stageName.equals(lastStage)) {
+                && stageName.equals(lastStage)
+                && detail.equals(lastDetail)) {
             return;
         }
-        auditTaskServiceImpl.updateTaskProgress(taskId, progressPercent, stageName);
+        auditTaskServiceImpl.updateTaskProgress(taskId, progressPercent, stageName, detailMessage);
         lastProgressPercent = progressPercent;
         lastStage = stageName;
+        lastDetail = detail;
     }
 
     @Override

@@ -8,6 +8,8 @@ public enum ScanStage {
     PREPARE,
     PARSE_CALLGRAPH,
     SAST_SCAN,
+    /** AI 技能引擎（Pi Agent）审计，不走内置 SAST / 调用图。 */
+    AI_AUDIT,
     COMPONENT_SCAN,
     PERSIST,
     COMPLETED,

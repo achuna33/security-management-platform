@@ -13,6 +13,7 @@ public final class AnalysisEngineCodes {
     public static final String JAVA_DEEP = "JAVA_DEEP";
     public static final String GO_DEEP = "GO_DEEP";
     public static final String PHP_SAST = "PHP_SAST";
+    public static final String AI_MEM = "AI_MEM";
     public static final String EXTERNAL_SARIF = "EXTERNAL_SARIF";
     public static final String HYBRID = "HYBRID";
     public static final String HYBRID_CODEQL = "HYBRID_CODEQL";
@@ -58,6 +59,16 @@ public final class AnalysisEngineCodes {
                 || "php 商业级引擎".equalsIgnoreCase(code)) {
             return PHP_SAST;
         }
+        if ("ai-mem".equalsIgnoreCase(code)
+                || "ai_mem".equalsIgnoreCase(code)
+                || "ai-audit".equalsIgnoreCase(code)
+                || "ai_audit".equalsIgnoreCase(code)
+                || "ai技能引擎".equalsIgnoreCase(code)
+                || "ai 技能引擎".equalsIgnoreCase(code)
+                || "ai审计引擎".equalsIgnoreCase(code)
+                || "ai 审计引擎".equalsIgnoreCase(code)) {
+            return AI_MEM;
+        }
         return code.toUpperCase();
     }
 
@@ -80,5 +91,9 @@ public final class AnalysisEngineCodes {
 
     public static boolean isPhpSast(String engineCode) {
         return PHP_SAST.equals(normalize(engineCode));
+    }
+
+    public static boolean isAiMem(String engineCode) {
+        return AI_MEM.equals(normalize(engineCode));
     }
 }

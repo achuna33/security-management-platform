@@ -18,6 +18,8 @@ class AnalysisEngineCodesTest {
         assertEquals(AnalysisEngineCodes.JAVA_DEEP, AnalysisEngineCodes.normalize("Java 高精度引擎"));
         assertEquals(AnalysisEngineCodes.PHP_SAST, AnalysisEngineCodes.normalize("php-sast"));
         assertEquals(AnalysisEngineCodes.PHP_SAST, AnalysisEngineCodes.normalize("PHP 商业级引擎"));
+        assertEquals(AnalysisEngineCodes.AI_MEM, AnalysisEngineCodes.normalize("AI技能引擎"));
+        assertEquals(AnalysisEngineCodes.AI_MEM, AnalysisEngineCodes.normalize("ai-mem"));
     }
 
     @Test
@@ -31,5 +33,11 @@ class AnalysisEngineCodesTest {
     void recognizesPhpSastCodes() {
         assertTrue(AnalysisEngineCodes.isPhpSast("PHP_SAST"));
         assertTrue(AnalysisEngineCodes.isPhpSast("php内置引擎"));
+    }
+
+    @Test
+    void recognizesAiMemCodes() {
+        assertTrue(AnalysisEngineCodes.isAiMem("AI_MEM"));
+        assertTrue(AnalysisEngineCodes.isAiMem("AI 技能引擎"));
     }
 }

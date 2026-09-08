@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub 协作待办"
+  short_description: "规范 GitHub 分支协作与 TODO.md 维护"
+  default_prompt: "使用 $github-todo-collaboration 为当前仓库建立或维护 GitHub 协作流程和 TODO.md。"

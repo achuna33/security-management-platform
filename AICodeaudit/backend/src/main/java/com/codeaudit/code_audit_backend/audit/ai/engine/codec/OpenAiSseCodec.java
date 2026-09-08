@@ -3,13 +3,25 @@ package com.codeaudit.code_audit_backend.audit.ai.engine.codec;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.TreeMap;
 
 /**
  * OpenAI 兼容 /chat/completions SSE 编解码：
- * data: {"choices":[{"delta":{"content":..,"reasoning_content":..},"finish_reason":null}]}
+ * data: {"choices":[{"delta":{"content":..,"reasoning_content":..,"tool_calls":[..]},"finish_reason":null}]}
  * 结束：data: [DONE]。
  */
 public class OpenAiSseCodec extends LlmSseCodec {
+
+    private final TreeMap<Integer, AuditLlmToolCall> toolCalls = new TreeMap<Integer, AuditLlmToolCall>();
+
+    @Override
+    public List<AuditLlmToolCall> snapshotToolCalls() {
+        return new ArrayList<AuditLlmToolCall>(toolCalls.values());
+    }
 
     @Override
     protected FeedOutcome doFeed(String eventName, String data, AuditLlmStreamCallback callback) {
@@ -22,7 +34,6 @@ public class OpenAiSseCodec extends LlmSseCodec {
         }
         JSONObject error = json.getJSONObject("error");
         if (error != null) {
-            // 错误载荷：交由传输层以错误收尾（这里以 finishReason 透传可读信息由 extractError 兜底）
             return none();
         }
         JSONArray choices = json.getJSONArray("choices");
@@ -31,6 +42,9 @@ public class OpenAiSseCodec extends LlmSseCodec {
         }
         JSONObject choice = choices.getJSONObject(0);
         JSONObject delta = choice.getJSONObject("delta");
+        if (delta == null) {
+            delta = choice.getJSONObject("message");
+        }
         String thinking = null;
         String answer = null;
         if (delta != null) {
@@ -42,14 +56,47 @@ public class OpenAiSseCodec extends LlmSseCodec {
             if (content != null && !content.isEmpty()) {
                 answer = content;
             }
+            accumulateToolCalls(delta.getJSONArray("tool_calls"));
         }
         String finish = choice.getString("finish_reason");
         emit(thinking, answer, callback);
         if (finish != null) {
-            // finish_reason 之后通常还有 [DONE]，先记录原因、等 [DONE] 或流结束
             return new FeedOutcome(false, null, null, finish);
         }
         return none();
+    }
+
+    private void accumulateToolCalls(JSONArray chunks) {
+        if (chunks == null || chunks.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < chunks.size(); i++) {
+            JSONObject item = chunks.getJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            int index = item.containsKey("index") ? item.getIntValue("index") : i;
+            AuditLlmToolCall call = toolCalls.get(Integer.valueOf(index));
+            if (call == null) {
+                call = new AuditLlmToolCall();
+                toolCalls.put(Integer.valueOf(index), call);
+            }
+            if (item.getString("id") != null && !item.getString("id").isEmpty()) {
+                call.setId(item.getString("id"));
+            }
+            JSONObject function = item.getJSONObject("function");
+            if (function == null) {
+                continue;
+            }
+            if (function.getString("name") != null && !function.getString("name").isEmpty()) {
+                call.setName(function.getString("name"));
+            }
+            String args = function.getString("arguments");
+            if (args != null && !args.isEmpty()) {
+                String current = call.getArguments() == null ? "" : call.getArguments();
+                call.setArguments(current + args);
+            }
+        }
     }
 
     @Override

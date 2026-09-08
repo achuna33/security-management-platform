@@ -15,6 +15,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
+import { useSearchParams } from 'react-router-dom';
 import { get } from '../../utils/api';
 
 const { Text, Paragraph } = Typography;
@@ -69,6 +70,8 @@ const EVENT_OPTIONS = [
   { label: 'RAG_BUILD_COMPLETE', value: 'RAG_BUILD_COMPLETE' },
   { label: 'RAG_BUILD_FAILED', value: 'RAG_BUILD_FAILED' },
   { label: 'CHAT_HISTORY_CLEAR', value: 'CHAT_HISTORY_CLEAR' },
+  { label: 'PI_AGENT_TURN（GLM 轮次）', value: 'PI_AGENT_TURN' },
+  { label: 'PI_AGENT_SCAN（技能引擎扫描）', value: 'PI_AGENT_SCAN' },
 ];
 
 const STATUS_OPTIONS = [
@@ -98,14 +101,15 @@ function statusColor(status?: string) {
 }
 
 const AiAuditLogsPanel: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<AiAuditLogRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
-  const [eventType, setEventType] = useState('');
-  const [status, setStatus] = useState('');
-  const [projectId, setProjectId] = useState('');
+  const [eventType, setEventType] = useState(searchParams.get('eventType') || '');
+  const [status, setStatus] = useState(searchParams.get('status') || '');
+  const [projectId, setProjectId] = useState(searchParams.get('projectId') || '');
   const [defectId, setDefectId] = useState('');
   const [operator, setOperator] = useState('');
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
@@ -207,8 +211,9 @@ const AiAuditLogsPanel: React.FC = () => {
   return (
     <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 审计日志</Text>}>
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        记录单漏洞/批量 AI 审计、聊天、工作流确保、Dify 测试等结构化事件；同时写入服务器{' '}
-        <Text code>ai.log</Text>。原始文件也可在「系统日志」中选择 ai.log 查看。
+        记录单漏洞/批量 AI 审计、Pi Agent / 技能引擎扫描、聊天、工作流确保、Dify 测试等结构化事件；同时写入服务器{' '}
+        <Text code>ai.log</Text>。自动化审计的 GLM 余额/协议错误会出现在{' '}
+        <Text code>PI_AGENT_TURN</Text> / <Text code>PI_AGENT_SCAN</Text>。原始文件也可在「系统日志」中选择 ai.log 查看。
       </Paragraph>
 
       <Space wrap style={{ marginBottom: 16 }}>

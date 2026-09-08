@@ -49,6 +49,53 @@
   - [x] 前端能够完成构建
 - 最近进展：已完成一批后端、前端、规则配置和整改文档修改；前端构建与后端受影响单测已通过，待推送 GitHub。
 
+### TODO-007 污点追踪问题治理
+
+- 状态：`[~]`
+- 负责人：ZCode（本轮整改）
+- 分支：`codex/dify-workflow-sync-fix` 工作区（提交方式待定）
+- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（TT-01 ~ TT-22 完整台账，2026-09-03 综合审计，含第 0 节修复进展）
+- 目标：按优先级治理污点追踪当前存在的正确性、工程链路、稳定性与质量问题；并完成引擎整合（V2 唯一）与可信度机制。
+- 验收标准：
+  - [x] P0 止血：`/api/taint/clear` 不再误删 SAST 调用图，mock 分析链路下线；`ai_audit_result` 落库超长修复；taint 版本切换拆除
+  - [x] P1 正确性：多跳路径接入 Sanitizer 判定；解析失败改判 INCONCLUSIVE；void Sink 签名提取修复
+  - [x] 引擎整合：V1 引擎删除、V2 唯一，死代码（audit/rule、TaintGraphService、TaintAnalyzer 等）清理
+  - [x] 可信度机制：入口基础分（Web 50%/ASSUMED 30%）+ 链路传播占比加分、贯通即 100%，落库 + 前端展示 + AI 审计/诊断感知
+  - [x] P3 部分：超时保留部分结果；谎报日志修正
+  - [ ] P2 能力：Source 模型可配置并覆盖非 Web 入口（RPC/MQ/定时任务/反序列化）；各引擎统一产出 EvidenceStep
+  - [ ] P4 质量：系统性补强 `taintedArgIndices` 精确断言与 `diagnoseChain` 测试，移除 `TaintTrackingMultiHopTest` 中的 `add(0)` 拐棍
+- 最近进展：2026-09-03 完成引擎整合、mock 链路删除、可信度机制与 P1 修复（TT-01/05/06/10/11/12/14/15/16/21），后端全量测试与前端构建验证中；TT-02/03/04/07/08/09/13/17/18/20/22 仍开放。
+
+### TODO-008 AI 审计按污点可信度准入
+
+- 状态：`[~]`
+- 负责人：ZCode（本轮整改）
+- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（可信度口径）
+- 目标：AI 审计候选准入由「AI全量漏洞审计」布尔开关改为污点可信度阈值门控，默认 0.5（= 确认为 Web 入口的基准可信度）。
+- 验收标准：
+  - [x] 准入规则：手动勾选/SCA 组件漏洞旁路保留；其余按 `confidence_score ≥ 阈值`（null 按 0.5 判定）；hit=true 旁路机制取消
+  - [x] 项目配置 `ai_audit_confidence_threshold`（默认 0.5，clamp 0..1），含批量模板与拷贝链
+  - [x] 项目配置页开关替换为「AI 审计可信度准入」滑块；系统管理批量模板改数值输入
+  - [x] 退役 include_unhit_findings_in_ai_audit（实体/DTO/Service/迁移类删除，存量列保留不删）
+  - [x] CandidateTest 全口径断言（0.5/0.8/1.0 阈值、null→0.5、hit 旁路取消、勾选/SCA 旁路）
+- 最近进展：2026-09-03 完成后端与前端改造，定向测试通过；后端全量测试与前端构建验证中。
+
+### TODO-009 AI 技能引擎与扫描报错展示合入当前分支
+
+- 状态：`[~]`
+- 负责人：1
+- 分支：`codex/dify-workflow-sync-fix`（已合并 `feature/ai-skill-engine-glm`）
+- 目标：把 Pi Agent / 技能引擎扫描进度与模型报错展示合入当前开发分支。
+- 影响范围：AICodeaudit 后端扫描流水线、前端代码审计页、AI 日志、技能目录
+- 验收标准：
+  - [x] 不提交 `.env`、License、Dify volumes
+  - [x] `feature/ai-skill-engine-glm` 已推送到 origin
+  - [x] 已合并进 `codex/dify-workflow-sync-fix`
+  - [x] 报错文案不绑定单一供应商（GLM 仅为当前基础模型）
+  - [ ] 对 `main` 开出 Pull Request
+- 最近进展：2026-09-08 已将 `origin/feature/ai-skill-engine-glm`（51e557e）合并到当前分支。
+- 下一步：开 PR 合入 main；余额恢复后复测完整 AI 技能审计
+
 ## 待办
 
 ### TODO-002 建立 GitHub 协作基础设施
@@ -99,42 +146,21 @@
   - [ ] CI 与本地检查命令保持一致
   - [ ] 将常见失败原因补充到开发文档
 
-### TODO-007 污点追踪问题治理
+### TODO-010 智谱 GLM 余额恢复后复测完整 AI 技能审计
 
-- 状态：`[~]`
-- 负责人：ZCode（本轮整改）
-- 分支：`codex/dify-workflow-sync-fix` 工作区（提交方式待定）
-- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（TT-01 ~ TT-22 完整台账，2026-09-03 综合审计，含第 0 节修复进展）
-- 目标：按优先级治理污点追踪当前存在的正确性、工程链路、稳定性与质量问题；并完成引擎整合（V2 唯一）与可信度机制。
+- 状态：`[ ]`
+- 负责人：未认领
+- 目标：充值后跑通 Pi Agent 全流程，确认进度条与发现落库
 - 验收标准：
-  - [x] P0 止血：`/api/taint/clear` 不再误删 SAST 调用图，mock 分析链路下线；`ai_audit_result` 落库超长修复；taint 版本切换拆除
-  - [x] P1 正确性：多跳路径接入 Sanitizer 判定；解析失败改判 INCONCLUSIVE；void Sink 签名提取修复
-  - [x] 引擎整合：V1 引擎删除、V2 唯一，死代码（audit/rule、TaintGraphService、TaintAnalyzer 等）清理
-  - [x] 可信度机制：入口基础分（Web 50%/ASSUMED 30%）+ 链路传播占比加分、贯通即 100%，落库 + 前端展示 + AI 审计/诊断感知
-  - [x] P3 部分：超时保留部分结果；谎报日志修正
-  - [ ] P2 能力：Source 模型可配置并覆盖非 Web 入口（RPC/MQ/定时任务/反序列化）；各引擎统一产出 EvidenceStep
-  - [ ] P4 质量：系统性补强 `taintedArgIndices` 精确断言与 `diagnoseChain` 测试，移除 `TaintTrackingMultiHopTest` 中的 `add(0)` 拐棍
-- 最近进展：2026-09-03 完成引擎整合、mock 链路删除、可信度机制与 P1 修复（TT-01/05/06/10/11/12/14/15/16/21），后端全量测试与前端构建验证中；TT-02/03/04/07/08/09/13/17/18/20/22 仍开放。
-
-### TODO-008 AI 审计按污点可信度准入
-
-- 状态：`[~]`
-- 负责人：ZCode（本轮整改）
-- 参考文档：`AICodeaudit/docs/taint-tracking-current-issues-audit.md`（可信度口径）
-- 目标：AI 审计候选准入由「AI全量漏洞审计」布尔开关改为污点可信度阈值门控，默认 0.5（= 确认为 Web 入口的基准可信度）。
-- 验收标准：
-  - [x] 准入规则：手动勾选/SCA 组件漏洞旁路保留；其余按 `confidence_score ≥ 阈值`（null 按 0.5 判定）；hit=true 旁路机制取消
-  - [x] 项目配置 `ai_audit_confidence_threshold`（默认 0.5，clamp 0..1），含批量模板与拷贝链
-  - [x] 项目配置页开关替换为「AI 审计可信度准入」滑块；系统管理批量模板改数值输入
-  - [x] 退役 include_unhit_findings_in_ai_audit（实体/DTO/Service/迁移类删除，存量列保留不删）
-  - [x] CandidateTest 全口径断言（0.5/0.8/1.0 阈值、null→0.5、hit 旁路取消、勾选/SCA 旁路）
-- 最近进展：2026-09-03 完成后端与前端改造，定向测试通过；后端全量测试与前端构建验证中。
+  - [ ] 扫描可完成且 AI 日志有成功轮次
 
 ## 已完成
 
 - `[x]` `a4ebe24`：完成 OWASP/弱口令字典导出与离线校验脚本入库。
 - `[x]` `4765be7`：收紧离线包忽略规则，避免误伤离线脚本。
 - `[x]` `6627637`：推送干净源码快照至 GitHub。
+- `[x]` `3bde19f`：导入本地 AI 技能引擎、扫描进度与模型报错展示。
+- `[x]` `51e557e`：报错文案改为技能引擎通用，不绑定 GLM。
 
 ## 提交记录
 
@@ -146,6 +172,8 @@
 | YYYY-MM-DD | 待提交 | TODO-000 | 简述修改 | 命令及结果 | 后续工作 |
 | 2026-09-02 | bfc53c3 | TODO-001 | 整理 Dify 工作流同步与审计链路修改 | 后端指定单测通过，前端 lint 发现仓库既有问题 | 补充后续协作提交记录 |
 | 2026-09-03 | 待提交 | TODO-006 | 完成 Dify 审计整改与缺陷审计交互优化 | `npm run build` 通过；后端受影响单测通过 | 推送 GitHub 并创建/更新 PR |
+| 2026-09-08 | 3bde19f | TODO-009 | 导入本地 AI 技能引擎、扫描进度与模型报错展示 | 已推送 feature 分支；未提交 .env / License / Dify volumes | 合并当前开发分支 |
+| 2026-09-08 | 51e557e | TODO-009 | 报错文案改为技能引擎通用，不绑定 GLM | 已推送同分支 | 合并当前开发分支 |
 ```
 
 提交要求：

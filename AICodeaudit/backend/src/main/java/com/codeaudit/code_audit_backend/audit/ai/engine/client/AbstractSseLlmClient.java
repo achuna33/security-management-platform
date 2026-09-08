@@ -91,8 +91,17 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 int status = connection.getResponseCode();
                 if (status < 200 || status >= 300) {
                     String errorBody = readStream(connection.getErrorStream());
-                    result.setError(sseCodec.extractError(errorBody));
-                    result.setErrorCode("HTTP_" + status);
+                    String extracted = sseCodec.extractError(errorBody);
+                    String human = DifyStreamClient.humanizeModelError(extracted);
+                    result.setError(human != null && !human.trim().isEmpty() ? human : extracted);
+                    if (DifyStreamClient.isQuotaExhaustedMessage(extracted)
+                            || DifyStreamClient.isQuotaExhaustedMessage(human)) {
+                        result.setErrorCode("QUOTA_EXHAUSTED");
+                    } else {
+                        result.setErrorCode("HTTP_" + status);
+                    }
+                    log.warn("技能引擎 HTTP {} errorCode={} error={}",
+                            status, result.getErrorCode(), result.getError());
                     return;
                 }
                 try (BufferedReader reader = new BufferedReader(
@@ -141,6 +150,7 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 synchronized (answer) {
                     result.setFullAnswer(answer.toString());
                     result.setFullThinking(thinking.toString());
+                    result.setToolCalls(sseCodec.snapshotToolCalls());
                 }
                 if (connection != null) {
                     connection.disconnect();
@@ -167,6 +177,7 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
             synchronized (answer) {
                 result.setFullAnswer(answer.toString());
                 result.setFullThinking(thinking.toString());
+                result.setToolCalls(sseCodec.snapshotToolCalls());
             }
             result.setTimedOut(true);
             result.setFinishReason("TIMEOUT");

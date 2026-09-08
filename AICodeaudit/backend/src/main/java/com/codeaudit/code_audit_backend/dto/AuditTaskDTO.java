@@ -24,6 +24,7 @@ public class AuditTaskDTO {
     private String idempotencyKey;
     private Integer progressPercent;
     private String progressStage;
+    private String progressDetail;
     private Integer retryCount;
     private Integer maxRetries;
     private Integer timeoutSeconds;

@@ -12,18 +12,21 @@ import static org.mockito.Mockito.when;
 class DbScanProgressReporterTest {
 
     @Test
-    void updateSkipsDuplicateProgressAndStage() {
+    void updateSkipsDuplicateProgressStageAndDetail() {
         AuditTaskServiceImpl auditTaskService = mock(AuditTaskServiceImpl.class);
         DbScanProgressReporter reporter = new DbScanProgressReporter(11L, auditTaskService);
 
+        reporter.update(38, ScanStage.PARSE_CALLGRAPH, "batch 1");
         reporter.update(38, ScanStage.PARSE_CALLGRAPH, "batch 1");
         reporter.update(38, ScanStage.PARSE_CALLGRAPH, "batch 2");
         reporter.update(39, ScanStage.PARSE_CALLGRAPH, "batch 3");
 
         verify(auditTaskService, times(1))
-                .updateTaskProgress(11L, 38, ScanStage.PARSE_CALLGRAPH.name());
+                .updateTaskProgress(11L, 38, ScanStage.PARSE_CALLGRAPH.name(), "batch 1");
         verify(auditTaskService, times(1))
-                .updateTaskProgress(11L, 39, ScanStage.PARSE_CALLGRAPH.name());
+                .updateTaskProgress(11L, 38, ScanStage.PARSE_CALLGRAPH.name(), "batch 2");
+        verify(auditTaskService, times(1))
+                .updateTaskProgress(11L, 39, ScanStage.PARSE_CALLGRAPH.name(), "batch 3");
     }
 
     @Test
