@@ -20,6 +20,10 @@ public class DashScopeSseCodec extends LlmSseCodec {
         if (output == null) {
             return none();
         }
+        JSONObject usage = json.getJSONObject("usage");
+        if (usage != null) {
+            recordUsage(usage.getLong("input_tokens"), usage.getLong("output_tokens"));
+        }
         JSONArray choices = output.getJSONArray("choices");
         if (choices != null && !choices.isEmpty()) {
             JSONObject message = choices.getJSONObject(0).getJSONObject("message");

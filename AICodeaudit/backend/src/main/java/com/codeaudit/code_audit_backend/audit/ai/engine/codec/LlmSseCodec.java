@@ -15,6 +15,8 @@ public abstract class LlmSseCodec {
 
     private boolean done;
     private String finishReason;
+    private Long usagePromptTokens;
+    private Long usageCompletionTokens;
 
     /**
      * 处理一条完整 SSE 事件（data 已按 SSE 规范合并多行）。
@@ -40,6 +42,26 @@ public abstract class LlmSseCodec {
 
     public final String finishReason() {
         return finishReason;
+    }
+
+    /** 流中解析到的 prompt tokens（provider 未返回为 null）。 */
+    public final Long usagePromptTokens() {
+        return usagePromptTokens;
+    }
+
+    /** 流中解析到的 completion tokens（provider 未返回为 null）。 */
+    public final Long usageCompletionTokens() {
+        return usageCompletionTokens;
+    }
+
+    /** 子类解析到 usage 时调用；后到的值覆盖先到的（final chunk 汇总优先）。 */
+    protected final void recordUsage(Long promptTokens, Long completionTokens) {
+        if (promptTokens != null && promptTokens >= 0) {
+            this.usagePromptTokens = promptTokens;
+        }
+        if (completionTokens != null && completionTokens >= 0) {
+            this.usageCompletionTokens = completionTokens;
+        }
     }
 
     /** 流式 tool_calls 快照；默认协议无工具调用。 */

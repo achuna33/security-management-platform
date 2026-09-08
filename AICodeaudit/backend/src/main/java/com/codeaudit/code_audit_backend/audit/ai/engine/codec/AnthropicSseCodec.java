@@ -18,6 +18,14 @@ public class AnthropicSseCodec extends LlmSseCodec {
         }
         String type = json.getString("type");
         String effectiveEvent = type != null && !type.isEmpty() ? type : eventName;
+        if ("message_start".equals(effectiveEvent)) {
+            JSONObject message = json.getJSONObject("message");
+            JSONObject usage = message != null ? message.getJSONObject("usage") : null;
+            if (usage != null) {
+                recordUsage(usage.getLong("input_tokens"), null);
+            }
+            return none();
+        }
         if ("content_block_delta".equals(effectiveEvent)) {
             JSONObject delta = json.getJSONObject("delta");
             if (delta != null && callback != null) {
@@ -38,6 +46,10 @@ public class AnthropicSseCodec extends LlmSseCodec {
         }
         if ("message_delta".equals(effectiveEvent)) {
             JSONObject delta = json.getJSONObject("delta");
+            JSONObject usage = json.getJSONObject("usage");
+            if (usage != null) {
+                recordUsage(null, usage.getLong("output_tokens"));
+            }
             String stopReason = delta != null ? delta.getString("stop_reason") : null;
             return stopReason != null ? new FeedOutcome(false, null, null, stopReason) : none();
         }

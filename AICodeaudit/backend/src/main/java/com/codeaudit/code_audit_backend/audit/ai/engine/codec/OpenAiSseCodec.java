@@ -36,6 +36,10 @@ public class OpenAiSseCodec extends LlmSseCodec {
         if (error != null) {
             return none();
         }
+        JSONObject usage = json.getJSONObject("usage");
+        if (usage != null) {
+            recordUsage(usage.getLong("prompt_tokens"), usage.getLong("completion_tokens"));
+        }
         JSONArray choices = json.getJSONArray("choices");
         if (choices == null || choices.isEmpty()) {
             return none();

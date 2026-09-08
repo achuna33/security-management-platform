@@ -26,9 +26,12 @@ public class AiMemCliAuditor {
         return properties.isCliEnabled();
     }
 
-    public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath, Path playbookFile) throws IOException {
+    public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath, Path playbookFile,
+                                    AiMemRunContext runContext) throws IOException {
         Path outFile = Files.createTempFile("ai-mem-engine-", ".json");
+        Process process = null;
         try {
+            runContext.checkAbort();
             List<String> command = buildCommand(request, artifactPath, playbookFile, outFile);
             log.info("AI_MEM CLI 启动 command={} timeout={}s", command, properties.getCliTimeoutSeconds());
             ProcessBuilder builder = new ProcessBuilder(command);
@@ -36,7 +39,7 @@ public class AiMemCliAuditor {
             if (artifactPath != null && Files.isDirectory(artifactPath)) {
                 builder.directory(artifactPath.toFile());
             }
-            Process process = builder.start();
+            process = builder.start();
             boolean finished = process.waitFor(properties.getCliTimeoutSeconds(), TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
@@ -50,6 +53,10 @@ public class AiMemCliAuditor {
             String payload = Files.exists(outFile) ? new String(Files.readAllBytes(outFile), StandardCharsets.UTF_8) : stdout;
             return AiMemFindingParser.parse(payload, properties.getMaxFindings());
         } catch (InterruptedException e) {
+            // 取消/停机传播：中断等待必须强杀子进程，避免遗留孤儿进程（方案 S1-4）
+            if (process != null) {
+                process.destroyForcibly();
+            }
             Thread.currentThread().interrupt();
             throw new IOException("AI 技能引擎 CLI 被中断", e);
         } finally {
@@ -57,27 +64,86 @@ public class AiMemCliAuditor {
         }
     }
 
-    private List<String> buildCommand(AnalysisRequest request, Path artifactPath, Path playbookFile, Path outFile) {
+    List<String> buildCommand(AnalysisRequest request, Path artifactPath, Path playbookFile, Path outFile) {
         String command = properties.getCliCommand();
         if (command.contains(" ") || command.contains(";") || command.contains("|") || command.contains("&")) {
             throw new IllegalArgumentException("analysis.ai-mem.cli.command 只能是单个可执行文件，禁止 shell 拼接");
         }
-        String rendered = properties.getCliArgTemplate()
-                .replace("{project}", safe(request.getProjectId() == null ? "project" : String.valueOf(request.getProjectId())))
-                .replace("{target}", artifactPath.toAbsolutePath().toString())
-                .replace("{out}", outFile.toAbsolutePath().toString())
-                .replace("{playbook}", playbookFile == null ? "" : playbookFile.toAbsolutePath().toString());
         List<String> args = new ArrayList<String>();
         args.add(command);
-        if (StringUtils.hasText(rendered)) {
-            for (String part : rendered.trim().split("\\s+")) {
-                if (StringUtils.hasText(part)) {
-                    args.add(part);
-                }
-            }
-        }
+        args.addAll(renderArgs(request, artifactPath, playbookFile, outFile));
         return args;
     }
+
+    /**
+     * 参数渲染（方案 S1-5）：优先 JSON 数组配置 analysis.ai-mem.cli.args（每元素恰好一个参数，
+     * 彻底消除路径含空格断词）；未配置时回落旧 arg-template 空白 split 并告警（保留一个版本的兼容）。
+     */
+    private List<String> renderArgs(AnalysisRequest request, Path artifactPath, Path playbookFile, Path outFile) {
+        List<String> raw = parseJsonArrayArgs(properties.getCliArgs());
+        if (raw == null || raw.isEmpty()) {
+            warnTemplateFallbackOnce();
+            raw = new ArrayList<String>();
+            String rendered = properties.getCliArgTemplate()
+                    .replace("{project}", safe(request.getProjectId() == null ? "project" : String.valueOf(request.getProjectId())))
+                    .replace("{target}", artifactPath.toAbsolutePath().toString())
+                    .replace("{out}", outFile.toAbsolutePath().toString())
+                    .replace("{playbook}", playbookFile == null ? "" : playbookFile.toAbsolutePath().toString());
+            if (StringUtils.hasText(rendered)) {
+                for (String part : rendered.trim().split("\\s+")) {
+                    if (StringUtils.hasText(part)) {
+                        raw.add(part);
+                    }
+                }
+            }
+            return raw;
+        }
+        List<String> renderedArgs = new ArrayList<String>();
+        for (String template : raw) {
+            if (template == null) {
+                continue;
+            }
+            String rendered = template
+                    .replace("{project}", safe(request.getProjectId() == null ? "project" : String.valueOf(request.getProjectId())))
+                    .replace("{target}", artifactPath.toAbsolutePath().toString())
+                    .replace("{out}", outFile.toAbsolutePath().toString())
+                    .replace("{playbook}", playbookFile == null ? "" : playbookFile.toAbsolutePath().toString());
+            if (StringUtils.hasText(rendered)) {
+                renderedArgs.add(rendered);
+            }
+        }
+        return renderedArgs;
+    }
+
+    /** 解析 cli.args JSON 数组；空或非法返回 null（回落旧模板）。 */
+    static List<String> parseJsonArrayArgs(String config) {
+        if (!StringUtils.hasText(config)) {
+            return null;
+        }
+        try {
+            com.alibaba.fastjson2.JSONArray array = com.alibaba.fastjson2.JSONArray.parseArray(config);
+            List<String> values = new ArrayList<String>();
+            for (int i = 0; i < array.size(); i++) {
+                String value = array.getString(i);
+                if (StringUtils.hasText(value)) {
+                    values.add(value.trim());
+                }
+            }
+            return values;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void warnTemplateFallbackOnce() {
+        if (TEMPLATE_FALLBACK_WARNED.compareAndSet(false, true)) {
+            log.warn("analysis.ai-mem.cli.args 未配置或非法，回落旧版 arg-template 空白 split——"
+                    + "路径含空格会断词，请尽快迁移为 JSON 数组配置（保留一个版本的兼容）");
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean TEMPLATE_FALLBACK_WARNED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private static String readStream(Process process) throws IOException {
         byte[] bytes = new byte[4096];

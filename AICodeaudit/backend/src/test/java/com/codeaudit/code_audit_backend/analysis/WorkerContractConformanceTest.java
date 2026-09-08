@@ -1,0 +1,302 @@
+package com.codeaudit.code_audit_backend.analysis;
+
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * worker-v1 契约对拍（前案 P1 / M1）：backend 的 DTO 序列化结果与
+ * contracts/worker-v1/fixtures 下的 golden 文件逐字段（JSON 树）比对。
+ * <p>
+ * 三端（backend / java-analysis-worker / go-analysis-worker）共用同一份 fixtures；
+ * 任何一端字段变更必须先改 fixtures（-Dcontract.update=true 重新生成）并让三端测试同步绿。
+ * 同时静态断言 server 上下文字段（scanExecutionContext / incrementalScanPlan）保持 @JsonIgnore，
+ * 不进入 wire 格式。
+ */
+class WorkerContractConformanceTest {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Path FIXTURE_DIR = Paths.get(
+            System.getProperty("contract.dir", Paths.get("..", "contracts", "worker-v1", "fixtures").toString()));
+    private static final boolean UPDATE = Boolean.getBoolean("contract.update");
+
+    @BeforeAll
+    static void fixtureDirMustExistWhenNotUpdating() throws Exception {
+        if (!UPDATE && !Files.isDirectory(FIXTURE_DIR)) {
+            fail("契约 fixtures 目录不存在: " + FIXTURE_DIR.toAbsolutePath()
+                    + "（首次生成请运行 -Dcontract.update=true）");
+        }
+        if (UPDATE) {
+            Files.createDirectories(FIXTURE_DIR);
+        }
+    }
+
+    @Test
+    void analysisRequestFullMatchesGoldenFixture() throws Exception {
+        golden("analysis-request.full.json", buildFullRequest());
+        golden("analysis-request.minimal.json", AnalysisRequest.builder()
+                .analysisRunId("42:GO_DEEP:main")
+                .engine("GO_DEEP")
+                .artifactPath("/app/uploads/2026/demo.zip")
+                .build());
+    }
+
+    @Test
+    void analysisResultFullMatchesGoldenFixture() throws Exception {
+        golden("analysis-result.full.json", buildFullResult());
+        golden("analysis-result.minimal.json", AnalysisResult.builder()
+                .analysisRunId("42:GO_DEEP:main")
+                .state(AnalysisState.COMPLETED)
+                .completeness(AnalysisCompleteness.COMPLETE)
+                .engine("GO_DEEP")
+                .findings(Collections.<UnifiedFinding>emptyList())
+                .legacyRuleResults(Collections.<Long, List<Map<String, Object>>>emptyMap())
+                .metrics(AnalysisMetrics.builder().elapsedMs(1200L).build())
+                .build());
+    }
+
+    @Test
+    void analysisStatusFullMatchesGoldenFixture() throws Exception {
+        golden("analysis-status.full.json", AnalysisStatus.builder()
+                .analysisRunId("42:GO_DEEP:main")
+                .engine("GO_DEEP")
+                .state(AnalysisState.RUNNING)
+                .completeness(AnalysisCompleteness.PARTIAL)
+                .progressPercent(50)
+                .stage("SAST_SCAN")
+                .message("分析中")
+                .requestedEngine("GO_DEEP")
+                .effectiveEngine("GO_DEEP")
+                .degradedReason(null)
+                .metrics(AnalysisMetrics.builder()
+                        .elapsedMs(3000L)
+                        .ruleGroupCount(6)
+                        .candidateFindingCount(11)
+                        .build())
+                .warnings(Collections.singletonList(AnalysisWarning.builder()
+                        .code("CLASSPATH_MODE_DEGRADED")
+                        .message("classpath 降级")
+                        .stage("PARSE")
+                        .severity("WARN")
+                        .build()))
+                .submittedAt("2026-09-08T10:00:00Z")
+                .startedAt("2026-09-08T10:00:01Z")
+                .queueDepth(2)
+                .activeCount(1)
+                .build());
+    }
+
+    @Test
+    void analysisHandleMatchesGoldenFixture() throws Exception {
+        golden("analysis-handle.json", AnalysisHandle.of(
+                "42:GO_DEEP:main", "GO_DEEP", AnalysisState.QUEUED,
+                "GO_DEEP", "GO_DEEP", null));
+    }
+
+    @Test
+    void serverContextFieldsStayOffTheWire() throws Exception {
+        // 契约层防线：server 上下文（ScanExecutionContext / IncrementalScanPlan）绝不下发 worker
+        assertNotNull(AnalysisRequest.class.getDeclaredField("scanExecutionContext")
+                .getAnnotation(JsonIgnore.class));
+        assertNotNull(AnalysisRequest.class.getDeclaredField("incrementalScanPlan")
+                .getAnnotation(JsonIgnore.class));
+        String json = MAPPER.writeValueAsString(buildFullRequest());
+        assertTrue(!json.contains("scanExecutionContext") && !json.contains("incrementalScanPlan"),
+                "server 上下文字段泄漏到 wire 格式: " + json);
+    }
+
+    private static AnalysisRequest buildFullRequest() {
+        Map<String, Object> resourceLimits = new LinkedHashMap<String, Object>();
+        resourceLimits.put("timeoutSeconds", 900);
+        Map<String, Object> analyzerOptions = new LinkedHashMap<String, Object>();
+        analyzerOptions.put("scanDependencies", Boolean.FALSE);
+        analyzerOptions.put("scanComponentVulnerabilities", Boolean.TRUE);
+        analyzerOptions.put("unzipFileBlacklist", Arrays.asList("*.exe", "*.dll"));
+        return AnalysisRequest.builder()
+                .analysisRunId("42:GO_DEEP:main")
+                .taskId(42L)
+                .projectId(7L)
+                .revision("main")
+                .engine("GO_DEEP")
+                .artifactPath("/app/uploads/2026/demo.zip")
+                .artifactSha256("3f5a19c0b9ce4f96d3a9a0f4a1c2b3d4e5f60718")
+                .artifactType("zip")
+                .artifactSize(1048576L)
+                .language("go")
+                .profile("DEEP")
+                .classpathMode("AUTO")
+                .changedFiles(Arrays.asList("pkg/a/a.go", "pkg/b/b.go"))
+                .impactedMethods(Arrays.asList("pkg/a.Handler"))
+                .candidateSinkMethods(Arrays.asList("database.Exec"))
+                .ruleCodes(Arrays.asList("GO_SQLI_001", "GO_SSRF_002"))
+                .modelPackVersion("go-rules-2026.09")
+                .baselineRunId("40:GO_DEEP:main")
+                .resourceLimits(resourceLimits)
+                .analyzerOptions(analyzerOptions)
+                .build();
+    }
+
+    private static AnalysisResult buildFullResult() {
+        Map<String, Object> attributes = new LinkedHashMap<String, Object>();
+        attributes.put("taintLabel", "user_input");
+        EvidenceStep step = EvidenceStep.builder()
+                .sequence(1)
+                .kind("SOURCE")
+                .role("entry")
+                .file("pkg/a/a.go")
+                .line(28)
+                .methodName("Handler")
+                .methodSignature("func Handler(w http.ResponseWriter, r *http.Request)")
+                .logicalId("pkg/a.Handler#1")
+                .variable("r.URL.Query().Get(\"id\")")
+                .taintState("TAINTED")
+                .description("query 参数进入变量")
+                .attributes(attributes)
+                .build();
+        Map<String, Object> scoreBreakdown = new LinkedHashMap<String, Object>();
+        scoreBreakdown.put("base", 0.6);
+        scoreBreakdown.put("ratio", 1.2);
+        scoreBreakdown.put("confirmed", true);
+        Map<String, Object> chain = new LinkedHashMap<String, Object>();
+        chain.put("sink", "database.Exec");
+        chain.put("hops", 3);
+        UnifiedFinding proven = UnifiedFinding.builder()
+                .findingKey("GO_SQLI_001:pkg/a/a.go:28")
+                .projectId(7L)
+                .auditTaskId(42L)
+                .vulnerabilityId(1001L)
+                .engine("GO_DEEP")
+                .engineVersion("2.3.0")
+                .algorithmVersion("taint-v2")
+                .ruleCode("GO_SQLI_001")
+                .ruleVersion("1.4")
+                .title("SQL 注入")
+                .description("用户输入直达 SQL 拼接")
+                .recommendation("参数化查询")
+                .rulePattern("exec.*concat")
+                .type("SQL_INJECTION")
+                .severity("HIGH")
+                .file("pkg/a/a.go")
+                .line(28)
+                .methodName("Handler")
+                .proofStatus(FindingVerdict.PROVEN)
+                .confidenceScore(0.92D)
+                .degradationReason(null)
+                .evidence(Collections.singletonList(step))
+                .scoreBreakdown(scoreBreakdown)
+                .chains(Collections.singletonList(chain))
+                .build();
+        UnifiedFinding candidate = UnifiedFinding.builder()
+                .ruleCode("GO_SSRF_002")
+                .title("SSRF 候选")
+                .type("SSRF")
+                .severity("MEDIUM")
+                .file("pkg/b/b.go")
+                .line(12)
+                .proofStatus(FindingVerdict.CANDIDATE)
+                .confidenceScore(0.55D)
+                .build();
+        Map<String, Object> callGraph = new LinkedHashMap<String, Object>();
+        callGraph.put("nodeCount", 128);
+        callGraph.put("edgeCount", 341);
+        Map<String, Object> stageMetrics = new LinkedHashMap<String, Object>();
+        stageMetrics.put("artifactCount", 96);
+        stageMetrics.put("matchedRuleCount", 2);
+        Map<Long, List<Map<String, Object>>> legacy = new LinkedHashMap<Long, List<Map<String, Object>>>();
+        Map<String, Object> legacyHit = new LinkedHashMap<String, Object>();
+        legacyHit.put("file", "pkg/a/a.go");
+        legacyHit.put("line", 28);
+        legacy.put(101L, new ArrayList<Map<String, Object>>(Arrays.asList(legacyHit)));
+        return AnalysisResult.builder()
+                .analysisRunId("42:GO_DEEP:main")
+                .state(AnalysisState.COMPLETED)
+                .completeness(AnalysisCompleteness.PARTIAL)
+                .engine("GO_DEEP")
+                .analyzerVersion("go-deep/2.3.0")
+                .analysisLevel("DEEP")
+                .modelPackVersion("go-rules-2026.09")
+                .profile("DEEP")
+                .requestedEngine("GO_DEEP")
+                .effectiveEngine("GO_DEEP")
+                .degradedReason(null)
+                .findings(Arrays.asList(proven, candidate))
+                .metrics(AnalysisMetrics.builder()
+                        .elapsedMs(45678L)
+                        .ruleGroupCount(2)
+                        .candidateFindingCount(2)
+                        .persistedFindingCount(2)
+                        .failedFileCount(1)
+                        .failedRuleCount(0)
+                        .timedOutStageCount(0)
+                        .truncatedResultCount(0)
+                        .stageMetrics(stageMetrics)
+                        .build())
+                .artifacts(AnalysisArtifactRefs.builder()
+                        .callGraphRef("neo4j://run/42")
+                        .artifactPath("/app/uploads/2026/demo.zip")
+                        .artifactSha256("3f5a19c0b9ce4f96d3a9a0f4a1c2b3d4e5f60718")
+                        .rulePackVersion("go-rules-2026.09")
+                        .textArtifactCount(96)
+                        .classpathEntryCount(3)
+                        .build())
+                .callGraph(callGraph)
+                .warnings(Arrays.asList(
+                        AnalysisWarning.builder()
+                                .code("MEMORY_PRESSURE")
+                                .message("堆水位高")
+                                .stage("SAST_SCAN")
+                                .severity("WARN")
+                                .build(),
+                        AnalysisWarning.builder()
+                                .code("ARCHIVE_ENTRY_LIMIT_REACHED")
+                                .message("嵌套制品条目超限")
+                                .stage("EXTRACT")
+                                .count(12)
+                                .path("lib/nested.zip")
+                                .build()))
+                .legacyRuleResults(legacy)
+                .build();
+    }
+
+    /** golden 对拍：UPDATE 模式写文件，普通模式 JSON 树逐字段比对。 */
+    private static void golden(String fileName, Object value) throws Exception {
+        Path fixture = FIXTURE_DIR.resolve(fileName);
+        String actual = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(value) + "\n";
+        if (UPDATE || !Files.exists(fixture)) {
+            Files.write(fixture, actual.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String expected = new String(Files.readAllBytes(fixture), StandardCharsets.UTF_8);
+        if (!treeEquals(expected, actual)) {
+            fail("契约漂移: " + fileName + " 与 backend 序列化不一致。\n期望(golden):\n" + expected
+                    + "\n实际(backend):\n" + actual
+                    + "\n如为有意的契约变更：先更新 fixtures（mvn test -Dtest=WorkerContractConformanceTest -Dcontract.update=true），"
+                    + "并同步 java-analysis-worker / go-analysis-worker 的对拍测试后提交。");
+        }
+    }
+
+    private static boolean treeEquals(String expectedJson, String actualJson) throws Exception {
+        JsonNode expected = MAPPER.readTree(expectedJson);
+        JsonNode actual = MAPPER.readTree(actualJson);
+        return expected.equals(actual);
+    }
+}

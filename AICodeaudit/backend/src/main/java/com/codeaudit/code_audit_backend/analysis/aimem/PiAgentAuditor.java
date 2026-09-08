@@ -31,7 +31,8 @@ public class PiAgentAuditor {
     private final AiAuditLogService aiAuditLogService;
 
     public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath,
-                                    ScanProgressReporter reporter) throws IOException {
+                                    ScanProgressReporter reporter,
+                                    AiMemRunContext runContext) throws IOException {
         PiSkillCatalog catalog = PiSkillCatalog.load(auditSkillRegistry, aiMemDocumentStore);
         PiAgentTools tools = new PiAgentTools(
                 artifactPath, catalog, properties.getMaxFileChars(), properties.getMaxFindings());
@@ -44,9 +45,11 @@ public class PiAgentAuditor {
                 public AuditLlmResult complete(
                         java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> messages,
                         com.alibaba.fastjson2.JSONArray toolDefs) {
+                    runContext.checkAbort();
                     int turn = turnNo.incrementAndGet();
                     long turnStarted = System.currentTimeMillis();
                     AuditLlmResult result = skillEngineInvoker.completeTurn(messages, toolDefs, null);
+                    runContext.recordUsage(result);
                     recordTurn(request, result, turn, System.currentTimeMillis() - turnStarted);
                     return result;
                 }
@@ -60,6 +63,11 @@ public class PiAgentAuditor {
                 return findings == null ? java.util.Collections.<UnifiedFinding>emptyList() : findings;
             }
             return findings != null && !findings.isEmpty() ? findings : null;
+        } catch (AiMemRunAbortedException e) {
+            // run 级中止（取消/预算）不是模型故障，不记模型失败日志，由引擎落终态
+            recordScan(request, AiAuditLogEventType.STATUS_FAILED, e.getCode(), e.getMessage(),
+                    System.currentTimeMillis() - started);
+            throw e;
         } catch (RuntimeException e) {
             recordScan(request, AiAuditLogEventType.STATUS_FAILED,
                     e.getClass().getSimpleName(),

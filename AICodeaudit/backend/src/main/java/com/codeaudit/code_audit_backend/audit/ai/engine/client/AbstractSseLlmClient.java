@@ -151,6 +151,8 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                     result.setFullAnswer(answer.toString());
                     result.setFullThinking(thinking.toString());
                     result.setToolCalls(sseCodec.snapshotToolCalls());
+                    result.setPromptTokens(sseCodec.usagePromptTokens());
+                    result.setCompletionTokens(sseCodec.usageCompletionTokens());
                 }
                 if (connection != null) {
                     connection.disconnect();
@@ -178,6 +180,8 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 result.setFullAnswer(answer.toString());
                 result.setFullThinking(thinking.toString());
                 result.setToolCalls(sseCodec.snapshotToolCalls());
+                result.setPromptTokens(sseCodec.usagePromptTokens());
+                result.setCompletionTokens(sseCodec.usageCompletionTokens());
             }
             result.setTimedOut(true);
             result.setFinishReason("TIMEOUT");

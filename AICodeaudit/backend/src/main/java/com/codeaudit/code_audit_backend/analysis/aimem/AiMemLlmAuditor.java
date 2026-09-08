@@ -21,15 +21,21 @@ public class AiMemLlmAuditor {
     private final SkillEngineInvoker skillEngineInvoker;
     private final PiAgentAuditor piAgentAuditor;
 
-    public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath) throws IOException {
+    public AiMemAuditOutcome run(AnalysisRequest request, Path artifactPath,
+                                 AiMemRunContext runContext) throws IOException {
+        String degradedReason = null;
         if (properties.isAgentEnabled() && piAgentAuditor != null) {
+            runContext.checkAbort();
             ScanProgressReporter reporter = request.getScanExecutionContext() != null
                     ? request.getScanExecutionContext().getProgressReporter() : null;
-            List<UnifiedFinding> agentFindings = piAgentAuditor.run(request, artifactPath, reporter);
+            List<UnifiedFinding> agentFindings = piAgentAuditor.run(request, artifactPath, reporter, runContext);
             if (agentFindings != null) {
-                return agentFindings;
+                return new AiMemAuditOutcome(agentFindings, null);
             }
+            // Pi Agent 未 submit 且无 findings：静默回落 ONE_SHOT 在此显式化（方案 S1-7 / E11）
+            degradedReason = "AI_MEM_AGENT_TO_ONESHOT";
         }
+        runContext.checkAbort();
         List<AiMemSourceInventory.SourceSnippet> sources = AiMemSourceInventory.read(
                 artifactPath, properties.getMaxFiles(), properties.getMaxFileChars());
         String prompt = buildPrompt(request, sources);
@@ -37,6 +43,7 @@ public class AiMemLlmAuditor {
         if (outcome == null) {
             throw new IOException("AI 技能引擎未返回模型结果");
         }
+        runContext.recordUsage(outcome.getPromptTokens(), outcome.getCompletionTokens());
         if (StringUtils.hasText(outcome.getError()) && !outcome.hasPartial()) {
             throw new IOException("AI 技能引擎模型未就绪: " + outcome.getError());
         }
@@ -44,7 +51,8 @@ public class AiMemLlmAuditor {
         if (!StringUtils.hasText(answer)) {
             throw new IOException("AI 技能引擎未产出 findings JSON");
         }
-        return AiMemFindingParser.parse(answer, properties.getMaxFindings());
+        return new AiMemAuditOutcome(
+                AiMemFindingParser.parse(answer, properties.getMaxFindings()), degradedReason);
     }
 
     private String buildPrompt(AnalysisRequest request, List<AiMemSourceInventory.SourceSnippet> sources) {

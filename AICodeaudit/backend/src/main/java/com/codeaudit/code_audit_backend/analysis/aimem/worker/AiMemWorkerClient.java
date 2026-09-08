@@ -1,0 +1,235 @@
+package com.codeaudit.code_audit_backend.analysis.aimem.worker;
+
+import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.analysis.aimem.AiMemEngineProperties;
+import com.codeaudit.code_audit_backend.analysis.aimem.AiMemRunAbortedException;
+import com.codeaudit.code_audit_backend.analysis.aimem.AiMemRunContext;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * ai-audit-worker 客户端（方案 S4-4a）：CLI 执行下发 + 轮询 + 取结果 + 取消。
+ * CLI 配置（command/args/timeout）与 JVM 路径共用 AiMemEngineProperties；playbook 内联下发。
+ * 等待期间响应 run 级中止（取消/预算），中止时 best-effort 通知 worker 取消。
+ */
+@Component
+@Slf4j
+public class AiMemWorkerClient {
+
+    private final AiMemEngineProperties properties;
+
+    @Value("${analysis.ai-mem.worker.enabled:false}")
+    private boolean enabled;
+
+    @Value("${analysis.ai-mem.worker.endpoint:http://127.0.0.1:18086}")
+    private String endpoint;
+
+    @Value("${analysis.ai-mem.worker.token:}")
+    private String token;
+
+    @Value("${analysis.ai-mem.worker.auth-header-name:X-Worker-Token}")
+    private String authHeaderName;
+
+    @Value("${analysis.ai-mem.worker.connect-timeout-ms:3000}")
+    private int connectTimeoutMs;
+
+    @Value("${analysis.ai-mem.worker.read-timeout-ms:60000}")
+    private int readTimeoutMs;
+
+    @Value("${analysis.ai-mem.worker.poll-interval-ms:1500}")
+    private int pollIntervalMs;
+
+    @Value("${analysis.ai-mem.worker.fallback-to-injvm:true}")
+    private boolean fallbackToInjvm;
+
+    private volatile RestTemplate restTemplate;
+
+    public AiMemWorkerClient(AiMemEngineProperties properties) {
+        this.properties = properties;
+    }
+
+    /** 启用即必填（对齐 verifier 侧 S3-4）：token 缺失直接启动失败，禁止无鉴权互通。 */
+    @javax.annotation.PostConstruct
+    void validateConfig() {
+        if (enabled && StringUtils.hasText(endpoint) && !StringUtils.hasText(token)) {
+            throw new IllegalStateException("analysis.ai-mem.worker.enabled=true 时 token 必填"
+                    + "（analysis.ai-mem.worker.token / AI_MEM_WORKER_TOKEN），禁止无鉴权启用");
+        }
+    }
+
+    public boolean remoteAvailable() {
+        return enabled && StringUtils.hasText(endpoint);
+    }
+
+    public boolean isFallbackToInjvm() {
+        return fallbackToInjvm;
+    }
+
+    /** 远程执行 CLI 并阻塞至终态；返回 CLI 原始产物（findings JSON）。 */
+    public String executeCliRemotely(AnalysisRequest request, Path artifactPath,
+                                     String playbookContent, AiMemRunContext runContext) throws IOException {
+        String runId = request.getAnalysisRunId();
+        AiAuditRunRequest body = AiAuditRunRequest.builder()
+                .analysisRunId(runId)
+                .projectId(request.getProjectId())
+                .artifactPath(artifactPath.toAbsolutePath().toString())
+                .cliCommand(properties.getCliCommand())
+                .cliArgs(cliArgTemplates())
+                .playbookContent(playbookContent)
+                .timeoutSeconds(properties.getCliTimeoutSeconds())
+                .build();
+        AiAuditRunHandle handle = exchange(endpointUrl() + "/worker/v1/ai-audit/runs",
+                HttpMethod.POST, new HttpEntity<AiAuditRunRequest>(body, headers()), AiAuditRunHandle.class);
+        if (handle == null || !runId.equals(handle.getAnalysisRunId())) {
+            throw new IOException("ai-audit worker 返回的 analysisRunId 与请求不一致: " + runId);
+        }
+        try {
+            return awaitResult(runId, runContext);
+        } catch (AiMemRunAbortedException aborted) {
+            cancelQuietly(runId);
+            throw aborted;
+        }
+    }
+
+    private String awaitResult(String runId, AiMemRunContext runContext) throws IOException {
+        long deadline = System.currentTimeMillis() + properties.getRunTimeoutSeconds() * 1000L;
+        long interval = Math.max(200, pollIntervalMs);
+        while (true) {
+            runContext.checkAbort();
+            AiAuditRunStatus status = exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId,
+                    HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunStatus.class);
+            String state = status != null ? status.getState() : null;
+            if ("COMPLETED".equalsIgnoreCase(state)) {
+                AiAuditRunResult result = exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/result",
+                        HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunResult.class);
+                if (result == null || result.getPayload() == null) {
+                    throw new IOException("ai-audit worker 未返回 CLI 产物: " + runId);
+                }
+                return result.getPayload();
+            }
+            if ("FAILED".equalsIgnoreCase(state) || "TIMEOUT".equalsIgnoreCase(state)
+                    || "CANCELLED".equalsIgnoreCase(state)) {
+                String message = status != null && StringUtils.hasText(status.getMessage())
+                        ? status.getMessage() : state;
+                throw new IOException("ai-audit worker run 终态=" + state + ": " + trim(message));
+            }
+            if (System.currentTimeMillis() > deadline) {
+                throw new IOException("ai-audit worker 等待终态超时: " + runId);
+            }
+            try {
+                Thread.sleep(interval);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("ai-audit worker 等待被中断: " + runId, interrupted);
+            }
+        }
+    }
+
+    private void cancelQuietly(String runId) {
+        try {
+            exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/cancel",
+                    HttpMethod.POST, new HttpEntity<Void>(headers()), String.class);
+        } catch (Exception error) {
+            log.debug("取消 ai-audit worker run 失败 runId={} reason={}", runId, error.getMessage());
+        }
+    }
+
+    /** CLI 参数模板：优先 cli.args JSON 数组；未配置回落旧模板空白 split（与 JVM 路径同源）。 */
+    List<String> cliArgTemplates() {
+        String json = properties.getCliArgs();
+        if (StringUtils.hasText(json)) {
+            try {
+                com.alibaba.fastjson2.JSONArray array = com.alibaba.fastjson2.JSONArray.parseArray(json);
+                List<String> values = new ArrayList<String>();
+                for (int i = 0; i < array.size(); i++) {
+                    String value = array.getString(i);
+                    if (StringUtils.hasText(value)) {
+                        values.add(value.trim());
+                    }
+                }
+                if (!values.isEmpty()) {
+                    return values;
+                }
+            } catch (Exception ignored) {
+                // 回落旧模板
+            }
+        }
+        String template = properties.getCliArgTemplate();
+        if (!StringUtils.hasText(template)) {
+            return Collections.emptyList();
+        }
+        List<String> values = new ArrayList<String>();
+        for (String part : template.trim().split("\\s+")) {
+            if (StringUtils.hasText(part)) {
+                values.add(part);
+            }
+        }
+        return values;
+    }
+
+    private <T> T exchange(String url, HttpMethod method, HttpEntity<?> entity, Class<T> type) throws IOException {
+        try {
+            ResponseEntity<T> response = restTemplate().exchange(url, method, entity, type);
+            return response.getBody();
+        } catch (HttpClientErrorException.Unauthorized unauthorized) {
+            throw new IOException("ai-audit worker 鉴权失败（401）：检查 analysis.ai-mem.worker.token 配置",
+                    unauthorized);
+        } catch (RestClientException error) {
+            throw new IOException("ai-audit worker 调用失败: " + trim(error.getMessage()), error);
+        }
+    }
+
+    private HttpHeaders headers() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(Collections.singletonList(MediaType.APPLICATION_JSON));
+        if (StringUtils.hasText(token)) {
+            headers.set(StringUtils.hasText(authHeaderName) ? authHeaderName : "X-Worker-Token", token.trim());
+        }
+        return headers;
+    }
+
+    private String endpointUrl() {
+        return endpoint.trim().replaceAll("/+$", "");
+    }
+
+    RestTemplate restTemplate() {
+        RestTemplate current = restTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (restTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Math.max(100, connectTimeoutMs));
+                factory.setReadTimeout(Math.max(1000, readTimeoutMs));
+                restTemplate = new RestTemplate(factory);
+            }
+            return restTemplate;
+        }
+    }
+
+    private static String trim(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() > 240 ? value.substring(0, 240) : value;
+    }
+}

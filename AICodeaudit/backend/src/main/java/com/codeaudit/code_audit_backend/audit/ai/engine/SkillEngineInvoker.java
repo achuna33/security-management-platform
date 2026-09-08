@@ -63,6 +63,9 @@ public class SkillEngineInvoker {
         private String providerId;
         private String protocol;
         private String providerCheck;
+        /** provider 返回的用量（未返回为 null） */
+        private Long promptTokens;
+        private Long completionTokens;
 
         public boolean hasPartial() {
             return fullAnswer != null && !fullAnswer.trim().isEmpty();
@@ -334,6 +337,8 @@ public class SkillEngineInvoker {
         outcome.setErrorCode(result.getErrorCode() != null ? result.getErrorCode()
                 : (result.isTimedOut() ? "TIMEOUT" : null));
         outcome.setModel(result.getModel());
+        outcome.setPromptTokens(result.getPromptTokens());
+        outcome.setCompletionTokens(result.getCompletionTokens());
         return outcome;
     }
 

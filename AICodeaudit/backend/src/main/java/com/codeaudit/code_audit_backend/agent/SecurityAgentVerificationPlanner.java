@@ -19,6 +19,14 @@ public class SecurityAgentVerificationPlanner {
 
     public static final String QUERY_PACK_VERSION = "2026.07.v0";
 
+    /** 降级码（本方案 S3-3）：worker 不可达/失败回落本地静态 */
+    public static final String DEGRADED_WORKER_FALLBACK = "VERIFIER_WORKER_FALLBACK";
+    /** 降级码：worker 不支持该模板（UNSUPPORTED_TEMPLATE）回落本地静态 */
+    public static final String DEGRADED_TEMPLATE_FALLBACK = "VERIFIER_WORKER_TEMPLATE_UNSUPPORTED";
+
+    private static final String FACT_VERIFICATION_SOURCE = "verificationSource";
+    private static final String FACT_DEGRADED_REASON = "degradedReason";
+
     private final List<SecurityAgentStaticVerifier> verifiers;
     private final SecurityAgentVerificationLedgerService ledgerService;
     private final SecurityAgentVerifyWorkerClient workerClient;
@@ -52,6 +60,10 @@ public class SecurityAgentVerificationPlanner {
                     .capabilityGaps(capabilityGaps)
                     .build();
         }
+        // 批量预取（本方案 S3-2）：batch-enabled 时一次提交全部候选，单次等待
+        Map<String, SecurityAgentVerifyResult> batchResults = prefetchBatchResults(context, candidates);
+        boolean batchAttempted = workerClient != null && workerClient.available()
+                && workerClient.isBatchEnabled();
         for (SecurityAgentCandidate candidate : candidates) {
             SecurityAgentStaticVerifier verifier = resolveVerifier(candidate);
             if (verifier == null) {
@@ -66,9 +78,26 @@ public class SecurityAgentVerificationPlanner {
             jobs.add(job);
             try {
                 markRunning(persistedJob);
-                SecurityAgentVerifyResult result = verifyWithWorker(context, candidate);
-                if (result == null || shouldFallbackToLocalStatic(result)) {
+                boolean workerAttempted = workerClient != null && workerClient.available();
+                SecurityAgentVerifyResult result = batchAttempted
+                        ? (batchResults != null ? batchResults.get(candidate.getFingerprint()) : null)
+                        : verifyWithWorker(context, candidate);
+                String degradedReason = null;
+                String verificationSource;
+                if (result == null) {
+                    // worker 未启用属正常路径；启用但拿到 null = fallback-to-static 触发（V5 显式化）
+                    degradedReason = workerAttempted ? DEGRADED_WORKER_FALLBACK : null;
+                    verificationSource = workerAttempted ? "LOCAL_STATIC_FALLBACK" : "LOCAL_STATIC";
                     result = verifier.verify(context, candidate);
+                } else if (shouldFallbackToLocalStatic(result)) {
+                    degradedReason = DEGRADED_TEMPLATE_FALLBACK;
+                    verificationSource = "LOCAL_STATIC_TEMPLATE_FALLBACK";
+                    result = verifier.verify(context, candidate);
+                } else {
+                    verificationSource = "WORKER";
+                }
+                if (result != null) {
+                    result = annotateProvenance(result, verificationSource, degradedReason);
                 }
                 if (persistedJob != null && result != null
                         && StringUtils.hasText(result.getQueryKey())) {
@@ -122,6 +151,44 @@ public class SecurityAgentVerificationPlanner {
             return null;
         }
         return workerClient.verify(context, candidate);
+    }
+
+    /** 批量预取：null = 未启用/不可用/整体失败（整体失败按降级处理，不重复逐候选调用）。 */
+    private Map<String, SecurityAgentVerifyResult> prefetchBatchResults(
+            SecurityAgentAnalysisContext context, List<SecurityAgentCandidate> candidates) {
+        if (workerClient == null || !workerClient.available() || !workerClient.isBatchEnabled()
+                || candidates == null || candidates.isEmpty()) {
+            return null;
+        }
+        // 只提交有对应 verifier 模板的候选；无模板的候选本就直通本地，不占用 worker 配额
+        List<SecurityAgentCandidate> verifiable = new ArrayList<SecurityAgentCandidate>();
+        for (SecurityAgentCandidate candidate : candidates) {
+            if (candidate != null && resolveVerifier(candidate) != null) {
+                verifiable.add(candidate);
+            }
+        }
+        if (verifiable.isEmpty()) {
+            return null;
+        }
+        return workerClient.verifyBatch(context, verifiable);
+    }
+
+    /** 来源与降级标注进 facts（台账 factsJson / 候选 evidenceJson 自动携带）+ 一等字段。 */
+    private static SecurityAgentVerifyResult annotateProvenance(SecurityAgentVerifyResult result,
+                                                                String verificationSource,
+                                                                String degradedReason) {
+        Map<String, Object> facts = result.getFacts() != null
+                ? new LinkedHashMap<String, Object>(result.getFacts())
+                : new LinkedHashMap<String, Object>();
+        facts.put(FACT_VERIFICATION_SOURCE, verificationSource);
+        if (degradedReason != null) {
+            facts.put(FACT_DEGRADED_REASON, degradedReason);
+        }
+        return result.toBuilder()
+                .facts(facts)
+                .verificationSource(verificationSource)
+                .degradedReason(degradedReason)
+                .build();
     }
 
     private boolean shouldFallbackToLocalStatic(SecurityAgentVerifyResult result) {

@@ -18,6 +18,9 @@ public class AuditLlmResult {
     private String errorCode;
     /** 实际使用的模型（快照/日志） */
     private String model;
+    /** provider 返回的用量（未返回则为 null，调用方按 unknown 处理） */
+    private Long promptTokens;
+    private Long completionTokens;
     private List<AuditLlmToolCall> toolCalls = new ArrayList<AuditLlmToolCall>();
 
     public boolean hasAnswer() {

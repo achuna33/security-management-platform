@@ -145,7 +145,9 @@ class PiAgentLoopTest {
             loop.run(request, catalog, tools, null);
             throw new AssertionError("expected model failure");
         } catch (IllegalStateException ex) {
-            assertTrue(ex.getMessage().contains("技能引擎模型调用失败"), ex.getMessage());
+            // readableModelError 对 humanize 后的「模型供应商…」文案早返回（不再叠加前缀），两种形态都合法
+            assertTrue(ex.getMessage().contains("技能引擎模型调用失败")
+                            || ex.getMessage().contains("模型供应商"), ex.getMessage());
             assertTrue(ex.getMessage().contains("余额不足") || ex.getMessage().contains("1113"),
                     ex.getMessage());
         }

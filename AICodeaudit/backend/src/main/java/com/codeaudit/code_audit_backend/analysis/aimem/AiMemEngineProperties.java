@@ -34,6 +34,33 @@ public class AiMemEngineProperties {
     @Value("${analysis.ai-mem.agent.max-turns:16}")
     private int agentMaxTurns;
 
+    @Value("${analysis.ai-mem.cli.args:}")
+    private String cliArgs;
+
+    @Value("${analysis.ai-mem.async-executor.enabled:true}")
+    private boolean asyncExecutorEnabled;
+
+    @Value("${analysis.ai-mem.concurrency:2}")
+    private int concurrency;
+
+    @Value("${analysis.ai-mem.queue-capacity:16}")
+    private int queueCapacity;
+
+    @Value("${analysis.ai-mem.run-timeout-seconds:3600}")
+    private int runTimeoutSeconds;
+
+    @Value("${analysis.ai-mem.max-tokens-per-run:2000000}")
+    private long maxTokensPerRun;
+
+    @Value("${analysis.ai-mem.result-ttl-seconds:1800}")
+    private int resultTtlSeconds;
+
+    @Value("${analysis.ai-mem.max-completed-results:200}")
+    private int maxCompletedResults;
+
+    @Value("${analysis.ai-mem.shutdown-drain-seconds:30}")
+    private int shutdownDrainSeconds;
+
     public int getMaxFiles() {
         return Math.max(1, Math.min(maxFiles, 80));
     }
@@ -70,5 +97,42 @@ public class AiMemEngineProperties {
 
     public int getAgentMaxTurns() {
         return Math.max(2, Math.min(agentMaxTurns, 32));
+    }
+
+    /** JSON 数组形态的 CLI 参数（每元素一个参数，占位符逐个替换）；空则回落旧模板 split。 */
+    public String getCliArgs() {
+        return cliArgs == null ? "" : cliArgs.trim();
+    }
+
+    public boolean isAsyncExecutorEnabled() {
+        return asyncExecutorEnabled;
+    }
+
+    public int getConcurrency() {
+        return Math.max(1, Math.min(concurrency, 8));
+    }
+
+    public int getQueueCapacity() {
+        return Math.max(1, Math.min(queueCapacity, 64));
+    }
+
+    public int getRunTimeoutSeconds() {
+        return Math.max(5, Math.min(runTimeoutSeconds, 86400));
+    }
+
+    public long getMaxTokensPerRun() {
+        return maxTokensPerRun <= 0 ? 0 : Math.min(maxTokensPerRun, 100_000_000L);
+    }
+
+    public int getResultTtlSeconds() {
+        return Math.max(5, Math.min(resultTtlSeconds, 86400));
+    }
+
+    public int getMaxCompletedResults() {
+        return Math.max(10, Math.min(maxCompletedResults, 1000));
+    }
+
+    public int getShutdownDrainSeconds() {
+        return Math.max(0, Math.min(shutdownDrainSeconds, 300));
     }
 }

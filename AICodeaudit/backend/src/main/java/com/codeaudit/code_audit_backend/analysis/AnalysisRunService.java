@@ -65,6 +65,25 @@ public class AnalysisRunService {
     public void fail(AnalysisRequest request, String engineCode, Exception error) {
         AnalysisRun run = analysisRunRepository.findByAnalysisRunId(request.getAnalysisRunId())
                 .orElseGet(AnalysisRun::new);
+        fail(run, request, engineCode, AnalysisRun.RunStatus.FAILED, error != null ? error.getMessage() : null);
+    }
+
+    /** run 被取消：状态机落 CANCELLED 终态（区别于执行失败）。 */
+    public void cancel(AnalysisRequest request, String engineCode, String reason) {
+        AnalysisRun run = analysisRunRepository.findByAnalysisRunId(request.getAnalysisRunId())
+                .orElseGet(AnalysisRun::new);
+        fail(run, request, engineCode, AnalysisRun.RunStatus.CANCELLED, reason);
+    }
+
+    /** run 超过时间预算：状态机落 TIMEOUT 终态。 */
+    public void timeout(AnalysisRequest request, String engineCode, String reason) {
+        AnalysisRun run = analysisRunRepository.findByAnalysisRunId(request.getAnalysisRunId())
+                .orElseGet(AnalysisRun::new);
+        fail(run, request, engineCode, AnalysisRun.RunStatus.TIMEOUT, reason);
+    }
+
+    private void fail(AnalysisRun run, AnalysisRequest request, String engineCode,
+                      AnalysisRun.RunStatus status, String reason) {
         run.setAnalysisRunId(request.getAnalysisRunId());
         run.setProjectId(request.getProjectId());
         run.setAuditTaskId(request.getTaskId());
@@ -72,12 +91,12 @@ public class AnalysisRunService {
         run.setEngine(engineCode);
         run.setRequestedEngine(defaultText(request != null ? request.getEngine() : null, engineCode));
         run.setEffectiveEngine(engineCode);
-        run.setDegradedReason(error != null ? error.getMessage() : null);
+        run.setDegradedReason(reason);
         run.setProfile(request.getProfile());
         run.setArtifactSha256(request.getArtifactSha256());
-        run.setStatus(AnalysisRun.RunStatus.FAILED);
+        run.setStatus(status);
         run.setCompletenessStatus(AnalysisCompleteness.FAILED);
-        run.setErrorMessage(error != null ? error.getMessage() : null);
+        run.setErrorMessage(reason);
         run.setCompletedAt(LocalDateTime.now());
         analysisRunRepository.save(run);
     }
