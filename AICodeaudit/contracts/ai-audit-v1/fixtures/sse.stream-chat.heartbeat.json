@@ -1,0 +1,8 @@
+{
+  "sseEvent": "heartbeat",
+  "data": {
+    "event": "heartbeat",
+    "scope": "chat",
+    "ts": 1757316000000
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-hit-defects-prompt.schema.json",
+  "title": "SSE event=prompt 载荷 v1(hit-defects 批量审计)",
+  "description": "发往 LLM 的提示词展示帧(>80000 字符截断并追加省略标注,完整内容见对话历史)。来源:SseHitDefectAuditProgressReporter#onPromptSent",
+  "x-sseEvent": "prompt",
+  "type": "object",
+  "required": [
+    "defectId",
+    "activeDefectId",
+    "prompt"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "defectId": {
+      "type": "integer",
+      "description": "当前缺陷 ID(与 activeDefectId 同值)"
+    },
+    "activeDefectId": {
+      "type": "integer",
+      "description": "前端聚焦缺陷 ID"
+    },
+    "prompt": {
+      "type": "string",
+      "description": "提示词正文;超长时以 '\\n\\n...[提示词过长,已截断展示;完整内容见对话历史]...' 结尾"
+    }
+  }
+}

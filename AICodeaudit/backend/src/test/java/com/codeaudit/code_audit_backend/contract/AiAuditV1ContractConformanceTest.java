@@ -55,9 +55,11 @@ class AiAuditV1ContractConformanceTest {
             put("sse.stream-chat.message.thinking", "sse-stream-chat-message");
             put("sse.stream-chat.message.error", "sse-stream-chat-message");
             put("sse.stream-chat.complete", "sse-stream-chat-complete");
+            put("sse.stream-chat.heartbeat", "sse-stream-chat-heartbeat");
             put("sse.hit-defects.start", "sse-hit-defects-start");
             put("sse.hit-defects.stats", "sse-hit-defects-stats");
             put("sse.hit-defects.processing", "sse-hit-defects-processing");
+            put("sse.hit-defects.prompt", "sse-hit-defects-prompt");
             put("sse.hit-defects.message.thinking", "sse-hit-defects-message");
             put("sse.hit-defects.ai_audit_saved", "sse-hit-defects-audit-result");
             put("sse.hit-defects.skipped", "sse-hit-defects-audit-result");

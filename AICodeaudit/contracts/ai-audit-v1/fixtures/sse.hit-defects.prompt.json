@@ -1,0 +1,8 @@
+{
+  "sseEvent": "prompt",
+  "data": {
+    "defectId": 3201,
+    "activeDefectId": 3201,
+    "prompt": "你是资深代码审计专家。请分析以下调用链是否存在 SQL 注入：\n\n[入口] UserController#query (GET /api/users)\n[传播] UserMapper#selectByName(name)\n[汇点] jdbcTemplate.query(...)\n\n请给出结论与依据。"
+  }
+}

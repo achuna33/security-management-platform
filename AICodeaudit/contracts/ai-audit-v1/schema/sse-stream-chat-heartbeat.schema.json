@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-stream-chat-heartbeat.schema.json",
+  "title": "SSE event=heartbeat 载荷 v1(chat 端点保活帧)",
+  "description": "会话消息保活帧,15s 固定周期。来源:AIAuditController#startHeartbeat",
+  "x-sseEvent": "heartbeat",
+  "type": "object",
+  "required": [
+    "event",
+    "scope",
+    "ts"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "event": {
+      "type": "string",
+      "const": "heartbeat"
+    },
+    "scope": {
+      "type": "string",
+      "description": "保活作用域,当前仅 chat 端点使用(值 chat)"
+    },
+    "ts": {
+      "type": "integer",
+      "description": "服务端发送时刻(epoch millis)"
+    }
+  }
+}

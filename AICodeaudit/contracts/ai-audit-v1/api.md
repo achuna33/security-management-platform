@@ -35,7 +35,7 @@
 |---|---|---|
 | `message` | 增量帧 `{event, thinking, answer, message}`（event=Dify eventType；answer 已过滤工作流控制事件）；模型/工作流错误时同事件名发错误帧 `{event:"error", error, answer, message, fullAnswer}`，文案人性化、不绑定单一供应商 | sse-stream-chat-message ×3 fixtures（answer/thinking/error） |
 | `complete` | 终态帧 `{status:"complete"}`（正常与错误路径都会发送） | sse-stream-chat-complete |
-| `heartbeat` | 保活帧（仅 chat 端点） | 暂以 additionalProperties 覆盖，未单独固化 |
+| `heartbeat` | 保活帧 `{event:"heartbeat", scope:"chat", ts}`（仅 chat 端点，15s 周期） | sse-stream-chat-heartbeat |
 
 ### 2.2 hit-defects（批量审计进度流）
 
@@ -45,7 +45,7 @@
 | `stats` | `{total, byType, defectTotal?, pathTotal?}`（可能发两次） | sse-hit-defects-stats |
 | `processing` | `{current, total, defectId, phase, pathId?, pathIndex?, pathCount?, pathKeyHash?}` | sse-hit-defects-processing |
 | `message` | LLM 流式增量 `{event, activeDefectId, thinking, answer}`（event=Dify eventType 或 thinking_start/message_complete） | sse-hit-defects-message |
-| `prompt` | `{defectId, activeDefectId, prompt}`（>80k 字符截断展示） | 复用 sse-hit-defects-message 治理，fixtures 待补 |
+| `prompt` | `{defectId, activeDefectId, prompt}`（>80k 字符截断展示） | sse-hit-defects-prompt |
 | `ai_audit_saved` / `ai_audit_path_saved` | 单条结论落库 `{defectId, status, isVulnerable, aiAuditConclusion, aiAuditResult, defect?, modelSnapshot, ...}`——**对拍口径结构化字段** | sse-hit-defects-audit-result |
 | `skipped` | `{defectId, status, code/reasonCode, reason/message, modelSnapshot}` | sse-hit-defects-audit-result |
 | `failed` | skipped 字段 + `{success:false, errorCode, retryable, requestId}`（§7.8 终止事件契约） | sse-hit-defects-audit-result |
@@ -76,6 +76,6 @@ SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷
 
 ## 6. 待补（Go 实现前）
 
-- [ ] `prompt` 帧与 `heartbeat` 帧独立 schema/fixtures（当前由 additionalProperties 覆盖）
+- [x] `prompt` 帧与 `heartbeat` 帧独立 schema/fixtures（2026-09-08 固化：sse-hit-defects-prompt / sse-stream-chat-heartbeat，来源 SseHitDefectAuditProgressReporter#onPromptSent 与 AIAuditController#startHeartbeat）
 - [ ] Go 实现侧对拍测试（消费同一 fixtures，跨语言 zero-drift）
 - [ ] `chat-queue`/`chat/history` 等辅助端点 schema（M2 实施首批随迁移固化）
