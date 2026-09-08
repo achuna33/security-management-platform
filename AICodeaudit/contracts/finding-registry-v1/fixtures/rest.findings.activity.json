@@ -1,0 +1,22 @@
+[
+  {
+    "id": 88001,
+    "findingId": 5001,
+    "action": "status_change",
+    "beforeJson": "{\"status\":\"open\"}",
+    "afterJson": "{\"status\":\"confirmed\"}",
+    "operatorUsername": "zhangsan",
+    "auditTaskId": 1007,
+    "createdAt": "2026-09-08T09:20:00"
+  },
+  {
+    "id": 88002,
+    "findingId": 5001,
+    "action": "comment",
+    "beforeJson": null,
+    "afterJson": "{\"content\":\"已复现，确认有效\"}",
+    "operatorUsername": "zhangsan",
+    "auditTaskId": null,
+    "createdAt": "2026-09-08T09:21:00"
+  }
+]

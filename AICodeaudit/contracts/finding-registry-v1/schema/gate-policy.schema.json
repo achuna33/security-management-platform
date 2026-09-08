@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/gate-policy.schema.json",
+  "title": "GET/PUT /api/projects/{projectId}/gate/policy 门禁策略对象 v1",
+  "description": "门禁策略读写面(与 gate-evaluate-request.policy 同一 GatePolicyConfig)。来源:GatePolicyConfig",
+  "type": "object",
+  "required": [],
+  "additionalProperties": true,
+  "properties": {
+    "maxCritical": { "type": ["integer", "null"] },
+    "maxHigh": { "type": ["integer", "null"] },
+    "maxMedium": { "type": ["integer", "null"] },
+    "maxLow": { "type": ["integer", "null"] },
+    "blockSeverities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "allowedStatuses": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "参与统计的台账状态,默认 [open, confirmed]"
+    },
+    "ignoreTypes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "requireHit": { "type": ["boolean", "null"] },
+    "baselineRevision": { "type": ["string", "null"] },
+    "baselineMode": {
+      "type": ["string", "null"],
+      "enum": ["full", "diff_added", "diff_added_regressed", null],
+      "description": "新增代码审计模式,默认 full"
+    }
+  }
+}

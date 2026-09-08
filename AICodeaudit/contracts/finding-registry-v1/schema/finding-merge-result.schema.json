@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-merge-result.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/backfill 响应 v1",
+  "description": "台账回填/合并结果计数。来源:FindingMergeResult",
+  "type": "object",
+  "required": [
+    "created",
+    "linked",
+    "regressed",
+    "sastCount",
+    "scaCount"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "created": { "type": "integer" },
+    "linked": { "type": "integer" },
+    "regressed": { "type": "integer" },
+    "sastCount": { "type": "integer" },
+    "scaCount": { "type": "integer" }
+  }
+}

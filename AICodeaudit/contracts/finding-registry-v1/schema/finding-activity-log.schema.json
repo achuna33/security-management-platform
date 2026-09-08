@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-activity-log.schema.json",
+  "title": "GET /api/projects/{projectId}/findings/{findingId}/activity 响应元素 v1",
+  "description": "台账活动日志(数组根;DTO 全字段序列化,null 字段保留键)。来源:FindingActivityLogDTO",
+  "type": "object",
+  "required": [
+    "id",
+    "findingId",
+    "action",
+    "beforeJson",
+    "afterJson",
+    "operatorUsername",
+    "auditTaskId",
+    "createdAt"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "findingId": {
+      "type": "integer"
+    },
+    "action": {
+      "type": "string",
+      "description": "如 status_change/severity_change/assign/comment/ai_suggest_accepted"
+    },
+    "beforeJson": {
+      "type": ["string", "null"],
+      "description": "变更前快照 JSON 字符串"
+    },
+    "afterJson": {
+      "type": ["string", "null"],
+      "description": "变更后快照 JSON 字符串"
+    },
+    "operatorUsername": {
+      "type": "string"
+    },
+    "auditTaskId": {
+      "type": ["integer", "null"]
+    },
+    "createdAt": {
+      "type": "string",
+      "description": "ISO local date-time"
+    }
+  }
+}

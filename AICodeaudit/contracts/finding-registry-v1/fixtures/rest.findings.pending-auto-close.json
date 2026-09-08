@@ -1,0 +1,20 @@
+[
+  {
+    "id": 5002,
+    "projectId": 3,
+    "kind": "sast",
+    "fingerprint": "fp-7d3c9a21e8b4",
+    "status": "fixed_candidate",
+    "resolutionType": "pending_code_fixed",
+    "severity": "MEDIUM",
+    "title": "XXE 外部实体解析未禁用",
+    "vulnNo": "AVUL-SAST-00001240",
+    "firstSeenTaskId": 1001,
+    "firstSeenAt": "2026-08-20T10:00:00",
+    "lastSeenTaskId": 1006,
+    "lastSeenAt": "2026-09-01T10:00:00",
+    "fixedCandidateAt": "2026-09-07T15:30:00",
+    "createdAt": "2026-08-20T10:00:00",
+    "updatedAt": "2026-09-07T15:30:00"
+  }
+]

@@ -48,6 +48,14 @@ class FindingRegistryV1ContractConformanceTest {
             put("rest.gate.evaluate-request", "gate-evaluate-request");
             put("rest.gate.evaluate-response.blocked", "gate-evaluate-response");
             put("rest.gate.evaluate-response.passed", "gate-evaluate-response");
+            put("rest.findings.pending-auto-close", "finding-dto");
+            put("rest.findings.activity", "finding-activity-log");
+            put("rest.findings.diff-response", "finding-diff-response");
+            put("rest.findings.backfill-result", "finding-merge-result");
+            put("rest.ops-metrics.response", "ops-metrics-response");
+            put("rest.findings.assign-request", "finding-assign-request");
+            put("rest.findings.update-severity-request", "finding-update-severity-request");
+            put("rest.gate.policy", "gate-policy");
         }
     };
 

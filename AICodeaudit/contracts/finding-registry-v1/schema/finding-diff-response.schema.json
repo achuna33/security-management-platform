@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-diff-response.schema.json",
+  "title": "GET /api/projects/{projectId}/findings/diff 响应 v1",
+  "description": "两任务台账差异。来源:FindingDiffService#diff",
+  "type": "object",
+  "required": [
+    "projectId",
+    "baseTaskId",
+    "targetTaskId",
+    "summary",
+    "comparisonSummary",
+    "lifecycleSummary",
+    "changes",
+    "added",
+    "fixed",
+    "regressed"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "projectId": {
+      "type": "integer"
+    },
+    "baseTaskId": {
+      "type": "integer"
+    },
+    "targetTaskId": {
+      "type": "integer"
+    },
+    "summary": {
+      "type": "object",
+      "required": ["added", "fixed", "regressed", "unchanged", "opsClosedStillAbsent"],
+      "properties": {
+        "added": { "type": "integer" },
+        "fixed": { "type": "integer" },
+        "regressed": { "type": "integer" },
+        "unchanged": { "type": "integer" },
+        "opsClosedStillAbsent": { "type": "integer" }
+      }
+    },
+    "comparisonSummary": {
+      "type": "object",
+      "description": "键为 added/fixed/unchanged 的计数"
+    },
+    "lifecycleSummary": {
+      "type": "object",
+      "description": "键为 first_seen/regressed/active/resolved/absent 的计数"
+    },
+    "changes": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "added": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "fixed": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "regressed": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
+  }
+}

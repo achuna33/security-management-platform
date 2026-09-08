@@ -1,0 +1,46 @@
+{
+  "detection": {
+    "totalFindings": 38,
+    "sast": 35,
+    "sca": 3,
+    "critical": 1,
+    "high": 6,
+    "medium": 20,
+    "low": 11,
+    "bySeverity": {
+      "CRITICAL": 1,
+      "HIGH": 6,
+      "MEDIUM": 20,
+      "LOW": 11
+    }
+  },
+  "triage": {
+    "open": 12,
+    "confirmed": 18,
+    "falsePositive": 2,
+    "riskAccepted": 1,
+    "ignored": 1,
+    "fixed": 3,
+    "pendingAutoClose": 1
+  },
+  "ai": {
+    "audited": 25,
+    "pending": 13,
+    "suggestionAccepted": 9,
+    "suggestionPending": 4
+  },
+  "scan": {
+    "lastTaskId": 1007,
+    "engine": "JAVA_DEEP",
+    "lastScanAt": "2026-09-08T09:00:00",
+    "diffFromPrevious": {
+      "added": 2,
+      "fixed": 1,
+      "regressed": 0
+    }
+  },
+  "sla": {
+    "overdue": 2,
+    "dueWithin7Days": 5
+  }
+}

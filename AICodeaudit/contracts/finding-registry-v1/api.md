@@ -44,8 +44,8 @@
 | POST/GET | `/api/projects/{projectId}/findings/{findingId}/comments` | 评论新增/列表 | finding-comment-request / finding-comment |
 | GET | `/api/finding-evidence` | 证据查询（analysisRunId/vulnerabilityId/proofStatus），**响应为数组** | finding-evidence |
 | POST | `/api/projects/{projectId}/gate/evaluate` | **质量门禁判定（CI 入口），passed 为放行唯一判据** | gate-evaluate-request / -response |
-| GET/PATCH | severity、assign、activity、pending-auto-close、diff、backfill、accept-ai-suggestion、confirm/reject-auto-close、ops-metrics | 辅助端点 | 复用 finding-dto 治理，M3 实施首批补齐独立 fixtures |
-| GET/PUT | `/api/projects/{projectId}/gate/policy` | 门禁策略读写 | policy 对象 = gate-evaluate-request.policy（GatePolicyConfig） |
+| GET/PATCH | severity、assign、activity、pending-auto-close、diff、backfill、accept-ai-suggestion、confirm/reject-auto-close、ops-metrics | 辅助端点 | finding-update-severity-request / finding-assign-request / finding-activity-log / finding-dto（pending-auto-close、accept/confirm/reject 响应复用）/ finding-diff-response / finding-merge-result / ops-metrics-response |
+| GET/PUT | `/api/projects/{projectId}/gate/policy` | 门禁策略读写 | gate-policy（= gate-evaluate-request.policy 的 GatePolicyConfig） |
 
 ## 4. 数据所有权（方案 §4.2）
 
@@ -69,5 +69,5 @@ vuln-ops 同步游标。**唯一数据关系破坏点**：finding 与 scan_resul
 - [x] gate 判定 API schema（请求含 GatePolicyConfig 全策略面；响应含 summary/blocking/componentBlocking，passed/blocked 双 fixture）
 - [x] 拆分前后 finding 明细 diff 对拍脚本（tools/）
 - [x] 对拍测试 `FindingRegistryV1ContractConformanceTest`（fixture↔schema 双向配对 + required/enum + 数组根支持 + 工具存在性，负向探针验证可拦截非法枚举值）
-- [ ] 辅助端点独立 fixtures（activity/diff/backfill/ops-metrics 等，M3 实施首批）
+- [x] 辅助端点独立 fixtures（2026-09-08 完成：activity/diff/backfill/ops-metrics/assign/severity/pending-auto-close/gate-policy 共 7 schema + 8 fixtures，契约达 17 schema + 19 fixtures；负向探针验证可拦截非法枚举值）
 - [ ] `evt.finding.confirmed` 生产侧 Java 实现对拍（M3 拆分落地时随消费者接入）

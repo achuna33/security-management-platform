@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-update-severity-request.schema.json",
+  "title": "PATCH /api/projects/{projectId}/findings/{findingId}/severity 请求 v1",
+  "description": "严重度调整(FindingSeverity 四值,大小写不敏感、落库大写)。来源:UpdateFindingSeverityRequest + FindingSeverity.normalize",
+  "type": "object",
+  "required": [
+    "severity"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "severity": {
+      "type": "string",
+      "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+    }
+  }
+}

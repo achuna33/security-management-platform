@@ -1,0 +1,42 @@
+{
+  "projectId": 3,
+  "baseTaskId": 1006,
+  "targetTaskId": 1007,
+  "summary": {
+    "added": 2,
+    "fixed": 1,
+    "regressed": 0,
+    "unchanged": 35,
+    "opsClosedStillAbsent": 1
+  },
+  "comparisonSummary": {
+    "added": 2,
+    "fixed": 1,
+    "unchanged": 35
+  },
+  "lifecycleSummary": {
+    "first_seen": 2,
+    "regressed": 0,
+    "active": 37,
+    "resolved": 1,
+    "absent": 1
+  },
+  "changes": [],
+  "added": [
+    {
+      "findingId": 5009,
+      "fingerprint": "fp-1a2b3c4d5e6f",
+      "severity": "HIGH",
+      "title": "SQL 注入（新增）"
+    }
+  ],
+  "fixed": [
+    {
+      "findingId": 4990,
+      "fingerprint": "fp-9f8e7d6c5b4a",
+      "severity": "MEDIUM",
+      "title": "硬编码密钥（已修复）"
+    }
+  ],
+  "regressed": []
+}

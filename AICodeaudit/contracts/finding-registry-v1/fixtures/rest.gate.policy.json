@@ -1,0 +1,12 @@
+{
+  "maxCritical": 0,
+  "maxHigh": 0,
+  "maxMedium": null,
+  "maxLow": null,
+  "blockSeverities": ["CRITICAL", "HIGH"],
+  "allowedStatuses": ["open", "confirmed"],
+  "ignoreTypes": [],
+  "requireHit": true,
+  "baselineRevision": null,
+  "baselineMode": "diff_added_regressed"
+}

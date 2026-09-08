@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-assign-request.schema.json",
+  "title": "PATCH /api/projects/{projectId}/findings/{findingId}/assign 请求 v1",
+  "description": "指派/改派(三字段均可选,按需携带)。来源:AssignFindingRequest",
+  "type": "object",
+  "required": [],
+  "additionalProperties": true,
+  "properties": {
+    "assigneeUserId": {
+      "type": ["integer", "null"]
+    },
+    "dueDate": {
+      "type": ["string", "null"],
+      "description": "ISO date(yyyy-MM-dd)"
+    },
+    "remark": {
+      "type": ["string", "null"]
+    }
+  }
+}
