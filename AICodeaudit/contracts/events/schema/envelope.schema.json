@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/envelope.schema.json",
+  "title": "EventEnvelope v1",
+  "description": "跨服务事件统一信封；Stream 消息体为 {\"envelope\": <本对象>}",
+  "type": "object",
+  "required": ["eventId", "eventType", "occurredAt", "producer", "payloadSchemaVersion", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "eventId": {
+      "type": "string",
+      "description": "全局唯一事件 ID（UUID），消费端幂等去重键",
+      "pattern": "^[0-9a-fA-F-]{36}$"
+    },
+    "eventType": {
+      "type": "string",
+      "description": "事件名，与 Stream 名一致",
+      "pattern": "^evt\\.[a-z0-9]+(\\.[a-z0-9]+)+$"
+    },
+    "occurredAt": {
+      "type": "string",
+      "description": "RFC3339 / ISO-8601 UTC",
+      "format": "date-time"
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "description": "产生方服务名，如 platform-core / scan-orchestrator"
+    },
+    "partitionKey": {
+      "type": "string",
+      "description": "分区键（taskId/projectId）；无分区语义时省略"
+    },
+    "traceId": {
+      "type": "string",
+      "description": "链路标识（网关 X-Trace-Id / MDC requestId）；非请求上下文时省略",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "payloadSchemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "payload": {
+      "type": "object",
+      "description": "事件载荷，结构由 evt.<name>.schema.json 定义"
+    }
+  }
+}

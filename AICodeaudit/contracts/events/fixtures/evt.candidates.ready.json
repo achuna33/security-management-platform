@@ -1,0 +1,25 @@
+{
+  "envelope": {
+    "eventId": "d6a3dfa6-b5db-5967-adc3-9f3692a3cdd9",
+    "eventType": "evt.candidates.ready",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "scan-orchestrator",
+    "partitionKey": "1001",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "taskId": 1001,
+      "candidateIds": [
+        5001,
+        5002,
+        5003
+      ],
+      "confidenceScores": [
+        1.0,
+        0.5,
+        0.3
+      ],
+      "aiAuditEligible": true
+    }
+  }
+}

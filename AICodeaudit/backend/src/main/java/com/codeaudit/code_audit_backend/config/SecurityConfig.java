@@ -51,6 +51,10 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             .antMatchers(HttpMethod.POST, "/api/ai-audit/supplement-methods").permitAll()
             // 按漏洞编号查询污点追踪明细：对外只读接口，免 token
             .antMatchers(HttpMethod.GET, "/api/taint-trace/vuln/**").permitAll()
+            // 微服务改造 M0：可观测端点。health 供容器探活；prometheus 供内网监控抓取
+            //（仅 compose/K8s 内网可达；对外 token 化留待集群方案 §6.3 安全基线一并收口）
+            .antMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**",
+                    "/actuator/info", "/actuator/prometheus").permitAll()
             .antMatchers(HttpMethod.GET, "/api/rbac/roles").authenticated()
             .antMatchers(HttpMethod.GET, "/api/rbac/me").authenticated()
             .antMatchers("/api/rbac/**").hasAnyAuthority("ROLE_SUPER_ADMIN", "perm:role:assign")

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<!--
+		微服务改造 M0 聚合根（见 docs/微服务改造总体设计方案.md §7 M0）。
+		聚合与继承分离：各子模块保留自己的 parent，此处只负责一次性构建全部模块。
+		后续 M1+ 拆分时新增 scan-orchestrator / ai-audit / finding 等模块平级加入。
+	-->
+	<groupId>com.codeaudit</groupId>
+	<artifactId>code-audit-aggregator</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<packaging>pom</packaging>
+	<name>code-audit-aggregator</name>
+	<description>安全综合管理平台后端聚合构建根</description>
+
+	<modules>
+		<module>backend-common</module>
+		<module>backend</module>
+	</modules>
+</project>

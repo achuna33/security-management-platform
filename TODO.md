@@ -96,6 +96,25 @@
 - 最近进展：2026-09-08 已将 `origin/feature/ai-skill-engine-glm`（51e557e）合并到当前分支。
 - 下一步：开 PR 合入 main；余额恢复后复测完整 AI 技能审计
 
+### TODO-011 微服务改造 M0 地基
+
+- 状态：`[~]`
+- 负责人：ZCode（M0 开发）
+- 分支：`feature/microservice-m0`（基于 `codex/dify-workflow-sync-fix`，不触碰该分支未提交修改，见方案 R8）
+- 参考文档：`docs/微服务改造总体设计方案.md`（§7 M0）
+- 目标：落地 M0 六项——多模块化第一步（聚合根 + backend-common）、Redis Streams 事件总线（默认关）、ArtifactStore 抽象、contracts/events 事件契约、nginx 网关路径路由面、traceId + prometheus 可观测基线。
+- 验收标准：
+  - [x] `AICodeaudit/pom.xml` 聚合根 + `backend-common` 模块（EventEnvelope / AuditEvents / ArtifactStore + LocalArtifactStore），common 模块单测绿
+  - [x] backend 接入：`RedisStreamEventBus`（`audit.eventbus.enabled` 默认 false，mock 单测 + 可选 Redis 集成测试）、`TraceIdFilter`（MDC requestId + X-Trace-Id）、actuator/prometheus（EnvironmentPostProcessor 默认值，不改 application.properties）
+  - [x] ArchUnit 依赖边界测试（freeze 模式，`src/test/resources/archunit-store` 基线）固化 5 条域间规则
+  - [x] `contracts/events/`：envelope + 7 事件 schema + fixtures + `EventsContractConformanceTest` 对拍
+  - [x] `docker-compose.redis.yml` overlay（redis 服务 + backend 事件总线开关）；nginx `default.conf`/`default.integrated.conf` 增加 `/api/scan|ai-audit|findings|sca` 路由面（M0 全部指向 backend，零行为变化）
+  - [x] 上传主路径写入经 `ArtifactStore`（`FileUploadController`，本地实现路径布局不变）
+  - [x] 聚合根 `mvn test` 全绿（1627 个测试 0 失败 0 错误，三模块 SUCCESS；ArchUnit freeze 基线生成且负向探针验证可拦截新增违规；Redis IT 单独验证 `evt.scan.requested` 真实 round-trip 通过）
+  - [x] M0 改动提交到 `feature/microservice-m0`（仅限本任务文件，未触碰并行未提交修改）
+- 最近进展：2026-09-08 完成 M0 全部六项并验证。过程中修复三处：ArchUnit 1.2.1 API 为 `FreezingArchRule.freeze()`；XGROUP CREATE 需 stream 先存在（以 evt.bootstrap 占位信封解决）；Lettuce 同步 read + BLOCK 组合会挂起至命令超时（M0 poll 改非阻塞读，BLOCK 留待 M1 listener container 验证）。注意：验证时对本机 127.0.0.1:6379 执行过一次 `FLUSHDB`（当时库内仅有测试写入的 evt.* stream，项目此前未使用 Redis），后续 IT 应改用独立端口。
+- 下一步（M1 前置）：当前开发分支合入 main 后，按方案 §7 M1 启动 scan-orchestrator 物理拆分（多模块平移 + schema 搬移 + 事件入口灰度）。
+
 ## 待办
 
 ### TODO-002 建立 GitHub 协作基础设施

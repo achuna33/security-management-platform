@@ -1,0 +1,18 @@
+{
+  "envelope": {
+    "eventId": "e6656400-9c2a-5d05-8c2c-8e487897c2a8",
+    "eventType": "evt.audit.completed",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "ai-audit-service",
+    "partitionKey": "5001",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "findingId": 5001,
+      "isVulnerable": true,
+      "verdict": "CONFIRMED_SQL_INJECTION",
+      "auditRef": "ai-log-889",
+      "confidence": 0.9
+    }
+  }
+}

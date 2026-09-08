@@ -1,0 +1,20 @@
+{
+  "envelope": {
+    "eventId": "d5564096-e116-5b2a-b806-b8151b290181",
+    "eventType": "evt.scan.requested",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "platform-core",
+    "partitionKey": "1001",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "taskId": 1001,
+      "projectId": 3,
+      "revision": "a1b2c3d",
+      "engine": "JAVA_DEEP",
+      "rulePackVersion": "rp-2026-09-08",
+      "artifactUri": "local:7f3e9a2c-1.jar",
+      "priority": "NORMAL"
+    }
+  }
+}

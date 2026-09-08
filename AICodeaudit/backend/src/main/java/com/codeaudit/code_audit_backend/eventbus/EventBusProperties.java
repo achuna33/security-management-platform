@@ -1,0 +1,79 @@
+package com.codeaudit.code_audit_backend.eventbus;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/**
+ * Redis Streams 事件总线配置（微服务改造 M0）。
+ *
+ * <p>默认 {@code enabled=false}：事件总线仅在显式开启时创建连接使用；
+ * 关闭时后端行为与改造前完全一致（Redis 仅作为可选依赖存在，不连接）。
+ */
+@ConfigurationProperties(prefix = "audit.eventbus")
+public class EventBusProperties {
+
+    /** 是否启用事件总线（默认关闭，灰度开关，见总体设计方案 §7 M0 回滚方式）。 */
+    private boolean enabled = false;
+
+    /** 事件生产方服务名，写入信封 producer 字段。 */
+    private String producer = "platform-core";
+
+    /** Consumer Group 名（按消费服务命名）。 */
+    private String consumerGroup = "backend";
+
+    /** XREADGROUP BLOCK 时长（毫秒）；0=非阻塞读（默认，见 RedisStreamEventBus#poll 注释）。 */
+    private long pollTimeoutMillis = 0;
+
+    /** 单次 XREADGROUP 最大条数。 */
+    private int pollMaxCount = 16;
+
+    /** eventId 幂等去重键 TTL（秒），须大于最长重试窗口。 */
+    private long dedupTtlSeconds = 7L * 24 * 3600;
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+    }
+
+    public String getProducer() {
+        return producer;
+    }
+
+    public void setProducer(String producer) {
+        this.producer = producer;
+    }
+
+    public String getConsumerGroup() {
+        return consumerGroup;
+    }
+
+    public void setConsumerGroup(String consumerGroup) {
+        this.consumerGroup = consumerGroup;
+    }
+
+    public long getPollTimeoutMillis() {
+        return pollTimeoutMillis;
+    }
+
+    public void setPollTimeoutMillis(long pollTimeoutMillis) {
+        this.pollTimeoutMillis = pollTimeoutMillis;
+    }
+
+    public int getPollMaxCount() {
+        return pollMaxCount;
+    }
+
+    public void setPollMaxCount(int pollMaxCount) {
+        this.pollMaxCount = pollMaxCount;
+    }
+
+    public long getDedupTtlSeconds() {
+        return dedupTtlSeconds;
+    }
+
+    public void setDedupTtlSeconds(long dedupTtlSeconds) {
+        this.dedupTtlSeconds = dedupTtlSeconds;
+    }
+}

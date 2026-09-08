@@ -64,6 +64,7 @@ import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
+import com.codeaudit.common.artifact.ArtifactStore;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -86,6 +87,7 @@ public class FileUploadController {
     private final ProjectConfigRepository projectConfigRepository;
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ClassDecompileCacheService classDecompileCacheService;
+    private final ArtifactStore artifactStore;
 
     private static Map<String,Map<String,String>> project_file_map;
 
@@ -97,12 +99,14 @@ public class FileUploadController {
             ProjectConfigService projectConfigService,
             ProjectConfigRepository projectConfigRepository,
             UploadArtifactIntegrityService uploadArtifactIntegrityService,
-            ClassDecompileCacheService classDecompileCacheService) {
+            ClassDecompileCacheService classDecompileCacheService,
+            ArtifactStore artifactStore) {
         this.fileInfoService = fileInfoService;
         this.projectConfigService = projectConfigService;
         this.projectConfigRepository = projectConfigRepository;
         this.uploadArtifactIntegrityService = uploadArtifactIntegrityService;
         this.classDecompileCacheService = classDecompileCacheService;
+        this.artifactStore = artifactStore;
     }
 
     @PostMapping("/upload")
@@ -129,8 +133,10 @@ public class FileUploadController {
 
             MessageDigest digest = FileContentHashUtil.newDigest();
             long totalBytesRead = 0;
+            // M0：上传制品写入经 ArtifactStore 抽象（当前为本地实现，路径布局与原逻辑一致；
+            // M1 拆 scan-orchestrator 时切换 S3/MinIO 实现，本处代码不变）
             try (InputStream inputStream = file.getInputStream();
-                    OutputStream outputStream = Files.newOutputStream(filePath)) {
+                    OutputStream outputStream = artifactStore.openOutputStream(uniqueFilename)) {
                 byte[] buffer = new byte[8192];
                 int bytesRead;
                 while ((bytesRead = inputStream.read(buffer)) != -1) {

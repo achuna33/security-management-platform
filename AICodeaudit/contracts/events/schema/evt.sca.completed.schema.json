@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.sca.completed.schema.json",
+  "title": "evt.sca.completed payload v1",
+  "description": "sca-intel → finding-registry：SCA 组件扫描完成",
+  "type": "object",
+  "required": [
+    "sbomId"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "sbomId": {
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "componentCount": {
+      "type": "integer"
+    },
+    "componentVulns": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "组件漏洞条目（OSV/NVD enrich 结果）"
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.scan.completed.schema.json",
+  "title": "evt.scan.completed payload v1",
+  "description": "scan-orchestrator → finding-registry / ai-audit-service：扫描终态",
+  "type": "object",
+  "required": [
+    "taskId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "taskId": {
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "COMPLETED",
+        "PARTIAL",
+        "FAILED"
+      ]
+    },
+    "findingCount": {
+      "type": "integer"
+    },
+    "candidateCount": {
+      "type": "integer"
+    },
+    "artifactUri": {
+      "type": "string"
+    }
+  }
+}

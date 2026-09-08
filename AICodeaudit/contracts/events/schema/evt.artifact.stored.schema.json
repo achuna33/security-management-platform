@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.artifact.stored.schema.json",
+  "title": "evt.artifact.stored payload v1",
+  "description": "上传入口 → scan-orchestrator：制品入库完成",
+  "type": "object",
+  "required": [
+    "artifactUri",
+    "sha256"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "artifactUri": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "originalFilename": {
+      "type": "string"
+    }
+  }
+}

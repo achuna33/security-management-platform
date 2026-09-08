@@ -1,0 +1,17 @@
+{
+  "envelope": {
+    "eventId": "c8d62cb9-e31a-56c0-af9c-f041820d8589",
+    "eventType": "evt.finding.confirmed",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "finding-registry",
+    "partitionKey": "5001",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "findingId": 5001,
+      "upsertPayloadHash": "9c8e7d6f5a4b3c2d1e0f",
+      "severity": "HIGH",
+      "vulnCode": "CWE-89"
+    }
+  }
+}

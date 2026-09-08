@@ -29,7 +29,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateAstIncludesTypeInsnForNewObjectInClassBytecode() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         Method generateAst = FileUploadController.class
                 .getDeclaredMethod("generateAST", byte[].class, String.class);
         generateAst.setAccessible(true);
@@ -43,7 +43,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstIncludesTypeInsnForNewObject() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -65,7 +65,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstBindsSuperCallsToParentClass() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -92,7 +92,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstTreatsFieldReceiverCallAsInstanceInvocation() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -117,7 +117,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromWebInfClassesZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -146,7 +146,7 @@ class FileUploadControllerAstTest {
                 return "class CachedSource {}";
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService);
+        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.example.CachedSource";
@@ -166,7 +166,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromNestedWebInfLibJarInsideZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";

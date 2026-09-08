@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>2.7.18</version>
+		<relativePath/>
+	</parent>
+
+	<!--
+		跨服务共享契约库（微服务改造 M0）：
+		- 事件信封与事件名常量（Redis Streams evt.* 事件的唯一契约定义）
+		- ArtifactStore 抽象（本地实现先行，S3/MinIO 实现预留）
+		硬约束：本模块保持零第三方运行时依赖、仅 JDK 8 语言特性，
+		禁止依赖 backend 业务代码（依赖方向见总体设计方案 §3 原则 1/5）。
+	-->
+	<groupId>com.codeaudit</groupId>
+	<artifactId>code-audit-backend-common</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<name>code-audit-backend-common</name>
+	<description>跨服务共享契约库：事件信封 / 事件名 / ArtifactStore 抽象</description>
+
+	<properties>
+		<java.version>8</java.version>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+</project>

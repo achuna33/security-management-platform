@@ -1,0 +1,25 @@
+{
+  "envelope": {
+    "eventId": "bcb35015-db4a-5772-b60d-f22e19ea2de0",
+    "eventType": "evt.sca.completed",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "sca-intel",
+    "partitionKey": "77",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "sbomId": 77,
+      "projectId": 3,
+      "componentCount": 214,
+      "componentVulns": [
+        {
+          "component": "commons-text",
+          "version": "1.9",
+          "vulnIds": [
+            "GHSA-xxxx"
+          ]
+        }
+      ]
+    }
+  }
+}

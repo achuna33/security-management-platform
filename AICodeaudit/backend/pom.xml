@@ -183,6 +183,33 @@
 			<groupId>org.codehaus.janino</groupId>
 			<artifactId>janino</artifactId>
 		</dependency>
+		<!-- 微服务改造 M0：跨服务共享契约库（事件信封/事件名/ArtifactStore 抽象） -->
+		<dependency>
+			<groupId>com.codeaudit</groupId>
+			<artifactId>code-audit-backend-common</artifactId>
+			<version>0.0.1-SNAPSHOT</version>
+		</dependency>
+		<!-- 微服务改造 M0：Redis Streams 事件总线（audit.eventbus.enabled 默认关闭） -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis</artifactId>
+		</dependency>
+		<!-- 微服务改造 M0：可观测基线（/actuator/prometheus） -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>io.micrometer</groupId>
+			<artifactId>micrometer-registry-prometheus</artifactId>
+		</dependency>
+		<!-- 微服务改造 M0：依赖边界固化（freeze 模式，见 ArchitectureBoundaryTest） -->
+		<dependency>
+			<groupId>com.tngtech.archunit</groupId>
+			<artifactId>archunit-junit5</artifactId>
+			<version>1.2.1</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>

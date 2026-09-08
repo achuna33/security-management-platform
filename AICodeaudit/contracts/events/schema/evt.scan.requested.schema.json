@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.scan.requested.schema.json",
+  "title": "evt.scan.requested payload v1",
+  "description": "platform-core → scan-orchestrator：扫描任务请求",
+  "type": "object",
+  "required": [
+    "taskId",
+    "engine",
+    "artifactUri"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "taskId": {
+      "type": "integer",
+      "description": "audit_task 主键"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "revision": {
+      "type": "string",
+      "description": "制品版本标识（commit/快照号）"
+    },
+    "engine": {
+      "type": "string",
+      "description": "引擎编码，如 JAVA_DEEP/GO_DEEP/CODEQL"
+    },
+    "rulePackVersion": {
+      "type": "string"
+    },
+    "artifactUri": {
+      "type": "string",
+      "description": "ArtifactStore uri（local:<key> 或 s3://…）"
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "NORMAL",
+        "HIGH"
+      ]
+    }
+  }
+}

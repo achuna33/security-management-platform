@@ -1,0 +1,26 @@
+# Redis 与事件总线叠加层（微服务改造 M0，见 docs/微服务改造总体设计方案.md §7 M0）
+#
+# 用法：docker compose -f docker-compose.yml -f docker-compose.redis.yml up -d
+# 不叠加本文件时行为与改造前完全一致（backend 不连 Redis、事件总线关闭）。
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    environment:
+      # 事件总线灰度开关（默认 false；overlay 内开启）
+      AUDIT_EVENTBUS_ENABLED: "true"
+      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_PORT: "6379"
+
+volumes:
+  redis_data:

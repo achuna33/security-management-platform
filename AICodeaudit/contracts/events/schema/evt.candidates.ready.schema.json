@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.candidates.ready.schema.json",
+  "title": "evt.candidates.ready payload v1",
+  "description": "scan-orchestrator → ai-audit-service：AI 审计候选集就绪",
+  "type": "object",
+  "required": [
+    "taskId",
+    "candidateIds"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "taskId": {
+      "type": "integer"
+    },
+    "candidateIds": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      }
+    },
+    "confidenceScores": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      },
+      "description": "与 candidateIds 下标对齐的污点可信度"
+    },
+    "aiAuditEligible": {
+      "type": "boolean",
+      "description": "是否已过可信度准入阈值"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "envelope": {
+    "eventId": "d4d860cc-c052-5617-93af-80fb108e2bbc",
+    "eventType": "evt.scan.completed",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "scan-orchestrator",
+    "partitionKey": "1001",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "taskId": 1001,
+      "projectId": 3,
+      "status": "COMPLETED",
+      "findingCount": 12,
+      "candidateCount": 8,
+      "artifactUri": "local:7f3e9a2c-1.jar"
+    }
+  }
+}

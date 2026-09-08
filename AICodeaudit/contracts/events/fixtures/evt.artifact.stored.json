@@ -1,0 +1,18 @@
+{
+  "envelope": {
+    "eventId": "96f61f17-85b7-5030-a8ce-a304bbe8d8f8",
+    "eventType": "evt.artifact.stored",
+    "occurredAt": "2026-09-08T09:00:00Z",
+    "producer": "platform-core",
+    "partitionKey": "",
+    "traceId": "f1e2d3c4b5a6978",
+    "payloadSchemaVersion": 1,
+    "payload": {
+      "artifactUri": "local:7f3e9a2c-1.jar",
+      "sha256": "3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a",
+      "size": 10485760,
+      "projectId": 3,
+      "originalFilename": "app.jar"
+    }
+  }
+}

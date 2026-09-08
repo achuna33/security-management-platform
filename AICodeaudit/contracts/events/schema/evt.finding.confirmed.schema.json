@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/events/schema/evt.finding.confirmed.schema.json",
+  "title": "evt.finding.confirmed payload v1",
+  "description": "finding-registry → vuln-ops 同步器 / webhook：漏洞确认（复用现有 VulnOpsFindingSyncService 幂等语义）",
+  "type": "object",
+  "required": [
+    "findingId",
+    "upsertPayloadHash"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "findingId": {
+      "type": "integer"
+    },
+    "upsertPayloadHash": {
+      "type": "string",
+      "description": "vuln-ops upsert 载荷哈希（幂等键）"
+    },
+    "severity": {
+      "type": "string"
+    },
+    "vulnCode": {
+      "type": "string"
+    }
+  }
+}
