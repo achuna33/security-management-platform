@@ -215,6 +215,7 @@
 | 2026-09-08 | 待提交 | TODO-012 | feature-flags.md 开关台账（方案 §5.5）+ FeatureFlagsRegistryTest 覆盖校验 | 三套 contract 测试 7/7 绿（JDK8）；台账漏登 include-generated 被测试当场拦截（已补登） | 批次六待 agent/ARS 解占 |
 | 2026-09-09 | 待提交 | TODO-011 | evt.artifact.stored 生产侧双写：ArtifactStoredDualPublisher（scan 包，旁路吞异常）+ 接线 ScanArtifactIngestService.ingest 制品入库成功点 + 开关 `audit.eventbus.artifact-stored-dual-publish`（三处登记）；contracts/events 7 事件生产侧全部有源 | ArtifactStoredDualPublisherTest 7 例 + FeatureFlagsRegistryTest + ArchitectureBoundaryTest 全绿（JDK8）；compose redis overlay 渲染验证通过 | 批次六待 agent/ARS 解占；解除后立即启动 scan 主体迁移 |
 | 2026-09-09 | 无需提交 | TODO-011 | 批次六前全量基线确认：聚合根三模块全量测试（backend 分 6 块按包跑，含并行工作流未提交的新增测试类，无同名类遗漏；backend-common 整模块；backend-scan-orch 无测试类仅编译验证） | 合计 1690 例 0 失败 0 错误 1 跳过（JDK8）：backend 1677 + backend-common 13，BUILD SUCCESS×3；较 M1 批次五时基线 1632 例净增（各 DualPublisher 测试 + 并行工作流新测试均兼容主干） | 批次六待 agent/ARS 解占 |
+| 2026-09-09 | 无需提交 | TODO-011 | 基线补验 worker 四模块（含并行工作流未提交的 ai-audit-worker 与其余三模块改动）：java-analysis-worker、security-agent-verifier、ai-audit-worker、go-analysis-worker | 全绿：java-analysis-worker 130 例 / security-agent-verifier 27 例 / ai-audit-worker 8 例（均 JDK21，enforcer 要求 17+）/ go-analysis-worker `go test ./...` 3 包 ok——并行工作流改动自身质量可通过其合入前验证 | 批次六待 agent/ARS 解占；旁路切片已评估枯竭（eventbus 下沉触 M0 零依赖硬约束、scan-orch 启动器为空壳，均不擅做） |
 ```
 
 提交要求：
