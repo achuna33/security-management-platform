@@ -18,6 +18,7 @@
 | `audit.eventbus.finding-confirmed-dual-publish` | 灰度（双写 evt.finding.confirmed，旁路吞异常，afterCommit） | `false` | 全局 | redis overlay `AUDIT_EVENTBUS_FINDING_CONFIRMED_DUAL_PUBLISH` | M3 | ZCode | vuln-ops 同步器/webhook 事件消费上线并验收 | M3 末 |
 | `audit.eventbus.audit-completed-dual-publish` | 灰度（双写 evt.audit.completed，旁路吞异常） | `false` | 全局 | redis overlay `AUDIT_EVENTBUS_AUDIT_COMPLETED_DUAL_PUBLISH` | M2 | ZCode | finding-registry 消费 evt.audit.completed 上线并验收 | M3 末 |
 | `audit.eventbus.sca-completed-dual-publish` | 灰度（双写 evt.sca.completed，旁路吞异常；§6.4 平台代发口径） | `false` | 全局 | redis overlay `AUDIT_EVENTBUS_SCA_COMPLETED_DUAL_PUBLISH` | M4 前置 | ZCode | finding-registry 消费 evt.sca.completed 上线并验收 | M3 末 |
+| `audit.eventbus.artifact-stored-dual-publish` | 灰度（双写 evt.artifact.stored，旁路吞异常） | `false` | 全局 | redis overlay `AUDIT_EVENTBUS_ARTIFACT_STORED_DUAL_PUBLISH` | M1 | ZCode | scan-orchestrator 上传入口迁移完成、消费侧验收 | M1 末 |
 | `audit.eventbus.scan-routing-percent` | 灰度（按 projectId 确定性哈希百分比路由，单调放大不回收） | `100` | 按项目 0~100 | `AUDIT_EVENTBUS_SCAN_ROUTING_PERCENT` | M1 | ZCode | 灰度完成固化 100 后开关删除 | M2 前 |
 
 ## 2. 引擎外置与降级链（引擎分离方案，`analysis.*.worker.*`）

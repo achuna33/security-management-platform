@@ -41,6 +41,7 @@ public class ScanArtifactIngestService {
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ProjectConfigRepository projectConfigRepository;
     private final ScanPipelineService scanPipelineService;
+    private final ArtifactStoredDualPublisher artifactStoredDualPublisher;
 
     public ScanTaskCreateResult ingest(
             MultipartFile file,
@@ -77,6 +78,9 @@ public class ScanArtifactIngestService {
         }
 
         StoredArtifact artifact = storeArtifact(file, projectId, contentSha256);
+        // M1 事件链生产侧：制品入库完成双写 evt.artifact.stored（旁路，失败不影响主流程）
+        artifactStoredDualPublisher.publishIfEnabled(projectId, artifact.getUniqueFilename(),
+                artifact.getContentSha256(), artifact.getSize(), file.getOriginalFilename());
         bindArtifactToProject(projectId, artifact.getUniqueFilename());
 
         ScanTaskCreateRequest request = buildIngestRequest(

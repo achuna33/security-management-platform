@@ -213,6 +213,7 @@
 | 2026-09-08 | 待提交 | TODO-012 | M2 契约固化：ai-audit-v1 全量 schema（17）+ golden fixtures（23）+ 对拍测试 | `mvn -pl backend -am test -Dtest=AiAuditV1ContractConformanceTest` 2/2 绿（JDK8）；负向探针（删必填字段）构建失败、恢复后复绿 | Go 版编排按契约实现；批次六待 agent/ARS 解占 |
 | 2026-09-08 | 待提交 | TODO-012 | M3 契约固化：finding-registry-v1 schema（10）+ fixtures（11）+ 对拍测试 + FK 切断 diff 验收工具 | `mvn -pl backend -am test` 两套契约测试 5/5 绿（JDK8）；负向探针（非法枚举值）拦截成功；diff 脚本 5 场景自测通过 | M3 实施首批补辅助端点 fixtures；批次六待 agent/ARS 解占 |
 | 2026-09-08 | 待提交 | TODO-012 | feature-flags.md 开关台账（方案 §5.5）+ FeatureFlagsRegistryTest 覆盖校验 | 三套 contract 测试 7/7 绿（JDK8）；台账漏登 include-generated 被测试当场拦截（已补登） | 批次六待 agent/ARS 解占 |
+| 2026-09-09 | 待提交 | TODO-011 | evt.artifact.stored 生产侧双写：ArtifactStoredDualPublisher（scan 包，旁路吞异常）+ 接线 ScanArtifactIngestService.ingest 制品入库成功点 + 开关 `audit.eventbus.artifact-stored-dual-publish`（三处登记）；contracts/events 7 事件生产侧全部有源 | ArtifactStoredDualPublisherTest 7 例 + FeatureFlagsRegistryTest + ArchitectureBoundaryTest 全绿（JDK8）；compose redis overlay 渲染验证通过 | 批次六待 agent/ARS 解占；解除后立即启动 scan 主体迁移 |
 ```
 
 提交要求：

@@ -59,6 +59,12 @@ public class EventBusProperties {
     private boolean scaCompletedDualPublish = false;
 
     /**
+     * M1 事件链生产侧补全：CI 制品上传入库成功时双写 evt.artifact.stored（默认关）。
+     * 仅在 {@code enabled=true} 时有意义；发布为旁路，失败不影响制品入库主流程。
+     */
+    private boolean artifactStoredDualPublish = false;
+
+    /**
      * 扫描事件按项目灰度百分比（0~100，默认 100 全量）。仅在双写开关开启后生效；
      * 同一 projectId 确定性路由（见 ScanEventRoutingPolicy）。
      */
@@ -150,6 +156,14 @@ public class EventBusProperties {
 
     public void setScaCompletedDualPublish(boolean scaCompletedDualPublish) {
         this.scaCompletedDualPublish = scaCompletedDualPublish;
+    }
+
+    public boolean isArtifactStoredDualPublish() {
+        return artifactStoredDualPublish;
+    }
+
+    public void setArtifactStoredDualPublish(boolean artifactStoredDualPublish) {
+        this.artifactStoredDualPublish = artifactStoredDualPublish;
     }
 
     public int getScanRoutingPercent() {
