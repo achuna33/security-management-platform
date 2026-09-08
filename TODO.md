@@ -17,8 +17,8 @@
     - 不提交 `.env`、License、Dify volumes
     - 功能分支已推送到 origin
     - 对 `main` 开出 Pull Request
-  - 最新进度: 已对齐 origin/main，已提交 80cea4d，准备推送并开 PR
-  - 下一步: 推送分支并开 PR
+  - 最新进度: 分支已推送 origin/feature/ai-skill-engine-glm（3bde19f）
+  - 下一步: 开 PR 合入 main
 
 ## 待办
 
@@ -33,4 +33,4 @@
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-08 | 80cea4d | TODO-001 | 导入本地 AI 技能引擎、扫描进度与 GLM 报错展示 | 待推送后开 PR | 推送 `feature/ai-skill-engine-glm` |
+| 2026-09-08 | 3bde19f | TODO-001 | 导入本地 AI 技能引擎、扫描进度与 GLM 报错展示 | 已推送 feature 分支；未提交 .env / License / Dify volumes | 开 PR 合入 main |
