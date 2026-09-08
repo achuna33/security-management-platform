@@ -53,6 +53,12 @@ public class EventBusProperties {
     private boolean auditCompletedDualPublish = false;
 
     /**
+     * M4 决策前置件（§6.4 平台代发口径）：SBOM 发布时双写 evt.sca.completed（默认关）。
+     * 仅在 {@code enabled=true} 时有意义；发布为旁路，失败不影响 SBOM 主流程。
+     */
+    private boolean scaCompletedDualPublish = false;
+
+    /**
      * 扫描事件按项目灰度百分比（0~100，默认 100 全量）。仅在双写开关开启后生效；
      * 同一 projectId 确定性路由（见 ScanEventRoutingPolicy）。
      */
@@ -136,6 +142,14 @@ public class EventBusProperties {
 
     public void setAuditCompletedDualPublish(boolean auditCompletedDualPublish) {
         this.auditCompletedDualPublish = auditCompletedDualPublish;
+    }
+
+    public boolean isScaCompletedDualPublish() {
+        return scaCompletedDualPublish;
+    }
+
+    public void setScaCompletedDualPublish(boolean scaCompletedDualPublish) {
+        this.scaCompletedDualPublish = scaCompletedDualPublish;
     }
 
     public int getScanRoutingPercent() {

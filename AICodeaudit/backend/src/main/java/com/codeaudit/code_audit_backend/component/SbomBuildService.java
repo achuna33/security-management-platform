@@ -56,6 +56,7 @@ public class SbomBuildService {
     private final ProjectConfigRepository projectConfigRepository;
     private final SbomOnDemandComponentBackfill onDemandComponentBackfill;
     private final PlatformTransactionManager transactionManager;
+    private final ScaCompletedDualPublisher scaCompletedDualPublisher;
     private final ConcurrentMap<Long, Object> systemEnsureLocks =
             new ConcurrentHashMap<Long, Object>();
 
@@ -70,7 +71,8 @@ public class SbomBuildService {
             ProjectRepository projectRepository,
             ProjectConfigRepository projectConfigRepository,
             @Lazy SbomOnDemandComponentBackfill onDemandComponentBackfill,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            ScaCompletedDualPublisher scaCompletedDualPublisher) {
         this.properties = properties;
         this.auditTaskRepository = auditTaskRepository;
         this.projectComponentRepository = projectComponentRepository;
@@ -82,6 +84,7 @@ public class SbomBuildService {
         this.projectConfigRepository = projectConfigRepository;
         this.onDemandComponentBackfill = onDemandComponentBackfill;
         this.transactionManager = transactionManager;
+        this.scaCompletedDualPublisher = scaCompletedDualPublisher;
     }
 
     @Transactional
@@ -162,6 +165,7 @@ public class SbomBuildService {
         log.info("SBOM published projectId={} taskId={} documentId={} components={} vulnerabilities={}",
                 project.getId(), auditTaskId, published.getId(),
                 published.getComponentCount(), published.getVulnerabilityCount());
+        scaCompletedDualPublisher.publishIfEnabled(published, vulnerabilities);
         return published;
     }
 

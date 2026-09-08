@@ -27,6 +27,8 @@ services:
       AUDIT_EVENTBUS_FINDING_CONFIRMED_DUAL_PUBLISH: "true"
       # M2 生产侧事件链：AI 审计结论落库即双写 evt.audit.completed（见 AuditCompletedDualPublisher）
       AUDIT_EVENTBUS_AUDIT_COMPLETED_DUAL_PUBLISH: "true"
+      # M4 前置（§6.4 平台代发）：SBOM 发布即双写 evt.sca.completed（见 ScaCompletedDualPublisher）
+      AUDIT_EVENTBUS_SCA_COMPLETED_DUAL_PUBLISH: "true"
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"
 

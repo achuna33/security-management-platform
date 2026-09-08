@@ -70,6 +70,9 @@ class SbomBuildServiceTest {
     private PlatformTransactionManager transactionManager;
 
     @Mock
+    private ScaCompletedDualPublisher scaCompletedDualPublisher;
+
+    @Mock
     private TransactionStatus transactionStatus;
 
     private SbomBuildService service;
@@ -87,7 +90,8 @@ class SbomBuildServiceTest {
                 projectRepository,
                 projectConfigRepository,
                 onDemandComponentBackfill,
-                transactionManager);
+                transactionManager,
+                scaCompletedDualPublisher);
     }
 
     @Test
