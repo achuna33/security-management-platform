@@ -37,6 +37,11 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-neo4j</artifactId>
 		</dependency>
+		<!-- 扫描域 JPA 实体与仓库(M1 批次三起) -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-jpa</artifactId>
+		</dependency>
 		<!-- MethodCallGraphGenerator 字节码调用图解析 -->
 		<dependency>
 			<groupId>org.ow2.asm</groupId>
