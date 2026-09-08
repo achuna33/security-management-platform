@@ -127,6 +127,49 @@ public class RedisStreamEventBus {
         return envelopes;
     }
 
+    /**
+     * 以 XREADGROUP 拉取一批事件并保留 Stream 记录 ID（供 ACK）；无消息返回空列表。
+     *
+     * <p>BLOCK/非阻塞语义同 {@link #poll}；M1 消费端（EventListenerContainer）使用本方法。
+     */
+    public List<ReceivedEvent> pollWithIds(String stream, String consumerName) {
+        StreamReadOptions options = StreamReadOptions.empty().count(properties.getPollMaxCount());
+        if (properties.getPollTimeoutMillis() > 0) {
+            options = options.block(Duration.ofMillis(properties.getPollTimeoutMillis()));
+        }
+        List<MapRecord<String, Object, Object>> records = redisTemplate.opsForStream().read(
+                Consumer.from(properties.getConsumerGroup(), consumerName),
+                options,
+                StreamOffset.create(stream, ReadOffset.lastConsumed()));
+        if (records == null || records.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<ReceivedEvent> received = new ArrayList<ReceivedEvent>(records.size());
+        for (MapRecord<String, Object, Object> record : records) {
+            received.add(new ReceivedEvent(record.getId().getValue(), parseEnvelope(record)));
+        }
+        return received;
+    }
+
+    /** 一条已拉取的事件：Stream 记录 ID（ACK 回执）+ 解析校验后的信封。 */
+    public static final class ReceivedEvent {
+        private final String recordId;
+        private final EventEnvelope envelope;
+
+        public ReceivedEvent(String recordId, EventEnvelope envelope) {
+            this.recordId = recordId;
+            this.envelope = envelope;
+        }
+
+        public String getRecordId() {
+            return recordId;
+        }
+
+        public EventEnvelope getEnvelope() {
+            return envelope;
+        }
+    }
+
     /** ACK 单条消息（处理成功后调用；失败不 ACK 由 pending 重投）。 */
     public void acknowledge(String stream, String messageId) {
         redisTemplate.opsForStream().acknowledge(stream, properties.getConsumerGroup(), messageId);
