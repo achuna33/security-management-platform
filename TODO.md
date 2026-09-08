@@ -130,7 +130,7 @@
   - [~] 事件入口灰度（推进中）：**生产侧事件链 + 按项目灰度路由已就绪**——evt.scan.requested/evt.scan.completed 双写 + `ScanEventRoutingPolicy`（确定性哈希按 projectId 百分比路由，`audit.eventbus.scan-routing-percent` 0~100 默认 100，单调放大不回收已灰度项目，5 个单测验证边界/确定性/分布/单调性）；消费切换与 fallback 开关依赖 scan-orchestrator 独立进程上线。**M2 第一步（契约固化）已完成**：`contracts/ai-audit-v1/` 17 schema + 23 golden fixtures——jobs 创建/状态/取消、readiness、ensure、supplement-methods 请求/响应、test-dify 共 8 个 REST schema，stream-chat 与 hit-defects 两条 SSE 链路的真实 wire 事件名（message/complete/error + start/stats/processing/message/ai_audit_saved/skipped/failed/audit_done）共 9 个 SSE schema；`AiAuditV1ContractConformanceTest` 对拍（fixture↔schema 双向配对 + required/const/enum + SSE 包装校验，负向探针验证可拦截漂移，JDK8 下 2/2 绿）；api.md §2 已按逆向结果把骨架版的语义类别描述修订为真实事件名。剩余：prompt/heartbeat 帧独立固化、Go 侧跨语言对拍、辅助端点 schema（M2 实施首批）；**M3 第一步（契约固化）已完成**：`contracts/finding-registry-v1/` 10 schema + 11 golden fixtures——finding-dto(33 字段 + FindingStatus 七值/FindingSeverity 四值枚举)、分页列表、单条/批量状态流转、评论、证据(数组根)、gate-evaluate 请求(GatePolicyConfig 全策略面)/响应(passed/blocked 双 fixture)；**拆分前后 finding 明细 diff 对拍工具已交付**（`tools/export-findings.sql` + `finding_diff_check.py`：fingerprint 自然键全字段严格比对、白名单逐条归因、过期白名单判 FAIL,5 场景自测通过）；`FindingRegistryV1ContractConformanceTest` 对拍（负向探针验证可拦截非法枚举值,JDK8 下 3/3 绿）。剩余：辅助端点独立 fixtures、evt.finding.confirmed 生产侧对拍（M3 实施首批）
   - [~] JAVA_DEEP 默认外置（引擎分离方案 P2）：**"配置翻转"步骤已就绪**（`docker-compose.java-deep.yml` overlay 叠加即启用 :18083 外置 + 既有 compat 降级链）；完整验收（remote 占比 ≥95%、对拍零差异）需真实扫描流量观测后方可勾选
   - [ ] scan-orchestrator 2 副本 + 租约回收验证（杀副本任务不丢）
-- 最近进展：2026-09-08 M1 第一步与物理拆分批次一完成。重要更正：并行未提交修改与 M1 平移目标的实际交集仅 2 个文件（`analysis/AnalysisRunService.java`、`WorkerContractConformanceTest.java`），neo4j/scan/audit(除 ai) 全部干净——无需整体等待合入即可分批平移；批次一（依赖闭包最小的图数据层叶子）已验证该路径。2026-09-08 晚：M2 契约固化完成（ai-audit-v1 全量 schema/fixtures/对拍测试），Go 实现可直接按契约开工；M3 契约固化完成（finding-registry-v1 全量 schema/fixtures/对拍测试 + FK 切断 diff 验收工具）；批次六仍待 agent/ARS 解占。
+- 最近进展：2026-09-08 M1 第一步与物理拆分批次一完成。重要更正：并行未提交修改与 M1 平移目标的实际交集仅 2 个文件（`analysis/AnalysisRunService.java`、`WorkerContractConformanceTest.java`），neo4j/scan/audit(除 ai) 全部干净——无需整体等待合入即可分批平移；批次一（依赖闭包最小的图数据层叶子）已验证该路径。2026-09-08 晚：M2 契约固化完成（ai-audit-v1 全量 schema/fixtures/对拍测试），Go 实现可直接按契约开工；M3 契约固化完成（finding-registry-v1 全量 schema/fixtures/对拍测试 + FK 切断 diff 验收工具）；`contracts/feature-flags.md` 开关台账建立（方案 §5.5，登记 eventbus×4/引擎 worker×6/AI 编排×5/codeql×1 共 16 项开关，`FeatureFlagsRegistryTest` 反射校验 @ConfigurationProperties 布尔字段全覆盖，新增未登记开关 CI 拦截）；批次六仍待 agent/ARS 解占。
 
 ## 待办
 
@@ -212,6 +212,7 @@
 | 2026-09-08 | 51e557e | TODO-009 | 报错文案改为技能引擎通用，不绑定 GLM | 已推送同分支 | 合并当前开发分支 |
 | 2026-09-08 | 待提交 | TODO-012 | M2 契约固化：ai-audit-v1 全量 schema（17）+ golden fixtures（23）+ 对拍测试 | `mvn -pl backend -am test -Dtest=AiAuditV1ContractConformanceTest` 2/2 绿（JDK8）；负向探针（删必填字段）构建失败、恢复后复绿 | Go 版编排按契约实现；批次六待 agent/ARS 解占 |
 | 2026-09-08 | 待提交 | TODO-012 | M3 契约固化：finding-registry-v1 schema（10）+ fixtures（11）+ 对拍测试 + FK 切断 diff 验收工具 | `mvn -pl backend -am test` 两套契约测试 5/5 绿（JDK8）；负向探针（非法枚举值）拦截成功；diff 脚本 5 场景自测通过 | M3 实施首批补辅助端点 fixtures；批次六待 agent/ARS 解占 |
+| 2026-09-08 | 待提交 | TODO-012 | feature-flags.md 开关台账（方案 §5.5）+ FeatureFlagsRegistryTest 覆盖校验 | 三套 contract 测试 7/7 绿（JDK8）；台账漏登 include-generated 被测试当场拦截（已补登） | 批次六待 agent/ARS 解占 |
 ```
 
 提交要求：

@@ -1,0 +1,54 @@
+# feature-flags.md — 灰度/降级/路由开关台账（微服务改造方案 §5.5）
+
+> 治理规则：
+> 1. **所有部署态开关（灰度/降级/路由）必须先登记本表再合入代码**；`FeatureFlagsRegistryTest` 会校验
+>    已知 `@ConfigurationProperties` 类的全部布尔字段与本清单中的既有 `@Value` 开关均被覆盖，未登记 CI 拦截。
+> 2. 每项写明：类型、默认值、灰度范围、配置入口、负责人、引入里程碑、**退役条件与最晚收敛里程碑**。
+> 3. "fallback 路径长期保留"（方案 §0 硬约束）指运行时**兼容能力**保留；开关**配置项**本身须在稳定后
+>    收敛（转默认开启/删除），避免开关无限增殖。
+> 4. 项目级业务配置（如 `ai_audit_confidence_threshold`）属数据库项目设置，不在本台账治理范围（见文末边界说明）。
+
+## 1. 事件总线与扫描事件灰度（M0/M1，`audit.eventbus.*`，EventBusProperties）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `audit.eventbus.enabled` | 灰度（事件总线总开关） | `false` | 全局 | `AUDIT_EVENTBUS_ENABLED`；docker-compose.redis.yml overlay 开启 | M0 | ZCode | scan-orchestrator 事件入口全量且稳定一个观察期（≥2 周）后转默认 `true` | M3 |
+| `audit.eventbus.scan-requested-dual-publish` | 灰度（双写 evt.scan.requested，旁路吞异常） | `false` | 全局 + 按项目（配合 routing-percent） | redis overlay `AUDIT_EVENTBUS_SCAN_DUAL_PUBLISH` | M1 | ZCode | scan-orchestrator 消费侧上线、旧入口切流完成 | M1 末 |
+| `audit.eventbus.scan-completed-dual-publish` | 灰度（双写 evt.scan.completed） | `false` | 同上 | redis overlay `AUDIT_EVENTBUS_SCAN_COMPLETED_DUAL_PUBLISH` | M1 | ZCode | finding-registry 消费接入并验收 | M3 末 |
+| `audit.eventbus.scan-routing-percent` | 灰度（按 projectId 确定性哈希百分比路由，单调放大不回收） | `100` | 按项目 0~100 | `AUDIT_EVENTBUS_SCAN_ROUTING_PERCENT` | M1 | ZCode | 灰度完成固化 100 后开关删除 | M2 前 |
+
+## 2. 引擎外置与降级链（引擎分离方案，`analysis.*.worker.*`）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `analysis.java-deep.worker.enabled` | 路由（JVM 内 compat ↔ 外置 worker :18083） | `false` | 全局 | `JAVA_DEEP_WORKER_ENABLED`；docker-compose.java-deep.yml overlay 开启 | 引擎分离 P2 / M1 | ZCode | remote 占比 ≥95% 且对拍零差异经真实流量观测后转默认 `true` | M1 末 |
+| `analysis.java-deep.worker.fallback-to-compat` | 降级链（worker 失败回落 JVM 内并标注 degradedReason） | `true` | 全局 | properties | 引擎分离 P1 | ZCode | **长期保留**（方案 §0 硬约束），仅收敛配置项写法 | 长期 |
+| `analysis.go-deep.worker.enabled` | 路由（外置 go-analysis-worker :18085） | `false`（生产默认外置，见现状盘点 §1.1） | 全局 | properties/ENV | 引擎分离既有 | ZCode | 同 java-deep 口径 | M1 末 |
+| `analysis.go-deep.worker.fallback-to-detector` | 降级链（回落内置 detector） | `true` | 全局 | properties | 引擎分离既有 | ZCode | **长期保留** | 长期 |
+| `analysis.go-deep.worker.include-tests` | 行为开关（扫描是否含测试目录，非灰度） | `false` | 全局 | properties | 既有 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
+| `analysis.go-deep.worker.include-generated` | 行为开关（扫描是否含生成代码，非灰度） | `false` | 全局 | properties | 既有 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
+| `analysis.php.worker.enabled` | 路由（PHP CLI 子进程） | `false` | 全局 | properties | 既有 | ZCode | PHP 引擎 worker-v1 化后并入统一开关 | M4 评估 |
+
+## 3. AI 审计编排（M2，`ai.audit.*`）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `ai.audit.skill-mode` | 路由（审计执行模式 `DIFY`/`SKILL`） | `DIFY` | 全局 + 按项目（见下行） | properties | 技能引擎分离方案 | ZCode | 与 `ai.audit.orchestrator` 合并为单一编排开关 | M2 末 |
+| `ai.audit.skill-mode-gray-project-ids` | 灰度（DIFY 全局下按项目走 SKILL） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行合并 | M2 末 |
+| `ai.audit.orchestrator` | 路由（编排归属 `JAVA`/`GO`，与 DIFY\|SKILL 正交） | `JAVA` | 按项目 | properties（契约已固化：contracts/ai-audit-v1 §4） | M2（实现随拆分落地） | ZCode | Go 编排全量且对拍达标后退役，Go 转默认 | M3 |
+| `ai.audit.supplement-in-dify` | 灰度（旁路补码回调链路） | `false` | 全局 + 按项目（见下行） | properties | 既有（补码闭环） | ZCode | M2 回调 URL 统一指向 ai-audit-service 后评估收敛 | M2 末 |
+| `ai.audit.supplement-in-dify-project-ids` | 灰度（按项目开启旁路补码） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
+
+## 4. 执行形态（M0，`codeql.runner.*`）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `codeql.runner.mode` | 执行形态（`docker`→`local`，docker.sock 移除配套；docker→local 自动回退保留） | `docker`（基础文件）/ `local`（codeql overlay） | 全局 | `CODEQL_RUNNER_MODE`；docker-compose.codeql.yml overlay | M0 遗留收口 | ZCode | codeql-runner 改造为 worker-v1 领任务（引擎分离 P3）后收敛单一路径 | M1/P3 |
+
+## 5. 边界说明（不属于本台账）
+
+- **项目级业务配置**（存数据库项目设置，由 platform-core 管理）：`ai_audit_confidence_threshold`（TODO-008）、
+  批量模板等——走项目配置变更审计，不走部署开关治理。
+- **纯调参配置**（超时、线程池、TTL，如 `pollTimeoutMillis`、`dedupTtlSeconds`、`ai.audit.supplement-token-ttl-seconds`）：
+  非开关，不登记；改动走正常代码评审。
+- **worker 连接参数**（endpoint/apiKey/authHeaderName）：属凭据/寻址，按 TODO-003 凭据治理，不登记。
