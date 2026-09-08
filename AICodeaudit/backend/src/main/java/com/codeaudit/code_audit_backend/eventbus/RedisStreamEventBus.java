@@ -184,8 +184,16 @@ public class RedisStreamEventBus {
         return Boolean.TRUE.equals(first);
     }
 
+    /** 释放去重键：handler 失败时回滚占位，使 pending 重投/租约接管后可真正重试。 */
+    public void releaseDedup(String eventId) {
+        redisTemplate.delete(DEDUP_KEY_PREFIX + eventId);
+    }
+
     /**
-     * 分发一条事件：去重 → 按事件类型找 handler → 执行。
+     * 分发一条事件：去重占位 → 按事件类型找 handler → 执行。
+     *
+     * <p>handler 抛异常时释放去重占位再向上抛出——否则占位键会让重投消息被判为
+     * "重复事件"直接 ACK，失败消息永远等不到真正重试（M1 租约回收配套修复）。
      *
      * @return true = 已分发给 handler；false = 重复事件或无注册 handler（调用方仍应 ACK）。
      */
@@ -199,8 +207,54 @@ public class RedisStreamEventBus {
             log.warn("no handler registered for event type: {}", envelope.getEventType());
             return false;
         }
-        handler.handle(envelope);
+        try {
+            handler.handle(envelope);
+        } catch (Exception ex) {
+            releaseDedup(envelope.getEventId());
+            throw ex;
+        }
         return true;
+    }
+
+    /**
+     * 租约回收（M1，2 副本安全）：扫描本组 pending 中空闲 ≥ {@code minIdleMillis}
+     * 的消息并 XCLAIM 接管到 {@code consumerName} 名下返回，由调用方按正常流程
+     * dispatch + ACK。接管范围含本消费者自身的滞留 pending——单副本场景下
+     * handler 瞬时失败的消息也依赖该路径重试（重试节奏 = 租约时长）。
+     *
+     * <p>spring-data-redis 2.7 无 XAUTOCLAIM 封装，等价实现为 XPENDING（范围查）
+     * + XCLAIM；{@code maxCount} 限制单次接管量，避免长尾积压阻塞消费循环。
+     */
+    public List<ReceivedEvent> claimIdle(String stream, String consumerName, long minIdleMillis, int maxCount) {
+        org.springframework.data.redis.connection.stream.PendingMessages pending = redisTemplate.opsForStream()
+                .pending(stream, properties.getConsumerGroup(),
+                        org.springframework.data.domain.Range.unbounded(), maxCount);
+        if (pending == null || pending.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<org.springframework.data.redis.connection.stream.RecordId> staleIds =
+                new ArrayList<org.springframework.data.redis.connection.stream.RecordId>();
+        for (org.springframework.data.redis.connection.stream.PendingMessage message : pending) {
+            if (message.getElapsedTimeSinceLastDelivery().toMillis() >= minIdleMillis) {
+                staleIds.add(message.getId());
+            }
+        }
+        if (staleIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<MapRecord<String, Object, Object>> claimed = redisTemplate.opsForStream().claim(stream,
+                properties.getConsumerGroup(), consumerName, Duration.ofMillis(minIdleMillis),
+                staleIds.toArray(new org.springframework.data.redis.connection.stream.RecordId[0]));
+        if (claimed == null || claimed.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<ReceivedEvent> received = new ArrayList<ReceivedEvent>(claimed.size());
+        for (MapRecord<String, Object, Object> record : claimed) {
+            received.add(new ReceivedEvent(record.getId().getValue(), parseEnvelope(record)));
+        }
+        log.info("lease recovery claimed {} pending message(s) on stream {} to consumer {}",
+                received.size(), stream, consumerName);
+        return received;
     }
 
     /** 从 Stream 记录解析并校验信封。 */

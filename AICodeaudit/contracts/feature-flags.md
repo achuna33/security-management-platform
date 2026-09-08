@@ -53,6 +53,6 @@
 
 - **项目级业务配置**（存数据库项目设置，由 platform-core 管理）：`ai_audit_confidence_threshold`（TODO-008）、
   批量模板等——走项目配置变更审计，不走部署开关治理。
-- **纯调参配置**（超时、线程池、TTL，如 `pollTimeoutMillis`、`dedupTtlSeconds`、`ai.audit.supplement-token-ttl-seconds`）：
+- **纯调参配置**（超时、线程池、TTL，如 `pollTimeoutMillis`、`dedupTtlSeconds`、`leaseMillis`、`leaseRecoveryIntervalMillis`、`ai.audit.supplement-token-ttl-seconds`）：
   非开关，不登记；改动走正常代码评审。
 - **worker 连接参数**（endpoint/apiKey/authHeaderName）：属凭据/寻址，按 TODO-003 凭据治理，不登记。

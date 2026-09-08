@@ -30,6 +30,18 @@ public class EventBusProperties {
     private long dedupTtlSeconds = 7L * 24 * 3600;
 
     /**
+     * 租约回收：pending 消息空闲超过该时长（毫秒）才可被其他消费者 XCLAIM 接管（默认 60s）。
+     * 调参项，非灰度开关（feature-flags.md §5 边界）。
+     */
+    private long leaseMillis = 60_000L;
+
+    /**
+     * 租约回收扫描节奏（毫秒）：消费循环每隔该时长做一次 XPENDING+XCLAIM 接管扫描（默认 15s）。
+     * 调参项，非灰度开关（feature-flags.md §5 边界）。
+     */
+    private long leaseRecoveryIntervalMillis = 15_000L;
+
+    /**
      * M1 事件入口灰度：扫描任务受理时双写 evt.scan.requested（默认关）。
      * 仅在 {@code enabled=true}（事件总线存在）时有意义；发布为旁路，失败不影响主流程。
      */
@@ -116,6 +128,22 @@ public class EventBusProperties {
 
     public void setDedupTtlSeconds(long dedupTtlSeconds) {
         this.dedupTtlSeconds = dedupTtlSeconds;
+    }
+
+    public long getLeaseMillis() {
+        return leaseMillis;
+    }
+
+    public void setLeaseMillis(long leaseMillis) {
+        this.leaseMillis = leaseMillis;
+    }
+
+    public long getLeaseRecoveryIntervalMillis() {
+        return leaseRecoveryIntervalMillis;
+    }
+
+    public void setLeaseRecoveryIntervalMillis(long leaseRecoveryIntervalMillis) {
+        this.leaseRecoveryIntervalMillis = leaseRecoveryIntervalMillis;
     }
 
     public boolean isScanRequestedDualPublish() {

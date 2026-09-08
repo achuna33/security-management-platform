@@ -83,7 +83,11 @@ class EventListenerContainerIT {
     }
 
     private void startContainerWith(EventConsumerHandler handler) {
-        properties = new EventBusProperties();
+        startContainerWith(handler, new EventBusProperties());
+    }
+
+    private void startContainerWith(EventConsumerHandler handler, EventBusProperties base) {
+        properties = base;
         properties.setEnabled(true);
         properties.setProducer("it-container");
         properties.setConsumerGroup("it-listener-" + System.nanoTime());
@@ -166,11 +170,39 @@ class EventListenerContainerIT {
         await("1 failed dispatch", 10_000L,
                 () -> container.getFailedByStream()
                         .getOrDefault(AuditEvents.SCAN_COMPLETED, new AtomicInteger()).get() >= 1);
-        // 不 ACK：消息留在 pending，等待 XAUTOCLAIM 租约回收（随 2 副本验证交付）
+        // 不 ACK：消息留在 pending，等待租约回收（默认租约 60s，本用例不触发）
         assertEquals(1L, pendingOf(AuditEvents.SCAN_COMPLETED),
                 "failed message must stay pending (no ACK)");
-        // ">" 只投新消息：无租约回收时不会原地重投，失败计数保持 1
+        // ">" 只投新消息：租约未到期前不会重投，失败计数保持 1
         Thread.sleep(700L);
-        assertEquals(1, attempts.get(), "pending message must not be redelivered by plain poll");
+        assertEquals(1, attempts.get(), "pending message must not be redelivered before lease expires");
+    }
+
+    @Test
+    void leaseRecoveryShouldRetryStalePendingAndAck() throws Exception {
+        // 短租约 + 快扫描：handler 首次失败、接管重投后成功
+        EventBusProperties tuned = new EventBusProperties();
+        tuned.setLeaseMillis(400L);
+        tuned.setLeaseRecoveryIntervalMillis(200L);
+        AtomicInteger attempts = new AtomicInteger();
+        startContainerWith(envelope -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("transient-it-boom");
+            }
+        }, tuned);
+
+        eventBus.publish(AuditEvents.SCAN_COMPLETED, payload(401L), "401");
+
+        // 首次失败计入 failedByStream，去重占位被释放（dispatch 修复点）
+        await("first attempt failed", 10_000L,
+                () -> container.getFailedByStream()
+                        .getOrDefault(AuditEvents.SCAN_COMPLETED, new AtomicInteger()).get() >= 1);
+        // 租约到期后接管重投成功：dispatch 成功 + ACK + pending 清零
+        await("lease recovery redelivers and succeeds", 15_000L,
+                () -> container.getDispatchedTotal() >= 1);
+        await("pending drained after recovery", 5_000L,
+                () -> pendingOf(AuditEvents.SCAN_COMPLETED) == 0L);
+        assertTrue(container.getRecoveredTotal() >= 1, "recovery claim should be counted");
+        assertTrue(attempts.get() >= 2, "handler must be retried after lease recovery");
     }
 }

@@ -27,8 +27,10 @@ import com.codeaudit.common.event.EventEnvelope;
  * <p>语义（对齐 RedisStreamEventBus javadoc 与总体设计方案 §5.7）：
  * <ul>
  *   <li>处理成功（含重复事件/无 handler 的跳过）→ ACK；</li>
- *   <li>handler 抛异常 → 不 ACK，消息留在 pending 由重投/租约回收兜底
- *       （2 副本 XAUTOCLAIM 回收随 M1 副本验证一并交付）；</li>
+ *   <li>handler 抛异常 → 不 ACK，消息留在 pending 由租约回收兜底重试；</li>
+ *   <li>租约回收：每 {@code leaseRecoveryIntervalMillis} 扫描本组 pending，
+ *       空闲超过 {@code leaseMillis} 的消息 XCLAIM 接管后按正常流程重试
+ *       （含本消费者滞留消息；2 副本场景即接管死亡副本的消息）；</li>
  *   <li>轮询异常（如 Redis 断连）→ 退避 1s 后重试，容器不退出；</li>
  *   <li>空批次退避 200ms，避免空转（BLOCK 语义待 Lettuce 阻塞读验证后启用）。</li>
  * </ul>
@@ -51,6 +53,7 @@ public class EventListenerContainer implements SmartLifecycle {
     private final ObjectProvider<EventSubscription> subscriptionProvider;
 
     private final AtomicInteger dispatchedTotal = new AtomicInteger();
+    private final AtomicInteger recoveredTotal = new AtomicInteger();
     private final ConcurrentHashMap<String, AtomicInteger> failedByStream =
             new ConcurrentHashMap<String, AtomicInteger>();
     private volatile ExecutorService executor;
@@ -100,7 +103,24 @@ public class EventListenerContainer implements SmartLifecycle {
         String stream = subscription.getStream();
         Map<String, EventConsumerHandler> handlers =
                 Collections.singletonMap(stream, subscription.getHandler());
+        long lastRecoveryAt = System.currentTimeMillis();
         while (running) {
+            // 租约回收：到节奏后扫描 pending 并接管空闲超租约的消息重试
+            long now = System.currentTimeMillis();
+            if (now - lastRecoveryAt >= properties.getLeaseRecoveryIntervalMillis()) {
+                lastRecoveryAt = now;
+                try {
+                    List<RedisStreamEventBus.ReceivedEvent> claimed = eventBus.claimIdle(
+                            stream, consumerName, properties.getLeaseMillis(), properties.getPollMaxCount());
+                    if (!claimed.isEmpty()) {
+                        recoveredTotal.addAndGet(claimed.size());
+                        processBatch(eventBus, stream, handlers, claimed);
+                    }
+                } catch (Exception ex) {
+                    log.warn("lease recovery failed (retry next cycle): stream={} err={}",
+                            stream, ex.getMessage());
+                }
+            }
             List<RedisStreamEventBus.ReceivedEvent> batch;
             try {
                 batch = eventBus.pollWithIds(stream, consumerName);
@@ -114,25 +134,38 @@ public class EventListenerContainer implements SmartLifecycle {
                 sleep(IDLE_BACKOFF_MILLIS);
                 continue;
             }
-            for (RedisStreamEventBus.ReceivedEvent event : batch) {
-                if (!running) {
-                    return; // 未 ACK 的剩余批次留 pending 重投
-                }
-                EventEnvelope envelope = event.getEnvelope();
-                try {
-                    boolean dispatched = eventBus.dispatch(envelope, handlers);
-                    eventBus.acknowledge(stream, event.getRecordId());
-                    if (dispatched) {
-                        dispatchedTotal.incrementAndGet();
-                    }
-                } catch (Exception ex) {
-                    failedByStream.computeIfAbsent(stream, k -> new AtomicInteger()).incrementAndGet();
-                    log.warn("event dispatch failed (left pending for redelivery): stream={} eventId={} err={}",
-                            stream, envelope.getEventId(), ex.getMessage());
-                    // 不 ACK：pending 重投；继续处理同批后续消息
-                }
+            if (processBatch(eventBus, stream, handlers, batch)) {
+                return;
             }
         }
+    }
+
+    /**
+     * 处理一批消息（正常轮询批次或租约接管批次同语义）。
+     *
+     * @return true = stop 置位提前退出（未 ACK 的剩余批次留 pending 由租约回收接管）
+     */
+    private boolean processBatch(RedisStreamEventBus eventBus, String stream,
+            Map<String, EventConsumerHandler> handlers, List<RedisStreamEventBus.ReceivedEvent> batch) {
+        for (RedisStreamEventBus.ReceivedEvent event : batch) {
+            if (!running) {
+                return true; // 未 ACK 的剩余批次留 pending 由租约回收接管
+            }
+            EventEnvelope envelope = event.getEnvelope();
+            try {
+                boolean dispatched = eventBus.dispatch(envelope, handlers);
+                eventBus.acknowledge(stream, event.getRecordId());
+                if (dispatched) {
+                    dispatchedTotal.incrementAndGet();
+                }
+            } catch (Exception ex) {
+                failedByStream.computeIfAbsent(stream, k -> new AtomicInteger()).incrementAndGet();
+                log.warn("event dispatch failed (left pending for lease recovery): stream={} eventId={} err={}",
+                        stream, envelope.getEventId(), ex.getMessage());
+                // 不 ACK：pending 由租约回收重试；继续处理同批后续消息
+            }
+        }
+        return false;
     }
 
     /** 消费者名：组 + 实例标识（主机名-PID），副本间互不相同。 */
@@ -166,8 +199,8 @@ public class EventListenerContainer implements SmartLifecycle {
                 Thread.currentThread().interrupt();
             }
         }
-        log.info("event listener container stopped: dispatchedTotal={} failedByStream={}",
-                dispatchedTotal.get(), failedByStream);
+        log.info("event listener container stopped: dispatchedTotal={} recoveredTotal={} failedByStream={}",
+                dispatchedTotal.get(), recoveredTotal.get(), failedByStream);
     }
 
     @Override
@@ -189,6 +222,11 @@ public class EventListenerContainer implements SmartLifecycle {
     /** 可观测：累计成功分发数（供 actuator 指标/对账使用）。 */
     public int getDispatchedTotal() {
         return dispatchedTotal.get();
+    }
+
+    /** 可观测：租约回收累计接管消息数。 */
+    public int getRecoveredTotal() {
+        return recoveredTotal.get();
     }
 
     /** 可观测：按流统计的分发失败数（失败消息留 pending 重投）。 */

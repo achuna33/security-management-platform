@@ -144,4 +144,28 @@ class RedisStreamEventBusTest {
 
         assertFalse(eventBus.dispatch(envelope, Collections.<String, EventConsumerHandler>emptyMap()));
     }
+
+    @Test
+    void dispatchShouldReleaseDedupWhenHandlerFailsSoRetryCanReacquire() throws Exception {
+        // 首次占位成功、handler 失败；释放后第二次占位再次成功、handler 成功
+        when(valueOperations.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+                .thenReturn(true)
+                .thenReturn(true);
+        final AtomicInteger attempts = new AtomicInteger();
+        Map<String, EventConsumerHandler> handlers = Collections.singletonMap(AuditEvents.FINDING_CONFIRMED,
+                (EventConsumerHandler) envelope -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        throw new IllegalStateException("transient");
+                    }
+                });
+        EventEnvelope envelope = EventEnvelope.of(AuditEvents.FINDING_CONFIRMED, "finding-registry", "f-2", null, null);
+
+        // 第一次：handler 抛异常 → 去重占位被释放、异常向上抛
+        assertThrows(IllegalStateException.class, () -> eventBus.dispatch(envelope, handlers));
+        verify(redisTemplate).delete("evt:dedup:" + envelope.getEventId());
+
+        // 第二次（租约接管重投）：去重键已释放，可重新占位并执行成功
+        assertTrue(eventBus.dispatch(envelope, handlers));
+        assertEquals(2, attempts.get(), "重投应真正重试 handler");
+    }
 }

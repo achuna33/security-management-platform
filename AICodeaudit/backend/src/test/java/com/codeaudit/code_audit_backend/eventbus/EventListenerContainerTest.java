@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -172,6 +174,55 @@ class EventListenerContainerTest {
         assertTrue(dupAck.await(5, TimeUnit.SECONDS), "重复/无 handler 事件也应 ACK");
         container.stop();
         assertEquals(0, container.getDispatchedTotal());
+    }
+
+    @Test
+    void shouldRecoverStalePendingViaLeaseClaim() throws Exception {
+        // 租约回收节奏置 0：每个循环都做一次接管扫描
+        properties.setLeaseRecoveryIntervalMillis(0L);
+        when(eventBusProvider.getIfAvailable()).thenReturn(eventBus);
+        when(subscriptionProvider.stream()).thenReturn(Stream.of(subscription()));
+        when(eventBus.pollWithIds(eq(STREAM), anyString())).thenReturn(Collections.emptyList());
+        java.util.concurrent.atomic.AtomicBoolean firstClaim = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(eventBus.claimIdle(eq(STREAM), anyString(), anyLong(), anyInt())).thenAnswer(inv -> {
+            // 首轮接管到一条滞留消息，其后无滞留
+            if (firstClaim.compareAndSet(true, false)) {
+                return Collections.singletonList(receivedEvent("9-9"));
+            }
+            return Collections.emptyList();
+        });
+        when(eventBus.dispatch(any(EventEnvelope.class), anyMap())).thenReturn(true);
+        CountDownLatch recoveredAck = new CountDownLatch(1);
+        doAnswer(inv -> {
+            recoveredAck.countDown();
+            return null;
+        }).when(eventBus).acknowledge(eq(STREAM), eq("9-9"));
+
+        container.start();
+        assertTrue(recoveredAck.await(5, TimeUnit.SECONDS), "接管的消息应在 5s 内被处理并 ACK");
+        container.stop();
+
+        assertEquals(1, container.getRecoveredTotal(), "接管量应计入 recoveredTotal");
+        assertEquals(1, container.getDispatchedTotal(), "接管消息按正常流程分发");
+    }
+
+    @Test
+    void leaseRecoveryFailureShouldNotBreakConsumeLoop() throws Exception {
+        properties.setLeaseRecoveryIntervalMillis(0L);
+        when(eventBusProvider.getIfAvailable()).thenReturn(eventBus);
+        when(subscriptionProvider.stream()).thenReturn(Stream.of(subscription()));
+        when(eventBus.claimIdle(eq(STREAM), anyString(), anyLong(), anyInt()))
+                .thenThrow(new IllegalStateException("redis flaky"));
+        CountDownLatch polled = new CountDownLatch(3);
+        doAnswer(inv -> {
+            polled.countDown();
+            return Collections.emptyList();
+        }).when(eventBus).pollWithIds(eq(STREAM), anyString());
+
+        container.start();
+        assertTrue(polled.await(5, TimeUnit.SECONDS), "接管扫描异常不应中断正常轮询");
+        container.stop();
+        assertTrue(container.getFailedByStream().isEmpty(), "接管扫描异常不计入分发失败");
     }
 
     @Test
