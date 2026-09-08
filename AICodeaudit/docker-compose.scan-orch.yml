@@ -1,0 +1,60 @@
+# scan-orchestrator 服务叠加层（微服务改造 M1，docs/微服务改造总体设计方案.md §7 M1 / §6.1）
+#
+# 状态：准备件——尚不可启动！scan-orchestrator 的可启动镜像
+# （backend-scan-orch 的 Spring Boot 启动器 + Dockerfile，JDK17/SB3）
+# 随物理拆分批次六交付后才可启用本文件。
+#
+# 用法（届时）：
+#   docker compose -f docker-compose.yml -f docker-compose.redis.yml \
+#       -f docker-compose.scan-orch.yml up -d
+#
+# 切流动作（与回滚互逆，方案 §7 M1 回滚方式）：
+#   1. 本服务健康后，nginx default.conf / default.integrated.conf 的
+#      /api/scan/ location 由 backend:8082 改指 scan-orchestrator:8082 并 reload；
+#   2. evt.scan.requested 消费由本服务独占（消费组 scan-orch），
+#      backend 侧双写开关保持开启至灰度完成；
+#   3. 回滚 = nginx 指回 backend + 暂停本服务消费 + replicate-scan-back.sql 回灌。
+services:
+  scan-orchestrator:
+    image: aicodeaudit/scan-orchestrator:dev # 批次六交付 Dockerfile 后改 build: { context: ., dockerfile: backend-scan-orch/Dockerfile }
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      neo4j: # §5.2-6：Neo4j 读写由本服务独占
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      JAVA_OPTS: ${JAVA_OPTS:-}
+      SERVER_PORT: "8082"
+      # 数据所有权（§4.2）：JDBC 指向 scan 库（schema 搬移后生效）
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: scan
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_this_password}
+      NEO4J_HOST: neo4j
+      NEO4J_PORT: "7687"
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
+      # 制品存储（§5.3）：本地实现先行，与 backend 共享 uploads_data 卷（M1 后评 S3）
+      UPLOAD_FILE_PATH: /app/uploads/
+      # 事件总线：本服务是 evt.scan.requested 的消费方（消费组独立）
+      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_PORT: "6379"
+      AUDIT_EVENTBUS_ENABLED: "true"
+      AUDIT_EVENTBUS_CONSUMER_GROUP: scan-orch
+      # 引擎 worker 寻址（引擎分离方案 P2 合并执行：JAVA_DEEP 默认外置指向本服务编排）
+      JAVA_DEEP_WORKER_ENABLED: ${JAVA_DEEP_WORKER_ENABLED:-true}
+      JAVA_DEEP_WORKER_ENDPOINT: http://java-analysis-worker:18083
+      JAVA_DEEP_WORKER_TOKEN: ${JAVA_DEEP_WORKER_TOKEN:-}
+      JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT: ${JAVA_DEEP_WORKER_FALLBACK_TO_COMPAT:-true}
+      JWT_SECRET: ${JWT_SECRET}
+    volumes:
+      - uploads_data:/app/uploads
+    ports:
+      - "18087:8082" # 观测入口（actuator/prometheus）；对外流量一律经网关
+    deploy:
+      replicas: 1 # 2 副本 + 租约回收验证（杀副本任务不丢）为 M1 验收项，届时调 2
