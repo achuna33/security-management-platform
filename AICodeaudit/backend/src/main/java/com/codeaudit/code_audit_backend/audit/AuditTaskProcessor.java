@@ -89,6 +89,9 @@ public class AuditTaskProcessor {
     @Autowired
     private CallGraphRuntimeConfig callGraphRuntimeConfig;
 
+    @Autowired
+    private ScanRequestedDualPublisher scanRequestedDualPublisher;
+
     @Value("${audit.task.adaptive.min-concurrency:2}")
     private int minConcurrency;
 
@@ -143,6 +146,8 @@ public class AuditTaskProcessor {
     @Async
     public void processAuditTask(Long taskId) {
         licenseGuard.requireValid();
+        // M1 事件入口灰度：任务受理即双写 evt.scan.requested（旁路，默认关，见 ScanRequestedDualPublisher）
+        scanRequestedDualPublisher.publishIfEnabled(taskId);
         totalSubmitted.incrementAndGet();
         final long enqueuedAt = System.currentTimeMillis();
         if (getQueueDepth() >= maxQueueDepth) {

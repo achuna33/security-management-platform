@@ -19,6 +19,8 @@ services:
     environment:
       # 事件总线灰度开关（默认 false；overlay 内开启）
       AUDIT_EVENTBUS_ENABLED: "true"
+      # M1 第一步：扫描任务受理即双写 evt.scan.requested（旁路观测，见 ScanRequestedDualPublisher）
+      AUDIT_EVENTBUS_SCAN_DUAL_PUBLISH: "true"
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"
 

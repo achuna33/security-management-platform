@@ -112,9 +112,25 @@
   - [x] 上传主路径写入经 `ArtifactStore`（`FileUploadController`，本地实现路径布局不变）
   - [x] 聚合根 `mvn test` 全绿（1627 个测试 0 失败 0 错误，三模块 SUCCESS；ArchUnit freeze 基线生成且负向探针验证可拦截新增违规；Redis IT 单独验证 `evt.scan.requested` 真实 round-trip 通过）
   - [x] M0 改动提交到 `feature/microservice-m0`（仅限本任务文件，未触碰并行未提交修改）
-  - [ ] M0 遗留（方案 M0 验收表末项）：docker.sock 从 backend 移除、CodeQL 改独立 codeql-runner 单元——需修改 `docker-compose.yml`（当前被并行未提交修改占用，按方案 R8 延后），并与《审计节点集群部署方案》`audit-heavy` 池设计合并实施
+  - [x] M0 遗留项收口（方案 M0 验收表末项）：新增 `docker-compose.codeql.yml` overlay——backend 经 volumes `!override` 移除 docker.sock 挂载（CodeQL 切 `codeql.runner.mode=local`，docker→local 自动回退保留，行为零损失）+ codeql-runner 常驻单元（audit-heavy 池单机占位，M1/引擎分离 P3 改造为 worker-v1 领任务）。`docker compose config` 渲染验证：合并后 backend 无 docker.sock、codeql-runner 存在、CODEQL_RUNNER_MODE=local。基础文件 docker-compose.yml 仍被并行修改占用，overlay 的 volumes 列表镜像自基础文件（已注释同步警告），解除占用后应把删除动作下沉进基础文件并退役该 override。
 - 最近进展：2026-09-08 完成 M0 全部六项并验证。过程中修复三处：ArchUnit 1.2.1 API 为 `FreezingArchRule.freeze()`；XGROUP CREATE 需 stream 先存在（以 evt.bootstrap 占位信封解决）；Lettuce 同步 read + BLOCK 组合会挂起至命令超时（M0 poll 改非阻塞读，BLOCK 留待 M1 listener container 验证）。注意：验证时对本机 127.0.0.1:6379 执行过一次 `FLUSHDB`（当时库内仅有测试写入的 evt.* stream，项目此前未使用 Redis），后续 IT 应改用独立端口。
 - 下一步（M1 前置）：当前开发分支合入 main 后，按方案 §7 M1 启动 scan-orchestrator 物理拆分（多模块平移 + schema 搬移 + 事件入口灰度）。
+
+### TODO-012 微服务改造 M1：scan-orchestrator 拆分（已启动）
+
+- 状态：`[~]`
+- 负责人：ZCode
+- 分支：`feature/microservice-m0`（M1 第一步与 M0 同支）
+- 参考文档：`docs/微服务改造总体设计方案.md` §7 M1；《扫描引擎与Server分离落地方案.md》P2（同里程碑合并执行）
+- 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
+- 验收标准：
+  - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
+  - [ ] 物理拆分（被 R8 阻塞）：backend-scan-orch Maven 模块平移（audit 除 ai、scan、analysis 除 aimem、neo4j）——须待 `codex/dify-workflow-sync-fix` 并行未提交修改合入 main 后启动
+  - [ ] MySQL `scan` schema 搬移（RENAME TABLE，任务静默期窗口）
+  - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关
+  - [ ] JAVA_DEEP 默认外置（引擎分离方案 P2 合并执行）
+  - [ ] scan-orchestrator 2 副本 + 租约回收验证（杀副本任务不丢）
+- 最近进展：2026-09-08 M1 第一步完成（双写发布 + overlay 开关）；下一步等待并行修改合入后启动物理拆分。
 
 ## 待办
 

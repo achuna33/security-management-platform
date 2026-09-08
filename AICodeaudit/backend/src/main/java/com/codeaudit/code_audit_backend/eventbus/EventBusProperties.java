@@ -29,6 +29,12 @@ public class EventBusProperties {
     /** eventId 幂等去重键 TTL（秒），须大于最长重试窗口。 */
     private long dedupTtlSeconds = 7L * 24 * 3600;
 
+    /**
+     * M1 事件入口灰度：扫描任务受理时双写 evt.scan.requested（默认关）。
+     * 仅在 {@code enabled=true}（事件总线存在）时有意义；发布为旁路，失败不影响主流程。
+     */
+    private boolean scanRequestedDualPublish = false;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -75,5 +81,13 @@ public class EventBusProperties {
 
     public void setDedupTtlSeconds(long dedupTtlSeconds) {
         this.dedupTtlSeconds = dedupTtlSeconds;
+    }
+
+    public boolean isScanRequestedDualPublish() {
+        return scanRequestedDualPublish;
+    }
+
+    public void setScanRequestedDualPublish(boolean scanRequestedDualPublish) {
+        this.scanRequestedDualPublish = scanRequestedDualPublish;
     }
 }

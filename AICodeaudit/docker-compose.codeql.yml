@@ -1,0 +1,36 @@
+# docker.sock 移除 + codeql-runner 独立单元（微服务改造 M0 遗留项收口，
+# 见 docs/微服务改造总体设计方案.md §5.3 与《审计节点集群部署方案》§1.2/§4.1 audit-heavy 池）
+#
+# 用法：docker compose -f docker-compose.yml -f docker-compose.codeql.yml up -d
+# 语义：
+#   1. backend 不再挂载宿主 /var/run/docker.sock（volumes !override 重写，
+#      显式排除 docker.sock 行），CodeQL 执行切 codeql.runner.mode=local
+#      （容器内 tools/codeql CLI；docker→local 自动回退链路保留，行为零损失）；
+#   2. 新增 codeql-runner 常驻单元 = 集群方案 audit-heavy 池的单机形态占位：
+#      预载 CodeQL 镜像并挂 uploads（只读），M1/引擎分离方案 P3 将其改造为
+#      worker-v1 兼容服务从队列领任务，届时 backend 的 CodeQL 编排指向该单元。
+services:
+  backend:
+    volumes: !override
+      # 显式重写 = 基础文件 backend 挂载列表去掉 docker.sock（4/5 条）。
+      # ⚠ 本列表镜像自 docker-compose.yml；基础文件 backend 挂载变更时需同步此处。
+      #    docker-compose.yml 解除并行修改占用后，应改为直接在基础文件删除
+      #    docker.sock 行并退役本 override（已登记 TODO-011/M1 备注）。
+      - uploads_data:/app/uploads
+      - ./config:/app/config
+      - ./third-party:/app/third-party:ro
+      - ./tools:/app/tools:ro
+    environment:
+      CODEQL_RUNNER_MODE: local
+
+  codeql-runner:
+    image: ${CODEQL_RUNNER_IMAGE:-mcr.microsoft.com/cstectools/codeql-container:latest}
+    entrypoint: ["sleep", "infinity"]
+    volumes:
+      - uploads_data:/workspace/src:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "8"
+          memory: 16g
+    restart: unless-stopped
