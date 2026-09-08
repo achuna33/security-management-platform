@@ -125,7 +125,7 @@
 - 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
 - 验收标准：
   - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
-  - [~] 物理拆分（批次推进）：**批次一（37：neo4j/CPG 值对象/调用图工具族）、批次二（25：audit.detector/taint/parser）、批次三（9：扫描域 JPA 层）、批次四（54：analysis 契约与规则层——worker-v1 契约 DTO 族、4 个 WorkerClient、SastRule 规则域、scan 值对象层）已完成**，scan-orch 模块累计 126 java 文件，每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。批次五（analysis 根剩余）**被 `AnalysisRunService.java` 占用硬阻塞**，须用户解除后推进；scan→finding 7 处耦合为 M3 解耦点；taintv2 与 scan 互引须同批
+  - [~] 物理拆分（批次推进）：**批次一（37）/二（25）/三（9）/四（54）/五a（109）已完成**，scan-orch 模块累计 235 java 文件（图数据层、检测器/污点引擎、扫描域 JPA 层、worker-v1 契约与规则域、引擎编排骨架、制品处理 FileUploadController + service 族、utils/archive），每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。**批次五b**（5 个引擎本体 + AnalysisRunService + analysis 尾巴——引擎与 ARS 同包互依）**被占用硬阻塞**；**批次六**（scan 主体 44 + taintv2）须先解 scan→finding 7 处耦合（finding 26 文件未占用，可接口反转或过渡随迁）。backend 剩余 831 文件（aimem/agent/audit.ai 占用区 + finding + component + platform 域）
   - [ ] MySQL `scan` schema 搬移：**准备件已就绪**（`docker/mysql/migrate-scan-schema.sql`：audit_tasks/analysis_runs/artifact_manifest_cache 的 RENAME + 校验，前置条件与回退方式已注释）；执行仍依赖平移主体完成 + 任务静默期
   - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关（依赖 scan-orchestrator 独立进程上线）
   - [~] JAVA_DEEP 默认外置（引擎分离方案 P2）：**"配置翻转"步骤已就绪**（`docker-compose.java-deep.yml` overlay 叠加即启用 :18083 外置 + 既有 compat 降级链）；完整验收（remote 占比 ≥95%、对拍零差异）需真实扫描流量观测后方可勾选
