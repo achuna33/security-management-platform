@@ -1,0 +1,21 @@
+{
+  "passed": true,
+  "taskId": 1007,
+  "revision": "a1b2c3d",
+  "summary": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 5,
+    "blocking": 0,
+    "componentCritical": 0,
+    "componentHigh": 0,
+    "componentMedium": 1,
+    "componentLow": 0,
+    "componentBlocking": 0
+  },
+  "blocking": [],
+  "componentBlocking": [],
+  "reportUrl": "http://gateway/projects/3/tasks/1007/report",
+  "evaluatedAt": "2026-09-08T09:30:00Z"
+}

@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-batch-status-request.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/batch-status 请求 v1",
+  "description": "批量状态流转。来源:BatchUpdateFindingStatusRequest",
+  "type": "object",
+  "required": [
+    "findingIds",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "findingIds": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "minItems": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "confirmed",
+        "fixed_candidate",
+        "false_positive",
+        "risk_accepted",
+        "ignored",
+        "fixed"
+      ]
+    },
+    "remark": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

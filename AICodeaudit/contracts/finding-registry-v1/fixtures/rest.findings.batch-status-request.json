@@ -1,0 +1,8 @@
+{
+  "findingIds": [
+    501,
+    502
+  ],
+  "status": "false_positive",
+  "remark": "批量误报标记:均已参数化查询"
+}

@@ -1,0 +1,170 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/gate-evaluate-request.schema.json",
+  "title": "POST /api/projects/{projectId}/gate/evaluate 请求 v1",
+  "description": "质量门禁判定请求(CI 集成入口)。来源:gate/dto/GateEvaluateRequest + GatePolicyConfig",
+  "type": "object",
+  "required": [],
+  "additionalProperties": true,
+  "properties": {
+    "taskId": {
+      "type": "integer",
+      "description": "待判定扫描任务(拆分后为弱引用)"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "object",
+      "description": "门禁策略快照;缺省用项目已保存策略(GatePolicyConfig.defaultPolicy 兜底)",
+      "properties": {
+        "maxCritical": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxHigh": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxMedium": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxLow": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blockSeverities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowedStatuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "参与统计的台账状态,默认 [open, confirmed]"
+        },
+        "ignoreTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "requireHit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "baselineRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baselineMode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "full",
+            "diff_added",
+            "diff_added_regressed",
+            null
+          ],
+          "description": "新增代码审计模式,默认 full"
+        },
+        "excludeSuppressedFromBaseline": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "includeComponentVulns": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxComponentCritical": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxComponentHigh": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxComponentMedium": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxComponentLow": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "componentBlockSeverities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "componentAllowedStatuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "componentMatchConfidences": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "默认 [high, medium]"
+        },
+        "excludeLowResolutionConfidence": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requireComponentReachable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "baseTaskId": {
+      "type": "integer",
+      "description": "显式指定基线任务,优先级高于 policy.baselineRevision"
+    },
+    "changedFiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "MR/PR 变更文件列表,仅审计命中这些路径的漏洞"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-comment-request.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/{findingId}/comments 请求 v1",
+  "description": "来源:AddFindingCommentRequest",
+  "type": "object",
+  "required": [
+    "content"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "content": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

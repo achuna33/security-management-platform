@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-comment.schema.json",
+  "title": "FindingCommentDTO v1(评论对象)",
+  "description": "POST/GET /api/projects/{projectId}/findings/{findingId}/comments 响应元素。来源:FindingCommentDTO",
+  "type": "object",
+  "required": [
+    "id",
+    "findingId",
+    "content"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "findingId": {
+      "type": "integer"
+    },
+    "authorUserId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "authorUsername": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "拆分后由 finding-registry 调 platform-core 名称字典解析(方案 §5.2-5)"
+    },
+    "content": {
+      "type": "string"
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

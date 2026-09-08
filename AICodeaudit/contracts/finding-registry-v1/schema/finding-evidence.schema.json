@@ -1,0 +1,115 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-evidence.schema.json",
+  "title": "FindingEvidence v1(证据对象,数组元素)",
+  "description": "GET /api/finding-evidence 响应为数组,本 schema 描述单个元素。来源:model/FindingEvidence(scan-orch 模块,M3 随台账域迁 finding schema)",
+  "type": "object",
+  "required": [
+    "id",
+    "analysisRunId"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "vulnNo": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "统一漏洞编号,关联台账 finding"
+    },
+    "analysisRunId": {
+      "type": "string",
+      "description": "分析运行 ID(拆分后为弱引用)"
+    },
+    "projectId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "auditTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "vulnerabilityId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "findingFingerprint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "engine": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ruleCode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ruleVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "engineVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "algorithmVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "proofStatus": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "证据证实状态(查询过滤参数同名)"
+    },
+    "confidenceScore": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "degradationReason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "降级链标注(degradedReason,方案 §1.4)"
+    },
+    "evidenceJson": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "证据明细 JSON 文本(污点链/调用链步骤)"
+    },
+    "createdAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

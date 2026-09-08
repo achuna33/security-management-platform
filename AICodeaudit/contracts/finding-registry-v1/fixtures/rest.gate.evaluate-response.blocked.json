@@ -1,0 +1,43 @@
+{
+  "passed": false,
+  "taskId": 1007,
+  "revision": "a1b2c3d",
+  "summary": {
+    "critical": 1,
+    "high": 2,
+    "medium": 5,
+    "low": 8,
+    "blocking": 3,
+    "componentCritical": 0,
+    "componentHigh": 1,
+    "componentMedium": 2,
+    "componentLow": 0,
+    "componentBlocking": 1
+  },
+  "blocking": [
+    {
+      "id": 502,
+      "severity": "CRITICAL",
+      "type": "PATH_TRAVERSAL",
+      "file": "src/main/java/com/example/FileController.java",
+      "line": "87",
+      "name": "路径穿越:FileController.download",
+      "hit": true,
+      "proofStatus": "PROVEN"
+    }
+  ],
+  "componentBlocking": [
+    {
+      "id": 7001,
+      "vulnId": "CVE-2024-22259",
+      "severity": "HIGH",
+      "packageName": "org.springframework:spring-web",
+      "version": "5.3.31",
+      "ecosystem": "Maven",
+      "matchConfidence": "high",
+      "status": "open"
+    }
+  ],
+  "reportUrl": "http://gateway/projects/3/tasks/1007/report",
+  "evaluatedAt": "2026-09-08T09:30:00Z"
+}

@@ -1,0 +1,21 @@
+[
+  {
+    "id": 9001,
+    "vulnNo": "AVUL-SAST-00001234",
+    "analysisRunId": "run-2026-09-08-0007",
+    "projectId": 3,
+    "auditTaskId": 1007,
+    "vulnerabilityId": 3201,
+    "findingFingerprint": "fp-9d4c2a7e1b03",
+    "engine": "JAVA_DEEP",
+    "ruleCode": "SQL_INJECTION",
+    "ruleVersion": "2026.09",
+    "engineVersion": "1.4.0",
+    "algorithmVersion": "taint-v2",
+    "proofStatus": "PROVEN",
+    "confidenceScore": 0.92,
+    "degradationReason": null,
+    "evidenceJson": "{\"steps\":[{\"kind\":\"source\",\"signature\":\"UserController#list\"},{\"kind\":\"sink\",\"signature\":\"Statement#execute\"}]}",
+    "createdAt": "2026-09-08T09:00:00"
+  }
+]

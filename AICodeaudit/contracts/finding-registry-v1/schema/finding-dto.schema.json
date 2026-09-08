@@ -1,0 +1,228 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-dto.schema.json",
+  "title": "ProjectFindingDTO v1(台账 finding 核心对象)",
+  "description": "来源:dto/ProjectFindingDTO。被 detail/patch 响应、pending-auto-close 列表项复用",
+  "type": "object",
+  "required": [
+    "id",
+    "projectId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "finding 来源类别(sast/sca 等)"
+    },
+    "fingerprint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "跨任务去重指纹,台账自然键之一"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "confirmed",
+        "fixed_candidate",
+        "false_positive",
+        "risk_accepted",
+        "ignored",
+        "fixed"
+      ],
+      "description": "FindingStatus 小写值"
+    },
+    "resolutionType": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "severity": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "CRITICAL",
+        "HIGH",
+        "MEDIUM",
+        "LOW",
+        null
+      ],
+      "description": "FindingSeverity 大写值"
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assigneeUserId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "dueDate": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "LocalDate(yyyy-MM-dd),SLA 到期日"
+    },
+    "remark": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "aiAuditResult": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "AI 审计结构化结论 JSON 文本(evt.audit.completed 写回)"
+    },
+    "aiAuditConclusion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "aiSuggestedStatus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "firstSeenTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "firstSeenAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastSeenTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "拆分后为弱引用(跨 schema 禁 FK,方案 §6.3)"
+    },
+    "lastSeenAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastSeenEngine": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastSeenBranch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastAbsentTaskId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "lastAbsentAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "absentCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "fixedCandidateAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verifiedFixedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "occurrenceCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "regressionCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "diffStatus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "snapshotId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "vulnNo": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "统一漏洞编号 AVUL-SAST-xxxxxxxx,vuln-ops 同步幂等键"
+    },
+    "vulnOpsSyncStatus": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnOpsLastSyncAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnOpsLastSyncError": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/finding-batch-status-result.schema.json",
+  "title": "POST /api/projects/{projectId}/findings/batch-status 响应 v1",
+  "description": "批量状态流转结果。来源:BatchUpdateFindingResult",
+  "type": "object",
+  "required": [
+    "updated",
+    "failed"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "updated": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    }
+  }
+}

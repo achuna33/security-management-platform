@@ -1,0 +1,32 @@
+{
+  "taskId": 1007,
+  "revision": "a1b2c3d",
+  "baseTaskId": 1000,
+  "changedFiles": [
+    "src/main/java/com/example/UserService.java"
+  ],
+  "policy": {
+    "maxCritical": 0,
+    "maxHigh": 0,
+    "blockSeverities": [
+      "CRITICAL",
+      "HIGH"
+    ],
+    "allowedStatuses": [
+      "open",
+      "confirmed"
+    ],
+    "baselineMode": "diff_added",
+    "excludeSuppressedFromBaseline": true,
+    "includeComponentVulns": true,
+    "componentBlockSeverities": [
+      "CRITICAL",
+      "HIGH"
+    ],
+    "componentMatchConfidences": [
+      "high",
+      "medium"
+    ],
+    "excludeLowResolutionConfidence": true
+  }
+}

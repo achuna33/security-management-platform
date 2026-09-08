@@ -1,0 +1,40 @@
+{
+  "projectId": 3,
+  "page": 0,
+  "size": 20,
+  "total": 57,
+  "items": [
+    {
+      "id": 501,
+      "projectId": 3,
+      "kind": "sast",
+      "fingerprint": "fp-9d4c2a7e1b03",
+      "status": "open",
+      "severity": "HIGH",
+      "title": "SQL 注入:UserService.findByName",
+      "vulnNo": "AVUL-SAST-00001234",
+      "firstSeenTaskId": 1001,
+      "lastSeenTaskId": 1007,
+      "lastSeenEngine": "JAVA_DEEP",
+      "occurrenceCount": 3,
+      "regressionCount": 0,
+      "vulnOpsSyncStatus": "SUCCESS"
+    },
+    {
+      "id": 502,
+      "projectId": 3,
+      "kind": "sast",
+      "fingerprint": "fp-77aa10cc42d9",
+      "status": "confirmed",
+      "severity": "CRITICAL",
+      "title": "路径穿越:FileController.download",
+      "vulnNo": "AVUL-SAST-00001235",
+      "firstSeenTaskId": 1003,
+      "lastSeenTaskId": 1007,
+      "lastSeenEngine": "JAVA_DEEP",
+      "occurrenceCount": 2,
+      "regressionCount": 1,
+      "vulnOpsSyncStatus": "PENDING"
+    }
+  ]
+}

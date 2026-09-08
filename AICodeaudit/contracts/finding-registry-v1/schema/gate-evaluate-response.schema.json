@@ -1,0 +1,212 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/finding-registry-v1/schema/gate-evaluate-response.schema.json",
+  "title": "POST /api/projects/{projectId}/gate/evaluate 响应 v1",
+  "description": "质量门禁判定结果,passed 为 CI 放行唯一判据。来源:gate/dto/GateEvaluateResponse",
+  "type": "object",
+  "required": [
+    "passed",
+    "summary",
+    "blocking"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "passed": {
+      "type": "boolean"
+    },
+    "taskId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "blocking"
+      ],
+      "properties": {
+        "critical": {
+          "type": "integer"
+        },
+        "high": {
+          "type": "integer"
+        },
+        "medium": {
+          "type": "integer"
+        },
+        "low": {
+          "type": "integer"
+        },
+        "blocking": {
+          "type": "integer"
+        },
+        "componentCritical": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "componentHigh": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "componentMedium": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "componentLow": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "componentBlocking": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "blocking": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hit": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "proofStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "componentBlocking": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "vulnId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "packageName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ecosystem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matchConfidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "reportUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evaluatedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Instant(ISO-8601 UTC)"
+    }
+  }
+}
