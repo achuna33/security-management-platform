@@ -56,6 +56,7 @@ services:
       SECURITY_AGENT_REVIEWER_MIN_CONFIDENCE: ${SECURITY_AGENT_REVIEWER_MIN_CONFIDENCE:-0.75}
       SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE: ${SECURITY_AGENT_REVIEWER_INCLUDE_EVIDENCE:-true}
       AI_DASHSCOPE_API_KEY: ${AI_DASHSCOPE_API_KEY:-local-placeholder}
+      JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_REVIEWER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=40 -XX:MaxMetaspaceSize=192m -Xss512k}
     ports:
       - "18082:18082"
 
@@ -77,6 +78,7 @@ services:
       SECURITY_AGENT_VERIFIER_HARNESS_TIMEOUT_MS: ${SECURITY_AGENT_VERIFIER_HARNESS_TIMEOUT_MS:-5000}
       SECURITY_AGENT_VERIFIER_HARNESS_MAX_OUTPUT_BYTES: ${SECURITY_AGENT_VERIFIER_HARNESS_MAX_OUTPUT_BYTES:-65536}
       SECURITY_AGENT_VERIFIER_HARNESS_ALLOWED_EXECUTABLES: ${SECURITY_AGENT_VERIFIER_HARNESS_ALLOWED_EXECUTABLES:-java,javac}
+      JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_VERIFIER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=40 -XX:MaxMetaspaceSize=192m -Xss512k}
     volumes:
       - uploads_data:/app/uploads:ro
     ports:
@@ -114,7 +116,9 @@ services:
         condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx1g}
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx768m}
+      JAVA_BASE_OPTS: ${JAVA_BASE_OPTS:--XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/}
+      APP_LOGGING_FORMAT: ${APP_LOGGING_FORMAT:-text}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-aicodeaudit}
@@ -151,6 +155,7 @@ services:
       LICENSE_ENFORCEMENT: "true"
       AICODEAUDIT_DEPLOYMENT_MODE: production
       LICENSE_BOOTSTRAP_SECRET: ${LICENSE_BOOTSTRAP_SECRET}
+      LICENSE_PUBLIC_KEY_PATH: ${LICENSE_PUBLIC_KEY_PATH:-classpath:license/public.pem}
     volumes:
       - uploads_data:/app/uploads
       - ./config:/app/config
@@ -201,6 +206,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTEGRATION_SYNC_TOKEN: ${INTEGRATION_SYNC_TOKEN}
       CORS_ALLOWED_ORIGINS: http://localhost:${APP_PORT:-8081},http://127.0.0.1:${APP_PORT:-8081}
+      JAVA_TOOL_OPTIONS: ${VULN_OPS_JAVA_OPTS:--XX:+UseSerialGC -Xms128m -Xmx512m -XX:MaxMetaspaceSize=192m}
     volumes:
       - vuln_ops_uploads:/app/uploads
     expose:

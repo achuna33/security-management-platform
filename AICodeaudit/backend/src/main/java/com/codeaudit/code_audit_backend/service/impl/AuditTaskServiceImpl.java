@@ -186,6 +186,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setEndTime(LocalDateTime.now());
         task.setProgressStage("FAILED");
         task.setErrorMessage(errorMessage);
+        task.setProgressDetail(errorMessage);
         try {
             Map<String, String> errorMap = new HashMap<>();
             errorMap.put("error", errorMessage);
@@ -245,6 +246,8 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         progress.put("status", task.getStatus().name());
         progress.put("progressPercent", task.getProgressPercent());
         progress.put("stage", task.getProgressStage());
+        progress.put("engine", task.getEngine());
+        progress.put("message", task.getProgressDetail());
         progress.put("retryCount", task.getRetryCount());
         progress.put("maxRetries", task.getMaxRetries());
         progress.put("errorMessage", task.getErrorMessage());
@@ -266,7 +269,12 @@ public class AuditTaskServiceImpl implements AuditTaskService {
 
     @Transactional
     public void updateTaskProgress(Long id, int progressPercent, String stage) {
-        int updated = auditTaskRepository.updateProgressById(id, progressPercent, stage);
+        updateTaskProgress(id, progressPercent, stage, null);
+    }
+
+    @Transactional
+    public void updateTaskProgress(Long id, int progressPercent, String stage, String detail) {
+        int updated = auditTaskRepository.updateProgressById(id, progressPercent, stage, detail);
         if (updated == 0) {
             throw new RuntimeException("Audit task not found with id: " + id);
         }
@@ -331,6 +339,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setIdempotencyKey(task.getIdempotencyKey());
         dto.setProgressPercent(task.getProgressPercent());
         dto.setProgressStage(task.getProgressStage());
+        dto.setProgressDetail(task.getProgressDetail());
         dto.setRetryCount(task.getRetryCount());
         dto.setMaxRetries(task.getMaxRetries());
         dto.setTimeoutSeconds(task.getTimeoutSeconds());

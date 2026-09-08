@@ -45,4 +45,22 @@ class AuditTaskProcessorLimitFailureTest {
         assertFalse(AuditTaskProcessor.isNonRetryableMemoryFailure(
                 new IOException("artifact detector entry exceeds max size")));
     }
+
+    @Test
+    void glmQuotaFailuresAreNotRetryableThroughExecutionException() {
+        Throwable failure = new ExecutionException(
+                new IllegalStateException("GLM 调用失败：模型供应商余额不足或无可用资源包（GLM 错误码 1113），请充值或更换模型后重试。"));
+
+        assertTrue(AuditTaskProcessor.isNonRetryableModelFailure(failure));
+        String message = AuditTaskProcessor.buildModelFailureMessage(failure);
+        assertTrue(message.contains("余额不足") || message.contains("1113"), message);
+        assertFalse(message.startsWith("java.lang.IllegalStateException"));
+    }
+
+    @Test
+    void unwrapsExecutionExceptionToRootCause() {
+        IllegalStateException cause = new IllegalStateException("余额不足或无可用资源包,请充值。");
+        Throwable wrapped = new ExecutionException(cause);
+        assertTrue(AuditTaskProcessor.unwrapExecution(wrapped) == cause);
+    }
 }

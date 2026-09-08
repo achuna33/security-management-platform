@@ -24,6 +24,7 @@ import com.codeaudit.code_audit_backend.utils.MdcUtils;
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.neo4j.service.Neo4jFailureClassifier;
+import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -255,23 +256,32 @@ public class AuditTaskProcessor {
                 log.info("审计任务已取消: {}", taskId);
                 return;
             } catch (Exception e) {
+                Throwable failure = unwrapExecution(e);
                 log.error("处理审计任务失败: {}, attempt={}", taskId, attempt, e);
-                if (Neo4jFailureClassifier.isAuthenticationFailure(e)) {
+                if (Neo4jFailureClassifier.isAuthenticationFailure(failure)) {
                     auditTaskService.failAuditTask(taskId,
                             Neo4jFailureClassifier.buildAuthenticationFailureMessage());
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
                 }
-                if (isNonRetryableArtifactLimitFailure(e)) {
-                    String message = buildArtifactLimitFailureMessage(e);
+                if (isNonRetryableModelFailure(failure)) {
+                    String message = buildModelFailureMessage(failure);
+                    log.warn("模型调用不可重试失败，停止重试 taskId={}: {}", taskId, message);
+                    auditTaskService.failAuditTask(taskId, message);
+                    totalFailed.incrementAndGet();
+                    adjustConcurrency(false);
+                    return;
+                }
+                if (isNonRetryableArtifactLimitFailure(failure)) {
+                    String message = buildArtifactLimitFailureMessage(failure);
                     log.warn("制品扫描触发确定性大小限制，不再重试 taskId={}: {}", taskId, message);
                     auditTaskService.failAuditTask(taskId, message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
                 }
-                if (isNonRetryableMemoryFailure(e)) {
+                if (isNonRetryableMemoryFailure(failure)) {
                     String message = "附加安全规则扫描因 JVM 内存不足停止，本次审计未重试；请降低扫描并发或制品扫描限制后重试";
                     log.warn("制品扫描触发内存限制，不再重试 taskId={}: {}", taskId, message);
                     auditTaskService.failAuditTask(taskId, message);
@@ -280,7 +290,8 @@ public class AuditTaskProcessor {
                     return;
                 }
                 if (attempt >= maxAttempts) {
-                    auditTaskService.failAuditTask(taskId, e.getMessage());
+                    String message = failure.getMessage() != null ? failure.getMessage() : e.getMessage();
+                    auditTaskService.failAuditTask(taskId, message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
@@ -300,6 +311,55 @@ public class AuditTaskProcessor {
                 // 流水线不删除上传制品
             }
         }
+    }
+
+    static Throwable unwrapExecution(Throwable failure) {
+        Throwable current = failure;
+        while (current instanceof java.util.concurrent.ExecutionException
+                || current instanceof java.util.concurrent.CompletionException) {
+            if (current.getCause() == null) {
+                break;
+            }
+            current = current.getCause();
+        }
+        return current == null ? failure : current;
+    }
+
+    static boolean isNonRetryableModelFailure(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            String message = current.getMessage();
+            if (DifyStreamClient.isQuotaExhaustedMessage(message)) {
+                return true;
+            }
+            if (message != null) {
+                String normalized = message.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("invalid_api_key")
+                        || normalized.contains("api key 无效")
+                        || normalized.contains("engine_not_configured")
+                        || normalized.contains("没有可用的模型")
+                        || normalized.contains("指定的模型不存在")
+                        || normalized.contains("glm 错误码 1113")
+                        || normalized.contains("glm 调用失败")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    static String buildModelFailureMessage(Throwable failure) {
+        Throwable unwrapped = unwrapExecution(failure);
+        String raw = unwrapped.getMessage();
+        String human = DifyStreamClient.humanizeModelError(raw);
+        if (human != null && !human.trim().isEmpty()) {
+            if (human.startsWith("GLM 调用失败") || human.startsWith("模型供应商")) {
+                return human;
+            }
+            return "GLM 调用失败：" + human;
+        }
+        return raw != null && !raw.trim().isEmpty() ? raw : "GLM 调用失败";
     }
 
     static boolean isNonRetryableArtifactLimitFailure(Throwable failure) {

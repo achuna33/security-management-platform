@@ -70,6 +70,9 @@ public class AuditTask {
     @Column(name = "progress_stage")
     private String progressStage; // 当前阶段
 
+    @Column(name = "progress_detail", length = 512)
+    private String progressDetail; // 当前阶段说明（如 Pi Agent 轮次）
+
     @Column(name = "retry_count", nullable = false)
     private Integer retryCount = 0; // 已重试次数
 

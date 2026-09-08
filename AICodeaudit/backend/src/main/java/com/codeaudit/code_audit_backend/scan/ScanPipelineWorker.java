@@ -64,7 +64,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 统一扫描流水线：PREPARE → PARSE_CALLGRAPH? → SAST_SCAN → COMPONENT_SCAN → PERSIST。
+ * 统一扫描流水线：PREPARE → PARSE_CALLGRAPH? → SAST_SCAN|AI_AUDIT → COMPONENT_SCAN? → PERSIST。
  */
 @Component
 @RequiredArgsConstructor
@@ -141,6 +141,12 @@ public class ScanPipelineWorker {
         }
         IncrementalScanPlan incrementalPlan = incrementalScanPlanner.plan(
                 ctx.getProjectId(), ctx.getTaskId(), artifactPath, scanOptions, ctx.getTriggerSource());
+        if (ctx.isAiMemEngine() && incrementalPlan != null && !incrementalPlan.isFullScan()) {
+            log.info("[ScanPipeline] AI_MEM 忽略增量/复用 mode={} reason={}，改为全量审计 projectId={} taskId={}",
+                    incrementalPlan.getMode(), incrementalPlan.getReason(),
+                    ctx.getProjectId(), ctx.getTaskId());
+            incrementalPlan = IncrementalScanPlan.fullScan("AI 技能引擎每次重新执行审计");
+        }
         // 运行时语义可能在任务入队后变化，不能继续信任创建任务时的快照。
         ScanScopeSnapshot scanScopeSnapshot = ScanScopeSnapshot.from(
                 ctx.getEngine(),
@@ -176,7 +182,7 @@ public class ScanPipelineWorker {
         boolean sastResultComplete = false;
 
         if (incrementalPlan.isIdenticalReplay()) {
-            reporter.update(80, ScanStage.SAST_SCAN, "制品与基线一致，复用扫描结果...");
+            reporter.update(80, resolveAnalysisStage(executionCtx), "制品与基线一致，复用扫描结果...");
             incrementalScanResultMerger.mergeBaselineResults(
                     executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
             sastResultComplete = true;
@@ -207,7 +213,10 @@ public class ScanPipelineWorker {
                 } else if (!shouldForceCallGraphRebuild(executionCtx.isOverwrite())
                         && callGraphCacheService.canReuseCallGraph(
                         executionCtx.getProjectId(), contentSha256, executionCtx.getScanOptions())) {
-                    reporter.update(45, ScanStage.SAST_SCAN, "制品未变化，复用已有调用图，开始 SAST...");
+                    reporter.update(45, resolveAnalysisStage(executionCtx),
+                            executionCtx.isAiMemEngine()
+                                    ? "制品未变化，复用已有调用图，开始 AI 技能审计..."
+                                    : "制品未变化，复用已有调用图，开始 SAST...");
                     log.info("[ScanPipeline] PARSE_CALLGRAPH 跳过重建 projectId={} taskId={} sha256={}",
                             executionCtx.getProjectId(), executionCtx.getTaskId(), contentSha256);
                 } else {
@@ -242,8 +251,11 @@ public class ScanPipelineWorker {
                         executionCtx.getEngine(), executionCtx.isSkipCallGraph());
             }
 
-            reporter.update(46, ScanStage.SAST_SCAN, "开始 SAST 扫描...");
-            log.info("[ScanPipeline] SAST_SCAN 开始 projectId={} taskId={} engine={} incremental={}",
+            ScanStage analysisStage = resolveAnalysisStage(executionCtx);
+            reporter.update(resolveAnalysisStartPercent(executionCtx), analysisStage,
+                    resolveAnalysisStartMessage(executionCtx));
+            log.info("[ScanPipeline] {} 开始 projectId={} taskId={} engine={} incremental={}",
+                    analysisStage.name(),
                     executionCtx.getProjectId(), executionCtx.getTaskId(),
                     executionCtx.getEngine(), incrementalPlan.isIncremental());
             StaticAnalysisEngine analysisEngine = staticAnalysisEngineRegistry.resolve(executionCtx.getEngine());
@@ -267,7 +279,7 @@ public class ScanPipelineWorker {
                     && analysisResult.getCompleteness() != AnalysisCompleteness.FAILED
                     && pipelineWarnings.isEmpty();
             if (incrementalPlan.isIncremental()) {
-                reporter.update(80, ScanStage.SAST_SCAN, "合并增量基线结果...");
+                reporter.update(80, analysisStage, "合并增量基线结果...");
                 long mergeStart = System.currentTimeMillis();
                 incrementalScanResultMerger.mergeBaselineResults(
                         executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
@@ -275,7 +287,8 @@ public class ScanPipelineWorker {
                         executionCtx.getProjectId(), executionCtx.getTaskId(),
                         System.currentTimeMillis() - mergeStart);
             }
-            log.info("[ScanPipeline] SAST_SCAN 完成 projectId={} taskId={} ruleGroups={} candidateVulns={}",
+            log.info("[ScanPipeline] {} 完成 projectId={} taskId={} ruleGroups={} candidateVulns={}",
+                    analysisStage.name(),
                     executionCtx.getProjectId(), executionCtx.getTaskId(),
                     result != null ? result.size() : 0,
                     countCandidateVulns(result));
@@ -486,6 +499,18 @@ public class ScanPipelineWorker {
         return Math.min(componentScanStageTimeoutSeconds, 1800);
     }
 
+    private ScanStage resolveAnalysisStage(ScanExecutionContext ctx) {
+        return ctx != null && ctx.isAiMemEngine() ? ScanStage.AI_AUDIT : ScanStage.SAST_SCAN;
+    }
+
+    private String resolveAnalysisStartMessage(ScanExecutionContext ctx) {
+        return ctx != null && ctx.isAiMemEngine() ? "开始 AI 技能审计..." : "开始 SAST 扫描...";
+    }
+
+    private int resolveAnalysisStartPercent(ScanExecutionContext ctx) {
+        return ctx != null && ctx.isAiMemEngine() ? 10 : 46;
+    }
+
     private boolean shouldParseCallGraph(ScanExecutionContext ctx) {
         if (ctx.isSkipCallGraph()) {
             return false;
@@ -493,7 +518,7 @@ public class ScanPipelineWorker {
         if (LanguageCodes.isGo(ctx.getLanguage())) {
             return false;
         }
-        if (ctx.isCodeQlEngine()) {
+        if (ctx.isCodeQlEngine() || ctx.isAiMemEngine()) {
             return false;
         }
         if (ctx.isJavaDeepEngine()) {

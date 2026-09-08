@@ -52,4 +52,8 @@ public class ScanExecutionContext {
     public boolean isGoDeepEngine() {
         return AnalysisEngineCodes.isGoDeep(engine);
     }
+
+    public boolean isAiMemEngine() {
+        return AnalysisEngineCodes.isAiMem(engine);
+    }
 }

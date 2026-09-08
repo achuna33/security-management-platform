@@ -138,6 +138,11 @@ public class FindingEvidencePersistenceService {
                 && finding.getAlgorithmVersion().startsWith("go-deep-semantic/")) {
             return "GO_VALUE_FLOW_PARTIAL";
         }
+        if (finding != null
+                && StringUtils.hasText(finding.getAlgorithmVersion())
+                && finding.getAlgorithmVersion().startsWith("ai-mem-semantic/")) {
+            return "AI_MEM_PLAYBOOK_PARTIAL";
+        }
         return "METHOD_PATH_ONLY";
     }
 }

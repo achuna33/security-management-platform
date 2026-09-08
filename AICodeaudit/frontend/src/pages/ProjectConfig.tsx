@@ -27,6 +27,7 @@ import { get, post } from '../utils/api';
 import { sha256HexFromFile } from '../utils/fileContentHash';
 import { getStoredUser, hasPermission } from '../utils/authz';
 import {
+  ENGINE_AI_MEM,
   ENGINE_INTERNAL,
   LANGUAGE_GO,
   LANGUAGE_JAVA_BYTECODE,
@@ -35,6 +36,7 @@ import {
   normalizeEngineForLanguage,
   normalizeEngineLabel,
 } from '../utils/analysisEngine';
+import AiMemScanStrategyPanel from '../components/AiMemScanStrategyPanel';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -189,6 +191,7 @@ const ProjectConfig: React.FC = () => {
 
   const [languageError, setLanguageError] = useState<boolean>(false);
   const availableEngineOptions = getEnginesByLanguage(formData.language);
+  const isAiMemEngine = normalizeEngineLabel(formData.engine) === ENGINE_AI_MEM;
 
   useEffect(() => {
     const normalizedEngine = normalizeEngineForLanguage(formData.engine, formData.language);
@@ -1012,6 +1015,12 @@ const ProjectConfig: React.FC = () => {
           <div style={sectionCardStyle}>
             <SectionTitle>扫描策略</SectionTitle>
             <Divider style={{ margin: '0 0 8px' }} />
+            {isAiMemEngine ? (
+              <>
+                <AiMemScanStrategyPanel />
+                <Divider style={{ margin: '16px 0' }} />
+              </>
+            ) : null}
             {/* 检测安全级别 */}
             <div
               style={{
@@ -1067,6 +1076,11 @@ const ProjectConfig: React.FC = () => {
                     自定义
                   </Text>
                 </div>
+                {isAiMemEngine ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    安全级别只作用于默认污点引擎；当前已选 AI 技能引擎，此项不会改变 Pi Agent 的 skill/工具策略。
+                  </Text>
+                ) : null}
               </div>
             </div>
 
@@ -1087,7 +1101,9 @@ const ProjectConfig: React.FC = () => {
                   ]}
                 />
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  项目级设置优先于系统全局默认；首次扫描将自动使用全量，完成后按此默认执行。
+                  {isAiMemEngine
+                    ? 'AI 技能引擎仍走全量/增量制品规划，但始终跳过调用图；首次扫描自动全量。'
+                    : '项目级设置优先于系统全局默认；首次扫描将自动使用全量，完成后按此默认执行。'}
                 </Text>
               </div>
             </div>
@@ -1112,8 +1128,9 @@ const ProjectConfig: React.FC = () => {
                   </Text>
                 </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  原环境变量 Hit_faile_to_ai。开启后会将静态污点未命中的漏洞也送入 AI 审计，
-                  并增加模型调用量与消耗。
+                  {isAiMemEngine
+                    ? '此项只影响默认引擎扫描之后的 Dify 缺陷审计，不会改变 AI 技能引擎本身的 Pi Agent 策略。'
+                    : '原环境变量 Hit_faile_to_ai。开启后会将静态污点未命中的漏洞也送入 AI 审计，并增加模型调用量与消耗。'}
                 </Text>
               </div>
             </div>

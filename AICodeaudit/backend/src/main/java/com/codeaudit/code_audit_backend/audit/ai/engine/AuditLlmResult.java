@@ -2,6 +2,9 @@ package com.codeaudit.code_audit_backend.audit.ai.engine;
 
 import lombok.Data;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** 技能引擎一次流式调用的聚合结果。 */
 @Data
 public class AuditLlmResult {
@@ -15,8 +18,13 @@ public class AuditLlmResult {
     private String errorCode;
     /** 实际使用的模型（快照/日志） */
     private String model;
+    private List<AuditLlmToolCall> toolCalls = new ArrayList<AuditLlmToolCall>();
 
     public boolean hasAnswer() {
         return fullAnswer != null && !fullAnswer.trim().isEmpty();
+    }
+
+    public boolean hasToolCalls() {
+        return toolCalls != null && !toolCalls.isEmpty();
     }
 }

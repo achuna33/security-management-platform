@@ -1,7 +1,11 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine.codec;
 
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+
+import java.util.Collections;
+import java.util.List;
 
 /**
  * 协议 SSE 事件编解码（纯函数）：消费「事件名 + data 载荷」，产出 thinking/answer 增量与完成状态。
@@ -36,6 +40,11 @@ public abstract class LlmSseCodec {
 
     public final String finishReason() {
         return finishReason;
+    }
+
+    /** 流式 tool_calls 快照；默认协议无工具调用。 */
+    public List<AuditLlmToolCall> snapshotToolCalls() {
+        return Collections.emptyList();
     }
 
     /** 从非 2xx 错误响应体提取可读错误消息；无法解析时回落通用人性化处理。 */

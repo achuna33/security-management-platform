@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit.ai.engine;
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.AnthropicLlmClient;
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.DashScopeLlmClient;
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.OpenAiCompatibleLlmClient;
+import com.alibaba.fastjson2.JSONArray;
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
@@ -178,6 +179,83 @@ public class SkillEngineInvoker {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return outcome;
+            }
+        }
+    }
+
+    /**
+     * Pi Agent 一轮：传入完整 messages + tools，不走会话历史回放。
+     * 返回原始 {@link AuditLlmResult}（含 toolCalls）。
+     */
+    public AuditLlmResult completeTurn(List<AuditLlmMessage> messages, JSONArray tools,
+                                       StreamDeltaListener listener) {
+        SkillEngineConfig config = configService.get();
+        SharedModelConfig resolved = modelConfigResolver != null
+                ? modelConfigResolver.resolve(null, null, null)
+                : legacyDedicatedResolve(config);
+        AuditLlmResult failed = new AuditLlmResult();
+        if (!resolved.isOk()) {
+            failed.setError(resolved.getMessage());
+            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode() : "ENGINE_NOT_CONFIGURED");
+            return failed;
+        }
+        AuditLlmClient client = clientFor(resolved.getProtocol());
+        AuditLlmRequest request = AuditLlmRequest.builder()
+                .messages(messages)
+                .tools(tools)
+                .model(resolved.getModel())
+                .temperature(config.getSkillTemperature())
+                .maxTokens(config.getSkillMaxTokens() != null && config.getSkillMaxTokens() > 0
+                        ? config.getSkillMaxTokens() : null)
+                .timeoutSeconds(timeoutSeconds)
+                .endpoint(resolved.getEndpoint())
+                .apiKey(resolved.getApiKey())
+                .userId("pi-agent")
+                .build();
+        int attemptLimit = Math.max(0, rateLimitMaxRetries);
+        for (int attempt = 0; ; attempt++) {
+            StreamThinkAnswerSplitter splitter = new StreamThinkAnswerSplitter();
+            AuditLlmStreamCallback streamCallback = new AuditLlmStreamCallback() {
+                @Override
+                public void onThinkingDelta(String delta) {
+                    if (listener != null) {
+                        listener.onThinkingDelta(delta);
+                    }
+                }
+
+                @Override
+                public void onAnswerDelta(String delta) {
+                    StreamThinkAnswerSplitter.Delta split = splitter.appendAnswerChunk(delta);
+                    if (listener == null || split.isEmpty()) {
+                        return;
+                    }
+                    if (split.getThinkingDelta() != null && !split.getThinkingDelta().isEmpty()) {
+                        listener.onThinkingDelta(split.getThinkingDelta());
+                    }
+                    if (split.getAnswerDelta() != null && !split.getAnswerDelta().isEmpty()) {
+                        listener.onAnswerDelta(split.getAnswerDelta());
+                    }
+                }
+            };
+            AuditLlmResult result = client.sendBlocking(request, streamCallback);
+            boolean rateLimited = result.getError() != null
+                    && DifyStreamClient.isRateLimitMessage(String.valueOf(result.getError()));
+            boolean transientError = result.getError() != null
+                    && DifyStreamClient.isTransientStreamError(String.valueOf(result.getError()));
+            boolean retriable = !result.isTimedOut() && !result.hasAnswer() && !result.hasToolCalls()
+                    && (rateLimited || transientError) && attempt < attemptLimit;
+            if (!retriable) {
+                return result;
+            }
+            long backoffSeconds = Math.min(120L,
+                    (long) rateLimitRetryBaseDelaySeconds * (1L << attempt));
+            log.warn("Pi Agent 调用可重试错误，退避重试 attempt={}/{} backoff={}s error={}",
+                    attempt + 1, attemptLimit, backoffSeconds, result.getError());
+            try {
+                Thread.sleep(backoffSeconds * 1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return result;
             }
         }
     }

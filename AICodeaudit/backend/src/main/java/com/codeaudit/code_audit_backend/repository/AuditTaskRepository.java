@@ -53,10 +53,11 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
 
     @Modifying
     @Transactional
-    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage where t.id = :id")
+    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage, t.progressDetail = :detail where t.id = :id")
     int updateProgressById(@Param("id") Long id,
                            @Param("progressPercent") int progressPercent,
-                           @Param("stage") String stage);
+                           @Param("stage") String stage,
+                           @Param("detail") String detail);
 
     java.util.Optional<AuditTask> findTopByProjectIdAndRevisionAndStatusOrderByIdDesc(
             Long projectId,

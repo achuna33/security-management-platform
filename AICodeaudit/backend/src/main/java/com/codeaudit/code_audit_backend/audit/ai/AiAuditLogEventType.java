@@ -40,6 +40,11 @@ public final class AiAuditLogEventType {
 
     public static final String CHAT_HISTORY_CLEAR = "CHAT_HISTORY_CLEAR";
 
+    /** Pi Agent / GLM 一轮模型调用（失败必记，便于排查余额与协议错误） */
+    public static final String PI_AGENT_TURN = "PI_AGENT_TURN";
+    /** Pi Agent 整次技能引擎扫描 */
+    public static final String PI_AGENT_SCAN = "PI_AGENT_SCAN";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

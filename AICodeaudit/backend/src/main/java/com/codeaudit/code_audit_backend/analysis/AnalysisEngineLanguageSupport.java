@@ -42,6 +42,9 @@ public final class AnalysisEngineLanguageSupport {
 
     public static boolean supports(String engine, String language) {
         String normalizedEngine = AnalysisEngineCodes.normalize(engine);
+        if (AnalysisEngineCodes.isAiMem(normalizedEngine)) {
+            return true;
+        }
         if (LanguageCodes.isGo(language)) {
             return AnalysisEngineCodes.GO_DEEP.equals(normalizedEngine)
                     || AnalysisEngineCodes.CODEQL.equals(normalizedEngine);
@@ -71,6 +74,9 @@ public final class AnalysisEngineLanguageSupport {
         }
         if (AnalysisEngineCodes.PHP_SAST.equals(normalizedEngine)) {
             return "PHP 内置引擎";
+        }
+        if (AnalysisEngineCodes.AI_MEM.equals(normalizedEngine)) {
+            return "AI 技能引擎";
         }
         if (AnalysisEngineCodes.INTERNAL.equals(normalizedEngine)
                 || AnalysisEngineCodes.INTERNAL_FAST.equals(normalizedEngine)) {

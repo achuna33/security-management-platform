@@ -2,6 +2,7 @@ export const ENGINE_INTERNAL = '内置引擎';
 export const ENGINE_CODEQL = 'CodeQL';
 export const ENGINE_JAVA_DEEP = 'Java高精度引擎';
 export const ENGINE_GO_DEEP = 'Go高精度引擎';
+export const ENGINE_AI_MEM = 'AI技能引擎';
 
 export const LANGUAGE_JAVA_SOURCE = 'java源码';
 export const LANGUAGE_JAVA_BYTECODE = 'java字节码';
@@ -9,6 +10,7 @@ export const LANGUAGE_GO = 'go';
 
 export const ENGINE_OPTIONS = [
   { value: ENGINE_INTERNAL, label: '默认引擎' },
+  { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
   { value: ENGINE_CODEQL, label: 'CodeQL' },
   { value: ENGINE_JAVA_DEEP, label: 'Java 高精度引擎' },
   { value: ENGINE_GO_DEEP, label: 'Go 高精度引擎' },
@@ -20,6 +22,9 @@ export const normalizeAnalysisEngine = (engine?: string | null): string => {
   if (value === 'JAVA高精度引擎' || value === 'JAVA 高精度引擎' || value === '高精度引擎') {
     return 'JAVA_DEEP';
   }
+  if (value === 'AI技能引擎' || value === 'AI 技能引擎' || value === 'AI审计引擎' || value === 'AI 审计引擎') {
+    return 'AI_MEM';
+  }
   return value;
 };
 
@@ -29,6 +34,8 @@ export const analysisEngineLabel = (engine?: string | null): string => {
       return 'Java 高精度引擎';
     case 'GO_DEEP':
       return 'Go 高精度引擎';
+    case 'AI_MEM':
+      return 'AI 技能引擎';
     case 'CODEQL':
       return 'CodeQL 引擎';
     case 'EXTERNAL_SARIF':
@@ -67,6 +74,13 @@ export const normalizeEngineLabel = (engine?: string | null): string => {
     || raw === 'Go 高精度引擎') {
     return ENGINE_GO_DEEP;
   }
+  if (lower === 'ai_mem'
+    || lower === 'ai-mem'
+    || raw === ENGINE_AI_MEM
+    || raw === 'AI 技能引擎'
+    || raw === 'AI 审计引擎') {
+    return ENGINE_AI_MEM;
+  }
   if (lower === 'internal' || lower === 'internal_fast' || lower === 'builtin' || raw === ENGINE_INTERNAL) {
     return ENGINE_INTERNAL;
   }
@@ -92,6 +106,9 @@ export const getDefaultEngineForLanguage = (language?: string | null): string =>
 export const isEngineSupportedForLanguage = (engine: string, language?: string | null): boolean => {
   const lang = normalizeLanguage(language);
   const normalizedEngine = normalizeEngineLabel(engine);
+  if (normalizedEngine === ENGINE_AI_MEM) {
+    return true;
+  }
   if (lang === LANGUAGE_GO) {
     return normalizedEngine === ENGINE_GO_DEEP || normalizedEngine === ENGINE_CODEQL;
   }
@@ -107,10 +124,11 @@ export const getEnginesByLanguage = (language?: string | null) => {
   if (normalizeLanguage(language) === LANGUAGE_GO) {
     return [
       { value: ENGINE_GO_DEEP, label: 'Go 高精度引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
       { value: ENGINE_CODEQL, label: 'CodeQL' },
     ];
   }
-  return ENGINE_OPTIONS;
+  return ENGINE_OPTIONS.filter((item) => item.value !== ENGINE_GO_DEEP);
 };
 
 export const normalizeEngineForLanguage = (engine: string, language?: string | null): string => {

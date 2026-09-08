@@ -46,7 +46,8 @@ public class AnalysisRequest {
         if (AnalysisEngineCodes.isInternalFast(engine)) {
             profile = AnalysisProfile.FAST.name();
         } else if (AnalysisEngineCodes.JAVA_DEEP.equals(engine)
-                || AnalysisEngineCodes.GO_DEEP.equals(engine)) {
+                || AnalysisEngineCodes.GO_DEEP.equals(engine)
+                || AnalysisEngineCodes.AI_MEM.equals(engine)) {
             profile = AnalysisProfile.DEEP.name();
         } else {
             profile = AnalysisProfile.BALANCED.name();

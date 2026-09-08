@@ -22,6 +22,12 @@
 **/license-generator/keys/private.pem
 *.lic
 !**/*.license.example
+AICodeaudit/config/local-public.pem
+
+# Dify 本机运行时（数据卷、证书、密钥）
+dify/docker/volumes/
+dify/docker/.env
+dify/docker/nginx/ssl/
 
 # -----------------------------------------------------------------------------
 # 不能推送：超大二进制 / 离线包 / 依赖缓存（GitHub 单文件 ≤100MB）

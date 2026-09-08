@@ -40,6 +40,8 @@ import { useNavigate } from 'react-router-dom';
 import { get, post, put, del, patch, postForm, getToken } from '../utils/api';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { ENGINE_AI_MEM, normalizeEngineLabel } from '../utils/analysisEngine';
+import AiMemScanStrategyPanel from '../components/AiMemScanStrategyPanel';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -908,10 +910,12 @@ const SystemManagement: React.FC = () => {
   const batchEngineOptions = batchTemplate.language === 'go'
     ? [
         { label: 'Go 高精度引擎', value: 'Go高精度引擎' },
+        { label: 'AI 技能引擎', value: 'AI技能引擎' },
         { label: 'CodeQL（兜底）', value: 'CodeQL' },
       ]
     : [
         { label: '默认引擎', value: '内置引擎' },
+        { label: 'AI 技能引擎', value: 'AI技能引擎' },
         { label: 'CodeQL', value: 'CodeQL' },
         { label: 'Java 高精度引擎', value: 'Java高精度引擎' },
       ];
@@ -2099,6 +2103,11 @@ const SystemManagement: React.FC = () => {
                 options={batchEngineOptions}
               />
             </Form.Item>
+            {normalizeEngineLabel(batchTemplate.engine) === ENGINE_AI_MEM ? (
+              <div style={{ gridColumn: '1 / -1' }}>
+                <AiMemScanStrategyPanel compact />
+              </div>
+            ) : null}
             <Form.Item label="Git 分支" style={{ marginBottom: 12 }}>
               <Input
                 value={batchTemplate.gitBranch}

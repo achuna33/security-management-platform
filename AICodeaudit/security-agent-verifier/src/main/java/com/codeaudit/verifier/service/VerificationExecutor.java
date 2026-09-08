@@ -7,6 +7,7 @@ import com.codeaudit.verifier.analysis.SourceReader;
 import com.codeaudit.verifier.model.CandidateDto;
 import com.codeaudit.verifier.model.VerifyRequest;
 import com.codeaudit.verifier.model.VerifyResult;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -63,6 +64,7 @@ public class VerificationExecutor {
         this(sourceReader, new HarnessExecutionService());
     }
 
+    @Autowired
     public VerificationExecutor(SourceReader sourceReader,
                                 HarnessExecutionService harnessExecutionService) {
         this.sourceReader = sourceReader;
