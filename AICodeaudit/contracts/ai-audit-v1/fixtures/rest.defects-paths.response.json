@@ -1,0 +1,23 @@
+{
+  "defectId": 3201,
+  "projectId": 3,
+  "pathCount": 1,
+  "paths": [
+    {
+      "id": 9102,
+      "pathId": 9102,
+      "vulnerabilityId": 3201,
+      "defectId": 3201,
+      "projectId": 3,
+      "auditTaskId": 1007,
+      "pathIndex": 1,
+      "pathKeyHash": "a94a8fe5ccb19ba61c4c0873d391e987",
+      "relationship": "UserController#query -> UserMapper#selectByName -> Statement#execute",
+      "status": "audited",
+      "aiAuditConclusion": "vulnerable",
+      "active": true,
+      "pathsTruncated": false,
+      "updatedAt": "2026-09-08T09:12:30"
+    }
+  ]
+}

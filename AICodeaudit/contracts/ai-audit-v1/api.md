@@ -19,6 +19,11 @@
 | GET | `/api/ai-audit/chat` | SSE | 会话消息（流式，另有 heartbeat 帧） | sse-stream-chat-* |
 | POST | `/api/ai-audit/supplement-methods` | JSON | **Dify HTTP 节点补码回调**（Security permitAll + 短 TTL audit_token） | rest-supplement-methods-request / -response |
 | POST | `/api/ai-audit/test-dify` | JSON | Dify 连通性测试 | rest-test-dify-response |
+| GET | `/api/ai-audit/chat-queue` | JSON（数组根） | 会话待发消息队列 | rest-chat-queue-response |
+| POST | `/api/ai-audit/chat-queue/clear` | JSON | 清空会话待发队列（`{status:"cleared"}`） | rest-chat-queue-clear-response |
+| GET | `/api/ai-audit/chat/history` | JSON | 会话历史（conversationId/scene/messages，无会话时 conversationId=null） | rest-chat-history-response |
+| DELETE | `/api/ai-audit/chat/history` | JSON | 清空会话历史（`{status:"ok", scene}`） | rest-chat-history-clear-response |
+| GET | `/api/ai-audit/defects/{defectId}/paths` | JSON | 缺陷多路径审计列表（defectId/projectId/pathCount/paths） | rest-defects-paths-response |
 
 鉴权：JWT（supplement-methods 除外，见其请求体 audit_token 机制）。
 
@@ -77,5 +82,5 @@ SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷
 ## 6. 待补（Go 实现前）
 
 - [x] `prompt` 帧与 `heartbeat` 帧独立 schema/fixtures（2026-09-08 固化：sse-hit-defects-prompt / sse-stream-chat-heartbeat，来源 SseHitDefectAuditProgressReporter#onPromptSent 与 AIAuditController#startHeartbeat）
+- [x] `chat-queue`/`chat-queue/clear`/`chat/history`(GET/DELETE)/`defects/{id}/paths` 辅助端点 schema（2026-09-08 固化，5 schema + 5 fixtures；对拍测试新增数组根逐元素校验，负向探针可拦截）
 - [ ] Go 实现侧对拍测试（消费同一 fixtures，跨语言 zero-drift）
-- [ ] `chat-queue`/`chat/history` 等辅助端点 schema（M2 实施首批随迁移固化）

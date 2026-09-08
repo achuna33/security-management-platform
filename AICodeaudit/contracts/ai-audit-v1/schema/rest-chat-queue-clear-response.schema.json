@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-chat-queue-clear-response.schema.json",
+  "title": "POST /api/ai-audit/chat-queue/clear 响应 v1",
+  "description": "清空会话待发队列。来源:AIAuditController#clearQueue",
+  "type": "object",
+  "required": [
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "cleared"
+    }
+  }
+}

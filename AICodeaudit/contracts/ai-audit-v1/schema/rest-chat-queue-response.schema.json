@@ -1,0 +1,10 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-chat-queue-response.schema.json",
+  "title": "GET /api/ai-audit/chat-queue 响应 v1",
+  "description": "会话待发消息队列(数组根,元素为聊天链路 SSE 数据map,自由结构)。来源:AIAuditController#getChatQueue",
+  "type": "array",
+  "items": {
+    "type": "object"
+  }
+}

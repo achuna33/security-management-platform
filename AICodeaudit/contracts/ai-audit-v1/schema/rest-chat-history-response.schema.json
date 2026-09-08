@@ -1,0 +1,65 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-chat-history-response.schema.json",
+  "title": "GET /api/ai-audit/chat/history 响应 v1",
+  "description": "会话历史(按 userId/systemId/projectId/scene/pathId/pathKeyHash 解析;无会话时 conversationId=null 且 messages=[])。来源:AIAuditController#getChatHistory",
+  "type": "object",
+  "required": [
+    "conversationId",
+    "scene",
+    "messages"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "conversationId": {
+      "type": ["string", "null"],
+      "description": "Dify 会话 ID;无历史会话时为 null"
+    },
+    "scene": {
+      "type": "string",
+      "description": "场景标识(如 audit_chat/stream_chat/defect_audit/all;路径级历史为 defect_audit:{pathId} 形态)"
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "category",
+          "content",
+          "thinking",
+          "timestamp"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "role": {
+            "type": "string",
+            "description": "user / assistant"
+          },
+          "category": {
+            "type": ["string", "null"],
+            "description": "消息类别(如 prompt/answer/thinking)"
+          },
+          "content": {
+            "type": ["string", "null"]
+          },
+          "thinking": {
+            "type": ["string", "null"]
+          },
+          "timestamp": {
+            "type": "string",
+            "description": "ISO local date-time(与 job-status.updatedAt 同格式)"
+          },
+          "modelSnapshot": {
+            "type": "object",
+            "description": "模型快照(仅 assistant 审计结论消息携带)"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

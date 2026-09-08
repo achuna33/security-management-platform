@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-defects-paths-response.schema.json",
+  "title": "GET /api/ai-audit/defects/{defectId}/paths 响应 v1",
+  "description": "缺陷的多路径审计列表。来源:AIAuditController#getDefectAuditPaths + VulnerabilityAuditPathService#toResponseRows",
+  "type": "object",
+  "required": [
+    "defectId",
+    "projectId",
+    "pathCount",
+    "paths"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "defectId": {
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "pathCount": {
+      "type": "integer"
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "pathId",
+          "defectId",
+          "pathIndex",
+          "pathKeyHash",
+          "status"
+        ],
+        "properties": {
+          "pathId": {
+            "type": "integer"
+          },
+          "defectId": {
+            "type": "integer"
+          },
+          "pathIndex": {
+            "type": "integer"
+          },
+          "pathKeyHash": {
+            "type": "string"
+          },
+          "relationship": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": "string"
+          },
+          "aiAuditConclusion": {
+            "type": ["string", "null"]
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": ["string", "null"],
+            "description": "ISO local date-time"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

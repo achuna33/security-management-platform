@@ -51,6 +51,11 @@ class AiAuditV1ContractConformanceTest {
             put("rest.supplement-methods.response.ok", "rest-supplement-methods-response");
             put("rest.supplement-methods.response.error", "rest-supplement-methods-response");
             put("rest.test-dify.response", "rest-test-dify-response");
+            put("rest.chat-queue.response", "rest-chat-queue-response");
+            put("rest.chat-queue.clear-response", "rest-chat-queue-clear-response");
+            put("rest.chat-history.response", "rest-chat-history-response");
+            put("rest.chat-history.clear-response", "rest-chat-history-clear-response");
+            put("rest.defects-paths.response", "rest-defects-paths-response");
             put("sse.stream-chat.message.answer", "sse-stream-chat-message");
             put("sse.stream-chat.message.thinking", "sse-stream-chat-message");
             put("sse.stream-chat.message.error", "sse-stream-chat-message");
@@ -88,10 +93,28 @@ class AiAuditV1ContractConformanceTest {
         Assumptions.assumeTrue(Files.isDirectory(CONTRACTS_DIR), "contracts/ai-audit-v1 not available");
         for (Map.Entry<String, String> entry : FIXTURE_TO_SCHEMA.entrySet()) {
             String fixtureName = entry.getKey();
-            JSONObject fixture = readJson(CONTRACTS_DIR.resolve("fixtures").resolve(fixtureName + ".json"));
+            Object raw = JSON.parse(new String(Files.readAllBytes(
+                    CONTRACTS_DIR.resolve("fixtures").resolve(fixtureName + ".json")), StandardCharsets.UTF_8));
             JSONObject schema = readJson(schemaPath(entry.getValue()));
 
             boolean sse = fixtureName.startsWith("sse.");
+            // 数组根 fixture（如 chat-queue 响应）：逐元素对拍
+            if (!sse && raw instanceof JSONArray) {
+                JSONArray array = (JSONArray) raw;
+                assertTrue(!array.isEmpty(), fixtureName + " must contain at least one element");
+                // 数组根 schema 的元素约束在 items 上；自由结构元素（无 required/properties）跳过逐字段校验
+                JSONObject itemSchema = schema.getJSONObject("items") != null
+                        ? schema.getJSONObject("items") : schema;
+                if (itemSchema.getJSONArray("required") == null
+                        && itemSchema.getJSONObject("properties") == null) {
+                    continue;
+                }
+                for (int i = 0; i < array.size(); i++) {
+                    checkObject(fixtureName + "[" + i + "]", array.getJSONObject(i), itemSchema);
+                }
+                continue;
+            }
+            JSONObject fixture = (JSONObject) raw;
             JSONObject target = fixture;
             if (sse) {
                 String sseEvent = fixture.getString("sseEvent");
@@ -105,29 +128,34 @@ class AiAuditV1ContractConformanceTest {
                 assertNotNull(target, fixtureName + " must wrap payload in data");
             }
 
-            JSONArray required = schema.getJSONArray("required");
-            assertNotNull(required, entry.getValue() + " schema missing required");
-            for (Object field : required) {
-                assertTrue(target.containsKey(String.valueOf(field)),
-                        fixtureName + " missing required field '" + field + "'");
-            }
+            checkObject(fixtureName, target, schema);
+        }
+    }
 
-            JSONObject properties = schema.getJSONObject("properties");
-            if (properties != null) {
-                for (String field : properties.keySet()) {
-                    if (!target.containsKey(field)) {
-                        continue;
-                    }
-                    JSONObject prop = properties.getJSONObject(field);
-                    Object actual = target.get(field);
-                    if (prop.containsKey("const")) {
-                        assertEquals(prop.get("const"), actual,
-                                fixtureName + "." + field + " must equal schema const");
-                    }
-                    if (actual instanceof String && prop.containsKey("enum")) {
-                        assertTrue(prop.getJSONArray("enum").contains(actual),
-                                fixtureName + "." + field + " value '" + actual + "' not in schema enum");
-                    }
+    /** 校验单个对象满足 schema 的 required/const/enum 约束。 */
+    private void checkObject(String label, JSONObject target, JSONObject schema) {
+        JSONArray required = schema.getJSONArray("required");
+        assertNotNull(required, label + " schema missing required");
+        for (Object field : required) {
+            assertTrue(target.containsKey(String.valueOf(field)),
+                    label + " missing required field '" + field + "'");
+        }
+
+        JSONObject properties = schema.getJSONObject("properties");
+        if (properties != null) {
+            for (String field : properties.keySet()) {
+                if (!target.containsKey(field)) {
+                    continue;
+                }
+                JSONObject prop = properties.getJSONObject(field);
+                Object actual = target.get(field);
+                if (prop.containsKey("const")) {
+                    assertEquals(prop.get("const"), actual,
+                            label + "." + field + " must equal schema const");
+                }
+                if (actual instanceof String && prop.containsKey("enum")) {
+                    assertTrue(prop.getJSONArray("enum").contains(actual),
+                            label + "." + field + " value '" + actual + "' not in schema enum");
                 }
             }
         }

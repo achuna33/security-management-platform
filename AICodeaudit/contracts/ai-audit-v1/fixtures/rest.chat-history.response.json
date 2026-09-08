@@ -1,0 +1,26 @@
+{
+  "conversationId": "conv-2026-09-08-0003",
+  "scene": "audit_chat",
+  "messages": [
+    {
+      "id": 7001,
+      "role": "user",
+      "category": "prompt",
+      "content": "请审计 defect #3201 的 SQL 注入调用链。",
+      "thinking": null,
+      "timestamp": "2026-09-08T09:10:00"
+    },
+    {
+      "id": 7002,
+      "role": "assistant",
+      "category": "answer",
+      "content": "结论：存在注入风险。参数 name 未经参数化直达 Statement#execute ……",
+      "thinking": "先检查入口是否做了参数化……",
+      "timestamp": "2026-09-08T09:10:07",
+      "modelSnapshot": {
+        "auditModel": "glm-4.6",
+        "auditProvider": "zhipu"
+      }
+    }
+  ]
+}

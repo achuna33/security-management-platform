@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-chat-history-clear-response.schema.json",
+  "title": "DELETE /api/ai-audit/chat/history 响应 v1",
+  "description": "清空会话历史(删除匹配会话并失效会话缓存)。来源:AIAuditController#clearChatHistory",
+  "type": "object",
+  "required": [
+    "status",
+    "scene"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "ok"
+    },
+    "scene": {
+      "type": "string"
+    }
+  }
+}
