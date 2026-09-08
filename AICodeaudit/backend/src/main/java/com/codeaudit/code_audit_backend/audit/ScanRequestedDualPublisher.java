@@ -36,15 +36,18 @@ public class ScanRequestedDualPublisher {
     private final ObjectProvider<RedisStreamEventBus> eventBusProvider;
     private final EventBusProperties eventBusProperties;
     private final AuditTaskService auditTaskService;
+    private final ScanEventRoutingPolicy routingPolicy;
 
     // @Lazy 打破 auditTaskProcessor → publisher → auditTaskService(→ @Lazy auditTaskProcessor)
     // 的创建期循环（与 AuditTaskProcessor 对 AuditTaskService 的 @Lazy 注入同因）；
     // 发布仅发生在任务受理时，延迟解析无运行时代价。
     public ScanRequestedDualPublisher(ObjectProvider<RedisStreamEventBus> eventBusProvider,
-            EventBusProperties eventBusProperties, @Lazy AuditTaskService auditTaskService) {
+            EventBusProperties eventBusProperties, @Lazy AuditTaskService auditTaskService,
+            ScanEventRoutingPolicy routingPolicy) {
         this.eventBusProvider = eventBusProvider;
         this.eventBusProperties = eventBusProperties;
         this.auditTaskService = auditTaskService;
+        this.routingPolicy = routingPolicy;
     }
 
     /** 双写发布入口；任何异常不外抛。 */
@@ -59,6 +62,9 @@ public class ScanRequestedDualPublisher {
         try {
             AuditTaskDTO task = auditTaskService.getAuditTaskById(taskId);
             if (task == null) {
+                return;
+            }
+            if (!routingPolicy.shouldPublish(task.getProjectId())) {
                 return;
             }
             Map<String, Object> payload = new HashMap<String, Object>();

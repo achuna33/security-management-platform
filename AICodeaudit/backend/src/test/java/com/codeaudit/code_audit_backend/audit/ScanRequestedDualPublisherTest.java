@@ -34,7 +34,7 @@ class ScanRequestedDualPublisherTest {
     @BeforeEach
     void setUp() {
         properties = new EventBusProperties();
-        publisher = new ScanRequestedDualPublisher(eventBusProvider, properties, auditTaskService);
+        publisher = new ScanRequestedDualPublisher(eventBusProvider, properties, auditTaskService, new ScanEventRoutingPolicy(properties));
     }
 
     private AuditTaskDTO sampleTask() {

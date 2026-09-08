@@ -29,16 +29,21 @@ public class ScanCompletedDualPublisher {
 
     private final ObjectProvider<RedisStreamEventBus> eventBusProvider;
     private final EventBusProperties eventBusProperties;
+    private final ScanEventRoutingPolicy routingPolicy;
 
     public ScanCompletedDualPublisher(ObjectProvider<RedisStreamEventBus> eventBusProvider,
-            EventBusProperties eventBusProperties) {
+            EventBusProperties eventBusProperties, ScanEventRoutingPolicy routingPolicy) {
         this.eventBusProvider = eventBusProvider;
         this.eventBusProperties = eventBusProperties;
+        this.routingPolicy = routingPolicy;
     }
 
     /** 双写发布入口；任何异常不外抛。 */
     public void publishIfEnabled(Long taskId, Long projectId, String status, Integer findingCount) {
         if (!eventBusProperties.isScanCompletedDualPublish()) {
+            return;
+        }
+        if (!routingPolicy.shouldPublish(projectId)) {
             return;
         }
         RedisStreamEventBus eventBus = eventBusProvider.getIfAvailable();

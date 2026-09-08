@@ -30,7 +30,7 @@ class ScanCompletedDualPublisherTest {
     @BeforeEach
     void setUp() {
         properties = new EventBusProperties();
-        publisher = new ScanCompletedDualPublisher(eventBusProvider, properties);
+        publisher = new ScanCompletedDualPublisher(eventBusProvider, properties, new ScanEventRoutingPolicy(properties));
     }
 
     @Test

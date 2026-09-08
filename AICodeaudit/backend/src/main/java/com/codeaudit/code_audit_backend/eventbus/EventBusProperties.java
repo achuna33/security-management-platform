@@ -40,6 +40,12 @@ public class EventBusProperties {
      */
     private boolean scanCompletedDualPublish = false;
 
+    /**
+     * 扫描事件按项目灰度百分比（0~100，默认 100 全量）。仅在双写开关开启后生效；
+     * 同一 projectId 确定性路由（见 ScanEventRoutingPolicy）。
+     */
+    private int scanRoutingPercent = 100;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -102,5 +108,13 @@ public class EventBusProperties {
 
     public void setScanCompletedDualPublish(boolean scanCompletedDualPublish) {
         this.scanCompletedDualPublish = scanCompletedDualPublish;
+    }
+
+    public int getScanRoutingPercent() {
+        return scanRoutingPercent;
+    }
+
+    public void setScanRoutingPercent(int scanRoutingPercent) {
+        this.scanRoutingPercent = scanRoutingPercent;
     }
 }
