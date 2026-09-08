@@ -125,9 +125,9 @@
 - 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
 - 验收标准：
   - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
-  - [~] 物理拆分（批次推进）：**批次一（37）/二（25）/三（9）/四（54）/五a（109）已完成**，scan-orch 模块累计 235 java 文件（图数据层、检测器/污点引擎、扫描域 JPA 层、worker-v1 契约与规则域、引擎编排骨架、制品处理 FileUploadController + service 族、utils/archive），每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。**批次五b**（5 个引擎本体 + AnalysisRunService + analysis 尾巴——引擎与 ARS 同包互依）**被占用硬阻塞**；**批次六**（scan 主体 44 + taintv2）须先解 scan→finding 7 处耦合（finding 26 文件未占用，可接口反转或过渡随迁）。backend 剩余 831 文件（aimem/agent/audit.ai 占用区 + finding + component + platform 域）
+  - [~] 物理拆分（批次推进）：**批次一（37）/二（25）/三（9）/四（54）/五a（109）已完成**，scan-orch 模块累计 235 java 文件，每批均全量 `mvn test` 1632 个测试 0 失败。**批次六尝试与回退记录（2026-09-08）**：scan 主体迁移的编译收敛会经 service/component/gate 级联拖入 vulnintel（M4 域）、agent（M2 域）与 eventbus 基建共 200+ 越域文件并终止于被占用的 SecurityAgentVerificationPlanner/VerifyResult——已整体回退，结论：**批次六必须待 agent/ARS 解占后与批次五b 同窗按域分批**。**批次六前置解耦已落地**：`scan.AnalysisRunPort`（单方法 complete）+ backend 侧 `AnalysisRunPortAdapter`，ScanPipelineWorker 对被占用 `AnalysisRunService` 的唯一依赖已 port 化（占用解除后适配器可退役）
   - [ ] MySQL `scan` schema 搬移：**准备件已就绪**（`docker/mysql/migrate-scan-schema.sql`：audit_tasks/analysis_runs/artifact_manifest_cache 的 RENAME + 校验，前置条件与回退方式已注释）；执行仍依赖平移主体完成 + 任务静默期
-  - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关（依赖 scan-orchestrator 独立进程上线）
+  - [~] 事件入口灰度（推进中）：**生产侧事件链已补全**——evt.scan.requested（受理）+ evt.scan.completed（成功终态，ScanCompletedDualPublisher，开关 `audit.eventbus.scan-completed-dual-publish`，redis overlay 已开启，4 个单测）；按项目 5%→100% 消费切换与 fallback 开关依赖 scan-orchestrator 独立进程上线
   - [~] JAVA_DEEP 默认外置（引擎分离方案 P2）：**"配置翻转"步骤已就绪**（`docker-compose.java-deep.yml` overlay 叠加即启用 :18083 外置 + 既有 compat 降级链）；完整验收（remote 占比 ≥95%、对拍零差异）需真实扫描流量观测后方可勾选
   - [ ] scan-orchestrator 2 副本 + 租约回收验证（杀副本任务不丢）
 - 最近进展：2026-09-08 M1 第一步与物理拆分批次一完成。重要更正：并行未提交修改与 M1 平移目标的实际交集仅 2 个文件（`analysis/AnalysisRunService.java`、`WorkerContractConformanceTest.java`），neo4j/scan/audit(除 ai) 全部干净——无需整体等待合入即可分批平移；批次一（依赖闭包最小的图数据层叶子）已验证该路径。

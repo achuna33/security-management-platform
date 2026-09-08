@@ -35,6 +35,11 @@ public class EventBusProperties {
      */
     private boolean scanRequestedDualPublish = false;
 
+    /**
+     * M1 事件链生产侧补全：扫描成功终态双写 evt.scan.completed（默认关）。
+     */
+    private boolean scanCompletedDualPublish = false;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -89,5 +94,13 @@ public class EventBusProperties {
 
     public void setScanRequestedDualPublish(boolean scanRequestedDualPublish) {
         this.scanRequestedDualPublish = scanRequestedDualPublish;
+    }
+
+    public boolean isScanCompletedDualPublish() {
+        return scanCompletedDualPublish;
+    }
+
+    public void setScanCompletedDualPublish(boolean scanCompletedDualPublish) {
+        this.scanCompletedDualPublish = scanCompletedDualPublish;
     }
 }

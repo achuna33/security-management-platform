@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
+import com.codeaudit.code_audit_backend.audit.ScanCompletedDualPublisher;
 import com.codeaudit.code_audit_backend.scan.AnalysisRunPort;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
@@ -85,6 +86,7 @@ public class ScanPipelineWorker {
     private final SastRuleNeo4jEngine sastRuleNeo4jEngine;
     private final StaticAnalysisEngineRegistry staticAnalysisEngineRegistry;
     private final AnalysisRunPort analysisRunPort;
+    private final ScanCompletedDualPublisher scanCompletedDualPublisher;
     private final CallGraphParseService callGraphParseService;
     private final FileInfoService fileInfoService;
     private final LicenseGuard licenseGuard;
@@ -380,6 +382,12 @@ public class ScanPipelineWorker {
                 analysisResult == null ? pipelineWarnings : Collections.<AnalysisWarning>emptyList());
         projectScanModeService.onScanSucceeded(executionCtx.getProjectId());
         reporter.update(100, ScanStage.COMPLETED, "扫描完成");
+        // M1 事件链生产侧：成功终态双写 evt.scan.completed（旁路，默认关）
+        scanCompletedDualPublisher.publishIfEnabled(
+                executionCtx.getTaskId(),
+                executionCtx.getProjectId(),
+                "COMPLETED",
+                pipelineResult.getTotalVulnerabilities());
         log.info("Scan pipeline completed taskId={} projectId={} ruleGroups={} vulns={} components={} componentVulns={}",
                 executionCtx.getTaskId(), executionCtx.getProjectId(), pipelineResult.getRuleGroupCount(),
                 pipelineResult.getTotalVulnerabilities(),
