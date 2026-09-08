@@ -217,6 +217,7 @@
 | 2026-09-09 | 无需提交 | TODO-011 | 批次六前全量基线确认：聚合根三模块全量测试（backend 分 6 块按包跑，含并行工作流未提交的新增测试类，无同名类遗漏；backend-common 整模块；backend-scan-orch 无测试类仅编译验证） | 合计 1690 例 0 失败 0 错误 1 跳过（JDK8）：backend 1677 + backend-common 13，BUILD SUCCESS×3；较 M1 批次五时基线 1632 例净增（各 DualPublisher 测试 + 并行工作流新测试均兼容主干） | 批次六待 agent/ARS 解占 |
 | 2026-09-09 | 无需提交 | TODO-011 | 基线补验 worker 四模块（含并行工作流未提交的 ai-audit-worker 与其余三模块改动）：java-analysis-worker、security-agent-verifier、ai-audit-worker、go-analysis-worker | 全绿：java-analysis-worker 130 例 / security-agent-verifier 27 例 / ai-audit-worker 8 例（均 JDK21，enforcer 要求 17+）/ go-analysis-worker `go test ./...` 3 包 ok——并行工作流改动自身质量可通过其合入前验证 | 批次六待 agent/ARS 解占；旁路切片已评估枯竭（eventbus 下沉触 M0 零依赖硬约束、scan-orch 启动器为空壳，均不擅做） |
 | 2026-09-09 | 待提交 | TODO-011 | M1 回滚/备份脚本容器化演练（一次性 MySQL 8.0 容器，mysql:8.0 经 daocloud 镜像源）：backup-scan-tables.sh → migrate-scan-schema.sql → 灰度写入模拟 → replicate-scan-back.sql → 幂等重跑 | 全链路语义正确；演练发现并修复 2 个真实缺陷：①备份脚本缺端口参数（非标端口实例误连本机 3306 报 1045）②回灌脚本临时表缺默认库（ERROR 1046）；回灌 insert-if-absent + 冲突登记 + 幂等重跑（二次零新插入）均符合设计；演练产物随容器拆除清理 | 批次六待 agent/ARS 解占；反向 RENAME 回退与生产静默期执行随批次六后验证 |
+| 2026-09-09 | 待提交 | TODO-011 | EventListenerContainer 真实 Redis 集成验证（此前仅 mock 单测）：新增 EventListenerContainerIT 2 用例——消费-分发-ACK 后 pending 清零；handler 异常不 ACK 留 pending 且不原地重投（无 XAUTOCLAIM 时计数保持 1） | 独立端口 16379 一次性 redis:7-alpine 容器（daocloud 源，遵 M0"IT 不复用 6379"约定）2/2 绿（JDK8）；停容器复跑验证 assumeTrue 自动跳过、构建保持绿（CI 安全）；容器已拆除 | 批次六待 agent/ARS 解占 |
 ```
 
 提交要求：
