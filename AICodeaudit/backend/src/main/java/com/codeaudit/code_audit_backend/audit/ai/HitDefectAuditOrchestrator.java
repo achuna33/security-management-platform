@@ -93,6 +93,7 @@ public class HitDefectAuditOrchestrator {
     private final SkillScriptRunner skillScriptRunner;
     private final SkillModeRouter skillModeRouter;
     private final SkillEngineInvoker skillEngineInvoker;
+    private final AuditCompletedDualPublisher auditCompletedDualPublisher;
 
     /** 技能脚本上下文单字段字符上限（防脚本输入超长） */
     @Value("${ai.skill.script-context-max-chars:8000}")
@@ -1500,6 +1501,13 @@ public class HitDefectAuditOrchestrator {
                         .aiAuditResult(savedPath.getAiAuditResult())
                         .modelSnapshot(modelSnapshot)
                         .build());
+                auditCompletedDualPublisher.publishIfEnabled(defectId,
+                        () -> {
+                            com.codeaudit.code_audit_backend.dto.VulnerabilityDTO v =
+                                    vulnerabilityService.getVulnerabilityById(defectId);
+                            return v != null ? v.getFindingId() : null;
+                        },
+                        savedPath.getAiAuditConclusion());
                 emitAggregateIfReady(defectId, modelSnapshot, reporter);
             } else {
                 vulnerabilityService.saveVulnerabilityAiAuditResult(defectId, toSave, conclusion, modelSnapshot);
@@ -1516,6 +1524,9 @@ public class HitDefectAuditOrchestrator {
                         .defect(saved)
                         .modelSnapshot(modelSnapshot)
                         .build());
+                auditCompletedDualPublisher.publishIfEnabled(defectId,
+                        () -> saved != null ? saved.getFindingId() : null,
+                        savedConclusion);
             }
             return AuditOneResult.ok(difyCalls);
         } catch (Exception e) {

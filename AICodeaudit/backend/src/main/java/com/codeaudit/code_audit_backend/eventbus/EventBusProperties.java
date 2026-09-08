@@ -47,6 +47,12 @@ public class EventBusProperties {
     private boolean findingConfirmedDualPublish = false;
 
     /**
+     * M2 生产侧事件链：AI 审计结论落库时双写 evt.audit.completed（默认关）。
+     * 仅在 {@code enabled=true} 时有意义；发布为旁路，失败不影响审计主流程。
+     */
+    private boolean auditCompletedDualPublish = false;
+
+    /**
      * 扫描事件按项目灰度百分比（0~100，默认 100 全量）。仅在双写开关开启后生效；
      * 同一 projectId 确定性路由（见 ScanEventRoutingPolicy）。
      */
@@ -122,6 +128,14 @@ public class EventBusProperties {
 
     public void setFindingConfirmedDualPublish(boolean findingConfirmedDualPublish) {
         this.findingConfirmedDualPublish = findingConfirmedDualPublish;
+    }
+
+    public boolean isAuditCompletedDualPublish() {
+        return auditCompletedDualPublish;
+    }
+
+    public void setAuditCompletedDualPublish(boolean auditCompletedDualPublish) {
+        this.auditCompletedDualPublish = auditCompletedDualPublish;
     }
 
     public int getScanRoutingPercent() {

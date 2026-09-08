@@ -43,7 +43,7 @@ class SupplementPathMutualExclusionTest {
         AuditSupplementRuntimeStore store = new AuditSupplementRuntimeStore(tokenService);
 
         HitDefectAuditOrchestrator orchestrator = new HitDefectAuditOrchestrator(
-                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null);
         Map<String, Object> inputs = new HashMap<>();
 
         AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
