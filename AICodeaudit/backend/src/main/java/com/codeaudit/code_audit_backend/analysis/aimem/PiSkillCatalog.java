@@ -36,7 +36,17 @@ final class PiSkillCatalog {
         Map<String, String> refs = new LinkedHashMap<String, String>();
         refs.put("/skills/audit-playbook/references/playbook.md", "ai-audit-engine/playbook.md");
         refs.put("/skills/audit-playbook/references/engine-notes.md", "ai-audit-engine/engine-notes.md");
+        refs.put("/skills/audit-playbook/references/deployment-reachability.md",
+                "ai-audit-engine/deployment-reachability.md");
+        refs.put("/skills/audit-playbook/references/java-bytecode-index.md",
+                "ai-audit-engine/java-bytecode-index.md");
         refs.put("/skills/language-profiles/references/language-profiles.md", "ai-audit-engine/language-profiles.md");
+        refs.put("/skills/language-profiles/references/language-profiles/java.md",
+                "ai-audit-engine/language-profiles/java.md");
+        refs.put("/skills/language-profiles/references/language-profiles/php.md",
+                "ai-audit-engine/language-profiles/php.md");
+        refs.put("/skills/language-profiles/references/language-profiles/csharp.md",
+                "ai-audit-engine/language-profiles/csharp.md");
         refs.put("/skills/audit-tactics/references/audit-tactics.md", "ai-audit-engine/audit-tactics.md");
         REFERENCES = Collections.unmodifiableMap(refs);
     }

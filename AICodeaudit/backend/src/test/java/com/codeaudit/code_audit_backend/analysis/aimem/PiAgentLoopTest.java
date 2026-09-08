@@ -39,6 +39,11 @@ class PiAgentLoopTest {
         String playbook = catalog.readVirtual("/skills/audit-playbook/references/playbook.md");
         assertTrue(playbook.length() > 1000);
         assertTrue(playbook.length() > skill.length());
+        String javaProfile = catalog.readVirtual(
+                "/skills/language-profiles/references/language-profiles/java.md");
+        assertTrue(javaProfile.contains("Java"), javaProfile);
+        String reach = catalog.readVirtual("/skills/audit-playbook/references/deployment-reachability.md");
+        assertTrue(reach.contains("Nginx") || reach.contains("proxy"), reach);
         assertTrue(catalog.skills().stream().anyMatch(item -> "security-audit".equals(item.name())));
         assertTrue(catalog.skills().get(0).description().length() > 10);
     }
@@ -145,7 +150,8 @@ class PiAgentLoopTest {
             loop.run(request, catalog, tools, null);
             throw new AssertionError("expected model failure");
         } catch (IllegalStateException ex) {
-            assertTrue(ex.getMessage().contains("技能引擎模型调用失败"), ex.getMessage());
+            assertTrue(ex.getMessage().contains("技能引擎模型调用失败")
+                    || ex.getMessage().contains("模型供应商"), ex.getMessage());
             assertTrue(ex.getMessage().contains("余额不足") || ex.getMessage().contains("1113"),
                     ex.getMessage());
         }

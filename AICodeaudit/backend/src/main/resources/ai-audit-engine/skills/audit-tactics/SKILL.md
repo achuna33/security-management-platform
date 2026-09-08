@@ -7,3 +7,7 @@ description: Optional audit heuristics — inventory vs sink-first, gates, trail
 
 Read `/skills/audit-tactics/references/audit-tactics.md`.
 These are heuristics, not a waterfall. Skip irrelevant families.
+
+When the trail needs them, also read:
+- `/skills/audit-playbook/references/deployment-reachability.md`
+- `/skills/audit-playbook/references/java-bytecode-index.md`
