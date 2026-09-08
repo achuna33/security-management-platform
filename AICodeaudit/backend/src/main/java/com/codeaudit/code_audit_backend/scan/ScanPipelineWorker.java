@@ -5,7 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
-import com.codeaudit.code_audit_backend.analysis.AnalysisRunService;
+import com.codeaudit.code_audit_backend.scan.AnalysisRunPort;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
@@ -84,7 +84,7 @@ public class ScanPipelineWorker {
     private final ProjectService projectService;
     private final SastRuleNeo4jEngine sastRuleNeo4jEngine;
     private final StaticAnalysisEngineRegistry staticAnalysisEngineRegistry;
-    private final AnalysisRunService analysisRunService;
+    private final AnalysisRunPort analysisRunPort;
     private final CallGraphParseService callGraphParseService;
     private final FileInfoService fileInfoService;
     private final LicenseGuard licenseGuard;
@@ -367,7 +367,7 @@ public class ScanPipelineWorker {
             if (!pipelineWarnings.isEmpty()) {
                 mergePipelineWarnings(analysisResult, pipelineWarnings);
             }
-            analysisRunService.complete(analysisResult);
+            analysisRunPort.complete(analysisResult);
         }
         ScanPipelineResult pipelineResult = ScanPipelineResult.fromCombined(
                 executionCtx,
