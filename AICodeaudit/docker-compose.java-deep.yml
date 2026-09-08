@@ -1,0 +1,14 @@
+# JAVA_DEEP 默认外置翻转（微服务改造 M1 / 引擎分离方案 P2 的"配置翻转"步骤，
+# 可回滚形态：不改任何基础文件，叠加即开启，撤掉即回退 JVM 内 compat）
+#
+# 用法：docker compose -f docker-compose.yml -f docker-compose.java-deep.yml up -d
+# 前置：JAVA_DEEP_WORKER_TOKEN 需与 java-analysis-worker 的 ADMIN_TOKEN 同值。
+# 行为：analysis.java-deep.worker.enabled=true → JAVA_DEEP 走 :18083 外置 worker；
+#       worker 不可用/失败时按既有降级链回落 JVM 内 compat 并标注
+#       JAVA_DEEP_COMPAT_FALLBACK（degradedReason 可观测，验收口径见引擎分离方案 §0）。
+# 验收提醒：P2 完整验收要求 remote 占比 ≥95%、compat/remote 对拍零差异——
+# 需在真实扫描流量下观测 AnalysisWarning 与 stageMetrics 后方可勾选 TODO-012 对应项。
+services:
+  backend:
+    environment:
+      JAVA_DEEP_WORKER_ENABLED: "true"

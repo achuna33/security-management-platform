@@ -125,10 +125,10 @@
 - 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
 - 验收标准：
   - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
-  - [~] 物理拆分（批次推进）：**批次一（37：neo4j/CPG 值对象/调用图工具族）、批次二（25：audit.detector/taint/parser）、批次三（9：扫描域 JPA 层 AuditTask/AnalysisRun/ArtifactManifestCache/Project + 仓库，按数据所有权收敛域最小集，SecurityAgent*/Sbom* 等域外模型不随批）已完成**，scan-orch 模块累计 72 java 文件，每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。批次四（analysis 除 aimem，闭包 124 文件）**已确认被 `AnalysisRunService.java` 占用硬阻塞**，须用户解除后推进；依赖闭包分析结论（脚本化）：scan 完整闭包 212 文件；scan→finding 7 处硬依赖为 M3 解耦点；model/repository/entity 为共用层只能按域子集分批；taintv2 与 scan 互引须同批。后续批次：analysis(待解占) → scan+taintv2 同批（须先解 finding 耦合）
-  - [ ] MySQL `scan` schema 搬移（RENAME TABLE，任务静默期窗口；依赖平移主体完成）
+  - [~] 物理拆分（批次推进）：**批次一（37：neo4j/CPG 值对象/调用图工具族）、批次二（25：audit.detector/taint/parser）、批次三（9：扫描域 JPA 层）、批次四（54：analysis 契约与规则层——worker-v1 契约 DTO 族、4 个 WorkerClient、SastRule 规则域、scan 值对象层）已完成**，scan-orch 模块累计 126 java 文件，每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。批次五（analysis 根剩余）**被 `AnalysisRunService.java` 占用硬阻塞**，须用户解除后推进；scan→finding 7 处耦合为 M3 解耦点；taintv2 与 scan 互引须同批
+  - [ ] MySQL `scan` schema 搬移：**准备件已就绪**（`docker/mysql/migrate-scan-schema.sql`：audit_tasks/analysis_runs/artifact_manifest_cache 的 RENAME + 校验，前置条件与回退方式已注释）；执行仍依赖平移主体完成 + 任务静默期
   - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关（依赖 scan-orchestrator 独立进程上线）
-  - [ ] JAVA_DEEP 默认外置（引擎分离方案 P2 合并执行）
+  - [~] JAVA_DEEP 默认外置（引擎分离方案 P2）：**"配置翻转"步骤已就绪**（`docker-compose.java-deep.yml` overlay 叠加即启用 :18083 外置 + 既有 compat 降级链）；完整验收（remote 占比 ≥95%、对拍零差异）需真实扫描流量观测后方可勾选
   - [ ] scan-orchestrator 2 副本 + 租约回收验证（杀副本任务不丢）
 - 最近进展：2026-09-08 M1 第一步与物理拆分批次一完成。重要更正：并行未提交修改与 M1 平移目标的实际交集仅 2 个文件（`analysis/AnalysisRunService.java`、`WorkerContractConformanceTest.java`），neo4j/scan/audit(除 ai) 全部干净——无需整体等待合入即可分批平移；批次一（依赖闭包最小的图数据层叶子）已验证该路径。
 
