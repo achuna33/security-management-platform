@@ -112,6 +112,7 @@
   - [x] 上传主路径写入经 `ArtifactStore`（`FileUploadController`，本地实现路径布局不变）
   - [x] 聚合根 `mvn test` 全绿（1627 个测试 0 失败 0 错误，三模块 SUCCESS；ArchUnit freeze 基线生成且负向探针验证可拦截新增违规；Redis IT 单独验证 `evt.scan.requested` 真实 round-trip 通过）
   - [x] M0 改动提交到 `feature/microservice-m0`（仅限本任务文件，未触碰并行未提交修改）
+  - [ ] M0 遗留（方案 M0 验收表末项）：docker.sock 从 backend 移除、CodeQL 改独立 codeql-runner 单元——需修改 `docker-compose.yml`（当前被并行未提交修改占用，按方案 R8 延后），并与《审计节点集群部署方案》`audit-heavy` 池设计合并实施
 - 最近进展：2026-09-08 完成 M0 全部六项并验证。过程中修复三处：ArchUnit 1.2.1 API 为 `FreezingArchRule.freeze()`；XGROUP CREATE 需 stream 先存在（以 evt.bootstrap 占位信封解决）；Lettuce 同步 read + BLOCK 组合会挂起至命令超时（M0 poll 改非阻塞读，BLOCK 留待 M1 listener container 验证）。注意：验证时对本机 127.0.0.1:6379 执行过一次 `FLUSHDB`（当时库内仅有测试写入的 evt.* stream，项目此前未使用 Redis），后续 IT 应改用独立端口。
 - 下一步（M1 前置）：当前开发分支合入 main 后，按方案 §7 M1 启动 scan-orchestrator 物理拆分（多模块平移 + schema 搬移 + 事件入口灰度）。
 
