@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verify-result.schema.json",
+  "title": "SecurityAgentVerifyResult",
+  "description": "verifier → backend 验证结果。status 三态：VERIFIED / DISPROVED / INCONCLUSIVE。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["status"],
+  "properties": {
+    "fingerprint": { "type": ["string", "null"] },
+    "queryKey": { "type": ["string", "null"] },
+    "queryVersion": { "type": ["string", "null"] },
+    "status": { "type": "string", "enum": ["VERIFIED", "DISPROVED", "INCONCLUSIVE"] },
+    "evidenceLevel": { "type": ["string", "null"] },
+    "reasonCode": { "type": ["string", "null"] },
+    "reason": { "type": ["string", "null"] },
+    "facts": { "type": ["object", "null"], "additionalProperties": true },
+    "path": { "type": ["array", "null"], "items": { "type": "object" } },
+    "limitations": { "type": ["array", "null"], "items": { "type": "string" } }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "results" : [ {
+    "fingerprint" : "SQLI_CONCAT:com/demo/UserDao.java:88",
+    "queryKey" : "SQLI_CONCAT.WORKER_V1",
+    "queryVersion" : "2026.07.v1",
+    "status" : "VERIFIED",
+    "evidenceLevel" : "CONFIRMED",
+    "reasonCode" : "TAINT_REACHABLE",
+    "reason" : null,
+    "facts" : null,
+    "path" : null,
+    "limitations" : null
+  }, {
+    "fingerprint" : "TOKEN_SIGNATURE_VERIFICATION_BYPASS:com/demo/TokenService.java:12",
+    "queryKey" : "TOKEN_SIGNATURE_VERIFICATION_BYPASS.WORKER_V1",
+    "queryVersion" : "2026.07.v1",
+    "status" : "INCONCLUSIVE",
+    "evidenceLevel" : "PARTIAL",
+    "reasonCode" : "VERIFY_EXCEPTION",
+    "reason" : "单候选验证异常",
+    "facts" : {
+      "sanitizer" : "PreparedStatement"
+    },
+    "path" : null,
+    "limitations" : null
+  } ]
+}

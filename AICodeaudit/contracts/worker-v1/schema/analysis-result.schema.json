@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/analysis-result.schema.json",
+  "title": "AnalysisResult",
+  "description": "worker → backend 最终结果（GET /worker/v1/analysis-runs/{id}/result）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["analysisRunId", "state", "engine"],
+  "properties": {
+    "analysisRunId": { "type": "string" },
+    "state": { "type": "string", "enum": ["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"] },
+    "completeness": { "type": ["string", "null"], "enum": ["COMPLETE", "PARTIAL", "FAILED", null] },
+    "engine": { "type": "string" },
+    "analyzerVersion": { "type": ["string", "null"] },
+    "analysisLevel": { "type": ["string", "null"] },
+    "modelPackVersion": { "type": ["string", "null"] },
+    "profile": { "type": ["string", "null"] },
+    "requestedEngine": { "type": ["string", "null"] },
+    "effectiveEngine": { "type": ["string", "null"] },
+    "degradedReason": { "type": ["string", "null"] },
+    "findings": { "type": ["array", "null"], "items": { "type": "object" } },
+    "metrics": { "type": ["object", "null"], "additionalProperties": true },
+    "artifacts": { "type": ["object", "null"], "additionalProperties": true },
+    "callGraph": { "type": ["object", "null"], "additionalProperties": true },
+    "warnings": { "type": ["array", "null"], "items": { "type": "object" } },
+    "legacyRuleResults": {
+      "type": ["object", "null"],
+      "additionalProperties": { "type": "array", "items": { "type": "object" } }
+    }
+  }
+}

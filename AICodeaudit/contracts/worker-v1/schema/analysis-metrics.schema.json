@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/analysis-metrics.schema.json",
+  "title": "AnalysisMetrics",
+  "description": "状态/结果中的度量对象。",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "elapsedMs": { "type": "integer" },
+    "ruleGroupCount": { "type": ["integer", "null"] },
+    "candidateFindingCount": { "type": ["integer", "null"] },
+    "persistedFindingCount": { "type": ["integer", "null"] },
+    "failedFileCount": { "type": ["integer", "null"] },
+    "failedRuleCount": { "type": ["integer", "null"] },
+    "timedOutStageCount": { "type": ["integer", "null"] },
+    "truncatedResultCount": { "type": ["integer", "null"] },
+    "persistenceFailureCount": { "type": ["integer", "null"] },
+    "stageMetrics": { "type": ["object", "null"], "additionalProperties": true }
+  }
+}

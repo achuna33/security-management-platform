@@ -1,0 +1,10 @@
+{
+  "analysisRunId" : "42:AI_MEM:main",
+  "state" : "RUNNING",
+  "progressPercent" : 20,
+  "stage" : "CLI",
+  "message" : "cli executing",
+  "submittedAt" : "2026-09-08T10:00:00Z",
+  "startedAt" : "2026-09-08T10:00:01Z",
+  "completedAt" : null
+}

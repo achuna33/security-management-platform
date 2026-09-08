@@ -94,27 +94,40 @@ type AnalysisResult struct {
 }
 
 type AnalysisMetrics struct {
-	ElapsedMs             int64          `json:"elapsedMs"`
-	RuleGroupCount        int            `json:"ruleGroupCount"`
-	CandidateFindingCount int            `json:"candidateFindingCount"`
-	PersistedFindingCount int            `json:"persistedFindingCount"`
-	StageMetrics          map[string]any `json:"stageMetrics,omitempty"`
+	ElapsedMs             int64 `json:"elapsedMs"`
+	RuleGroupCount        int   `json:"ruleGroupCount"`
+	CandidateFindingCount int   `json:"candidateFindingCount"`
+	PersistedFindingCount int   `json:"persistedFindingCount"`
+	// 以下为 backend 契约字段（worker-v1 golden fixtures 锁定）；worker 不产出但必须容忍
+	FailedFileCount         int            `json:"failedFileCount,omitempty"`
+	FailedRuleCount         int            `json:"failedRuleCount,omitempty"`
+	TimedOutStageCount      int            `json:"timedOutStageCount,omitempty"`
+	TruncatedResultCount    int            `json:"truncatedResultCount,omitempty"`
+	PersistenceFailureCount int            `json:"persistenceFailureCount,omitempty"`
+	StageMetrics            map[string]any `json:"stageMetrics,omitempty"`
 }
 
 type AnalysisWarning struct {
-	Code     string         `json:"code"`
-	Message  string         `json:"message"`
-	Stage    string         `json:"stage,omitempty"`
-	Severity string         `json:"severity,omitempty"`
-	Count    int            `json:"count,omitempty"`
-	Path     string         `json:"path,omitempty"`
-	Details  map[string]any `json:"details,omitempty"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Stage    string `json:"stage,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	RuleID   int64  `json:"ruleId,omitempty"` // backend 契约字段，worker 仅容忍
+	Count    int    `json:"count,omitempty"`
+	Path     string `json:"path,omitempty"`
+	// 以下为 backend 契约字段（classpath 相关），worker 不产出但必须容忍
+	UnresolvedClassCount    int            `json:"unresolvedClassCount,omitempty"`
+	SampleUnresolvedClasses []string       `json:"sampleUnresolvedClasses,omitempty"`
+	RequestedClasspathMode  string         `json:"requestedClasspathMode,omitempty"`
+	EffectiveClasspathMode  string         `json:"effectiveClasspathMode,omitempty"`
+	Details                 map[string]any `json:"details,omitempty"`
 }
 
 type UnifiedFinding struct {
 	FindingKey        string           `json:"findingKey"`
 	ProjectID         int64            `json:"projectId"`
 	AuditTaskID       int64            `json:"auditTaskId"`
+	VulnerabilityID   int64            `json:"vulnerabilityId,omitempty"` // backend 落库后回填，worker 仅容忍
 	Engine            string           `json:"engine"`
 	EngineVersion     string           `json:"engineVersion"`
 	AlgorithmVersion  string           `json:"algorithmVersion"`

@@ -1,0 +1,30 @@
+{
+  "analysisRunId" : "42:GO_DEEP:main",
+  "state" : "COMPLETED",
+  "completeness" : "COMPLETE",
+  "engine" : "GO_DEEP",
+  "analyzerVersion" : null,
+  "analysisLevel" : null,
+  "modelPackVersion" : null,
+  "profile" : null,
+  "requestedEngine" : null,
+  "effectiveEngine" : null,
+  "degradedReason" : null,
+  "findings" : [ ],
+  "metrics" : {
+    "elapsedMs" : 1200,
+    "ruleGroupCount" : 0,
+    "candidateFindingCount" : 0,
+    "persistedFindingCount" : 0,
+    "failedFileCount" : 0,
+    "failedRuleCount" : 0,
+    "timedOutStageCount" : 0,
+    "truncatedResultCount" : 0,
+    "persistenceFailureCount" : 0,
+    "stageMetrics" : null
+  },
+  "artifacts" : null,
+  "callGraph" : null,
+  "warnings" : null,
+  "legacyRuleResults" : { }
+}

@@ -1,0 +1,8 @@
+{
+  "analysisRunId" : "42:GO_DEEP:main",
+  "engine" : "GO_DEEP",
+  "state" : "QUEUED",
+  "requestedEngine" : "GO_DEEP",
+  "effectiveEngine" : "GO_DEEP",
+  "degradedReason" : null
+}

@@ -1,0 +1,11 @@
+{
+  "runId" : "verify-20260908-0001",
+  "state" : "RUNNING",
+  "progressPercent" : 60,
+  "stage" : "HARNESS",
+  "message" : "模板执行中",
+  "submittedAt" : "2026-09-08T10:00:00Z",
+  "startedAt" : "2026-09-08T10:00:01Z",
+  "completedAt" : null,
+  "workspacePath" : "/tmp/verify-ws/verify-20260908-0001"
+}

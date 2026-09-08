@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/analysis-request.schema.json",
+  "title": "AnalysisRequest",
+  "description": "backend → worker 提交载荷。scanExecutionContext / incrementalScanPlan 为 server 上下文，禁止出现在 wire 格式。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["analysisRunId", "engine", "artifactPath"],
+  "properties": {
+    "analysisRunId": { "type": "string" },
+    "taskId": { "type": ["integer", "null"] },
+    "projectId": { "type": ["integer", "null"] },
+    "revision": { "type": ["string", "null"] },
+    "engine": { "type": "string" },
+    "artifactPath": { "type": "string" },
+    "artifactSha256": { "type": ["string", "null"] },
+    "artifactType": { "type": ["string", "null"] },
+    "artifactSize": { "type": ["integer", "null"] },
+    "language": { "type": ["string", "null"] },
+    "profile": { "type": ["string", "null"] },
+    "classpathMode": { "type": ["string", "null"] },
+    "changedFiles": { "type": ["array", "null"], "items": { "type": "string" } },
+    "impactedMethods": { "type": ["array", "null"], "items": { "type": "string" } },
+    "candidateSinkMethods": { "type": ["array", "null"], "items": { "type": "string" } },
+    "ruleCodes": { "type": ["array", "null"], "items": { "type": "string" } },
+    "modelPackVersion": { "type": ["string", "null"] },
+    "baselineRunId": { "type": ["string", "null"] },
+    "resourceLimits": { "type": ["object", "null"], "additionalProperties": true },
+    "analyzerOptions": { "type": ["object", "null"], "additionalProperties": true },
+    "skillBundleRef": { "type": ["string", "null"], "description": "experimental（AI 技能引擎外置 S4 预留）：versioned skill/playbook 文档包引用" },
+    "llmProfileRef": { "type": ["string", "null"], "description": "experimental（AI 技能引擎外置 S4 预留）：模型档案引用；密钥不内联，走独立 run 级下发通道" }
+  }
+}

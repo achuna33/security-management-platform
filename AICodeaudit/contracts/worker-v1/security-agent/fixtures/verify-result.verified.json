@@ -1,0 +1,19 @@
+{
+  "fingerprint" : "SQLI_CONCAT:com/demo/UserDao.java:88",
+  "queryKey" : "SQLI_CONCAT.WORKER_V1",
+  "queryVersion" : "2026.07.v1",
+  "status" : "VERIFIED",
+  "evidenceLevel" : "CONFIRMED",
+  "reasonCode" : "TAINT_REACHABLE",
+  "reason" : "source→sink 污点链完整可达",
+  "facts" : {
+    "reachable" : true,
+    "taintPathLength" : 4
+  },
+  "path" : [ {
+    "file" : "com/demo/UserDao.java",
+    "line" : 88,
+    "kind" : "SINK"
+  } ],
+  "limitations" : [ ]
+}

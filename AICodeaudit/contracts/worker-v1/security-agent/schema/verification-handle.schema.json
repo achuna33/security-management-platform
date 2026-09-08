@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verification-handle.schema.json",
+  "title": "SecurityAgentVerificationHandle",
+  "description": "POST /worker/v1/security-agent/runs 的提交响应。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["runId", "state"],
+  "properties": {
+    "runId": { "type": "string" },
+    "state": { "type": "string" },
+    "template": { "type": ["string", "null"] }
+  }
+}

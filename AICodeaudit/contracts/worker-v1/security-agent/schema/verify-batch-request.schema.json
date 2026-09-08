@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verify-batch-request.schema.json",
+  "title": "SecurityAgentVerifyBatchRequest",
+  "description": "批量验证提交载荷（本方案 S3-1）：candidates 与响应 results 下标对齐，单候选失败不拖垮整批。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["candidates"],
+  "properties": {
+    "projectId": { "type": ["integer", "null"] },
+    "runId": { "type": ["integer", "null"] },
+    "auditTaskId": { "type": ["integer", "null"] },
+    "artifactPath": { "type": ["string", "null"] },
+    "artifactSha256": { "type": ["string", "null"] },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "verify-request.schema.json#/properties/candidate" }
+    }
+  }
+}

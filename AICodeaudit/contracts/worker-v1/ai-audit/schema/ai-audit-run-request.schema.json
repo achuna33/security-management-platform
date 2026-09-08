@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/ai-audit/ai-audit-run-request.schema.json",
+  "title": "AiAuditRunRequest",
+  "description": "backend → ai-audit-worker 的 CLI 执行提交载荷（contractVersion=ai-audit-1）。cliArgs 为模板数组，{project}/{target}/{out}/{playbook} 由 worker 解析。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["analysisRunId", "artifactPath", "cliCommand", "cliArgs"],
+  "properties": {
+    "analysisRunId": { "type": "string" },
+    "projectId": { "type": ["integer", "null"] },
+    "artifactPath": { "type": "string" },
+    "cliCommand": { "type": "string", "description": "单个可执行文件，禁止 shell 元字符" },
+    "cliArgs": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "playbookContent": { "type": ["string", "null"] },
+    "timeoutSeconds": { "type": ["integer", "null"], "minimum": 30, "maximum": 7200 }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "projectId" : 7,
+  "runId" : 42,
+  "auditTaskId" : 1043,
+  "artifactPath" : "/app/uploads/2026/demo.war",
+  "artifactSha256" : "3f5a19c0b9ce4f96d3a9a0f4a1c2b3d4e5f60718",
+  "candidate" : {
+    "module" : "web",
+    "ruleKey" : "SQLI_CONCAT",
+    "ruleVersion" : "2.1",
+    "fingerprint" : "SQLI_CONCAT:com/demo/UserDao.java:88",
+    "filePath" : "com/demo/UserDao.java",
+    "lineNumber" : 88,
+    "confidence" : 0.72,
+    "evidenceLevel" : "CANDIDATE",
+    "verificationStatus" : "PENDING",
+    "evidenceJson" : "{\"chains\":1}"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "projectId" : 7,
+  "runId" : 42,
+  "auditTaskId" : 1043,
+  "artifactPath" : "/app/uploads/2026/demo.war",
+  "artifactSha256" : "3f5a19c0b9ce4f96d3a9a0f4a1c2b3d4e5f60718",
+  "candidates" : [ {
+    "module" : "web",
+    "ruleKey" : "SQLI_CONCAT",
+    "ruleVersion" : null,
+    "fingerprint" : "SQLI_CONCAT:com/demo/UserDao.java:88",
+    "filePath" : "com/demo/UserDao.java",
+    "lineNumber" : 88,
+    "confidence" : 0.72,
+    "evidenceLevel" : null,
+    "verificationStatus" : null,
+    "evidenceJson" : null
+  }, {
+    "module" : "crypto",
+    "ruleKey" : "TOKEN_SIGNATURE_VERIFICATION_BYPASS",
+    "ruleVersion" : null,
+    "fingerprint" : "TOKEN_SIGNATURE_VERIFICATION_BYPASS:com/demo/TokenService.java:12",
+    "filePath" : "com/demo/TokenService.java",
+    "lineNumber" : 12,
+    "confidence" : 0.81,
+    "evidenceLevel" : null,
+    "verificationStatus" : null,
+    "evidenceJson" : null
+  } ]
+}

@@ -1,0 +1,12 @@
+{
+  "fingerprint" : "SQLI_CONCAT:com/demo/LegacyDao.java:12",
+  "queryKey" : "SQLI_CONCAT.WORKER_V1",
+  "queryVersion" : "2026.07.v1",
+  "status" : "INCONCLUSIVE",
+  "evidenceLevel" : "PARTIAL",
+  "reasonCode" : "CLASSPATH_INCOMPLETE",
+  "reason" : "依赖类缺失，污点链中断于反射调用",
+  "facts" : { },
+  "path" : [ ],
+  "limitations" : [ "缺少 com/vendor/crypto/*.class" ]
+}

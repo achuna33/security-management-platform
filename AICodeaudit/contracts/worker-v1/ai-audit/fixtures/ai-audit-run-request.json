@@ -1,0 +1,9 @@
+{
+  "analysisRunId" : "42:AI_MEM:main",
+  "projectId" : 7,
+  "artifactPath" : "/app/uploads/2026/demo.war",
+  "cliCommand" : "/opt/ai-audit-cli",
+  "cliArgs" : [ "--project", "{project}", "--target", "{target}", "--out", "{out}", "--playbook", "{playbook}" ],
+  "playbookContent" : "# AI 审计 playbook 摘录\n…",
+  "timeoutSeconds" : 1800
+}

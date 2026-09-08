@@ -1,0 +1,10 @@
+{
+  "analysisRunId" : "42:AI_MEM:main",
+  "state" : "COMPLETED",
+  "exitCode" : 0,
+  "stdout" : "",
+  "payload" : "{\"findings\":[]}",
+  "timedOut" : false,
+  "durationMs" : 12345,
+  "analyzerVersion" : "ai-audit-shell/1"
+}

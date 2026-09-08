@@ -1,0 +1,14 @@
+{
+  "fingerprint" : "SQLI_CONCAT:com/demo/OrderDao.java:31",
+  "queryKey" : "SQLI_CONCAT.WORKER_V1",
+  "queryVersion" : "2026.07.v1",
+  "status" : "DISPROVED",
+  "evidenceLevel" : "NONE",
+  "reasonCode" : "SANITIZED_SINK",
+  "reason" : "sink 前已参数化，污点不可达",
+  "facts" : {
+    "sanitizer" : "PreparedStatement"
+  },
+  "path" : [ ],
+  "limitations" : [ "静态证据，未运行动态 PoC" ]
+}

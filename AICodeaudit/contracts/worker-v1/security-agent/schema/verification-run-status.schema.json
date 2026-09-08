@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verification-run-status.schema.json",
+  "title": "SecurityAgentVerificationRunStatus",
+  "description": "GET /worker/v1/security-agent/runs/{runId} 的轮询状态。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["runId", "state"],
+  "properties": {
+    "runId": { "type": "string" },
+    "state": { "type": "string" },
+    "progressPercent": { "type": "integer" },
+    "stage": { "type": ["string", "null"] },
+    "message": { "type": ["string", "null"] },
+    "submittedAt": { "type": ["string", "null"] },
+    "startedAt": { "type": ["string", "null"] },
+    "completedAt": { "type": ["string", "null"] },
+    "workspacePath": { "type": ["string", "null"] }
+  }
+}

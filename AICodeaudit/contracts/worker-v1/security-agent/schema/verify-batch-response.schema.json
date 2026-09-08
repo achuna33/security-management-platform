@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verify-batch-response.schema.json",
+  "title": "SecurityAgentVerifyBatchResponse",
+  "description": "批量验证响应：results 与请求 candidates 下标对齐；被隔离的单候选以 INCONCLUSIVE + reasonCode（BATCH_QUEUE_FULL / BATCH_CANDIDATE_TIMEOUT / VERIFY_EXCEPTION 等）占位。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["results"],
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": { "$ref": "verify-result.schema.json" }
+    }
+  }
+}

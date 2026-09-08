@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/analysis-status.schema.json",
+  "title": "AnalysisStatus",
+  "description": "worker → backend 轮询状态（GET /worker/v1/analysis-runs/{id}）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["analysisRunId", "state"],
+  "properties": {
+    "analysisRunId": { "type": "string" },
+    "engine": { "type": ["string", "null"] },
+    "state": { "type": "string", "enum": ["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"] },
+    "completeness": { "type": ["string", "null"], "enum": ["COMPLETE", "PARTIAL", "FAILED", null] },
+    "progressPercent": { "type": "integer" },
+    "stage": { "type": ["string", "null"] },
+    "message": { "type": ["string", "null"] },
+    "metrics": { "$ref": "analysis-metrics.schema.json" },
+    "warnings": { "type": ["array", "null"], "items": { "type": "object" } },
+    "requestedEngine": { "type": ["string", "null"] },
+    "effectiveEngine": { "type": ["string", "null"] },
+    "degradedReason": { "type": ["string", "null"] },
+    "submittedAt": { "type": ["string", "null"] },
+    "startedAt": { "type": ["string", "null"] },
+    "completedAt": { "type": ["string", "null"] },
+    "queueDepth": { "type": "integer" },
+    "activeCount": { "type": "integer" }
+  }
+}

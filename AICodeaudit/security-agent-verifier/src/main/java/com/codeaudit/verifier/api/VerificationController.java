@@ -48,6 +48,13 @@ public class VerificationController {
         return verificationExecutor.verify(request);
     }
 
+    /** 批量验证（本方案 S3-1）：单次提交多候选，结果下标对齐、逐候选隔离失败。 */
+    @PostMapping("/verify-batch")
+    public com.codeaudit.verifier.model.VerifyBatchResponse verifyBatch(
+            @Valid @RequestBody com.codeaudit.verifier.model.VerifyBatchRequest request) {
+        return runStore.verifyBatch(request);
+    }
+
     @PostMapping("/runs")
     public VerificationHandle submit(@Valid @RequestBody VerifyRequest request) {
         return runStore.submit(request);

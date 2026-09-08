@@ -8,7 +8,53 @@ public class AnalysisMetrics {
     private int ruleGroupCount;
     private int candidateFindingCount;
     private int persistedFindingCount;
+    // 以下为 backend 契约字段（worker-v1 golden fixtures 锁定），worker 仅容忍
+    private int failedFileCount;
+    private int failedRuleCount;
+    private int timedOutStageCount;
+    private int truncatedResultCount;
+    private int persistenceFailureCount;
     private Map<String, Object> stageMetrics;
+
+    public int getFailedFileCount() {
+        return failedFileCount;
+    }
+
+    public void setFailedFileCount(int failedFileCount) {
+        this.failedFileCount = failedFileCount;
+    }
+
+    public int getFailedRuleCount() {
+        return failedRuleCount;
+    }
+
+    public void setFailedRuleCount(int failedRuleCount) {
+        this.failedRuleCount = failedRuleCount;
+    }
+
+    public int getTimedOutStageCount() {
+        return timedOutStageCount;
+    }
+
+    public void setTimedOutStageCount(int timedOutStageCount) {
+        this.timedOutStageCount = timedOutStageCount;
+    }
+
+    public int getTruncatedResultCount() {
+        return truncatedResultCount;
+    }
+
+    public void setTruncatedResultCount(int truncatedResultCount) {
+        this.truncatedResultCount = truncatedResultCount;
+    }
+
+    public int getPersistenceFailureCount() {
+        return persistenceFailureCount;
+    }
+
+    public void setPersistenceFailureCount(int persistenceFailureCount) {
+        this.persistenceFailureCount = persistenceFailureCount;
+    }
 
     public static Builder builder() {
         return new Builder();

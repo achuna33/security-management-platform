@@ -1,13 +1,18 @@
 package com.codeaudit.javaanalysisworker.dto;
 
+import java.util.List;
+
 public class AnalysisStatus {
 
     private String analysisRunId;
     private String engine;
     private AnalysisState state;
+    private String completeness; // backend 契约字段，worker 仅容忍
     private int progressPercent;
     private String stage;
     private String message;
+    private AnalysisMetrics metrics; // backend 契约字段，worker 仅容忍
+    private List<Object> warnings; // backend 契约字段，worker 仅容忍
     private String requestedEngine;
     private String effectiveEngine;
     private String degradedReason;
@@ -16,6 +21,30 @@ public class AnalysisStatus {
     private String completedAt;
     private int queueDepth;
     private int activeCount;
+
+    public String getCompleteness() {
+        return completeness;
+    }
+
+    public void setCompleteness(String completeness) {
+        this.completeness = completeness;
+    }
+
+    public AnalysisMetrics getMetrics() {
+        return metrics;
+    }
+
+    public void setMetrics(AnalysisMetrics metrics) {
+        this.metrics = metrics;
+    }
+
+    public List<Object> getWarnings() {
+        return warnings;
+    }
+
+    public void setWarnings(List<Object> warnings) {
+        this.warnings = warnings;
+    }
 
     public static Builder builder() {
         return new Builder();

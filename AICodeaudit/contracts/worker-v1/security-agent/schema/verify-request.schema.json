@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/security-agent/verify-request.schema.json",
+  "title": "SecurityAgentVerifyRequest",
+  "description": "backend → verifier 提交载荷（POST /worker/v1/security-agent/verify 与 /runs）。contractVersion=security-agent-verify-1。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["candidate"],
+  "properties": {
+    "projectId": { "type": ["integer", "null"] },
+    "runId": { "type": ["integer", "null"] },
+    "auditTaskId": { "type": ["integer", "null"] },
+    "artifactPath": { "type": ["string", "null"] },
+    "artifactSha256": { "type": ["string", "null"] },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ruleKey", "fingerprint"],
+      "properties": {
+        "module": { "type": ["string", "null"] },
+        "ruleKey": { "type": "string" },
+        "ruleVersion": { "type": ["string", "null"] },
+        "fingerprint": { "type": "string" },
+        "filePath": { "type": ["string", "null"] },
+        "lineNumber": { "type": ["integer", "null"] },
+        "confidence": { "type": ["number", "null"] },
+        "evidenceLevel": { "type": ["string", "null"] },
+        "verificationStatus": { "type": ["string", "null"] },
+        "evidenceJson": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

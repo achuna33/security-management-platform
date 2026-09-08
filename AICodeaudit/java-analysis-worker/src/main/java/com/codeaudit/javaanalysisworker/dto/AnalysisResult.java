@@ -10,8 +10,10 @@ public class AnalysisResult {
 
     private String analysisRunId;
     private AnalysisState state;
+    private String completeness; // backend 契约字段，worker 仅容忍
     private String engine;
     private String analyzerVersion;
+    private String analysisLevel; // backend 契约字段，worker 仅容忍
     private String modelPackVersion;
     private String profile;
     private String requestedEngine;
@@ -20,6 +22,7 @@ public class AnalysisResult {
     private List<Object> findings;
     private AnalysisMetrics metrics;
     private Map<String, Object> artifacts;
+    private Map<String, Object> callGraph; // backend 契约字段，worker 仅容忍
     private List<Object> warnings;
     private Map<Long, List<Map<String, Object>>> legacyRuleResults;
 
@@ -33,6 +36,30 @@ public class AnalysisResult {
 
     public AnalysisState getState() {
         return state;
+    }
+
+    public String getCompleteness() {
+        return completeness;
+    }
+
+    public void setCompleteness(String completeness) {
+        this.completeness = completeness;
+    }
+
+    public String getAnalysisLevel() {
+        return analysisLevel;
+    }
+
+    public void setAnalysisLevel(String analysisLevel) {
+        this.analysisLevel = analysisLevel;
+    }
+
+    public Map<String, Object> getCallGraph() {
+        return callGraph;
+    }
+
+    public void setCallGraph(Map<String, Object> callGraph) {
+        this.callGraph = callGraph;
     }
 
     public String getEngine() {
