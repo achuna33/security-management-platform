@@ -216,6 +216,7 @@
 | 2026-09-09 | 待提交 | TODO-011 | evt.artifact.stored 生产侧双写：ArtifactStoredDualPublisher（scan 包，旁路吞异常）+ 接线 ScanArtifactIngestService.ingest 制品入库成功点 + 开关 `audit.eventbus.artifact-stored-dual-publish`（三处登记）；contracts/events 7 事件生产侧全部有源 | ArtifactStoredDualPublisherTest 7 例 + FeatureFlagsRegistryTest + ArchitectureBoundaryTest 全绿（JDK8）；compose redis overlay 渲染验证通过 | 批次六待 agent/ARS 解占；解除后立即启动 scan 主体迁移 |
 | 2026-09-09 | 无需提交 | TODO-011 | 批次六前全量基线确认：聚合根三模块全量测试（backend 分 6 块按包跑，含并行工作流未提交的新增测试类，无同名类遗漏；backend-common 整模块；backend-scan-orch 无测试类仅编译验证） | 合计 1690 例 0 失败 0 错误 1 跳过（JDK8）：backend 1677 + backend-common 13，BUILD SUCCESS×3；较 M1 批次五时基线 1632 例净增（各 DualPublisher 测试 + 并行工作流新测试均兼容主干） | 批次六待 agent/ARS 解占 |
 | 2026-09-09 | 无需提交 | TODO-011 | 基线补验 worker 四模块（含并行工作流未提交的 ai-audit-worker 与其余三模块改动）：java-analysis-worker、security-agent-verifier、ai-audit-worker、go-analysis-worker | 全绿：java-analysis-worker 130 例 / security-agent-verifier 27 例 / ai-audit-worker 8 例（均 JDK21，enforcer 要求 17+）/ go-analysis-worker `go test ./...` 3 包 ok——并行工作流改动自身质量可通过其合入前验证 | 批次六待 agent/ARS 解占；旁路切片已评估枯竭（eventbus 下沉触 M0 零依赖硬约束、scan-orch 启动器为空壳，均不擅做） |
+| 2026-09-09 | 待提交 | TODO-011 | M1 回滚/备份脚本容器化演练（一次性 MySQL 8.0 容器，mysql:8.0 经 daocloud 镜像源）：backup-scan-tables.sh → migrate-scan-schema.sql → 灰度写入模拟 → replicate-scan-back.sql → 幂等重跑 | 全链路语义正确；演练发现并修复 2 个真实缺陷：①备份脚本缺端口参数（非标端口实例误连本机 3306 报 1045）②回灌脚本临时表缺默认库（ERROR 1046）；回灌 insert-if-absent + 冲突登记 + 幂等重跑（二次零新插入）均符合设计；演练产物随容器拆除清理 | 批次六待 agent/ARS 解占；反向 RENAME 回退与生产静默期执行随批次六后验证 |
 ```
 
 提交要求：
