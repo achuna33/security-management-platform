@@ -125,12 +125,12 @@
 - 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
 - 验收标准：
   - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
-  - [ ] 物理拆分（被 R8 阻塞）：backend-scan-orch Maven 模块平移（audit 除 ai、scan、analysis 除 aimem、neo4j）——须待 `codex/dify-workflow-sync-fix` 并行未提交修改合入 main 后启动
-  - [ ] MySQL `scan` schema 搬移（RENAME TABLE，任务静默期窗口）
-  - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关
+  - [~] 物理拆分（批次推进）：**批次一已完成**——`backend-scan-orch` Maven 模块建立（SB2.7/JDK8 同栈、包名不变、backend 壳依赖），平移 37 文件（neo4j 整包 17 + CPG 值对象 4 + utils 调用图工具族 14 + ReflectionCallGraph 配置 2），编译器驱动闭包收敛；聚合根四模块 reactor `mvn test` 1632 个测试 0 失败。剩余批次：scan pipeline（依赖面广：analysis/audit/service/repository 网状，需按闭包分批）→ 引擎编排 → audit(除 ai)；`AnalysisRunService.java`/`WorkerContractConformanceTest.java` 两个文件仍被并行修改占用，待解除后随批迁入
+  - [ ] MySQL `scan` schema 搬移（RENAME TABLE，任务静默期窗口；依赖平移主体完成）
+  - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关（依赖 scan-orchestrator 独立进程上线）
   - [ ] JAVA_DEEP 默认外置（引擎分离方案 P2 合并执行）
   - [ ] scan-orchestrator 2 副本 + 租约回收验证（杀副本任务不丢）
-- 最近进展：2026-09-08 M1 第一步完成（双写发布 + overlay 开关）；下一步等待并行修改合入后启动物理拆分。
+- 最近进展：2026-09-08 M1 第一步与物理拆分批次一完成。重要更正：并行未提交修改与 M1 平移目标的实际交集仅 2 个文件（`analysis/AnalysisRunService.java`、`WorkerContractConformanceTest.java`），neo4j/scan/audit(除 ai) 全部干净——无需整体等待合入即可分批平移；批次一（依赖闭包最小的图数据层叶子）已验证该路径。
 
 ## 待办
 

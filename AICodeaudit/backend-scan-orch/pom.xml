@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.springframework.boot</groupId>
+		<artifactId>spring-boot-starter-parent</artifactId>
+		<version>2.7.18</version>
+		<relativePath/>
+	</parent>
+
+	<!--
+		scan-orchestrator 域模块（微服务改造 M1 物理拆分·批次一，见 docs/微服务改造总体设计方案.md §7 M1）。
+		平移不重写：包名保持 com.codeaudit.code_audit_backend.*（过渡期 split package，
+		backend 作为组装壳依赖本模块，backend 侧 import 零改动）；
+		批次一 = neo4j 图数据层 + CPG 值对象 + 调用图工具(依赖闭包最小的叶子层)。
+		后续批次按依赖闭包自底向上：scan pipeline → 引擎编排 → audit(除 ai)；
+		JDK17/Spring Boot 3 升级与独立进程化在批次齐后的 M1 收尾进行。
+	-->
+	<groupId>com.codeaudit</groupId>
+	<artifactId>code-audit-backend-scan-orch</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<name>code-audit-backend-scan-orch</name>
+	<description>扫描编排域模块（M1 平移批次一：neo4j 图数据层/CPG 模型/调用图工具）</description>
+
+	<properties>
+		<java.version>8</java.version>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>com.codeaudit</groupId>
+			<artifactId>code-audit-backend-common</artifactId>
+			<version>0.0.1-SNAPSHOT</version>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-neo4j</artifactId>
+		</dependency>
+		<!-- MethodCallGraphGenerator 字节码调用图解析 -->
+		<dependency>
+			<groupId>org.ow2.asm</groupId>
+			<artifactId>asm</artifactId>
+			<version>9.7</version>
+		</dependency>
+		<dependency>
+			<groupId>org.ow2.asm</groupId>
+			<artifactId>asm-commons</artifactId>
+			<version>9.7</version>
+		</dependency>
+		<!-- 调用图源码解析 -->
+		<dependency>
+			<groupId>com.github.javaparser</groupId>
+			<artifactId>javaparser-core</artifactId>
+			<version>3.25.8</version>
+		</dependency>
+		<dependency>
+			<groupId>org.projectlombok</groupId>
+			<artifactId>lombok</artifactId>
+			<version>1.18.34</version>
+			<optional>true</optional>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<configuration>
+					<source>8</source>
+					<target>8</target>
+					<annotationProcessorPaths>
+						<path>
+							<groupId>org.projectlombok</groupId>
+							<artifactId>lombok</artifactId>
+							<version>1.18.34</version>
+						</path>
+					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
+</project>
