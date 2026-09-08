@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-stream-chat-complete.schema.json",
+  "title": "SSE event=complete 载荷 v1(stream-chat / chat)",
+  "description": "会话流终态帧(正常与错误路径都会发送)。来源:AIAuditController#streamChat 完成回调",
+  "x-sseEvent": "complete",
+  "type": "object",
+  "required": [
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "status": {
+      "type": "string",
+      "const": "complete"
+    }
+  }
+}

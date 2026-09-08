@@ -1,0 +1,23 @@
+{
+  "sseEvent": "ai_audit_saved",
+  "data": {
+    "defectId": 3201,
+    "pathId": null,
+    "pathIndex": null,
+    "pathCount": null,
+    "pathKeyHash": null,
+    "status": "saved",
+    "isVulnerable": true,
+    "aiAuditConclusion": true,
+    "aiAuditResult": "{\"is_vulnerable\":true,\"confidence\":0.92,\"verdict\":\"SQL 注入可利用\",\"requested_methods\":[]}",
+    "defect": {
+      "id": 3201,
+      "vulnCode": "SQL_INJECTION",
+      "severity": "HIGH"
+    },
+    "modelSnapshot": {
+      "llmModelAudit": "glm-4.6",
+      "llmModelAuditProvider": "zhipu"
+    }
+  }
+}

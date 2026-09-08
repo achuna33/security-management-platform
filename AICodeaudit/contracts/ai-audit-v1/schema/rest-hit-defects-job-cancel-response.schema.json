@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-hit-defects-job-cancel-response.schema.json",
+  "title": "POST /api/ai-audit/hit-defects/jobs/{jobId}/cancel 响应 v1",
+  "description": "请求取消批量审计任务(异步生效)。来源:AIAuditController#cancelHitDefectsJob",
+  "type": "object",
+  "required": [
+    "jobId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "jobId": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string",
+      "const": "cancel_requested",
+      "description": "仅表示取消请求已受理,终态以 GET jobs/{id} 为准"
+    }
+  }
+}

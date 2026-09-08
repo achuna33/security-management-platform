@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-stream-chat-message.schema.json",
+  "title": "SSE event=message 载荷 v1(stream-chat / chat)",
+  "description": "会话式审计流式增量帧。fixture 包装格式:{\"sseEvent\":\"message\",\"data\":{...}}。来源:AIAuditController#streamChat / sendModelErrorAsMessage",
+  "x-sseEvent": "message",
+  "type": "object",
+  "required": [
+    "event",
+    "thinking",
+    "answer",
+    "message"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "event": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Dify eventType(message/agent_thought/workflow_finished 等);模型/工作流错误时为 \"error\""
+    },
+    "thinking": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "agent_thought 推理片段"
+    },
+    "answer": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "增量文本(工作流控制事件已过滤);错误帧为人性化错误文案"
+    },
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fullAnswer": {
+      "type": "string",
+      "description": "仅错误帧携带,= 人性化错误文案"
+    },
+    "error": {
+      "type": "string",
+      "description": "仅错误帧携带"
+    }
+  }
+}

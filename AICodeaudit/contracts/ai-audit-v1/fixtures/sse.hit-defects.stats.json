@@ -1,0 +1,13 @@
+{
+  "sseEvent": "stats",
+  "data": {
+    "total": 40,
+    "byType": {
+      "SQL_INJECTION": 18,
+      "XSS": 12,
+      "PATH_TRAVERSAL": 10
+    },
+    "defectTotal": 40,
+    "pathTotal": 57
+  }
+}

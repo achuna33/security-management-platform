@@ -1,0 +1,23 @@
+{
+  "sseEvent": "audit_done",
+  "data": {
+    "defects": [
+      {
+        "defectId": 3201,
+        "status": "saved",
+        "aiAuditConclusion": true
+      },
+      {
+        "defectId": 3202,
+        "status": "skipped"
+      }
+    ],
+    "sessionId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "total": 40,
+    "processed": 40,
+    "skippedCount": 2,
+    "failedCount": 1,
+    "chainNodesProcessed": 5,
+    "status": "success"
+  }
+}

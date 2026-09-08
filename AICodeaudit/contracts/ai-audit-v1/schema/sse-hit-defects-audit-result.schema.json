@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-hit-defects-audit-result.schema.json",
+  "title": "SSE event=ai_audit_saved/ai_audit_path_saved/skipped/failed 载荷 v1(hit-defects 批量审计)",
+  "description": "单条审计结论落库帧(终态结构化结论,对拍口径字段)。failed 帧额外携带 success=false/errorCode/retryable/requestId(§7.8 终止事件契约)。来源:SseHitDefectAuditProgressReporter#onSaved/onSkipped/onFailed",
+  "x-sseEvent": "ai_audit_saved | ai_audit_path_saved | skipped | failed",
+  "type": "object",
+  "required": [
+    "defectId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "defectId": {
+      "type": "integer"
+    },
+    "pathId": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "pathIndex": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "pathCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "pathKeyHash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "description": "saved / skipped / failed"
+    },
+    "isVulnerable": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "AI 审计结论(= aiAuditConclusion,兼容双写字段)"
+    },
+    "aiAuditConclusion": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "aiAuditResult": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "16 字段审计结论 JSON 文本"
+    },
+    "defect": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "缺陷快照(路径级帧可为 null)"
+    },
+    "modelSnapshot": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "审计使用模型快照"
+    },
+    "code": {
+      "type": "string",
+      "description": "skipped/failed 帧:原因码(= reasonCode)"
+    },
+    "reasonCode": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string",
+      "description": "skipped 帧:跳过原因"
+    },
+    "message": {
+      "type": "string"
+    },
+    "success": {
+      "type": "boolean",
+      "description": "failed 帧固定 false"
+    },
+    "errorCode": {
+      "type": "string",
+      "description": "failed 帧:TIMEOUT/HTTP_429 等,决定 retryable"
+    },
+    "retryable": {
+      "type": "boolean",
+      "description": "failed 帧:瞬态错误码为 true,配置类为 false"
+    },
+    "requestId": {
+      "type": "string",
+      "description": "failed 帧:sessionId#defectId"
+    }
+  }
+}

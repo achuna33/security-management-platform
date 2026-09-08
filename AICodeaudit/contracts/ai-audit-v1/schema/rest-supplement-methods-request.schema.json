@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-supplement-methods-request.schema.json",
+  "title": "POST /api/ai-audit/supplement-methods 请求 v1",
+  "description": "Dify HTTP 节点旁路补码回调请求。来源:SupplementMethodsApiRequest。鉴权:短 TTL audit_token(Security permitAll,不依赖 JWT)",
+  "type": "object",
+  "required": [
+    "auditToken"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "auditToken": {
+      "type": "string",
+      "minLength": 1,
+      "description": "短 TTL 补码会话令牌(AuditSupplementRuntimeStore 解析);缺失/过期分别返回 400/401"
+    },
+    "requestedMethods": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "请求补码的方法签名列表,缺省为空数组"
+    },
+    "method": {
+      "type": "string",
+      "description": "兼容旧协议的单方法字段(deprecated,新调用方用 requestedMethods)"
+    },
+    "reason": {
+      "type": "string",
+      "description": "补码原因(审计上下文标注用)"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "sseEvent": "message",
+  "data": {
+    "event": "message",
+    "thinking": "",
+    "answer": "该链路中用户输入 `name` 经 `findByName` 拼接进 SQL 语句，",
+    "message": "该链路中用户输入 `name` 经 `findByName` 拼接进 SQL 语句，"
+  }
+}

@@ -1,35 +1,58 @@
 # ai-audit-v1 — 智能审计服务对外契约（微服务改造 M2 第一步，契约先行）
 
-> 状态：骨架（依据现有 Java 实现逆向固化；Go 版实现按此对拍，字段漂移在 CI 拦截）
+> 状态：**已固化**（2026-09-08 依据现有 Java 实现逆向落 schema + golden fixtures；Go 版实现按此对拍，字段漂移在 CI 拦截）
 > 来源：总体设计方案 §7 M2「ai 域 REST/SSE/事件契约固化(contracts/ai-audit-v1)，Java 实现先对拍通过」
 > 原则：**前端与 Dify 零改动**——路径、SSE 事件格式、回调机制与现状完全一致。
+> 对拍测试：`backend/src/test/java/com/codeaudit/code_audit_backend/contract/AiAuditV1ContractConformanceTest.java`
 
 ## 1. REST/SSE API 面（现有实现：`/api/ai-audit/**`）
 
-| 方法 | 路径 | 类型 | 说明 |
-|---|---|---|---|
-| GET | `/api/ai-audit/hit-defects` | SSE | 批量审计进度流（事件名/字段见 §2） |
-| POST | `/api/ai-audit/hit-defects/jobs` | JSON | 创建异步审计任务 → jobId |
-| GET | `/api/ai-audit/hit-defects/jobs/{id}` | JSON | 任务状态查询 |
-| POST | `/api/ai-audit/hit-defects/jobs/{id}/cancel` | JSON | 取消任务 |
-| GET | `/api/ai-audit/workflow/readiness` | JSON | Dify 工作流就绪检查（hasApiKey/hasAuditModel/hasDataset/dslFlavor） |
-| POST | `/api/ai-audit/workflow/ensure` | JSON | 确保/重建工作流并回写 API Key |
-| GET | `/api/ai-audit/stream-chat` | SSE | 会话式审计聊天（流式） |
-| POST | `/api/ai-audit/chat` | JSON | 会话消息（非流式） |
-| POST | `/api/ai-audit/supplement-methods` | JSON | **Dify HTTP 节点补码回调**（Security permitAll + 短 TTL audit_token） |
-| POST | `/api/ai-audit/test-dify` | JSON | Dify 连通性测试 |
+| 方法 | 路径 | 类型 | 说明 | schema |
+|---|---|---|---|---|
+| GET | `/api/ai-audit/hit-defects` | SSE | 批量审计进度流（事件名/字段见 §2） | sse-hit-defects-* |
+| POST | `/api/ai-audit/hit-defects/jobs` | JSON | 创建异步审计任务 → jobId | rest-hit-defects-job-create-response |
+| GET | `/api/ai-audit/hit-defects/jobs/{id}` | JSON | 任务状态查询（13 字段快照） | rest-hit-defects-job-status |
+| POST | `/api/ai-audit/hit-defects/jobs/{id}/cancel` | JSON | 取消任务（受理语义，终态以查询为准） | rest-hit-defects-job-cancel-response |
+| GET | `/api/ai-audit/workflow/readiness` | JSON | Dify 工作流就绪检查（hasApiKey/hasAuditModel/hasDataset/dslFlavor） | rest-workflow-readiness |
+| POST | `/api/ai-audit/workflow/ensure` | JSON | 确保/重建工作流并回写 API Key（readiness + success/created） | rest-workflow-ensure-response |
+| GET | `/api/ai-audit/stream-chat` | SSE | 会话式审计聊天（流式） | sse-stream-chat-* |
+| GET | `/api/ai-audit/chat` | SSE | 会话消息（流式，另有 heartbeat 帧） | sse-stream-chat-* |
+| POST | `/api/ai-audit/supplement-methods` | JSON | **Dify HTTP 节点补码回调**（Security permitAll + 短 TTL audit_token） | rest-supplement-methods-request / -response |
+| POST | `/api/ai-audit/test-dify` | JSON | Dify 连通性测试 | rest-test-dify-response |
 
 鉴权：JWT（supplement-methods 除外，见其请求体 audit_token 机制）。
 
-## 2. SSE 事件约定（stream-chat / hit-defects）
+## 2. SSE 事件约定（按实际 wire 格式固化）
 
-| event | 载荷要点 |
-|---|---|
-| `answer` | 增量文本片段（text_chunk / workflow_finished.outputs / 多路径 answer 归一） |
-| `thinking` | agent_thought 推理片段 |
-| `progress` | 工作流节点进度行（`▸ 节点 …` / `✓ 节点` 归一格式） |
-| `done` | 终态汇总（16 字段审计结论 JSON 或会话摘要） |
-| `error` | 人性化错误文案（no provider / invalid_api_key / 余额不足 / 限流 429 / 瞬态流错误；不绑定单一供应商） |
+> 修订说明：骨架版 §2 曾以 answer/thinking/progress/done/error 五个语义类别描述；
+> 逆向现有实现后按**真实事件名**固化如下（前端零改动的前提决定了契约必须描述 wire 事实）。
+> stream-chat/chat 的事件名为 `message`/`complete`/`error`/`heartbeat`；
+> hit-defects 批量审计的事件名为下表全集。
+
+### 2.1 stream-chat / chat（会话式）
+
+| event | 载荷要点 | schema / fixture |
+|---|---|---|
+| `message` | 增量帧 `{event, thinking, answer, message}`（event=Dify eventType；answer 已过滤工作流控制事件）；模型/工作流错误时同事件名发错误帧 `{event:"error", error, answer, message, fullAnswer}`，文案人性化、不绑定单一供应商 | sse-stream-chat-message ×3 fixtures（answer/thinking/error） |
+| `complete` | 终态帧 `{status:"complete"}`（正常与错误路径都会发送） | sse-stream-chat-complete |
+| `heartbeat` | 保活帧（仅 chat 端点） | 暂以 additionalProperties 覆盖，未单独固化 |
+
+### 2.2 hit-defects（批量审计进度流）
+
+| event | 载荷要点 | schema / fixture |
+|---|---|---|
+| `start` | `{message, sessionId, scene}` | sse-hit-defects-start |
+| `stats` | `{total, byType, defectTotal?, pathTotal?}`（可能发两次） | sse-hit-defects-stats |
+| `processing` | `{current, total, defectId, phase, pathId?, pathIndex?, pathCount?, pathKeyHash?}` | sse-hit-defects-processing |
+| `message` | LLM 流式增量 `{event, activeDefectId, thinking, answer}`（event=Dify eventType 或 thinking_start/message_complete） | sse-hit-defects-message |
+| `prompt` | `{defectId, activeDefectId, prompt}`（>80k 字符截断展示） | 复用 sse-hit-defects-message 治理，fixtures 待补 |
+| `ai_audit_saved` / `ai_audit_path_saved` | 单条结论落库 `{defectId, status, isVulnerable, aiAuditConclusion, aiAuditResult, defect?, modelSnapshot, ...}`——**对拍口径结构化字段** | sse-hit-defects-audit-result |
+| `skipped` | `{defectId, status, code/reasonCode, reason/message, modelSnapshot}` | sse-hit-defects-audit-result |
+| `failed` | skipped 字段 + `{success:false, errorCode, retryable, requestId}`（§7.8 终止事件契约） | sse-hit-defects-audit-result |
+| `audit_done` | 批次终态汇总 `{defects, sessionId, total, processed, skippedCount, failedCount, chainNodesProcessed, status}`，发送后 SSE 关闭 | sse-hit-defects-audit-done |
+| `error` | `{error}` 致命错误帧，发送后 SSE 关闭 | sse-hit-defects-error |
+
+SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷…}}`（SSE 帧 = 事件名 + data 两段，包装使两者都可对拍）。
 
 错误文案与供应商解耦约定沿用 TODO-009（51e557e）。
 
@@ -43,9 +66,16 @@
 `ai.audit.orchestrator = JAVA | GO`（按项目，默认 JAVA；与既有 DIFY|SKILL 模式正交）。
 切换只影响编排进程归属，本契约面不变。
 
-## 5. 待补（Go 实现前须固化为 JSON Schema + fixtures）
+## 5. 固化清单（2026-09-08 完成）
 
-- [ ] hit-defects job 状态对象 schema（jobs/{id} 响应）
-- [ ] readiness 响应 schema
-- [ ] supplement-methods 请求/响应 schema（含 audit_token 字段约束）
-- [ ] SSE 事件 fixtures（answer/thinking/progress/done/error 各至少 1 条 golden）
+- [x] hit-defects job 状态对象 schema（jobs/{id} 响应，13 字段 + JobStatus 五值枚举）
+- [x] readiness 响应 schema（含项目不存在/未配置/可 ensure 三分支字段）
+- [x] supplement-methods 请求/响应 schema（auditToken 必填约束 + SupplementMethodStatus 六值枚举 + quota 对象）
+- [x] SSE 事件 fixtures（answer/thinking/progress/done/error 语义类别全部落为真实事件名 golden，共 13 条）
+- [x] 对拍测试 `AiAuditV1ContractConformanceTest`（fixture↔schema 双向配对 + required/const/enum 校验，负向探针验证可拦截漂移）
+
+## 6. 待补（Go 实现前）
+
+- [ ] `prompt` 帧与 `heartbeat` 帧独立 schema/fixtures（当前由 additionalProperties 覆盖）
+- [ ] Go 实现侧对拍测试（消费同一 fixtures，跨语言 zero-drift）
+- [ ] `chat-queue`/`chat/history` 等辅助端点 schema（M2 实施首批随迁移固化）

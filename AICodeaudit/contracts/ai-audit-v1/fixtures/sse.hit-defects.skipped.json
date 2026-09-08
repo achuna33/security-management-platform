@@ -1,0 +1,19 @@
+{
+  "sseEvent": "skipped",
+  "data": {
+    "defectId": 3202,
+    "pathId": null,
+    "pathIndex": null,
+    "pathCount": null,
+    "pathKeyHash": null,
+    "status": "skipped",
+    "code": "ALREADY_AUDITED",
+    "reasonCode": "ALREADY_AUDITED",
+    "reason": "该缺陷已有审计结论且未强制重审",
+    "message": "该缺陷已有审计结论且未强制重审",
+    "modelSnapshot": {
+      "llmModelAudit": "glm-4.6",
+      "llmModelAuditProvider": "zhipu"
+    }
+  }
+}

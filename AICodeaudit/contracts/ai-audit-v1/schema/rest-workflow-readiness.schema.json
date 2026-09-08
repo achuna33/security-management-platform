@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-workflow-readiness.schema.json",
+  "title": "GET /api/ai-audit/workflow/readiness 响应 v1",
+  "description": "项目 Dify 工作流就绪状态(不创建)。来源:ProjectDifyWorkflowService#getReadiness",
+  "type": "object",
+  "required": [
+    "projectId",
+    "hasApiKey",
+    "hasAuditModel",
+    "ready",
+    "needsConfig",
+    "needsEnsure",
+    "message"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "projectId": {
+      "type": "integer"
+    },
+    "systemId": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "项目存在时返回"
+    },
+    "hasApiKey": {
+      "type": "boolean",
+      "description": "项目已持有 Dify App API Key"
+    },
+    "hasAuditModel": {
+      "type": "boolean",
+      "description": "已配置代码审计模型"
+    },
+    "llmModelAudit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "llmModelRag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ready": {
+      "type": "boolean",
+      "description": "= hasApiKey"
+    },
+    "needsConfig": {
+      "type": "boolean",
+      "description": "= !hasApiKey && !hasAuditModel,需先配置审计模型"
+    },
+    "needsEnsure": {
+      "type": "boolean",
+      "description": "= !hasApiKey && hasAuditModel,可调 ensure 创建工作流"
+    },
+    "hasDataset": {
+      "type": "boolean",
+      "description": "RAG 知识库已绑定;项目存在时返回"
+    },
+    "difyDslAppId": {
+      "type": "string",
+      "description": "项目存在时返回,缺省为空串"
+    },
+    "supplementInDify": {
+      "type": "boolean",
+      "description": "旁路补码灰度是否生效"
+    },
+    "dslFlavor": {
+      "type": "string",
+      "description": "DSL 模版 flavor(补码开启时为重同步目标 flavour)"
+    },
+    "needsSupplementResync": {
+      "type": "boolean",
+      "description": "灰度补码开启时置 true,提示下次 ensure 将强制重同步"
+    },
+    "message": {
+      "type": "string",
+      "description": "人性化状态文案(含'项目不存在'等失败路径)"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "sseEvent": "message",
+  "data": {
+    "event": "agent_thought",
+    "thinking": "先确认 Source 是否为用户可控输入，再检查中间是否存在参数化查询。",
+    "answer": "",
+    "message": ""
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "sseEvent": "message",
+  "data": {
+    "event": "error",
+    "error": "模型服务暂不可用：API Key 无效或已过期，请检查模型配置",
+    "thinking": "",
+    "answer": "模型服务暂不可用：API Key 无效或已过期，请检查模型配置",
+    "message": "模型服务暂不可用：API Key 无效或已过期，请检查模型配置",
+    "fullAnswer": "模型服务暂不可用：API Key 无效或已过期，请检查模型配置"
+  }
+}

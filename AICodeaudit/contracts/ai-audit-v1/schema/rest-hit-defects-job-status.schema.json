@@ -1,0 +1,93 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-hit-defects-job-status.schema.json",
+  "title": "GET /api/ai-audit/hit-defects/jobs/{jobId} 响应 v1",
+  "description": "批量审计任务状态快照。来源:AiAuditBatchJobService#getJobStatus",
+  "type": "object",
+  "required": [
+    "jobId",
+    "projectId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "jobId": {
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "success",
+        "failed",
+        "cancelled"
+      ],
+      "description": "AiAuditBatchJob.JobStatus,小写枚举名"
+    },
+    "progressPercent": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "totalCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "processedCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "skippedCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "failedCount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "chainNodesProcessed": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cancelRequested": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "errorMessage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "resultSummary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updatedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "LocalDateTime 序列化(ISO-8601)"
+    }
+  }
+}

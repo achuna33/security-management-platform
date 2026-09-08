@@ -1,0 +1,9 @@
+{
+  "sseEvent": "message",
+  "data": {
+    "event": "thinking_start",
+    "activeDefectId": 3201,
+    "thinking": "",
+    "answer": ""
+  }
+}

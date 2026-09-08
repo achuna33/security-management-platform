@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-test-dify-response.schema.json",
+  "title": "POST /api/ai-audit/test-dify 响应 v1",
+  "description": "Dify 连通性测试。来源:AIAuditController#testDify(请求体 type/slink/stack/code 均有默认值,可空对象)",
+  "type": "object",
+  "required": [
+    "status",
+    "message"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "success",
+        "error"
+      ]
+    },
+    "message": {
+      "type": "string"
+    }
+  }
+}

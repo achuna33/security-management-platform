@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-hit-defects-audit-done.schema.json",
+  "title": "SSE event=audit_done 载荷 v1(hit-defects 批量审计)",
+  "description": "批次终态汇总帧,发送后 SSE 关闭。来源:SseHitDefectAuditProgressReporter#onDone",
+  "x-sseEvent": "audit_done",
+  "type": "object",
+  "required": [
+    "sessionId",
+    "total",
+    "processed",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "defects": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "逐条结论汇总"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "processed": {
+      "type": "integer"
+    },
+    "skippedCount": {
+      "type": "integer"
+    },
+    "failedCount": {
+      "type": "integer"
+    },
+    "chainNodesProcessed": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string",
+      "description": "批次终态(success/failed/cancelled 等)"
+    }
+  }
+}

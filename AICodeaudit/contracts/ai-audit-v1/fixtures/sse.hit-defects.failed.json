@@ -1,0 +1,23 @@
+{
+  "sseEvent": "failed",
+  "data": {
+    "defectId": 3203,
+    "pathId": 9105,
+    "pathIndex": 1,
+    "pathCount": 2,
+    "pathKeyHash": "b10a8db164e0754105b7a99be72e3fe5",
+    "status": "failed",
+    "code": "HTTP_429",
+    "reasonCode": "HTTP_429",
+    "error": "模型限流，请稍后重试",
+    "message": "模型限流，请稍后重试",
+    "modelSnapshot": {
+      "llmModelAudit": "glm-4.6",
+      "llmModelAuditProvider": "zhipu"
+    },
+    "success": false,
+    "errorCode": "HTTP_429",
+    "retryable": true,
+    "requestId": "3fa85f64-5717-4562-b3fc-2c963f66afa6#3203"
+  }
+}

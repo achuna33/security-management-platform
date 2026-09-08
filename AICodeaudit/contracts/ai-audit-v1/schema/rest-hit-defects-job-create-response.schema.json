@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-hit-defects-job-create-response.schema.json",
+  "title": "POST /api/ai-audit/hit-defects/jobs 响应 v1",
+  "description": "创建异步批量审计任务。来源:AIAuditController#createHitDefectsJob",
+  "type": "object",
+  "required": [
+    "jobId",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "jobId": {
+      "type": "integer",
+      "description": "ai_audit_batch_job 主键"
+    },
+    "status": {
+      "type": "string",
+      "const": "running",
+      "description": "创建即启动,固定为 running"
+    }
+  }
+}

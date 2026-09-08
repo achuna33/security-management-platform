@@ -1,0 +1,16 @@
+{
+  "projectId": 3,
+  "systemId": 7,
+  "hasApiKey": true,
+  "hasAuditModel": true,
+  "llmModelAudit": "glm-4.6",
+  "llmModelRag": "text-embedding-v3",
+  "ready": true,
+  "needsConfig": false,
+  "needsEnsure": false,
+  "hasDataset": true,
+  "difyDslAppId": "app-9f2c1d",
+  "supplementInDify": false,
+  "dslFlavor": "standard",
+  "message": "项目 Dify 工作流已就绪"
+}

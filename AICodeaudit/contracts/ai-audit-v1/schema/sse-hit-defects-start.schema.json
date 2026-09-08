@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-hit-defects-start.schema.json",
+  "title": "SSE event=start 载荷 v1(hit-defects 批量审计)",
+  "description": "批量审计开始帧。来源:SseHitDefectAuditProgressReporter",
+  "x-sseEvent": "start",
+  "type": "object",
+  "required": [
+    "message",
+    "sessionId",
+    "scene"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "message": {
+      "type": "string"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "scene": {
+      "type": "string"
+    }
+  }
+}

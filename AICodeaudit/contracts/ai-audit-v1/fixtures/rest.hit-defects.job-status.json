@@ -1,0 +1,15 @@
+{
+  "jobId": 8801,
+  "projectId": 3,
+  "status": "running",
+  "progressPercent": 42.5,
+  "totalCount": 40,
+  "processedCount": 17,
+  "skippedCount": 2,
+  "failedCount": 1,
+  "chainNodesProcessed": 5,
+  "cancelRequested": false,
+  "errorMessage": null,
+  "resultSummary": null,
+  "updatedAt": "2026-09-08T09:12:30"
+}

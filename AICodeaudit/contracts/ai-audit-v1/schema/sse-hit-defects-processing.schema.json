@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/sse-hit-defects-processing.schema.json",
+  "title": "SSE event=processing 载荷 v1(hit-defects 批量审计)",
+  "description": "单缺陷/单路径处理进度帧。来源:SseHitDefectAuditProgressReporter",
+  "x-sseEvent": "processing",
+  "type": "object",
+  "required": [
+    "current",
+    "total",
+    "defectId",
+    "phase"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "current": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "defectId": {
+      "type": "integer"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "pathId": {
+      "type": "integer",
+      "description": "路径级审计时返回"
+    },
+    "pathIndex": {
+      "type": "integer"
+    },
+    "pathCount": {
+      "type": "integer"
+    },
+    "pathKeyHash": {
+      "type": "string"
+    }
+  }
+}

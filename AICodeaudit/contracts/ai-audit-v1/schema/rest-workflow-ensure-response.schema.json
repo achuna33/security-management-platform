@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/rest-workflow-ensure-response.schema.json",
+  "title": "POST /api/ai-audit/workflow/ensure 响应 v1",
+  "description": "确保/重建项目 Dify 工作流。响应 = readiness 全字段 + success/created。来源:ProjectDifyWorkflowService#ensureReadyDetailed",
+  "type": "object",
+  "required": [
+    "success",
+    "created",
+    "ready",
+    "message"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "success": {
+      "type": "boolean"
+    },
+    "created": {
+      "type": "boolean",
+      "description": "本次调用是否新建了工作流(已就绪时为 false)"
+    },
+    "ready": {
+      "type": "boolean"
+    },
+    "message": {
+      "type": "string"
+    },
+    "projectId": {
+      "type": "integer"
+    },
+    "hasApiKey": {
+      "type": "boolean"
+    },
+    "hasAuditModel": {
+      "type": "boolean"
+    },
+    "needsConfig": {
+      "type": "boolean"
+    },
+    "needsEnsure": {
+      "type": "boolean"
+    },
+    "dslFlavor": {
+      "type": "string"
+    }
+  }
+}
