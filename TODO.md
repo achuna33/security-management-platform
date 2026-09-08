@@ -125,7 +125,7 @@
 - 目标：扫描编排域独立成 scan-orchestrator 服务（多模块平移 + `scan` schema 搬移 + `evt.scan.requested` 事件入口灰度 + JAVA_DEEP 默认外置）。
 - 验收标准：
   - [x] M1 第一步（零冲突）：`evt.scan.requested` 双写发布落地——`ScanRequestedDualPublisher`（audit 包，旁路吞异常）+ `AuditTaskProcessor` 入口接线 + 灰度开关 `audit.eventbus.scan-dual-publish`（默认关，redis overlay 开启）；5 个单测覆盖开关/无 bus/payload 契约/异常吞掉/任务缺失
-  - [~] 物理拆分（批次推进）：**批次一已完成**——`backend-scan-orch` Maven 模块建立（SB2.7/JDK8 同栈、包名不变、backend 壳依赖），平移 37 文件（neo4j 整包 17 + CPG 值对象 4 + utils 调用图工具族 14 + ReflectionCallGraph 配置 2），编译器驱动闭包收敛；聚合根四模块 reactor `mvn test` 1632 个测试 0 失败。剩余批次：scan pipeline（依赖面广：analysis/audit/service/repository 网状，需按闭包分批）→ 引擎编排 → audit(除 ai)；`AnalysisRunService.java`/`WorkerContractConformanceTest.java` 两个文件仍被并行修改占用，待解除后随批迁入
+  - [~] 物理拆分（批次推进）：**批次一（37 文件：neo4j/CPG 值对象/调用图工具族）与批次二（26 文件：audit.detector 16 + audit.taint 4 + audit.parser 3 + XmlSqlScanDecider + VulnerabilityDTO）已完成**，scan-orch 模块累计 63 文件，每批均编译收敛 + 全量 `mvn test` 1632 个测试 0 失败。依赖闭包分析结论（脚本化，import 严格闭包）：scan 完整闭包 = 212 文件，其中 ① 唯一占用冲突 `analysis/AnalysisRunService.java`（须用户解除）；② scan→finding 硬依赖 7 处（ScanPipelineWorker→FindingMerge/Fingerprint 等，M3 解耦点，接口反转前 scan 主体无法干净迁出）；③ model/repository/entity 为全后端共用层（117 文件混平台域），只能按扫描域子集分批；④ taintv2 与 scan 互引，须同批或先迁 scan。后续批次：扫描域 model/repository 子集 → analysis(除 AnalysisRunService/aimem) → audit(根) → scan+taintv2 同批
   - [ ] MySQL `scan` schema 搬移（RENAME TABLE，任务静默期窗口；依赖平移主体完成）
   - [ ] 事件入口灰度切换（按项目 5% → 100%）+ fallback 单体执行开关（依赖 scan-orchestrator 独立进程上线）
   - [ ] JAVA_DEEP 默认外置（引擎分离方案 P2 合并执行）
