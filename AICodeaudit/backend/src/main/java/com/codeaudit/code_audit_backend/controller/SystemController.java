@@ -9,6 +9,8 @@ import com.codeaudit.code_audit_backend.service.BatchSystemScanService;
 import com.codeaudit.code_audit_backend.service.SystemOverviewService;
 import com.codeaudit.code_audit_backend.service.SystemScanHealthService;
 import com.codeaudit.code_audit_backend.service.SystemService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -19,7 +21,6 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -74,14 +75,15 @@ public class SystemController {
     @PostMapping("/import")
     public ResponseEntity<?> importSystems(@RequestParam("file") MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody("请上传 Excel 文件"));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "请上传 Excel 文件", null));
         }
         try {
             Map<String, Object> result = systemService.importSystems(file);
             return ResponseEntity.ok(result);
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(errorBody("导入失败: " + e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "导入失败: " + e.getMessage(), null));
         }
     }
 
@@ -130,10 +132,11 @@ public class SystemController {
             SystemOverviewDto overview = systemOverviewService.getOverview(id, year);
             return ResponseEntity.ok(overview);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorBody("加载系统概览失败: " + e.getMessage()));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "加载系统概览失败: " + e.getMessage(), null));
         }
     }
 
@@ -163,7 +166,8 @@ public class SystemController {
             System createdSystem = systemService.createSystem(system);
             return ResponseEntity.status(HttpStatus.CREATED).body(createdSystem);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -180,9 +184,11 @@ public class SystemController {
             if (updatedSystem != null) {
                 return ResponseEntity.ok(updatedSystem);
             }
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("系统不存在，ID: " + id));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, "系统不存在，ID: " + id, null));
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -203,12 +209,14 @@ public class SystemController {
             BatchSystemScanResponse response = batchSystemScanService.createJob(request);
             return ResponseEntity.accepted().body(response);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (IllegalStateException e) {
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.RATE_LIMITED.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.RATE_LIMITED, e.getMessage(), null));
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorBody("批量扫描创建失败: " + e.getMessage()));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "批量扫描创建失败: " + e.getMessage(), null));
         }
     }
 
@@ -223,16 +231,11 @@ public class SystemController {
             BatchSystemScanResponse response = batchSystemScanService.getJob(jobId);
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorBody("查询批量扫描状态失败: " + e.getMessage()));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "查询批量扫描状态失败: " + e.getMessage(), null));
         }
-    }
-
-    private Map<String, Object> errorBody(String message) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("error", message);
-        return body;
     }
 }

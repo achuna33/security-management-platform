@@ -13,6 +13,8 @@ import com.codeaudit.code_audit_backend.service.ProjectService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.codeaudit.code_audit_backend.webhook.ScanTaskWebhookNotifier;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.MessageSanitizer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -174,6 +176,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setProgressStage("COMPLETED");
         task.setResultSummary(resultSummary);
         task.setErrorMessage(null);
+        task.setErrorCode(null);
         AuditTask updatedTask = auditTaskRepository.save(task);
         notifyTaskCompleted(updatedTask.getId());
         return convertToDTO(updatedTask);
@@ -181,19 +184,33 @@ public class AuditTaskServiceImpl implements AuditTaskService {
 
     @Override
     public AuditTaskDTO failAuditTask(Long id, String errorMessage) {
+        return failAuditTask(id, ErrorCode.SCAN_ENGINE_FAILED.getCode(), errorMessage);
+    }
+
+    @Override
+    public AuditTaskDTO failAuditTask(Long id, String errorCode, String errorMessage) {
         AuditTask task = getAuditTaskEntityById(id);
+        String wire = errorCode != null && !errorCode.trim().isEmpty()
+                ? errorCode.trim()
+                : ErrorCode.SCAN_ENGINE_FAILED.getCode();
+        ErrorCode known = ErrorCode.fromCodeOrNull(wire);
+        String safeMessage = MessageSanitizer.sanitize(
+                errorMessage,
+                known != null ? known.getDefaultMessage() : ErrorCode.SCAN_ENGINE_FAILED.getDefaultMessage());
         task.setStatus(AuditTask.TaskStatus.failed);
         task.setEndTime(LocalDateTime.now());
         task.setProgressStage("FAILED");
-        task.setErrorMessage(errorMessage);
-        task.setProgressDetail(errorMessage);
+        task.setErrorCode(wire);
+        task.setErrorMessage(safeMessage);
+        task.setProgressDetail(safeMessage);
         try {
             Map<String, String> errorMap = new HashMap<>();
-            errorMap.put("error", errorMessage);
+            errorMap.put("error", safeMessage);
+            errorMap.put("errorCode", wire);
             String resultSummary = objectMapper.writeValueAsString(errorMap);
             task.setResultSummary(resultSummary);
         } catch (JsonProcessingException e) {
-            task.setResultSummary("{\"error\": \"Task failed\"}");
+            task.setResultSummary("{\"error\":\"Task failed\",\"errorCode\":\"" + wire + "\"}");
         }
         AuditTask updatedTask = auditTaskRepository.save(task);
         notifyTaskFailed(updatedTask.getId(), "failed");
@@ -229,6 +246,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setStatus(AuditTask.TaskStatus.pending);
         task.setCancelRequested(false);
         task.setErrorMessage(null);
+        task.setErrorCode(null);
         task.setProgressPercent(0);
         task.setProgressStage("RETRY_SCHEDULED");
         task.setStartTime(null);
@@ -251,6 +269,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         progress.put("retryCount", task.getRetryCount());
         progress.put("maxRetries", task.getMaxRetries());
         progress.put("errorMessage", task.getErrorMessage());
+        progress.put("errorCode", task.getErrorCode());
         return progress;
     }
 
@@ -295,11 +314,21 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     @Transactional
     public void markTaskTimeout(Long id, String timeoutMessage) {
         AuditTask task = getAuditTaskEntityById(id);
+        String safeMessage = MessageSanitizer.sanitize(
+                timeoutMessage, ErrorCode.SCAN_ENGINE_FAILED.getDefaultMessage());
         task.setStatus(AuditTask.TaskStatus.timeout);
         task.setEndTime(LocalDateTime.now());
         task.setProgressStage("TIMEOUT");
-        task.setErrorMessage(timeoutMessage);
-        task.setResultSummary("{\"error\":\"" + timeoutMessage + "\"}");
+        task.setErrorCode(ErrorCode.SCAN_ENGINE_FAILED.getCode());
+        task.setErrorMessage(safeMessage);
+        try {
+            Map<String, String> errorMap = new HashMap<>();
+            errorMap.put("error", safeMessage);
+            errorMap.put("errorCode", ErrorCode.SCAN_ENGINE_FAILED.getCode());
+            task.setResultSummary(objectMapper.writeValueAsString(errorMap));
+        } catch (JsonProcessingException e) {
+            task.setResultSummary("{\"error\":\"timeout\",\"errorCode\":\"SCAN_ENGINE_FAILED\"}");
+        }
         auditTaskRepository.save(task);
         notifyTaskFailed(id, "timeout");
     }
@@ -345,6 +374,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setTimeoutSeconds(task.getTimeoutSeconds());
         dto.setCancelRequested(task.getCancelRequested());
         dto.setErrorMessage(task.getErrorMessage());
+        dto.setErrorCode(task.getErrorCode());
         dto.setFileUuid(task.getFileUuid());
         dto.setArtifactSha256(task.getArtifactSha256());
         dto.setArtifactSize(task.getArtifactSize());

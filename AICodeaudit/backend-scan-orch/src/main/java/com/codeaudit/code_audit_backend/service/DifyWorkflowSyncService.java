@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -79,8 +82,7 @@ public class DifyWorkflowSyncService {
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未获取到 Dify Console 登录态");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未获取到 Dify Console 登录态");
             return result;
         }
         String endpoint = baseUrl + "/console/api/apps/imports";
@@ -101,8 +103,7 @@ public class DifyWorkflowSyncService {
             JSONObject importResp = postConsoleJson(endpoint, auth, body);
             if (importResp == null) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "导入接口无响应");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入接口无响应");
                 return result;
             }
             String status = importResp.getString("status");
@@ -124,7 +125,7 @@ public class DifyWorkflowSyncService {
                     result.put("success", "completed".equalsIgnoreCase(confirmStatus)
                             || "completed_with_warnings".equalsIgnoreCase(confirmStatus));
                 } else {
-                    result.put("success", false);
+                    ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入 pending 但缺少 import id");
                 }
             } else {
                 result.put("success", "completed".equalsIgnoreCase(status)
@@ -155,8 +156,7 @@ public class DifyWorkflowSyncService {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "导入 DSL 到 Dify 失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入 DSL 到 Dify 失败: " + e.getMessage());
             return result;
         }
     }
@@ -170,8 +170,7 @@ public class DifyWorkflowSyncService {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         if (projectId == null || systemId == null || datasetId == null || datasetId.trim().isEmpty()) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "projectId/systemId/datasetId 不能为空");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "projectId/systemId/datasetId 不能为空");
             return result;
         }
         String normalizedDatasetId = datasetId.trim();
@@ -180,16 +179,14 @@ public class DifyWorkflowSyncService {
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未获取到 Dify Console 登录态，无法校验知识库");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未获取到 Dify Console 登录态，无法校验知识库");
             return result;
         }
         Map<String, Object> datasetCheck = verifyDatasetAccessible(baseUrl, auth, normalizedDatasetId);
         result.put("datasetCheck", datasetCheck);
         if (!Boolean.TRUE.equals(datasetCheck.get("exists"))) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", String.valueOf(datasetCheck.getOrDefault("message", "dataset 不存在或不可访问")));
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, String.valueOf(datasetCheck.getOrDefault("message", "dataset 不存在或不可访问")));
             return result;
         }
         ResolvedDslSource source;
@@ -197,31 +194,27 @@ public class DifyWorkflowSyncService {
             source = resolveSourceDsl(projectId, modelSnapshot);
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "读取 DSL 失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "读取 DSL 失败: " + e.getMessage());
             return result;
         }
         result.put("dslFlavor", source.flavor);
         result.put("dslSourcePath", source.path == null ? "" : source.path.toString());
         if (source.errorMessage != null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", source.errorMessage);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, source.errorMessage);
             return result;
         }
         try {
             Map<String, Object> root = loadAndPatchDslRoot(source, modelSnapshot, auth, baseUrl, projectId, systemId);
             if (root == null) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "DSL 结构非法");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 结构非法");
                 return result;
             }
             PatchKnowledgeResult patchResult = patchKnowledgeRetrievalDatasetIds(root, normalizedDatasetId);
             if (patchResult.patchedNodes <= 0) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "未找到 knowledge-retrieval 节点");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未找到 knowledge-retrieval 节点");
                 result.put("diagnostics", patchResult.diagnostics);
                 return result;
             }
@@ -268,8 +261,7 @@ public class DifyWorkflowSyncService {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "项目 DSL 回填失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "项目 DSL 回填失败: " + e.getMessage());
             return result;
         }
     }
@@ -286,8 +278,7 @@ public class DifyWorkflowSyncService {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         if (projectId == null || systemId == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "projectId/systemId 不能为空");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "projectId/systemId 不能为空");
             return result;
         }
         String apiUrl = read("DIFY_API_URL", "http://localhost:80/v1/chat-messages");
@@ -295,8 +286,7 @@ public class DifyWorkflowSyncService {
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未获取到 Dify Console 登录态，无法创建工作流");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未获取到 Dify Console 登录态，无法创建工作流");
             return result;
         }
         ResolvedDslSource source;
@@ -304,47 +294,41 @@ public class DifyWorkflowSyncService {
             source = resolveSourceDsl(projectId, modelSnapshot);
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "读取 DSL 失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "读取 DSL 失败: " + e.getMessage());
             return result;
         }
         result.put("dslFlavor", source.flavor);
         result.put("dslSourcePath", source.path == null ? "" : source.path.toString());
         if (source.errorMessage != null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", source.errorMessage);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, source.errorMessage);
             return result;
         }
         try {
             Map<String, Object> root = loadAndPatchDslRoot(source, modelSnapshot, auth, baseUrl, projectId, systemId);
             if (root == null) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "DSL 结构非法");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 结构非法");
                 return result;
             }
             Object workflowObj = root.get("workflow");
             if (!(workflowObj instanceof Map)) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "DSL 缺少 workflow");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 缺少 workflow");
                 return result;
             }
             Map<String, Object> workflow = (Map<String, Object>) workflowObj;
             Object graphObj = workflow.get("graph");
             if (!(graphObj instanceof Map)) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "DSL 缺少 workflow.graph");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 缺少 workflow.graph");
                 return result;
             }
             Map<String, Object> graph = (Map<String, Object>) graphObj;
             int stripped = stripKnowledgeRetrievalFromGraph(graph, result);
             if (stripped <= 0) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "无法从 DSL 剥离知识检索节点（缺少条件分支或代码审计大模型）");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "无法从 DSL 剥离知识检索节点（缺少条件分支或代码审计大模型）");
                 return result;
             }
 
@@ -395,8 +379,7 @@ public class DifyWorkflowSyncService {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "无知识库工作流创建失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "无知识库工作流创建失败: " + e.getMessage());
             return result;
         }
     }
@@ -1120,8 +1103,7 @@ public class DifyWorkflowSyncService {
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未获取到 Dify Console 登录态");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未获取到 Dify Console 登录态");
             return result;
         }
         try {
@@ -1166,8 +1148,7 @@ public class DifyWorkflowSyncService {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "导入调用异常: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入调用异常: " + e.getMessage());
             return result;
         }
     }

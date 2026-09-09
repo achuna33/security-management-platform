@@ -1,12 +1,14 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.dto.CodeQlInstallRequest;
 import com.codeaudit.code_audit_backend.utils.CodeQlBundleResolver;
 import com.codeaudit.code_audit_backend.utils.CodeQlBundleResolver.PlatformKind;
 import com.codeaudit.code_audit_backend.utils.RepoRootResolver;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -171,16 +173,17 @@ public class CodeQlSetupController {
         }
 
         if (!Files.isRegularFile(zipPath)) {
-            response.put("success", false);
-            response.put("message", "未找到可用的 CodeQL CLI zip。当前平台: "
+            String message = "未找到可用的 CodeQL CLI zip。当前平台: "
                     + CodeQlBundleResolver.platformDescription(platformKind)
                     + "。请将对应官方包放入 " + thirdPartyDir
                     + "，文件名建议为: " + CodeQlBundleResolver.candidateZipNames(platformKind).get(0)
-                    + "（或保留通用名 codeql-cli.zip），详见文档。");
-            response.put("log", "");
-            response.put("detectedPlatform", platformKind.name());
-            response.put("candidateZipFiles", CodeQlBundleResolver.candidateZipNames(platformKind));
-            return ResponseEntity.badRequest().body(response);
+                    + "（或保留通用名 codeql-cli.zip），详见文档。";
+            Map<String, Object> details = new HashMap<>();
+            details.put("log", "");
+            details.put("detectedPlatform", platformKind.name());
+            details.put("candidateZipFiles", CodeQlBundleResolver.candidateZipNames(platformKind));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, message, details));
         }
 
         Path scriptPath = Paths.get(installScriptPath).normalize();
@@ -188,10 +191,11 @@ public class CodeQlSetupController {
             scriptPath = repoRoot.resolve(scriptPath).normalize();
         }
         if (!Files.isRegularFile(scriptPath)) {
-            response.put("success", false);
-            response.put("message", "安装脚本不存在: " + scriptPath);
-            response.put("log", "");
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+            Map<String, Object> details = new HashMap<>();
+            details.put("log", "");
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "安装脚本不存在: " + scriptPath, details));
         }
 
         ProcessBuilder pb = new ProcessBuilder("/bin/bash", scriptPath.toString());
@@ -210,13 +214,21 @@ public class CodeQlSetupController {
             if (pr.exitCode == 0) {
                 return ResponseEntity.ok(response);
             }
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+            Map<String, Object> details = new HashMap<>();
+            details.put("log", pr.output != null ? pr.output : "");
+            details.put("exitCode", pr.exitCode);
+            details.put("zipPath", zipPath.toString());
+            details.put("scriptPath", scriptPath.toString());
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "安装失败，退出码 " + pr.exitCode, details));
         } catch (Exception e) {
             log.error("CodeQL install failed", e);
-            response.put("success", false);
-            response.put("message", "执行安装失败: " + e.getMessage());
-            response.put("log", "");
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+            Map<String, Object> details = new HashMap<>();
+            details.put("log", "");
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "执行安装失败: " + e.getMessage(), details));
         }
     }
 

@@ -1,5 +1,11 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -386,8 +392,7 @@ public class ModelConfigController {
             Path templatePath = ensureDslTemplateFile(dslPath);
             if (templatePath == null || !Files.exists(templatePath)) {
                 result.put("attempted", false);
-                result.put("success", false);
-                result.put("message", "DSL 模板不存在且初始化失败");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 模板不存在且初始化失败");
                 return result;
             }
             String templateText = readFileAsString(templatePath);
@@ -435,8 +440,7 @@ public class ModelConfigController {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "DSL 同步失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "DSL 同步失败: " + e.getMessage());
             return result;
         }
     }
@@ -462,8 +466,7 @@ public class ModelConfigController {
             JSONObject importResp = postConsoleJson(endpoint, auth, body);
             if (importResp == null) {
                 result.put("attempted", true);
-                result.put("success", false);
-                result.put("message", "导入接口无响应");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入接口无响应");
                 return result;
             }
             String status = importResp.getString("status");
@@ -485,7 +488,7 @@ public class ModelConfigController {
                     result.put("success", "completed".equalsIgnoreCase(confirmStatus)
                             || "completed_with_warnings".equalsIgnoreCase(confirmStatus));
                 } else {
-                    result.put("success", false);
+                    ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入 pending 但缺少 import id");
                 }
             } else {
                 result.put("success", "completed".equalsIgnoreCase(status)
@@ -515,8 +518,7 @@ public class ModelConfigController {
             return result;
         } catch (Exception e) {
             result.put("attempted", true);
-            result.put("success", false);
-            result.put("message", "导入 DSL 到 Dify 失败: " + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "导入 DSL 到 Dify 失败: " + e.getMessage());
             return result;
         }
     }

@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
 import com.codeaudit.code_audit_backend.dto.ScanTaskCreateRequest;
 import com.codeaudit.code_audit_backend.scan.ScanArtifactIngestService;
@@ -126,16 +129,12 @@ public class ScanTaskController {
     }
 
     private ResponseEntity<?> badRequest(String message) {
-        Map<String, Object> error = new HashMap<String, Object>();
-        error.put("success", false);
-        error.put("message", message);
-        return ResponseEntity.badRequest().body(error);
+        return ResponseEntity.badRequest()
+                .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, message, null));
     }
 
     private ResponseEntity<?> serverError(String message) {
-        Map<String, Object> error = new HashMap<String, Object>();
-        error.put("success", false);
-        error.put("message", message);
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(error);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, message, null));
     }
 }

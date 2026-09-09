@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.audit.report.RagKnowledgeBaseService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -243,10 +246,7 @@ public class RagKnowledgeBaseController {
     }
 
     private Map<String, Object> error(String message) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("success", false);
-        m.put("message", message);
-        return m;
+        return ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, message, null);
     }
 
     public static class CreateConfigRequest {

@@ -107,8 +107,10 @@ public class AuditReportService {
         } catch (Exception e) {
             log.error("报告生成失败: {}", e.getMessage(), e);
             try {
-                Map<String, Object> errData = new HashMap<>();
-                errData.put("error", e.getMessage());
+                Map<String, Object> errData = new HashMap<String, Object>(
+                        com.codeaudit.common.error.ErrorResponses.toHttpBody(
+                                com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR, e.getMessage(), null));
+                errData.put("error", errData.get("message"));
                 emitter.send(SseEmitter.event().name("error").data(errData));
                 emitter.complete();
             } catch (Exception ignored) {}

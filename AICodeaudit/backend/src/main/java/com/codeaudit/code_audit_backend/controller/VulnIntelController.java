@@ -8,8 +8,9 @@ import com.codeaudit.code_audit_backend.vulnintel.VulnIntelAdminService;
 import com.codeaudit.code_audit_backend.vulnintel.VulnIntelSyncRun;
 import com.codeaudit.code_audit_backend.vulnintel.VulnIntelSyncService;
 import com.codeaudit.code_audit_backend.vulnintel.VulnIntelSyncSettingsService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -146,14 +147,12 @@ public class VulnIntelController {
     }
 
     private ResponseEntity<Map<String, Object>> conflict(String error) {
-        Map<String, Object> body = new HashMap<String, Object>();
-        body.put("error", error);
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+        return ResponseEntity.status(ErrorCode.CONFLICT.getHttpStatus())
+                .body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, error, null));
     }
 
     private ResponseEntity<Map<String, Object>> badRequest(String error) {
-        Map<String, Object> body = new HashMap<String, Object>();
-        body.put("error", error);
-        return ResponseEntity.badRequest().body(body);
+        return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, error, null));
     }
 }

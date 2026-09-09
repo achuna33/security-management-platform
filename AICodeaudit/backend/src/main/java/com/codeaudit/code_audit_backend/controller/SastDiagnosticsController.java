@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.audit.SastChainDiagnosticsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -40,9 +43,7 @@ public class SastDiagnosticsController {
             log.error("SAST chain diagnostics failed projectId={} from={} sinkPattern={}: {}",
                     projectId, from, sinkPattern, e.getMessage(), e);
             Map<String, Object> response = new HashMap<String, Object>();
-            response.put("success", false);
-            response.put("message", "SAST 断链诊断失败: " + e.getMessage());
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "SAST 断链诊断失败: " + e.getMessage(), null));
         }
     }
 }

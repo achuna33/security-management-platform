@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.integration.vulnops;
 
 import com.codeaudit.code_audit_backend.dto.VulnOpsIntegrationSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.VulnOpsIntegrationSettingsUpdateDTO;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -12,7 +14,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.HashMap;
 import java.util.Map;
 
 @RestController
@@ -34,9 +35,8 @@ public class VulnOpsIntegrationSettingsController {
         try {
             return ResponseEntity.ok(settingsService.updateSettings(update));
         } catch (IllegalArgumentException ex) {
-            Map<String, Object> body = new HashMap<>();
-            body.put("error", ex.getMessage());
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 

@@ -1,5 +1,9 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.AppException;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -178,20 +182,17 @@ public class FileUploadController {
             LogUtils.logAudit("FILE_UPLOAD", "file=" + originalFilename + " uuid=" + fileInfo.getFileUuid()
                     + " projectId=" + projectId + " size=" + totalBytesRead);
             return ResponseEntity.ok(response);
+        } catch (AppException e) {
+            deleteUploadedFileQuietly(filePath);
+            throw e;
         } catch (IOException e) {
             deleteUploadedFileQuietly(filePath);
             log.error("文件上传失败: {}", e.getMessage(), e);
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "文件上传失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
+            throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         } catch (Exception e) {
             deleteUploadedFileQuietly(filePath);
             log.error("文件上传异常: {}", e.getMessage(), e);
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "文件上传异常");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
+            throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         }
     }
 
@@ -231,10 +232,8 @@ public class FileUploadController {
     }
 
     private static ResponseEntity<?> integrityError(String message) {
-        Map<String, Object> errorResponse = new HashMap<>();
-        errorResponse.put("error", "文件完整性校验失败");
-        errorResponse.put("message", message);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
+        return ResponseEntity.badRequest()
+                .body(errorBody(ErrorCode.FILE_INTEGRITY_MISMATCH, message));
     }
 
     private static void deleteUploadedFileQuietly(Path filePath) {
@@ -254,7 +253,7 @@ public class FileUploadController {
             Path filePath = resolveExistingUploadPath(filename);
             if (!Files.isRegularFile(filePath)) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(errorBody("文件不存在: " + filePath.toAbsolutePath()));
+                        .body(errorBody(ErrorCode.NOT_FOUND, "文件不存在: " + filePath.toAbsolutePath()));
             }
             Optional<FileInfo> fileInfoOpt = uploadArtifactIntegrityService.resolveFileInfo(filename, projectId);
             if (!fileInfoOpt.isPresent()) {
@@ -274,19 +273,20 @@ public class FileUploadController {
             response.put("fileSize", fileInfo.getFileSize());
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IllegalStateException e) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.CONFLICT, e.getMessage(), null, e);
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
     private static Map<String, Object> errorBody(String message) {
-        Map<String, Object> err = new HashMap<>();
-        err.put("error", message);
-        err.put("message", message);
-        return err;
+        return errorBody(ErrorCode.BAD_REQUEST, message);
+    }
+
+    private static Map<String, Object> errorBody(ErrorCode code, String message) {
+        return ErrorResponses.toHttpBody(code, message, null);
     }
 
     private Path resolveUploadPath(String filename) throws IOException {
@@ -325,19 +325,12 @@ public class FileUploadController {
                 
                 return ResponseEntity.ok(response);
             } else {
-                log.debug("文件信息不存在: {}", fileUuid);
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("error", "文件信息不存在");
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(errorResponse);
+                log.debug("文件信息不存在: {}", fileUuid);                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(errorBody(ErrorCode.NOT_FOUND, "文件信息不存在"));
             }
         } catch (Exception e) {
             log.error("获取文件信息失败: {}", e.getMessage(), e);
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "获取文件信息失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -345,11 +338,8 @@ public class FileUploadController {
     public ResponseEntity<?> downloadFile(@RequestParam String filename) {
         try {
             Path filePath = resolveExistingUploadPath(filename);
-            if (!Files.isRegularFile(filePath)) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("error", "文件不存在");
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(errorResponse);
+            if (!Files.isRegularFile(filePath)) {                return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(errorBody(ErrorCode.NOT_FOUND, "文件不存在"));
             }
 
             // 读取文件内容
@@ -363,13 +353,9 @@ public class FileUploadController {
 
             return new ResponseEntity<>(fileContent, headers, HttpStatus.OK);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "文件下载失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -411,11 +397,7 @@ public class FileUploadController {
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "获取源码失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -689,14 +671,10 @@ public class FileUploadController {
             
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (Exception e) {
             log.error("获取Jar结构失败: {}", e.getMessage(), e);
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "解析Jar文件失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         }
     }
 
@@ -822,7 +800,7 @@ public class FileUploadController {
                                     .append(" .java source, direct subclass with method");
                         }
                         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                                .body(errorBody(message.toString()));
+                                .body(errorBody(ErrorCode.NOT_FOUND, message.toString()));
                     }
                     log.debug("[jar-file-content] className={} entryName={}", className, resolvedEntry);
                 }
@@ -890,12 +868,9 @@ public class FileUploadController {
             }
             }
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "读取文件内容失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -1610,13 +1585,9 @@ public class FileUploadController {
                 }
             }
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "生成 AST 语法树失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -1661,13 +1632,9 @@ public class FileUploadController {
                 }
             }
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "生成ANTLR-AST语法树失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 
@@ -1706,13 +1673,9 @@ public class FileUploadController {
                 }
             }
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("error", "生成方法调用关系图失败");
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorResponse);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
         }
     }
 

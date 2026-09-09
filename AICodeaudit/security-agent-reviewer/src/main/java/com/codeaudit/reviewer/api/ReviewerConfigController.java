@@ -1,5 +1,8 @@
 package com.codeaudit.reviewer.api;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.reviewer.config.ReviewerRuntimeConfig;
 import com.codeaudit.reviewer.config.ReviewerRuntimeConfigService;
 import com.codeaudit.reviewer.config.ReviewerTokenValidator;

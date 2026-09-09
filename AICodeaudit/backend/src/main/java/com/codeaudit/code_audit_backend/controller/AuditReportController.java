@@ -3,6 +3,8 @@ package com.codeaudit.code_audit_backend.controller;
 import com.codeaudit.code_audit_backend.audit.report.AuditReport;
 import com.codeaudit.code_audit_backend.audit.report.AuditReportRepository;
 import com.codeaudit.code_audit_backend.audit.report.AuditReportService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
@@ -36,8 +38,8 @@ public class AuditReportController {
             } catch (Exception e) {
                 log.error("报告生成线程异常: {}", e.getMessage(), e);
                 try {
-                    Map<String, Object> errData = new HashMap<>();
-                    errData.put("error", e.getMessage());
+                    Map<String, Object> errData = ErrorResponses.toHttpBody(
+                            ErrorCode.INTERNAL_ERROR, e.getMessage(), null);
                     emitter.send(SseEmitter.event().name("error").data(errData));
                     emitter.complete();
                 } catch (Exception ignored) {}

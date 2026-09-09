@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.entity.SystemSetting;
 import com.codeaudit.code_audit_backend.service.SystemSettingService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
@@ -86,18 +88,18 @@ public class UiConfigController {
      * 上传系统图标（PNG/JPG/GIF/WebP/SVG，最大 2MB）
      */
     @PostMapping("/ui-icon")
-    public ResponseEntity<Map<String, String>> uploadSystemIcon(@RequestParam("file") MultipartFile file)
+    public ResponseEntity<?> uploadSystemIcon(@RequestParam("file") MultipartFile file)
             throws IOException {
         if (file == null || file.isEmpty()) {
-            return badRequest("请选择要上传的图标文件");
+            return badRequest(ErrorCode.BAD_REQUEST, "请选择要上传的图标文件");
         }
         if (file.getSize() > MAX_ICON_BYTES) {
-            return badRequest("图标文件不能超过 2MB");
+            return badRequest(ErrorCode.PAYLOAD_TOO_LARGE, "图标文件不能超过 2MB");
         }
         String originalName = file.getOriginalFilename();
         String extension = resolveSafeImageExtension(originalName, file.getContentType());
         if (extension == null) {
-            return badRequest("仅支持 PNG、JPG、GIF、WebP 或 SVG 格式");
+            return badRequest(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "仅支持 PNG、JPG、GIF、WebP 或 SVG 格式");
         }
 
         Path brandingDir = Paths.get(uploadFilePath, BRANDING_DIR);
@@ -225,9 +227,8 @@ public class UiConfigController {
         }
     }
 
-    private ResponseEntity<Map<String, String>> badRequest(String message) {
-        Map<String, String> body = new HashMap<String, String>();
-        body.put("error", message);
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    private ResponseEntity<Map<String, Object>> badRequest(ErrorCode errorCode, String message) {
+        return ResponseEntity.status(errorCode.getHttpStatus())
+                .body(ErrorResponses.toHttpBody(errorCode, message, null));
     }
 }

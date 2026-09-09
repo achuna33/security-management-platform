@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
@@ -180,8 +183,8 @@ public class AIAuditController {
 
         if (projectId == null) {
             try {
-                Map<String, Object> errorData = new HashMap<>();
-                errorData.put("error", "projectId is null");
+                Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                        ErrorCode.BAD_REQUEST, "projectId is null", null);
                 emitter.send(SseEmitter.event().name("error").data(errorData));
                 emitter.complete();
             } catch (Exception ignored) {
@@ -220,8 +223,8 @@ public class AIAuditController {
                 } catch (Exception e) {
                     logger.error("hit-defects batch failed: {}", e.getMessage(), e);
                     try {
-                        Map<String, Object> errorData = new HashMap<>();
-                        errorData.put("error", e.getMessage());
+                        Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                                ErrorCode.INTERNAL_ERROR, e.getMessage(), null);
                         emitter.send(SseEmitter.event().name("error").data(errorData));
                         emitter.completeWithError(e);
                     } catch (Exception ex) {
@@ -235,8 +238,9 @@ public class AIAuditController {
         } catch (java.util.concurrent.RejectedExecutionException rex) {
             logger.error("缺陷审计任务提交失败: {}", rex.getMessage());
             try {
-                Map<String, Object> errorData = new HashMap<>();
-                errorData.put("error", "系统繁忙，缺陷审计任务队列已满，请稍后重试");
+                Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                        ErrorCode.SERVICE_UNAVAILABLE,
+                        "系统繁忙，缺陷审计任务队列已满，请稍后重试", null);
                 emitter.send(SseEmitter.event().name("error").data(errorData));
             } catch (Exception ignored) {
             } finally {
@@ -256,10 +260,10 @@ public class AIAuditController {
     @GetMapping("/workflow/readiness")
     public ResponseEntity<Map<String, Object>> getWorkflowReadiness(@RequestParam Long projectId) {
         if (projectId == null || projectId <= 0) {
-            Map<String, Object> err = new HashMap<>();
+            Map<String, Object> err = ErrorResponses.toHttpBody(
+                    ErrorCode.BAD_REQUEST, "projectId 无效", null);
             err.put("ready", false);
-            err.put("message", "projectId 无效");
-            return ResponseEntity.badRequest().body(err);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus()).body(err);
         }
         return ResponseEntity.ok(projectDifyWorkflowService.getReadiness(projectId));
     }
@@ -274,11 +278,10 @@ public class AIAuditController {
                                                               @RequestParam(required = false) String llmModelRag,
                                                               @RequestParam(required = false) String llmModelRagProvider) {
         if (projectId == null || projectId <= 0) {
-            Map<String, Object> err = new HashMap<>();
-            err.put("success", false);
+            Map<String, Object> err = ErrorResponses.toHttpBody(
+                    ErrorCode.BAD_REQUEST, "projectId 无效", null);
             err.put("ready", false);
-            err.put("message", "projectId 无效");
-            return ResponseEntity.badRequest().body(err);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus()).body(err);
         }
         HitDefectAuditModelSnapshot modelSnapshot = HitDefectAuditModelSnapshot.builder()
                 .llmModelAudit(trimToNull(llmModelAudit))
@@ -326,8 +329,8 @@ public class AIAuditController {
             } catch (Exception e) {
                 logger.error("job subscribe failed jobId={}: {}", jobId, e.getMessage());
                 try {
-                    Map<String, Object> errorData = new HashMap<>();
-                    errorData.put("error", e.getMessage());
+                    Map<String, Object> errorData = ErrorResponses.toHttpBody(
+                            ErrorCode.INTERNAL_ERROR, e.getMessage(), null);
                     emitter.send(SseEmitter.event().name("error").data(errorData));
                     emitter.complete();
                 } catch (Exception ignored) {
@@ -449,9 +452,9 @@ public class AIAuditController {
                                         && "workflow_finished".equalsIgnoreCase(event.getEventType())
                                         && DifyStreamClient.isWorkflowFailureMessage(msg);
                         if (workflowFailed) {
-                            Map<String, Object> d = new HashMap<>();
+                            Map<String, Object> d = ErrorResponses.toHttpBody(
+                                    ErrorCode.AUDIT_WORKFLOW_FAILED, msg, null);
                             d.put("event", "error");
-                            d.put("error", msg);
                             d.put("thinking", "");
                             d.put("answer", msg);
                             emitter.send(SseEmitter.event().name("message").data(d));
@@ -544,9 +547,9 @@ public class AIAuditController {
                     chatSession.setLastMessageAt(new Date());
                     aiChatSessionRepository.save(chatSession);
                     try {
-                        Map<String, Object> errData = new HashMap<>();
+                        Map<String, Object> errData = ErrorResponses.toHttpBody(
+                                ErrorCode.AUDIT_MODEL_REQUEST_FAILED, readable, null);
                         errData.put("event", "error");
-                        errData.put("error", readable);
                         errData.put("thinking", "");
                         errData.put("answer", "分析出错: " + readable);
                         emitter.send(SseEmitter.event().name("message").data(errData));
@@ -601,10 +604,9 @@ public class AIAuditController {
                             AiAuditLogEventType.TEST_DIFY, AiAuditLogEventType.STATUS_FAILED)
                     .operator(LogUtils.resolveUsername())
                     .error("test_dify_failed", e.getMessage()));
-            Map<String, Object> response = new HashMap<>();
-            response.put("status", "error");
-            response.put("message", "Failed to send message to Dify: " + e.getMessage());
-            return ResponseEntity.status(500).body(response);
+            Map<String, Object> response = ErrorResponses.toHttpBody(
+                    ErrorCode.BAD_GATEWAY, "Failed to send message to Dify: " + e.getMessage(), null);
+            return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus()).body(response);
         }
     }
 
@@ -687,12 +689,11 @@ public class AIAuditController {
                         if (workflowFailed) {
                             workflowFailureMessage[0] = event.getMessage();
                             logger.error("stream-chat Dify工作流失败: {}", event.getMessage());
-                            Map<String, Object> errData = new HashMap<>();
+                            Map<String, Object> errData = ErrorResponses.toHttpBody(
+                                    ErrorCode.AUDIT_WORKFLOW_FAILED, event.getMessage(), null);
                             errData.put("event", "error");
-                            errData.put("error", event.getMessage());
                             errData.put("thinking", "");
                             errData.put("answer", event.getMessage());
-                            errData.put("message", event.getMessage());
                             errData.put("fullAnswer", event.getMessage());
                             emitter.send(SseEmitter.event().name("message").data(errData));
                             return;
@@ -870,8 +871,10 @@ public class AIAuditController {
                         if (forceEmitFailedWorkflowEvent) {
                             workflowFailureMessage[0] = event.getMessage();
                             logger.error("Dify工作流结束且失败: {}", event.getMessage());
+                            Map<String, Object> failBody = ErrorResponses.toHttpBody(
+                                    ErrorCode.AUDIT_WORKFLOW_FAILED, event.getMessage(), null);
+                            eventData.putAll(failBody);
                             eventData.put("event", "error");
-                            eventData.put("error", event.getMessage());
                             eventData.put("answer", event.getMessage());
                             eventData.put("fullAnswer", event.getMessage());
                             if (event.getConversationId() != null) {
@@ -1277,9 +1280,9 @@ public class AIAuditController {
             safe = "模型服务调用失败";
         }
         logger.error("模型返回错误并回传前端: {}", safe);
-        Map<String, Object> eventData = new HashMap<>();
+        Map<String, Object> eventData = ErrorResponses.toHttpBody(
+                ErrorCode.AUDIT_MODEL_REQUEST_FAILED, safe, null);
         eventData.put("event", "error");
-        eventData.put("error", safe);
         eventData.put("thinking", "");
         eventData.put("answer", safe);
         eventData.put("message", safe);

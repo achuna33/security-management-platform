@@ -1,10 +1,11 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.codeaudit.common.error.ErrorCode;
 import lombok.Data;
 
 /**
  * SKILL 模式模型解析结果：来自共享配置源（AI 模型配置页双写的中性键）或独立配置（skill_engine_config）。
- * ok=false 时 message 为面向用户的可读指引、errorCode 为稳定错误码（设计文档 §7.6，快速失败不静默降级）。
+ * ok=false 时 message 为面向用户的可读指引、errorCode 为 {@link ErrorCode} wire（§7.6）。
  */
 @Data
 public class SharedModelConfig {
@@ -17,17 +18,6 @@ public class SharedModelConfig {
     public static final String MODEL_SOURCE_LLM_AUDIT_MODEL = "LLM_AUDIT_MODEL";
     public static final String MODEL_SOURCE_DIFY_CUSTOM = "DIFY_CUSTOM_MODEL_NAME";
     public static final String MODEL_SOURCE_DEDICATED = "DEDICATED_CONFIG";
-
-    // ---- 稳定错误码（§7.6） ----
-    public static final String CODE_SHARED_PROVIDER_UNSUPPORTED = "SHARED_PROVIDER_UNSUPPORTED";
-    public static final String CODE_SHARED_ENDPOINT_MISSING = "SHARED_ENDPOINT_MISSING";
-    public static final String CODE_SHARED_KEY_MISSING = "SHARED_KEY_MISSING";
-    public static final String CODE_SHARED_KEY_DECRYPT_FAILED = "SHARED_KEY_DECRYPT_FAILED";
-    public static final String CODE_ENGINE_MODEL_UNRESOLVED = "ENGINE_MODEL_UNRESOLVED";
-    public static final String CODE_SNAPSHOT_PROVIDER_MISMATCH = "SNAPSHOT_PROVIDER_MISMATCH";
-    public static final String CODE_SHARED_MODEL_PROVIDER_UNRESOLVED = "SHARED_MODEL_PROVIDER_UNRESOLVED";
-    public static final String CODE_DEDICATED_CONFIG_INCOMPLETE = "DEDICATED_CONFIG_INCOMPLETE";
-    public static final String CODE_AUDIT_CONTEXT_INCOMPLETE = "AUDIT_CONTEXT_INCOMPLETE";
 
     private boolean ok;
     private String message = "";
@@ -51,7 +41,21 @@ public class SharedModelConfig {
     /** §7.1 绑定校验结果：OK|SKIPPED|FAILED */
     private String providerCheck = "SKIPPED";
 
+    public static SharedModelConfig fail(ErrorCode errorCode, String message) {
+        SharedModelConfig config = new SharedModelConfig();
+        config.setOk(false);
+        config.setErrorCode(errorCode != null ? errorCode.getCode() : ErrorCode.INTERNAL_ERROR.getCode());
+        config.setMessage(message != null ? message : "");
+        return config;
+    }
+
+    /** @deprecated 使用 {@link #fail(ErrorCode, String)} */
+    @Deprecated
     public static SharedModelConfig fail(String errorCode, String message) {
+        ErrorCode known = ErrorCode.fromCodeOrNull(errorCode);
+        if (known != null) {
+            return fail(known, message);
+        }
         SharedModelConfig config = new SharedModelConfig();
         config.setOk(false);
         config.setErrorCode(errorCode);

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.common.error.ErrorCode;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.Map;
@@ -190,26 +191,9 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         return data;
     }
 
-    /** 可重试判定：超时/瞬态网络/限流类错误码（客户端可安全重试）；配置类错误一律不可重试。 */
+    /** 可重试判定：委托 {@link ErrorCode#isRetryableWire(String)}（与枚举 / HTTP_### 规则一致）。 */
     static boolean isRetryableErrorCode(String errorCode) {
-        if (errorCode == null || errorCode.trim().isEmpty()) {
-            return false;
-        }
-        switch (errorCode.trim().toUpperCase()) {
-            case "TIMEOUT":
-            case "TRANSIENT":
-            case "HTTP_408":
-            case "HTTP_425":
-            case "HTTP_429":
-            case "HTTP_502":
-            case "HTTP_503":
-            case "HTTP_504":
-            case "RATE_LIMIT":
-            case "MODEL_REQUEST_FAILED":
-                return true;
-            default:
-                return false;
-        }
+        return ErrorCode.isRetryableWire(errorCode);
     }
 
     /** requestId：批次会话 ID（与 BATCH_START 日志关联），缺省时生成短 UUID。 */
@@ -240,8 +224,11 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
 
     @Override
     public void onError(String message) {
-        Map<String, Object> data = new java.util.HashMap<>();
-        data.put("error", message);
+        Map<String, Object> data = new java.util.HashMap<String, Object>(
+                com.codeaudit.common.error.ErrorResponses.toHttpBody(
+                        com.codeaudit.common.error.ErrorCode.INTERNAL_ERROR, message, null));
+        // SSE error 事件保留旧字段 error=文案，便于存量前端
+        data.put("error", data.get("message"));
         send("error", data);
         try {
             emitter.complete();

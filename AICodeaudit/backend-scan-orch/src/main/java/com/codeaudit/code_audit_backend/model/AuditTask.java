@@ -91,6 +91,10 @@ public class AuditTask {
     @Column(name = "error_message", columnDefinition = "TEXT")
     private String errorMessage; // 错误信息
 
+    /** 稳定错误码（ErrorCode wire），任务失败终态必填。 */
+    @Column(name = "error_code", length = 64)
+    private String errorCode;
+
     @Column(name = "file_uuid")
     private String fileUuid;
 

@@ -16,6 +16,8 @@ import java.util.Map;
 import com.codeaudit.code_audit_backend.scan.ScanTaskProgressBridge;
 import com.codeaudit.code_audit_backend.service.Neo4jGraphHealthService;
 import com.codeaudit.code_audit_backend.service.Neo4jService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,11 +74,13 @@ public class Neo4jController {
             }
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            response.put("status", "error");
-            response.put("message", "Neo4j连接失败: " + e.getMessage());
-            response.put("error", e.getMessage());
-            response.put("latencyMs", System.currentTimeMillis() - start);
-            return ResponseEntity.status(503).body(response);
+            Map<String, Object> details = new HashMap<>();
+            details.put("uri", neo4jUri);
+            details.put("username", neo4jUsername);
+            details.put("latencyMs", System.currentTimeMillis() - start);
+            return ResponseEntity.status(ErrorCode.SERVICE_UNAVAILABLE.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.SERVICE_UNAVAILABLE,
+                            "Neo4j连接失败: " + e.getMessage(), details));
         }
     }
 
@@ -92,11 +96,9 @@ public class Neo4jController {
             response.put("message", "Neo4j连接成功！");
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", "Neo4j连接失败: " + e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "Neo4j连接失败: " + e.getMessage(), null));
         }
     }
 
@@ -162,11 +164,9 @@ public class Neo4jController {
             }
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", "查询失败: " + e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "查询失败: " + e.getMessage(), null));
         }
     }
 
@@ -200,11 +200,9 @@ public class Neo4jController {
             response.put("projects", projects);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", "查询失败: " + e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "查询失败: " + e.getMessage(), null));
         }
     }
 
@@ -219,10 +217,8 @@ public class Neo4jController {
         try {
             String cypherQuery = request.get("cypher");
             if (cypherQuery == null || cypherQuery.trim().isEmpty()) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("status", "error");
-                errorResponse.put("message", "查询语句不能为空");
-                return ResponseEntity.badRequest().body(errorResponse);
+                return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                        .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "查询语句不能为空", null));
             }
             java.util.List<java.util.Map<String, Object>> results = neo4jService.executeQuery(cypherQuery);
 
@@ -233,17 +229,12 @@ public class Neo4jController {
             response.put("query", cypherQuery);
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(errorResponse);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", "查询执行失败: " + e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "查询执行失败: " + e.getMessage(), null));
         }
     }
 
@@ -257,10 +248,8 @@ public class Neo4jController {
     public ResponseEntity<?> getParseProgress(Long projectId) {
         try {
             if (projectId == null) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("status", "error");
-                errorResponse.put("message", "项目ID不能为空");
-                return ResponseEntity.badRequest().body(errorResponse);
+                return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                        .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "项目ID不能为空", null));
             }
             Map<String, Object> body = scanTaskProgressBridge.buildParseProgressResponse(projectId);
             body.put("deprecated", true);
@@ -270,11 +259,9 @@ public class Neo4jController {
                     .header("Link", "</api/audit-tasks/{id}/progress>; rel=\"successor-version\"")
                     .body(body);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("status", "error");
-            errorResponse.put("message", "获取进度失败: " + e.getMessage());
-            errorResponse.put("error", e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "获取进度失败: " + e.getMessage(), null));
         }
     }
 }

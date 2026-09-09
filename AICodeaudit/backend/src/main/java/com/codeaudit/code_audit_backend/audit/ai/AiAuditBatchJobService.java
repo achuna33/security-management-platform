@@ -6,12 +6,15 @@ import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
 import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -148,8 +151,11 @@ public class AiAuditBatchJobService {
         if (jobReporter == null) {
             Map<String, Object> snapshot = getJobStatus(jobId);
             emitter.send(SseEmitter.event().name("job_snapshot").data(snapshot));
-            emitter.send(SseEmitter.event().name("error").data(
-                    java.util.Collections.singletonMap("error", "任务未在运行，请轮询 GET /hit-defects/jobs/" + jobId)));
+            Map<String, Object> err = new LinkedHashMap<String, Object>(
+                    ErrorResponses.toHttpBody(ErrorCode.CONFLICT,
+                            "任务未在运行，请轮询 GET /hit-defects/jobs/" + jobId, null));
+            err.put("error", err.get("message"));
+            emitter.send(SseEmitter.event().name("error").data(err));
             emitter.complete();
             return;
         }

@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
@@ -506,12 +508,12 @@ public class HitDefectAuditOrchestrator {
         AuditEvidenceContext evidenceContext = auditEvidenceContextService.load(auditVuln);
         if ((auditVuln.getCallGraph() == null || auditVuln.getCallGraph().trim().isEmpty())
                 && !evidenceContext.isAvailable()) {
-            return AuditOneResult.skipped(HitDefectAuditIssueCode.NO_CALL_GRAPH,
+            return AuditOneResult.skipped(ErrorCode.AUDIT_NO_CALL_GRAPH.getCode(),
                     "漏洞同时缺少调用链和 FindingEvidence，已跳过 AI 审计");
         }
         CallChainAuditContext ctx = callChainCodeExtractor.buildContext(auditVuln, archiveSession, evidenceContext);
         if (ctx == null || !ctx.hasAuditContext()) {
-            return AuditOneResult.skipped(HitDefectAuditIssueCode.NO_FRAMES,
+            return AuditOneResult.skipped(ErrorCode.AUDIT_NO_FRAMES.getCode(),
                     "未能解析到代码帧或规范证据，已跳过 AI 审计");
         }
 
@@ -572,7 +574,7 @@ public class HitDefectAuditOrchestrator {
             for (int iteration = 0; iteration < iterationLimit; iteration++) {
             mergeSupplementedSignatures(supplementedSignatures, supplementSession);
             if (reporter.isCancelled()) {
-                return AuditOneResult.failed(HitDefectAuditIssueCode.CANCELLED, "审计已取消")
+                return AuditOneResult.failed(ErrorCode.AUDIT_CANCELLED.getCode(), "审计已取消")
                         .withSendMeta(sendPlan);
             }
             String phase = iteration > 0 ? "supplement_round" : "dify";
@@ -607,7 +609,7 @@ public class HitDefectAuditOrchestrator {
                     defectId, iteration, System.currentTimeMillis() - t0, ctx.getFrames().size(), prompt.length(),
                     difyUserId, conversationId);
 
-            boolean timedOut = HitDefectAuditIssueCode.TIMEOUT.equals(outcome.errorCode);
+            boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
@@ -616,7 +618,7 @@ public class HitDefectAuditOrchestrator {
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
                 return AuditOneResult.failed(
-                                outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                 readable)
                         .withSendMeta(sendPlan)
                         .withDifyCalls(difyCalls);
@@ -636,7 +638,7 @@ public class HitDefectAuditOrchestrator {
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
                 return AuditOneResult.failed(
-                                timedOut ? HitDefectAuditIssueCode.TIMEOUT : HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE,
+                                timedOut ? ErrorCode.AUDIT_TIMEOUT.getCode() : ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(),
                                 emptyHint)
                         .withSendMeta(sendPlan)
                         .withDifyCalls(difyCalls);
@@ -694,7 +696,7 @@ public class HitDefectAuditOrchestrator {
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
                     reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
         }
-        return AuditOneResult.failed(HitDefectAuditIssueCode.MAX_ITERATIONS_EXHAUSTED,
+        return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "达到最大补码轮次仍未得到可落库结论")
                 .withSendMeta(sendPlan)
                 .withDifyCalls(difyCalls);
@@ -758,7 +760,7 @@ public class HitDefectAuditOrchestrator {
 
             for (int round = 0; round < maxRounds; round++) {
             if (reporter.isCancelled()) {
-                return AuditOneResult.failed(HitDefectAuditIssueCode.CANCELLED, "审计已取消")
+                return AuditOneResult.failed(ErrorCode.AUDIT_CANCELLED.getCode(), "审计已取消")
                         .withSendMeta(sendPlan)
                         .withDifyCalls(difyCalls);
             }
@@ -818,7 +820,7 @@ public class HitDefectAuditOrchestrator {
                     defectId, round, nextBatchIndex, batches.size(),
                     System.currentTimeMillis() - t0, prompt.length());
 
-            boolean timedOut = HitDefectAuditIssueCode.TIMEOUT.equals(outcome.errorCode);
+            boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
@@ -827,7 +829,7 @@ public class HitDefectAuditOrchestrator {
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
                 return AuditOneResult.failed(
-                                outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                 readable)
                         .withSendMeta(sendPlan)
                         .withDifyCalls(difyCalls);
@@ -840,7 +842,7 @@ public class HitDefectAuditOrchestrator {
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
                 return AuditOneResult.failed(
-                                timedOut ? HitDefectAuditIssueCode.TIMEOUT : HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE,
+                                timedOut ? ErrorCode.AUDIT_TIMEOUT.getCode() : ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(),
                                 emptyHint)
                         .withSendMeta(sendPlan)
                         .withDifyCalls(difyCalls);
@@ -907,7 +909,7 @@ public class HitDefectAuditOrchestrator {
                             return AuditOneResult.failed(
                                             suppOutcome.errorCode != null
                                                     ? suppOutcome.errorCode
-                                                    : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                                                    : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                             readable)
                                     .withSendMeta(sendPlan)
                                     .withDifyCalls(difyCalls);
@@ -990,7 +992,7 @@ public class HitDefectAuditOrchestrator {
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
                     reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
         }
-        return AuditOneResult.failed(HitDefectAuditIssueCode.MAX_ITERATIONS_EXHAUSTED,
+        return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "分段审计达到最大轮次仍未得到可落库结论")
                 .withSendMeta(sendPlan)
                 .withDifyCalls(difyCalls);
@@ -1461,7 +1463,7 @@ public class HitDefectAuditOrchestrator {
                 ? parsed.cleanAnswer
                 : (fullAnswer != null ? fullAnswer.trim() : "");
         if (toSave.isEmpty()) {
-            return AuditOneResult.failed(HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE, "模型返回内容为空，无法落库");
+            return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型返回内容为空，无法落库");
         }
         String conclusion = parsed != null ? parsed.isVulnerable : null;
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
@@ -1531,7 +1533,7 @@ public class HitDefectAuditOrchestrator {
             return AuditOneResult.ok(difyCalls);
         } catch (Exception e) {
             log.error("AI 审计结果落库失败 defectId={}: {}", defectId, e.getMessage(), e);
-            return AuditOneResult.failed(HitDefectAuditIssueCode.PERSIST_FAILED, "审计结果落库失败: " + e.getMessage());
+            return AuditOneResult.failed(ErrorCode.AUDIT_PERSIST_FAILED.getCode(), "审计结果落库失败: " + e.getMessage());
         }
     }
 
@@ -1687,7 +1689,7 @@ public class HitDefectAuditOrchestrator {
             aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                     "[组件漏洞#" + defectId + "] " + outcome.error, null, modelSnapshot);
             return AuditOneResult.failed(
-                    outcome.errorCode != null ? outcome.errorCode : HitDefectAuditIssueCode.MODEL_REQUEST_FAILED,
+                    outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                     outcome.error);
         }
         reporter.onStreamMessageComplete(defectId);
@@ -1701,7 +1703,7 @@ public class HitDefectAuditOrchestrator {
 
         AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
         if (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
-            return AuditOneResult.failed(HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE, "模型未返回有效内容");
+            return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型未返回有效内容");
         }
         return persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, modelSnapshot,
                 reporter, defectIndex, defectTotal, 1);
@@ -2112,7 +2114,7 @@ public class HitDefectAuditOrchestrator {
                                         && DifyStreamClient.isWorkflowFailureMessage(msg);
                         if (workflowFailed) {
                             errorHolder[0] = msg;
-                            errorCodeHolder[0] = HitDefectAuditIssueCode.WORKFLOW_FAILED;
+                            errorCodeHolder[0] = ErrorCode.AUDIT_WORKFLOW_FAILED.getCode();
                             reporter.onStreamEvent(activeDefectId, "error", null, msg);
                             return;
                         }
@@ -2161,7 +2163,7 @@ public class HitDefectAuditOrchestrator {
                 error -> {
                     if (!timedOut.get()) {
                         errorHolder[0] = DifyStreamClient.humanizeModelError(error);
-                        errorCodeHolder[0] = HitDefectAuditIssueCode.MODEL_REQUEST_FAILED;
+                        errorCodeHolder[0] = ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode();
                     }
                     latch.countDown();
                 }
@@ -2172,7 +2174,7 @@ public class HitDefectAuditOrchestrator {
             if (!completedInTime && errorHolder[0] == null) {
                 timedOut.set(true);
                 errorHolder[0] = "模型响应超时（" + difyTimeoutSeconds + " 秒），请稍后重试";
-                errorCodeHolder[0] = HitDefectAuditIssueCode.TIMEOUT;
+                errorCodeHolder[0] = ErrorCode.AUDIT_TIMEOUT.getCode();
                 // 必须断开底层 HTTP，否则 thinking token 会继续推送，前端一直「思考中」
                 handle.cancel();
                 log.warn("Dify 流式调用超时已强制断开 defectId={} timeoutSeconds={} streamEvents={} "
@@ -2189,7 +2191,7 @@ public class HitDefectAuditOrchestrator {
             timedOut.set(true);
             handle.cancel();
             errorHolder[0] = "审计线程被中断";
-            errorCodeHolder[0] = HitDefectAuditIssueCode.INTERRUPTED;
+            errorCodeHolder[0] = ErrorCode.AUDIT_INTERRUPTED.getCode();
         }
 
         DifyStreamOutcome outcome = new DifyStreamOutcome();
@@ -2230,11 +2232,11 @@ public class HitDefectAuditOrchestrator {
                     streamEventCount.get(),
                     thinkingText != null ? thinkingText.length() : 0,
                     answerText != null ? answerText.length() : 0);
-            outcome.errorCode = HitDefectAuditIssueCode.MODEL_EMPTY_RESPONSE;
+            outcome.errorCode = ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode();
         } else if (outcome.error == null && DifyStreamClient.isWorkflowFailureMessage(outcome.fullAnswer)) {
             outcome.error = DifyStreamClient.humanizeModelError(outcome.fullAnswer);
             outcome.fullAnswer = "";
-            outcome.errorCode = HitDefectAuditIssueCode.WORKFLOW_FAILED;
+            outcome.errorCode = ErrorCode.AUDIT_WORKFLOW_FAILED.getCode();
         }
         return outcome;
     }

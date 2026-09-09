@@ -4,6 +4,8 @@ import com.codeaudit.code_audit_backend.dto.ComponentRiskSearchResultDTO;
 import com.codeaudit.code_audit_backend.component.ComponentSystemUsageService;
 import com.codeaudit.code_audit_backend.dto.ComponentSystemUsageSearchResultDTO;
 import com.codeaudit.code_audit_backend.service.ComponentRiskService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ContentDisposition;
@@ -17,9 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClientException;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/component-risk")
@@ -43,15 +43,18 @@ public class ComponentRiskController {
             ComponentRiskSearchResultDTO result = componentRiskService.search(keyword, ecosystem, searchType, version);
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         } catch (RestClientException ex) {
             log.warn("Component risk search upstream failure: keyword={}, ecosystem={}, reason={}",
                     keyword, ecosystem, ex.getMessage());
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(errorBody(UPSTREAM_ERROR_MESSAGE));
+            return ResponseEntity.status(ErrorCode.SERVICE_UNAVAILABLE.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.SERVICE_UNAVAILABLE, UPSTREAM_ERROR_MESSAGE, null));
         } catch (Exception ex) {
             log.error("Component risk search failed: keyword={}, ecosystem={}, searchType={}",
                     keyword, ecosystem, searchType, ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorBody(INTERNAL_ERROR_MESSAGE));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, INTERNAL_ERROR_MESSAGE, null));
         }
     }
 
@@ -66,12 +69,13 @@ public class ComponentRiskController {
                     componentSystemUsageService.search(keyword, ecosystem, systemId, packageNames);
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         } catch (Exception ex) {
             log.error("Component system usage search failed: keyword={}, ecosystem={}, systemId={}",
                     keyword, ecosystem, systemId, ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(errorBody("系统组件版本查询失败，请稍后重试"));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "系统组件版本查询失败，请稍后重试", null));
         }
     }
 
@@ -103,11 +107,5 @@ public class ComponentRiskController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body("系统组件版本导出失败，请稍后重试".getBytes(StandardCharsets.UTF_8));
         }
-    }
-
-    private Map<String, Object> errorBody(String error) {
-        Map<String, Object> body = new HashMap<String, Object>();
-        body.put("error", error);
-        return body;
     }
 }

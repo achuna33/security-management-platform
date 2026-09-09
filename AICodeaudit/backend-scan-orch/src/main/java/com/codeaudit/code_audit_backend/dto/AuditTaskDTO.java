@@ -30,6 +30,8 @@ public class AuditTaskDTO {
     private Integer timeoutSeconds;
     private Boolean cancelRequested;
     private String errorMessage;
+    /** 稳定错误码（与 HTTP/SSE errorCode 同源）。 */
+    private String errorCode;
     private String fileUuid;
     private String artifactSha256;
     private Long artifactSize;

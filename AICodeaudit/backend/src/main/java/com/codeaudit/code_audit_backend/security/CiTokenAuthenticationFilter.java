@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.citoken.CiToken;
 import com.codeaudit.code_audit_backend.citoken.CiTokenAuthentication;
 import com.codeaudit.code_audit_backend.citoken.CiTokenAuthorizationSupport;
 import com.codeaudit.code_audit_backend.citoken.CiTokenService;
+import com.codeaudit.common.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -42,13 +43,13 @@ public class CiTokenAuthenticationFilter extends OncePerRequestFilter {
         String rawToken = authorization.substring("Bearer ".length()).trim();
         Optional<CiToken> tokenEntity = ciTokenService.validateRawToken(rawToken);
         if (!tokenEntity.isPresent()) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
             return;
         }
 
         CiToken token = tokenEntity.get();
         if (!ciTokenAuthorizationSupport.authorize(request, token)) {
-            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+            FilterErrorWriter.write(response, ErrorCode.FORBIDDEN);
             return;
         }
 

@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.analysis.AnalysisCapabilities;
 import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
@@ -333,7 +335,7 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
         // 2) 同步路径（executor == null）：无后台线程，同样在此终态化。
         if (!entry.isTerminal()) {
             finalizeFailure(entry, AnalysisState.CANCELLED,
-                    AiMemRunAbortedException.CODE_CANCELLED, "AI 技能引擎 run 已取消");
+                    ErrorCode.AI_MEM_CANCELLED.getCode(), "AI 技能引擎 run 已取消");
         }
     }
 
@@ -346,8 +348,8 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
     private Throwable runTask(RunEntry entry) {
         if (entry.isCancelled()) {
             finalizeFailure(entry, AnalysisState.CANCELLED,
-                    AiMemRunAbortedException.CODE_CANCELLED, "AI 技能引擎 run 已在启动前取消");
-            return new AiMemRunAbortedException(AiMemRunAbortedException.CODE_CANCELLED, "run 已取消");
+                    ErrorCode.AI_MEM_CANCELLED.getCode(), "AI 技能引擎 run 已在启动前取消");
+            return new AiMemRunAbortedException(ErrorCode.AI_MEM_CANCELLED, "run 已取消");
         }
         entry.setState(AnalysisState.RUNNING);
         try {
@@ -368,11 +370,11 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
             Throwable cause = t instanceof Exception ? t : new RuntimeException(t);
             if (entry.isCancelled()) {
                 finalizeFailure(entry, AnalysisState.CANCELLED,
-                        AiMemRunAbortedException.CODE_CANCELLED,
+                        ErrorCode.AI_MEM_CANCELLED.getCode(),
                         "AI 技能引擎 run 已取消（中断于: " + cause.getMessage() + "）");
             } else if (entry.isPastDeadline()) {
                 finalizeFailure(entry, AnalysisState.TIMEOUT,
-                        AiMemRunAbortedException.CODE_RUN_TIMEOUT,
+                        ErrorCode.AI_MEM_RUN_TIMEOUT.getCode(),
                         "AI 技能引擎 run 超过时间预算（中断于: " + cause.getMessage() + "）");
             } else if (shuttingDown) {
                 finalizeFailure(entry, AnalysisState.FAILED, CODE_SHUTDOWN_INTERRUPTED,
@@ -499,7 +501,7 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
                     if (entry.getAbortIssuedAt() > 0
                             && now - entry.getAbortIssuedAt() > FORCE_FINALIZE_GRACE_MILLIS) {
                         finalizeFailure(entry, AnalysisState.TIMEOUT,
-                                AiMemRunAbortedException.CODE_RUN_TIMEOUT,
+                                ErrorCode.AI_MEM_RUN_TIMEOUT.getCode(),
                                 "AI 技能引擎 run 超过时间预算，执行线程未响应中断，已强制终态化");
                     }
                 }
@@ -559,11 +561,11 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
     }
 
     private static AnalysisState abortState(String code) {
-        if (AiMemRunAbortedException.CODE_CANCELLED.equals(code)) {
+        if (ErrorCode.AI_MEM_CANCELLED.getCode().equals(code)) {
             return AnalysisState.CANCELLED;
         }
-        if (AiMemRunAbortedException.CODE_RUN_TIMEOUT.equals(code)
-                || AiMemRunAbortedException.CODE_TOKEN_BUDGET.equals(code)) {
+        if (ErrorCode.AI_MEM_RUN_TIMEOUT.getCode().equals(code)
+                || ErrorCode.AI_MEM_TOKEN_BUDGET_EXCEEDED.getCode().equals(code)) {
             return AnalysisState.TIMEOUT;
         }
         return AnalysisState.FAILED;

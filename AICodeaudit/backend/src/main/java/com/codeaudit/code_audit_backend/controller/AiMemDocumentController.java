@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.analysis.aimem.AiMemDocumentStore;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,9 +60,7 @@ public class AiMemDocumentController {
             body.put("document", aiMemDocumentStore.get(id));
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
-            body.put("success", false);
-            body.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -74,13 +75,9 @@ public class AiMemDocumentController {
             body.put("message", "已保存覆盖");
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
-            body.put("success", false);
-            body.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
-            body.put("success", false);
-            body.put("message", "保存失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(body);
+            return ResponseEntity.internalServerError().body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "保存失败: " + e.getMessage(), null));
         }
     }
 
@@ -93,13 +90,9 @@ public class AiMemDocumentController {
             body.put("message", "已还原内置文档");
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
-            body.put("success", false);
-            body.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
-            body.put("success", false);
-            body.put("message", "还原失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(body);
+            return ResponseEntity.internalServerError().body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "还原失败: " + e.getMessage(), null));
         }
     }
 
@@ -115,13 +108,9 @@ public class AiMemDocumentController {
             body.put("message", "已导入 " + imported + " 个文档");
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
-            body.put("success", false);
-            body.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
-            body.put("success", false);
-            body.put("message", "导入失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(body);
+            return ResponseEntity.internalServerError().body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "导入失败: " + e.getMessage(), null));
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.gate.GateEvaluationException;
 import com.codeaudit.code_audit_backend.gate.GatePolicyConfig;
 import com.codeaudit.code_audit_backend.gate.GatePolicyService;
@@ -55,8 +58,6 @@ public class GatePolicyController {
 
     private ResponseEntity<?> error(int status, String message) {
         Map<String, Object> body = new HashMap<String, Object>();
-        body.put("success", false);
-        body.put("message", message);
-        return ResponseEntity.status(status).body(body);
+        return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, message, null));
     }
 }

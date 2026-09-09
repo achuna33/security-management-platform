@@ -3,6 +3,67 @@ import { redirectToLicenseIfRequired } from './licenseGuard';
 
 // API工具函数，用于处理带有JWT认证的API请求
 
+/** 统一 API 失败：对齐 errors-and-conventions 失败体字段。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+  readonly retryable: boolean;
+  readonly requestId?: string;
+  readonly details?: unknown;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      errorCode?: string;
+      retryable?: boolean;
+      requestId?: string;
+      details?: unknown;
+    },
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.errorCode = options.errorCode;
+    this.retryable = options.retryable === true;
+    this.requestId = options.requestId;
+    this.details = options.details;
+  }
+}
+
+type ApiErrorBody = {
+  success?: boolean;
+  errorCode?: string;
+  message?: string;
+  error?: string;
+  retryable?: boolean;
+  requestId?: string;
+  details?: unknown;
+};
+
+/** 解析优先级：message → errorCode → error（过渡字段） */
+export const parseApiErrorBody = (body: unknown, status: number): ApiError => {
+  if (body && typeof body === 'object') {
+    const b = body as ApiErrorBody;
+    const message =
+      (b.message && b.message.trim()) ||
+      (b.errorCode && b.errorCode.trim()) ||
+      (b.error && b.error.trim()) ||
+      `API请求失败: ${status}`;
+    const errorCode =
+      (b.errorCode && b.errorCode.trim()) ||
+      (b.error && b.error.trim() && b.error !== b.message ? b.error.trim() : undefined);
+    return new ApiError(message, {
+      status,
+      errorCode,
+      retryable: b.retryable === true,
+      requestId: b.requestId,
+      details: b.details,
+    });
+  }
+  return new ApiError(`API请求失败: ${status}`, { status });
+};
+
 const handleHttpAuthFailure = async (response: Response): Promise<never> => {
   let body: unknown = null;
   try {
@@ -11,50 +72,41 @@ const handleHttpAuthFailure = async (response: Response): Promise<never> => {
     // ignore
   }
   if (response.status === 403 && redirectToLicenseIfRequired(body)) {
-    throw new Error('系统未授权，请先上传 license');
+    throw new ApiError('系统未授权，请先上传 license', {
+      status: 403,
+      errorCode: 'LICENSE_REQUIRED',
+    });
   }
   if (response.status === 401 || response.status === 403) {
     redirectToLoginOnUnauthorized();
-    throw new Error('未授权，请重新登录');
+    throw new ApiError('未授权，请重新登录', {
+      status: response.status,
+      errorCode: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+    });
   }
-  throw new Error(await parseApiErrorMessageFromBody(body, response.status));
+  throw parseApiErrorBody(body, response.status);
 };
 
-const parseApiErrorMessageFromBody = (body: unknown, status: number): string => {
-  if (body && typeof body === 'object') {
-    const b = body as { error?: string; message?: string };
-    if (b.message && b.message.trim()) return b.message;
-    if (b.error && b.error.trim()) return b.error;
+const parseApiErrorFromResponse = async (response: Response): Promise<ApiError> => {
+  const contentType = response.headers.get('content-type') || '';
+  try {
+    if (contentType.includes('application/json')) {
+      const body = await response.json();
+      return parseApiErrorBody(body, response.status);
+    }
+    const text = await response.text();
+    if (text.trim()) {
+      return new ApiError(text.trim(), { status: response.status });
+    }
+  } catch {
+    // ignore body parse errors
   }
-  return `API请求失败: ${status}`;
+  return new ApiError(`API请求失败: ${response.status}`, { status: response.status });
 };
 
 // 获取存储的token
 export const getToken = (): string | null => {
   return localStorage.getItem('token');
-};
-
-const parseApiErrorMessage = async (response: Response): Promise<string> => {
-  const contentType = response.headers.get('content-type') || '';
-  try {
-    if (contentType.includes('application/json')) {
-      const body = await response.json();
-      if (body && typeof body.error === 'string' && body.error.trim()) {
-        return body.error;
-      }
-      if (body && typeof body.message === 'string' && body.message.trim()) {
-        return body.message;
-      }
-    } else {
-      const text = await response.text();
-      if (text.trim()) {
-        return text.trim();
-      }
-    }
-  } catch {
-    // ignore body parse errors
-  }
-  return `API请求失败: ${response.status}`;
 };
 
 const parseResponseBody = async <T>(response: Response): Promise<T> => {
@@ -84,7 +136,7 @@ export const getPublic = async <T>(url: string): Promise<T> => {
     headers: { 'Content-Type': 'application/json' },
   });
   if (!response.ok) {
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
   return parseResponseBody<T>(response);
 };
@@ -100,7 +152,7 @@ export const get = async <T>(url: string): Promise<T> => {
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
   
   return parseResponseBody<T>(response);
@@ -118,7 +170,7 @@ export const post = async <T>(url: string, data: any): Promise<T> => {
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
   
   return parseResponseBody<T>(response);
@@ -136,7 +188,7 @@ export const put = async <T>(url: string, data: any): Promise<T> => {
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
   
   return parseResponseBody<T>(response);
@@ -154,7 +206,7 @@ export const patch = async <T>(url: string, data: unknown): Promise<T> => {
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
 
   return parseResponseBody<T>(response);
@@ -173,7 +225,7 @@ export const postForm = async <T>(url: string, formData: FormData): Promise<T> =
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
 
   return parseResponseBody<T>(response);
@@ -190,7 +242,7 @@ export const del = async (url: string): Promise<void> => {
     if (response.status === 401 || response.status === 403) {
       return handleHttpAuthFailure(response);
     }
-    throw new Error(await parseApiErrorMessage(response));
+    throw await parseApiErrorFromResponse(response);
   }
 };
 

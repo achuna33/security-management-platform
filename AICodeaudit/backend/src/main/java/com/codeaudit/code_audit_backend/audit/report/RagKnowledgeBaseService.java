@@ -1,5 +1,9 @@
 package com.codeaudit.code_audit_backend.audit.report;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -216,11 +220,8 @@ public class RagKnowledgeBaseService {
         } catch (Exception e) {
             finishBuildHistoryFailure(history, "BUILD_FAILED", e.getMessage(), null);
             if (!listener.isCancelled()) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "BUILD_FAILED");
-                data.put("message", e.getMessage() != null ? e.getMessage() : "内部错误");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("BUILD_FAILED",
+                        e.getMessage() != null ? e.getMessage() : "内部错误", "error"));
             }
         } finally {
             try { emitter.complete(); } catch (Exception ignored) {}
@@ -242,11 +243,8 @@ public class RagKnowledgeBaseService {
         } catch (Exception e) {
             finishBuildHistoryFailure(history, "BUILD_FAILED", e.getMessage(), null);
             if (!listener.isCancelled()) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "BUILD_FAILED");
-                data.put("message", e.getMessage() != null ? e.getMessage() : "内部错误");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("BUILD_FAILED",
+                        e.getMessage() != null ? e.getMessage() : "内部错误", "error"));
             }
         } finally {
             try { emitter.complete(); } catch (Exception ignored) {}
@@ -386,8 +384,7 @@ public class RagKnowledgeBaseService {
 
         if (ca == null) {
             Map<String, Object> r = new HashMap<>();
-            r.put("success", false);
-            r.put("message", "Dify 控制台账号未配置或登录失败（Dify_Email / Dify_Password），无法创建知识库");
+            ErrorResultMaps.markFailed(r, ErrorCode.BAD_REQUEST, "Dify 控制台账号未配置或登录失败（Dify_Email / Dify_Password），无法创建知识库");
             return r;
         }
 
@@ -404,7 +401,7 @@ public class RagKnowledgeBaseService {
         BuildResult buildResult = buildKnowledgeBaseMd(projectId, projectName, progress, streamMode, existingCp);
         if (buildResult.isRecoverableError()) {
             Map<String, Object> r = new HashMap<>();
-            r.put("success", false);
+            ErrorResultMaps.markFailed(r, ErrorCode.BAD_GATEWAY, "知识库构建可恢复失败");
             r.put("recoverable", true);
             return r;
         }
@@ -421,9 +418,8 @@ public class RagKnowledgeBaseService {
         Map<String, Object> result = new HashMap<>();
         DatasetResolution datasetResolution = resolveProjectDatasetId(projectId, baseUrl, ca, datasetBody, progress);
         if (!datasetResolution.success) {
-            result.put("success", false);
             String difyErr = datasetResolution.errorMessage == null ? "" : datasetResolution.errorMessage;
-            result.put("message", "Dify Dataset 不可用"
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_GATEWAY, "Dify Dataset 不可用"
                     + (difyErr.isEmpty() ? "，请检查控制台账号配置" : "：" + difyErr));
             return result;
         }
@@ -447,10 +443,9 @@ public class RagKnowledgeBaseService {
             if (docId != null) {
                 saveProjectDocId(projectId, docId);
             } else if (uploadResult.errorMessage != null && !uploadResult.errorMessage.isEmpty()) {
-                result.put("success", false);
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, uploadResult.errorMessage);
                 result.put("errorCode", uploadResult.errorCode == null || uploadResult.errorCode.isEmpty() ? "UPLOAD_MD_FAILED" : uploadResult.errorCode);
                 result.put("phase", "uploading");
-                result.put("message", uploadResult.errorMessage);
                 return result;
             }
         }
@@ -494,8 +489,7 @@ public class RagKnowledgeBaseService {
         String baseUrl = getDifyBaseUrl();
         Map<String, Object> result = new HashMap<>();
         if (ca == null) {
-            result.put("success", false);
-            result.put("message", "Dify 控制台账号未配置或登录失败，无法重建知识库");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "Dify 控制台账号未配置或登录失败，无法重建知识库");
             return result;
         }
 
@@ -509,14 +503,12 @@ public class RagKnowledgeBaseService {
 
         String storedDatasetId = getDatasetIdForProject(projectId);
         if (storedDatasetId == null) {
-            result.put("success", false);
-            result.put("message", "未找到现有知识库，请先创建");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未找到现有知识库，请先创建");
             return result;
         }
         DatasetResolution datasetResolution = resolveProjectDatasetId(projectId, baseUrl, ca, datasetBody, progress);
         if (!datasetResolution.success) {
-            result.put("success", false);
-            result.put("message", "项目知识库不可用，请先创建或检查 Dify 配置");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "项目知识库不可用，请先创建或检查 Dify 配置");
             return result;
         }
         String datasetId = datasetResolution.datasetId;
@@ -541,7 +533,7 @@ public class RagKnowledgeBaseService {
         BuildResult buildResult = buildKnowledgeBaseMd(projectId, projectName, progress, streamMode);
         if (buildResult.isRecoverableError()) {
             Map<String, Object> r = new HashMap<>();
-            r.put("success", false);
+            ErrorResultMaps.markFailed(r, ErrorCode.BAD_GATEWAY, "知识库构建可恢复失败");
             r.put("recoverable", true);
             return r;
         }
@@ -557,10 +549,9 @@ public class RagKnowledgeBaseService {
             if (docId != null) {
                 saveProjectDocId(projectId, docId);
             } else if (uploadResult.errorMessage != null && !uploadResult.errorMessage.isEmpty()) {
-                result.put("success", false);
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, uploadResult.errorMessage);
                 result.put("errorCode", uploadResult.errorCode == null || uploadResult.errorCode.isEmpty() ? "UPLOAD_MD_FAILED" : uploadResult.errorCode);
                 result.put("phase", "uploading");
-                result.put("message", uploadResult.errorMessage);
                 return result;
             }
         }
@@ -610,8 +601,7 @@ public class RagKnowledgeBaseService {
     public Map<String, Object> syncKnowledgeWorkflowDsl(Long projectId) {
         Map<String, Object> r = new LinkedHashMap<>();
         if (projectId == null) {
-            r.put("success", false);
-            r.put("message", "projectId 不能为空");
+            ErrorResultMaps.markFailed(r, ErrorCode.BAD_REQUEST, "projectId 不能为空");
             return r;
         }
         Long systemId = resolveSystemId(projectId);
@@ -630,8 +620,7 @@ public class RagKnowledgeBaseService {
     private Map<String, Object> failedWorkflowSync(String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("attempted", true);
-        m.put("success", false);
-        m.put("message", message);
+        ErrorResultMaps.markFailed(m, ErrorCode.BAD_REQUEST, message);
         return m;
     }
 
@@ -669,21 +658,17 @@ public class RagKnowledgeBaseService {
         if (Boolean.TRUE.equals(workflowSync.get("success"))) {
             return;
         }
-        result.put("success", false);
+        ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, String.valueOf(workflowSync.getOrDefault("message", "工作流知识库同步失败")));
         result.put("errorCode", ERROR_WORKFLOW_DSL_SYNC_FAILED);
         result.put("phase", "workflow_sync");
-        result.put("message", String.valueOf(workflowSync.getOrDefault("message", "工作流知识库同步失败")));
     }
 
     private void notifyWorkflowSyncStatus(ProgressListener progress, Map<String, Object> workflowSync) {
         if (progress == null) return;
         if (workflowSync == null) {
             progress.status("workflow_sync", "Dify 工作流同步结果为空");
-            Map<String, Object> error = new LinkedHashMap<String, Object>();
-            error.put("phase", "workflow_sync");
-            error.put("errorCode", "WORKFLOW_DSL_SYNC_FAILED");
-            error.put("message", "Dify 工作流同步结果为空");
-            progress.send("error", error);
+            progress.send("error", sseErrorEvent("WORKFLOW_DSL_SYNC_FAILED",
+                    "Dify 工作流同步结果为空", "workflow_sync"));
             return;
         }
         boolean success = Boolean.TRUE.equals(workflowSync.get("success"));
@@ -693,11 +678,7 @@ public class RagKnowledgeBaseService {
         }
         String message = String.valueOf(workflowSync.getOrDefault("message", "Dify 工作流同步失败"));
         progress.status("workflow_sync", message);
-        Map<String, Object> error = new LinkedHashMap<String, Object>();
-        error.put("phase", "workflow_sync");
-        error.put("errorCode", "WORKFLOW_DSL_SYNC_FAILED");
-        error.put("message", message);
-        progress.send("error", error);
+        progress.send("error", sseErrorEvent("WORKFLOW_DSL_SYNC_FAILED", message, "workflow_sync"));
     }
 
     private void emitFailureStateIfNeeded(ProgressListener progress, Map<String, Object> result) {
@@ -706,11 +687,21 @@ public class RagKnowledgeBaseService {
         String errorCode = String.valueOf(result.getOrDefault("errorCode", "RAG_BUILD_FAILED"));
         String message = String.valueOf(result.getOrDefault("message", "RAG 流程失败"));
         String phase = String.valueOf(result.getOrDefault("phase", "error"));
-        Map<String, Object> error = new LinkedHashMap<String, Object>();
-        error.put("phase", phase);
-        error.put("errorCode", errorCode);
-        error.put("message", message);
-        progress.send("error", error);
+        progress.send("error", sseErrorEvent(errorCode, message, phase));
+    }
+
+    /**
+     * RAG SSE error 事件：标准失败体 + phase；保留 error=文案 供存量前端。
+     */
+    private static Map<String, Object> sseErrorEvent(String wireCode, String message, String phase) {
+        Map<String, Object> data = new LinkedHashMap<String, Object>(
+                ErrorResponses.ofWire(wireCode, message));
+        ErrorResponses.takeHttpStatus(data);
+        data.put("error", data.get("message"));
+        if (phase != null && !phase.isEmpty()) {
+            data.put("phase", phase);
+        }
+        return data;
     }
 
     private void persistStepFailureCheckpoint(Long projectId, Map<String, Object> result) {
@@ -756,14 +747,12 @@ public class RagKnowledgeBaseService {
 
         Map<String, Object> result = new HashMap<>();
         if (datasetId == null) {
-            result.put("success", false);
-            result.put("message", "未找到该项目的知识库ID");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未找到该项目的知识库ID");
             deleteLocalKnowledgeBaseMd(projectId);
             return result;
         }
         if (ca == null) {
-            result.put("success", false);
-            result.put("message", "Dify 控制台账号未配置或登录失败，无法删除知识库");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "Dify 控制台账号未配置或登录失败，无法删除知识库");
             deleteLocalKnowledgeBaseMd(projectId);
             return result;
         }
@@ -3017,11 +3006,8 @@ public class RagKnowledgeBaseService {
             if (fileId == null || fileId.isEmpty()) {
                 log.error("Dify 文件上传失败，无法创建文档 datasetId={} docName={}", datasetId, docName);
                 if (progress != null) {
-                    Map<String, Object> error = new LinkedHashMap<String, Object>();
-                    error.put("phase", "uploading");
-                    error.put("errorCode", "UPLOAD_MD_FAILED");
-                    error.put("message", "Dify 文件上传失败，无法创建知识库文档");
-                    progress.send("error", error);
+                    progress.send("error", sseErrorEvent("UPLOAD_MD_FAILED",
+                            "Dify 文件上传失败，无法创建知识库文档", "uploading"));
                 }
                 return UploadDocumentResult.failed("UPLOAD_MD_FAILED", "Dify 文件上传失败，无法创建知识库文档");
             }
@@ -3067,11 +3053,8 @@ public class RagKnowledgeBaseService {
         } catch (Exception e) {
             log.error("上传文档到 Dify 失败 datasetId={}: {}", datasetId, e.getMessage());
             if (progress != null) {
-                Map<String, Object> error = new LinkedHashMap<String, Object>();
-                error.put("phase", "uploading");
-                error.put("errorCode", "UPLOAD_MD_FAILED");
-                error.put("message", "上传文档到 Dify 失败: " + e.getMessage());
-                progress.send("error", error);
+                progress.send("error", sseErrorEvent("UPLOAD_MD_FAILED",
+                        "上传文档到 Dify 失败: " + e.getMessage(), "uploading"));
             }
             return UploadDocumentResult.failed("UPLOAD_MD_FAILED", "上传文档到 Dify 失败: " + e.getMessage());
         }
@@ -4565,10 +4548,8 @@ public class RagKnowledgeBaseService {
                 currentCp.errorCode = e.errorType.name();
                 currentCp.cumulativeSummary = cumulative.toString();
                 saveCheckpoint(projectId, currentCp);
-                Map<String, Object> errData = new LinkedHashMap<>();
-                errData.put("phase", "error");
-                errData.put("errorCode", e.errorType.name());
-                errData.put("message", buildRecoverableMsg(e.errorType, i + 1));
+                Map<String, Object> errData = sseErrorEvent(
+                        e.errorType.name(), buildRecoverableMsg(e.errorType, i + 1), "error");
                 errData.put("recoverable", true);
                 errData.put("checkpointRound", i);
                 progress.send("error", errData);
@@ -5154,14 +5135,12 @@ public class RagKnowledgeBaseService {
                                                               ProgressListener progress) {
         Map<String, Object> result = new HashMap<>();
         if (ca == null) {
-            result.put("success", false);
-            result.put("message", "Dify 控制台账号未配置或登录失败，无法操作知识库");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "Dify 控制台账号未配置或登录失败，无法操作知识库");
             return result;
         }
         String mdContent = readMdFromDisk(projectId);
         if (mdContent == null || mdContent.isEmpty()) {
-            result.put("success", false);
-            result.put("message", "磁盘上未找到已生成的 MD 文件，请先运行知识库生成");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "磁盘上未找到已生成的 MD 文件，请先运行知识库生成");
             return result;
         }
 
@@ -5175,9 +5154,8 @@ public class RagKnowledgeBaseService {
 
         DatasetResolution datasetResolution = resolveProjectDatasetId(projectId, baseUrl, ca, datasetBody, progress);
         if (!datasetResolution.success) {
-            result.put("success", false);
             String difyErr = datasetResolution.errorMessage == null ? "" : datasetResolution.errorMessage;
-            result.put("message", "Dify Dataset 不可用"
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_GATEWAY, "Dify Dataset 不可用"
                     + (difyErr.isEmpty() ? "，请检查控制台账号配置" : "：" + difyErr));
             return result;
         }
@@ -5201,10 +5179,9 @@ public class RagKnowledgeBaseService {
                 "high_quality", null, persisted, progress);
         docId = uploadResult.docId;
         if (docId == null && uploadResult.errorMessage != null && !uploadResult.errorMessage.isEmpty()) {
-            result.put("success", false);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, uploadResult.errorMessage);
             result.put("errorCode", uploadResult.errorCode == null || uploadResult.errorCode.isEmpty() ? "UPLOAD_MD_FAILED" : uploadResult.errorCode);
             result.put("phase", "uploading");
-            result.put("message", uploadResult.errorMessage);
             return result;
         }
         if (docId == null && (uploadResult.errorMessage == null || uploadResult.errorMessage.isEmpty())) {
@@ -5234,11 +5211,8 @@ public class RagKnowledgeBaseService {
             ConsoleAuth ca = getConsoleAuth(projectId);
             String baseUrl = getDifyBaseUrl();
             if (!isMdReady(projectId) && readMdFromDisk(projectId) == null) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "NO_MD_FILE");
-                data.put("message", "未找到已生成的 MD 文件，请先运行知识库生成");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("NO_MD_FILE",
+                        "未找到已生成的 MD 文件，请先运行知识库生成", "error"));
                 return;
             }
             Map<String, Object> result = runWithRagProjectContext(projectId, () ->
@@ -5248,11 +5222,8 @@ public class RagKnowledgeBaseService {
             if (!listener.isCancelled()) listener.send("done", result);
         } catch (Exception e) {
             if (!listener.isCancelled()) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "UPLOAD_FAILED");
-                data.put("message", e.getMessage() != null ? e.getMessage() : "上传失败");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("UPLOAD_FAILED",
+                        e.getMessage() != null ? e.getMessage() : "上传失败", "error"));
             }
         } finally {
             try { emitter.complete(); } catch (Exception ignored) {}
@@ -5269,11 +5240,8 @@ public class RagKnowledgeBaseService {
             RagCheckpoint checkpoint = loadCheckpoint(projectId);
             if (checkpoint == null) {
                 finishBuildHistoryFailure(history, "NO_CHECKPOINT", "未找到有效的断点记录", null);
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "NO_CHECKPOINT");
-                data.put("message", "未找到有效的断点记录，请重新构建");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("NO_CHECKPOINT",
+                        "未找到有效的断点记录，请重新构建", "error"));
                 return;
             }
             // 以 completedRounds.size() 为准：已完成轮次数即是下一轮的 0-based 索引，+1 转 1-based 显示
@@ -5292,11 +5260,8 @@ public class RagKnowledgeBaseService {
         } catch (Exception e) {
             finishBuildHistoryFailure(history, "RESUME_FAILED", e.getMessage(), null);
             if (!listener.isCancelled()) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("phase", "error");
-                data.put("errorCode", "RESUME_FAILED");
-                data.put("message", e.getMessage() != null ? e.getMessage() : "恢复失败");
-                listener.send("error", data);
+                listener.send("error", sseErrorEvent("RESUME_FAILED",
+                        e.getMessage() != null ? e.getMessage() : "恢复失败", "error"));
             }
         } finally {
             try { emitter.complete(); } catch (Exception ignored) {}
@@ -5315,10 +5280,9 @@ public class RagKnowledgeBaseService {
                 progress.status("workflow_sync", "继续执行：重试 DSL 工作流同步");
                 Map<String, Object> result = new HashMap<String, Object>();
                 if (existingDatasetId == null || existingDatasetId.trim().isEmpty()) {
-                    result.put("success", false);
+                    ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "缺少 datasetId，无法重试 DSL 同步");
                     result.put("errorCode", ERROR_WORKFLOW_DSL_SYNC_FAILED);
                     result.put("phase", "workflow_sync");
-                    result.put("message", "缺少 datasetId，无法重试 DSL 同步");
                     return result;
                 }
                 Long systemId = resolveSystemId(projectId);
@@ -5352,19 +5316,18 @@ public class RagKnowledgeBaseService {
         BuildResult buildResult = buildKnowledgeBaseMd(projectId, projectName, progress, true, checkpoint);
         if (buildResult.isRecoverableError()) {
             Map<String, Object> r = new HashMap<>();
-            r.put("success", false);
+            ErrorResultMaps.markFailed(r, ErrorCode.BAD_GATEWAY, "知识库构建可恢复失败");
             r.put("recoverable", true);
             return r;
         }
         String mdContent = buildResult.getMdContent();
         Map<String, Object> result = new HashMap<>();
         if (mdContent == null || mdContent.isEmpty()) {
-            result.put("success", false);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "知识库 Markdown 内容为空");
             return result;
         }
         if (ca == null) {
-            result.put("success", false);
-            result.put("message", "Dify 控制台账号未配置或登录失败，无法上传知识库");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "Dify 控制台账号未配置或登录失败，无法上传知识库");
             return result;
         }
 
@@ -5389,9 +5352,8 @@ public class RagKnowledgeBaseService {
 
         DatasetResolution datasetResolution = resolveProjectDatasetId(projectId, baseUrl, ca, datasetBody, progress);
         if (!datasetResolution.success) {
-            result.put("success", false);
             String difyErr = datasetResolution.errorMessage == null ? "" : datasetResolution.errorMessage;
-            result.put("message", "Dify Dataset 不可用" + (difyErr.isEmpty() ? "" : "：" + difyErr));
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_GATEWAY, "Dify Dataset 不可用" + (difyErr.isEmpty() ? "" : "：" + difyErr));
             return result;
         }
         existingDatasetId = datasetResolution.datasetId;
@@ -5410,10 +5372,9 @@ public class RagKnowledgeBaseService {
                 "high_quality", null, persisted, progress);
         docId = uploadResult.docId;
         if (docId == null && uploadResult.errorMessage != null && !uploadResult.errorMessage.isEmpty()) {
-            result.put("success", false);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, uploadResult.errorMessage);
             result.put("errorCode", uploadResult.errorCode == null || uploadResult.errorCode.isEmpty() ? "UPLOAD_MD_FAILED" : uploadResult.errorCode);
             result.put("phase", "uploading");
-            result.put("message", uploadResult.errorMessage);
             return result;
         }
         if (docId == null && (uploadResult.errorMessage == null || uploadResult.errorMessage.isEmpty())) {

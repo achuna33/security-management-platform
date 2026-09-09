@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.entity.CodeRepository;
 import com.codeaudit.code_audit_backend.service.CodeRepositoryService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -90,14 +92,12 @@ public class CodeRepositoryController {
             return ResponseEntity.ok(created);
         } catch (IllegalArgumentException e) {
             log.warn("创建仓库失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("创建仓库失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "创建仓库失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "创建仓库失败: " + e.getMessage(), null));
         }
     }
 
@@ -113,14 +113,12 @@ public class CodeRepositoryController {
             return ResponseEntity.ok(updated);
         } catch (IllegalArgumentException e) {
             log.warn("更新仓库失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("更新仓库失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "更新仓库失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "更新仓库失败: " + e.getMessage(), null));
         }
     }
 
@@ -136,14 +134,12 @@ public class CodeRepositoryController {
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
             log.warn("删除仓库失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("删除仓库失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "删除仓库失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "删除仓库失败: " + e.getMessage(), null));
         }
     }
 
@@ -157,23 +153,20 @@ public class CodeRepositoryController {
         try {
             String status = request.get("status");
             if (status == null || status.isEmpty()) {
-                Map<String, String> error = new HashMap<>();
-                error.put("error", "状态不能为空");
-                return ResponseEntity.badRequest().body(error);
+                return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                        .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "状态不能为空", null));
             }
 
             CodeRepository updated = repositoryService.updateRepositoryStatus(id, status);
             return ResponseEntity.ok(updated);
         } catch (IllegalArgumentException e) {
             log.warn("更新仓库状态失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("更新仓库状态失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "更新仓库状态失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "更新仓库状态失败: " + e.getMessage(), null));
         }
     }
 
@@ -187,14 +180,12 @@ public class CodeRepositoryController {
             return ResponseEntity.ok(synced);
         } catch (IllegalArgumentException e) {
             log.warn("同步仓库失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("同步仓库失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "同步仓库失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "同步仓库失败: " + e.getMessage(), null));
         }
     }
 
@@ -211,14 +202,12 @@ public class CodeRepositoryController {
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
             log.warn("测试仓库连接失败: {}", e.getMessage());
-            Map<String, String> error = new HashMap<>();
-            error.put("error", e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.error("测试仓库连接失败", e);
-            Map<String, String> error = new HashMap<>();
-            error.put("error", "测试仓库连接失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(error);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "测试仓库连接失败: " + e.getMessage(), null));
         }
     }
 

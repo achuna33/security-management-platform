@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.webhook.WebhookEndpointService;
 import com.codeaudit.code_audit_backend.webhook.dto.WebhookDeliveryDTO;
 import com.codeaudit.code_audit_backend.webhook.dto.WebhookEndpointDTO;
@@ -97,8 +100,6 @@ public class WebhookController {
 
     private ResponseEntity<Map<String, Object>> badRequest(String message) {
         Map<String, Object> body = new HashMap<String, Object>();
-        body.put("success", false);
-        body.put("message", message);
-        return ResponseEntity.badRequest().body(body);
+        return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, message, null));
     }
 }

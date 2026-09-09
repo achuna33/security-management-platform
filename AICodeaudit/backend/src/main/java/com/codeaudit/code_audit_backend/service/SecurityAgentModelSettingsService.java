@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerConfigClient;
 import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerRuntimeConfig;
 import com.codeaudit.code_audit_backend.dto.SecurityAgentModelSettingsDTO;
@@ -65,8 +68,7 @@ public class SecurityAgentModelSettingsService {
             return sidecarClient.test(toRuntime(preview));
         } catch (RuntimeException error) {
             Map<String, Object> result = new LinkedHashMap<String, Object>();
-            result.put("success", false);
-            result.put("message", "模型连接测试失败: " + safeMessage(error));
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "模型连接测试失败: " + safeMessage(error));
             return result;
         }
     }

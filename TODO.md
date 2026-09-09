@@ -134,6 +134,24 @@
 
 ## 待办
 
+### TODO-013 统一异常处理与 ErrorCode 枚举
+
+- 状态：`[x]`
+- 负责人：本轮
+- 分支：`feature/microservice-m0`
+- 参考文档：`AICodeaudit/docs/api/errors-and-conventions.md`；技能引擎 §7.8
+- 目标：以唯一 `ErrorCode` 枚举为错误码真源，统一 HTTP/SSE 失败体（`success/errorCode/message/retryable/requestId/details`），收编散落 String 常量，升级 `GlobalExceptionHandler` 与前端解析。
+- 验收标准：
+  - [x] 文档先行：失败契约 + 首批码表（COMMON/SCAN/SKILL/AIMEM/AUDIT）写入 `errors-and-conventions.md`；API README 与 skill-engine §7.8 交叉引用
+  - [x] `backend-common` 落地 `ErrorCode` / `AppException` / `ErrorResponse`（含 `MessageSanitizer`）
+  - [x] 收编 `SharedModelConfig.CODE_*`、`AiMemRunAbortedException.CODE_*`、`HitDefectAuditIssueCode`
+  - [x] 升级 `GlobalExceptionHandler`；Skill/SSE 共用工厂；契约测试绿
+  - [x] 前端 `api.ts` 感知 `errorCode`/`retryable`/`requestId`（`ApiError`）；`isLicenseError` 优先 `errorCode`
+  - [x] Phase 1 高频入口 + Filter；任务 `errorCode`；SSE 全景对齐；scan-orch `FileUploadController`
+  - [x] Phase 2 清扫主路径手写失败 Map；删 HTTP 过渡字段 `error`；退役 `RequestMdcFilter`；`ErrorResultMaps`
+- 最近进展：2026-09-09 Phase 0–2 代码落地。验证：`mvn -pl backend -am clean compile` 绿；`ErrorCode*`/`MessageSanitizer*`/`ErrorResponses*`/`SseFailedEventContractTest`/`SharedModelConfigResolverTest`/`AiMemStaticAnalysisEngineTest`/`AuditTaskProcessorLimitFailureTest`/`LicenseEnforcementFilter*` 绿（JDK8）。
+- 下一步：Phase 3（contracts / workers / report-system）另立项；可选加固：validation starter/`@Valid`、ArchUnit 防回归、旁路空 body 接口。
+
 ### TODO-002 建立 GitHub 协作基础设施
 
 - 状态：`[ ]`
@@ -161,7 +179,7 @@
 
 - 状态：`[ ]`
 - 负责人：待认领
-- 参考文档：`增量扫描功能优化.md`
+- 参考文档：`drafts/增量扫描功能优化.md`
 - 目标：验证任务制品、基线结果、删除文件、并发任务和全量回退的一致性。
 - 验收标准：
   - [ ] 任务始终使用创建时绑定的制品快照
@@ -219,6 +237,9 @@
 | 2026-09-09 | 待提交 | TODO-011 | M1 回滚/备份脚本容器化演练（一次性 MySQL 8.0 容器，mysql:8.0 经 daocloud 镜像源）：backup-scan-tables.sh → migrate-scan-schema.sql → 灰度写入模拟 → replicate-scan-back.sql → 幂等重跑 | 全链路语义正确；演练发现并修复 2 个真实缺陷：①备份脚本缺端口参数（非标端口实例误连本机 3306 报 1045）②回灌脚本临时表缺默认库（ERROR 1046）；回灌 insert-if-absent + 冲突登记 + 幂等重跑（二次零新插入）均符合设计；演练产物随容器拆除清理 | 批次六待 agent/ARS 解占；反向 RENAME 回退与生产静默期执行随批次六后验证 |
 | 2026-09-09 | 待提交 | TODO-011 | EventListenerContainer 真实 Redis 集成验证（此前仅 mock 单测）：新增 EventListenerContainerIT 2 用例——消费-分发-ACK 后 pending 清零；handler 异常不 ACK 留 pending 且不原地重投（无 XAUTOCLAIM 时计数保持 1） | 独立端口 16379 一次性 redis:7-alpine 容器（daocloud 源，遵 M0"IT 不复用 6379"约定）2/2 绿（JDK8）；停容器复跑验证 assumeTrue 自动跳过、构建保持绿（CI 安全）；容器已拆除 | 批次六待 agent/ARS 解占 |
 | 2026-09-09 | 无需提交 | TODO-011 | 部署 overlay 组合渲染终验：base + redis + scan-orch + java-deep + codeql + vuln-ops 六文件同叠（DIFY_DOCKER_DIR 桩规避并行占用） | `docker compose config --quiet` RENDER OK；断点断言全过：scan-orchestrator 服务/消费组/artifact-stored 新 ENV 就位、backend 块无 docker.sock、java-deep overlay 生效；宿主端口集 {8081, 18087} 无冲突——各 overlay 两两正交，可按需任意组合上线 | 批次六待 agent/ARS 解占 |
+| 2026-09-09 | 待提交 | TODO-013 | 统一异常文档先行：errors-and-conventions 失败契约 + ErrorCode 首批码表；API README / skill-engine §7.8 交叉引用 | 文档审阅；未改代码 | Phase 0 落地 ErrorCode 枚举与 GlobalExceptionHandler |
+| 2026-09-09 | 待提交 | TODO-013 | Phase 0：ErrorCode/AppException/ErrorResponses + GlobalExceptionHandler；收编 SharedModelConfig/AiMem/HitDefectAuditIssueCode；Skill/SSE/前端 ApiError | common 9 例 + backend 相关 32 例绿（JDK8） | Phase 1 高频 Controller/Filter |
+| 2026-09-09 | 待提交 | TODO-013 | Phase 1–2：Filter/Controller/任务 errorCode/SSE/前端；删过渡 error；RequestMdcFilter 退役；ErrorResultMaps；RAG/Batch SSE 对齐 | backend compile + 相关单测绿（JDK8） | Phase 3 contracts/workers（另立项） |
 ```
 
 提交要求：
@@ -231,5 +252,5 @@
 ## 当前协作备注
 
 - 当前仓库存在未提交的 Dify 工作流同步修改，提交前请由原开发者确认内容，不要直接覆盖。
-- 根目录下的 `progress.md`、`task_plan.md` 属于本地过程文件；正式协作任务以本文件为准。
+- `drafts/` 下的 `progress.md`、`task_plan.md` 属于本地过程文件；正式协作任务以本文件为准。
 - 任务状态更新也必须通过 Pull Request 进入 `main`，不要直接推送主分支。

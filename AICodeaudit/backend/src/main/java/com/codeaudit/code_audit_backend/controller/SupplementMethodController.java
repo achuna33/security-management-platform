@@ -7,6 +7,8 @@ import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodRequ
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodResult;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.dto.SupplementMethodsApiRequest;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
@@ -39,30 +41,36 @@ public class SupplementMethodController {
     @PostMapping("/supplement-methods")
     public ResponseEntity<Map<String, Object>> supplementMethods(
             @RequestBody SupplementMethodsApiRequest body) {
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("supplementInDifyGlobal", supplementInDifyPolicy.isGloballyEnabled());
-        // 兼容旧字段名
-        resp.put("supplementInDifyFlag", supplementInDifyPolicy.isGloballyEnabled());
+        boolean globallyEnabled = supplementInDifyPolicy.isGloballyEnabled();
 
         if (body == null || !StringUtils.hasText(body.getAuditToken())) {
+            Map<String, Object> resp = ErrorResponses.toHttpBody(
+                    ErrorCode.BAD_REQUEST, "auditToken required", null);
             resp.put("ok", false);
-            resp.put("error", "auditToken required");
-            return ResponseEntity.badRequest().body(resp);
+            resp.put("supplementInDifyGlobal", globallyEnabled);
+            resp.put("supplementInDifyFlag", globallyEnabled);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus()).body(resp);
         }
         Optional<AuditSupplementRuntimeBinding> binding = runtimeStore.resolve(body.getAuditToken());
         if (!binding.isPresent()) {
+            Map<String, Object> resp = ErrorResponses.toHttpBody(
+                    ErrorCode.UNAUTHORIZED, "invalid or expired auditToken", null);
             resp.put("ok", false);
-            resp.put("error", "invalid or expired auditToken");
-            return ResponseEntity.status(401).body(resp);
+            resp.put("supplementInDifyGlobal", globallyEnabled);
+            resp.put("supplementInDifyFlag", globallyEnabled);
+            return ResponseEntity.status(ErrorCode.UNAUTHORIZED.getHttpStatus()).body(resp);
         }
         AuditSupplementRuntimeBinding b = binding.get();
         Long projectId = b.getSession() != null ? b.getSession().getProjectId() : null;
         boolean effective = supplementInDifyPolicy.isEnabled(projectId);
-        resp.put("supplementInDifyEffective", effective);
         if (!effective) {
+            Map<String, Object> resp = ErrorResponses.toHttpBody(
+                    ErrorCode.FORBIDDEN, "supplement-in-dify disabled", null);
             resp.put("ok", false);
-            resp.put("error", "supplement-in-dify disabled");
-            return ResponseEntity.status(403).body(resp);
+            resp.put("supplementInDifyGlobal", globallyEnabled);
+            resp.put("supplementInDifyFlag", globallyEnabled);
+            resp.put("supplementInDifyEffective", false);
+            return ResponseEntity.status(ErrorCode.FORBIDDEN.getHttpStatus()).body(resp);
         }
 
         SupplementMethodRequest request = SupplementMethodRequest.builder()
@@ -78,6 +86,10 @@ public class SupplementMethodController {
         SupplementMethodResult result = supplementMethodService.resolve(
                 b.getAuditContext(), b.getArchiveSession(), request);
 
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("supplementInDifyGlobal", globallyEnabled);
+        resp.put("supplementInDifyFlag", globallyEnabled);
+        resp.put("supplementInDifyEffective", true);
         resp.put("ok", result.isOk());
         resp.put("supplementText", result.getSupplementText());
         resp.put("guidance", result.getGuidance());

@@ -11,6 +11,8 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolve
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineConfigService;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -68,9 +70,8 @@ public class SkillEngineController {
             resp.put("config", configView(saved));
             return ResponseEntity.ok(resp);
         } catch (IllegalArgumentException e) {
-            resp.put("success", false);
-            resp.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -86,7 +87,8 @@ public class SkillEngineController {
                 LlmProtocol protocol = LlmProtocol.parse(body.getProtocol().trim(), null);
                 if (protocol == null) {
                     return ResponseEntity.badRequest().body(
-                            errorBody("SHARED_PROVIDER_UNSUPPORTED", "protocol 非法: " + body.getProtocol()));
+                            errorBody(ErrorCode.SHARED_PROVIDER_UNSUPPORTED.getCode(),
+                                    "protocol 非法: " + body.getProtocol()));
                 }
                 resolved.setProtocol(protocol);
             }
@@ -108,7 +110,8 @@ public class SkillEngineController {
         }
         if (!resolved.isOk()) {
             Map<String, Object> error = errorBody(
-                    resolved.getErrorCode() != null ? resolved.getErrorCode() : "ENGINE_NOT_CONFIGURED",
+                    resolved.getErrorCode() != null ? resolved.getErrorCode()
+                            : ErrorCode.ENGINE_NOT_CONFIGURED.getCode(),
                     resolved.getMessage());
             error.put("message", resolved.getMessage());
             return ResponseEntity.badRequest().body(error);
@@ -165,15 +168,15 @@ public class SkillEngineController {
         SharedModelConfig resolved = modelConfigResolver.resolve(null);
         LlmProtocol protocol = resolved.getProtocol();
         if (protocol != LlmProtocol.OPENAI_COMPATIBLE) {
-            resp.put("success", false);
-            resp.put("message", (protocol != null ? protocol.name() : "未配置")
-                    + " 协议暂不支持自动拉取模型列表，请手动填写模型名");
-            return ResponseEntity.ok(resp);
+            return ResponseEntity.ok(ErrorResponses.toHttpBody(
+                    ErrorCode.SHARED_PROVIDER_UNSUPPORTED,
+                    (protocol != null ? protocol.name() : "未配置")
+                            + " 协议暂不支持自动拉取模型列表，请手动填写模型名",
+                    null));
         }
         if (!StringUtils.hasText(resolved.getEndpoint())) {
-            resp.put("success", false);
-            resp.put("message", "请先配置 endpoint");
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.status(ErrorCode.SHARED_ENDPOINT_MISSING.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.SHARED_ENDPOINT_MISSING, "请先配置 endpoint", null));
         }
         try {
             String base = resolved.getEndpoint().trim();
@@ -201,9 +204,10 @@ public class SkillEngineController {
                 }
             }
             if (status < 200 || status >= 300) {
-                resp.put("success", false);
-                resp.put("message", "拉取模型列表失败 HTTP " + status + ": " + text);
-                return ResponseEntity.ok(resp);
+                return ResponseEntity.ok(ErrorResponses.toHttpBody(
+                        ErrorCode.BAD_GATEWAY,
+                        "拉取模型列表失败 HTTP " + status + ": " + text,
+                        null));
             }
             List<String> models = new ArrayList<>();
             JSONObject json = JSONObject.parseObject(text.toString());
@@ -223,9 +227,10 @@ public class SkillEngineController {
             return ResponseEntity.ok(resp);
         } catch (Exception e) {
             log.warn("拉取模型列表失败: {}", e.getMessage());
-            resp.put("success", false);
-            resp.put("message", "拉取模型列表失败: " + e.getMessage());
-            return ResponseEntity.ok(resp);
+            return ResponseEntity.ok(ErrorResponses.toHttpBody(
+                    ErrorCode.INTERNAL_ERROR,
+                    "拉取模型列表失败: " + e.getMessage(),
+                    null));
         }
     }
 
@@ -292,14 +297,16 @@ public class SkillEngineController {
         return cut > 0 ? rest.substring(0, cut) : rest;
     }
 
-    /** §7.8 错误响应体：success/errorCode/message/retryable/requestId。 */
+    /** §7.8 / errors-and-conventions：统一失败体。 */
     private static Map<String, Object> errorBody(String errorCode, String message) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("success", false);
-        body.put("errorCode", errorCode);
-        body.put("message", message);
-        body.put("retryable", false);
-        body.put("requestId", java.util.UUID.randomUUID().toString().substring(0, 8));
+        ErrorCode known = ErrorCode.fromCodeOrNull(errorCode);
+        if (known != null) {
+            return ErrorResponses.toHttpBody(known, message, null);
+        }
+        Map<String, Object> body = ErrorResponses.ofWire(
+                errorCode != null ? errorCode : ErrorCode.ENGINE_NOT_CONFIGURED.getCode(),
+                message, null, null);
+        ErrorResponses.takeHttpStatus(body);
         return body;
     }
 

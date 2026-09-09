@@ -133,6 +133,9 @@ ALTER TABLE audit_tasks ADD COLUMN IF NOT EXISTS
 ALTER TABLE audit_tasks ADD COLUMN IF NOT EXISTS
     scope_fingerprint VARCHAR(64) NULL COMMENT '任务扫描范围指纹';
 
+ALTER TABLE audit_tasks ADD COLUMN IF NOT EXISTS
+    error_code VARCHAR(64) NULL COMMENT '任务失败稳定错误码（ErrorCode wire）';
+
 CREATE INDEX idx_audit_tasks_project_branch_status_id
     ON audit_tasks (project_id, branch_name, status, id);
 

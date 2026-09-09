@@ -565,4 +565,4 @@ SKILL 引擎（`skill/*` 的技能注册、manifest 解析、脚本运行）二�
 - `AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/audit/ai/engine/`、`audit/ai/skill/`、`audit/ai/supplement/`
 - `AICodeaudit/backend/src/main/java/com/codeaudit/code_audit_backend/controller/AIAuditController.java`、`SupplementMethodController.java`
 - `AICodeaudit/backend/src/main/resources/AI代码审计应用*.yml`（4 个 DSL 文件）
-- 参考文档：《Dify工作流架构图.md》《Dify审计流程问题分析与整改方案.md》《整改实施清单.md》
+- 参考文档：《docs/dify整改/Dify工作流架构图.md》《docs/dify整改/Dify审计流程问题分析与整改方案.md》《docs/dify整改/整改实施清单.md》

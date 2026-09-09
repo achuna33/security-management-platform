@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementInDifyPolicy;
 import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
@@ -229,9 +232,8 @@ public class ProjectDifyWorkflowService {
                     ? "已按备用补码模版同步项目 Dify 工作流"
                     : (created ? "已创建项目 Dify 工作流" : "项目 Dify 工作流已就绪"));
         } else {
-            result.put("success", false);
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, err != null ? err : "工作流创建失败");
             result.put("created", false);
-            result.put("message", err != null ? err : "工作流创建失败");
         }
         return result;
     }

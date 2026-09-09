@@ -2,11 +2,11 @@ package com.codeaudit.code_audit_backend.integration.vulnops;
 
 import com.codeaudit.code_audit_backend.integration.vulnops.dto.SystemMappingDto;
 import com.codeaudit.code_audit_backend.integration.vulnops.dto.SystemMappingSuggestionDto;
-import com.codeaudit.code_audit_backend.integration.vulnops.dto.SystemSyncBatchResultDto;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -64,9 +64,11 @@ public class SystemMappingController {
         try {
             return ResponseEntity.ok(syncService.syncSystem(sastSystemId));
         } catch (IllegalStateException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_GATEWAY, ex.getMessage(), null));
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 
@@ -75,7 +77,8 @@ public class SystemMappingController {
         try {
             return ResponseEntity.ok(syncService.syncAll());
         } catch (IllegalStateException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_GATEWAY, ex.getMessage(), null));
         }
     }
 
@@ -90,9 +93,11 @@ public class SystemMappingController {
                     request.isSyncNow());
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         } catch (IllegalStateException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_GATEWAY, ex.getMessage(), null));
         }
     }
 
@@ -103,14 +108,9 @@ public class SystemMappingController {
         try {
             return ResponseEntity.ok(syncService.updateSyncEnabled(sastSystemId, request.isSyncEnabled()));
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
-    }
-
-    private Map<String, Object> errorBody(String message) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("error", message);
-        return body;
     }
 
     public static class ConfirmMappingRequest {

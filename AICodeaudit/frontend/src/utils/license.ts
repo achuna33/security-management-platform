@@ -63,6 +63,7 @@ export function formatLicenseUploadError(body: Record<string, unknown>): string 
 
 export function isLicenseError(body: unknown): boolean {
   if (!body || typeof body !== 'object') return false;
-  const err = (body as { error?: string }).error;
-  return err === 'LICENSE_REQUIRED';
+  const b = body as { error?: string; errorCode?: string };
+  // 优先 errorCode；过渡期兼容旧字段 error（errors-and-conventions 删除时序）
+  return b.errorCode === 'LICENSE_REQUIRED' || b.error === 'LICENSE_REQUIRED';
 }

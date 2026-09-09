@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.audit.ai.skill.AuditSkillRegistry;
 import com.codeaudit.code_audit_backend.audit.ai.skill.ProjectSkillConfigService;
 import com.codeaudit.code_audit_backend.audit.ai.skill.ResolvedSkill;
@@ -111,14 +114,10 @@ public class AuditSkillController {
             resp.put("skill", manifestView(manifest));
             return ResponseEntity.ok(resp);
         } catch (IllegalArgumentException e) {
-            resp.put("success", false);
-            resp.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         } catch (Exception e) {
             log.warn("技能包导入失败 file={}: {}", file != null ? file.getOriginalFilename() : null, e.getMessage());
-            resp.put("success", false);
-            resp.put("message", "技能包导入失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(resp);
+            return ResponseEntity.internalServerError().body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "技能包导入失败: " + e.getMessage(), null));
         }
     }
 
@@ -131,18 +130,14 @@ public class AuditSkillController {
         try {
             boolean removed = skillPackageService.uninstall(skillId);
             if (!removed) {
-                resp.put("success", false);
-                resp.put("message", "技能不存在或为内置技能（内置技能不可卸载）: " + skillId);
-                return ResponseEntity.badRequest().body(resp);
+                return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能不存在或为内置技能（内置技能不可卸载）: " + skillId, null));
             }
             auditSkillRegistry.reloadImported();
             resp.put("success", true);
             resp.put("message", "技能包已卸载: " + skillId);
             return ResponseEntity.ok(resp);
         } catch (Exception e) {
-            resp.put("success", false);
-            resp.put("message", "技能包卸载失败: " + e.getMessage());
-            return ResponseEntity.internalServerError().body(resp);
+            return ResponseEntity.internalServerError().body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "技能包卸载失败: " + e.getMessage(), null));
         }
     }
 
@@ -158,15 +153,11 @@ public class AuditSkillController {
         Map<String, Object> resp = new LinkedHashMap<>();
         SkillManifest manifest = auditSkillRegistry.byId(skillId);
         if (manifest == null) {
-            resp.put("success", false);
-            resp.put("message", "技能不存在: " + skillId);
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能不存在: " + skillId, null));
         }
         SkillScriptDecl script = manifest.scriptByName(scriptName);
         if (script == null) {
-            resp.put("success", false);
-            resp.put("message", "技能 " + skillId + " 不存在脚本: " + scriptName);
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能 " + skillId + " 不存在脚本: " + scriptName, null));
         }
         SkillScriptOutcome outcome = skillScriptRunner.run(manifest, script, input);
         resp.put("success", true);
@@ -181,9 +172,7 @@ public class AuditSkillController {
         SkillManifest manifest = auditSkillRegistry.byId(skillId);
         Map<String, Object> resp = new LinkedHashMap<>();
         if (manifest == null) {
-            resp.put("success", false);
-            resp.put("message", "技能不存在: " + skillId);
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能不存在: " + skillId, null));
         }
         resp.put("success", true);
         resp.put("skill", manifestView(manifest));
@@ -230,14 +219,10 @@ public class AuditSkillController {
             @RequestBody SkillConfigBatchRequest body) {
         Map<String, Object> resp = new LinkedHashMap<>();
         if (body == null || body.getProjectId() == null || body.getProjectId() <= 0) {
-            resp.put("success", false);
-            resp.put("message", "projectId 不能为空");
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
         }
         if (body.getSkillIds() == null || body.getSkillIds().isEmpty()) {
-            resp.put("success", false);
-            resp.put("message", "skillIds 不能为空");
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "skillIds 不能为空", null));
         }
         List<String> unknown = new ArrayList<>();
         for (String skillId : body.getSkillIds()) {
@@ -246,9 +231,7 @@ public class AuditSkillController {
             }
         }
         if (!unknown.isEmpty()) {
-            resp.put("success", false);
-            resp.put("message", "技能不存在: " + String.join(", ", unknown));
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能不存在: " + String.join(", ", unknown), null));
         }
         int updated = 0;
         for (String skillId : body.getSkillIds()) {
@@ -274,14 +257,10 @@ public class AuditSkillController {
             @RequestBody SkillConfigRequest body) {
         Map<String, Object> resp = new LinkedHashMap<>();
         if (body == null || body.getProjectId() == null || body.getProjectId() <= 0) {
-            resp.put("success", false);
-            resp.put("message", "projectId 不能为空");
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
         }
         if (!auditSkillRegistry.exists(skillId)) {
-            resp.put("success", false);
-            resp.put("message", "技能不存在: " + skillId);
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "技能不存在: " + skillId, null));
         }
         try {
             projectSkillConfigService.setEnabled(body.getProjectId(), skillId, body.getEnabled());
@@ -292,9 +271,7 @@ public class AuditSkillController {
             resp.put("message", body.getEnabled() == null ? "已还原默认开关" : "已更新项目开关");
             return ResponseEntity.ok(resp);
         } catch (IllegalArgumentException e) {
-            resp.put("success", false);
-            resp.put("message", e.getMessage());
-            return ResponseEntity.badRequest().body(resp);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 

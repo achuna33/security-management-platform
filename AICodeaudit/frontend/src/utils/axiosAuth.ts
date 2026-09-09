@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
-import { getToken } from './api';
+import { ApiError, getToken, parseApiErrorBody } from './api';
 import { isAuthBypassApiPath, redirectToLoginOnUnauthorized } from './authRedirect';
 import { redirectToLicenseIfRequired } from './licenseGuard';
 
@@ -31,10 +31,19 @@ axios.interceptors.response.use(
 
     if (status === 401 && pathname.startsWith('/api/') && !isAuthBypassApiPath(pathname)) {
       redirectToLoginOnUnauthorized();
-      return Promise.reject(new Error('未授权，请重新登录'));
+      return Promise.reject(new ApiError('未授权，请重新登录', {
+        status: 401,
+        errorCode: 'UNAUTHORIZED',
+      }));
     }
     if (status === 403 && redirectToLicenseIfRequired(body)) {
-      return Promise.reject(new Error('系统未授权，请先上传 license'));
+      return Promise.reject(new ApiError('系统未授权，请先上传 license', {
+        status: 403,
+        errorCode: 'LICENSE_REQUIRED',
+      }));
+    }
+    if (typeof status === 'number' && body !== undefined) {
+      return Promise.reject(parseApiErrorBody(body, status));
     }
     return Promise.reject(error);
   },

@@ -1,12 +1,11 @@
 package com.codeaudit.code_audit_backend.security;
 
-import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.dto.LicenseStatusDTO;
 import com.codeaudit.code_audit_backend.license.LicenseAccessChecker;
 import com.codeaudit.code_audit_backend.license.LicenseBypassRegistry;
 import com.codeaudit.code_audit_backend.license.LicenseEnforcementPolicy;
 import com.codeaudit.code_audit_backend.license.LicenseService;
-import org.springframework.http.MediaType;
+import com.codeaudit.common.error.ErrorCode;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -16,8 +15,7 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Component
@@ -81,16 +79,12 @@ public class LicenseEnforcementFilter extends OncePerRequestFilter {
 
     private void writeLicenseRequired(HttpServletResponse response) throws IOException {
         LicenseStatusDTO status = licenseService.getStatus();
-        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        Map<String, Object> body = new HashMap<String, Object>();
-        body.put("error", "LICENSE_REQUIRED");
-        body.put("reason", status.getReason());
-        body.put("message", status.getMessage() != null && !status.getMessage().trim().isEmpty()
+        Map<String, Object> details = new LinkedHashMap<String, Object>();
+        details.put("reason", status.getReason());
+        details.put("valid", Boolean.FALSE);
+        String message = status.getMessage() != null && !status.getMessage().trim().isEmpty()
                 ? status.getMessage()
-                : "系统未授权或授权已过期，请先上传有效 license");
-        body.put("valid", false);
-        response.getWriter().write(JSON.toJSONString(body));
+                : ErrorCode.LICENSE_REQUIRED.getDefaultMessage();
+        FilterErrorWriter.write(response, ErrorCode.LICENSE_REQUIRED, message, details);
     }
 }

@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.entity.AiChatMessage;
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
 import com.codeaudit.code_audit_backend.repository.AiChatMessageRepository;
@@ -161,7 +163,7 @@ class SkillEngineSegmentedContextIntegrityTest {
         // Invoker 在直连调用前快速失败（无网络副作用：早于 client 构建返回）
         SkillEngineInvoker.EngineStreamOutcome outcome =
                 invoker.stream(1L, "继续补码", "glm-4.7", null, null, null);
-        assertEquals(SharedModelConfig.CODE_AUDIT_CONTEXT_INCOMPLETE, outcome.getErrorCode());
+        assertEquals(ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode(), outcome.getErrorCode());
         assertTrue(outcome.getError().contains("上下文链不完整"));
         assertTrue(outcome.getError().contains("FULL_ONCE"));
         assertEquals(SharedModelConfig.SOURCE_SHARED, outcome.getModelSource());
@@ -174,6 +176,6 @@ class SkillEngineSegmentedContextIntegrityTest {
         SkillEngineInvoker.EngineStreamOutcome outcome =
                 invoker.stream(1L, "首轮 FULL_ONCE", "glm-4.7", null, null, null);
         assertNotNull(outcome.getErrorCode());
-        assertFalse(SharedModelConfig.CODE_AUDIT_CONTEXT_INCOMPLETE.equals(outcome.getErrorCode()));
+        assertFalse(ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode().equals(outcome.getErrorCode()));
     }
 }

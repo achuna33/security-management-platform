@@ -35,6 +35,16 @@ public final class DefaultSastRuleCatalog {
                     + "|Paths\\.get)|org\\.springframework\\.core\\.io\\.FileSystemResource\\.<init>"
                     + "|javax\\.servlet\\.http\\.HttpServletResponse\\.sendRedirect).*";
 
+    /**
+     * 另一历史变体：「任意文件写入检测」的宽 sink 曾包含 MultipartFile.transferTo，
+     * 与「文件上传漏洞检测」在 transferTo 链上双报。该变体应被升级为收窄后的
+     * 新版写入规则（transferTo 由上传规则独占）。
+     */
+    private static final String LEGACY_ARBITRARY_WRITE_SINK =
+            "(?:java\\.io\\.(?:FileOutputStream|FileWriter|PrintWriter|RandomAccessFile)\\.<init>"
+                    + "|java\\.nio\\.file\\.Files\\.(?:write|writeString|copy|move|newOutputStream|createFile|createDirectory)"
+                    + "|org\\.springframework\\.web\\.multipart\\.MultipartFile\\.transferTo).*";
+
     private static final List<Definition> DEFINITIONS = Collections.unmodifiableList(Arrays.asList(
             new Definition(
                     "SQL注入检测",
@@ -98,14 +108,14 @@ public final class DefaultSastRuleCatalog {
                     "(?:\\.\\./|\\.\\.\\\\|Files\\.readAllBytes|Paths\\.get|FileInputStream)"),
             new Definition(
                     "任意文件写入检测",
-                    "检测不可信文件名或路径进入文件写入、复制、移动 API 的任意文件写入风险",
+                    "检测不可信文件名或路径进入文件写入、复制、移动 API 的任意文件写入风险；MultipartFile.transferTo 上传链路由「文件上传漏洞检测」独立覆盖，本规则不再重复匹配",
                     "ARBITRARY_FILE_WRITE",
                     "HIGH",
                     "(?:FileOutputStream|FileWriter|Files\\.write)",
-                    "(?:java\\.io\\.(?:FileOutputStream|FileWriter|PrintWriter|RandomAccessFile)\\.<init>|java\\.nio\\.file\\.Files\\.(?:write|writeString|copy|move|newOutputStream|createFile|createDirectory)|org\\.springframework\\.web\\.multipart\\.MultipartFile\\.transferTo).*",
+                    "(?:java\\.io\\.(?:FileOutputStream|FileWriter|PrintWriter|RandomAccessFile)\\.<init>|java\\.nio\\.file\\.Files\\.(?:write|writeString|copy|move|newOutputStream|createFile|createDirectory)).*",
                     "(?:getParameter|getHeader|getOriginalFilename|getName|@RequestParam|@PathVariable|@RequestBody)",
                     "(?:normalize|toRealPath|getCanonicalPath|PathUtils\\.safeJoin|FilenameUtils\\.getName|startsWith)",
-                    "(?:Files\\.write|FileOutputStream|FileWriter|MultipartFile.*transferTo)"),
+                    "(?:Files\\.write|FileOutputStream|FileWriter)"),
             new Definition(
                     "不安全反序列化检测",
                     "检测不可信数据进入 JDK、XMLDecoder 或 SnakeYAML 反序列化 API 的远程代码执行风险",
@@ -379,14 +389,23 @@ public final class DefaultSastRuleCatalog {
             return true;
         }
         // 历史行的宽 sink 可能只落在 pattern 列（method_sink_pattern 为空），两列都要识别。
-        return "路径遍历检测".equals(definition.ruleName)
+        if ("路径遍历检测".equals(definition.ruleName)
                 && (isLegacyPathTraversalSink(trim(rule.getMethodSinkPattern()))
-                        || isLegacyPathTraversalSink(trim(rule.getPattern())));
+                        || isLegacyPathTraversalSink(trim(rule.getPattern())))) {
+            return true;
+        }
+        return "任意文件写入检测".equals(definition.ruleName)
+                && (isLegacyArbitraryWriteSink(trim(rule.getMethodSinkPattern()))
+                        || isLegacyArbitraryWriteSink(trim(rule.getPattern())));
     }
 
     private static boolean isLegacyPathTraversalSink(String value) {
         return value != null && (matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK)
                 || matchesLegacySink(value, LEGACY_PATH_TRAVERSAL_SINK_WITH_REDIRECT));
+    }
+
+    private static boolean isLegacyArbitraryWriteSink(String value) {
+        return value != null && matchesLegacySink(value, LEGACY_ARBITRARY_WRITE_SINK);
     }
 
     /** 历史库行可能存的是未转义形态（java.io. 而非 java\\.io\\.），比较前按 `\\.`→`.` 归一化。 */

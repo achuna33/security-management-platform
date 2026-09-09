@@ -25,6 +25,7 @@ import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.neo4j.service.Neo4jFailureClassifier;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -152,7 +153,8 @@ public class AuditTaskProcessor {
         final long enqueuedAt = System.currentTimeMillis();
         if (getQueueDepth() >= maxQueueDepth) {
             totalRejected.incrementAndGet();
-            auditTaskService.failAuditTask(taskId, "系统繁忙，任务队列已满，请稍后重试");
+            auditTaskService.failAuditTask(taskId, ErrorCode.SCAN_RESOURCE_BUSY.getCode(),
+                    "系统繁忙，任务队列已满，请稍后重试");
             return;
         }
         ThreadPoolExecutor lane = chooseDispatchLane(taskId);
@@ -160,7 +162,8 @@ public class AuditTaskProcessor {
             lane.execute(MdcUtils.wrap(() -> runWithAdaptiveControl(taskId, enqueuedAt)));
         } catch (RejectedExecutionException ex) {
             totalRejected.incrementAndGet();
-            auditTaskService.failAuditTask(taskId, "任务调度失败：队列繁忙");
+            auditTaskService.failAuditTask(taskId, ErrorCode.SCAN_RESOURCE_BUSY.getCode(),
+                    "任务调度失败：队列繁忙");
         }
     }
 
@@ -171,7 +174,8 @@ public class AuditTaskProcessor {
 
         if (!tryAcquireExecutionSlot()) {
             totalRejected.incrementAndGet();
-            auditTaskService.failAuditTask(taskId, "系统并发已达上限，请稍后重试");
+            auditTaskService.failAuditTask(taskId, ErrorCode.SCAN_RESOURCE_BUSY.getCode(),
+                    "系统并发已达上限，请稍后重试");
             return;
         }
         try {
@@ -265,6 +269,7 @@ public class AuditTaskProcessor {
                 log.error("处理审计任务失败: {}, attempt={}", taskId, attempt, e);
                 if (Neo4jFailureClassifier.isAuthenticationFailure(failure)) {
                     auditTaskService.failAuditTask(taskId,
+                            ErrorCode.SCAN_NEO4J_AUTH_FAILED.getCode(),
                             Neo4jFailureClassifier.buildAuthenticationFailureMessage());
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
@@ -273,7 +278,8 @@ public class AuditTaskProcessor {
                 if (isNonRetryableModelFailure(failure)) {
                     String message = buildModelFailureMessage(failure);
                     log.warn("模型调用不可重试失败，停止重试 taskId={}: {}", taskId, message);
-                    auditTaskService.failAuditTask(taskId, message);
+                    auditTaskService.failAuditTask(taskId,
+                            classifyModelFailureCode(failure).getCode(), message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
@@ -281,7 +287,8 @@ public class AuditTaskProcessor {
                 if (isNonRetryableArtifactLimitFailure(failure)) {
                     String message = buildArtifactLimitFailureMessage(failure);
                     log.warn("制品扫描触发确定性大小限制，不再重试 taskId={}: {}", taskId, message);
-                    auditTaskService.failAuditTask(taskId, message);
+                    auditTaskService.failAuditTask(taskId,
+                            ErrorCode.ARTIFACT_LIMIT_EXCEEDED.getCode(), message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
@@ -289,14 +296,16 @@ public class AuditTaskProcessor {
                 if (isNonRetryableMemoryFailure(failure)) {
                     String message = "附加安全规则扫描因 JVM 内存不足停止，本次审计未重试；请降低扫描并发或制品扫描限制后重试";
                     log.warn("制品扫描触发内存限制，不再重试 taskId={}: {}", taskId, message);
-                    auditTaskService.failAuditTask(taskId, message);
+                    auditTaskService.failAuditTask(taskId,
+                            ErrorCode.SCAN_MEMORY_LIMIT_EXCEEDED.getCode(), message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
                 }
                 if (attempt >= maxAttempts) {
                     String message = failure.getMessage() != null ? failure.getMessage() : e.getMessage();
-                    auditTaskService.failAuditTask(taskId, message);
+                    auditTaskService.failAuditTask(taskId,
+                            ErrorCode.SCAN_ENGINE_FAILED.getCode(), message);
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
@@ -307,7 +316,8 @@ public class AuditTaskProcessor {
                     Thread.sleep(backoffMs);
                 } catch (InterruptedException interruptedException) {
                     Thread.currentThread().interrupt();
-                    auditTaskService.failAuditTask(taskId, "重试等待被中断");
+                    auditTaskService.failAuditTask(taskId,
+                            ErrorCode.SCAN_CANCELLED.getCode(), "重试等待被中断");
                     totalFailed.incrementAndGet();
                     adjustConcurrency(false);
                     return;
@@ -353,6 +363,27 @@ public class AuditTaskProcessor {
             current = current.getCause();
         }
         return false;
+    }
+
+    static ErrorCode classifyModelFailureCode(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            String message = current.getMessage();
+            if (DifyStreamClient.isQuotaExhaustedMessage(message)) {
+                return ErrorCode.LLM_QUOTA_EXHAUSTED;
+            }
+            if (message != null) {
+                String normalized = message.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("engine_not_configured")) {
+                    return ErrorCode.ENGINE_NOT_CONFIGURED;
+                }
+                if (normalized.contains("invalid_api_key") || normalized.contains("api key 无效")) {
+                    return ErrorCode.SHARED_KEY_DECRYPT_FAILED;
+                }
+            }
+            current = current.getCause();
+        }
+        return ErrorCode.LLM_ENGINE_ERROR;
     }
 
     static String buildModelFailureMessage(Throwable failure) {

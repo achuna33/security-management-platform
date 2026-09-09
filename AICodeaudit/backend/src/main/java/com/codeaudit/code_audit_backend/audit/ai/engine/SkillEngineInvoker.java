@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.AnthropicLlmClient;
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.DashScopeLlmClient;
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.OpenAiCompatibleLlmClient;
@@ -93,7 +95,8 @@ public class SkillEngineInvoker {
         if (!resolved.isOk()) {
             EngineStreamOutcome failed = new EngineStreamOutcome();
             failed.setError(resolved.getMessage());
-            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode() : "ENGINE_NOT_CONFIGURED");
+            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode()
+                    : ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
             failed.setModelSource(resolved.getSource());
             return failed;
         }
@@ -106,7 +109,7 @@ public class SkillEngineInvoker {
                 EngineStreamOutcome failed = new EngineStreamOutcome();
                 failed.setError("会话上下文链不完整（" + chain.getReason()
                         + "），已终止本轮以防基于残缺调用链推理；请重新发起审计以 FULL_ONCE 重建完整上下文");
-                failed.setErrorCode(SharedModelConfig.CODE_AUDIT_CONTEXT_INCOMPLETE);
+                failed.setErrorCode(ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode());
                 failed.setModelSource(resolved.getSource());
                 log.warn("SKILL 上下文链不完整，快速失败 sessionId={} reason={}", sessionId, chain.getReason());
                 return failed;
@@ -199,7 +202,8 @@ public class SkillEngineInvoker {
         AuditLlmResult failed = new AuditLlmResult();
         if (!resolved.isOk()) {
             failed.setError(resolved.getMessage());
-            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode() : "ENGINE_NOT_CONFIGURED");
+            failed.setErrorCode(resolved.getErrorCode() != null ? resolved.getErrorCode()
+                    : ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
             return failed;
         }
         AuditLlmClient client = clientFor(resolved.getProtocol());
@@ -268,7 +272,7 @@ public class SkillEngineInvoker {
         if (resolved == null || !resolved.isOk()) {
             EngineStreamOutcome failed = new EngineStreamOutcome();
             failed.setError(resolved != null ? resolved.getMessage() : "解析结果为空");
-            failed.setErrorCode("ENGINE_NOT_CONFIGURED");
+            failed.setErrorCode(ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
             failed.setModelSource(resolved != null ? resolved.getSource() : null);
             return failed;
         }

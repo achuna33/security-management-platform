@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -217,15 +220,13 @@ public class AiModelSettingsService {
         String baseUrl = extractBase(apiUrl);
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
-            result.put("success", false);
-            result.put("message", "无法登录 Dify Console，请检查服务地址与账号密码");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "无法登录 Dify Console，请检查服务地址与账号密码");
             result.put("baseUrl", baseUrl);
             return result;
         }
         JSONObject providers = getConsoleJson(baseUrl + "/console/api/workspaces/current/model-providers", auth);
         if (providers == null) {
-            result.put("success", false);
-            result.put("message", "已登录但无法访问 model-providers 接口");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "已登录但无法访问 model-providers 接口");
             result.put("baseUrl", baseUrl);
             return result;
         }
@@ -248,8 +249,7 @@ public class AiModelSettingsService {
         AuthContext auth = getConsoleAuth(baseUrl);
         if (auth == null) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未获取到 Dify Console 登录态，跳过 Provider 同步");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未获取到 Dify Console 登录态，跳过 Provider 同步");
             return result;
         }
 
@@ -262,8 +262,7 @@ public class AiModelSettingsService {
 
         if (!StringUtils.hasText(apiKey)) {
             result.put("attempted", false);
-            result.put("success", false);
-            result.put("message", "未配置模型 API Key，跳过同步");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "未配置模型 API Key，跳过同步");
             return result;
         }
 
@@ -277,8 +276,7 @@ public class AiModelSettingsService {
         result.put("availableProviders", resolved.availableProviders);
 
         if (!StringUtils.hasText(provider)) {
-            result.put("success", false);
-            result.put("message", buildProviderMissingMessage(providerInput, resolved.availableProviders));
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, buildProviderMissingMessage(providerInput, resolved.availableProviders));
             return result;
         }
         // 若解析到完整插件 ID，回写本地配置，避免下次仍用短名
@@ -289,13 +287,11 @@ public class AiModelSettingsService {
         boolean compatible = isCompatibleProvider(provider);
         if (compatible) {
             if (!StringUtils.hasText(endpoint)) {
-                result.put("success", false);
-                result.put("message", "OpenAI 兼容 Provider 需要填写 API Endpoint");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "OpenAI 兼容 Provider 需要填写 API Endpoint");
                 return result;
             }
             if (!StringUtils.hasText(modelName)) {
-                result.put("success", false);
-                result.put("message", "OpenAI 兼容 Provider 需要填写自定义模型名称");
+                ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "OpenAI 兼容 Provider 需要填写自定义模型名称");
                 return result;
             }
             Map<String, Object> credentials = buildCompatibleCredentials(apiKey, endpoint, modelName, mode, modelType);
@@ -484,8 +480,7 @@ public class AiModelSettingsService {
             );
         } catch (Exception e) {
             Map<String, Object> result = new LinkedHashMap<>();
-            result.put("success", false);
-            result.put("message", "读取本地插件包失败：" + e.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "读取本地插件包失败：" + e.getMessage());
             result.put("baseUrl", baseUrl);
             return result;
         }
@@ -1533,8 +1528,7 @@ public class AiModelSettingsService {
 
     private Map<String, Object> difyConsoleAuthMissingResult(String baseUrl) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("success", false);
-        result.put("message", "无法登录 Dify Console，请检查 Dify Console 邮箱和密码");
+        ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "无法登录 Dify Console，请检查 Dify Console 邮箱和密码");
         result.put("baseUrl", baseUrl);
         return result;
     }

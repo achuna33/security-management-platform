@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.analysis.AnalysisHandle;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
@@ -325,7 +327,7 @@ class AiMemStaticAnalysisEngineTest {
         when(aiMemWorkerClient.isFallbackToInjvm()).thenReturn(true);
         when(aiMemWorkerClient.executeCliRemotely(any(AnalysisRequest.class), any(Path.class),
                 any(String.class), any(AiMemRunContext.class)))
-                .thenThrow(new AiMemRunAbortedException(AiMemRunAbortedException.CODE_CANCELLED, "已取消"));
+                .thenThrow(new AiMemRunAbortedException(ErrorCode.AI_MEM_CANCELLED, "已取消"));
 
         engine.submit(request("run-remote-abort"));
 

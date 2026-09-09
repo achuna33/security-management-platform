@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.security;
 
 import com.codeaudit.code_audit_backend.license.LicenseBypassRegistry;
 import com.codeaudit.code_audit_backend.util.JwtUtil;
+import com.codeaudit.common.error.ErrorCode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -66,7 +67,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             } catch (Exception e) {
                 // token格式非法（如空串、非JWT字符串），返回401而非抛出500
                 log.warn("URL参数中的token解析失败 uri={} err={}", request.getRequestURI(), e.getMessage());
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
                 return;
             }
         } else if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
@@ -76,7 +77,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 username = jwtUtil.extractUsername(token);
             } catch (Exception e) {
                 log.warn("Authorization头中的token解析失败 uri={} err={}", request.getRequestURI(), e.getMessage());
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
                 return;
             }
         }
@@ -100,7 +101,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             } else {
                 // 令牌无效，返回401
                 log.warn("token验证失败 username={} uri={}", username, request.getRequestURI());
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
                 return;
             }
         }

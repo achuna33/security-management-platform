@@ -1,7 +1,8 @@
 package com.codeaudit.code_audit_backend.integration.vulnops;
 
 import com.codeaudit.code_audit_backend.integration.vulnops.dto.ProjectFindingSyncResultDto;
-import org.springframework.http.HttpStatus;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,15 +34,11 @@ public class FindingSyncController {
             ProjectFindingSyncResultDto result = findingSyncService.syncProject(projectId, taskId);
             return ResponseEntity.ok(result);
         } catch (IllegalStateException ex) {
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_GATEWAY, ex.getMessage(), null));
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
-    }
-
-    private Map<String, Object> errorBody(String message) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("error", message);
-        return body;
     }
 }

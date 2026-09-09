@@ -123,12 +123,8 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 
-# 本地导出与脚本调试残留
+# 本地导出残留
 outputs/
-scripts/bak*.txt
-scripts/cur.txt
-scripts/dump_*.txt
-scripts/richtext_dump.txt
 *.pptx.inspect.ndjson
 *.inspect.ndjson
 
@@ -136,36 +132,13 @@ scripts/richtext_dump.txt
 *.pptx
 *.pptx.*
 
-# 根目录本地草稿 / 周报（非产品源码）
-/本周更新.md
-/增量扫描*.md
+# 本地草稿 / 周报 / 过程文件 / 一次性调试脚本（整体不进仓库）
+drafts/
 
 # docs 本地生成物与待办（保留正式方案 md，排除 docx / 待办 / 构建依赖缓存）
 docs/**/*.docx
 docs/AI审计问题待办处理.md
 docs/node_modules/
-
-# PPT 排版一次性调试脚本（dump_/check_i_/edit_/restructure_ 等）
-scripts/check_i_*.py
-scripts/dump_*.py
-scripts/edit_security_design.py
-scripts/expert_revise_security_design.py
-scripts/filter_security_test_2nd.py
-scripts/finalize_clean_strike.py
-scripts/patch_f10.py
-scripts/restructure_architecture.py
-scripts/restructure_security_design.py
-scripts/verify_final.py
-
-# 误生成的空名文件 / 本地 agent 草稿
-/=
-=
-findings.md
-progress.md
-task_plan.md
-
-# 本地协作临时包
-github-todo-collaboration.zip
 
 # 本地前端联调临时目录
 .frontend-dev/

@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.service.AiModelSettingsService;
@@ -48,10 +51,7 @@ public class AiModelSettingsController {
         try {
             return ResponseEntity.ok(settingsService.updateSettings(update));
         } catch (IllegalArgumentException ex) {
-            Map<String, Object> body = new HashMap<>();
-            body.put("error", ex.getMessage());
-            body.put("success", false);
-            return ResponseEntity.badRequest().body(body);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 
@@ -104,10 +104,7 @@ public class AiModelSettingsController {
             List<String> identifiers = value instanceof List ? (List<String>) value : null;
             return ResponseEntity.ok(settingsService.installMarketplacePlugins(identifiers));
         } catch (IllegalArgumentException ex) {
-            Map<String, Object> result = new HashMap<>();
-            result.put("success", false);
-            result.put("error", ex.getMessage());
-            return ResponseEntity.badRequest().body(result);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 
@@ -117,10 +114,7 @@ public class AiModelSettingsController {
         try {
             return ResponseEntity.ok(settingsService.installGithubPlugin(body));
         } catch (IllegalArgumentException ex) {
-            Map<String, Object> result = new HashMap<>();
-            result.put("success", false);
-            result.put("error", ex.getMessage());
-            return ResponseEntity.badRequest().body(result);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 
@@ -130,10 +124,7 @@ public class AiModelSettingsController {
         try {
             return ResponseEntity.ok(settingsService.installLocalPluginPackage(pkg));
         } catch (IllegalArgumentException ex) {
-            Map<String, Object> result = new HashMap<>();
-            result.put("success", false);
-            result.put("error", ex.getMessage());
-            return ResponseEntity.badRequest().body(result);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, ex.getMessage(), null));
         }
     }
 }

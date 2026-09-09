@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
 import com.codeaudit.code_audit_backend.audit.ai.engine.codec.LlmSseCodec;
 import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.BufferedReader;
@@ -96,9 +97,9 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                     result.setError(human != null && !human.trim().isEmpty() ? human : extracted);
                     if (DifyStreamClient.isQuotaExhaustedMessage(extracted)
                             || DifyStreamClient.isQuotaExhaustedMessage(human)) {
-                        result.setErrorCode("QUOTA_EXHAUSTED");
+                        result.setErrorCode(ErrorCode.LLM_QUOTA_EXHAUSTED.getCode());
                     } else {
-                        result.setErrorCode("HTTP_" + status);
+                        result.setErrorCode(ErrorCode.wireForHttpStatus(status));
                     }
                     log.warn("技能引擎 HTTP {} errorCode={} error={}",
                             status, result.getErrorCode(), result.getError());
@@ -141,11 +142,13 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 if (!cancelled.get()) {
                     String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                     result.setError(DifyStreamClient.humanizeModelError(message));
-                    result.setErrorCode(DifyStreamClient.isTransientStreamError(message) ? "TRANSIENT" : "STREAM_ERROR");
+                    result.setErrorCode(DifyStreamClient.isTransientStreamError(message)
+                            ? ErrorCode.LLM_TRANSIENT.getCode()
+                            : ErrorCode.LLM_STREAM_ERROR.getCode());
                 }
             } catch (Exception e) {
                 result.setError("技能引擎调用异常: " + e.getMessage());
-                result.setErrorCode("ENGINE_ERROR");
+                result.setErrorCode(ErrorCode.LLM_ENGINE_ERROR.getCode());
             } finally {
                 synchronized (answer) {
                     result.setFullAnswer(answer.toString());
@@ -187,7 +190,7 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
             result.setFinishReason("TIMEOUT");
             if (result.getError() == null) {
                 result.setError("技能引擎调用超时（" + timeoutSeconds + "s），已保留部分内容");
-                result.setErrorCode("TIMEOUT");
+                result.setErrorCode(ErrorCode.LLM_TIMEOUT.getCode());
             }
         }
         return result;

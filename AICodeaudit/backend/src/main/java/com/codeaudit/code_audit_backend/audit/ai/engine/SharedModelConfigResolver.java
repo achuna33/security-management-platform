@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,17 +49,17 @@ public class SharedModelConfigResolver {
         SharedModelConfig shared = store.readShared();
         if (shared.getProtocol() == null) {
             String alias = StringUtils.hasText(shared.getProviderAlias()) ? shared.getProviderAlias() : "未知";
-            return SharedModelConfig.fail(SharedModelConfig.CODE_SHARED_PROVIDER_UNSUPPORTED,
+            return SharedModelConfig.fail(ErrorCode.SHARED_PROVIDER_UNSUPPORTED,
                     "该 Provider（" + alias + "）暂不支持 SKILL 直连，请在 设置→AI 模型配置 改用"
                             + " openai_api_compatible/tongyi/zhipuai/anthropic，或在技能检测引擎页改用独立配置");
         }
         if (!StringUtils.hasText(shared.getEndpoint())) {
-            return SharedModelConfig.fail(SharedModelConfig.CODE_SHARED_ENDPOINT_MISSING,
+            return SharedModelConfig.fail(ErrorCode.SHARED_ENDPOINT_MISSING,
                     "SKILL 模式（共享配置）缺少 Provider 端点：请到 设置→AI 模型配置 填写模型服务端点并保存，"
                             + "或在 技能检测引擎 页改用独立配置");
         }
         if (shared.isApiKeyConfigured() && !StringUtils.hasText(shared.getApiKey())) {
-            return SharedModelConfig.fail(SharedModelConfig.CODE_SHARED_KEY_DECRYPT_FAILED,
+            return SharedModelConfig.fail(ErrorCode.SHARED_KEY_DECRYPT_FAILED,
                     "共享模型凭据已失效（可能加密密钥已轮换），请到 设置→AI 模型配置 重新保存 API Key");
         }
 
@@ -72,7 +74,7 @@ public class SharedModelConfigResolver {
                     : SharedModelConfig.MODEL_SOURCE_DIFY_CUSTOM;
         }
         if (!StringUtils.hasText(model)) {
-            return SharedModelConfig.fail(SharedModelConfig.CODE_ENGINE_MODEL_UNRESOLVED,
+            return SharedModelConfig.fail(ErrorCode.ENGINE_MODEL_UNRESOLVED,
                     "SKILL 模式（共享配置）未配置模型：请到 设置→AI 模型配置 选择审计模型并保存，"
                             + "或在审计页选择模型后重试");
         }
@@ -84,18 +86,18 @@ public class SharedModelConfigResolver {
                     SharedModelConfigStore.matchWithEndpoint(snapshotProvider, shared.getEndpoint());
             if (snapshotMatch == null || !StringUtils.hasText(shared.getProviderId())) {
                 return SharedModelConfig.fail(
-                        SharedModelConfig.CODE_SHARED_MODEL_PROVIDER_UNRESOLVED,
+                        ErrorCode.SHARED_MODEL_PROVIDER_UNRESOLVED,
                         "无法确认批次所选模型与共享 Provider 的绑定关系：请选择同 Provider、同端点下的模型，"
                                 + "或在技能检测引擎改用本页独立配置");
             }
             if (!snapshotMatch.providerId.equals(shared.getProviderId())) {
-                return SharedModelConfig.fail(SharedModelConfig.CODE_SNAPSHOT_PROVIDER_MISMATCH,
+                return SharedModelConfig.fail(ErrorCode.SNAPSHOT_PROVIDER_MISMATCH,
                         "批次所选 Provider（" + snapshotProvider.trim() + "）与共享配置（" + shared.getProviderId()
                                 + "）不一致：请选择同 Provider、同端点下的模型，或改用独立配置");
             }
             if (StringUtils.hasText(snapshotBinding)
                     && !snapshotBinding.trim().equals(shared.getProviderBinding())) {
-                return SharedModelConfig.fail(SharedModelConfig.CODE_SNAPSHOT_PROVIDER_MISMATCH,
+                return SharedModelConfig.fail(ErrorCode.SNAPSHOT_PROVIDER_MISMATCH,
                         "批次所选模型的 Provider/端点绑定与共享配置不一致（端点可能已变更）："
                                 + "请重新选择模型，或到 设置→AI 模型配置 重新保存后重试");
             }
@@ -111,7 +113,7 @@ public class SharedModelConfigResolver {
 
     private SharedModelConfig resolveDedicated(SkillEngineConfig config) {
         if (!configService.isSkillEngineReady(config)) {
-            return SharedModelConfig.fail(SharedModelConfig.CODE_DEDICATED_CONFIG_INCOMPLETE,
+            return SharedModelConfig.fail(ErrorCode.DEDICATED_CONFIG_INCOMPLETE,
                     "SKILL 模式（独立配置）未配置完整：请到 设置→技能检测引擎 填写端点与模型");
         }
         SharedModelConfig view = new SharedModelConfig();

@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,7 +86,7 @@ class SharedModelConfigResolverTest {
         // readShared 层已做默认端点补齐：显式抹掉 endpoint 模拟 openai_api_compatible 无默认
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
-        assertEquals(SharedModelConfig.CODE_SHARED_ENDPOINT_MISSING, resolved.getErrorCode());
+        assertEquals(ErrorCode.SHARED_ENDPOINT_MISSING.getCode(), resolved.getErrorCode());
         assertTrue(resolved.getMessage().contains("AI 模型配置"));
     }
 
@@ -96,7 +98,7 @@ class SharedModelConfigResolverTest {
         when(store.readShared()).thenReturn(unmapped);
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
-        assertEquals(SharedModelConfig.CODE_SHARED_PROVIDER_UNSUPPORTED, resolved.getErrorCode());
+        assertEquals(ErrorCode.SHARED_PROVIDER_UNSUPPORTED.getCode(), resolved.getErrorCode());
         assertTrue(resolved.getMessage().contains("tongyi"));
         assertTrue(resolved.getMessage().contains("暂不支持"));
     }
@@ -108,7 +110,7 @@ class SharedModelConfigResolverTest {
         when(store.readAuditModel()).thenReturn("");
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
-        assertEquals(SharedModelConfig.CODE_ENGINE_MODEL_UNRESOLVED, resolved.getErrorCode());
+        assertEquals(ErrorCode.ENGINE_MODEL_UNRESOLVED.getCode(), resolved.getErrorCode());
     }
 
     @Test
@@ -121,7 +123,7 @@ class SharedModelConfigResolverTest {
         // snapshot provider 归一化后 providerId 不同 → SNAPSHOT_PROVIDER_MISMATCH
         SharedModelConfig mismatch = resolver.resolve("glm-4.7", "tongyi", null);
         assertFalse(mismatch.isOk());
-        assertEquals(SharedModelConfig.CODE_SNAPSHOT_PROVIDER_MISMATCH, mismatch.getErrorCode());
+        assertEquals(ErrorCode.SNAPSHOT_PROVIDER_MISMATCH.getCode(), mismatch.getErrorCode());
         // 同 providerId + 绑定一致 → 通过且 providerCheck=OK
         SharedModelConfig ok = resolver.resolve("glm-4.7", "langgenius/zhipuai/zhipuai",
                 SharedModelConfigStore.providerBinding("zhipuai", "https://h/v1"));
@@ -130,7 +132,7 @@ class SharedModelConfigResolverTest {
         // 同 providerId 但绑定指纹不同（端点变更）→ 拒绝
         SharedModelConfig stale = resolver.resolve("glm-4.7", "zhipuai", "deadbeef");
         assertFalse(stale.isOk());
-        assertEquals(SharedModelConfig.CODE_SNAPSHOT_PROVIDER_MISMATCH, stale.getErrorCode());
+        assertEquals(ErrorCode.SNAPSHOT_PROVIDER_MISMATCH.getCode(), stale.getErrorCode());
     }
 
     @Test
@@ -142,7 +144,7 @@ class SharedModelConfigResolverTest {
         when(store.readShared()).thenReturn(shared);
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
-        assertEquals(SharedModelConfig.CODE_SHARED_KEY_DECRYPT_FAILED, resolved.getErrorCode());
+        assertEquals(ErrorCode.SHARED_KEY_DECRYPT_FAILED.getCode(), resolved.getErrorCode());
     }
 
     @Test

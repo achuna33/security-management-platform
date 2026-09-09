@@ -17,6 +17,8 @@ public interface AuditTaskService {
     AuditTaskDTO startAuditTask(Long id);
     AuditTaskDTO completeAuditTask(Long id, String resultSummary);
     AuditTaskDTO failAuditTask(Long id, String errorMessage);
+    /** 带稳定错误码的失败终态（优先使用）。 */
+    AuditTaskDTO failAuditTask(Long id, String errorCode, String errorMessage);
     AuditTaskDTO cancelAuditTask(Long id);
     AuditTaskDTO retryAuditTask(Long id);
     Map<String, Object> getTaskProgress(Long id);

@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.entity.SystemSetting;
 import com.codeaudit.code_audit_backend.scan.ProjectGraphMutationGuard;
 import com.codeaudit.code_audit_backend.service.SystemSettingService;
@@ -174,7 +177,7 @@ public class SystemSettingController {
      * @return 初始化结果
      */
     @PostMapping("/initialize")
-    public ResponseEntity<Map<String, Boolean>> initializeDefaultSettings() {
+    public ResponseEntity<Map<String, Object>> initializeDefaultSettings() {
         try {
             // 初始化所有默认设置
             for (String key : new String[]{
@@ -187,13 +190,11 @@ public class SystemSettingController {
             }) {
                 systemSettingService.getSettingByKey(key); // 触发默认设置创建
             }
-            Map<String, Boolean> response = new HashMap<>();
+            Map<String, Object> response = new HashMap<String, Object>();
             response.put("success", true);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 
@@ -218,21 +219,17 @@ public class SystemSettingController {
                     break;
                 case "mysql":
                 case "all":
-                    response.put("success", false);
-                    response.put("message", "该入口不再支持 MySQL/all 清除；请使用 /api/clear 下的精确清理接口");
-                    return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED).body(response);
+                    return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED).body(
+                            ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                                    "该入口不再支持 MySQL/all 清除；请使用 /api/clear 下的精确清理接口", null));
                 default:
-                    response.put("success", false);
-                    response.put("message", "无效的清除类型，支持：neo4j, mysql, all");
-                    return ResponseEntity.badRequest().body(response);
+                    return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            "无效的清除类型，支持：neo4j, mysql, all", null));
             }
             LogUtils.logAudit("SYSTEM_DATA_CLEAR", "type=" + type);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            response.put("success", false);
-            response.put("message", "数据库清除失败: " + e.getMessage());
-            response.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "数据库清除失败: " + e.getMessage(), null));
         }
     }
 

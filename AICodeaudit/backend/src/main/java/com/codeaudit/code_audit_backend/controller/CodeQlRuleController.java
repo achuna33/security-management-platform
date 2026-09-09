@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.entity.CodeQlRule;
 import com.codeaudit.code_audit_backend.service.CodeQlRuleService;
 import lombok.RequiredArgsConstructor;
@@ -96,7 +99,7 @@ public class CodeQlRuleController {
      * @return 删除结果
      */
     @DeleteMapping("/{id}")
-    public ResponseEntity<Map<String, Boolean>> deleteRule(@PathVariable Long id) {
+    public ResponseEntity<?> deleteRule(@PathVariable Long id) {
         try {
             boolean success = codeQlRuleService.deleteRule(id);
             Map<String, Boolean> response = new HashMap<>();
@@ -104,9 +107,8 @@ public class CodeQlRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             log.error("删除CodeQL规则失败", e);
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 
@@ -141,7 +143,7 @@ public class CodeQlRuleController {
      * @return 更新结果
      */
     @PatchMapping("/batch-status")
-    public ResponseEntity<Map<String, Boolean>> batchToggleRuleStatus(@RequestParam List<Long> ruleIds, @RequestParam boolean enabled) {
+    public ResponseEntity<?> batchToggleRuleStatus(@RequestParam List<Long> ruleIds, @RequestParam boolean enabled) {
         try {
             boolean success = codeQlRuleService.batchToggleRuleStatus(ruleIds, enabled);
             Map<String, Boolean> response = new HashMap<>();
@@ -149,9 +151,8 @@ public class CodeQlRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             log.error("批量更新CodeQL规则状态失败", e);
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 
@@ -160,7 +161,7 @@ public class CodeQlRuleController {
      * @return 初始化结果
      */
     @PostMapping("/initialize")
-    public ResponseEntity<Map<String, Boolean>> initializeDefaultRules() {
+    public ResponseEntity<?> initializeDefaultRules() {
         try {
             boolean success = codeQlRuleService.initializeDefaultRules();
             Map<String, Boolean> response = new HashMap<>();
@@ -168,9 +169,8 @@ public class CodeQlRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             log.error("初始化默认CodeQL规则失败", e);
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 }

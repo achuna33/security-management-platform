@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
+
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.audit.codeql.CodeQlFailureClassifier;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
@@ -79,10 +82,7 @@ public class SastRuleController {
             response.put("candidates", candidates);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> error = new HashMap<>();
-            error.put("success", false);
-            error.put("message", "pattern生成失败: " + e.getMessage());
-            return ResponseEntity.badRequest().body(error);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "pattern生成失败: " + e.getMessage(), null));
         }
     }
 
@@ -142,11 +142,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "检查漏洞记录失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "检查漏洞记录失败: " + e.getMessage(), null));
         }
     }
 
@@ -173,17 +169,10 @@ public class SastRuleController {
 
             return ResponseEntity.ok(response);
         } catch (IllegalStateException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", e.getMessage());
-            return ResponseEntity.status(409).body(errorResponse);
+            return ResponseEntity.status(409).body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, e.getMessage(), null));
         } catch (Exception e) {
             log.error("覆盖扫描清理失败 projectId={}: {}", projectId, e.getMessage(), e);
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "覆盖扫描清理失败: " + e.getMessage());
-
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "覆盖扫描清理失败: " + e.getMessage(), null));
         }
     }
 
@@ -202,11 +191,10 @@ public class SastRuleController {
         try {
             ProjectConfigDTO projectConfig = projectConfigService.getProjectConfigByProjectId((long) projectId);
             if (projectConfig == null) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("success", false);
-                errorResponse.put("message", "自动化审计失败: 项目配置不存在，请先完成项目配置");
                 log.warn("Auto audit aborted: project config missing, projectId={}", projectId);
-                return ResponseEntity.badRequest().body(errorResponse);
+                return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                        .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                                "自动化审计失败: 项目配置不存在，请先完成项目配置", null));
             }
 
             String resolvedEngine = resolveConfiguredEngine(projectConfig);
@@ -234,13 +222,11 @@ public class SastRuleController {
             if (terminalStatus == AuditTask.TaskStatus.failed
                     || terminalStatus == AuditTask.TaskStatus.timeout
                     || terminalStatus == AuditTask.TaskStatus.cancelled) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("success", false);
-                errorResponse.put("message", "自动化审计失败: "
-                        + (finished.getErrorMessage() != null ? finished.getErrorMessage() : finished.getStatus()));
-                errorResponse.put("taskId", finished.getId());
-                errorResponse.put("engine", resolvedEngine);
-                return ResponseEntity.status(500).body(errorResponse);
+                Map<String, Object> details = new java.util.LinkedHashMap<>();
+            details.put("taskId", finished.getId());
+            details.put("engine", resolvedEngine);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "自动化审计失败: "
+                        + (finished.getErrorMessage() != null ? finished.getErrorMessage() : finished.getStatus()), details));
             }
 
             Map<Long, List<Map<String, Object>>> result = scanTaskWaitService.extractEngineResult(finished);
@@ -271,11 +257,9 @@ public class SastRuleController {
                     e.getMessage(),
                     e
             );
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "自动化审计失败: " + e.getMessage());
-            errorResponse.put("diagnosisCode", diagnosis.getCode().name());
-            return ResponseEntity.status(500).body(errorResponse);
+            Map<String, Object> details = new java.util.LinkedHashMap<>();
+            details.put("diagnosisCode", diagnosis.getCode().name());
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "自动化审计失败: " + e.getMessage(), details));
         }
     }
 
@@ -301,9 +285,7 @@ public class SastRuleController {
     public ResponseEntity<Map<String, Object>> getCodeQlProgress(@RequestParam Long projectId) {
         Map<String, Object> response = new HashMap<>();
         if (projectId == null) {
-            response.put("success", false);
-            response.put("message", "projectId 不能为空");
-            return ResponseEntity.badRequest().body(response);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
         }
         Map<String, Object> body = scanTaskProgressBridge.buildCodeQlProgressResponse(projectId);
         body.put("deprecated", true);
@@ -350,17 +332,10 @@ public class SastRuleController {
             response.put("data", createdRule);
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "规则创建失败: " + e.getMessage());
-            return ResponseEntity.badRequest().body(errorResponse);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "规则创建失败: " + e.getMessage(), null));
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "规则创建失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "规则创建失败: " + e.getMessage(), null));
         }
     }
 
@@ -384,17 +359,10 @@ public class SastRuleController {
             
             return ResponseEntity.ok(response);
         } catch (IllegalArgumentException e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "规则更新失败: " + e.getMessage());
-            return ResponseEntity.badRequest().body(errorResponse);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "规则更新失败: " + e.getMessage(), null));
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "规则更新失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "规则更新失败: " + e.getMessage(), null));
         }
     }
 
@@ -417,11 +385,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "规则删除失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "规则删除失败: " + e.getMessage(), null));
         }
     }
 
@@ -437,10 +401,7 @@ public class SastRuleController {
             // 获取启用状态
             Boolean enabled = request.get("enabled");
             if (enabled == null) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("success", false);
-                errorResponse.put("message", "缺少enabled参数");
-                return ResponseEntity.badRequest().body(errorResponse);
+                return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "缺少enabled参数", null));
             }
             
             // 切换规则状态
@@ -455,11 +416,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "状态更新失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "状态更新失败: " + e.getMessage(), null));
         }
     }
 
@@ -468,18 +425,16 @@ public class SastRuleController {
      * @return 初始化结果
      */
     @PostMapping("/initialize")
-    public ResponseEntity<Map<String, Boolean>> initializeDefaultRules() {
+    public ResponseEntity<Map<String, Object>> initializeDefaultRules() {
         try {
             // 初始化默认SAST规则
             boolean success = sastRuleService.initializeDefaultRules();
-            Map<String, Boolean> response = new HashMap<>();
+            Map<String, Object> response = new HashMap<String, Object>();
             response.put("success", success);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 
@@ -488,16 +443,14 @@ public class SastRuleController {
      * @return 初始化结果
      */
     @PostMapping("/initialize-go")
-    public ResponseEntity<Map<String, Boolean>> initializeDefaultGoRules() {
+    public ResponseEntity<Map<String, Object>> initializeDefaultGoRules() {
         try {
             boolean success = sastRuleService.initializeDefaultGoRules();
-            Map<String, Boolean> response = new HashMap<>();
+            Map<String, Object> response = new HashMap<String, Object>();
             response.put("success", success);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Boolean> response = new HashMap<>();
-            response.put("success", false);
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
         }
     }
 
@@ -517,10 +470,7 @@ public class SastRuleController {
             response.put("rules", rules);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "导出规则失败: " + e.getMessage());
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "导出规则失败: " + e.getMessage(), null));
         }
     }
 
@@ -538,9 +488,7 @@ public class SastRuleController {
                                                            @RequestParam(value = "mode", required = false) String mode) {
         Map<String, Object> response = new HashMap<>();
         if (file == null || file.isEmpty()) {
-            response.put("success", false);
-            response.put("message", "导入文件不能为空");
-            return ResponseEntity.badRequest().body(response);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "导入文件不能为空", null));
         }
         String importMode = normalizeMode(mode);
 
@@ -551,9 +499,7 @@ public class SastRuleController {
                 rulesNode = root.get("rules");
             }
             if (rulesNode == null || !rulesNode.isArray()) {
-                response.put("success", false);
-                response.put("message", "文件格式错误：应为规则数组或包含 rules 字段");
-                return ResponseEntity.badRequest().body(response);
+                return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "文件格式错误：应为规则数组或包含 rules 字段", null));
             }
 
             int createdCount = 0;
@@ -624,13 +570,9 @@ public class SastRuleController {
             response.put("errors", errors);
             return ResponseEntity.ok(response);
         } catch (IOException e) {
-            response.put("success", false);
-            response.put("message", "读取导入文件失败: " + e.getMessage());
-            return ResponseEntity.badRequest().body(response);
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "读取导入文件失败: " + e.getMessage(), null));
         } catch (Exception e) {
-            response.put("success", false);
-            response.put("message", "导入规则失败: " + e.getMessage());
-            return ResponseEntity.status(500).body(response);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "导入规则失败: " + e.getMessage(), null));
         }
     }
 
@@ -704,11 +646,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "默认漏洞类型初始化失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "默认漏洞类型初始化失败: " + e.getMessage(), null));
         }
     }
 
@@ -730,11 +668,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "获取漏洞类型失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "获取漏洞类型失败: " + e.getMessage(), null));
         }
     }
 
@@ -757,11 +691,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "获取漏洞类型失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "获取漏洞类型失败: " + e.getMessage(), null));
         }
     }
 
@@ -785,11 +715,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "漏洞类型创建失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型创建失败: " + e.getMessage(), null));
         }
     }
 
@@ -814,11 +740,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "漏洞类型更新失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型更新失败: " + e.getMessage(), null));
         }
     }
 
@@ -841,11 +763,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "漏洞类型删除失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型删除失败: " + e.getMessage(), null));
         }
     }
 
@@ -861,10 +779,7 @@ public class SastRuleController {
             // 获取启用状态
             Boolean enabled = request.get("enabled");
             if (enabled == null) {
-                Map<String, Object> errorResponse = new HashMap<>();
-                errorResponse.put("success", false);
-                errorResponse.put("message", "缺少enabled参数");
-                return ResponseEntity.badRequest().body(errorResponse);
+                return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "缺少enabled参数", null));
             }
             
             // 切换漏洞类型状态
@@ -879,11 +794,7 @@ public class SastRuleController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             // 构建错误响应
-            Map<String, Object> errorResponse = new HashMap<>();
-            errorResponse.put("success", false);
-            errorResponse.put("message", "状态更新失败: " + e.getMessage());
-            
-            return ResponseEntity.status(500).body(errorResponse);
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "状态更新失败: " + e.getMessage(), null));
         }
     }
 }

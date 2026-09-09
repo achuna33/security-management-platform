@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.entity.Credential;
 import com.codeaudit.code_audit_backend.service.CredentialService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -28,7 +30,8 @@ public class CredentialController {
         try {
             return ResponseEntity.status(HttpStatus.CREATED).body(credentialService.createCredential(credential));
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -37,11 +40,13 @@ public class CredentialController {
         try {
             Credential updated = credentialService.updateCredential(id, credential);
             if (updated == null) {
-                return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errorBody("凭证不存在"));
+                return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                        .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, "凭证不存在", null));
             }
             return ResponseEntity.ok(updated);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
     }
 
@@ -61,13 +66,8 @@ public class CredentialController {
             body.put("message", success ? "Git 连接测试成功" : "Git 连接测试失败");
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, e.getMessage(), null));
         }
-    }
-
-    private Map<String, String> errorBody(String message) {
-        Map<String, String> body = new HashMap<>();
-        body.put("message", message);
-        return body;
     }
 }

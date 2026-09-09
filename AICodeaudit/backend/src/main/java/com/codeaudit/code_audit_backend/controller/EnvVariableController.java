@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -82,8 +84,8 @@ public class EnvVariableController {
         try {
             return envVariableService.findById(id)
                     .<ResponseEntity<?>>map(ResponseEntity::ok)
-                    .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND)
-                            .body(new HashMap<String, Object>() {{ put("error", "环境变量不存在，ID: " + id); }}));
+                    .orElse(ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                            .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, "环境变量不存在，ID: " + id, null)));
         } catch (Exception e) {
             return error("查询环境变量失败", e);
         }
@@ -99,9 +101,8 @@ public class EnvVariableController {
             EnvVariable created = envVariableService.create(envVariable);
             return ResponseEntity.status(HttpStatus.CREATED).body(created);
         } catch (IllegalArgumentException e) {
-            Map<String, Object> errBody = new HashMap<>();
-            errBody.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(errBody);
+            return ResponseEntity.status(ErrorCode.CONFLICT.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, e.getMessage(), null));
         } catch (Exception e) {
             return error("创建环境变量失败", e);
         }
@@ -117,13 +118,11 @@ public class EnvVariableController {
             EnvVariable updated = envVariableService.update(id, envVariable);
             return ResponseEntity.ok(updated);
         } catch (IllegalArgumentException e) {
-            Map<String, Object> errBody = new HashMap<>();
-            errBody.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(errBody);
+            return ResponseEntity.status(ErrorCode.CONFLICT.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, e.getMessage(), null));
         } catch (RuntimeException e) {
-            Map<String, Object> errBody = new HashMap<>();
-            errBody.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errBody);
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             return error("更新环境变量失败", e);
         }
@@ -141,9 +140,8 @@ public class EnvVariableController {
             response.put("message", "删除成功");
             return ResponseEntity.ok(response);
         } catch (RuntimeException e) {
-            Map<String, Object> errBody = new HashMap<>();
-            errBody.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errBody);
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             return error("删除环境变量失败", e);
         }
@@ -159,19 +157,16 @@ public class EnvVariableController {
             EnvVariable updated = envVariableService.toggleEnabled(id);
             return ResponseEntity.ok(updated);
         } catch (RuntimeException e) {
-            Map<String, Object> errBody = new HashMap<>();
-            errBody.put("error", e.getMessage());
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(errBody);
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             return error("切换状态失败", e);
         }
     }
 
-    // ── 工具方法 ──────────────────────────────────────────────────────────
     private ResponseEntity<Map<String, Object>> error(String msg, Exception e) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("error", msg);
-        body.put("message", e.getMessage());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+        String message = msg + (e.getMessage() != null ? ": " + e.getMessage() : "");
+        return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, message, null));
     }
 }

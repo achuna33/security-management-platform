@@ -5,6 +5,8 @@ import com.codeaudit.code_audit_backend.dto.git.GitDiffSummaryDTO;
 import com.codeaudit.code_audit_backend.dto.git.GitFileContentDTO;
 import com.codeaudit.code_audit_backend.dto.git.GitTreeItemDTO;
 import com.codeaudit.code_audit_backend.service.GitRepositoryExplorerService;
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 仓库 Git 探查 API。
@@ -58,10 +58,13 @@ public class GitRepositoryExplorerController {
             List<String> branches = explorerService.listBranches(id);
             return ResponseEntity.ok(branches);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(404).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             log.error("[GitExplorer] listBranches repoId={} error={}", id, e.getMessage(), e);
-            return ResponseEntity.status(500).body(errorBody("获取分支列表失败: " + sanitize(e.getMessage())));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "获取分支列表失败: " + sanitize(e.getMessage()), null));
         }
     }
 
@@ -82,10 +85,13 @@ public class GitRepositoryExplorerController {
             List<GitTreeItemDTO> items = explorerService.listTree(id, branch, path);
             return ResponseEntity.ok(items);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(404).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             log.error("[GitExplorer] listTree repoId={} branch={} path={} error={}", id, branch, path, e.getMessage(), e);
-            return ResponseEntity.status(500).body(errorBody("获取目录树失败: " + sanitize(e.getMessage())));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "获取目录树失败: " + sanitize(e.getMessage()), null));
         }
     }
 
@@ -102,16 +108,20 @@ public class GitRepositoryExplorerController {
             @RequestParam(defaultValue = "HEAD") String branch,
             @RequestParam String path) {
         if (!StringUtils.hasText(path)) {
-            return ResponseEntity.badRequest().body(errorBody("path 参数不能为空"));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "path 参数不能为空", null));
         }
         try {
             GitFileContentDTO content = explorerService.getFileContent(id, branch, path);
             return ResponseEntity.ok(content);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(404).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             log.error("[GitExplorer] getFileContent repoId={} error={}", id, e.getMessage(), e);
-            return ResponseEntity.status(500).body(errorBody("获取文件内容失败: " + sanitize(e.getMessage())));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "获取文件内容失败: " + sanitize(e.getMessage()), null));
         }
     }
 
@@ -134,10 +144,13 @@ public class GitRepositoryExplorerController {
             List<GitCommitDTO> commits = explorerService.getFileHistory(id, branch, path, page, size);
             return ResponseEntity.ok(commits);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(404).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (Exception e) {
             log.error("[GitExplorer] getFileHistory repoId={} error={}", id, e.getMessage(), e);
-            return ResponseEntity.status(500).body(errorBody("获取文件历史失败: " + sanitize(e.getMessage())));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "获取文件历史失败: " + sanitize(e.getMessage()), null));
         }
     }
 
@@ -155,18 +168,22 @@ public class GitRepositoryExplorerController {
             @RequestBody DiffRequest request) {
         if (request == null || !StringUtils.hasText(request.getBaseBranch())
                 || !StringUtils.hasText(request.getTargetBranch())) {
-            return ResponseEntity.badRequest().body(errorBody("baseBranch 和 targetBranch 不能为空"));
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "baseBranch 和 targetBranch 不能为空", null));
         }
         try {
             GitDiffSummaryDTO diff = explorerService.getDiff(
                     id, request.getBaseBranch(), request.getTargetBranch(), request.getPathFilters());
             return ResponseEntity.ok(diff);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.status(404).body(errorBody(e.getMessage()));
+            return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
         } catch (IOException e) {
             log.error("[GitExplorer] getDiff repoId={} base={} target={} error={}",
                     id, request.getBaseBranch(), request.getTargetBranch(), e.getMessage(), e);
-            return ResponseEntity.status(500).body(errorBody("生成 Diff 失败: " + sanitize(e.getMessage())));
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "生成 Diff 失败: " + sanitize(e.getMessage()), null));
         }
     }
 
@@ -190,12 +207,6 @@ public class GitRepositoryExplorerController {
     // ------------------------------------------------------------------
     // Utilities
     // ------------------------------------------------------------------
-
-    private Map<String, String> errorBody(String message) {
-        Map<String, String> body = new HashMap<>();
-        body.put("error", message);
-        return body;
-    }
 
     private String sanitize(String msg) {
         if (!StringUtils.hasText(msg)) return "未知错误";

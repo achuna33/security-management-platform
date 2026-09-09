@@ -1,5 +1,8 @@
 package com.codeaudit.code_audit_backend.integration.vulnops;
 
+import com.codeaudit.common.error.ErrorCode;
+import com.codeaudit.common.error.ErrorResultMaps;
+
 import com.codeaudit.code_audit_backend.dto.VulnOpsIntegrationSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.VulnOpsIntegrationSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.entity.SystemSetting;
@@ -130,8 +133,7 @@ public class VulnOpsIntegrationSettingsService {
     public Map<String, Object> testConnection() {
         Map<String, Object> result = new HashMap<>();
         if (!properties.isConfigured()) {
-            result.put("success", false);
-            result.put("message", "请先保存 API 地址、同步令牌并启用集成");
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "请先保存 API 地址、同步令牌并启用集成");
             return result;
         }
         try {
@@ -140,13 +142,12 @@ public class VulnOpsIntegrationSettingsService {
             result.put("message", "连接成功，漏洞运营系统返回 " + count + " 个应用系统");
             return result;
         } catch (HttpStatusCodeException ex) {
-            result.put("success", false);
-            result.put("message", "连接失败（HTTP " + ex.getRawStatusCode() + "）："
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_GATEWAY,
+                    "连接失败（HTTP " + ex.getRawStatusCode() + "）："
                     + apiClient.extractErrorMessage(ex));
             return result;
         } catch (Exception ex) {
-            result.put("success", false);
-            result.put("message", "连接失败：" + ex.getMessage());
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "连接失败：" + ex.getMessage());
             return result;
         }
     }

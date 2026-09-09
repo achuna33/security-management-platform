@@ -1,7 +1,7 @@
 # AICodeaudit API 文档
 
 > 本目录为 **REST / CI 接口** 的正式文档入口。  
-> 最后更新：2026-05-31
+> 最后更新：2026-09-09
 
 ---
 
@@ -11,7 +11,7 @@
 |------|------|------|
 | [api-documentation-design.md](./api-documentation-design.md) | 维护者 | 文档体系设计、规范、演进路线 |
 | [authentication.md](./authentication.md) | 集成方 / 运维 | JWT、CI Service Token、Scope |
-| [errors-and-conventions.md](./errors-and-conventions.md) | 集成方 | 通用约定、HTTP 语义、Deprecated |
+| [errors-and-conventions.md](./errors-and-conventions.md) | 集成方 / 后端 | **统一失败体、`ErrorCode` 码表、HTTP 语义、Deprecated** |
 | [**ci-api-reference.md**](./ci-api-reference.md) | **CI / DevOps** | **扫描、门禁、导出、Webhook、Token（完整接口说明）** |
 | [rest-api-overview.md](./rest-api-overview.md) | 前端 / 二次开发 | 全平台 REST API 分组索引 |
 

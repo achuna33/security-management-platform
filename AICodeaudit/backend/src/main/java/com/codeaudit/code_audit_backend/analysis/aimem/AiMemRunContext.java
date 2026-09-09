@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.codeaudit.common.error.ErrorCode;
+
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,14 +30,14 @@ public class AiMemRunContext {
     /** 每轮 LLM 调用前调用：取消 / 超时 / token 超限即抛 AiMemRunAbortedException。 */
     public void checkAbort() {
         if (cancelled.get()) {
-            throw new AiMemRunAbortedException(AiMemRunAbortedException.CODE_CANCELLED, "AI 技能引擎 run 已取消");
+            throw new AiMemRunAbortedException(ErrorCode.AI_MEM_CANCELLED, "AI 技能引擎 run 已取消");
         }
         if (deadlineMillis > 0 && System.currentTimeMillis() > deadlineMillis) {
-            throw new AiMemRunAbortedException(AiMemRunAbortedException.CODE_RUN_TIMEOUT,
+            throw new AiMemRunAbortedException(ErrorCode.AI_MEM_RUN_TIMEOUT,
                     "AI 技能引擎 run 超过时间预算");
         }
         if (isTokenBudgetExceeded()) {
-            throw new AiMemRunAbortedException(AiMemRunAbortedException.CODE_TOKEN_BUDGET,
+            throw new AiMemRunAbortedException(ErrorCode.AI_MEM_TOKEN_BUDGET_EXCEEDED,
                     "AI 技能引擎 run 超过 token 预算: total=" + totalTokens()
                             + " max=" + maxTokensTotal);
         }

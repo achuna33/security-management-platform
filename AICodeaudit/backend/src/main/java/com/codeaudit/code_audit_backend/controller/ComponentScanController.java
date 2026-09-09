@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityService;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.export.ComponentScanExportService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -69,8 +70,8 @@ public class ComponentScanController {
         try {
             return ResponseEntity.ok(componentScanDiffService.diff(projectId, baseTaskId, targetTaskId));
         } catch (ComponentScanDiffService.ComponentScanDiffException ex) {
-            Map<String, Object> error = new java.util.HashMap<String, Object>();
-            error.put("error", ex.getMessage());
+            Map<String, Object> error = ErrorResponses.ofHttpStatus(ex.getStatus(), ex.getMessage());
+            ErrorResponses.takeHttpStatus(error);
             return ResponseEntity.status(ex.getStatus()).body(error);
         }
     }
@@ -83,8 +84,8 @@ public class ComponentScanController {
         try {
             return ResponseEntity.ok(componentVulnerabilityService.updateStatus(projectId, id, request.getStatus()));
         } catch (ComponentVulnerabilityService.ComponentVulnerabilityException ex) {
-            Map<String, Object> error = new java.util.HashMap<String, Object>();
-            error.put("error", ex.getMessage());
+            Map<String, Object> error = ErrorResponses.ofHttpStatus(ex.getStatus(), ex.getMessage());
+            ErrorResponses.takeHttpStatus(error);
             return ResponseEntity.status(ex.getStatus()).body(error);
         }
     }
