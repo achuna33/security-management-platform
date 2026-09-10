@@ -208,6 +208,79 @@
 - 验收标准：
   - [ ] 扫描可完成且 AI 日志有成功轮次
 
+### TODO-014 多语言 AI 审计主路径上线（Go 优先）
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.2；`AICodeaudit/docs/multi-language-dify-audit-dsl-design.md`
+- 目标：在不影响 Java 主路径的前提下，打开 Go 项目的 language_spec / skill 注入与编排接线，使 Go 样例可端到端完成 AI 审计。
+- 影响范围：`HitDefectAuditOrchestrator`、`audit/ai/lang/*`、Dify DSL/开关台账、相关前端展示（若有语言提示）
+- 验收标准：
+  - [ ] Go 样例：扫描 → 命中/污点 → AI 审计 SSE → 结论落库
+  - [ ] `language_spec`（或等价槽位）对 Go 有明确默认策略（系统默认或项目级开关），并登记 `contracts/feature-flags.md`
+  - [ ] `GoMethodHintResolver` / LanguageSpecComposer 接入编排，单测覆盖
+  - [ ] Java HitDefect / Candidate 既有测试零回归
+  - [ ] 与 TODO-001 的 DSL 同步行为一致（开关关闭时行为与现网一致）
+
+### TODO-015 CodeQL 运维治理或产品明确降级
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.4；`AICodeaudit/docs/codeql-integration-status.md`
+- 目标：要么补齐队列/清理/并发等运维能力达到可运营标准，要么在产品与文档中统一标为实验性并避免误导为生产主引擎。
+- 验收标准：
+  - [ ] 决策记录：主引擎升级 **或** 实验性降级（二选一写进文档）
+  - [ ] 若升级：任务队列、结果清理、并发上限、失败可观测至少落地并有验证
+  - [ ] 若降级：README、引擎选择 UI、能力声明与 `AnalysisCapabilities` 口径一致，禁止暗示生产就绪
+  - [ ] 相关单测或手动验收记录
+
+### TODO-016 PHP SAST/污点产品化（或能力降级声明）
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.4；`AICodeaudit/php-analysis-worker/README.md`
+- 目标：明确 PHP 是否进入可售卖扫描路径；若进入，补齐 facts→规则/污点→Findings；若不进入，关闭误导性入口并文档降级。
+- 验收标准：
+  - [ ] 产品决策：启用默认路径 **或** 实验/关闭（写入文档）
+  - [ ] 若启用：`analysis.php.worker.enabled` 可安全打开；至少一条 PHP 规则链路到 Findings
+  - [ ] 前端/引擎能力声明与真实能力一致
+  - [ ] 基础回归测试或样例项目验收
+
+### TODO-017 ErrorCode Phase 3 下沉 workers / report-system
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.5；`AICodeaudit/docs/api/errors-and-conventions.md`；TODO-013
+- 目标：将统一失败体与 ErrorCode 扩展到 analysis workers、ai-audit-worker、code-audit-report-system，避免双轨错误协议。
+- 验收标准：
+  - [ ] workers 对外错误码与 `ErrorCode` / 契约文档对齐（至少高频失败路径）
+  - [ ] report-system 主 API 失败体字段与平台约定一致或有明确适配层
+  - [ ] 契约/对拍或单元测试覆盖新增码表
+  - [ ] 文档交叉引用更新
+
+### TODO-018 产品边角清理（Neo4jBrowser / AI 助手菜单 / 测试接口）
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.6
+- 目标：消除明显未完成或生产风险入口，避免演示与生产误用。
+- 验收标准：
+  - [ ] `Neo4jBrowser.tsx`：实现真实连接校验 **或** 下线菜单/路由
+  - [ ] 漏洞运营「AI 助手」：实现最小可用 **或** 从 `menuConfig` 移除
+  - [ ] `TestController`（及同类本机路径测试接口）：生产配置禁用或删除
+  - [ ] 相关前端构建通过
+
+### TODO-019 生产部署补齐（supplement 回调与集群默认路径）
+
+- 状态：`[ ]`
+- 负责人：待认领
+- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.6；`docs/审计节点集群部署方案.md`
+- 目标：非 Docker Desktop 环境可配置可用；集群/多节点交付有可执行的默认安装说明，与现有 compose overlay 对齐。
+- 验收标准：
+  - [ ] `supplement-callback-base-url`（或等价配置）在 Linux/K8s 场景有文档示例与验证步骤
+  - [ ] 安装文档写明 Compose overlay 组合与回滚；与 `docker-compose*.yml` 现状一致
+  - [ ] 至少一次非 Desktop 环境的补充方法回调联调记录（或等价自动化）
+
 ## 已完成
 
 - `[x]` `a4ebe24`：完成 OWASP/弱口令字典导出与离线校验脚本入库。
@@ -254,3 +327,4 @@
 - 当前仓库存在未提交的 Dify 工作流同步修改，提交前请由原开发者确认内容，不要直接覆盖。
 - `drafts/` 下的 `progress.md`、`task_plan.md` 属于本地过程文件；正式协作任务以本文件为准。
 - 任务状态更新也必须通过 Pull Request 进入 `main`，不要直接推送主分支。
+- 2026-09-10 缺口盘点见 `docs/代码审计系统缺口待办-2026-09-10.md`；新建入口 TODO-014～TODO-019，已有进行中项（TODO-001/004/007/012 等）不重复立项。

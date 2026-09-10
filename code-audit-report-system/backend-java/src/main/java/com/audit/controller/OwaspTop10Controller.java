@@ -1,6 +1,7 @@
 package com.audit.controller;
 
 import com.audit.dto.OwaspTop10Dto;
+import com.audit.dto.OwaspTop10ImportResultDto;
 import com.audit.model.OwaspTop10;
 import com.audit.service.OwaspTop10Service;
 import org.slf4j.Logger;
@@ -13,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,23 @@ public class OwaspTop10Controller {
         } catch (IOException e) {
             logger.error("Export OWASP Top 10 failed: {}", e.getMessage(), e);
             return new ResponseEntity<>(HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    @PostMapping("/import")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public ResponseEntity<Object> importVulnerabilities(@RequestParam("file") MultipartFile file) {
+        logger.info("Importing OWASP Top 10 vulnerabilities from file: {}",
+                file == null ? null : file.getOriginalFilename());
+        try {
+            OwaspTop10ImportResultDto result = owaspTop10Service.importXlsx(file);
+            return ResponseEntity.ok(result);
+        } catch (IllegalArgumentException e) {
+            logger.warn("Import OWASP Top 10 rejected: {}", e.getMessage());
+            return new ResponseEntity<Object>(e.getMessage(), HttpStatus.BAD_REQUEST);
+        } catch (IOException e) {
+            logger.error("Import OWASP Top 10 failed: {}", e.getMessage(), e);
+            return new ResponseEntity<Object>("读取导入文件失败，请确认文件格式为 Excel", HttpStatus.BAD_REQUEST);
         }
     }
 

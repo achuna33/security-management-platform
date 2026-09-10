@@ -1,0 +1,211 @@
+package com.codeaudit.code_audit_backend.controller;
+
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService;
+import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOrchestrator;
+import com.codeaudit.code_audit_backend.audit.ai.ProjectDifyWorkflowService;
+import com.codeaudit.code_audit_backend.audit.ai.VulnerabilityAuditPathService;
+import com.codeaudit.code_audit_backend.entity.AiChatMessage;
+import com.codeaudit.code_audit_backend.entity.AiChatSession;
+import com.codeaudit.code_audit_backend.repository.AiChatMessageRepository;
+import com.codeaudit.code_audit_backend.repository.AiChatSessionRepository;
+import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectRepository;
+import com.codeaudit.code_audit_backend.service.AiAuditLogService;
+import com.codeaudit.code_audit_backend.service.AiAuditRuntimeCacheService;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.codeaudit.code_audit_backend.utils.DifyClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.ResponseEntity;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 缺陷级 scene（defect_audit:{id}）的对话历史聚合行为：
+ * 审计 prompt/response 全部落在链路级会话 defect_audit:{id}:p:{hash}，
+ * 聚合视图必须连同子会话一起返回，否则前端只能展示无 rawQuestion 的兜底提问。
+ */
+@ExtendWith(MockitoExtension.class)
+class AIAuditControllerChatHistoryTest {
+
+    @Mock
+    private AiChatSessionRepository sessionRepository;
+    @Mock
+    private AiChatMessageRepository messageRepository;
+
+    private AiAuditRuntimeCacheService runtimeCache;
+    private AIAuditController controller;
+
+    @BeforeEach
+    void setUp() {
+        runtimeCache = new AiAuditRuntimeCacheService();
+        controller = new AIAuditController(
+                mock(DifyClient.class),
+                mock(EnvVariableRepository.class),
+                sessionRepository,
+                messageRepository,
+                mock(ProjectRepository.class),
+                mock(HitDefectAuditOrchestrator.class),
+                mock(AiAuditBatchJobService.class),
+                mock(ProjectDifyWorkflowService.class),
+                runtimeCache,
+                mock(AiAuditLogService.class),
+                mock(VulnerabilityAuditPathService.class),
+                mock(VulnerabilityService.class),
+                new ObjectMapper());
+    }
+
+    @AfterEach
+    void tearDown() {
+        controller.shutdownExecutors();
+    }
+
+    private static AiChatSession session(long id, String scene, String conversationId, long lastMessageAt) {
+        AiChatSession s = new AiChatSession();
+        s.setId(id);
+        s.setUserId("project-7");
+        s.setSystemId(0L);
+        s.setProjectId(7L);
+        s.setScene(scene);
+        s.setProvider("dify");
+        s.setStatus("active");
+        s.setConversationId(conversationId);
+        s.setLastMessageAt(new Date(lastMessageAt));
+        return s;
+    }
+
+    private static AiChatMessage message(long id, long sessionId, String role, String category,
+                                         String content, long time) {
+        AiChatMessage m = new AiChatMessage();
+        m.setId(id);
+        m.setSessionId(sessionId);
+        m.setRole(role);
+        m.setCategory(category);
+        m.setContent(content);
+        m.setThinking(null);
+        m.setMessageTime(new Date(time));
+        return m;
+    }
+
+    @Test
+    void defectLevelSceneIncludesPathOnlySessions() {
+        // Go/Java 代码审计的常态：消息只在链路级会话，缺陷级会话不存在
+        AiChatSession pathSession = session(11L, "defect_audit:123:p:abcd", "conv-path", 2000L);
+        when(sessionRepository.findActiveByProjectAndSceneInclusive(7L, "defect_audit:123"))
+                .thenReturn(new ArrayList<>(Collections.singletonList(pathSession)));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(11L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 11L, "user", "prompt", "[漏洞#123] 原始审计 prompt", 1000L),
+                        message(2L, 11L, "assistant", "response", "存在漏洞！", 1500L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null);
+
+        Map<String, Object> body = resp.getBody();
+        assertEquals("conv-path", body.get("conversationId"));
+        assertEquals("defect_audit:123", body.get("scene"));
+        List<?> messages = (List<?>) body.get("messages");
+        assertEquals(2, messages.size());
+        Map<?, ?> promptRow = (Map<?, ?>) messages.get(0);
+        assertEquals("user", promptRow.get("role"));
+        assertEquals("prompt", promptRow.get("category"));
+        assertEquals("[漏洞#123] 原始审计 prompt", promptRow.get("content"));
+        verify(sessionRepository, never()).findActiveByProjectAndScene(anyLong(), anyString());
+    }
+
+    @Test
+    void defectLevelSceneMergesChildSessionsByMessageTime() {
+        AiChatSession defectSession = session(10L, "defect_audit:123", "conv-defect", 3000L);
+        AiChatSession pathSession = session(11L, "defect_audit:123:p:abcd", "conv-path", 2000L);
+        when(sessionRepository.findActiveByProjectAndSceneInclusive(7L, "defect_audit:123"))
+                .thenReturn(new ArrayList<>(Arrays.asList(defectSession, pathSession)));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(10L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(3L, 10L, "assistant", "response", "缺陷级回答", 3000L))));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(11L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 11L, "user", "prompt", "链路级 prompt", 1000L),
+                        message(2L, 11L, "assistant", "response", "链路级回答", 2000L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null);
+
+        List<?> messages = (List<?>) resp.getBody().get("messages");
+        assertEquals(3, messages.size());
+        assertEquals("链路级 prompt", ((Map<?, ?>) messages.get(0)).get("content"));
+        assertEquals("链路级回答", ((Map<?, ?>) messages.get(1)).get("content"));
+        assertEquals("缺陷级回答", ((Map<?, ?>) messages.get(2)).get("content"));
+        assertEquals("conv-defect", resp.getBody().get("conversationId"));
+    }
+
+    @Test
+    void pathLevelSceneStillUsesExactMatch() {
+        AiChatSession pathSession = session(11L, "defect_audit:123:p:abcd", "conv-path", 2000L);
+        when(sessionRepository.findActiveByProjectAndScene(7L, "defect_audit:123:p:abcd"))
+                .thenReturn(new ArrayList<>(Collections.singletonList(pathSession)));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(11L))
+                .thenReturn(new ArrayList<>(Arrays.asList(
+                        message(1L, 11L, "user", "prompt", "链路级 prompt", 1000L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "defect_audit:123:p:abcd", null, null);
+
+        assertEquals(1, ((List<?>) resp.getBody().get("messages")).size());
+        verify(sessionRepository, never())
+                .findActiveByProjectAndSceneInclusive(anyLong(), anyString());
+    }
+
+    @Test
+    void clearDefectLevelSceneDeletesChildSessionsAndEvictsSceneCache() {
+        AiChatSession defectSession = session(10L, "defect_audit:123", "conv-defect", 3000L);
+        AiChatSession pathSession = session(11L, "defect_audit:123:p:abcd", "conv-path", 2000L);
+        when(sessionRepository.findActiveByProjectAndSceneInclusive(7L, "defect_audit:123"))
+                .thenReturn(new ArrayList<>(Arrays.asList(defectSession, pathSession)));
+        String defectKey = AiAuditRuntimeCacheService.projectConvKey(7L, "defect_audit:123");
+        String pathKey = AiAuditRuntimeCacheService.projectConvKey(7L, "defect_audit:123:p:abcd");
+        String otherKey = AiAuditRuntimeCacheService.projectConvKey(7L, "defect_audit:999");
+        runtimeCache.getConversationIds().put(defectKey,
+                new AiAuditRuntimeCacheService.ConvEntry("conv-defect"));
+        runtimeCache.getConversationIds().put(pathKey,
+                new AiAuditRuntimeCacheService.ConvEntry("conv-path"));
+        runtimeCache.getConversationIds().put(otherKey,
+                new AiAuditRuntimeCacheService.ConvEntry("conv-other"));
+
+        controller.clearChatHistory(null, null, 7L, "defect_audit:123", null, null);
+
+        verify(sessionRepository).deleteById(10L);
+        verify(sessionRepository).deleteById(11L);
+        assertFalse(runtimeCache.getConversationIds().containsKey(defectKey));
+        assertFalse(runtimeCache.getConversationIds().containsKey(pathKey));
+        assertTrue(runtimeCache.getConversationIds().containsKey(otherKey));
+    }
+
+    @Test
+    void defectLevelSceneClassification() {
+        assertTrue(AIAuditController.isDefectLevelScene("defect_audit:123"));
+        assertFalse(AIAuditController.isDefectLevelScene("defect_audit:123:p:abcd"));
+        assertFalse(AIAuditController.isDefectLevelScene("defect_audit"));
+        assertFalse(AIAuditController.isDefectLevelScene("audit_chat"));
+        assertFalse(AIAuditController.isDefectLevelScene(null));
+    }
+}

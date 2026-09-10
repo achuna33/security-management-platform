@@ -41,6 +41,30 @@ public final class AuditPromptDefaults {
     public static final String TYPE_SEMANTIC_ALIGN_PHRASE =
             "禁止用另一类漏洞话术证明本类型成立";
 
+    // ---- 语言特化块(须声明于 DEFAULT_TEMPLATE 之前:其初始化按简单名引用以下常量) ----
+
+    /** Java 专属 requested_methods 规范(DEFAULT_TEMPLATE 原文块,同时作为 language_spec java 段的零回归对拍基线)。 */
+    public static final String JAVA_REQUESTED_METHODS_SPEC =
+            "- **requested_methods 规范**：优先调用栈「签名:」行的 JNI 全签名；"
+                    + "也可只填类 FQN（如 `com.xq.tmall.util.OrderUtil`）回传该类完整源码；"
+                    + "MyBatis 等场景可直接请求 mapper XML 路径（如 `src/main/resources/mybatis/mapper/Foo.xml`），系统会回传文件全文；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 类源码 / mapper XML。\n";
+
+    /** Java 专属签名格式说明(DEFAULT_TEMPLATE 原文块)。 */
+    public static final String JAVA_SIGNATURE_FORMAT_SPEC =
+            "签名格式：优先使用调用栈「签名:」行中的完整 JNI 形式，例如 "
+                    + "`org.example.Foo.bar(Ljava/lang/String;)V`；"
+                    + "若写不出完整签名，填 `类名.方法名`，系统会尝试匹配。"
+                    + "内部类方法使用 `$` 分隔外层与内层类名，例如 "
+                    + "`org.example.BenchmarkTest$Test.doSomething(Ljavax/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;`。"
+                    + "链上存在多个同名方法时禁止只填方法名；兼容旧协议时可同时填写 method 字段。\n";
+
+    /** 条件 B 反例中的 Java API 枚举(DEFAULT_TEMPLATE 原文块)。 */
+    public static final String JAVA_PATH_SEMANTIC_EXAMPLE =
+            "  · 上报「任意文件读取/路径遍历读」，但本栈仅 new File/Paths.get，或仅 MultipartFile.transferTo/"
+                    + "Files.write/FileOutputStream 等写盘，无读内容/按路径回传 → B 不成立；\n";
+
+
     /** 结论口径规则：审计结论仅针对上报调用栈，旁路发现单独注明（追加于所有模板之后）。 */
     public static final String CONCLUSION_SCOPE_RULES =
             "结论口径（必须遵守）：is_vulnerable 仅针对本次上报的调用栈（入口帧→Sink）"
@@ -103,8 +127,7 @@ public final class AuditPromptDefaults {
                     + "表达式执行、危险反射调用等；语义以「疑似漏洞类型」为准，不以宽泛 Sink 签名为准）。\n"
                     + "- 「污点进入了 Sink 签名/构造器」≠ 条件 B 成立：必须结合本栈后续/伴随调用判断实际危害是否属于上报类型。\n"
                     + "- 强制反例（类型—语义错配 → reaches_sink_ok=否）：\n"
-                    + "  · 上报「任意文件读取/路径遍历读」，但本栈仅 new File/Paths.get，或仅 MultipartFile.transferTo/"
-                    + "Files.write/FileOutputStream 等写盘，无读内容/按路径回传 → B 不成立；\n"
+                    + JAVA_PATH_SEMANTIC_EXAMPLE
                     + "  · 上报「任意文件写入/文件上传」，但本栈仅读文件 → B 不成立；\n"
                     + "  · 用上传落盘、可执行脚本扩展名、RCE 话术证明「任意文件读取」→ 类型错配，禁止「存在漏洞！」。\n"
                     + "- 若污点在中途被丢弃、未传入危险操作关键参数、或 Sink 实际使用的是另一路可信数据，则条件 B 不成立。\n"
@@ -174,22 +197,14 @@ public final class AuditPromptDefaults {
                     + "传播链上任一关键跳缺少方法体。\n"
                     + "- **information_request_reason 必须直说**：缺哪段代码、用来核对条件 A/B/C 的哪一条、"
                     + "现有上下文缺了什么。\n"
-                    + "- **requested_methods 规范**：优先调用栈「签名:」行的 JNI 全签名；"
-                    + "也可只填类 FQN（如 `com.xq.tmall.util.OrderUtil`）回传该类完整源码；"
-                    + "MyBatis 等场景可直接请求 mapper XML 路径（如 `src/main/resources/mybatis/mapper/Foo.xml`），系统会回传文件全文；"
-                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 类源码 / mapper XML。\n"
+                    + JAVA_REQUESTED_METHODS_SPEC
                     + "- 分段模式：中间帧未发完且不缺具体方法 → 「还不确定～」+ need_more_information=false，继续下一批；"
                     + "缺具体方法实现 → need_more_information=true + requested_methods，不得省略。\n"
                     + "\n"
                     + "若需要更多方法代码：必须 need_more_information=true，status=processing，"
                     + "is_vulnerable=「还不确定～」，"
                     + "requested_methods 填需要后端提供的一个或多个完整方法签名，并填写 information_request_reason 说明缺少什么。\n"
-                    + "签名格式：优先使用调用栈「签名:」行中的完整 JNI 形式，例如 "
-                    + "`org.example.Foo.bar(Ljava/lang/String;)V`；"
-                    + "若写不出完整签名，填 `类名.方法名`，系统会尝试匹配。"
-                    + "内部类方法使用 `$` 分隔外层与内层类名，例如 "
-                    + "`org.example.BenchmarkTest$Test.doSomething(Ljavax/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;`。"
-                    + "链上存在多个同名方法时禁止只填方法名；兼容旧协议时可同时填写 method 字段。\n"
+                    + JAVA_SIGNATURE_FORMAT_SPEC
                     + "\n"
                     + STRICT_JSON_CONTRACT_MARKER + "\n"
                     + "- 回复必须包含完整合法 JSON 对象；可包含 ```json 围栏，但不得用纯文字叙述替代 JSON。\n"
@@ -276,7 +291,7 @@ public final class AuditPromptDefaults {
                     + "need_more_information=false、requested_methods=[]、information_request_reason=\"\"；"
                     + "系统会发下一批。\n"
                     + "- 缺具体方法实现：need_more_information=true、status=processing、"
-                    + "is_vulnerable=「还不确定～」、requested_methods 填 JNI 签名、写明 information_request_reason；"
+                    + "is_vulnerable=「还不确定～」、requested_methods 填完整方法签名（优先从「签名:」行原样复制）、写明 information_request_reason；"
                     + "不得省略 requested_methods。\n"
                     + "- 已能按三条件判定：status=success，is_vulnerable 填「存在漏洞！」或「不是漏洞！」；"
                     + "「存在漏洞！」仅当三条件均成立。\n"
@@ -330,11 +345,70 @@ public final class AuditPromptDefaults {
                     + "}\n"
                     + "先问是否需要更多方法代码：\n"
                     + "- 需要 → 上例字段：processing + need_more_information=true + is_vulnerable=还不确定～ +"
-                    + " requested_methods（1–8 个 JNI 签名）。\n"
+                    + " requested_methods（1–8 个完整方法签名，优先从「签名:」行原样复制）。\n"
                     + "- 不需要 → status=success、need_more_information=false、requested_methods=[]；"
                     + "is_vulnerable 只能是「存在漏洞！」、「不是漏洞！」或「需要人工复核」。\n"
                     + "仅当三个 *_ok 均为「是」才可「存在漏洞！」；有证据明确否定才可「不是漏洞！」；"
                     + "无可请求方法且仍证不成才可「需要人工复核」。禁止用「需要人工复核」表示缺代码。\n";
+
+    /**
+     * 语言槽位模板标记:非 Java 语言的审计使用 {@link #LANG_NEUTRAL_TEMPLATE}
+     * (从 DEFAULT_TEMPLATE 派生,JNI 特化段替换为语言中立表述,语言细节经
+     * Dify inputs.language_spec 注入,见 docs/multi-language-dify-audit-dsl-design.md)。
+     */
+    public static final String LANG_NEUTRAL_TEMPLATE_MARKER =
+            "### requested_methods 规范（语言中立，语言专属签名规范见语言签名规范段）";
+
+    /** 供 LanguageSpecComposer 的 Java 段(签名规范,逐字迁移自 DEFAULT_TEMPLATE)。 */
+    public static final String SIGNATURE_SPEC_JAVA =
+            JAVA_REQUESTED_METHODS_SPEC + "\n" + JAVA_SIGNATURE_FORMAT_SPEC;
+
+    /** 供 LanguageSpecComposer 的 Go 段(签名规范)。 */
+    public static final String SIGNATURE_SPEC_GO =
+            "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
+                    + "`go:github.com/org/proj/internal/service#UserService.Query func(string) (*Rows, error)`；"
+                    + "退化格式填 `包路径.接收者.方法`（如 `github.com/org/proj/internal/service.UserService.Query`）；"
+                    + "链上存在多个同名方法时禁止只填方法名。\n"
+                    + "签名格式：Go 逻辑签名以 `go:包#接收者.方法 func(参数) 结果` 表示；"
+                    + "调用点变体带 `@L行号` 后缀，复制时可保留。"
+                    + "可直接请求 `.go` 源文件路径或包目录（如 `internal/service`），系统回传文件全文；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > 同包帮助函数 / .go 文件。\n";
+
+    /** 供 LanguageSpecComposer 的 default 段(未知语言的中立通则)。 */
+    public static final String SIGNATURE_SPEC_DEFAULT =
+            "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整签名；"
+                    + "若写不出完整签名，填「接收者/类.方法名」的退化格式，系统会尝试匹配；"
+                    + "可直接请求源码文件路径回传全文；"
+                    + "链上存在多个同名方法时禁止只填方法名。"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 源文件。\n";
+
+    /** 中立版的 requested_methods 规范(替换 DEFAULT_TEMPLATE 中 JAVA_REQUESTED_METHODS_SPEC)。 */
+    static final String NEUTRAL_REQUESTED_METHODS_SPEC =
+            LANG_NEUTRAL_TEMPLATE_MARKER + "\n"
+                    + "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整签名；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper。"
+                    + "语言专属的签名格式与可请求资源形态见「语言签名规范」段。\n";
+
+    /** 中立版的签名格式说明(替换 DEFAULT_TEMPLATE 中 JAVA_SIGNATURE_FORMAT_SPEC)。 */
+    static final String NEUTRAL_SIGNATURE_FORMAT_SPEC =
+            "签名格式：优先从调用栈「签名:」行原样复制完整形式；"
+                    + "若写不出完整签名，填「接收者/类.方法名」的退化格式，系统会尝试匹配。"
+                    + "链上存在多个同名方法时禁止只填方法名；兼容旧协议时可同时填写 method 字段。\n";
+
+    /** 中立版的条件 B 反例(替换 DEFAULT_TEMPLATE 中 JAVA_PATH_SEMANTIC_EXAMPLE)。 */
+    static final String NEUTRAL_PATH_SEMANTIC_EXAMPLE =
+            "  · 上报「任意文件读取/路径遍历读」，但本栈仅构造/拼接路径，或仅有写盘/上传等落盘操作，"
+                    + "无读内容/按路径回传 → B 不成立；\n";
+
+    /**
+     * 语言中立模板:非 Java 语言(帧签名或项目语言判定)使用。
+     * 从 DEFAULT_TEMPLATE 逐块替换派生,其余内容与 DEFAULT_TEMPLATE 逐字一致;
+     * 未开槽时该模板同样自洽(「从签名行原样复制」对任何语言都正确)。
+     */
+    public static final String LANG_NEUTRAL_TEMPLATE = DEFAULT_TEMPLATE
+            .replace(JAVA_REQUESTED_METHODS_SPEC, NEUTRAL_REQUESTED_METHODS_SPEC)
+            .replace(JAVA_SIGNATURE_FORMAT_SPEC, NEUTRAL_SIGNATURE_FORMAT_SPEC)
+            .replace(JAVA_PATH_SEMANTIC_EXAMPLE, NEUTRAL_PATH_SEMANTIC_EXAMPLE);
 
     /** Appended after custom templates so evidence handling cannot be silently removed by legacy prompts. */
     public static final String EVIDENCE_AWARE_RULES =
@@ -365,7 +439,7 @@ public final class AuditPromptDefaults {
                     + "不需要 → status=success 并给出「存在漏洞！」「不是漏洞！」或（无可请求方法且仍证不成时）「需要人工复核」。"
                     + "结论口径：仅针对本次上报调用栈与上报漏洞类型判定，其他入口或其他类型风险写入证据并注明旁路发现，"
                     + "不得据此判「存在漏洞！」。"
-                    + "勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。";
+                    + "勿重复请求已提供方法；若签名匹配失败，换更精确的完整签名（优先从调用栈「签名:」行原样复制）；禁止编造未提供的代码。";
 
     /** 增量补码消息标题前缀（后续接「（第 N 轮）」）。 */
     public static final String DELTA_SUPPLEMENT_HEADER_PREFIX = "## 按需补充代码";
@@ -375,7 +449,7 @@ public final class AuditPromptDefaults {
             "【你声明需要更多信息，但 requested_methods 为空。"
                     + "下一轮只回答：是否需要更多代码？"
                     + "若需要，返回 need_more_information=true、status=processing、is_vulnerable=还不确定～，"
-                    + "并按「缺口枚举」列出 1–8 个完整 JNI 方法签名，"
+                    + "并按「缺口枚举」列出 1–8 个完整方法签名（优先从「签名:」行原样复制），"
                     + "在 information_request_reason 直说缺哪段代码、核对条件 A/B/C 哪一条；"
                     + "不要猜测最终结论，不要填「需要人工复核」】";
 

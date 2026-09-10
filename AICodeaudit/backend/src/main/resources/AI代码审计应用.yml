@@ -151,6 +151,24 @@ workflow:
           required: false
           type: text-input
           variable: Model_LEVEL
+        - default: ''
+          hint: 后端传入的归一语言短码（java/go/php/javascript…）；空则按 default 中立规范
+          label: 审计语言
+          max_length: 32
+          options: []
+          placeholder: go
+          required: false
+          type: text-input
+          variable: language
+        - default: ''
+          hint: 后端 LanguageSpecComposer 渲染的语言规范全文（签名规范+语言专项审计规则）；主审 LLM 引用；空则仅依赖中立主模板
+          label: 语言规范
+          max_length: 20000
+          options: []
+          placeholder: ''
+          required: false
+          type: paragraph
+          variable: language_spec
       height: 109
       id: '1773044270007'
       position:
@@ -264,7 +282,9 @@ workflow:
         prompt_template:
         - id: 04768a54-c89a-4a0f-b826-7530d3df1b39
           role: system
-          text: ' {{#sys.query#}}'
+          text: ' {{#sys.query#}}
+
+            {{#1773044270007.language_spec#}}'
         selected: true
         title: 代码审计大模型
         type: llm

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
@@ -18,6 +19,9 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AuditPromptBuilder {
 
+    /** 请求级技能段总量上限(单技能截断由填充方负责)。 */
+    static final int REQUEST_SKILL_TOTAL_MAX_CHARS = 12000;
+
     private final EnvVariableRepository envVariableRepository;
 
     public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks) {
@@ -29,13 +33,21 @@ public class AuditPromptBuilder {
         return buildPrompt(type, slink, stack, code, codeBlocks, rulePattern, true);
     }
 
+    public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks,
+                              String rulePattern, boolean allowCodeBlocksFallback) {
+        return buildPrompt(type, slink, stack, code, codeBlocks, rulePattern, allowCodeBlocksFallback, null);
+    }
+
     /**
      * @param allowCodeBlocksFallback false 时 codeBlocks 为空不再回退填充 code，
      *                                 避免同一段内容同时占据 {Code} 与 {CodeBlocks} 两个占位符（SCA 单体上下文场景）。
+     * @param language                 审计语言短码;非 Java 家族(go 等)使用语言中立模板
+     *                                 (JNI 特化段对非 Java 漏洞是错误签名引导,语言细节经
+     *                                 Dify language_spec 槽注入或中立通则自洽),Java 路径不变。
      */
     public String buildPrompt(String type, String slink, String stack, String code, String codeBlocks,
-                              String rulePattern, boolean allowCodeBlocksFallback) {
-        String template = loadTemplate();
+                              String rulePattern, boolean allowCodeBlocksFallback, String language) {
+        String template = loadTemplate(language);
         String blocks = codeBlocks != null && !codeBlocks.isEmpty()
                 ? codeBlocks
                 : (allowCodeBlocksFallback && code != null ? code : "");
@@ -65,7 +77,9 @@ public class AuditPromptBuilder {
                 ctx.getStack(),
                 ctx.getPrimaryCode(),
                 ctx.getCodeBlocks(),
-                ctx.getRulePattern());
+                ctx.getRulePattern(),
+                true,
+                ctx.getLanguage());
         return appendEvidenceContext(base, ctx);
     }
 
@@ -107,8 +121,33 @@ public class AuditPromptBuilder {
             prompt.append("（missingRequiredCode=true：首轮必须 requested_methods 补码，禁止直接终局。）\n");
         }
         prompt.append("</untrusted_static_analysis_evidence>\n\n");
+        appendRequestSkillSections(prompt, ctx);
         prompt.append(AuditPromptDefaults.EVIDENCE_AWARE_RULES);
         return prompt.toString();
+    }
+
+    /** 请求级技能轨道(默认关,由 Orchestrator 灰度填充 ctx.requestSkillSections;语言维技能经 language_spec 槽,防双写)。 */
+    private static void appendRequestSkillSections(StringBuilder prompt, CallChainAuditContext ctx) {
+        if (ctx.getRequestSkillSections() == null || ctx.getRequestSkillSections().isEmpty()) {
+            return;
+        }
+        int appended = 0;
+        StringBuilder sections = new StringBuilder();
+        for (String section : ctx.getRequestSkillSections()) {
+            if (section == null || section.trim().isEmpty()) {
+                continue;
+            }
+            if (sections.length() + section.length() > REQUEST_SKILL_TOTAL_MAX_CHARS) {
+                break;
+            }
+            sections.append(section.trim()).append('\n');
+            appended++;
+        }
+        if (appended > 0) {
+            prompt.append("## 专项审计增强（按漏洞类型命中）\n")
+                    .append("（用于更准确地识别 Sink 与有效过滤，不放宽任何终局条件）\n")
+                    .append(sections).append('\n');
+        }
     }
 
     /**
@@ -173,6 +212,15 @@ public class AuditPromptBuilder {
     }
 
     private String loadTemplate() {
+        return loadTemplate(null);
+    }
+
+    private String loadTemplate(String language) {
+        if (usesNeutralTemplate(language)) {
+            // 非 Java 语言:DB Audit_prompt(Java 谱系,含 JNI 特化)不适用;
+            // 使用从 DEFAULT_TEMPLATE 派生的中立模板,语言细节由 language_spec 槽注入
+            return AuditPromptDefaults.LANG_NEUTRAL_TEMPLATE;
+        }
         try {
             EnvVariable ev = envVariableRepository.findByVarName("Audit_prompt").orElse(null);
             if (ev != null && ev.isEnabled() && StringUtils.hasText(ev.getVarValue())) {
@@ -184,5 +232,13 @@ public class AuditPromptBuilder {
             log.error("读取 Audit_prompt 失败: {}", e.getMessage());
             return AuditPromptDefaults.DEFAULT_TEMPLATE;
         }
+    }
+
+    private static boolean usesNeutralTemplate(String language) {
+        if (language == null || language.trim().isEmpty()) {
+            return false;
+        }
+        String normalized = AuditLanguageResolver.normalize(language);
+        return !normalized.isEmpty() && !AuditLanguageResolver.JAVA.equals(normalized);
     }
 }

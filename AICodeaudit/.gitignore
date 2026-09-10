@@ -38,6 +38,8 @@ tools/license-generator/keys/*.pem
 # pnpm store、临时解压、本机工具链
 .pnpm-store/
 .tmp/
+# 本地开发启动脚本运行态（pid / logs）
+.dev-run/
 .tools/
 .docker-home/
 

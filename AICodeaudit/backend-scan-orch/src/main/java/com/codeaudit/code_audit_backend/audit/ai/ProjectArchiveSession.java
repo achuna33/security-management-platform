@@ -53,6 +53,8 @@ public class ProjectArchiveSession implements AutoCloseable {
     private final CodeParser parser;
     private final Object zipLock = new Object();
     private final ConcurrentHashMap<String, ClassParseCache> classCache = new ConcurrentHashMap<>();
+    /** Go 源文件函数声明缓存(entryPath → 声明列表),消除补码多轮的逐条目全文扫描(对齐 classCache 思路)。 */
+    private final ConcurrentHashMap<String, List<GoFunctionDecl>> goDeclCache = new ConcurrentHashMap<>();
     /** 加载失败的类，避免 ConcurrentHashMap 不能存 null 导致重复 IO */
     private final java.util.Set<String> failedClasses = ConcurrentHashMap.newKeySet();
     /** 首次查找依赖类时缓存外层归档中的嵌套 JAR/WAR 名称。 */
@@ -277,6 +279,119 @@ public class ProjectArchiveSession implements AutoCloseable {
         return "### 补充资源文件: " + path + "\n```xml\n" + body + "\n```";
     }
 
+    /**
+     * 判断 hint 是否像 Go 源文件路径或包目录(而非方法签名)。
+     * 例:{@code internal/service/user.go}(文件全文回传)、{@code internal/service}(包目录拼接回传)。
+     * Go 逻辑串({@code go:pkg#Recv.M func(...)})含 ':' 与 '#',JNI 签名含 '(' 与 ';',均被排除。
+     */
+    public static boolean looksLikeGoSourceHint(String hint) {
+        if (hint == null) {
+            return false;
+        }
+        String h = hint.trim();
+        if (h.isEmpty() || h.indexOf('(') >= 0 || h.indexOf(':') >= 0
+                || h.indexOf('#') >= 0 || h.indexOf(';') >= 0) {
+            return false;
+        }
+        String lower = h.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".go") || lower.endsWith(".tmpl")) {
+            return true;
+        }
+        // 与 XML 资源回退互斥(XML 路径同样含 '/')
+        if (lower.endsWith(".xml")) {
+            return false;
+        }
+        // 包目录形态:含路径分隔符即可(Java FQN 用 '.' 不用 '/')
+        return h.indexOf('/') >= 0;
+    }
+
+    /** 包目录回传的总量字符帽(与补码每轮字符帽同源)。 */
+    private static final int MAX_GO_PACKAGE_CHARS = 24000;
+
+    /**
+     * 从代码包读取 Go 源:{@code .go/.tmpl} 文件回传全文;包目录回传包内 .go 文件拼接(总量帽)。
+     * 找不到返回 null。语义对齐 {@link #loadXmlResource} / Java 整类源码回退。
+     */
+    public TextResourceResult loadGoSourceResource(String pathHint) {
+        if (!isZipReady() || !looksLikeGoSourceHint(pathHint)) {
+            return null;
+        }
+        String hint = pathHint.trim();
+        String lower = hint.toLowerCase(Locale.ROOT);
+        synchronized (zipLock) {
+            try {
+                if (lower.endsWith(".go") || lower.endsWith(".tmpl")) {
+                    ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, hint);
+                    if (entry == null || entry.isDirectory()) {
+                        return null;
+                    }
+                    String entryName = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                    try (InputStream in = zipFile.getInputStream(entry)) {
+                        byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                        String content = new String(bytes, StandardCharsets.UTF_8);
+                        if (content.trim().isEmpty()) {
+                            return null;
+                        }
+                        return new TextResourceResult(entryName, content);
+                    }
+                }
+                // 包目录:拼接包内 .go 文件,超限时截断并保留文件清单引导
+                String dirPrefix = hint.endsWith("/") ? hint : hint + "/";
+                StringBuilder content = new StringBuilder();
+                StringBuilder fileList = new StringBuilder();
+                int files = 0;
+                boolean truncated = false;
+                Enumeration<? extends ZipEntry> entries = zipFile.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                    if (!name.startsWith(dirPrefix) || !name.toLowerCase(Locale.ROOT).endsWith(".go")) {
+                        continue;
+                    }
+                    fileList.append("- ").append(name).append('\n');
+                    if (!truncated) {
+                        try (InputStream in = zipFile.getInputStream(entry)) {
+                            byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                            String part = new String(bytes, StandardCharsets.UTF_8);
+                            if (content.length() + part.length() > MAX_GO_PACKAGE_CHARS) {
+                                int remain = MAX_GO_PACKAGE_CHARS - content.length();
+                                if (remain > 0) {
+                                    content.append(part, 0, remain);
+                                }
+                                truncated = true;
+                            } else {
+                                content.append(part).append('\n');
+                                files++;
+                            }
+                        }
+                    }
+                }
+                if (content.length() == 0) {
+                    return null;
+                }
+                String body = truncated
+                        ? content + "\n〔包源码超过 " + MAX_GO_PACKAGE_CHARS + " 字符已截断;包内文件清单:〕\n" + fileList
+                        : content.toString();
+                return new TextResourceResult(dirPrefix, body);
+            } catch (Exception e) {
+                log.warn("读取 Go 源资源失败 pathHint={} fileUuid={}: {}", hint, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /**
+     * 格式化为补码短消息中的 Go 源文件/包段落。
+     */
+    public static String formatGoSourceSupplementChunk(String entryPath, String content) {
+        String path = entryPath != null ? entryPath : "unknown.go";
+        String body = content != null ? content : "";
+        return "### 补充 Go 源码: " + path + "\n```go\n" + body + "\n```";
+    }
+
     @Getter
     public static final class TextResourceResult {
         private final String entryPath;
@@ -325,25 +440,45 @@ public class ProjectArchiveSession implements AutoCloseable {
         String methodName = goMethodName(logicalSignature);
         String receiver = goReceiverType(logicalSignature);
         Integer targetLine = parseLine(lineHint);
+        Integer paramCount = goParamCountOfSignature(logicalSignature);
+        String pkgDirHint = goPackageDirHint(goPackageName(logicalSignature));
         synchronized (zipLock) {
             try {
                 if (entryHint != null && !entryHint.trim().isEmpty()) {
                     ZipEntry hinted = ArchiveEntryUtils.findZipEntry(zipFile, entryHint);
                     if (hinted != null && isGoEntry(hinted.getName())) {
-                        String block = extractGoMethod(hinted, methodName, receiver, targetLine);
+                        String block = extractGoMethod(hinted, methodName, receiver, targetLine, paramCount);
                         if (block != null) {
                             return new MethodResolveResult(goPackageName(logicalSignature),
                                     logicalSignature, block);
                         }
                     }
                 }
+                // 跨包同名消歧:Go 同包内函数名唯一,同名必跨包;logicalId 的包路径
+                // 尾段与 ZIP 目录对齐,包目录匹配的条目优先扫描
+                List<ZipEntry> preferred = new ArrayList<>();
+                List<ZipEntry> rest = new ArrayList<>();
                 Enumeration<? extends ZipEntry> entries = zipFile.entries();
                 while (entries.hasMoreElements()) {
                     ZipEntry entry = entries.nextElement();
                     if (entry.isDirectory() || !isGoEntry(entry.getName())) {
                         continue;
                     }
-                    String block = extractGoMethod(entry, methodName, receiver, targetLine);
+                    if (pkgDirHint != null && entryBelongsToGoPackageDir(entry.getName(), pkgDirHint)) {
+                        preferred.add(entry);
+                    } else {
+                        rest.add(entry);
+                    }
+                }
+                for (ZipEntry entry : preferred) {
+                    String block = extractGoMethod(entry, methodName, receiver, targetLine, paramCount);
+                    if (block != null) {
+                        return new MethodResolveResult(goPackageName(logicalSignature),
+                                logicalSignature, block);
+                    }
+                }
+                for (ZipEntry entry : rest) {
+                    String block = extractGoMethod(entry, methodName, receiver, targetLine, paramCount);
                     if (block != null) {
                         return new MethodResolveResult(goPackageName(logicalSignature),
                                 logicalSignature, block);
@@ -355,6 +490,22 @@ public class ProjectArchiveSession implements AutoCloseable {
             }
         }
         return new MethodResolveResult(goPackageName(logicalSignature), logicalSignature, null);
+    }
+
+    /** 包路径尾段(如 github.com/x/y/internal/service → service);单段包返回该段。 */
+    private static String goPackageDirHint(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return null;
+        }
+        String trimmed = packageName.trim();
+        int slash = trimmed.lastIndexOf('/');
+        return slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+    }
+
+    /** ZIP 条目是否属于给定包目录(路径以 <dir>/ 开头,或包含 /<dir>/;尾段相同但目录不同时退化为全扫)。 */
+    private static boolean entryBelongsToGoPackageDir(String entryName, String pkgDirHint) {
+        String name = ArchiveEntryUtils.normalizeEntryPath(entryName);
+        return name.startsWith(pkgDirHint + "/") || name.contains("/" + pkgDirHint + "/");
     }
 
     /**
@@ -403,27 +554,60 @@ public class ProjectArchiveSession implements AutoCloseable {
     private String extractGoMethod(ZipEntry entry,
                                    String methodName,
                                    String receiver,
-                                   Integer targetLine) throws IOException {
+                                   Integer targetLine,
+                                   Integer paramCount) throws IOException {
         if (entry == null || !isGoEntry(entry.getName()) || methodName == null) {
             return null;
+        }
+        List<GoFunctionDecl> decls = goDeclsForEntry(entry);
+        GoFunctionDecl nearest = null;
+        List<GoFunctionDecl> paramMatches = new ArrayList<>();
+        for (GoFunctionDecl decl : decls) {
+            if (!methodName.equals(decl.methodName)) {
+                continue;
+            }
+            if (receiver != null && !receiver.isEmpty()) {
+                // 点名方法:接收者必须一致(归一后比较)
+                if (!receiver.equals(decl.receiver)) {
+                    continue;
+                }
+            } else if (decl.receiver != null && !decl.receiver.isEmpty()) {
+                // 点名包级函数:跳过同名方法(Go 无重载,名字+receiver 唯一定位)
+                continue;
+            }
+            if (targetLine != null && targetLine >= decl.declarationLine
+                    && targetLine <= decl.endLine) {
+                return decl.block;
+            }
+            if (paramCount != null && paramCount.equals(decl.paramCount)) {
+                paramMatches.add(decl);
+            }
+            if (nearest == null) {
+                nearest = decl;
+            }
+        }
+        // 同名方法消歧次序:行号命中 > 参数个数唯一匹配 > 首个候选(对齐原行为)
+        if (paramMatches.size() == 1) {
+            return paramMatches.get(0).block;
+        }
+        return nearest != null ? nearest.block : null;
+    }
+
+    /** 解析(带缓存)一个 .go 条目的全部函数声明;在 zipLock 下调用。 */
+    private List<GoFunctionDecl> goDeclsForEntry(ZipEntry entry) throws IOException {
+        String key = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+        List<GoFunctionDecl> cached = goDeclCache.get(key);
+        if (cached != null) {
+            return cached;
         }
         byte[] bytes;
         try (InputStream input = zipFile.getInputStream(entry)) {
             bytes = readEntryBytes(input, MAX_GO_SOURCE_BYTES);
         }
         String source = new String(bytes, StandardCharsets.UTF_8);
+        List<GoFunctionDecl> decls = new ArrayList<>();
         Matcher matcher = GO_FUNCTION_DECLARATION.matcher(source);
-        GoFunctionCandidate nearest = null;
         while (matcher.find()) {
-            if (!methodName.equals(matcher.group(2))) {
-                continue;
-            }
-            String declarationReceiver = normalizeGoReceiver(matcher.group(1));
-            if (receiver != null && !receiver.isEmpty()
-                    && !receiver.equals(declarationReceiver)) {
-                continue;
-            }
-            int declarationLine = lineAt(source, matcher.start());
             int bodyStart = findGoBodyStart(source, matcher.end());
             if (bodyStart < 0) {
                 continue;
@@ -432,17 +616,79 @@ public class ProjectArchiveSession implements AutoCloseable {
             if (bodyEnd < 0) {
                 continue;
             }
-            GoFunctionCandidate candidate = new GoFunctionCandidate(
-                    matcher.start(), declarationLine, source.substring(matcher.start(), bodyEnd + 1));
-            if (targetLine != null && targetLine >= declarationLine
-                    && targetLine <= lineAt(source, bodyEnd)) {
-                return candidate.block;
-            }
-            if (nearest == null) {
-                nearest = candidate;
+            // 模式以参数开括号结尾,matcher.end() 位于 '(' 之后;补回首括号使 tail 形如
+            // "(int, string) (*Rows, error)",首个括号组即参数段
+            Integer paramCount = goParamCountOfTail("(" + source.substring(matcher.end(), bodyStart));
+            decls.add(new GoFunctionDecl(
+                    matcher.group(2),
+                    normalizeGoReceiver(matcher.group(1)),
+                    lineAt(source, matcher.start()),
+                    lineAt(source, bodyEnd),
+                    paramCount,
+                    source.substring(matcher.start(), bodyEnd + 1)));
+        }
+        goDeclCache.put(key, decls);
+        return decls;
+    }
+
+    /** 从逻辑签名的 " func(...)" 段提取参数个数;无签名段返回 null。 */
+    private static Integer goParamCountOfSignature(String logicalSignature) {
+        if (logicalSignature == null) {
+            return null;
+        }
+        int funcIdx = logicalSignature.indexOf(" func(");
+        if (funcIdx < 0) {
+            return null;
+        }
+        return goParamCountOfTail(logicalSignature.substring(funcIdx + " func".length()));
+    }
+
+    /** 数首个括号组内的顶层逗号得参数个数(嵌套括号如 func(int) int 不计);空参数返回 0。 */
+    private static Integer goParamCountOfTail(String tail) {
+        if (tail == null || tail.isEmpty() || tail.charAt(0) != '(') {
+            return null;
+        }
+        int depth = 0;
+        int commas = 0;
+        boolean sawToken = false;
+        for (int i = 0; i < tail.length(); i++) {
+            char c = tail.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+                if (depth == 0) {
+                    return sawToken ? commas + 1 : 0;
+                }
+            } else if (depth == 1) {
+                if (c == ',') {
+                    commas++;
+                } else if (!Character.isWhitespace(c)) {
+                    sawToken = true;
+                }
             }
         }
-        return nearest != null ? nearest.block : null;
+        return null;
+    }
+
+    /** 解析后的 Go 函数声明(缓存粒度)。 */
+    private static final class GoFunctionDecl {
+        final String methodName;
+        final String receiver;
+        final int declarationLine;
+        final int endLine;
+        final Integer paramCount;
+        final String block;
+
+        GoFunctionDecl(String methodName, String receiver, int declarationLine,
+                       int endLine, Integer paramCount, String block) {
+            this.methodName = methodName;
+            this.receiver = receiver;
+            this.declarationLine = declarationLine;
+            this.endLine = endLine;
+            this.paramCount = paramCount;
+            this.block = block;
+        }
     }
 
     private static int findGoBodyStart(String source, int from) {
@@ -562,7 +808,8 @@ public class ProjectArchiveSession implements AutoCloseable {
     private static String goMethodName(String logicalSignature) {
         int hash = logicalSignature.indexOf('#');
         int func = logicalSignature.indexOf("func", hash + 1);
-        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length());
+        // member 段在 " func(" 之前常带尾随空格,须 trim,否则与声明名 equals 永不命中
+        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length()).trim();
         int dot = member.lastIndexOf('.');
         return dot >= 0 ? member.substring(dot + 1) : member;
     }
@@ -570,7 +817,7 @@ public class ProjectArchiveSession implements AutoCloseable {
     private static String goReceiverType(String logicalSignature) {
         int hash = logicalSignature.indexOf('#');
         int func = logicalSignature.indexOf("func", hash + 1);
-        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length());
+        String member = logicalSignature.substring(hash + 1, func > hash ? func : logicalSignature.length()).trim();
         int dot = member.lastIndexOf('.');
         return dot >= 0 ? normalizeGoReceiver(member.substring(0, dot)) : "";
     }
@@ -613,18 +860,6 @@ public class ProjectArchiveSession implements AutoCloseable {
             if (source.charAt(i) == '\n') line++;
         }
         return line;
-    }
-
-    private static final class GoFunctionCandidate {
-        final int start;
-        final int line;
-        final String block;
-
-        GoFunctionCandidate(int start, int line, String block) {
-            this.start = start;
-            this.line = line;
-            this.block = block;
-        }
     }
 
     /**

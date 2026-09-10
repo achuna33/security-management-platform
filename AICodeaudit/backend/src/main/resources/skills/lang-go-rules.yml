@@ -1,18 +1,68 @@
 id: lang-go-rules
 name: Go 审计增强规则
-version: 1.0.0
+version: 2.0.0
 tier: PROMPT
-description: Go 语言专项 Sink/过滤识别增强，覆盖 database/sql 与文本模板场景
+description: >-
+  Go 语言专项 Sink/过滤识别增强,八段制对齐 lang-java-rules v1.1.0:
+  SQL/命令注入、反序列化与表达式/模板、路径/文件读写类型对齐、SSRF 与重定向分离、
+  JWT/加密/TLS、过滤识别通则、类型错配禁令。本文件同时是 Dify 语言槽
+  inputs.language_spec 中 Go 段的渲染来源(LanguageSpecComposer)。
 enabledByDefault: true
 order: 100
 triggers:
   languages: [go]
 promptSection: |
-  Go 专项审计增强规则（用于更准确地识别 Sink 与有效过滤，不放宽结论纪律）：
-  - SQL 注入 Sink：database/sql 的 Query/Exec 与 fmt.Sprintf 拼接、字符串 + 拼接；
-    有效过滤：占位符参数化（?/$n 与 args 传参）、sqlx 的 NamedExec/BindNamed。
-  - 命令注入 Sink：os/exec 的 Command(name, args...) 当 name 或 args 含用户输入、sh -c 包装拼接；
-    有效过滤：固定子命令 + 枚举白名单；注意 exec.Command 本身不做 shell 转义，拼接即风险。
-  - 模板注入：text/template 渲染用户可控模板串（html/template 有上下文自动转义，仅对 HTML 场景视为缓解，不覆盖 SQL/命令）。
-  - 路径穿越：filepath.Join/os.Open 拼接用户输入；有效过滤：filepath.Clean 后判断未逃出基目录（strings.HasPrefix 于基目录 + 分隔符）。
-  - SSRF：net/http Get/Post 目标 URL 可控；有效过滤：scheme 白名单 + 域名/IP 白名单（含解析后校验，防 DNS rebinding 描述不充分时标注证据不足）。
+  ## Go 专项审计增强规则(用于更准确地识别 Sink 与有效过滤,不放宽结论纪律)
+
+  ### SQL 注入
+  - Sink:database/sql 的 Query/QueryRow/QueryContext/Exec/ExecContext,参数以 fmt.Sprintf
+    或 "+" 拼接构造 SQL;GORM 的 Raw/Exec 直接拼接;sqlx 的 Queryx/NamedExec 配合 Sprintf。
+  - 有效过滤:? / $N 占位符参数化(database/sql、GORM 占位符、sqlx 绑定变量);
+    表名/列名/ORDER BY 字段无法参数化,只能白名单映射,黑名单转义不算。
+
+  ### 命令注入
+  - Sink:os/exec 的 Command/CommandContext(name 或任一 arg 含用户输入)、
+    exec.Command("sh"/"bash","-c",拼接串)、syscall.Exec/ForkExec。
+  - 说明:exec.Command 不经 shell,参数数组本身是边界;一旦用 sh -c 包装,
+    整个拼接串即注入面,引号包裹不算过滤。
+  - 有效过滤:命令字固定 + 参数逐个白名单校验。
+
+  ### 反序列化与表达式/模板注入
+  - Sink:gob.NewDecoder 对不可信流 Decode;encoding/json 到 interface{} 后按类型断言
+    分派(相当于 Java 的多态反序列化面);expr-lang/eval 等表达式引擎求值用户输入;
+    text/template 以用户可控字符串作为模板源。
+  - 说明:html/template 做上下文输出编码,仅对 XSS 场景视为缓解,对模板源注入不算过滤。
+  - 有效过滤:解码目标白名单/版本戳;表达式白名单编译;模板源固定、仅数据参数化。
+
+  ### 路径/文件类(类型对齐纪律)
+  - 「任意文件读取/路径遍历(读)」有效读 Sink:os.ReadFile/os.Open/os.OpenFile(读模式)、
+    ioutil.ReadFile、os.Open 后 io.Copy 到响应、os.DirFS+fs.ReadFile。
+  - 「任意文件写入/上传落盘」有效写 Sink:os.WriteFile/os.Create/os.CreateTemp+Write、
+    os.OpenFile(写模式)、multipart.FileHeader.Open 后 io.Copy 到 filepath.Join 目标。
+  - 反例禁令:仅 filepath.Join/filepath.Clean 构造路径不构成条件 B(没有读/写内容的操作);
+    上报读类型时若证据只有写操作,reaches_sink_ok=否;反之亦然;
+    落盘后缀/扩展名校验旁路不得证明读。
+  - 有效过滤:filepath.Clean+基目录前缀判断(基目录+分隔符前缀,防 `basedir2` 绕过)、
+    文件名白名单、filepath.Rel 校验不越界。
+
+  ### SSRF 与开放重定向(不可混判)
+  - SSRF Sink:net/http 的 Get/Post/NewRequest 目标 URL 含用户可控成分、
+    http.Client.Do 目标可控。
+  - 开放重定向 Sink:http.Redirect / 手写 30x+Location 头,目标取自用户输入。
+  - 有效过滤:scheme 白名单 + host/IP 白名单,且必须对 net/url.Parse 后的
+    Host 校验(防 userinfo 混淆);解析后校验 IP(防 DNS rebinding),证据不足时如实标注。
+  - 两类漏洞不可互相证明:重定向证据不得判 SSRF,SSRF 证据不得判重定向。
+
+  ### JWT/加密/TLS(Go 检测器覆盖类型的裁决纪律)
+  - JWT:无签名校验直接取 Claims、解析后不验 alg/None、secret 硬编码——判存在漏洞
+    需证据链完整(密钥来源+校验缺失同时成立)。
+  - 弱加密:md5/sha1 用于口令/令牌场景;crypto/rand 与 math/rand 用途语义不同,
+    math/rand 用于安全值(令牌/密钥)才构成问题。
+  - TLS:tls.Config{InsecureSkipVerify:true} 用于外部请求即为有效证据。
+
+  ### 过滤识别通则
+  - 仅输出编码(html.EscapeString、模板自动转义)对 SQL/命令/路径注入不算有效过滤;
+  - 校验必须位于污点流入本类型 Sink 的必经路径,旁路/备选分支中的校验不算。
+
+  ### 类型错配禁令
+  - 证据字段的危害语义必须与「疑似漏洞类型」一致,禁止用另一类漏洞的话术证明本类型。

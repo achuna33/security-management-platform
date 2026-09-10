@@ -278,4 +278,113 @@ class ProjectArchiveSessionTest {
         zos.write(content);
         zos.closeEntry();
     }
+
+    // ---- 多语言槽位:Go 源资源回退与参数签名消歧(multi-language-dify-audit-dsl-design.md §6.2) ----
+
+    private static final String GO_SERVICE_SOURCE =
+            "package service\n\n"
+                    + "func Query(sql string) *Rows { return doQuery(sql) }\n\n"
+                    + "func QueryAll(sql string, args []string) *Rows { return doQuery(sql) }\n";
+
+    @Test
+    void loadGoSourceResource_returnsFileAndPackageContent() throws Exception {
+        Path artifact = tempDir.resolve("go-src.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "internal/service/service.go", GO_SERVICE_SOURCE.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "internal/service/helper.go",
+                    "package service\n\nfunc helper() {}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        // looksLike 判定:Go 文件/包目录命中;逻辑串、JNI、XML、Java FQN 不命中
+        assertTrue(ProjectArchiveSession.looksLikeGoSourceHint("internal/service/service.go"));
+        assertTrue(ProjectArchiveSession.looksLikeGoSourceHint("internal/service"));
+        assertTrue(!ProjectArchiveSession.looksLikeGoSourceHint("go:demo/internal/service#Query func(string) *Rows"));
+        assertTrue(!ProjectArchiveSession.looksLikeGoSourceHint("org.example.Foo.bar(Ljava/lang/String;)V"));
+        assertTrue(!ProjectArchiveSession.looksLikeGoSourceHint("src/main/resources/Foo.xml"));
+        assertTrue(!ProjectArchiveSession.looksLikeGoSourceHint("org.example.Foo"));
+
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            ProjectArchiveSession.TextResourceResult file =
+                    session.loadGoSourceResource("internal/service/service.go");
+            assertNotNull(file);
+            assertTrue(file.getContent().contains("func Query(sql string)"));
+
+            ProjectArchiveSession.TextResourceResult pkg =
+                    session.loadGoSourceResource("internal/service");
+            assertNotNull(pkg);
+            assertTrue(pkg.getContent().contains("func Query(sql string)"));
+            assertTrue(pkg.getContent().contains("func helper()"));
+
+            String chunk = ProjectArchiveSession.formatGoSourceSupplementChunk(
+                    file.getEntryPath(), file.getContent());
+            assertTrue(chunk.startsWith("### 补充 Go 源码: "));
+            assertTrue(chunk.contains("```go\n"));
+        }
+    }
+
+    @Test
+    void resolveGoMethodBlock_prefersPackageDirAndReceiver() throws Exception {
+        Path artifact = tempDir.resolve("go-disambig.zip");
+        String util = "package util\n\n"
+                + "func Load(p string) error { return nil }\n";
+        String loader = "package loader\n\n"
+                + "func Load(p string, opts string) error { return nil }\n";
+        String svc = "package svc\n\n"
+                + "func (s *Store) Get(k string) string { return s.m[k] }\n\n"
+                + "func Get(k string, def string) string { return def }\n";
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "internal/loader/loader.go", loader.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "internal/util/util.go", util.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "internal/svc/svc.go", svc.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            // 跨包同名:无 entryHint 时按 logicalId 包路径尾段优先扫 util/ 目录(而非首个条目 loader/)
+            ProjectArchiveSession.MethodResolveResult utilLoad = session.resolveGoMethodBlock(
+                    "go:demo/internal/util#Load func(string) error", null, null);
+            assertNotNull(utilLoad.getMethodBlock());
+            assertTrue(utilLoad.getMethodBlock().contains("func Load(p string) error"));
+            assertTrue(!utilLoad.getMethodBlock().contains("opts"));
+
+            // 同文件 方法 vs 包级函数同名:receiver 消歧
+            ProjectArchiveSession.MethodResolveResult method = session.resolveGoMethodBlock(
+                    "go:demo/internal/svc#Store.Get func(string) string", null, null);
+            assertNotNull(method.getMethodBlock());
+            assertTrue(method.getMethodBlock().contains("func (s *Store) Get"));
+
+            ProjectArchiveSession.MethodResolveResult pkgFn = session.resolveGoMethodBlock(
+                    "go:demo/internal/svc#Get func(string, string) string", null, null);
+            assertNotNull(pkgFn.getMethodBlock());
+            assertTrue(pkgFn.getMethodBlock().contains("func Get(k string, def string)"));
+
+            // entryHint 定位优先于包目录推断
+            ProjectArchiveSession.MethodResolveResult hinted = session.resolveGoMethodBlock(
+                    "go:demo/internal/loader#Load func(string, string) error",
+                    "internal/loader/loader.go", null);
+            assertNotNull(hinted.getMethodBlock());
+            assertTrue(hinted.getMethodBlock().contains("opts"));
+        }
+    }
+
+    @Test
+    void loadGoSourceResource_packageCapTruncatesWithFileList() throws Exception {
+        Path artifact = tempDir.resolve("go-cap.zip");
+        StringBuilder big = new StringBuilder("package big\n\n");
+        while (big.length() < 15000) {
+            big.append("// padding line to exceed the package supplement cap\n");
+        }
+        // 包目录需含 '/'(单段包名与 Java 简单类名无法形态区分,保守拒绝)
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "big/pkg/a.go", big.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "big/pkg/b.go", big.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            ProjectArchiveSession.TextResourceResult pkg = session.loadGoSourceResource("big/pkg");
+            assertNotNull(pkg);
+            assertTrue(pkg.getContent().contains("已截断"));
+            assertTrue(pkg.getContent().contains("big/pkg/b.go"));
+            assertTrue(pkg.getContent().length() < 30000);
+        }
+    }
 }

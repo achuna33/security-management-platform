@@ -40,6 +40,18 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, Lo
     List<AiChatSession> findActiveByProjectAndScene(@Param("projectId") Long projectId,
                                                     @Param("scene") String scene);
 
+    /**
+     * 缺陷级聚合查询：命中缺陷会话本身及其全部链路级子会话
+     * （defect_audit:{id} 与 defect_audit:{id}:p:{hash}）。
+     * 审计消息全部落在链路级会话，聚合视图必须带上子会话才能回放出真实 prompt。
+     */
+    @Query("SELECT s FROM AiChatSession s WHERE s.projectId = :projectId " +
+            "AND s.status = 'active' " +
+            "AND (s.scene = :scene OR s.scene LIKE CONCAT(:scene, ':%')) " +
+            "ORDER BY s.lastMessageAt DESC, s.id DESC")
+    List<AiChatSession> findActiveByProjectAndSceneInclusive(@Param("projectId") Long projectId,
+                                                             @Param("scene") String scene);
+
     /** 缺陷审计：含历史 defect_audit 及 per-defect 的 defect_audit:{id} */
     @Query("SELECT s FROM AiChatSession s WHERE s.projectId = :projectId " +
             "AND s.status = 'active' " +

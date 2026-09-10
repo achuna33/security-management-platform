@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
+import com.codeaudit.code_audit_backend.audit.ai.lang.GoMethodHintResolver;
 import lombok.Builder;
 import lombok.Data;
 
@@ -13,6 +15,8 @@ import java.util.List;
 @Builder
 public class CallChainAuditContext {
     private Long defectId;
+    /** 审计语言短码(go/java/php/…);null 表示未知,走 Java 兼容逻辑。判定见 {@link AuditLanguageResolver}。 */
+    private String language;
     /** 漏洞类型 + 描述 */
     private String type;
     /** Sink 点：类.方法 */
@@ -37,6 +41,8 @@ public class CallChainAuditContext {
     private List<CallChainFrame> frames;
     /** 当前 finding 的规范静态分析证据。 */
     private AuditEvidenceContext auditEvidence;
+    /** 请求级技能段(漏洞类型技能 promptSection + scriptHints,lang-* 语言技能除外——语言维走 language_spec 槽)。 */
+    private List<String> requestSkillSections;
     /** 有值依赖但未能唯一解析到项目方法的调用。 */
     private List<String> unresolvedRelatedMethods;
     /** 代码或证据因预算发生截断。 */
@@ -55,8 +61,15 @@ public class CallChainAuditContext {
         return hasResolvableFrames() || (auditEvidence != null && auditEvidence.isAvailable());
     }
 
+    /** 上下文判定为 Go(含 hint 自带 go: 前缀的防御场景,见 {@link #resolveFrameByMethodHint})。 */
+    public boolean isGoContext() {
+        return AuditLanguageResolver.GO.equals(language);
+    }
+
     /**
-     * 按 AI 返回的 method 字段解析链上帧（禁止默认回落到最后一帧）。
+     * 按 AI 返回的 method 字段解析链上帧(禁止默认回落到最后一帧)。
+     * Go 上下文或 hint 本身为 go: 逻辑串时分流到 {@link GoMethodHintResolver}
+     * (Java 的类.方法/JNI 拆分假设对 Go 帧不成立,Go 帧 className 为 null)。
      */
     public CallChainFrame resolveFrameByMethodHint(String methodHint) {
         if (methodHint == null || methodHint.trim().isEmpty()) {
@@ -67,6 +80,9 @@ public class CallChainAuditContext {
             return null;
         }
         String hint = methodHint.trim();
+        if (GoMethodHintResolver.isGoHint(hint) || isGoContext()) {
+            return GoMethodHintResolver.resolveFrame(hint, search);
+        }
         String requestedClassName = classNameFromMethodHint(hint);
         String requestedMethodName = methodNameFromMethodHint(hint);
 

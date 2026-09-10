@@ -354,6 +354,24 @@ export const owaspTop10Api = {
     await downloadFetchResponse(response, `owasp_top10_${dayjs().format('YYYYMMDD_HHmmss')}.xlsx`);
   },
 
+  // 导入漏洞（格式与导出一致）
+  importVulnerabilities: async (file: File) => {
+    await ensureValidAccessToken(false);
+    const token = getAccessToken();
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await fetch(`${resolveApiBaseUrl()}/owasp-top10/import`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || `导入失败 (${response.status})`);
+    }
+    return response.json();
+  },
+
   // 创建漏洞
   createVulnerability: (vulnerabilityData: any) => request('/owasp-top10', {
     method: 'POST',

@@ -1135,7 +1135,8 @@ public class AIAuditController {
         String conversationId = null;
         String sceneValue = resolvedScene;
         if ("all".equals(resolvedScene)
-                || AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)) {
+                || AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)
+                || isDefectLevelScene(resolvedScene)) {
             for (AiChatSession s : sessions) {
                 records.addAll(aiChatMessageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(s.getId()));
             }
@@ -1199,6 +1200,9 @@ public class AIAuditController {
                 runtimeCache.getConversationIds().remove(AiAuditRuntimeCacheService.projectConvKey(pid, AiAuditRuntimeCacheService.SCENE_RAG_BUILD));
             } else if (AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)) {
                 evictDefectAuditConversationCache(pid);
+            } else if (isDefectLevelScene(resolvedScene)) {
+                // 缺陷级清除连带删除了链路级会话，内存会话缓存按该缺陷前缀一并失效
+                evictDefectConversationCache(pid, resolvedScene);
             } else {
                 runtimeCache.getConversationIds().remove(AiAuditRuntimeCacheService.projectConvKey(pid, resolvedScene));
             }
@@ -1398,6 +1402,10 @@ public class AIAuditController {
             if (AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)) {
                 return aiChatSessionRepository.findActiveDefectAuditSessionsByProject(pid);
             }
+            if (isDefectLevelScene(resolvedScene)) {
+                // 缺陷级聚合视图：审计 prompt/response 落在链路级会话，需连同 defect_audit:{id}:p:* 一并取出
+                return aiChatSessionRepository.findActiveByProjectAndSceneInclusive(pid, resolvedScene);
+            }
             return aiChatSessionRepository.findActiveByProjectAndScene(pid, resolvedScene);
         }
         if ("all".equals(resolvedScene)) {
@@ -1427,6 +1435,13 @@ public class AIAuditController {
         return resolvedScene;
     }
 
+    /** 缺陷级 scene：defect_audit:{id}（不含 ":p:{hash}" 链路段；链路级 scene 仍走精确匹配）。 */
+    static boolean isDefectLevelScene(String scene) {
+        return scene != null
+                && scene.startsWith(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT_PREFIX)
+                && !scene.contains(":p:");
+    }
+
     private Long parseDefectIdFromScene(String scene) {
         if (!StringUtils.hasText(scene)
                 || !scene.startsWith(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT_PREFIX)) {
@@ -1445,7 +1460,12 @@ public class AIAuditController {
     }
 
     private void evictDefectAuditConversationCache(long projectId) {
-        String prefix = AiAuditRuntimeCacheService.projectConvKey(projectId, AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT);
+        evictDefectConversationCache(projectId, AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT);
+    }
+
+    /** 失效 {projectId}+{scene} 及其子 scene（scene + ":..."）的内存 Dify 会话缓存。 */
+    private void evictDefectConversationCache(long projectId, String scene) {
+        String prefix = AiAuditRuntimeCacheService.projectConvKey(projectId, scene);
         runtimeCache.getConversationIds().entrySet().removeIf(e ->
                 e.getKey() != null && (e.getKey().equals(prefix) || e.getKey().startsWith(prefix + ":")));
     }

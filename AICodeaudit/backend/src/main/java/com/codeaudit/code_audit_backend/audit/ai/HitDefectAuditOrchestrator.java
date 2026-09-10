@@ -4,6 +4,9 @@ import com.codeaudit.common.error.ErrorCode;
 
 import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
+import com.codeaudit.code_audit_backend.audit.ai.lang.GoMethodHintResolver;
+import com.codeaudit.code_audit_backend.audit.ai.lang.LanguageSpecComposer;
 import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridgeService;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
@@ -70,6 +73,9 @@ public class HitDefectAuditOrchestrator {
 
     private static final String INPUT_KEY_LLM_MODEL = "llm_model";
     private static final String INPUT_KEY_SKILL_MANIFEST = "skill_manifest";
+    /** Dify 语言槽位输入键(docs/multi-language-dify-audit-dsl-design.md §4.1)。 */
+    private static final String INPUT_KEY_LANGUAGE = "language";
+    private static final String INPUT_KEY_LANGUAGE_SPEC = "language_spec";
     private static final String INPUT_KEY_AUDIT_TOKEN = "audit_token";
     private static final String INPUT_KEY_LLM_MODEL_PROVIDER = "llm_model_provider";
     private static final String INPUT_KEY_LLM_MODEL_BINDING = "llm_model_binding";
@@ -96,6 +102,15 @@ public class HitDefectAuditOrchestrator {
     private final SkillModeRouter skillModeRouter;
     private final SkillEngineInvoker skillEngineInvoker;
     private final AuditCompletedDualPublisher auditCompletedDualPublisher;
+    private final LanguageSpecComposer languageSpecComposer;
+
+    /** 语言槽位填充总开关(默认关;关闭时行为与现状字节级一致,未重同步 DSL 的项目传了也会被忽略)。 */
+    @Value("${ai.audit.language-spec-in-inputs:false}")
+    private boolean languageSpecInInputs;
+
+    /** 语言槽位灰度白名单(逗号分隔 projectId);空=不开。 */
+    @Value("${ai.audit.language-slot-project-ids:}")
+    private String languageSlotProjectIds;
 
     /** 技能脚本上下文单字段字符上限（防脚本输入超长） */
     @Value("${ai.skill.script-context-max-chars:8000}")
@@ -516,6 +531,7 @@ public class HitDefectAuditOrchestrator {
             return AuditOneResult.skipped(ErrorCode.AUDIT_NO_FRAMES.getCode(),
                     "未能解析到代码帧或规范证据，已跳过 AI 审计");
         }
+        applyRequestSkillSections(ctx, skills, projectId);
 
         CallChainSendPlan sendPlan = callChainSendModeSelector.plan(ctx);
         if (sendPlan.getMode() == CallChainSendMode.SEGMENTED) {
@@ -549,6 +565,7 @@ public class HitDefectAuditOrchestrator {
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
+            applyLanguageSlotInputs(inputs, projectId, ctx.getLanguage());
         }
         runPreAuditScripts(skills, projectId, defectId, vuln.getType(), vuln.getSlink(),
                 ctx.getStack(), ctx.getCodeBlocks());
@@ -736,6 +753,7 @@ public class HitDefectAuditOrchestrator {
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
+            applyLanguageSlotInputs(inputs, projectId, ctx.getLanguage());
         }
         runPreAuditScripts(skills, projectId, defectId, vuln.getType(), vuln.getSlink(),
                 ctx.getStack(), ctx.getCodeBlocks());
@@ -1083,6 +1101,11 @@ public class HitDefectAuditOrchestrator {
                     alreadyProvided++;
                     continue;
                 }
+                if (ProjectArchiveSession.looksLikeGoSourceHint(methodHint)
+                        && supplementedSignatures.contains("gosrc:" + methodHint.trim())) {
+                    alreadyProvided++;
+                    continue;
+                }
                 if (ProjectArchiveSession.looksLikeClassFqnHint(methodHint)
                         && supplementedSignatures.contains(
                                 "class:" + ProjectArchiveSession.normalizeClassFqnHint(methodHint))) {
@@ -1091,6 +1114,11 @@ public class HitDefectAuditOrchestrator {
                 }
                 String resourceChunk = loadXmlResourceSupplement(
                         archiveSession, methodHint, supplementedSignatures);
+                if (resourceChunk == null || resourceChunk.isEmpty()) {
+                    // Go 源文件/包目录:语义对齐整类源码回退(设计文档 §6.2)
+                    resourceChunk = loadGoSourceSupplement(
+                            archiveSession, methodHint, supplementedSignatures);
+                }
                 if (resourceChunk == null || resourceChunk.isEmpty()) {
                     resourceChunk = loadClassSourceSupplement(
                             archiveSession, methodHint, supplementedSignatures);
@@ -1249,6 +1277,34 @@ public class HitDefectAuditOrchestrator {
                 resource.getEntryPath(), resource.getContent());
     }
 
+    /** Go 源文件(.go/.tmpl)或包目录的回退回传(与 XML/类源码回退同构,双链路纪律:SMS 侧同序实现)。 */
+    private String loadGoSourceSupplement(ProjectArchiveSession archiveSession,
+                                          String pathHint,
+                                          Set<String> supplementedSignatures) {
+        if (archiveSession == null || pathHint == null || pathHint.trim().isEmpty()) {
+            return null;
+        }
+        if (!ProjectArchiveSession.looksLikeGoSourceHint(pathHint)) {
+            return null;
+        }
+        String dedupeKey = "gosrc:" + pathHint.trim();
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadGoSourceResource(pathHint);
+        if (resource == null || resource.getContent() == null || resource.getContent().trim().isEmpty()) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+            if (resource.getEntryPath() != null) {
+                supplementedSignatures.add("gosrc:" + resource.getEntryPath());
+            }
+        }
+        return ProjectArchiveSession.formatGoSourceSupplementChunk(
+                resource.getEntryPath(), resource.getContent());
+    }
+
     /**
      * Attempts to load a method block directly from the archive for a method hint that did not
      * match any frame in the audit context. Covers cases such as inner-class helpers invoked via
@@ -1289,8 +1345,9 @@ public class HitDefectAuditOrchestrator {
             if (block != null && !block.isEmpty()) {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
+                String fence = ctx != null && ctx.isGoContext() ? "go" : "java";
                 if (block.indexOf('{') >= 0) {
-                    return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                    return "### 补充方法实现: " + label + "\n```" + fence + "\n" + block + "\n```";
                 }
                 if (declarationOnly == null) {
                     declarationOnly = block;
@@ -1300,7 +1357,8 @@ public class HitDefectAuditOrchestrator {
         }
         if (declarationOnly != null) {
             // 只命中接口/抽象声明（无方法体）：附带引导，避免模型把声明当实现再原样索要一轮
-            return "### 补充方法实现: " + declarationOnlyLabel + "\n```java\n" + declarationOnly
+            String declFence = ctx != null && ctx.isGoContext() ? "go" : "java";
+            return "### 补充方法实现: " + declarationOnlyLabel + "\n```" + declFence + "\n" + declarationOnly
                     + "\n```\n【注意：上述为接口/抽象方法声明（无方法体）。请改点名其实现类方法"
                     + "（如 XxxImpl.同名方法），勿重复请求该接口签名】";
         }
@@ -1313,6 +1371,11 @@ public class HitDefectAuditOrchestrator {
      */
     private static List<String> buildFallbackSignatureCandidates(String hint,
                                                                    CallChainAuditContext ctx) {
+        // Go hint / Go 上下文:Java 的 $内部类/Impl 变体不适用,走 Go 变体
+        // (与 SupplementMethodService.buildFallbackSignatureCandidates 同序分流,双链路纪律见设计文档 §15.1)
+        if (GoMethodHintResolver.isGoHint(hint) || (ctx != null && ctx.isGoContext())) {
+            return GoMethodHintResolver.fallbackCandidates(hint);
+        }
         List<String> candidates = new ArrayList<>();
         candidates.add(hint);
 
@@ -1648,6 +1711,8 @@ public class HitDefectAuditOrchestrator {
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
+            // SCA 组件漏洞无调用链语言,空语言 → default 中立段
+            applyLanguageSlotInputs(inputs, projectId, null);
         }
 
         String scaBody = buildScaAuditBody(vuln);
@@ -2531,6 +2596,106 @@ public class HitDefectAuditOrchestrator {
         if (manifestJson != null && !manifestJson.isEmpty()) {
             inputs.put(INPUT_KEY_SKILL_MANIFEST, manifestJson);
         }
+    }
+
+    /**
+     * 语言槽位填充(灰度):开关 + 项目白名单同时命中时,把语言短码与
+     * LanguageSpecComposer 组装的语言规范全文写入 inputs.language / inputs.language_spec,
+     * 由带槽 DSL 的主审与补码再审 LLM 引用。未重同步的旧 DSL 会忽略这两个 input,
+     * 行为与现状一致(状态矩阵 #2)。
+     */
+    private void applyLanguageSlotInputs(Map<String, Object> inputs, Long projectId, String language) {
+        if (inputs == null || !languageSpecInInputs || !isLanguageSlotProject(projectId)) {
+            return;
+        }
+        String code = language != null ? AuditLanguageResolver.normalize(language) : "";
+        String spec = languageSpecComposer.compose(code);
+        if (spec == null || spec.isEmpty()) {
+            return;
+        }
+        inputs.put(INPUT_KEY_LANGUAGE, code);
+        inputs.put(INPUT_KEY_LANGUAGE_SPEC, spec);
+    }
+
+    private boolean isLanguageSlotProject(Long projectId) {
+        return containsProjectId(languageSlotProjectIds, projectId);
+    }
+
+    /** 请求级技能拼 query 总开关(默认关;关闭时 prompt 与现状字节级一致)。 */
+    @Value("${ai.audit.skill-prompt-in-query:false}")
+    private boolean skillPromptInQuery;
+
+    /** 请求级技能灰度白名单(逗号分隔 projectId);空=不开。 */
+    @Value("${ai.audit.skill-prompt-project-ids:}")
+    private String skillPromptProjectIds;
+
+    private static final int REQUEST_SKILL_SINGLE_MAX_CHARS = 6000;
+    private static final int REQUEST_SKILL_HINTS_MAX_CHARS = 2400;
+
+    /**
+     * 请求级技能轨道(G1 缩小版,默认关):把按漏洞类型命中的非 lang 维技能
+     * promptSection 与 pre_audit scriptHints 填入 ctx,由 AuditPromptBuilder 拼进
+     * sys.query;语言维技能经 language_spec 槽注入,此处过滤防双写。
+     */
+    private void applyRequestSkillSections(CallChainAuditContext ctx, List<ResolvedSkill> skills,
+                                           Long projectId) {
+        if (ctx == null || !skillPromptInQuery || !containsProjectId(skillPromptProjectIds, projectId)
+                || skills == null || skills.isEmpty()) {
+            return;
+        }
+        List<String> sections = new ArrayList<>();
+        int hintsChars = 0;
+        for (ResolvedSkill skill : skills) {
+            SkillManifest manifest = skill != null ? skill.getManifest() : null;
+            if (manifest == null) {
+                continue;
+            }
+            if (manifest.getId() != null && manifest.getId().startsWith("lang-")) {
+                continue;
+            }
+            String section = manifest.getPromptSection();
+            if (StringUtils.hasText(section)) {
+                String trimmed = section.trim();
+                if (trimmed.length() > REQUEST_SKILL_SINGLE_MAX_CHARS) {
+                    trimmed = trimmed.substring(0, REQUEST_SKILL_SINGLE_MAX_CHARS) + "\n〔技能段超长已截断〕";
+                }
+                sections.add(trimmed);
+            }
+            List<String> hints = skill.getScriptHints();
+            if (hints != null && !hints.isEmpty() && hintsChars < REQUEST_SKILL_HINTS_MAX_CHARS) {
+                StringBuilder sb = new StringBuilder("## 预检脚本提示（").append(manifest.getId()).append("）\n");
+                for (String hint : hints) {
+                    if (hint == null || hint.trim().isEmpty()) {
+                        continue;
+                    }
+                    String line = "- " + hint.trim();
+                    if (hintsChars + line.length() > REQUEST_SKILL_HINTS_MAX_CHARS) {
+                        break;
+                    }
+                    sb.append(line).append('\n');
+                    hintsChars += line.length();
+                }
+                if (sb.length() > 0) {
+                    sections.add(sb.toString().trim());
+                }
+            }
+        }
+        if (!sections.isEmpty()) {
+            ctx.setRequestSkillSections(sections);
+        }
+    }
+
+    private static boolean containsProjectId(String config, Long projectId) {
+        if (config == null || config.isEmpty() || projectId == null) {
+            return false;
+        }
+        String id = String.valueOf(projectId);
+        for (String candidate : config.split(",")) {
+            if (id.equals(candidate.trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, Object> buildChatInputs(String scene, HitDefectAuditModelSnapshot modelSnapshot) {

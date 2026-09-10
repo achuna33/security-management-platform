@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.alibaba.fastjson2.JSON;
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 import com.codeaudit.code_audit_backend.controller.FileUploadController;
@@ -144,6 +145,7 @@ public class CallChainCodeExtractor {
 
             return CallChainAuditContext.builder()
                     .defectId(vulnerability.getId())
+                    .language(AuditLanguageResolver.detect(chainFrames, vulnerability.getCallGraph(), null))
                     .type(type)
                     .slink(slink)
                     .rulePattern(rulePattern)

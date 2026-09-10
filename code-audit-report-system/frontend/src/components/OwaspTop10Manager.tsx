@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Table, Button, Modal, Form, Input, Select, message, Card, Space } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons';
+import { Table, Button, Modal, Form, Input, Select, message, Card, Space, Upload } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { owaspTop10Api } from '../services/api';
 
 const { TextArea } = Input;
@@ -23,6 +23,7 @@ const OwaspTop10Manager: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [visible, setVisible] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [editingVulnerability, setEditingVulnerability] = useState<OwaspTop10Vulnerability | null>(null);
   const [form] = Form.useForm();
 
@@ -139,6 +140,44 @@ const OwaspTop10Manager: React.FC = () => {
     }
   };
 
+  const handleImport = async (file: File) => {
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    if (!['xlsx', 'xls'].includes(extension || '')) {
+      message.error('请上传与导出一致的 Excel 文件（.xlsx）');
+      return Upload.LIST_IGNORE;
+    }
+
+    try {
+      setImporting(true);
+      const result = await owaspTop10Api.importVulnerabilities(file);
+      const summary = result
+        ? `导入完成：成功 ${result.successCount || 0}，失败 ${result.failedCount || 0}，跳过 ${result.skippedCount || 0}`
+        : '导入完成';
+      if (result?.messages?.length) {
+        Modal.info({
+          title: '导入结果',
+          content: (
+            <div style={{ maxHeight: 360, overflow: 'auto' }}>
+              <p>{summary}</p>
+              {result.messages.map((item: string, index: number) => (
+                <p key={index} style={{ marginBottom: 4 }}>{item}</p>
+              ))}
+            </div>
+          ),
+        });
+      } else {
+        message.success(summary);
+      }
+      await fetchVulnerabilities();
+    } catch (error: any) {
+      message.error(error?.message || '导入失败，请稍后重试');
+      console.error('导入失败:', error);
+    } finally {
+      setImporting(false);
+    }
+    return false;
+  };
+
   // 表格列配置
   const columns = [
     {
@@ -210,6 +249,15 @@ const OwaspTop10Manager: React.FC = () => {
         title="内置漏洞信息管理"
         extra={(
           <Space>
+            <Upload
+              accept=".xlsx,.xls"
+              showUploadList={false}
+              beforeUpload={handleImport}
+            >
+              <Button icon={<UploadOutlined />} loading={importing}>
+                导入
+              </Button>
+            </Upload>
             <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
               导出
             </Button>

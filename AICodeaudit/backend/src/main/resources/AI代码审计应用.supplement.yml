@@ -97,7 +97,25 @@ workflow:
           required: false
           type: text-input
           variable: audit_token
-        desc: Java 后端传入 query=完整审计提示词；inputs.Model_LEVEL 分流 RAG/审计；inputs.llm_model 记录模型。多轮补码/分段由后端持 conversation_id 驱动。 [旁路] inputs.audit_token 供灰度补码 HTTP；默认后端仍自循环补码。
+        - default: ''
+          hint: 后端传入的归一语言短码（java/go/php/javascript…）；空则按 default 中立规范
+          label: 审计语言
+          max_length: 32
+          options: []
+          placeholder: go
+          required: false
+          type: text-input
+          variable: language
+        - default: ''
+          hint: 后端 LanguageSpecComposer 渲染的语言规范全文（签名规范+语言专项审计规则）；主审与补码再审 LLM 引用；空则仅依赖中立主模板
+          label: 语言规范
+          max_length: 20000
+          options: []
+          placeholder: ''
+          required: false
+          type: paragraph
+          variable: language_spec
+        desc: Java 后端传入 query=完整审计提示词；inputs.Model_LEVEL 分流 RAG/审计；inputs.llm_model 记录模型。多轮补码/分段由后端持 conversation_id 驱动。 [旁路] inputs.audit_token 供灰度补码 HTTP；默认后端仍自循环补码。 [多语言] inputs.language / inputs.language_spec 为语言槽位：语言签名规范与语言专项规则由后端按漏洞语言注入，画布拓扑不随语言变化（docs/multi-language-dify-audit-dsl-design.md）。
       height: 269
       id: '1773044270007'
       position:
@@ -215,10 +233,11 @@ workflow:
           role: system
           text: '{{#sys.query#}}
 
+            {{#1773044270007.language_spec#}}
 
             ## Dify 执行约束
 
-            1. 输出格式: 严格 JSON (16 字段，snake_case)，可包含 ```json 围栏 2. 补码决策: 需要更多代码 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods=[...]; 无需更多代码 → status=success + 给出明确结论 3. 结论标准: is_vulnerable 仅限本次上报调用链（入口→Sink）且仅针对疑似漏洞类型判定; 旁路发现写入 evidence 并注明「[旁路]」，不影响主链结论 4. 类型语义: 命中 Sink 签名不等于条件 B；任意文件读取须有读内容操作，仅 new File/transferTo 写盘对本类型 reaches_sink_ok=否；禁止用另一类漏洞话术证明本类型成立 5. 终局条件: 给出「存在漏洞！」或「不是漏洞！」→ status=success + need_more_information=false; 无可请求方法且证据不足 → is_vulnerable=需要人工复核 + status=success'
+            1. 输出格式: 严格 JSON (16 字段，snake_case)，可包含 ```json 围栏 2. 补码决策: 需要更多代码 → need_more_information=true + status=processing + is_vulnerable=还不确定～ + requested_methods=[...]; 无需更多代码 → status=success + 给出明确结论 3. 结论标准: is_vulnerable 仅限本次上报调用链（入口→Sink）且仅针对疑似漏洞类型判定; 旁路发现写入 evidence 并注明「[旁路]」，不影响主链结论 4. 类型语义: 命中 Sink 签名不等于条件 B；任意文件读取须有读内容操作，仅构造路径或仅写盘操作对本类型 reaches_sink_ok=否；禁止用另一类漏洞话术证明本类型成立 5. 终局条件: 给出「存在漏洞！」或「不是漏洞！」→ status=success + need_more_information=false; 无可请求方法且证据不足 → is_vulnerable=需要人工复核 + status=success'
         selected: false
         title: 代码审计大模型
         type: llm
@@ -566,12 +585,14 @@ workflow:
         template: '{{ original_query }}
 
 
+          {{ language_spec }}
+
           ## 按需补充代码
 
           {{ supplement_text }}
 
 
-          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先核对漏洞类型与 Sink 操作语义是否对齐（类型错配则 reaches_sink_ok=否）。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。结论口径：仅针对本次上报调用栈与上报漏洞类型判定；其他入口或其他类型风险写入证据并注明旁路发现，不得据此判「存在漏洞！」。勿重复请求已提供方法；若签名匹配失败，换更精确 JNI；禁止编造未提供的代码。'
+          请重新执行「输出前反思自检清单」，结合补充代码更新各 *_ok 与 evidence。先核对漏洞类型与 Sink 操作语义是否对齐（类型错配则 reaches_sink_ok=否）。先问：是否还需要更多方法代码？需要 → processing + need_more_information=true + is_vulnerable=还不确定～ + requested_methods；不需要 → success 给出存在漏洞！/不是漏洞！/（无可请求方法且仍证不成时）需要人工复核。结论口径：仅针对本次上报调用栈与上报漏洞类型判定；其他入口或其他类型风险写入证据并注明旁路发现，不得据此判「存在漏洞！」。勿重复请求已提供方法；若签名匹配失败，换更精确的完整签名（优先从调用栈「签名:」行原样复制）；禁止编造未提供的代码。'
         variables:
         - variable: original_query
           value_selector:
@@ -582,6 +603,11 @@ workflow:
           value_selector:
           - '1788001000003'
           - result
+          value_type: string
+        - variable: language_spec
+          value_selector:
+          - '1773044270007'
+          - language_spec
           value_type: string
     - id: '1788001000005'
       type: custom

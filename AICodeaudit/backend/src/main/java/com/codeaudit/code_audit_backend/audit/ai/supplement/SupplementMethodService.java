@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainCodeExtractor;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainFrame;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.audit.ai.lang.GoMethodHintResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -201,6 +202,11 @@ public class SupplementMethodService {
         if (xmlItem != null) {
             return xmlItem;
         }
+        // Go 源文件/包目录回退:与 Orchestrator.loadGoSourceSupplement 同序(双链路纪律)
+        SupplementMethodItem goItem = resolveGoSource(archiveSession, methodHint, supplementedSignatures);
+        if (goItem != null) {
+            return goItem;
+        }
         SupplementMethodItem classItem = resolveClassSource(archiveSession, methodHint, supplementedSignatures);
         if (classItem != null) {
             return classItem;
@@ -295,6 +301,43 @@ public class SupplementMethodService {
                 .build();
     }
 
+    /** Go 源文件(.go/.tmpl)或包目录回退(与 resolveXmlResource 同构,双链路纪律)。 */
+    private SupplementMethodItem resolveGoSource(ProjectArchiveSession archiveSession,
+                                                 String pathHint,
+                                                 Set<String> supplementedSignatures) {
+        if (archiveSession == null || !ProjectArchiveSession.looksLikeGoSourceHint(pathHint)) {
+            return null;
+        }
+        String dedupeKey = "gosrc:" + pathHint.trim();
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return SupplementMethodItem.builder()
+                    .requested(pathHint)
+                    .resolvedSignature(dedupeKey)
+                    .status(SupplementMethodStatus.ALREADY_SENT)
+                    .message("本会话已补发过该 Go 源码")
+                    .build();
+        }
+        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadGoSourceResource(pathHint);
+        if (resource == null || !StringUtils.hasText(resource.getContent())) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+            if (resource.getEntryPath() != null) {
+                supplementedSignatures.add("gosrc:" + resource.getEntryPath());
+            }
+        }
+        String chunk = ProjectArchiveSession.formatGoSourceSupplementChunk(
+                resource.getEntryPath(), resource.getContent());
+        return SupplementMethodItem.builder()
+                .requested(pathHint)
+                .resolvedSignature(resource.getEntryPath())
+                .status(SupplementMethodStatus.FOUND)
+                .message("已补充 Go 源码")
+                .chunk(chunk)
+                .build();
+    }
+
     /**
      * @deprecated 保留给单测辅助；闭包判定以 resolveFrameByMethodHint 为准。
      */
@@ -376,8 +419,9 @@ public class SupplementMethodService {
             if (StringUtils.hasText(block)) {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
+                String fence = ctx != null && ctx.isGoContext() ? "go" : "java";
                 if (block.indexOf('{') >= 0) {
-                    return "### 补充方法实现: " + label + "\n```java\n" + block + "\n```";
+                    return "### 补充方法实现: " + label + "\n```" + fence + "\n" + block + "\n```";
                 }
                 if (declarationOnly == null) {
                     declarationOnly = block;
@@ -387,7 +431,8 @@ public class SupplementMethodService {
         }
         if (declarationOnly != null) {
             // 只命中接口/抽象声明（无方法体）：附带引导，避免模型把声明当实现再原样索要一轮
-            return "### 补充方法实现: " + declarationOnlyLabel + "\n```java\n" + declarationOnly
+            String declFence = ctx != null && ctx.isGoContext() ? "go" : "java";
+            return "### 补充方法实现: " + declarationOnlyLabel + "\n```" + declFence + "\n" + declarationOnly
                     + "\n```\n【注意：上述为接口/抽象方法声明（无方法体）。请改点名其实现类方法"
                     + "（如 XxxImpl.同名方法），勿重复请求该接口签名】";
         }
@@ -401,6 +446,10 @@ public class SupplementMethodService {
         List<String> candidates = new ArrayList<>();
         if (!StringUtils.hasText(hint)) {
             return candidates;
+        }
+        // Go hint / Go 上下文:与 Orchestrator 同序分流到 Go 变体(双链路纪律见设计文档 §15.1)
+        if (GoMethodHintResolver.isGoHint(hint) || (ctx != null && ctx.isGoContext())) {
+            return GoMethodHintResolver.fallbackCandidates(hint);
         }
         candidates.add(hint);
 
