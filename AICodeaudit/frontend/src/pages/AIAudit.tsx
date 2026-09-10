@@ -1880,33 +1880,6 @@ const AIAudit: React.FC = () => {
           </header>
 
           <div className="audit-content">
-            <div className="audit-summary-grid">
-              <SummaryTile
-                label="当前状态"
-                value={liveProgressText}
-                sub={liveStageLabel}
-                toneColor={liveStageTone === 'warn' ? T.orange : liveStageTone === 'success' ? T.green : liveStageTone === 'accent' ? T.accent : T.text}
-              />
-              <SummaryTile
-                label="项目 / 系统"
-                value={resolvedProjectName || '未选择项目'}
-                sub={resolvedSystemName || systemInfo?.systemId || '未选择系统'}
-                toneColor={T.text}
-              />
-              <SummaryTile
-                label="消息数量"
-                value={messages.length}
-                sub={showWorkspaceIntro ? '初始引导已展开' : `${visibleMessages.length} 条可见消息`}
-                toneColor={T.accent}
-              />
-              <SummaryTile
-                label="审计场景"
-                value={sceneLabel}
-                sub={conversationId ? `会话 ${conversationId.slice(0, 10)}...` : '尚未建立会话'}
-                toneColor={T.orange}
-              />
-            </div>
-
             <div className="audit-chat-stage">
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
@@ -1914,12 +1887,14 @@ const AIAudit: React.FC = () => {
                     <div>
                       <div className="audit-intro-title">准备就绪</div>
                       <div className="audit-intro-subtitle">
-                        先选择一个方向，或者直接点击快捷问题。左侧面板可以继续折叠，只保留你现在最关心的内容。
+                        {resolvedProjectId
+                          ? '当前项目可直接审计：点击右上角「分析漏洞」批量研判，或先从下面的快捷问题开始。'
+                          : '第一步在左侧选择项目，然后点击右上角「分析漏洞」开始批量研判；也可以先从快捷问题进入对话。'}
                       </div>
                     </div>
-                    <Pill className={ragBuildState.running ? 'audit-pill--warn' : 'audit-pill--success'}>
-                      {ragBuildState.running ? '知识库任务运行中' : '等待输入'}
-                    </Pill>
+                    {ragBuildState.running && (
+                      <Pill className="audit-pill--warn">知识库任务运行中</Pill>
+                    )}
                   </div>
                   <div className="audit-action-row">
                     {quickPrompts.map((prompt) => (
@@ -1927,11 +1902,6 @@ const AIAudit: React.FC = () => {
                         {prompt}
                       </button>
                     ))}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Pill>{sceneLabel}</Pill>
-                    <Pill className="audit-pill--accent">{resolvedProjectName || '未选择项目'}</Pill>
-                    <Pill className="audit-pill--accent">{resolvedSystemName || '未选择系统'}</Pill>
                   </div>
                 </div>
               )}

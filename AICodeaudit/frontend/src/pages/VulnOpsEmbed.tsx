@@ -11,6 +11,7 @@ import {
 } from '../config/vulnOps';
 import { resolveVulnOpsMenuSelectedKey } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
+import { useThemeTokens } from '../hooks/useThemeTokens';
 
 const { Text } = Typography;
 
@@ -35,6 +36,7 @@ const sendHostAuthToken = (iframe: HTMLIFrameElement | null) => {
 const VulnOpsEmbed: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const tokens = useThemeTokens();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -156,7 +158,7 @@ const VulnOpsEmbed: React.FC = () => {
         />
       )}
 
-      <div style={{ position: 'relative', flex: 1, minHeight: 640, borderRadius: 12, overflow: 'hidden', border: '1px solid rgba(0,0,0,0.06)' }}>
+      <div style={{ position: 'relative', flex: 1, minHeight: 640, borderRadius: tokens.radius.lg, overflow: 'hidden', border: `1px solid ${tokens.color.border.default}` }}>
         {loading && (
           <div style={{
             position: 'absolute',
@@ -164,7 +166,7 @@ const VulnOpsEmbed: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: 'rgba(255,255,255,0.72)',
+            background: tokens.color.bg.page,
             zIndex: 1,
           }}>
             <Spin tip="加载漏洞运营子系统..." />
@@ -174,7 +176,7 @@ const VulnOpsEmbed: React.FC = () => {
           ref={iframeRef}
           title="漏洞运营子系统"
           src={iframeSrc}
-          style={{ width: '100%', height: '100%', minHeight: 640, border: 0, background: '#f6f8fc' }}
+          style={{ width: '100%', height: '100%', minHeight: 640, border: 0, background: tokens.color.bg.page }}
           onLoad={() => {
             setLoading(false);
             setLoadError(false);

@@ -134,7 +134,7 @@ const TaskMonitor: React.FC = () => {
   const { Title, Text } = Typography;
 
   return (
-    <div style={{ padding: 20 }}>
+    <div style={{ padding: 0 }}>
       <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>任务监控</Title>
         <Space>

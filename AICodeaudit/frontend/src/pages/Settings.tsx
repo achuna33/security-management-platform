@@ -591,7 +591,7 @@ const Settings: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: '20px' }}>
+    <div style={{ padding: 0 }}>
       {messageHolder}
       <Title level={2} style={{ fontWeight: 700, marginBottom: '24px' }}>
         系统设置

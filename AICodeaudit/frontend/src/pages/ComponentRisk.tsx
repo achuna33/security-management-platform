@@ -842,7 +842,7 @@ const ComponentRisk: React.FC = () => {
   ) : null;
 
   return (
-    <div style={{ padding: 20 }}>
+    <div style={{ padding: 0 }}>
       <Space align="center" style={{ marginBottom: 24 }}>
         <BlockOutlined style={{ fontSize: 28, color: tokens.color.secondary }} />
         <div>

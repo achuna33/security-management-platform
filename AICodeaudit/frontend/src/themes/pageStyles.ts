@@ -13,6 +13,10 @@ export interface PageStyles {
   inactiveStatusTag: CSSProperties;
 }
 
+/**
+ * 全局页面样式基线：紧凑页头（17px 标题）、扁平卡片、等宽数据数字。
+ * 图表/占位统一使用「示波器网格」签名底纹。
+ */
 function hexToRgba(hex: string, alpha: number): string {
   const normalized = hex.replace('#', '');
   if (normalized.length !== 6) return hex;
@@ -25,20 +29,17 @@ function hexToRgba(hex: string, alpha: number): string {
 export function getPageStyles(tokens: ThemeTokens): PageStyles {
   const { color, effect, radius } = tokens;
 
-  const statVariants = {
-    primary: color.primary,
-    secondary: color.secondary,
-    error: color.status.error,
-    success: color.status.success,
-  } as const;
+  const gridLine =
+    tokens.mode === 'dark' ? 'rgba(255, 255, 255, 0.05)' : hexToRgba(color.primary, 0.05);
 
   return {
     pageTitle: {
-      fontWeight: 700,
-      marginBottom: 32,
+      fontWeight: 600,
+      marginTop: 0,
+      marginBottom: 16,
       color: color.text.primary,
-      fontSize: 22,
-      letterSpacing: 0.2,
+      fontSize: 17,
+      letterSpacing: 0,
     },
     card: {
       borderRadius: radius.lg,
@@ -51,7 +52,9 @@ export function getPageStyles(tokens: ThemeTokens): PageStyles {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      background: tokens.mode === 'dark' ? 'rgba(255,255,255,0.03)' : color.bg.muted,
+      backgroundImage: `linear-gradient(to right, ${gridLine} 1px, transparent 1px), linear-gradient(to bottom, ${gridLine} 1px, transparent 1px)`,
+      backgroundSize: '24px 24px',
+      backgroundColor: color.bg.muted,
       borderRadius: radius.sm,
     },
     link: {
@@ -61,41 +64,43 @@ export function getPageStyles(tokens: ThemeTokens): PageStyles {
       fontSize: 13,
     },
     pageHeaderIcon: {
-      width: 40,
-      height: 40,
+      width: 36,
+      height: 36,
       background: color.interactive.selectedBg,
-      borderRadius: radius.md + 2,
+      border: `1px solid ${color.interactive.selectedBorder}`,
+      borderRadius: radius.sm,
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
     },
-    statCard: (variant) => {
-      const base = statVariants[variant];
-      return {
-        background: `linear-gradient(135deg, ${hexToRgba(base, 0.1)} 0%, ${hexToRgba(base, 0.04)} 100%)`,
-        border: `1px solid ${hexToRgba(base, 0.2)}`,
-        borderRadius: radius.lg,
-        boxShadow: effect.shadowSm,
-      };
-    },
+    statCard: () => ({
+      background: color.bg.surface,
+      border: `1px solid ${color.border.default}`,
+      borderRadius: radius.lg,
+      boxShadow: effect.shadowSm,
+    }),
     statValue: {
-      fontSize: 32,
+      fontSize: 26,
       fontWeight: 700,
       color: color.text.primary,
+      fontFamily: 'var(--font-mono)',
+      fontVariantNumeric: 'tabular-nums',
+      letterSpacing: '-0.5px',
+      lineHeight: 1.1,
     },
     activeStatusTag: {
       fontSize: 11,
-      padding: '2px 8px',
+      padding: '1px 8px',
       borderRadius: 4,
       fontWeight: 500,
       color: color.status.success,
-      background: tokens.mode === 'dark' ? 'rgba(34, 197, 94, 0.12)' : '#f6ffed',
-      border: `1px solid ${tokens.mode === 'dark' ? 'rgba(34, 197, 94, 0.35)' : '#b7eb8f'}`,
+      background: tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.12)' : '#F0FAF4',
+      border: `1px solid ${tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.35)' : '#C8E8D5'}`,
     },
     inactiveStatusTag: {
       fontSize: 11,
-      padding: '2px 8px',
+      padding: '1px 8px',
       borderRadius: 4,
       fontWeight: 500,
       color: color.text.tertiary,

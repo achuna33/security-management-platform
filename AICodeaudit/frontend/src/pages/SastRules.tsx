@@ -1455,7 +1455,7 @@ const SastRules: React.FC = () => {
   ];
 
   return (
-    <div style={{ padding: '20px' }}>
+    <div style={{ padding: 0 }}>
       {messageHolder}
       <Title level={2} style={{ fontWeight: 700, marginBottom: '32px' }}>
         SAST规则配置

@@ -4,7 +4,6 @@ import {
   Menu,
   Button,
   Avatar,
-  Badge,
   Typography,
   Space,
   Drawer,
@@ -30,7 +29,6 @@ import {
   ApartmentOutlined,
   ApiOutlined,
   BlockOutlined,
-  SafetyCertificateFilled,
   FileProtectOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -558,12 +556,12 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             <div className="audit-sidebar__header">
               {collapsed ? (
                 <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <Avatar src={systemIconUrl} size={32} />
+                  <Avatar src={systemIconUrl} size={30} />
                 </div>
               ) : (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Avatar src={systemIconUrl} size={32} />
-                  <Text strong style={{ color: '#fff', fontSize: 15 }}>{systemTitle}</Text>
+                  <Avatar src={systemIconUrl} size={30} />
+                  <Text strong style={{ color: tokens.color.text.primary, fontSize: 14 }}>{systemTitle}</Text>
                 </div>
               )}
             </div>
@@ -588,14 +586,15 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         <AntLayout style={{ background: 'transparent' }}>
           {/* ── 顶部导航 ── */}
           <Header className="audit-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <div className="audit-header__brand-icon">
-                <SafetyCertificateFilled style={{ color: '#fff', fontSize: 20 }} />
-              </div>
-              {!isMobile && (
-                <Text strong style={{ color: tokens.mode === 'dark' ? tokens.color.text.primary : '#1e3a8a', fontSize: 19, letterSpacing: 0.3 }}>
-                  {systemTitle}
-                </Text>
+            {/* 品牌由侧栏承载；移动端侧栏隐藏时在顶栏显示 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              {isMobile && (
+                <>
+                  <Avatar src={systemIconUrl} size={28} />
+                  <Text strong style={{ color: tokens.color.text.primary, fontSize: 14 }}>
+                    {systemTitle}
+                  </Text>
+                </>
               )}
             </div>
             <Space size="middle" style={{ color: tokens.color.text.primary }}>
@@ -608,23 +607,20 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                     alignItems: 'center',
                     gap: 6,
                     padding: '4px 12px',
-                    height: 36,
-                    borderRadius: 8,
-                    color: tokens.color.text.primary,
-                    border: `1px solid ${tokens.color.primary}44`,
-                    background: `linear-gradient(135deg, ${tokens.color.primary}14 0%, ${tokens.color.secondary}0f 100%)`,
+                    height: 32,
+                    borderRadius: 6,
+                    color: tokens.color.text.secondary,
+                    border: `1px solid ${tokens.color.border.default}`,
                   }}
                 >
-                  <DocsIcon size={18} />
+                  <DocsIcon size={16} />
                   {!isMobile && (
-                    <span style={{ fontSize: 13, fontWeight: 500, letterSpacing: 0.2 }}>Docs</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Docs</span>
                   )}
                 </Button>
               </Tooltip>
               <SkinSwitcher />
-              <Badge count={3} offset={[9, 0]}>
-                <Button type="text" icon={<BellOutlined />} style={{ color: tokens.color.text.primary, fontSize: '20px' }} />
-              </Badge>
+              <Button type="text" icon={<BellOutlined />} style={{ color: tokens.color.text.secondary, fontSize: '18px' }} />
               <Dropdown
                 trigger={['click']}
                 menu={{
@@ -651,7 +647,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-                  <Avatar style={{ background: tokens.effect.gradientPrimary }}>
+                  <Avatar style={{ background: tokens.color.primary }}>
                     <UserOutlined />
                   </Avatar>
                   <Text style={{ color: tokens.color.text.primary }}>{getStoredUser().username || '用户'}</Text>

@@ -14,6 +14,7 @@ import CodeBlock from './CodeBlock';
 import type { PanelMessage } from './AIThinkingPanel.types';
 import { resolveLiveStreamDisplay } from '../utils/defectPanelHistory';
 import { parseStreamingThinkTags } from '../utils/aiAuditContent';
+import { useThemeTokens } from '../hooks/useThemeTokens';
 
 export type { PanelMessage } from './AIThinkingPanel.types';
 
@@ -31,7 +32,7 @@ function injectPanelStyle() {
       display: inline-block;
       width: 2px;
       height: 1em;
-      background: #1890ff;
+      background: var(--color-primary, #1890ff);
       margin-left: 2px;
       animation: ai-cursor-blink 1s step-end infinite;
       vertical-align: text-bottom;
@@ -72,6 +73,7 @@ const AUDIT_PHASE_LABELS: Record<string, string> = {
 };
 
 function StreamWaitIndicator({ phase }: { phase?: string }) {
+  const tokens = useThemeTokens();
   const [elapsedSec, setElapsedSec] = useState(0);
   useEffect(() => {
     setElapsedSec(0);
@@ -85,12 +87,12 @@ function StreamWaitIndicator({ phase }: { phase?: string }) {
         textAlign: 'center',
         padding: '24px 16px',
         marginBottom: 12,
-        background: '#fff',
-        borderRadius: 10,
-        border: '1px dashed #91caff',
+        background: tokens.color.bg.surface,
+        borderRadius: 8,
+        border: `1px dashed ${tokens.color.interactive.selectedBorder}`,
       }}
     >
-      <Spin indicator={<LoadingOutlined style={{ fontSize: 28, color: '#1890ff' }} spin />} />
+      <Spin indicator={<LoadingOutlined style={{ fontSize: 28, color: tokens.color.primary }} spin />} />
       <div style={{ marginTop: 12 }}>
         <Text strong style={{ display: 'block', fontSize: 13 }}>
           {phaseLabel}
@@ -135,6 +137,7 @@ const UserQuestionBubble: React.FC<{ index: number; question: string; rawQuestio
   question,
   rawQuestion,
 }) => {
+  const tokens = useThemeTokens();
   const raw = (rawQuestion || '').trim();
   const showRawHint = Boolean(raw && raw !== question.trim());
 
@@ -142,14 +145,14 @@ const UserQuestionBubble: React.FC<{ index: number; question: string; rawQuestio
     <div
       style={{
         maxWidth: '92%',
-        background: 'linear-gradient(135deg, #e6f4ff 0%, #f0f5ff 100%)',
-        border: '1px solid #91caff',
-        borderRadius: '12px 12px 4px 12px',
+        background: tokens.color.interactive.selectedBg,
+        border: `1px solid ${tokens.color.interactive.selectedBorder}`,
+        borderRadius: '8px 8px 3px 8px',
         padding: '12px 14px',
         cursor: showRawHint ? 'help' : undefined,
       }}
     >
-      <Text strong style={{ fontSize: 12, color: '#1677ff', display: 'block', marginBottom: 6 }}>
+      <Text strong style={{ fontSize: 12, color: tokens.color.primary, display: 'block', marginBottom: 6 }}>
         提问 #{index}
         {showRawHint ? (
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 400, marginLeft: 8 }}>
@@ -161,7 +164,7 @@ const UserQuestionBubble: React.FC<{ index: number; question: string; rawQuestio
         style={{
           fontSize: 13,
           lineHeight: 1.7,
-          color: '#1f1f1f',
+          color: tokens.color.text.primary,
           whiteSpace: 'pre-wrap',
           wordBreak: 'break-word',
         }}
@@ -197,7 +200,7 @@ const UserQuestionBubble: React.FC<{ index: number; question: string; rawQuestio
                 wordBreak: 'break-word',
                 fontSize: 12,
                 lineHeight: 1.65,
-                color: '#262626',
+                color: tokens.color.text.primary,
               }}
             >
               {raw}

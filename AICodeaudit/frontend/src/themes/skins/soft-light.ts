@@ -1,5 +1,9 @@
 import type { SkinDefinition } from '../types';
 
+/**
+ * 柔和浅色 —— 「雾钢护眼」
+ * 暖纸底 + 雾钢蓝主色的低对比护眼变体；品牌色相与经典浅色保持同族。
+ */
 export const softLightSkin: SkinDefinition = {
   id: 'soft-light',
   label: '柔和浅色',
@@ -8,78 +12,76 @@ export const softLightSkin: SkinDefinition = {
   tokens: {
     mode: 'light',
     color: {
-      primary: '#1677ff',
-      primaryHover: '#4096ff',
-      secondary: '#597ef7',
+      primary: '#4E7C97',
+      primaryHover: '#5E8CA6',
+      secondary: '#7A9AAE',
       bg: {
-        page: '#f5f5f0',
-        surface: 'rgba(252, 252, 248, 0.95)',
-        elevated: 'rgba(255, 255, 252, 0.98)',
-        overlay: 'rgba(0, 0, 0, 0.4)',
-        muted: '#f5f5f0',
+        page: '#F6F5F1',
+        surface: '#FDFDFB',
+        elevated: '#FFFFFF',
+        overlay: 'rgba(40, 40, 30, 0.4)',
+        muted: '#F4F3EE',
       },
       text: {
-        primary: '#434343',
-        secondary: '#666666',
-        tertiary: '#999999',
-        inverse: '#ffffff',
+        primary: '#3E4550',
+        secondary: '#6A7280',
+        tertiary: '#9AA1AC',
+        inverse: '#FFFFFF',
       },
       border: {
-        default: '#ebebeb',
-        subtle: 'rgba(0, 0, 0, 0.06)',
-        divider: '#f0f0f0',
+        default: '#E9E7E0',
+        subtle: '#EFEDE7',
+        divider: '#EBE9E3',
       },
       status: {
-        error: '#e84749',
-        warning: '#d48806',
-        success: '#389e0d',
-        info: '#1677ff',
+        error: '#BC4B44',
+        warning: '#AC7A1E',
+        success: '#4E8A63',
+        info: '#4E7C97',
       },
       risk: {
-        high: { fg: '#a8071a', bg: '#fff2f0', border: '#ffccc7' },
-        medium: { fg: '#ad6800', bg: '#fffbe6', border: '#ffe58f' },
-        low: { fg: '#0958d9', bg: '#f0f5ff', border: '#adc6ff' },
+        high: { fg: '#A8423B', bg: '#FBF1EF', border: '#E8C7C3' },
+        medium: { fg: '#96702A', bg: '#FAF4E8', border: '#E6D6AE' },
+        low: { fg: '#41708F', bg: '#EEF3F6', border: '#C4D8E2' },
       },
       accent: {
-        warning: '#d48806',
-        success: '#389e0d',
+        warning: '#C89A3C',
+        success: '#679D7D',
       },
       interactive: {
-        selectedBg: '#f0f5ff',
-        selectedBorder: '#adc6ff',
-        hoverBg: '#f5f8ff',
+        selectedBg: '#EEF2F4',
+        selectedBorder: '#D3DEE4',
+        hoverBg: '#F4F6F7',
       },
     },
     effect: {
-      glassBlur: 'blur(10px)',
-      shadowSm: '0 1px 3px rgba(0, 0, 0, 0.04)',
-      shadowMd: '0 2px 16px rgba(0, 0, 0, 0.06)',
-      gradientPrimary: 'linear-gradient(135deg, #1677ff 0%, #597ef7 100%)',
-      gradientBg: 'linear-gradient(135deg, #fafaf5 0%, #f0f0eb 50%, #e8e8e3 100%)',
-      gradientAccent:
-        'radial-gradient(circle at 30% 40%, rgba(22, 119, 255, 0.04) 0%, transparent 50%), ' +
-        'radial-gradient(circle at 70% 60%, rgba(89, 126, 247, 0.04) 0%, transparent 50%)',
+      glassBlur: 'blur(8px)',
+      shadowSm: '0 1px 3px rgba(60, 60, 50, 0.05)',
+      shadowMd: '0 3px 10px rgba(60, 60, 50, 0.07)',
+      gradientPrimary: '#4E7C97',
+      gradientBg: '#F6F5F1',
+      gradientAccent: 'none',
     },
     code: {
       theme: 'ghcolors',
-      bg: '#f6f8fa',
+      bg: '#F7F6F2',
       lineHighlight: {
-        primary: { bg: 'rgba(255, 200, 0, 0.2)', border: '#d48806', inset: '#d48806' },
-        secondary: { bg: 'rgba(22, 119, 255, 0.15)', border: '#1677ff', inset: '#1677ff' },
+        primary: { bg: 'rgba(200, 154, 60, 0.18)', border: '#AC7A1E', inset: '#AC7A1E' },
+        secondary: { bg: 'rgba(78, 124, 151, 0.14)', border: '#4E7C97', inset: '#4E7C97' },
       },
     },
     graph: {
-      nodeBg: '#fcfcfc',
-      edgeColor: '#1677ff',
-      bg: '#f5f5f0',
-      border: '#e8e8e3',
-      panelBg: '#fafaf5',
-      gridColor: '#e8e8e3',
+      nodeBg: '#FDFDFB',
+      edgeColor: '#4E7C97',
+      bg: '#F6F5F1',
+      border: '#E9E7E0',
+      panelBg: '#FAF9F6',
+      gridColor: '#ECEAE3',
     },
     radius: {
       sm: 6,
-      md: 10,
-      lg: 14,
+      md: 8,
+      lg: 10,
     },
   },
 };

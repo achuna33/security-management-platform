@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Card, Typography, Table, Select, Button, Space, Tag, Collapse, message, Modal, Spin, Input, Form, Popconfirm, Tooltip } from 'antd';
-import { FilterOutlined, SearchOutlined, ExclamationCircleOutlined, InfoCircleOutlined, PlusOutlined, DeleteOutlined, ReloadOutlined, FileProtectOutlined } from '@ant-design/icons';
+import { Card, Typography, Table, Select, Button, Space, Tag, message, Modal, Spin, Input, Form, Popconfirm, Tooltip, Dropdown } from 'antd';
+import { FilterOutlined, SearchOutlined, ExclamationCircleOutlined, InfoCircleOutlined, PlusOutlined, DeleteOutlined, ReloadOutlined, FileProtectOutlined, MoreOutlined, CheckOutlined } from '@ant-design/icons';
 import { del, get, post, put } from '../utils/api';
 import { getAiConclusionTagPropsFromRecord } from '../hooks/useHitDefectsAudit';
 import { usePageStyles } from '../hooks/usePageStyles';
@@ -12,7 +12,6 @@ import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vul
 
 const { Title, Text } = Typography;
 const { Option } = Select;
-const { Panel } = Collapse;
 
 // 漏洞数据类型定义
 interface VulnerabilityDTO {
@@ -79,12 +78,17 @@ const Vulnerabilities: React.FC = () => {
   const [vulnerabilities, setVulnerabilities] = useState<VulnerabilityDTO[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [filters, setFilters] = useState<FilterState>({
-    projectId: undefined as number | undefined,
-    severity: undefined as string | undefined,
-    status: undefined as string | undefined,
-    type: undefined as string | undefined,
-    keyword: ''
+  // 支持 /vulnerabilities?severity=high 直达筛选（仪表盘高危入口）
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const severityParam = new URLSearchParams(window.location.search).get('severity') ?? undefined;
+    return {
+      projectId: undefined as number | undefined,
+      severity:
+        severityParam && ['high', 'medium', 'low'].includes(severityParam) ? severityParam : undefined,
+      status: undefined as string | undefined,
+      type: undefined as string | undefined,
+      keyword: ''
+    };
   });
   const [savedTemplates, setSavedTemplates] = useState<SavedFilterTemplate[]>([]);
   const [newTemplateName, setNewTemplateName] = useState('');
@@ -328,46 +332,119 @@ const Vulnerabilities: React.FC = () => {
     return Array.from(new Set(types));
   }, [vulnerabilities]);
 
-  // 根据严重程度获取标签颜色
-  const getSeverityColor = (severity: string) => {
-    switch (severity) {
-      case 'high':
-        return 'red';
-      case 'medium':
-        return 'orange';
-      case 'low':
-        return 'blue';
-      default:
-        return 'default';
-    }
+  // 描边式信号灯胶囊（替代实心 Tag，长时间扫读不刺眼）
+  const pillStyle = (fg: string, bg: string, border: string): React.CSSProperties => ({
+    color: fg,
+    background: bg,
+    borderColor: border,
+  });
+
+  const renderSeverityPill = (severity: string) => {
+    const key = severity === 'high' ? 'high' : severity === 'medium' ? 'medium' : 'low';
+    const r = tokens.color.risk[key];
+    const label = severity === 'high' ? '高危' : severity === 'medium' ? '中危' : '低危';
+    return (
+      <span className="risk-pill" style={pillStyle(r.fg, r.bg, r.border)}>
+        <span className="risk-pill__dot" style={{ background: r.fg }} />
+        {label}
+      </span>
+    );
   };
 
-  // 根据状态获取标签颜色
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'open':
-        return 'red';
-      case 'fixed':
-        return 'green';
-      case 'ignored':
-        return 'gray';
-      default:
-        return 'default';
-    }
+  const renderStatusPill = (status: string) => {
+    const map: Record<string, { fg: string; bg: string; border: string; label: string }> = {
+      open: {
+        fg: tokens.color.risk.high.fg,
+        bg: tokens.color.risk.high.bg,
+        border: tokens.color.risk.high.border,
+        label: '未处理',
+      },
+      fixed: {
+        fg: tokens.color.status.success,
+        bg: tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.12)' : '#F0FAF4',
+        border: tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.35)' : '#C8E8D5',
+        label: '已修复',
+      },
+      ignored: {
+        fg: tokens.color.text.tertiary,
+        bg: tokens.color.bg.muted,
+        border: tokens.color.border.default,
+        label: '已忽略',
+      },
+    };
+    const item = map[status] ?? { ...map.ignored, label: status };
+    return (
+      <span className="risk-pill" style={pillStyle(item.fg, item.bg, item.border)}>
+        <span className="risk-pill__dot" style={{ background: item.fg }} />
+        {item.label}
+      </span>
+    );
   };
 
-  // 根据严重程度获取图标
-  const getSeverityIcon = (severity: string) => {
-    switch (severity) {
-      case 'high':
-        return <ExclamationCircleOutlined style={{ color: tokens.color.risk.high.fg }} />;
-      case 'medium':
-        return <ExclamationCircleOutlined style={{ color: tokens.color.risk.medium.fg }} />;
-      case 'low':
-        return <InfoCircleOutlined style={{ color: tokens.color.risk.low.fg }} />;
-      default:
-        return <InfoCircleOutlined />;
+  const renderTaintPill = (record: VulnerabilityDTO) => {
+    const rawHit = record.hit as unknown;
+    const hit =
+      rawHit === true || rawHit === 1 || rawHit === '1' || rawHit === 'true'
+        ? true
+        : rawHit === false || rawHit === 0 || rawHit === '0' || rawHit === 'false'
+          ? false
+          : undefined;
+    if (hit === true) {
+      return (
+        <span className="risk-pill" style={pillStyle(tokens.color.status.success, tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.12)' : '#F0FAF4', tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.35)' : '#C8E8D5')}>
+          <span className="risk-pill__dot" style={{ background: tokens.color.status.success }} />
+          命中
+        </span>
+      );
     }
+    if (hit === false) {
+      const r = tokens.color.risk.high;
+      return (
+        <span className="risk-pill" style={pillStyle(r.fg, r.bg, r.border)}>
+          <span className="risk-pill__dot" style={{ background: r.fg }} />
+          未命中
+        </span>
+      );
+    }
+    return (
+      <span className="risk-pill" style={pillStyle(tokens.color.text.tertiary, tokens.color.bg.muted, tokens.color.border.default)}>
+        未执行
+      </span>
+    );
+  };
+
+  const renderAiConclusionPill = (record: VulnerabilityDTO) => {
+    const { color, label } = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
+    const styleMap: Record<string, { fg: string; bg: string; border: string }> = {
+      red: {
+        fg: tokens.color.risk.high.fg,
+        bg: tokens.color.risk.high.bg,
+        border: tokens.color.risk.high.border,
+      },
+      orange: {
+        fg: tokens.color.risk.medium.fg,
+        bg: tokens.color.risk.medium.bg,
+        border: tokens.color.risk.medium.border,
+      },
+      green: {
+        fg: tokens.color.status.success,
+        bg: tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.12)' : '#F0FAF4',
+        border: tokens.mode === 'dark' ? 'rgba(79, 174, 127, 0.35)' : '#C8E8D5',
+      },
+      default: {
+        fg: tokens.color.text.tertiary,
+        bg: tokens.color.bg.muted,
+        border: tokens.color.border.default,
+      },
+    };
+    const s = styleMap[color] ?? styleMap.default;
+    return (
+      <Tooltip title={label} placement="topLeft">
+        <span className="risk-pill" style={{ ...pillStyle(s.fg, s.bg, s.border), maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-block' }}>
+          {label}
+        </span>
+      </Tooltip>
+    );
   };
 
   // 表格列定义
@@ -376,11 +453,13 @@ const Vulnerabilities: React.FC = () => {
       title: '漏洞编号',
       dataIndex: 'vulnNo',
       key: 'vulnNo',
-      width: 170,
+      width: 165,
+      fixed: 'left' as const,
       render: (vulnNo?: string) => (
         <Text
-          copyable={vulnNo ? { text: vulnNo } : undefined}
-          style={{ fontFamily: 'monospace' }}
+          copyable={vulnNo ? { text: vulnNo, tooltips: false } : undefined}
+          className="data-mono"
+          style={{ fontSize: 12.5 }}
         >
           {vulnNo || '-'}
         </Text>
@@ -390,16 +469,18 @@ const Vulnerabilities: React.FC = () => {
       title: '漏洞类型',
       dataIndex: 'type',
       key: 'type',
+      width: 190,
       render: (text: string) => (
-        <Text strong>{formatVulnerabilityType(text, { includeCategory: true })}</Text>
+        <Text strong style={{ fontSize: 13 }}>{formatVulnerabilityType(text, { includeCategory: true })}</Text>
       )
     },
     {
       title: '漏洞名称',
       dataIndex: 'name',
       key: 'name',
+      width: 180,
       render: (text?: string) => (
-        <Text ellipsis={{ tooltip: text }} style={{ maxWidth: 200 }}>
+        <Text ellipsis={{ tooltip: text }} style={{ maxWidth: 170 }}>
           {text || '-'}
         </Text>
       ),
@@ -408,8 +489,9 @@ const Vulnerabilities: React.FC = () => {
       title: '文件',
       dataIndex: 'file',
       key: 'file',
+      width: 220,
       render: (text: string) => (
-        <Text ellipsis={{ tooltip: text }} style={{ maxWidth: 200 }}>
+        <Text ellipsis={{ tooltip: text }} className="data-mono" style={{ maxWidth: 210, fontSize: 12 }}>
           {text}
         </Text>
       )
@@ -417,28 +499,29 @@ const Vulnerabilities: React.FC = () => {
     {
       title: '位置',
       key: 'location',
+      width: 100,
       render: (_, record: VulnerabilityDTO) => (
-        <Text>
-          行: {record.line}, 列: {record.columnNumber}
-        </Text>
+        <Tooltip title={`行 ${record.line}，列 ${record.columnNumber}`}>
+          <Text className="data-mono" style={{ fontSize: 12, color: tokens.color.text.secondary }}>
+            {`L${record.line}:C${record.columnNumber}`}
+          </Text>
+        </Tooltip>
       )
     },
     {
       title: '严重程度',
       dataIndex: 'severity',
       key: 'severity',
-      render: (text: string) => (
-        <Tag color={getSeverityColor(text)} icon={getSeverityIcon(text)}>
-          {text === 'high' ? '高' : text === 'medium' ? '中' : '低'}
-        </Tag>
-      )
+      width: 92,
+      render: (text: string) => renderSeverityPill(text)
     },
     {
       title: '检测规则',
       dataIndex: 'slink',
       key: 'slink',
+      width: 170,
       render: (text: string) => (
-        <Text ellipsis={{ tooltip: text }} style={{ maxWidth: 200 }}>
+        <Text ellipsis={{ tooltip: text }} className="data-mono" style={{ maxWidth: 160, fontSize: 12 }}>
           {text}
         </Text>
       )
@@ -446,47 +529,29 @@ const Vulnerabilities: React.FC = () => {
     {
       title: 'AI结论',
       key: 'aiAudit',
-      render: (_, record: VulnerabilityDTO) => {
-        const { color, label } = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
-        return (
-          <Tag color={color}>
-            {label}
-          </Tag>
-        );
-      }
+      width: 150,
+      render: (_, record: VulnerabilityDTO) => renderAiConclusionPill(record)
     },
     {
       title: '污点追踪',
       key: 'hit',
-      render: (_, record: VulnerabilityDTO) => {
-        const hit = record.hit === true || record.hit === 1 || record.hit === '1' || record.hit === 'true'
-          ? true
-          : record.hit === false || record.hit === 0 || record.hit === '0' || record.hit === 'false'
-            ? false
-            : undefined;
-        return (
-          <Tag color={hit === true ? 'green' : hit === false ? 'red' : 'default'}>
-            {hit === true ? '成功' : hit === false ? '失败' : '未执行'}
-          </Tag>
-        );
-      }
+      width: 96,
+      render: (_, record: VulnerabilityDTO) => renderTaintPill(record)
     },
     {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      render: (text: string) => (
-        <Tag color={getStatusColor(text)}>
-          {text === 'open' ? '未处理' : text === 'fixed' ? '已修复' : '已忽略'}
-        </Tag>
-      )
+      width: 96,
+      render: (text: string) => renderStatusPill(text)
     },
     {
       title: '检测时间',
       dataIndex: 'detectedTime',
       key: 'detectedTime',
+      width: 165,
       render: (text: string) => (
-        <Text type="secondary">
+        <Text className="data-mono" style={{ fontSize: 12, color: tokens.color.text.secondary }}>
           {new Date(text).toLocaleString()}
         </Text>
       )
@@ -494,10 +559,20 @@ const Vulnerabilities: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 420,
+      width: 200,
       fixed: 'right' as const,
       render: (_, record: VulnerabilityDTO) => (
-        <Space size="small" wrap>
+        <Space size={4}>
+          <Button
+            type="primary"
+            size="small"
+            ghost
+            icon={<CheckOutlined />}
+            disabled={record.status === 'fixed'}
+            onClick={() => updateVulnerabilityStatus(record.id, 'fixed')}
+          >
+            已修复
+          </Button>
           <Popconfirm
             title="确认删除该漏洞？"
             description="删除后不可恢复"
@@ -505,34 +580,21 @@ const Vulnerabilities: React.FC = () => {
             okText="删除"
             cancelText="取消"
           >
-            <Button danger size="small" icon={<DeleteOutlined />}>
+            <Button size="small" danger icon={<DeleteOutlined />}>
               删除
             </Button>
           </Popconfirm>
-          <Button
-            type="primary"
-            size="small"
-            disabled={record.status === 'fixed'}
-            onClick={() => updateVulnerabilityStatus(record.id, 'fixed')}
+          <Dropdown
+            menu={{
+              items: [
+                { key: 'ignored', label: '标记已忽略', disabled: record.status === 'ignored' },
+                { key: 'open', label: '标记未处理', disabled: record.status === 'open' },
+              ],
+              onClick: ({ key }) => updateVulnerabilityStatus(record.id, key),
+            }}
           >
-            标记已修复
-          </Button>
-          <Button
-            type="default"
-            size="small"
-            disabled={record.status === 'ignored'}
-            onClick={() => updateVulnerabilityStatus(record.id, 'ignored')}
-          >
-            标记已忽略
-          </Button>
-          <Button
-            type="default"
-            size="small"
-            disabled={record.status === 'open'}
-            onClick={() => updateVulnerabilityStatus(record.id, 'open')}
-          >
-            标记未处理
-          </Button>
+            <Button size="small" icon={<MoreOutlined />} />
+          </Dropdown>
         </Space>
       )
     }
@@ -548,40 +610,83 @@ const Vulnerabilities: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
         <div>
-          <Title level={2} style={{ ...ps.pageTitle, marginBottom: 8 }}>
+          <Title level={2} style={{ ...ps.pageTitle, marginBottom: 4 }}>
             扫描漏洞
           </Title>
-          <Text type="secondary">
+          <Text type="secondary" style={{ fontSize: 13 }}>
             SAST / SCA 扫描检出的原始漏洞记录；确认分诊后请前往「漏洞运营」台账跟踪修复闭环。
           </Text>
         </div>
-        {canOpenVulnOps && (
-          <Button
-            type="primary"
-            icon={<FileProtectOutlined />}
-            onClick={() => navigate(buildVulnOpsUrl({ targetPath: '/vulnerabilities' }))}
-          >
-            漏洞运营台账
+        <Space size="small">
+          <Button icon={<PlusOutlined />} onClick={() => setIsCreateModalVisible(true)}>
+            添加漏洞
           </Button>
-        )}
+          <Button icon={<ReloadOutlined />} onClick={loadVulnerabilities}>
+            刷新
+          </Button>
+          {canOpenVulnOps && (
+            <Button
+              type="primary"
+              icon={<FileProtectOutlined />}
+              onClick={() => navigate(buildVulnOpsUrl({ targetPath: '/vulnerabilities' }))}
+            >
+              漏洞运营台账
+            </Button>
+          )}
+        </Space>
       </div>
 
-      {/* 筛选条件卡片 */}
-      <Card hoverable style={{ ...ps.card, marginBottom: '24px' }}>
-        <Space direction="vertical" style={{ width: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Title level={4} style={{ fontWeight: 600, marginBottom: 0 }}>
-              <FilterOutlined style={{ marginRight: '8px' }} /> 筛选条件
-            </Title>
-          </div>
+      {/* 漏洞统计（真实结果集即时统计） */}
+      <Card style={{ ...ps.card, marginBottom: 16 }} styles={{ body: { padding: '14px 24px' } }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 16 }}>
+          {[
+            { label: '总数', value: vulnerabilities.length, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
+            { label: '高危', value: vulnerabilities.filter(v => v.severity === 'high').length, color: tokens.color.risk.high.fg, filter: { severity: 'high' } as Partial<FilterState> },
+            { label: '中危', value: vulnerabilities.filter(v => v.severity === 'medium').length, color: tokens.color.risk.medium.fg, filter: { severity: 'medium' } as Partial<FilterState> },
+            { label: '低危', value: vulnerabilities.filter(v => v.severity === 'low').length, color: tokens.color.risk.low.fg, filter: { severity: 'low' } as Partial<FilterState> },
+            { label: '未处理', value: vulnerabilities.filter(v => v.status === 'open').length, color: tokens.color.status.error, filter: { status: 'open' } as Partial<FilterState> },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              onClick={() => applyQuickFilter(item.filter)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                cursor: 'pointer',
+                textAlign: 'left',
+                padding: 0,
+              }}
+            >
+              <Text style={{ display: 'block', fontSize: 12, color: tokens.color.text.secondary, marginBottom: 2 }}>
+                {item.label}
+              </Text>
+              <span className="data-mono" style={{ fontSize: 22, fontWeight: 700, color: item.color, lineHeight: 1.2 }}>
+                {item.value.toLocaleString()}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Card>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+      {/* 筛选条件卡片 */}
+      <Card style={{ ...ps.card, marginBottom: 16 }} styles={{ body: { padding: 16 } }}>
+        <Space direction="vertical" size={10} style={{ width: '100%' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+            <Input
+              placeholder="关键字（文件/描述/建议）"
+              value={filters.keyword}
+              onChange={(e) => handleFilterChange('keyword', e.target.value)}
+              allowClear
+              style={{ width: 240 }}
+              prefix={<SearchOutlined />}
+            />
             <Select
               placeholder="按项目筛选"
-              style={{ width: 200 }}
+              style={{ width: 180 }}
               allowClear
               value={filters.projectId}
               onChange={(value) => handleFilterChange('projectId', value)}
@@ -593,7 +698,7 @@ const Vulnerabilities: React.FC = () => {
 
             <Select
               placeholder="按严重程度筛选"
-              style={{ width: 150 }}
+              style={{ width: 130 }}
               allowClear
               value={filters.severity}
               onChange={(value) => handleFilterChange('severity', value)}
@@ -605,7 +710,7 @@ const Vulnerabilities: React.FC = () => {
 
             <Select
               placeholder="按状态筛选"
-              style={{ width: 150 }}
+              style={{ width: 120 }}
               allowClear
               value={filters.status}
               onChange={(value) => handleFilterChange('status', value)}
@@ -616,7 +721,7 @@ const Vulnerabilities: React.FC = () => {
             </Select>
             <Select
               placeholder="按漏洞类型筛选"
-              style={{ width: 220 }}
+              style={{ width: 190 }}
               allowClear
               value={filters.type}
               onChange={(value) => handleFilterChange('type', value)}
@@ -625,46 +730,37 @@ const Vulnerabilities: React.FC = () => {
                 <Option key={type} value={type}>{getVulnerabilityTypeLabel(type)}</Option>
               ))}
             </Select>
-            <Input
-              placeholder="关键字（文件/描述/建议）"
-              value={filters.keyword}
-              onChange={(e) => handleFilterChange('keyword', e.target.value)}
-              allowClear
-              style={{ width: 260 }}
-              prefix={<SearchOutlined />}
-            />
             <Button icon={<ReloadOutlined />} onClick={clearFilters}>
-              重置筛选
+              重置
             </Button>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            <Button size="small" onClick={() => applyQuickFilter({ severity: 'high', status: 'open' })}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <FilterOutlined style={{ color: tokens.color.text.tertiary, fontSize: 12 }} />
+            <Button size="small" type={filters.severity === 'high' && filters.status === 'open' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'high', status: 'open' })}>
               高危未处理
             </Button>
-            <Button size="small" onClick={() => applyQuickFilter({ status: 'open' })}>
-              全部未处理
-            </Button>
-            <Button size="small" onClick={() => applyQuickFilter({ severity: 'high' })}>
+            <Button size="small" type={filters.severity === 'high' && !filters.status ? 'primary' : 'default'} onClick={() => applyQuickFilter({ severity: 'high' })}>
               全部高危
             </Button>
-            <Button size="small" onClick={() => applyQuickFilter({ status: 'fixed' })}>
+            <Button size="small" type={!filters.severity && filters.status === 'open' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ status: 'open' })}>
+              全部未处理
+            </Button>
+            <Button size="small" type={filters.status === 'fixed' ? 'primary' : 'default'} onClick={() => applyQuickFilter({ status: 'fixed' })}>
               已修复
             </Button>
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
+            <span style={{ flex: 1 }} />
             <Input
               placeholder="模板名称（如：高危排查）"
-              style={{ width: 220 }}
+              size="small"
+              style={{ width: 170 }}
               value={newTemplateName}
               onChange={(e) => setNewTemplateName(e.target.value)}
             />
-            <Button onClick={saveCurrentFilterTemplate}>保存当前筛选</Button>
+            <Button size="small" onClick={saveCurrentFilterTemplate}>保存当前筛选</Button>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-            {savedTemplates.length === 0 ? (
-              <Text type="secondary">暂无已保存模板，先设置筛选条件后点击“保存当前筛选”</Text>
-            ) : (
-              savedTemplates.map((template) => (
+          {savedTemplates.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              {savedTemplates.map((template) => (
                 <Tag
                   key={template.id}
                   color={isTemplateActive(template) ? 'processing' : 'default'}
@@ -673,7 +769,7 @@ const Vulnerabilities: React.FC = () => {
                     e.preventDefault();
                     deleteSavedTemplate(template.id);
                   }}
-                  style={{ cursor: 'pointer', paddingInline: 10, lineHeight: '26px' }}
+                  style={{ cursor: 'pointer', paddingInline: 10, lineHeight: '22px', fontSize: 12 }}
                 >
                   <Tooltip title="点击应用模板，点击右侧 x 删除模板">
                     <span onClick={() => applySavedTemplate(template.id)}>
@@ -681,90 +777,27 @@ const Vulnerabilities: React.FC = () => {
                     </span>
                   </Tooltip>
                 </Tag>
-              ))
-            )}
-          </div>
-        </Space>
-      </Card>
-
-      {/* 漏洞统计卡片 */}
-      <Card hoverable style={{ ...ps.card, marginBottom: '24px' }}>
-        <Space direction="horizontal" size="large" style={{ width: '100%', justifyContent: 'space-around' }}>
-          <div style={{ textAlign: 'center' }}>
-            <Text type="secondary" style={{ display: 'block', marginBottom: '8px' }}>总漏洞数</Text>
-            <Text style={{ fontSize: '24px', fontWeight: 'bold' }}>{vulnerabilities.length}</Text>
-          </div>
-
-          <div style={{ textAlign: 'center' }}>
-            <Text type="secondary" style={{ display: 'block', marginBottom: '8px' }}>高危漏洞</Text>
-            <Text style={{ fontSize: '24px', fontWeight: 'bold', color: tokens.color.risk.high.fg }}>
-              {vulnerabilities.filter(v => v.severity === 'high').length}
-            </Text>
-          </div>
-
-          <div style={{ textAlign: 'center' }}>
-            <Text type="secondary" style={{ display: 'block', marginBottom: '8px' }}>中危漏洞</Text>
-            <Text style={{ fontSize: '24px', fontWeight: 'bold', color: tokens.color.risk.medium.fg }}>
-              {vulnerabilities.filter(v => v.severity === 'medium').length}
-            </Text>
-          </div>
-
-          <div style={{ textAlign: 'center' }}>
-            <Text type="secondary" style={{ display: 'block', marginBottom: '8px' }}>低危漏洞</Text>
-            <Text style={{ fontSize: '24px', fontWeight: 'bold', color: tokens.color.risk.low.fg }}>
-              {vulnerabilities.filter(v => v.severity === 'low').length}
-            </Text>
-          </div>
-
-          <div style={{ textAlign: 'center' }}>
-            <Text type="secondary" style={{ display: 'block', marginBottom: '8px' }}>未处理漏洞</Text>
-            <Text style={{ fontSize: '24px', fontWeight: 'bold', color: tokens.color.status.error }}>
-              {vulnerabilities.filter(v => v.status === 'open').length}
-            </Text>
-          </div>
+              ))}
+            </div>
+          )}
         </Space>
       </Card>
 
       {/* 漏洞列表表格 */}
-      <Card hoverable style={{ ...ps.card, flex: 1, overflow: 'auto' }}>
-        <Title level={4} style={{ fontWeight: 600, marginBottom: '24px', color: tokens.color.text.primary }}>
-          漏洞列表
-        </Title>
-        <Space style={{ marginBottom: 16 }}>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setIsCreateModalVisible(true)}>
-            添加漏洞
-          </Button>
-          <Button icon={<ReloadOutlined />} onClick={loadVulnerabilities}>
-            刷新
-          </Button>
-        </Space>
-
-        <Collapse defaultActiveKey={['0']} style={{ marginBottom: '24px' }}>
-          <Panel header="漏洞列表配置" key="0">
-            <Space wrap>
-              <Button icon={<FilterOutlined />} type="default">
-                高级筛选
-              </Button>
-              <Button icon={<SearchOutlined />} type="default">
-                搜索漏洞
-              </Button>
-              <Button type="default">
-                导出漏洞报表
-              </Button>
-            </Space>
-          </Panel>
-        </Collapse>
-
+      <Card style={{ ...ps.card, flex: 1, overflow: 'auto' }} styles={{ body: { padding: 16 } }}>
         {isLoading ? (
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 300 }}>
-            <Text type="secondary">加载中...</Text>
+            <Spin tip="加载中" />
           </div>
         ) : vulnerabilities.length === 0 ? (
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 300 }}>
+          <div className="scope-grid" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: 300, gap: 8, borderRadius: 6 }}>
+            <SearchOutlined style={{ fontSize: 26, color: tokens.color.text.tertiary }} />
             <Text type="secondary">暂无漏洞数据</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>调整筛选条件，或从「代码仓库」发起一次扫描</Text>
           </div>
         ) : (
           <Table
+            size="middle"
             columns={columns}
             dataSource={vulnerabilities.slice(
               (pagination.current - 1) * pagination.pageSize,

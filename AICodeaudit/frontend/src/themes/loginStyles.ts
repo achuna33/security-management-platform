@@ -1,40 +1,29 @@
 import type { ThemeTokens } from './types';
 
+/** 登录页控件样式：紧凑工作台规格（40px 控件高、6px 圆角、纯色 focus ring） */
 export function buildLoginStyles(tokens: ThemeTokens): string {
   const isDark = tokens.mode === 'dark';
-  const inputBg = isDark ? 'rgba(248,250,252,0.96)' : tokens.color.bg.elevated;
-  const inputColor = isDark ? '#0f172a' : tokens.color.text.primary;
-  const inputBorder = isDark ? 'rgba(15,23,42,0.12)' : tokens.color.border.default;
-  const placeholderColor = isDark ? 'rgba(15,23,42,0.38)' : tokens.color.text.secondary;
-  const labelColor = isDark ? 'rgba(255,255,255,0.7)' : tokens.color.text.secondary;
-  const checkboxText = isDark ? 'rgba(255,255,255,0.55)' : tokens.color.text.secondary;
-  const iconColor = isDark ? 'rgba(0,140,180,0.75)' : `${tokens.color.primary}bb`;
-  const passwordIconColor = isDark ? 'rgba(15,23,42,0.45)' : tokens.color.text.secondary;
+  const inputBg = tokens.color.bg.surface;
+  const inputColor = tokens.color.text.primary;
+  const inputBorder = tokens.color.border.default;
+  const placeholderColor = tokens.color.text.tertiary;
+  const labelColor = tokens.color.text.secondary;
+  const checkboxText = tokens.color.text.secondary;
+  const iconColor = tokens.color.text.tertiary;
+  const passwordIconColor = tokens.color.text.tertiary;
 
   return `
-@keyframes scanline {
-  0%   { transform: translateY(-100%); }
-  100% { transform: translateY(100vh); }
-}
-@keyframes glow-pulse {
-  0%, 100% { opacity: 0.6; transform: scale(1); }
-  50%       { opacity: 1;   transform: scale(1.06); }
-}
-@keyframes float-up {
-  0%   { opacity: 0; transform: translateY(32px); }
-  100% { opacity: 1; transform: translateY(0); }
-}
 .login-input .ant-input,
 .login-input .ant-input-password .ant-input {
   background: ${inputBg} !important;
   border: 1px solid ${inputBorder} !important;
   color: ${inputColor} !important;
   caret-color: ${inputColor} !important;
-  border-radius: 10px !important;
-  height: 46px !important;
-  font-size: 14px !important;
-  padding-left: 14px !important;
-  transition: border-color 0.3s, box-shadow 0.3s;
+  border-radius: 6px !important;
+  height: 40px !important;
+  font-size: 13.5px !important;
+  padding-left: 12px !important;
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
 .login-input .ant-input::placeholder,
 .login-input .ant-input-password .ant-input::placeholder {
@@ -44,24 +33,24 @@ export function buildLoginStyles(tokens: ThemeTokens): string {
 .login-input .ant-input-focused,
 .login-input .ant-input-password:focus-within .ant-input {
   border-color: ${tokens.color.primary} !important;
-  box-shadow: 0 0 0 2px ${tokens.color.primary}38 !important;
+  box-shadow: 0 0 0 2px ${isDark ? 'rgba(74, 135, 184, 0.28)' : 'rgba(21, 80, 126, 0.16)'} !important;
 }
 .login-input .ant-input-affix-wrapper {
   background: ${inputBg} !important;
   border: 1px solid ${inputBorder} !important;
-  border-radius: 10px !important;
-  padding: 0 14px !important;
-  height: 46px !important;
-  transition: border-color 0.3s, box-shadow 0.3s;
+  border-radius: 6px !important;
+  padding: 0 12px !important;
+  height: 40px !important;
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
 .login-input .ant-input-affix-wrapper:focus-within {
   border-color: ${tokens.color.primary} !important;
-  box-shadow: 0 0 0 2px ${tokens.color.primary}38 !important;
+  box-shadow: 0 0 0 2px ${isDark ? 'rgba(74, 135, 184, 0.28)' : 'rgba(21, 80, 126, 0.16)'} !important;
 }
 .login-input .ant-input-affix-wrapper .ant-input {
   border: none !important;
   box-shadow: none !important;
-  height: 44px !important;
+  height: 38px !important;
   background: transparent !important;
   color: ${inputColor} !important;
   caret-color: ${inputColor} !important;
@@ -76,10 +65,10 @@ export function buildLoginStyles(tokens: ThemeTokens): string {
 }
 .login-input .anticon { color: ${iconColor} !important; }
 .login-input .ant-input-password-icon { color: ${passwordIconColor} !important; }
-.login-input .ant-input-prefix { margin-right: 10px; }
+.login-input .ant-input-prefix { margin-right: 8px; }
 .login-checkbox .ant-checkbox-inner {
-  background: ${isDark ? 'rgba(255,255,255,0.05)' : tokens.color.bg.surface} !important;
-  border-color: ${tokens.color.primary}55 !important;
+  background: ${inputBg} !important;
+  border-color: ${inputBorder} !important;
   border-radius: 4px !important;
 }
 .login-checkbox .ant-checkbox-checked .ant-checkbox-inner {

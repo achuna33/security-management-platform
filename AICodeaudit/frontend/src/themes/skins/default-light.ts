@@ -1,5 +1,10 @@
 import type { SkinDefinition } from '../types';
 
+/**
+ * 经典浅色 —— 「钢青工作台」
+ * 低饱和钢青主色 + 冷灰白底 + 降饱和信号色，精密仪器气质；
+ * 品牌/按钮/选中态全部纯色，不使用渐变。
+ */
 export const defaultLightSkin: SkinDefinition = {
   id: 'default-light',
   label: '经典浅色',
@@ -8,84 +13,76 @@ export const defaultLightSkin: SkinDefinition = {
   tokens: {
     mode: 'light',
     color: {
-      primary: '#2563eb',
-      primaryHover: '#1d4ed8',
-      secondary: '#0f766e',
+      primary: '#15507E',
+      primaryHover: '#1B6398',
+      secondary: '#446A8A',
       bg: {
-        page: '#f6f8fc',
-        surface: '#ffffff',
-        elevated: '#ffffff',
-        overlay: 'rgba(0, 0, 0, 0.45)',
-        muted: '#fafbff',
+        page: '#F4F6F8',
+        surface: '#FFFFFF',
+        elevated: '#FFFFFF',
+        overlay: 'rgba(15, 23, 32, 0.45)',
+        muted: '#F7F9FB',
       },
       text: {
-        primary: '#1f2430',
+        primary: '#1D2530',
         secondary: '#556074',
-        tertiary: '#8b94a7',
-        inverse: '#ffffff',
+        tertiary: '#8B94A5',
+        inverse: '#FFFFFF',
       },
       border: {
-        default: '#edf1f8',
-        subtle: '#eceff6',
-        divider: '#edf1f8',
+        default: '#E4E9EF',
+        subtle: '#EDF1F5',
+        divider: '#E4E9EF',
       },
       status: {
-        error: '#ef4444',
-        warning: '#f59e0b',
-        success: '#22c55e',
-        info: '#3b82f6',
+        error: '#C2413B',
+        warning: '#B57509',
+        success: '#2E7D4F',
+        info: '#2D6E9E',
       },
       risk: {
-        high: { fg: '#cf1322', bg: '#fff1f0', border: '#ffa39e' },
-        medium: { fg: '#d46b08', bg: '#fff7e6', border: '#ffd591' },
-        low: { fg: '#0958d9', bg: '#e6f4ff', border: '#91caff' },
+        high: { fg: '#B42318', bg: '#FDF3F2', border: '#F2C6C2' },
+        medium: { fg: '#AD6800', bg: '#FFF9EC', border: '#F2DCB6' },
+        low: { fg: '#175C93', bg: '#F0F6FA', border: '#C2D6E4' },
       },
       accent: {
-        warning: '#fa8c16',
-        success: '#52c41a',
+        warning: '#D9930D',
+        success: '#37976A',
       },
       interactive: {
-        selectedBg: '#eaf2ff',
-        selectedBorder: '#cfe2ff',
-        hoverBg: '#f7f8ff',
+        selectedBg: '#EAF1F7',
+        selectedBorder: '#C5D9E8',
+        hoverBg: '#F2F6F9',
       },
     },
     effect: {
-      glassBlur: 'blur(10px)',
-      shadowSm:
-        '0 10px 28px rgba(31, 36, 48, 0.06), 0 1px 2px rgba(31, 36, 48, 0.04)',
-      shadowMd:
-        '0 14px 30px rgba(31, 36, 48, 0.09), 0 2px 6px rgba(31, 36, 48, 0.06)',
-      gradientPrimary: 'linear-gradient(135deg, #2563eb 0%, #0f766e 100%)',
-      gradientBg:
-        'radial-gradient(1100px 500px at -10% -10%, rgba(37, 99, 235, 0.14), transparent 56%), ' +
-        'radial-gradient(820px 420px at 110% 0%, rgba(15, 118, 110, 0.1), transparent 62%), ' +
-        'radial-gradient(620px 300px at 45% 100%, rgba(37, 99, 235, 0.07), transparent 70%), ' +
-        '#f6f8fc',
-      gradientAccent:
-        'radial-gradient(900px 420px at 0% 0%, rgba(37, 99, 235, 0.08), transparent 55%), ' +
-        'radial-gradient(700px 380px at 100% 0%, rgba(15, 118, 110, 0.07), transparent 58%)',
+      glassBlur: 'blur(8px)',
+      shadowSm: '0 1px 2px rgba(16, 24, 40, 0.05)',
+      shadowMd: '0 4px 12px rgba(16, 24, 40, 0.08)',
+      gradientPrimary: '#15507E',
+      gradientBg: '#F4F6F8',
+      gradientAccent: 'none',
     },
     code: {
       theme: 'oneLight',
-      bg: '#fafafa',
+      bg: '#FAFBFC',
       lineHighlight: {
-        primary: { bg: 'rgba(255, 200, 0, 0.22)', border: '#faad14', inset: '#faad14' },
-        secondary: { bg: 'rgba(105, 177, 255, 0.18)', border: '#1677ff', inset: '#1677ff' },
+        primary: { bg: 'rgba(255, 200, 0, 0.22)', border: '#D9930D', inset: '#D9930D' },
+        secondary: { bg: 'rgba(21, 80, 126, 0.12)', border: '#15507E', inset: '#15507E' },
       },
     },
     graph: {
-      nodeBg: '#ffffff',
-      edgeColor: '#1890ff',
-      bg: '#f5f5f5',
-      border: '#e5e7eb',
-      panelBg: '#f9fafb',
-      gridColor: '#e5e7eb',
+      nodeBg: '#FFFFFF',
+      edgeColor: '#15507E',
+      bg: '#F4F6F8',
+      border: '#E4E9EF',
+      panelBg: '#F7F9FB',
+      gridColor: '#E9EEF3',
     },
     radius: {
-      sm: 10,
-      md: 14,
-      lg: 16,
+      sm: 6,
+      md: 8,
+      lg: 10,
     },
   },
 };
