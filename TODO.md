@@ -322,7 +322,7 @@
 | 2026-09-09 | 待提交 | TODO-013 | 统一异常文档先行：errors-and-conventions 失败契约 + ErrorCode 首批码表；API README / skill-engine §7.8 交叉引用 | 文档审阅；未改代码 | Phase 0 落地 ErrorCode 枚举与 GlobalExceptionHandler |
 | 2026-09-09 | 待提交 | TODO-013 | Phase 0：ErrorCode/AppException/ErrorResponses + GlobalExceptionHandler；收编 SharedModelConfig/AiMem/HitDefectAuditIssueCode；Skill/SSE/前端 ApiError | common 9 例 + backend 相关 32 例绿（JDK8） | Phase 1 高频 Controller/Filter |
 | 2026-09-09 | 待提交 | TODO-013 | Phase 1–2：Filter/Controller/任务 errorCode/SSE/前端；删过渡 error；RequestMdcFilter 退役；ErrorResultMaps；RAG/Batch SSE 对齐 | backend compile + 相关单测绿（JDK8） | Phase 3 contracts/workers（另立项） |
-| 2026-09-10 | 待提交 | TODO-017 | ErrorCode Phase 3：worker-v1 错误契约（schema+9 fixtures+api.md）+ 平台枚举 3 新码 + 四 HTTP worker 失败体收敛（ai-audit 404→409）+ php 退出码登记 + report-system 适配层（ApiErrorCode/advice/X-Trace-Id/Controller 收编）+ VulnOpsApiClient 解析同步 + 文档交叉引用 | java-worker 138 / verifier 33 / ai-audit 14 例（JDK21）；go vet+test 3 包 ok；report-system 233 例（JDK11）；backend-common 44 例 + VulnOpsApiClient 4 例（JDK8）；子前端 tsc 绿 | finding-registry-v1 / ai-audit-v1 api.md 错误章节待补 |
+| 2026-09-10 | 1d1eb11 | TODO-017 | ErrorCode Phase 3：worker-v1 错误契约（schema+9 fixtures+api.md）+ 平台枚举 3 新码 + 四 HTTP worker 失败体收敛（ai-audit 404→409）+ php 退出码登记 + report-system 适配层（ApiErrorCode/advice/X-Trace-Id/Controller 收编）+ VulnOpsApiClient 解析同步 + 文档交叉引用 | java-worker 138 / verifier 33 / ai-audit 14 例（JDK21）；go vet+test 3 包 ok；report-system 233 例（JDK11）；backend-common 44 例 + VulnOpsApiClient 4 例（JDK8）；子前端 tsc 绿 | finding-registry-v1 / ai-audit-v1 api.md 错误章节待补 |
 ```
 
 提交要求：
