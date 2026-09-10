@@ -90,11 +90,25 @@ public class VulnOpsApiClient {
         return response.getBody();
     }
 
+    /**
+     * 解析 report-system（vuln-ops）失败体文案：TODO-017 起子系统输出标准失败体
+     * {@code {success:false, errorCode, message, retryable, requestId}}，
+     * 按 message → 旧 {error} 方言（一个兼容周期）→ statusText 顺序取值。
+     */
     public String extractErrorMessage(HttpStatusCodeException ex) {
         try {
             JsonNode node = objectMapper.readTree(ex.getResponseBodyAsString());
-            if (node.has("error")) {
-                return node.get("error").asText();
+            String message = node.path("message").asText("");
+            if (!message.isEmpty()) {
+                return message;
+            }
+            String legacy = node.path("error").asText("");
+            if (!legacy.isEmpty()) {
+                return legacy;
+            }
+            String errorCode = node.path("errorCode").asText("");
+            if (!errorCode.isEmpty()) {
+                return errorCode;
             }
         } catch (Exception ignored) {
             // fall through

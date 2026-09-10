@@ -248,15 +248,24 @@
 
 ### TODO-017 ErrorCode Phase 3 下沉 workers / report-system
 
-- 状态：`[ ]`
-- 负责人：待认领
+- 状态：`[x]`
+- 负责人：ZCode（本轮交付）
 - 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.5；`AICodeaudit/docs/api/errors-and-conventions.md`；TODO-013
 - 目标：将统一失败体与 ErrorCode 扩展到 analysis workers、ai-audit-worker、code-audit-report-system，避免双轨错误协议。
 - 验收标准：
-  - [ ] workers 对外错误码与 `ErrorCode` / 契约文档对齐（至少高频失败路径）
-  - [ ] report-system 主 API 失败体字段与平台约定一致或有明确适配层
-  - [ ] 契约/对拍或单元测试覆盖新增码表
-  - [ ] 文档交叉引用更新
+  - [x] workers 对外错误码与 `ErrorCode` / 契约文档对齐（至少高频失败路径）
+  - [x] report-system 主 API 失败体字段与平台约定一致或有明确适配层
+  - [x] 契约/对拍或单元测试覆盖新增码表
+  - [x] 文档交叉引用更新
+- 交付内容（2026-09-10）：
+  - **契约先行**：`contracts/worker-v1/schema/error.schema.json`（9 码 enum + 四必填字段）+ `fixtures/error-*.json`（每码一个 golden，retryable 语义跨语言以此为准）+ api.md「错误响应」章节（码表 + 各实现对拍钉死手段 + PHP CLI 退出码附录 0/1/2）+ README 约束登记。
+  - **平台枚举同步**：`ErrorCode` 新增 `METHOD_NOT_ALLOWED`(405) / `WORKER_RESULT_NOT_READY`(409) / `WORKER_RESULT_EXPIRED`(410)；`ErrorCodeTest` 新增 worker 契约断言；码表文档补 WORKER 区。
+  - **四个 HTTP worker 收敛**（各自独立 Maven/Go 工程，无法依赖 backend-common，采用本地镜像实现 + 契约对拍钉死，杜绝第二套语义）：java-analysis-worker / security-agent-verifier / ai-audit-worker 各新增 `common` 包（`WorkerErrorCode` 镜像枚举 + `WorkerErrorResponses` 工厂 + `WorkerHttpException` + `WorkerErrorResponseHandler` advice），401 拦截器 `{"error":...}` 方言退役；result 未就绪统一 `WORKER_RESULT_NOT_READY` 409（ai-audit-worker 由 404 对齐）；队列满 `SCAN_RESOURCE_BUSY` 409 retryable（原 500/IllegalStateException）；go-analysis-worker `writeError` 单点改标准体 + 队列满/重复 run 拆分 `SCAN_RESOURCE_BUSY`/`CONFLICT`；run 内分析失败仍以状态终态带内表达（契约明示不走 HTTP 错误体）。
+  - **report-system 适配层**：`ApiErrorCode`（wire 与平台同名同语义）+ `ApiErrorResponse` 六字段工厂；`GlobalExceptionHandler` 全量改标准体（校验 details、500 固定文案不透异常原文）；`RequestLoggingFilter` 建立 `X-Trace-Id`（MDC requestId，兼容读 X-Request-Id）链路；收编 Auth/Vulnerability/Role/File(JSON 端点)/SastIntegration Controller 手写体与 `SastIntegrationAuthFilter` sendError 纯文本；二进制端点空 body 为有意保留（文档注明）；子前端 `api.ts` 透传 `errorCode`/`retryable`。
+  - **调用方同步**：AICodeaudit `VulnOpsApiClient.extractErrorMessage` 解析顺序改 message → 旧 error 方言 → errorCode（新增 4 例单测钉死）。
+  - **测试**：三 Java worker 契约对拍测试（schema enum 双向集合 + fixtures retryable + 字段集）×3 + HTTP 级错误路径测试 ×3；go `error_contract_test.go`（schema 对拍 + fixtures + 401/404/409×2/410 实链路断言）；report-system `GlobalExceptionHandlerTest`(7) / `RequestLoggingFilterTest`(4) / `SastIntegrationAuthFilterTest` 标准体断言 + `AuthControllerTest` 更新。
+- 验证结果：java-analysis-worker 138 例 / security-agent-verifier 33 例 / ai-audit-worker 14 例（均 JDK21 全绿）；go-analysis-worker `go vet` + `go test ./...` 3 包 ok；report-system 233 例 0 失败（JDK11）；backend-common 44 例（JDK8）；`VulnOpsApiClientErrorMessageTest` 4/4（JDK8）；子前端 `tsc -b` 通过。
+- 已知边界（文档已注明）：worker 契约 `requestId` 为失败出口现生成（无全链路 trace 基建）；`finding-registry-v1` / `ai-audit-v1` api.md 错误章节待补（值域引用平台码表子集，另立小任务）；report-system Security 过滤链早期 401/403 仍为容器默认形态。
 
 ### TODO-018 产品边角清理（Neo4jBrowser / AI 助手菜单 / 测试接口）
 
@@ -313,6 +322,7 @@
 | 2026-09-09 | 待提交 | TODO-013 | 统一异常文档先行：errors-and-conventions 失败契约 + ErrorCode 首批码表；API README / skill-engine §7.8 交叉引用 | 文档审阅；未改代码 | Phase 0 落地 ErrorCode 枚举与 GlobalExceptionHandler |
 | 2026-09-09 | 待提交 | TODO-013 | Phase 0：ErrorCode/AppException/ErrorResponses + GlobalExceptionHandler；收编 SharedModelConfig/AiMem/HitDefectAuditIssueCode；Skill/SSE/前端 ApiError | common 9 例 + backend 相关 32 例绿（JDK8） | Phase 1 高频 Controller/Filter |
 | 2026-09-09 | 待提交 | TODO-013 | Phase 1–2：Filter/Controller/任务 errorCode/SSE/前端；删过渡 error；RequestMdcFilter 退役；ErrorResultMaps；RAG/Batch SSE 对齐 | backend compile + 相关单测绿（JDK8） | Phase 3 contracts/workers（另立项） |
+| 2026-09-10 | 待提交 | TODO-017 | ErrorCode Phase 3：worker-v1 错误契约（schema+9 fixtures+api.md）+ 平台枚举 3 新码 + 四 HTTP worker 失败体收敛（ai-audit 404→409）+ php 退出码登记 + report-system 适配层（ApiErrorCode/advice/X-Trace-Id/Controller 收编）+ VulnOpsApiClient 解析同步 + 文档交叉引用 | java-worker 138 / verifier 33 / ai-audit 14 例（JDK21）；go vet+test 3 包 ok；report-system 233 例（JDK11）；backend-common 44 例 + VulnOpsApiClient 4 例（JDK8）；子前端 tsc 绿 | finding-registry-v1 / ai-audit-v1 api.md 错误章节待补 |
 ```
 
 提交要求：

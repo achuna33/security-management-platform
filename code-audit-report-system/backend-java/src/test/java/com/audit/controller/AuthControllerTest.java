@@ -20,6 +20,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -54,7 +56,14 @@ class AuthControllerTest {
         ResponseEntity<?> response = invokeChangePassword(user, request);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
-        assertEquals("新密码命中弱口令字典，请重新修改", response.getBody());
+        // TODO-017：失败体升级为平台标准六字段
+        assertTrue(response.getBody() instanceof java.util.Map, "失败体应为标准 JSON 对象");
+        java.util.Map<?, ?> body = (java.util.Map<?, ?>) response.getBody();
+        assertEquals(Boolean.FALSE, body.get("success"));
+        assertEquals("VALIDATION_FAILED", body.get("errorCode"));
+        assertEquals("新密码命中弱口令字典，请重新修改", body.get("message"));
+        assertEquals(Boolean.FALSE, body.get("retryable"));
+        assertNotNull(body.get("requestId"));
         verify(userService, never()).save(user);
     }
 

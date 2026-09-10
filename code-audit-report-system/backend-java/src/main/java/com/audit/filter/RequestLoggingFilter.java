@@ -1,7 +1,9 @@
 package com.audit.filter;
 
+import com.audit.exception.ApiErrorResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
 import javax.servlet.*;
@@ -43,9 +45,9 @@ public class RequestLoggingFilter implements Filter {
         HttpServletRequest httpRequest = (HttpServletRequest) request;
         HttpServletResponse httpResponse = (HttpServletResponse) response;
 
-        // 生成请求ID
-        String requestId = UUID.randomUUID().toString();
-        
+        // 生成/透传请求ID（TODO-017：优先复用上游 X-Trace-Id，与主平台 TraceIdFilterConfig 口径一致）
+        String requestId = resolveRequestId(httpRequest, httpResponse);
+
         // 记录请求开始时间
         long startTime = System.currentTimeMillis();
 
@@ -62,7 +64,36 @@ public class RequestLoggingFilter implements Filter {
 
             // 记录响应信息
             logResponse(httpResponse, requestId, executionTime);
+            MDC.remove(ApiErrorResponse.MDC_REQUEST_ID);
         }
+    }
+
+    /**
+     * 解析请求 ID 并写入 MDC / 响应头：advice（GlobalExceptionHandler）与日志共享同一 id。
+     * 兼容读取废弃头 X-Request-Id（与主平台一个版本周期的口径一致）。
+     */
+    private String resolveRequestId(HttpServletRequest request, HttpServletResponse response) {
+        String requestId = trimToNull(request.getHeader(ApiErrorResponse.TRACE_HEADER));
+        if (requestId == null) {
+            requestId = trimToNull(request.getHeader("X-Request-Id"));
+        }
+        if (requestId == null) {
+            requestId = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        } else {
+            requestId = sanitizeForLog(requestId);
+        }
+        MDC.put(ApiErrorResponse.MDC_REQUEST_ID, requestId);
+        request.setAttribute(ApiErrorResponse.MDC_REQUEST_ID, requestId);
+        response.setHeader(ApiErrorResponse.TRACE_HEADER, requestId);
+        return requestId;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private void logRequest(HttpServletRequest request, String requestId) {

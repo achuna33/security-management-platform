@@ -1,10 +1,9 @@
 package com.codeaudit.verifier.config;
 
+import com.codeaudit.verifier.common.WorkerErrorCode;
+import com.codeaudit.verifier.common.WorkerErrorResponses;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
-import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,7 +20,7 @@ public class WorkerAuthInterceptor implements HandlerInterceptor {
     private String adminToken;
 
     /** 空 token = 全部端点（含 /status 能力探测）无鉴权放行——启动即告警（本方案 S3-6 / V7） */
-    @PostConstruct
+    @jakarta.annotation.PostConstruct
     void warnWhenTokenBlank() {
         if (!StringUtils.hasText(adminToken)) {
             log.warn("security-agent-verifier.admin-token 为空：/worker/v1/** 全部端点当前无鉴权放行，"
@@ -40,9 +39,7 @@ public class WorkerAuthInterceptor implements HandlerInterceptor {
         if (adminToken.equals(token)) {
             return true;
         }
-        response.setStatus(HttpStatus.UNAUTHORIZED.value());
-        response.setContentType("application/json;charset=UTF-8");
-        response.getWriter().write("{\"error\":\"unauthorized\"}");
+        WorkerErrorResponses.write(response, WorkerErrorCode.UNAUTHORIZED, "unauthorized");
         return false;
     }
 }

@@ -69,8 +69,9 @@ public class VerificationController {
     public VerifyResult result(@PathVariable String runId) {
         VerifyResult result = runStore.result(runId);
         if (result == null) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.CONFLICT, "verification run not completed");
+            throw new com.codeaudit.verifier.common.WorkerHttpException(
+                    com.codeaudit.verifier.common.WorkerErrorCode.WORKER_RESULT_NOT_READY,
+                    "verification run not completed");
         }
         return result;
     }

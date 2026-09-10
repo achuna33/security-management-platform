@@ -45,6 +45,23 @@ class ErrorCodeTest {
         assertTrue(ErrorCode.isRetryableHttpStatus(429));
         assertFalse(ErrorCode.isRetryableHttpStatus(400));
     }
+
+    @Test
+    void workerCodesMatchWorkerV1Contract() {
+        // worker-v1 错误契约（contracts/worker-v1/schema/error.schema.json）的平台侧真源同步
+        assertEquals(405, ErrorCode.METHOD_NOT_ALLOWED.getHttpStatus());
+        assertFalse(ErrorCode.METHOD_NOT_ALLOWED.isRetryable());
+        assertEquals("WORKER_RESULT_NOT_READY", ErrorCode.WORKER_RESULT_NOT_READY.getCode());
+        assertEquals(409, ErrorCode.WORKER_RESULT_NOT_READY.getHttpStatus());
+        assertFalse(ErrorCode.WORKER_RESULT_NOT_READY.isRetryable());
+        assertEquals("WORKER_RESULT_EXPIRED", ErrorCode.WORKER_RESULT_EXPIRED.getCode());
+        assertEquals(410, ErrorCode.WORKER_RESULT_EXPIRED.getHttpStatus());
+        assertFalse(ErrorCode.WORKER_RESULT_EXPIRED.isRetryable());
+        // worker 子集复用既有 COMMON / SCAN 码（wire 不变）
+        assertEquals(ErrorCode.UNAUTHORIZED, ErrorCode.fromCode("UNAUTHORIZED"));
+        assertEquals(ErrorCode.SCAN_RESOURCE_BUSY, ErrorCode.fromCode("SCAN_RESOURCE_BUSY"));
+        assertTrue(ErrorCode.SCAN_RESOURCE_BUSY.isRetryable());
+    }
 }
 
 class MessageSanitizerTest {

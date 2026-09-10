@@ -25,6 +25,7 @@ public enum ErrorCode {
     PAYLOAD_TOO_LARGE(413, false, "上传文件过大"),
     UNSUPPORTED_MEDIA_TYPE(415, false, "请求格式不支持"),
     RATE_LIMITED(429, true, "请求过于频繁，请稍后重试"),
+    METHOD_NOT_ALLOWED(405, false, "HTTP 方法不支持"),
     INTERNAL_ERROR(500, false, "服务器内部错误"),
     BAD_GATEWAY(502, true, "上游服务调用失败"),
     SERVICE_UNAVAILABLE(503, true, "依赖服务暂不可用，请稍后重试"),
@@ -39,6 +40,10 @@ public enum ErrorCode {
     SCAN_MEMORY_LIMIT_EXCEEDED(500, false, "扫描超出内存限制"),
     FILE_INTEGRITY_MISMATCH(400, false, "制品完整性校验失败"),
     UPLOAD_FAILED(500, false, "文件上传失败"),
+
+    // ---- WORKER（worker-v1 错误契约；wire 与 contracts/worker-v1/schema/error.schema.json 一致）----
+    WORKER_RESULT_NOT_READY(409, false, "分析结果尚未就绪"),
+    WORKER_RESULT_EXPIRED(410, false, "分析结果已过期并被清理"),
 
     // ---- SKILL ----
     ENGINE_NOT_CONFIGURED(400, false, "技能引擎未就绪，请先完成模型配置"),

@@ -1,5 +1,7 @@
 package com.audit.integration.sast;
 
+import com.audit.exception.ApiErrorCode;
+import com.audit.exception.ApiErrorResponse;
 import com.audit.integration.sast.dto.SastSystemListItemDto;
 import com.audit.integration.sast.dto.SastSystemUpsertRequestDto;
 import com.audit.integration.sast.dto.SastSystemUpsertResponseDto;
@@ -11,9 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/integrations/sast")
@@ -37,7 +37,8 @@ public class SastIntegrationController {
     public ResponseEntity<?> getBySastSystemId(@PathVariable Long sastSystemId) {
         return sastSystemSyncService.findBySastSystemId(sastSystemId)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .orElse(ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(ApiErrorResponse.of(ApiErrorCode.NOT_FOUND, "SAST system not found: " + sastSystemId)));
     }
 
     @PostMapping("/systems/upsert")
@@ -48,7 +49,8 @@ public class SastIntegrationController {
             return new ResponseEntity<>(result, status);
         } catch (IllegalArgumentException e) {
             logger.warn("SAST system upsert rejected: {}", e.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.VALIDATION_FAILED, e.getMessage()));
         }
     }
 
@@ -58,13 +60,8 @@ public class SastIntegrationController {
             return ResponseEntity.ok(sastVulnerabilitySyncService.upsertBatch(request));
         } catch (IllegalArgumentException e) {
             logger.warn("SAST vulnerability batch upsert rejected: {}", e.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.VALIDATION_FAILED, e.getMessage()));
         }
-    }
-
-    private Map<String, Object> errorBody(String message) {
-        Map<String, Object> body = new HashMap<>();
-        body.put("error", message);
-        return body;
     }
 }

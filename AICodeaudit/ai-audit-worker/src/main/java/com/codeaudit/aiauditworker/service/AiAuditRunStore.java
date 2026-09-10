@@ -82,7 +82,9 @@ public class AiAuditRunStore {
         } catch (org.springframework.core.task.TaskRejectedException rejected) {
             cancellationFlags.remove(runId);
             statuses.remove(runId);
-            throw new IllegalStateException("ai-audit worker 队列已满，任务被拒绝: " + runId, rejected);
+            throw new com.codeaudit.aiauditworker.common.WorkerHttpException(
+                    com.codeaudit.aiauditworker.common.WorkerErrorCode.SCAN_RESOURCE_BUSY,
+                    "ai-audit worker queue full: " + runId);
         }
         return new AiAuditRunHandle(runId, "QUEUED");
     }

@@ -46,9 +46,13 @@ class AiAuditRunStoreTest {
         store.submit(new AiAuditRunRequest("run-queued", 7L, tempDir.toString(),
                 "/bin/echo", Arrays.asList("x"), null, 30));
 
-        assertThrows(IllegalStateException.class, () ->
-                store.submit(new AiAuditRunRequest("run-reject", 7L, tempDir.toString(),
-                        "/bin/echo", Arrays.asList("x"), null, 30)));
+        com.codeaudit.aiauditworker.common.WorkerHttpException rejected = assertThrows(
+                com.codeaudit.aiauditworker.common.WorkerHttpException.class, () ->
+                        store.submit(new AiAuditRunRequest("run-reject", 7L, tempDir.toString(),
+                                "/bin/echo", Arrays.asList("x"), null, 30)));
+        // worker-v1 错误契约：队列满 = SCAN_RESOURCE_BUSY（409，retryable）
+        assertEquals(com.codeaudit.aiauditworker.common.WorkerErrorCode.SCAN_RESOURCE_BUSY,
+                rejected.getCode());
         store.cancel("run-occupy");
         store.cancel("run-queued");
     }

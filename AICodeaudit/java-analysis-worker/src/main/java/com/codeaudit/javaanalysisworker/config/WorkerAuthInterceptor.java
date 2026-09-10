@@ -1,7 +1,8 @@
 package com.codeaudit.javaanalysisworker.config;
 
+import com.codeaudit.javaanalysisworker.common.WorkerErrorCode;
+import com.codeaudit.javaanalysisworker.common.WorkerErrorResponses;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -24,9 +25,7 @@ public class WorkerAuthInterceptor implements HandlerInterceptor {
         if (adminToken.equals(token)) {
             return true;
         }
-        response.setStatus(HttpStatus.UNAUTHORIZED.value());
-        response.setContentType("application/json;charset=UTF-8");
-        response.getWriter().write("{\"error\":\"unauthorized\"}");
+        WorkerErrorResponses.write(response, WorkerErrorCode.UNAUTHORIZED, "unauthorized");
         return false;
     }
 }

@@ -6,9 +6,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
-import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -23,10 +23,16 @@ import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import javax.servlet.http.HttpServletRequest;
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
+/**
+ * 统一异常处理（TODO-017 对齐主平台失败契约）：
+ * 失败体统一为 {@code {success:false, errorCode, message, retryable, requestId, details}}，
+ * errorCode 取 {@link ApiErrorCode}（wire 与主平台 ErrorCode 一致）。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -36,94 +42,117 @@ public class GlobalExceptionHandler {
     private OperationAuditLogService operationAuditLogService;
 
     @ExceptionHandler(AccessDeniedException.class)
-    public ResponseEntity<Map<String, String>> handleAccessDenied(
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(
             AccessDeniedException ex,
             HttpServletRequest request) {
-        String message = toUserMessage(ex.getMessage(), "无权访问该资源");
+        String message = toUserMessage(ex.getMessage(), ApiErrorCode.FORBIDDEN.getDefaultMessage());
         recordAccessDenied(ex, request, message);
-        return errorResponse(message, HttpStatus.FORBIDDEN);
+        return errorResponse(ApiErrorCode.FORBIDDEN, message);
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)
-    public ResponseEntity<Map<String, String>> handleNotFound(ResourceNotFoundException ex) {
-        return errorResponse(toUserMessage(ex.getMessage(), "资源不存在"), HttpStatus.NOT_FOUND);
+    public ResponseEntity<Map<String, Object>> handleNotFound(ResourceNotFoundException ex) {
+        return errorResponse(ApiErrorCode.NOT_FOUND,
+                toUserMessage(ex.getMessage(), ApiErrorCode.NOT_FOUND.getDefaultMessage()));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, String>> handleBadRequest(IllegalArgumentException ex) {
-        return errorResponse(toUserMessage(ex.getMessage(), "请求参数不正确"), HttpStatus.BAD_REQUEST);
+    public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException ex) {
+        return errorResponse(ApiErrorCode.BAD_REQUEST,
+                toUserMessage(ex.getMessage(), ApiErrorCode.BAD_REQUEST.getDefaultMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Map<String, String>> handleValidation(MethodArgumentNotValidException ex) {
+    public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex) {
+        List<Map<String, String>> details = new ArrayList<>();
+        ex.getBindingResult().getFieldErrors().forEach(err -> {
+            Map<String, String> item = new LinkedHashMap<>();
+            item.put("field", err.getField());
+            item.put("message", err.getDefaultMessage());
+            details.add(item);
+        });
         String message = ex.getBindingResult().getFieldErrors().stream()
                 .map(err -> err.getField() + ": " + err.getDefaultMessage())
-                .collect(Collectors.joining("; "));
-        return errorResponse(message, HttpStatus.BAD_REQUEST);
+                .reduce((left, right) -> left + "; " + right)
+                .orElse(ApiErrorCode.VALIDATION_FAILED.getDefaultMessage());
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED, message, details);
     }
 
     @ExceptionHandler(MultipartException.class)
-    public ResponseEntity<Map<String, String>> handleMultipart(MultipartException ex) {
+    public ResponseEntity<Map<String, Object>> handleMultipart(MultipartException ex) {
         logger.warn("Multipart request error: {}", ex.getMessage());
-        return errorResponse("请使用页面上传文件，或以 multipart/form-data 格式提交导入文件", HttpStatus.BAD_REQUEST);
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED,
+                "请使用页面上传文件，或以 multipart/form-data 格式提交导入文件");
     }
 
     @ExceptionHandler(MissingServletRequestPartException.class)
-    public ResponseEntity<Map<String, String>> handleMissingPart(MissingServletRequestPartException ex) {
-        return errorResponse("请选择要上传的文件，缺少表单字段：" + ex.getRequestPartName(), HttpStatus.BAD_REQUEST);
+    public ResponseEntity<Map<String, Object>> handleMissingPart(MissingServletRequestPartException ex) {
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED,
+                "请选择要上传的文件，缺少表单字段：" + ex.getRequestPartName());
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
-    public ResponseEntity<Map<String, String>> handleMissingParam(MissingServletRequestParameterException ex) {
-        return errorResponse("缺少必填参数：" + ex.getParameterName(), HttpStatus.BAD_REQUEST);
+    public ResponseEntity<Map<String, Object>> handleMissingParam(MissingServletRequestParameterException ex) {
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED,
+                "缺少必填参数：" + ex.getParameterName());
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<Map<String, String>> handleUnreadableBody(HttpMessageNotReadableException ex) {
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(HttpMessageNotReadableException ex) {
         logger.warn("Request body parse error: {}", ex.getMessage());
-        return errorResponse("请求内容格式不正确，请检查导入模板或参数", HttpStatus.BAD_REQUEST);
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED,
+                "请求内容格式不正确，请检查导入模板或参数");
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<Map<String, String>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
-        return errorResponse("参数格式不正确：" + ex.getName(), HttpStatus.BAD_REQUEST);
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return errorResponse(ApiErrorCode.VALIDATION_FAILED,
+                "参数格式不正确：" + ex.getName());
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
-    public ResponseEntity<Map<String, String>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
-        return errorResponse("请求格式不支持，请检查 Content-Type 是否正确", HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+    public ResponseEntity<Map<String, Object>> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException ex) {
+        return errorResponse(ApiErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                "请求格式不支持，请检查 Content-Type 是否正确");
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
-    public ResponseEntity<Map<String, String>> handleUploadTooLarge(MaxUploadSizeExceededException ex) {
-        return errorResponse("上传文件过大，请压缩后重试", HttpStatus.PAYLOAD_TOO_LARGE);
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException ex) {
+        return errorResponse(ApiErrorCode.PAYLOAD_TOO_LARGE,
+                "上传文件过大，请压缩后重试");
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<Map<String, String>> handleDataIntegrity(DataIntegrityViolationException ex) {
+    public ResponseEntity<Map<String, Object>> handleDataIntegrity(DataIntegrityViolationException ex) {
         logger.warn("Data integrity violation: {}", ex.getMostSpecificCause().getMessage());
-        return errorResponse("数据冲突，请刷新后重试", HttpStatus.CONFLICT);
+        return errorResponse(ApiErrorCode.CONFLICT, "数据冲突，请刷新后重试");
     }
 
     @ExceptionHandler({
             VulnerabilityConflictException.class,
             ObjectOptimisticLockingFailureException.class
     })
-    public ResponseEntity<Map<String, String>> handleOptimisticLock(Exception ex) {
+    public ResponseEntity<Map<String, Object>> handleOptimisticLock(Exception ex) {
         logger.warn("Optimistic locking conflict: {}", ex.getMessage());
-        return errorResponse("漏洞已被其他用户更新，请刷新后重试", HttpStatus.CONFLICT);
+        return errorResponse(ApiErrorCode.CONFLICT, "漏洞已被其他用户更新，请刷新后重试");
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, String>> handleGeneral(Exception ex) {
+    public ResponseEntity<Map<String, Object>> handleGeneral(Exception ex) {
         logger.error("Unhandled exception", ex);
-        return errorResponse("服务器处理失败，请稍后重试或联系管理员", HttpStatus.INTERNAL_SERVER_ERROR);
+        return errorResponse(ApiErrorCode.INTERNAL_ERROR,
+                "服务器处理失败，请稍后重试或联系管理员");
     }
 
-    private ResponseEntity<Map<String, String>> errorResponse(String message, HttpStatus status) {
-        Map<String, String> body = new HashMap<>();
-        body.put("message", message);
-        return new ResponseEntity<>(body, status);
+    private ResponseEntity<Map<String, Object>> errorResponse(ApiErrorCode code, String message) {
+        return ResponseEntity.status(HttpStatus.valueOf(code.getHttpStatus()))
+                .body(ApiErrorResponse.of(code, message));
+    }
+
+    private ResponseEntity<Map<String, Object>> errorResponse(ApiErrorCode code, String message,
+                                                               Object details) {
+        return ResponseEntity.status(HttpStatus.valueOf(code.getHttpStatus()))
+                .body(ApiErrorResponse.of(code, message, details));
     }
 
     private String toUserMessage(String message, String fallback) {

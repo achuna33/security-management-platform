@@ -1,5 +1,7 @@
 package com.audit.controller;
 
+import com.audit.exception.ApiErrorCode;
+import com.audit.exception.ApiErrorResponse;
 import com.audit.model.File;
 import com.audit.service.FileService;
 import org.springframework.beans.factory.annotation.Value;
@@ -115,7 +117,7 @@ public class FileController {
 
     // 删除文件
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteFile(@PathVariable Long id) {
+    public ResponseEntity<?> deleteFile(@PathVariable Long id) {
         logger.info("Deleting file with ID: {}", id);
 
         try {
@@ -123,13 +125,13 @@ public class FileController {
             File file = fileService.getFileById(id);
             if (file == null) {
                 logger.error("File not found with ID: {}", id);
-                return new ResponseEntity<>(HttpStatus.NOT_FOUND);
+                return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiErrorResponse.of(ApiErrorCode.NOT_FOUND, null));
             }
 
             User user = SecurityUtils.getCurrentUser();
             if (!file.getUser().getId().equals(user.getId())) {
                 logger.error("User {} does not have access to file {}", user.getUsername(), id);
-                return new ResponseEntity<>(HttpStatus.FORBIDDEN);
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(ApiErrorCode.FORBIDDEN, null));
             }
 
             // 删除文件
@@ -138,7 +140,7 @@ public class FileController {
             return new ResponseEntity<>(HttpStatus.NO_CONTENT);
         } catch (IOException e) {
             logger.error("Error deleting file: {}", e.getMessage());
-            return new ResponseEntity<>(HttpStatus.INTERNAL_SERVER_ERROR);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiErrorResponse.of(ApiErrorCode.INTERNAL_ERROR, null));
         }
     }
 
@@ -154,15 +156,15 @@ public class FileController {
 
         if (file.isEmpty()) {
             logger.error("Uploaded file is empty");
-            return new ResponseEntity<>(HttpStatus.BAD_REQUEST);
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(ApiErrorCode.VALIDATION_FAILED, null));
         }
         if (file.getSize() > maxImageSizeBytes) {
             logger.warn("Uploaded image exceeds size limit: {} bytes", file.getSize());
-            return new ResponseEntity<>(HttpStatus.PAYLOAD_TOO_LARGE);
+            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(ApiErrorResponse.of(ApiErrorCode.PAYLOAD_TOO_LARGE, null));
         }
         if (file.getContentType() != null && !ALLOWED_CONTENT_TYPES.contains(file.getContentType())) {
             logger.warn("Rejected image content type: {}", file.getContentType());
-            return new ResponseEntity<>(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+            return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).body(ApiErrorResponse.of(ApiErrorCode.UNSUPPORTED_MEDIA_TYPE, null));
         }
 
         try {
@@ -179,7 +181,7 @@ public class FileController {
 
             Path filePath = uploadDir.resolve(uuidFilename).normalize();
             if (!filePath.startsWith(uploadDir)) {
-                return new ResponseEntity<>(HttpStatus.BAD_REQUEST);
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(ApiErrorCode.VALIDATION_FAILED, null));
             }
             Files.write(filePath, imageContent, StandardOpenOption.CREATE_NEW);
             logger.info("Image saved to: {}", filePath);
@@ -200,10 +202,10 @@ public class FileController {
             return new ResponseEntity<>(result, HttpStatus.OK);
         } catch (IllegalArgumentException e) {
             logger.warn("Rejected uploaded image: {}", e.getMessage());
-            return new ResponseEntity<>(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+            return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).body(ApiErrorResponse.of(ApiErrorCode.UNSUPPORTED_MEDIA_TYPE, null));
         } catch (IOException e) {
             logger.error("Error uploading image: {}", e.getMessage());
-            return new ResponseEntity<>(HttpStatus.INTERNAL_SERVER_ERROR);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiErrorResponse.of(ApiErrorCode.INTERNAL_ERROR, null));
         }
     }
 

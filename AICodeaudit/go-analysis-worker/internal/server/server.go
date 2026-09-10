@@ -195,7 +195,7 @@ func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
 
 func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
 	if !s.authorized(request) {
-		writeError(writer, http.StatusUnauthorized, "unauthorized")
+		writeError(writer, errCodeUnauthorized, "unauthorized")
 		return
 	}
 	if request.Method != http.MethodPost {
@@ -207,13 +207,13 @@ func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
 	decoder.DisallowUnknownFields()
 	var input model.AnalysisRequest
 	if err := decoder.Decode(&input); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid analysis request: "+err.Error())
+		writeError(writer, errCodeValidationFailed, "invalid analysis request: "+err.Error())
 		return
 	}
 	// GO-001：artifactPath 与 inlineTextArtifacts 至少其一即可提交；
 	// 仅内联样例（规则试跑）不再被 HTTP 层拒绝，Analyze 侧负责校验两者皆空的情况。
 	if strings.TrimSpace(input.ArtifactPath) == "" && !hasInlineArtifacts(input.AnalyzerOptions) {
-		writeError(writer, http.StatusBadRequest, "artifactPath is required")
+		writeError(writer, errCodeValidationFailed, "artifactPath is required")
 		return
 	}
 	if strings.TrimSpace(input.AnalysisRunID) == "" {
@@ -223,7 +223,14 @@ func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
 	input.Language = defaultString(input.Language, "go")
 	handle, err := s.submit(input)
 	if err != nil {
-		writeError(writer, http.StatusConflict, err.Error())
+		switch {
+		case errors.Is(err, errQueueFull):
+			writeError(writer, errCodeResourceBusy, err.Error())
+		case errors.Is(err, errRunExists):
+			writeError(writer, errCodeConflict, err.Error())
+		default:
+			writeError(writer, errCodeInternal, "analysis submit failed")
+		}
 		return
 	}
 	writeJSON(writer, http.StatusAccepted, handle)
@@ -231,13 +238,13 @@ func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
 
 func (s *Server) handleRun(writer http.ResponseWriter, request *http.Request) {
 	if !s.authorized(request) {
-		writeError(writer, http.StatusUnauthorized, "unauthorized")
+		writeError(writer, errCodeUnauthorized, "unauthorized")
 		return
 	}
 	remaining := strings.TrimPrefix(request.URL.Path, runsPath+"/")
 	parts := strings.Split(strings.Trim(remaining, "/"), "/")
 	if len(parts) == 0 || parts[0] == "" {
-		writeError(writer, http.StatusNotFound, "analysis run not found")
+		writeError(writer, errCodeNotFound, "analysis run not found")
 		return
 	}
 	runID := parts[0]
@@ -256,15 +263,21 @@ func (s *Server) handleRun(writer http.ResponseWriter, request *http.Request) {
 	methodNotAllowed(writer)
 }
 
+// 提交失败的两类确定性原因（handleRuns 映射为 worker-v1 错误码）。
+var (
+	errRunExists = errors.New("analysisRunId already exists")
+	errQueueFull = errors.New("worker queue is full")
+)
+
 func (s *Server) submit(request model.AnalysisRequest) (model.AnalysisHandle, error) {
 	s.mu.Lock()
 	if _, exists := s.runs[request.AnalysisRunID]; exists {
 		s.mu.Unlock()
-		return model.AnalysisHandle{}, errors.New("analysisRunId already exists")
+		return model.AnalysisHandle{}, errRunExists
 	}
 	if s.pendingCountLocked() >= cap(s.slots)+s.queueCap {
 		s.mu.Unlock()
-		return model.AnalysisHandle{}, errors.New("worker queue is full")
+		return model.AnalysisHandle{}, errQueueFull
 	}
 	now := time.Now().UTC()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -347,7 +360,7 @@ func (s *Server) result(writer http.ResponseWriter, runID string) {
 	}
 	if current.status.State != model.StateCompleted || current.result == nil {
 		state := current.status.State
-		writeError(writer, http.StatusConflict, "analysis result is not available; state="+string(state))
+		writeError(writer, errCodeResultNotReady, "analysis result is not available; state="+string(state))
 		return
 	}
 	result := current.result
@@ -357,10 +370,11 @@ func (s *Server) result(writer http.ResponseWriter, runID string) {
 // writeMissingRun 区分"任务不存在"（404）与"任务已按 TTL 清理"（410，GO-017）。
 func (s *Server) writeMissingRun(writer http.ResponseWriter, runID string) {
 	if at, expired := s.expiredAt(runID); expired {
-		writeError(writer, http.StatusGone, "analysis run expired and was cleaned up at "+at.UTC().Format(time.RFC3339))
+		writeError(writer, errCodeResultExpired,
+			"analysis run expired and was cleaned up at "+at.UTC().Format(time.RFC3339))
 		return
 	}
-	writeError(writer, http.StatusNotFound, "analysis run not found")
+	writeError(writer, errCodeNotFound, "analysis run not found")
 }
 
 // hasInlineArtifacts 判断 analyzerOptions 是否携带非空 inlineTextArtifacts。
@@ -374,7 +388,7 @@ func (s *Server) cancel(writer http.ResponseWriter, runID string) {
 	current := s.runs[runID]
 	if current == nil {
 		s.mu.Unlock()
-		writeError(writer, http.StatusNotFound, "analysis run not found")
+		writeError(writer, errCodeNotFound, "analysis run not found")
 		return
 	}
 	if current.cancel != nil {
@@ -454,12 +468,8 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(writer).Encode(value)
 }
 
-func writeError(writer http.ResponseWriter, status int, message string) {
-	writeJSON(writer, status, map[string]string{"error": message})
-}
-
 func methodNotAllowed(writer http.ResponseWriter) {
-	writeError(writer, http.StatusMethodNotAllowed, "method not allowed")
+	writeError(writer, errCodeMethodNotAllowed, "method not allowed")
 }
 
 func defaultString(value, fallback string) string {

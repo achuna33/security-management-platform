@@ -1,11 +1,12 @@
 # 通用约定与错误处理
 
-> 状态：**Phase 0–2 已落地**（`ErrorCode` / `AppException` / `ErrorResponses` + `GlobalExceptionHandler` + Filter/Controller/任务/SSE/前端收敛；过渡字段 `error` 已删；`RequestMdcFilter` 已退役）。Phase 3（contracts / workers / report-system）非本期。  
+> 状态：**Phase 0–3 已落地**（`ErrorCode` / `AppException` / `ErrorResponses` + `GlobalExceptionHandler` + Filter/Controller/任务/SSE/前端收敛；Phase 3 于 2026-09-10 下沉 workers / report-system，见文末「Phase 3 落地摘要」）。  
 > 错误码真源：`com.codeaudit.common.error.ErrorCode`（[`backend-common`](../../backend-common)）。  
-> 与技能引擎 §7.8 对齐：[`skill-engine-model-config-design.md`](../skill-engine-model-config-design.md) §7.6–7.8。
+> 与技能引擎 §7.8 对齐：[`skill-engine-model-config-design.md`](../skill-engine-model-config-design.md) §7.6–7.8。  
 >
 > **Phase 0 落地摘要（2026-09-09）**：`backend-common` 新增 `ErrorCode`/`AppException`/`ErrorResponses`/`MessageSanitizer`；`GlobalExceptionHandler` 输出标准失败体；已删除 `HitDefectAuditIssueCode` 与 `SharedModelConfig.CODE_*`；`AiMemRunAbortedException` 持有 `ErrorCode`；Skill/SSE/`AbstractSseLlmClient` 改用枚举 wire；前端 `api.ts` 抛出 `ApiError`，`license.isLicenseError` 优先读 `errorCode`。  
-> **Phase 1/2 落地摘要（2026-09-09）**：`FilterErrorWriter` 统一 License/JWT/CI 失败体；高频 Controller/`FileUploadController` 走 `ErrorResponses`；`AuditTaskProcessor`/`failAuditTask` 落 `errorCode`（脱敏）；hit-defects / stream-chat / RAG / 批量 job / 报告流 SSE 错误事件对齐标准字段；嵌套业务 Map 用 `ErrorResultMaps.markFailed`；HTTP 失败体已去掉过渡字段 `error`（SSE 仍可保留 `error=message` 文案兼容）；`TraceIdFilterConfig` 为唯一 MDC 写入方并兼容读 `X-Request-Id`。
+> **Phase 1/2 落地摘要（2026-09-09）**：`FilterErrorWriter` 统一 License/JWT/CI 失败体；高频 Controller/`FileUploadController` 走 `ErrorResponses`；`AuditTaskProcessor`/`failAuditTask` 落 `errorCode`（脱敏）；hit-defects / stream-chat / RAG / 批量 job / 报告流 SSE 错误事件对齐标准字段；嵌套业务 Map 用 `ErrorResultMaps.markFailed`；HTTP 失败体已去掉过渡字段 `error`（SSE 仍可保留 `error=message` 文案兼容）；`TraceIdFilterConfig` 为唯一 MDC 写入方并兼容读 `X-Request-Id`。  
+> **Phase 3 落地摘要（2026-09-10，TODO-017）**：`contracts/worker-v1` 新增 `schema/error.schema.json` + `fixtures/error-*.json`（9 码）+ api.md 错误响应章节；四个 HTTP worker（java-analysis-worker / security-agent-verifier / ai-audit-worker / go-analysis-worker）失败体收敛为标准四+字段形态（`requestId` 现生成，`details` 可选），`{"error":...}` 方言与 Spring 默认 `/error` 体退役，ai-audit-worker result 未就绪从 404 对齐 409；枚举新增 `METHOD_NOT_ALLOWED` / `WORKER_RESULT_NOT_READY` / `WORKER_RESULT_EXPIRED`；php-analysis-worker 退出码语义登记入 worker-v1 api.md；code-audit-report-system（vuln-ops）以独立 `ApiErrorCode` 适配层对齐（wire 同名），advice/Filter/主 Controller 失败体升级，`VulnOpsApiClient` 解析顺序改为 message → 旧 error → errorCode。
 
 ---
 
@@ -104,6 +105,7 @@
 | `PAYLOAD_TOO_LARGE` | `PAYLOAD_TOO_LARGE` | 413 | false | 上传文件过大 |
 | `UNSUPPORTED_MEDIA_TYPE` | `UNSUPPORTED_MEDIA_TYPE` | 415 | false | 请求格式不支持 |
 | `RATE_LIMITED` | `RATE_LIMITED` | 429 | true | 请求过于频繁，请稍后重试 |
+| `METHOD_NOT_ALLOWED` | `METHOD_NOT_ALLOWED` | 405 | false | HTTP 方法不支持 |
 | `INTERNAL_ERROR` | `INTERNAL_ERROR` | 500 | false | 服务器内部错误 |
 | `BAD_GATEWAY` | `BAD_GATEWAY` | 502 | true | 上游服务调用失败 |
 | `SERVICE_UNAVAILABLE` | `SERVICE_UNAVAILABLE` | 503 | true | 依赖服务暂不可用，请稍后重试 |
@@ -123,6 +125,16 @@
 | `UPLOAD_FAILED` | `UPLOAD_FAILED` | 500 | false | 文件上传失败 |
 
 > 任务/上传失败码语义取自 `AuditTaskProcessor.java:259-314` 失败分类器与 `backend-scan-orch` `FileUploadController`；常量名落地时可调，语义先定。
+
+#### WORKER（worker-v1 错误契约，Phase 3 新增）
+
+> worker 侧复用 COMMON / SCAN 既有码（`UNAUTHORIZED` / `VALIDATION_FAILED` / `NOT_FOUND` / `CONFLICT` / `SCAN_RESOURCE_BUSY` / `INTERNAL_ERROR`）+ 下表两个专属码。
+> 值域与语义以 [`contracts/worker-v1/schema/error.schema.json`](../../contracts/worker-v1/schema/error.schema.json) 为准（各语言实现对拍钉死）；php CLI worker 以退出码承载（0 成功 / 1 `SCAN_ENGINE_FAILED` 族 / 2 `VALIDATION_FAILED` 族）。
+
+| 枚举常量 | wire `errorCode` | HTTP | retryable | 默认 message |
+|----------|------------------|------|-----------|--------------|
+| `WORKER_RESULT_NOT_READY` | `WORKER_RESULT_NOT_READY` | 409 | false | 分析结果尚未就绪 |
+| `WORKER_RESULT_EXPIRED` | `WORKER_RESULT_EXPIRED` | 410 | false | 分析结果已过期并被清理 |
 
 #### SKILL（承接 §7.6）
 
@@ -291,10 +303,11 @@
 M1 正在把 scan-orchestrator 拆为独立进程（nginx `/api/scan/` 切流），错误契约必须先于切流定形：
 
 1. **拆出进程复用同一失败体**：`backend-common` 提供 `ErrorResponse` 工厂与 advice 供 `backend` / `backend-scan-orch` 共同装配；**禁止**拆出服务自带错误体方言或纯字符串错误 body（现状违规：`FileUploadController.java:385,606`；该模块现无 advice）。M1 切流前完成收编。
-2. **contracts/ 各 api.md 补"错误响应"章节**：`worker-v1`（现完全无错误定义；含 409 冲突 / 410 结果过期 / 405）、`finding-registry-v1`（现无；含 422 gate 语义）、`ai-audit-v1` REST 端点（jobs / cancel 等）。内容引用本码表子集 + 各自状态码；**契约文本现在写定，代码对齐仍留 Phase 3**——与本文档"文档先行"定位一致。
+2. **contracts/ 各 api.md 补"错误响应"章节**：~~`worker-v1`（现完全无错误定义；含 409 冲突 / 410 结果过期 / 405）~~ **已落地（2026-09-10，TODO-017）**——worker-v1 api.md 错误响应章节 + `schema/error.schema.json` + `fixtures/error-*.json`，四个 HTTP worker 实现已对齐（本地镜像枚举/`writeError` 单点 + 各端契约对拍测试钉死 wire/retryable；php CLI 退出码语义同章登记）。`finding-registry-v1`（含 422 gate 语义）、`ai-audit-v1` REST 端点错误章节仍待补（值域直接引用本码表子集）。
 3. **`evt.scan.completed` 的 FAILED / PARTIAL 载荷补可选 `errorCode` / `errorMessage` 字段**：schema 已 `additionalProperties:true`，属兼容新增。现状失败路径不发布事件（`ScanPipelineWorker.java:385-390` 仅以 COMPLETED 发布），FAILED/PARTIAL 只是 schema 预留枚举——先在 schema 定形，发布行为随消费切换落地。
 4. **网关 502 直出兜底**：nginx 切流期间上游不可用时网关无法产生标准失败体——前端对 502/503/504 统一按"上游暂不可用，请稍后重试"处理（`retryable` 口径同 HTTP 表）；长期可在网关层配自定义错误页返回同构 JSON。
 5. **与微服务总体方案对齐**：事件重试上限 / DLQ / 对账见《微服务改造总体设计方案》§5.7；跨服务容错矩阵（超时 / 重试 / 熔断 / 降级）见 §5.8，其中 `degraded=AI_UNAVAILABLE`、`FAILED_RETRYABLE` 等运行时状态与本枚举**同源**（同一 `ErrorCode` 或维护明确映射表，禁止第三套体系）。服务间内部调用（`X-Internal-Token`）401/403 复用同一失败体。
+6. **report-system（vuln-ops）适配层（2026-09-10 落地）**：子系统为独立 Maven 工程（JDK8 / SB 2.7），以本地 `com.audit.exception.ApiErrorCode` 承载同一 wire 词汇（禁止第三套语义，新增码必须先在本枚举登记再同步），失败体经 `ApiErrorResponse` 工厂输出六字段同构形态；`RequestLoggingFilter` 建立 `X-Trace-Id`（MDC `requestId`）链路。机器对机器边界（`/api/integrations/sast/**`）失败体已标准化，本平台侧 `VulnOpsApiClient.extractErrorMessage` 按 message → 旧 `error` 方言 → errorCode 顺序解析。详见 [`code-audit-report-system/docs/api-error-conventions.md`](../../../code-audit-report-system/docs/api-error-conventions.md)。
 
 ---
 
@@ -372,12 +385,12 @@ HTTP Header：`Link: </api/scan-tasks>; rel="successor-version"`
 | Phase 0 | `ErrorCode` + `AppException` + `ErrorResponse`（**含 message 脱敏出口**）；升级 advice；Skill/SSE 共用工厂；收编字符串码 | **已落地（2026-09-09）**；validation starter / `@Valid` 补点仍可作为后续加固 |
 | Phase 1 | 高频 Controller / Auth·License Filter 收敛；任务失败落 `errorCode`；SSE 错误事件全景对齐；前端解析收敛；**backend-scan-orch 复用 ErrorResponse 工厂（M1 切流前）** | **已落地（2026-09-09）** |
 | Phase 2 | 清扫手写失败 Map（主路径）；删过渡字段 `error`；移除 `RequestMdcFilter`；`ErrorResultMaps` 嵌套失败体 | **已落地（2026-09-09）** |
-| Phase 3 | contracts 各 api.md 错误章节、Workers / report-system | 非本期 |
+| Phase 3 | worker-v1 错误契约 + 四个 HTTP worker 失败体收敛（含 ai-audit 404→409 对齐、php 退出码登记）；report-system 适配层（`ApiErrorCode` + advice + Filter + 主 Controller 收编 + 调用方解析同步） | **已落地（2026-09-10，TODO-017）**；`finding-registry-v1` / `ai-audit-v1` api.md 错误章节待补 |
 
 ## 非目标（明确不做）
 
 - 不引入 i18n：中文 `defaultMessage` 即契约文案。
-- 不动 code-audit-report-system 子系统：Phase 3 另立项。
+- ~~不动 code-audit-report-system 子系统：Phase 3 另立项~~ → 已由 TODO-017 适配层落地（见「跨服务/跨进程错误传播」第 6 条）。
 - 业务状态值（finding resolution 等）不并入错误码枚举。
 
 ## 相关文档

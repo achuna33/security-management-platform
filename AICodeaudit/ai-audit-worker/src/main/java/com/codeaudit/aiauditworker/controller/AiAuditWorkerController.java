@@ -6,13 +6,11 @@ import com.codeaudit.aiauditworker.model.AiAuditRunResult;
 import com.codeaudit.aiauditworker.model.AiAuditRunStatus;
 import com.codeaudit.aiauditworker.service.AiAuditRunStore;
 import jakarta.validation.Valid;
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -50,7 +48,10 @@ public class AiAuditWorkerController {
     public AiAuditRunResult result(@PathVariable String runId) {
         AiAuditRunResult result = runStore.result(runId);
         if (result == null) {
-            throw new ResultNotReadyException(runId);
+            // worker-v1 错误契约：与 java-analysis-worker / verifier 对齐用 409（原为 404）
+            throw new com.codeaudit.aiauditworker.common.WorkerHttpException(
+                    com.codeaudit.aiauditworker.common.WorkerErrorCode.WORKER_RESULT_NOT_READY,
+                    "ai-audit run not completed: " + runId);
         }
         return result;
     }
@@ -62,12 +63,5 @@ public class AiAuditWorkerController {
         response.put("analysisRunId", runId);
         response.put("state", "CANCEL_REQUESTED");
         return response;
-    }
-
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    static class ResultNotReadyException extends RuntimeException {
-        ResultNotReadyException(String runId) {
-            super("结果尚未就绪或不存在: " + runId);
-        }
     }
 }

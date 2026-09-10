@@ -3,6 +3,8 @@ package com.codeaudit.javaanalysisworker.service;
 import com.codeaudit.javaanalysisworker.analysis.AnalysisCancelledException;
 import com.codeaudit.javaanalysisworker.analysis.CancellationSignal;
 import com.codeaudit.javaanalysisworker.analysis.JavaDeepAnalyzer;
+import com.codeaudit.javaanalysisworker.common.WorkerErrorCode;
+import com.codeaudit.javaanalysisworker.common.WorkerHttpException;
 import com.codeaudit.javaanalysisworker.dto.AnalysisHandle;
 import com.codeaudit.javaanalysisworker.dto.AnalysisRequest;
 import com.codeaudit.javaanalysisworker.dto.AnalysisResult;
@@ -85,7 +87,7 @@ public class AnalysisRunStore {
                     .activeCount(activeCount())
                     .build());
             cancellationFlags.remove(analysisRunId);
-            throw new IllegalStateException("JAVA_DEEP worker queue full", e);
+            throw new WorkerHttpException(WorkerErrorCode.SCAN_RESOURCE_BUSY, "JAVA_DEEP worker queue full");
         }
     }
 

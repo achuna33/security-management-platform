@@ -33,6 +33,13 @@ class SastIntegrationAuthFilterTest {
         filter.doFilter(request, response, new MockFilterChain());
 
         assertEquals(401, response.getStatus());
+        // TODO-017：机器对机器失败体为平台标准 JSON（原 sendError 纯文本退役）
+        com.fasterxml.jackson.databind.JsonNode body = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(response.getContentAsString());
+        assertEquals(false, body.path("success").asBoolean(true));
+        assertEquals("UNAUTHORIZED", body.path("errorCode").asText());
+        assertEquals("Invalid integration token", body.path("message").asText());
+        assertEquals(false, body.path("retryable").asBoolean(true));
     }
 
     @Test

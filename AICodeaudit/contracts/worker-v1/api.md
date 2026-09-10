@@ -47,3 +47,56 @@ CLI 承载薄壳：backend 把 AI_MEM 的 CLI 执行（command/args 模板 + pla
 
 - `skillBundleRef`：skill/playbook 文档包引用（versioned bundle）；
 - `llmProfileRef`：模型档案引用（密钥绝不内联于此字段，S4 走独立 run 级下发通道）。
+
+## 错误响应（TODO-017，全部 worker HTTP 端点统一）
+
+所有 HTTP worker（分析 worker / ai-audit worker / security-agent verifier）失败时输出**同一失败体**，
+字段与平台 `AICodeaudit/docs/api/errors-and-conventions.md` 统一失败契约同构；`requestId` / `details` 为可选。
+run 内分析失败**不走** HTTP 错误体，以状态终态（`state=FAILED` + `message`）带内表达，由调用方轮询获得。
+
+```json
+{
+  "success": false,
+  "errorCode": "SCAN_RESOURCE_BUSY",
+  "message": "worker queue is full",
+  "retryable": true,
+  "requestId": "a1b2c3d4"
+}
+```
+
+- 契约：`schema/error.schema.json`（`errorCode` 值域 = 平台 `ErrorCode` 枚举的 worker 子集）。
+- golden：`fixtures/error-*.json`（每码一个，`retryable` 语义跨语言以 fixture 为准绳）。
+- 历史形态 `{"error":"unauthorized"}`（三 Java worker 拦截器 / Go `writeError`）自本契约起退役。
+
+### worker 错误码表（wire 与平台枚举一致）
+
+| wire `errorCode` | HTTP | retryable | 场景（高频失败路径） |
+|---|---|---|---|
+| `UNAUTHORIZED` | 401 | false | `X-Worker-Token` 缺失或不匹配 |
+| `VALIDATION_FAILED` | 400 | false | 请求体不可解析 / 缺必填字段（`artifactPath`、verify request 等）/ Bean 校验失败 |
+| `NOT_FOUND` | 404 | false | `runId` / `analysisRunId` 不存在 |
+| `CONFLICT` | 409 | false | `analysisRunId` 重复提交 |
+| `SCAN_RESOURCE_BUSY` | 409 | true | worker 队列已满 / 并发槽占满（调用方可退避后重新提交） |
+| `WORKER_RESULT_NOT_READY` | 409 | false | run 未到 `COMPLETED` 终态即取 result（语义为"继续轮询"，不是重发同一请求） |
+| `WORKER_RESULT_EXPIRED` | 410 | false | run 已按 TTL 清理（go worker GO-017 墓碑语义） |
+| `METHOD_NOT_ALLOWED` | 405 | false | HTTP 方法不支持 |
+| `INTERNAL_ERROR` | 500 | false | 未分类内部异常（固定文案，不透出异常原文） |
+
+各实现侧钉死手段（先红后绿，防双轨漂移）：
+
+- java-analysis-worker / security-agent-verifier / ai-audit-worker：本地 `WorkerErrorCode` 镜像枚举 + `WorkerErrorContractTest` 对拍本 schema 与 fixtures；
+- go-analysis-worker：`error_contract_test.go` 对拍 schema enum 与 fixtures retryable；
+- 平台 `ErrorCode` 枚举新增 `METHOD_NOT_ALLOWED` / `WORKER_RESULT_NOT_READY` / `WORKER_RESULT_EXPIRED` 保持唯一真源同步。
+
+### PHP CLI worker（php-analysis-worker）退出码附录
+
+php-analysis-worker 为 CLI 承载（非 HTTP），对外错误协议为**退出码 + stderr 单行**：
+
+| 退出码 | 语义 | 对应错误码族 | stderr |
+|---|---|---|---|
+| 0 | 成功（产物 JSON 写入 `--output`） | — | — |
+| 1 | 运行期致命失败 | `SCAN_ENGINE_FAILED` 族 | `php-analysis-worker failed: {message}` |
+| 2 | 用法/参数错误（参数缺失、路径不存在） | `VALIDATION_FAILED` 族 | usage 或原因文本 |
+
+调用方（`PhpAnalysisWorkerClient`）按退出码非零抛 `IOException`，由 backend 任务失败分类器落库对应 `errorCode`；文件级解析失败不走退出码，以产物 JSON 的 `parseErrors[]` 带内表达。
+

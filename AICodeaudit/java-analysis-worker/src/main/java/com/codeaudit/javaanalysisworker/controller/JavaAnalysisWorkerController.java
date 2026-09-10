@@ -1,5 +1,7 @@
 package com.codeaudit.javaanalysisworker.controller;
 
+import com.codeaudit.javaanalysisworker.common.WorkerErrorCode;
+import com.codeaudit.javaanalysisworker.common.WorkerHttpException;
 import com.codeaudit.javaanalysisworker.dto.AnalysisHandle;
 import com.codeaudit.javaanalysisworker.dto.AnalysisRequest;
 import com.codeaudit.javaanalysisworker.dto.AnalysisResult;
@@ -14,7 +16,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import jakarta.validation.Valid;
 
@@ -48,7 +49,8 @@ public class JavaAnalysisWorkerController {
     public AnalysisResult result(@PathVariable String analysisRunId) {
         AnalysisResult result = analysisRunStore.result(analysisRunId);
         if (result == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "analysis run not completed");
+            throw new WorkerHttpException(WorkerErrorCode.WORKER_RESULT_NOT_READY,
+                    "analysis run not completed");
         }
         return result;
     }

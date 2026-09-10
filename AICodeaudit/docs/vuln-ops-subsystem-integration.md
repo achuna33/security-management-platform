@@ -183,7 +183,29 @@ location /vuln-ops-api/ {
 
 ---
 
-## 7. 后续 Phase 2
+## 7. 错误协议适配层（TODO-017，2026-09-10）
+
+子系统失败体已对齐主平台统一失败契约（同构六字段），但实现为**独立适配层**而非共享 jar（两工程 Maven 仓库 / JDK 版本独立）：
+
+- **失败体**：`{success:false, errorCode, message, retryable, requestId, details}`，出口为子系统
+  `com.audit.exception.ApiErrorResponse`（`GlobalExceptionHandler` / `SastIntegrationAuthFilter` /
+  Auth、Vulnerability、Role、File、SastIntegration Controller 收编）。
+- **错误码**：`com.audit.exception.ApiErrorCode`，wire 值与主平台
+  `backend-common` `ErrorCode` 同名同语义（`VALIDATION_FAILED` / `UNAUTHORIZED` / `FORBIDDEN` /
+  `NOT_FOUND` / `CONFLICT` / `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` / `INTERNAL_ERROR` /
+  `SERVICE_UNAVAILABLE`）。**新增码必须先在主平台枚举登记，再同步此处**（人工同步点，
+  `GlobalExceptionHandlerTest.apiErrorCodeWiresMatchPlatformConventions` 钉住 HTTP/retryable 口径）。
+- **requestId 链路**：`RequestLoggingFilter` 优先复用上游 `X-Trace-Id`（兼容读 `X-Request-Id`），
+  写 MDC + 响应头，advice 失败体同源携带。
+- **机器对机器边界**：`/api/integrations/sast/**` 401/503 输出标准 JSON（原 `sendError` 纯文本退役）；
+  本平台侧 `VulnOpsApiClient.extractErrorMessage` 按 `message` → 旧 `error` 方言（一个兼容周期）→
+  `errorCode` 顺序解析。
+- **保留差异（有意）**：文件/模板等二进制端点失败仍为空 body 状态码（消费方为浏览器下载/`<img>`，无法解析 JSON）；
+  子前端 `api.ts` 在抛出的 Error 上透传 `errorCode`/`retryable` 供调用方机器分支。
+- 详见子系统侧 [`docs/api-error-conventions.md`](../../../code-audit-report-system/docs/api-error-conventions.md)
+  与主平台 [`docs/api/errors-and-conventions.md`](./api/errors-and-conventions.md)「跨服务/跨进程错误传播」第 6 条。
+
+## 8. 后续 Phase 2
 
 - [ ] SAST 检出结果自动同步到子系统漏洞台账
 - [x] 主系统 JWT → 子系统 SSO 桥接（免二次登录）

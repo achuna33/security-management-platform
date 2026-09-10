@@ -70,7 +70,7 @@ func TestSubmitWithInlineArtifactsOnlyIsAccepted(t *testing.T) {
 	}
 }
 
-// GO-001：既无 artifactPath 也无内联样例时仍返回明确参数错误。
+// GO-001：既无 artifactPath 也无内联样例时仍返回明确参数错误（worker-v1 统一失败体）。
 func TestSubmitWithoutArtifactAndInlineStillRejected(t *testing.T) {
 	server := NewWithToken(analyzer.New(), "secret")
 	defer server.Stop()
@@ -86,11 +86,12 @@ func TestSubmitWithoutArtifactAndInlineStillRejected(t *testing.T) {
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty submit status = %d", response.StatusCode)
 	}
-	var payload map[string]string
+	var payload map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(payload["error"], "artifactPath") {
+	assertStandardErrorBody(t, payload, errCodeValidationFailed)
+	if !strings.Contains(payload["message"].(string), "artifactPath") {
 		t.Fatalf("unexpected error message: %#v", payload)
 	}
 }

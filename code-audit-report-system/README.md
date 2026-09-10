@@ -133,6 +133,7 @@ cd vuln-ops-offline-*-linux-x64
 
 ### 后端开发
 - [后端API文档](backend-java/README.md)
+- [API 错误约定（统一失败体，对齐主平台）](docs/api-error-conventions.md)
 - 库表演进脚本：`backend-java/src/main/resources/db/migration/`（当前为手工/评审用 SQL，`V2`…`V36`；Flyway 尚未启用，生产 `ddl-auto=validate`）
 
 ### 前端开发

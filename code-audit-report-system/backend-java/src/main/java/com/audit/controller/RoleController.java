@@ -13,6 +13,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import com.audit.exception.ApiErrorCode;
+import com.audit.exception.ApiErrorResponse;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +43,8 @@ public class RoleController {
             return ResponseEntity.status(HttpStatus.CREATED).body(roleService.createRole(request));
         } catch (IllegalArgumentException ex) {
             logger.warn("Create role failed: {}", ex.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -53,7 +56,8 @@ public class RoleController {
             return ResponseEntity.ok(roleService.updateRole(role, request));
         } catch (IllegalArgumentException ex) {
             logger.warn("Update role failed: {}", ex.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -66,7 +70,8 @@ public class RoleController {
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException ex) {
             logger.warn("Delete role failed: {}", ex.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -75,7 +80,8 @@ public class RoleController {
         try {
             return ResponseEntity.ok(roleService.getPermissionsByRole(role));
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -90,7 +96,8 @@ public class RoleController {
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException ex) {
             logger.warn("Assign role permissions failed: {}", ex.getMessage());
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -100,7 +107,8 @@ public class RoleController {
             List<PermissionDto> permissions = roleService.resetRoleDefaults(role);
             return ResponseEntity.ok(permissions);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
@@ -113,13 +121,9 @@ public class RoleController {
             body.put("message", "已同步 " + updated + " 个用户的菜单权限");
             return ResponseEntity.ok(body);
         } catch (IllegalArgumentException ex) {
-            return ResponseEntity.badRequest().body(errorBody(ex.getMessage()));
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(ApiErrorCode.BAD_REQUEST, ex.getMessage()));
         }
     }
 
-    private Map<String, String> errorBody(String message) {
-        Map<String, String> body = new HashMap<>();
-        body.put("error", message);
-        return body;
-    }
 }

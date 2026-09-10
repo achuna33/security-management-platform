@@ -115,6 +115,9 @@ const request = async (url: string, options: RequestOptions = {}, skipAuth: bool
 
       const raw = await response.text();
       let message = `HTTP error! status: ${response.status}`;
+      // TODO-017：透传标准失败体的 errorCode / retryable，供调用方机器分支（可选消费）
+      let errorCode: string | undefined;
+      let retryable = false;
       if (raw) {
         try {
           const errorData = JSON.parse(raw);
@@ -125,11 +128,27 @@ const request = async (url: string, options: RequestOptions = {}, skipAuth: bool
           } else if (errorData?.error) {
             message = errorData.error;
           }
+          if (errorData && typeof errorData === 'object') {
+            if (typeof errorData.errorCode === 'string') {
+              errorCode = errorData.errorCode;
+            }
+            if (typeof errorData.retryable === 'boolean') {
+              retryable = errorData.retryable;
+            }
+          }
         } catch {
           message = raw;
         }
       }
-      throw new Error(normalizeApiErrorMessage(message, response.status));
+      const apiError = new Error(normalizeApiErrorMessage(message, response.status)) as Error & {
+        errorCode?: string;
+        retryable?: boolean;
+      };
+      if (errorCode) {
+        apiError.errorCode = errorCode;
+      }
+      apiError.retryable = retryable;
+      throw apiError;
     }
 
     const text = await response.text();
