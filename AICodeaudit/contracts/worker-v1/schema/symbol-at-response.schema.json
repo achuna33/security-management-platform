@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/symbol-at-response.schema.json",
+  "title": "SymbolAtResponse",
+  "description": "symbol-at 成功响应；偏移未命中 / 语法错误同样 200，found=false + message。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entryName", "language", "found", "kind", "package"],
+  "properties": {
+    "entryName": { "type": "string" },
+    "language": { "type": "string", "const": "go" },
+    "found": { "type": "boolean" },
+    "kind": {
+      "type": "string",
+      "enum": ["func-decl", "type-decl", "selector-sel", "qualifier", "ident", "not-found"],
+      "description": "func-decl/type-decl：本文件声明（declLine>0）；selector-sel：pkg.Fn / recv.Method 右部（base=限定部）；qualifier：限定部本身；ident：普通标识符"
+    },
+    "name": { "type": "string" },
+    "base": { "type": "string", "description": "仅 selector-sel：限定部文本（包别名或接收者变量名）" },
+    "package": { "type": "string", "description": "本文件 package 名" },
+    "declLine": { "type": "integer", "minimum": 0, "description": "本文件内声明行；0 = 非本文件声明命中" },
+    "message": { "type": "string", "description": "未命中原因（偏移越界 / 语法错误）" }
+  }
+}

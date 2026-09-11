@@ -66,6 +66,30 @@ services:
           memory: 2g
           cpus: '1'
 
+  # 补码内容库正文层(docs/supplement-code-store-design.md §2.3/§8.2)
+  # 桶保持私有:后端经 SigV4 签名访问,凭据经 系统设置(codestore 组)或
+  # ai.audit.code-store-blob-{access,secret}-key 配置;首次启动创建桶:
+  #   docker exec aicodeaudit-minio sh -c 'mc alias set local http://localhost:9000 \
+  #     $MINIO_ROOT_USER $MINIO_ROOT_PASSWORD && mc mb --ignore-existing local/aicodeaudit-derived'
+  # 镜像离线不可得时:保持 ai.audit.code-store-blob-backend=file(默认),本服务可不启
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aicodeaudit}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aicodeaudit-minio-secret}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
   security-agent-reviewer:
     build:
       context: ./security-agent-reviewer
@@ -310,3 +334,4 @@ volumes:
   mysql_data:
   neo4j_data:
   uploads_data:
+  minio_data:

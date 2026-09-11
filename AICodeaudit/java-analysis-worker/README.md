@@ -80,6 +80,7 @@ GET  /worker/v1/analysis-runs/{analysisRunId}
 POST /worker/v1/analysis-runs/{analysisRunId}/cancel
 GET  /worker/v1/analysis-runs/{analysisRunId}/result
 POST /worker/v1/rule-preview
+GET  /worker/v1/capabilities
 ```
 
 取消请求会优先设置取消标记，再中断运行中的任务；分析器在文本提取、源点发现和规则匹配

@@ -84,10 +84,6 @@ function entryNameToJvmClassName(entryName: string): string {
   return className.replace(/\//g, '.');
 }
 
-function escapeCypherStringLiteral(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
 function fileTabLabel(path: string): string {
   const parts = path.split('/').filter(Boolean);
   return parts[parts.length - 1] || path;
@@ -126,6 +122,34 @@ interface ProjectConfigEngineResponse {
   engine?: string | null;
 }
 
+/** Server 聚合的交互能力（Inspect SPI） */
+interface InspectSupportedTabs {
+  code?: boolean;
+  ast?: boolean;
+  antlr?: boolean;
+  cpg?: boolean;
+  callGraph?: boolean;
+  goToDefinition?: boolean;
+}
+
+interface InspectCapabilitiesResponse {
+  language?: string;
+  engine?: string | null;
+  workerReachable?: boolean;
+  capabilities?: string[];
+  supportedTabs?: InspectSupportedTabs;
+}
+
+/** by-file 调用图响应 meta：hasGoGraph 仅在空结果时计算，用于空态区分「未落图」与「该文件无边」 */
+interface Neo4jCallGraphMeta {
+  language?: string;
+  file?: string;
+  className?: string;
+  queryMode?: string;
+  fallback?: boolean;
+  hasGoGraph?: boolean;
+}
+
 interface ScanResultSummary {
   totalVulnerabilities?: number;
   componentScan?: {
@@ -154,13 +178,135 @@ function normalizeScanResultSummary(raw: AuditTaskDetailResponse['resultSummary'
 function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolean, expanded?: boolean): string {
   if (isFolder) return tokens.color.status.warning;
   const k = key.toLowerCase();
-  if (k.endsWith('.java')) return tokens.color.status.warning;
+  if (k.endsWith('.java') || k.endsWith('.go')) return tokens.color.status.warning;
   if (k.endsWith('.class')) return tokens.color.secondary;
   if (k.endsWith('.xml')) return tokens.color.status.error;
   if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return tokens.color.status.success;
   if (k.endsWith('.json')) return tokens.color.primary;
   if (k.endsWith('.jar')) return tokens.color.secondary;
   return tokens.color.text.tertiary;
+}
+
+/** 代码审计页左侧可选中并在「代码查看」中预览的文本/源码扩展名 */
+function isTextPreviewFile(path: string): boolean {
+  const normalizedPath = path.toLowerCase();
+  const baseName = normalizedPath.includes('/')
+    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
+    : normalizedPath;
+  return (
+    normalizedPath.endsWith('.class') ||
+    normalizedPath.endsWith('.java') ||
+    normalizedPath.endsWith('.go') ||
+    normalizedPath.endsWith('.tmpl') ||
+    normalizedPath.endsWith('.xml') ||
+    normalizedPath.endsWith('.properties') ||
+    normalizedPath.endsWith('.yml') ||
+    normalizedPath.endsWith('.yaml') ||
+    normalizedPath.endsWith('.json') ||
+    normalizedPath.endsWith('.txt') ||
+    normalizedPath.endsWith('.md') ||
+    baseName === 'go.mod' ||
+    baseName === 'go.sum'
+  );
+}
+
+/** Go 源文件：参与 AST（go/ast dump）与按文件路径的调用图查询；`.tmpl` 等仅做代码查看 */
+function isGoSourceFile(path: string): boolean {
+  return path.toLowerCase().endsWith('.go');
+}
+
+/** Go 调用图排除面（与 go-analysis-worker 默认排除规则对齐）：测试 / vendor / testdata */
+function isExcludedGoEntry(path: string): boolean {
+  const normalized = path.toLowerCase().replace(/\\/g, '/');
+  return (
+    normalized.endsWith('_test.go') ||
+    normalized.startsWith('vendor/') ||
+    normalized.includes('/vendor/') ||
+    normalized.startsWith('testdata/') ||
+    normalized.includes('/testdata/')
+  );
+}
+
+/** UTF-16 code-unit 偏移 → UTF-8 字节偏移（Worker go/parser 按字节定位 token） */
+function goByteOffset(content: string, utf16Offset: number): number {
+  return new TextEncoder().encode(content.slice(0, utf16Offset)).length;
+}
+
+/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go 记录字节偏移交由后端解析 */
+type GotoTarget =
+  | NavigateTarget
+  | { kind: 'go-symbol'; byteOffset: number };
+
+/** /api/files/go-definition 响应（Server 聚合 Worker symbol-at + Neo4j 消歧） */
+interface GoDefinitionResponse {
+  found?: boolean;
+  sameFile?: boolean;
+  entryName?: string;
+  line?: number;
+  symbol?: string;
+  kind?: string;
+  reason?: string;
+  message?: string;
+  candidates?: { name?: string; receiverType?: string | null; file?: string; packageName?: string | null }[];
+}
+
+/** 按扩展名推导 Tab 能力（无 Server capabilities 时的兜底；长期由 Inspect SPI 取代） */
+function fallbackSupportedTabs(path: string): Required<InspectSupportedTabs> {
+  if (path.toLowerCase().endsWith('.class')) {
+    return { code: true, ast: true, antlr: true, cpg: true, callGraph: true, goToDefinition: true };
+  }
+  if (path.toLowerCase().endsWith('.java')) {
+    return { code: true, ast: true, antlr: true, cpg: false, callGraph: true, goToDefinition: true };
+  }
+  if (path.toLowerCase().endsWith('.go')) {
+    return { code: true, ast: true, antlr: false, cpg: false, callGraph: true, goToDefinition: true };
+  }
+  return { code: true, ast: false, antlr: false, cpg: false, callGraph: false, goToDefinition: false };
+}
+
+function resolveSupportedTabs(
+  path: string,
+  inspect: InspectCapabilitiesResponse | null
+): Required<InspectSupportedTabs> {
+  const fallback = fallbackSupportedTabs(path);
+  // Go 文件优先用 Server 聚合能力（含 worker 可达性）；其它语言暂用扩展名兜底
+  if (path.toLowerCase().endsWith('.go') && inspect?.supportedTabs) {
+    const tabs = inspect.supportedTabs;
+    return {
+      code: tabs.code !== false,
+      ast: !!tabs.ast,
+      antlr: !!tabs.antlr,
+      cpg: !!tabs.cpg,
+      callGraph: !!tabs.callGraph,
+      goToDefinition: tabs.goToDefinition !== false,
+    };
+  }
+  return fallback;
+}
+
+function detectCodeLanguage(path: string): string {
+  const normalizedPath = path.toLowerCase();
+  const baseName = normalizedPath.includes('/')
+    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
+    : normalizedPath;
+  if (baseName === 'go.mod' || baseName === 'go.sum') return 'go';
+  const ext = normalizedPath.includes('.')
+    ? normalizedPath.slice(normalizedPath.lastIndexOf('.') + 1)
+    : '';
+  const map: Record<string, string> = {
+    java: 'java',
+    class: 'java',
+    go: 'go',
+    tmpl: 'go',
+    xml: 'xml',
+    properties: 'properties',
+    yml: 'yaml',
+    yaml: 'yaml',
+    json: 'json',
+    md: 'markdown',
+    txt: 'plaintext',
+  };
+  return map[ext] ?? 'plaintext';
 }
 
 type CodeAuditPageProps = {
@@ -191,7 +337,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const treeStatePersistRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jarStructureRef = useRef<any[]>([]);
   const codeViewerRef = useRef<HTMLDivElement | null>(null);
-  const gotoTargetRef = useRef<NavigateTarget | null>(null);
+  const gotoTargetRef = useRef<GotoTarget | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>('');
   const [highlightLine, setHighlightLine] = useState<number>(0);
@@ -207,6 +353,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const [cpgGraph, setCpgGraph] = useState<any>(null);
   const [selectedCpgFile, setSelectedCpgFile] = useState<string | null>(null);
   const [neo4jCallGraphResults, setNeo4jCallGraphResults] = useState<any[]>([]);
+  const [neo4jCallGraphMeta, setNeo4jCallGraphMeta] = useState<Neo4jCallGraphMeta | null>(null);
   const [neo4jCallGraphLoading, setNeo4jCallGraphLoading] = useState<boolean>(false);
   const [neo4jCallGraphError, setNeo4jCallGraphError] = useState<string | null>(null);
   const [neo4jCallRelationshipLines, setNeo4jCallRelationshipLines] = useState<string[]>([]);
@@ -218,6 +365,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const [error, setError] = useState<string | null>(null);
   const [scanFailure, setScanFailure] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<number | null>(null);
+  /** Inspect SPI：Server 聚合的 Tab 能力（Go 等语言优先；失败时回退扩展名兜底） */
+  const [inspectCapabilities, setInspectCapabilities] = useState<InspectCapabilitiesResponse | null>(null);
+  const inspectCapabilitiesRef = useRef<InspectCapabilitiesResponse | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanStep, setScanStep] = useState<1 | 2 | 3>(1);
   const [scanProgress, setScanProgress] = useState<number>(0);
@@ -256,6 +406,32 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       }
     }
   }, [searchParams]);
+
+  // Inspect SPI：按项目拉取 supportedTabs（语言 Agent 能力 ∪ Server 图读）
+  useEffect(() => {
+    if (projectId == null) {
+      setInspectCapabilities(null);
+      inspectCapabilitiesRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    void get<InspectCapabilitiesResponse>(
+      `/api/code-audit/inspect/capabilities?projectId=${projectId}`
+    )
+      .then((data) => {
+        if (cancelled) return;
+        setInspectCapabilities(data);
+        inspectCapabilitiesRef.current = data;
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setInspectCapabilities(null);
+        inspectCapabilitiesRef.current = null;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
 
   useEffect(() => {
     if (projectId == null) {
@@ -774,35 +950,49 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         await fetchFileContent(selectedPath, quiet);
         if (seq !== fileLoadSeqRef.current) return;
 
+        // Inspect SPI：按 Server 聚合能力位决定拉哪些 Tab（无缓存时扩展名兜底）
+        const tabs = resolveSupportedTabs(selectedPath, inspectCapabilitiesRef.current);
+        const fetches: Promise<unknown>[] = [];
+        if (tabs.ast) {
+          fetches.push(fetchAstContent(selectedPath, quiet));
+        }
+        if (tabs.antlr) {
+          fetches.push(fetchAntlrAstContent(selectedPath, quiet));
+        }
         if (isClassFile(selectedPath)) {
-          await Promise.all([
-            fetchAstContent(selectedPath, quiet),
-            fetchAntlrAstContent(selectedPath, quiet),
-            fetchMethodCallGraph(selectedPath, quiet),
-            fetchCpgGraph(selectedPath, quiet),
-            fetchMethodCallGraphNeo4j(selectedPath, quiet),
-          ]);
-        } else if (isJavaSourceFile(selectedPath)) {
-          await Promise.all([
-            fetchAstContent(selectedPath, quiet),
-            fetchAntlrAstContent(selectedPath, quiet),
-            fetchMethodCallGraphNeo4j(selectedPath, quiet),
-          ]);
-          if (seq !== fileLoadSeqRef.current) return;
-          setMethodCallGraph('');
-          setSelectedMethodCallGraphFile(null);
-          setCpgGraph(null);
-          setSelectedCpgFile(null);
-        } else {
-          if (seq !== fileLoadSeqRef.current) return;
+          // 字节码调用图 DOT 仍仅 .class；CPG 受能力位约束
+          fetches.push(fetchMethodCallGraph(selectedPath, quiet));
+          if (tabs.cpg) {
+            fetches.push(fetchCpgGraph(selectedPath, quiet));
+          }
+        }
+        if (tabs.callGraph) {
+          fetches.push(fetchMethodCallGraphNeo4j(selectedPath, quiet));
+        }
+        if (fetches.length > 0) {
+          await Promise.all(fetches);
+        }
+        if (seq !== fileLoadSeqRef.current) return;
+
+        if (!tabs.ast) {
           setAstContent('');
           setSelectedAstFile(null);
+        }
+        if (!tabs.antlr) {
           setAntlrAstContent('');
           setSelectedAntlrAstFile(null);
-          setMethodCallGraph('');
-          setSelectedMethodCallGraphFile(null);
-          setCpgGraph(null);
-          setSelectedCpgFile(null);
+        }
+        if (!isClassFile(selectedPath) || !tabs.cpg) {
+          if (!isClassFile(selectedPath)) {
+            setMethodCallGraph('');
+            setSelectedMethodCallGraphFile(null);
+          }
+          if (!tabs.cpg) {
+            setCpgGraph(null);
+            setSelectedCpgFile(null);
+          }
+        }
+        if (!tabs.callGraph) {
           clearNeo4jCallPanel();
         }
       } finally {
@@ -1045,27 +1235,22 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         if (seq !== fileLoadSeqRef.current) return;
 
         const quiet = { quiet: true } as const;
-        if (isClassFile(entryName) || isJavaSourceFile(entryName)) {
-          if (inTree || !String(data.source || '').startsWith('nested:')) {
-            try {
-              if (isClassFile(entryName)) {
-                await Promise.all([
-                  fetchAstContent(entryName, quiet),
-                  fetchAntlrAstContent(entryName, quiet),
-                  fetchMethodCallGraph(entryName, quiet),
-                  fetchCpgGraph(entryName, quiet),
-                  fetchMethodCallGraphNeo4j(entryName, quiet),
-                ]);
-              } else {
-                await Promise.all([
-                  fetchAstContent(entryName, quiet),
-                  fetchAntlrAstContent(entryName, quiet),
-                  fetchMethodCallGraphNeo4j(entryName, quiet),
-                ]);
-              }
-            } catch {
-              // 附属面板失败不影响主代码跳转
+        if (inTree || !String(data.source || '').startsWith('nested:')) {
+          try {
+            const tabs = resolveSupportedTabs(entryName, inspectCapabilitiesRef.current);
+            const fetches: Promise<unknown>[] = [];
+            if (tabs.ast) fetches.push(fetchAstContent(entryName, quiet));
+            if (tabs.antlr) fetches.push(fetchAntlrAstContent(entryName, quiet));
+            if (isClassFile(entryName)) {
+              fetches.push(fetchMethodCallGraph(entryName, quiet));
+              if (tabs.cpg) fetches.push(fetchCpgGraph(entryName, quiet));
             }
+            if (tabs.callGraph) fetches.push(fetchMethodCallGraphNeo4j(entryName, quiet));
+            if (fetches.length > 0) {
+              await Promise.all(fetches);
+            }
+          } catch {
+            // 附属面板失败不影响主代码跳转
           }
         }
       } catch (err) {
@@ -1079,10 +1264,112 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     [uploadedFile, projectId, persistTreeState, applyHighlightLine]
   );
 
+  /** 打开指定 Go 归档条目并高亮行（跳转定义目标；展开祖先目录树） */
+  const openGoEntryAtLine = useCallback(
+    async (entryName: string, line: number) => {
+      const seq = ++fileLoadSeqRef.current;
+      const treeNode = findNodeByPath(
+        jarStructureRef.current as JarTreeNode[],
+        entryName
+      );
+      const inTree = !!(treeNode && !isDirectoryNode(treeNode));
+      if (inTree) {
+        const ancestors = collectAncestorKeys(entryName);
+        setExpandedKeys((prev) => {
+          const next = mergeExpandedKeys(prev, ancestors);
+          persistTreeState(next, entryName);
+          return next;
+        });
+        setTreeSelectedKeys([entryName]);
+        setBreadcrumbPath(entryName);
+      }
+      setOpenFileTabs((prev) =>
+        prev.includes(entryName) ? prev : [...prev, entryName]
+      );
+      const quiet = { quiet: true } as const;
+      await fetchFileContent(entryName, quiet);
+      if (seq !== fileLoadSeqRef.current) return;
+      setActiveTab(0);
+      applyHighlightLine(line);
+      try {
+        const tabs = resolveSupportedTabs(entryName, inspectCapabilitiesRef.current);
+        const fetches: Promise<unknown>[] = [];
+        if (tabs.ast) fetches.push(fetchAstContent(entryName, quiet));
+        if (tabs.callGraph) fetches.push(fetchMethodCallGraphNeo4j(entryName, quiet));
+        if (fetches.length > 0) {
+          await Promise.all(fetches);
+        }
+      } catch {
+        // 附属面板失败不影响跳转定位
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch* 依赖 uploadedFile/projectId
+    [persistTreeState, applyHighlightLine]
+  );
+
+  /** Go「跳转到定义」：Server 聚合（Worker symbol-at + Neo4j 消歧） */
+  const handleGoToGoDefinition = useCallback(
+    async (byteOffset: number) => {
+      if (!uploadedFile) {
+        message.warning('请先加载项目文件');
+        return;
+      }
+      if (!projectId || !selectedFile) {
+        message.warning('缺少 projectId 或选中文件，无法解析 Go 符号');
+        return;
+      }
+      setLoading(true);
+      try {
+        const params = new URLSearchParams({
+          filename: uploadedFile.filename,
+          entryName: selectedFile,
+          offset: String(byteOffset),
+          projectId: String(projectId),
+        });
+        const data = (await get(
+          `/api/files/go-definition?${params.toString()}`
+        )) as GoDefinitionResponse;
+        if (data.found && data.sameFile && data.line) {
+          applyHighlightLine(data.line);
+          return;
+        }
+        if (data.found && data.entryName && data.line) {
+          if (data.entryName === selectedFile) {
+            applyHighlightLine(data.line);
+            return;
+          }
+          await openGoEntryAtLine(data.entryName, data.line);
+          return;
+        }
+        if (data.reason === 'ambiguous' && data.candidates?.length) {
+          const detail = data.candidates
+            .slice(0, 5)
+            .map((item) => `${item.receiverType ? `${item.receiverType}.` : ''}${item.name}（${item.file}）`)
+            .join('、');
+          message.warning(`符号 ${data.symbol ?? ''} 存在多个定义：${detail}`);
+          return;
+        }
+        message.info(
+          data.message || '未找到该符号的定义（可能来自外部依赖、类型定义或未入图文件）'
+        );
+      } catch (err) {
+        message.warning(`跳转失败：${err instanceof Error ? err.message : '未知错误'}`);
+      } finally {
+        setLoading(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openGoEntryAtLine 依赖 uploadedFile/projectId
+    [uploadedFile, projectId, selectedFile, applyHighlightLine, openGoEntryAtLine]
+  );
+
   const handleGoToDefinition = useCallback(async () => {
     const target = gotoTargetRef.current;
     if (!target) {
       message.warning('请右键点击类名或方法名');
+      return;
+    }
+    if (target.kind === 'go-symbol') {
+      await handleGoToGoDefinition(target.byteOffset);
       return;
     }
     if (target.kind === 'same-file-method') {
@@ -1101,7 +1388,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     if (target.kind === 'class-method') {
       await openClassByName(target.className, target.methodName);
     }
-  }, [fileContent, applyHighlightLine, openClassByName]);
+  }, [fileContent, applyHighlightLine, openClassByName, handleGoToGoDefinition]);
 
   const handleCodeContextMenuCapture = useCallback(
     (e: React.MouseEvent) => {
@@ -1113,6 +1400,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       const offset = offsetFromPoint(container, e.clientX, e.clientY, fileContent);
       if (offset == null) {
         gotoTargetRef.current = null;
+        return;
+      }
+      if (selectedFile && isGoSourceFile(selectedFile)) {
+        // Go：记录 UTF-8 字节偏移（Worker 侧 go/parser 按字节定位，中文注释不漂移）
+        const byteOffset = goByteOffset(fileContent, offset);
+        gotoTargetRef.current = { kind: 'go-symbol', byteOffset };
         return;
       }
       const currentFqcn = selectedFile ? entryNameToJvmClassName(selectedFile) : null;
@@ -1158,20 +1451,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       if (treeStatePersistRef.current) clearTimeout(treeStatePersistRef.current);
     };
   }, []);
-
-  const isTextPreviewFile = (path: string) => {
-    const normalizedPath = path.toLowerCase();
-    return (
-      normalizedPath.endsWith('.class') ||
-      normalizedPath.endsWith('.java') ||
-      normalizedPath.endsWith('.xml') ||
-      normalizedPath.endsWith('.properties') ||
-      normalizedPath.endsWith('.yml') ||
-      normalizedPath.endsWith('.yaml') ||
-      normalizedPath.endsWith('.json') ||
-      normalizedPath.endsWith('.txt')
-    );
-  };
 
   const isClassFile = (path: string) => path.toLowerCase().endsWith('.class');
   const isJavaSourceFile = (path: string) => path.toLowerCase().endsWith('.java');
@@ -1350,12 +1629,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
 
   const clearNeo4jCallPanel = () => {
     setNeo4jCallGraphResults([]);
+    setNeo4jCallGraphMeta(null);
     setNeo4jCallRelationshipLines([]);
     setNeo4jCallGraphError(null);
     setNeo4jCallGraphLoading(false);
   };
 
-  /** 按类名查询 Neo4j Method/CALLS 一跳（含调用方与被调方） */
+  /** 按文件（Go）或类名（Java，服务端 BOOT-INF 归一）查询 Neo4j Method/CALLS 一跳；全部走后端参数化 by-file API */
   const fetchMethodCallGraphNeo4j = async (entryName: string, options?: FetchQuietOptions) => {
     if (!projectId) {
       clearNeo4jCallPanel();
@@ -1366,26 +1646,32 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       setNeo4jCallGraphError(null);
     }
     try {
-      const cn = entryNameToJvmClassName(entryName);
-      const esc = escapeCypherStringLiteral(cn);
-      const cypher = `MATCH (m:Method)-[r:CALLS]-(other:Method) WHERE m.projectId = ${projectId} AND m.className = "${esc}" RETURN m, r, other LIMIT 500`;
-      const data = (await post('/api/neo4j/execute-query', { cypher })) as {
+      const language = isGoSourceFile(entryName) ? 'go' : 'java';
+      const data = (await get(
+        `/api/neo4j/call-graph/by-file?projectId=${projectId}&entryName=${encodeURIComponent(
+          entryName
+        )}&language=${language}`
+      )) as {
         status?: string;
         results?: any[];
         message?: string;
+        meta?: Neo4jCallGraphMeta;
       };
       if (data.status === 'ok' && data.results) {
         setNeo4jCallGraphResults(data.results);
+        setNeo4jCallGraphMeta(data.meta || null);
         const lines = extractCallRelationshipLines(data.results);
         setNeo4jCallRelationshipLines(lines);
         lines.forEach((line) => console.log('[Neo4j调用]', line));
       } else {
         setNeo4jCallGraphResults([]);
+        setNeo4jCallGraphMeta(null);
         setNeo4jCallRelationshipLines([]);
         setNeo4jCallGraphError(data.message || 'Neo4j 查询失败');
       }
     } catch (err) {
       setNeo4jCallGraphResults([]);
+      setNeo4jCallGraphMeta(null);
       setNeo4jCallRelationshipLines([]);
       setNeo4jCallGraphError(err instanceof Error ? err.message : 'Neo4j 请求失败');
     } finally {
@@ -1859,7 +2145,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                     const iconColor = getTreeFileIconColor(tokens, key, !nodeProps.isLeaf, nodeProps.expanded);
                     if (nodeProps.isLeaf) {
                       const k = key.toLowerCase();
-                      if (k.endsWith('.java')) return <FileTextOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.java') || k.endsWith('.go')) return <FileTextOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.class')) return <CodeOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.xml')) return <FileOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return <SettingOutlined style={{ color: iconColor }} />;
@@ -2019,6 +2305,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                       fileContent ? (
                         <Dropdown
                           trigger={['contextMenu']}
+                          // 跳转定义：Java 走符号启发式；Go 需 Inspect 能力位 goToDefinition（Worker symbol.at 可达）
+                          disabled={
+                            selectedFile &&
+                            isGoSourceFile(selectedFile) &&
+                            resolveSupportedTabs(selectedFile, inspectCapabilities).goToDefinition === false
+                          }
                           menu={{
                             items: [
                               {
@@ -2045,7 +2337,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                             }}
                           >
                             <CodeBlock
-                              language="java"
+                              language={detectCodeLanguage(selectedFile)}
                               showLineNumbers
                               wrapLines
                               lineProps={(lineNumber) => {
@@ -2104,8 +2396,16 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                       ) : (
                         <Text type="secondary">正在加载 AST 语法树...</Text>
                       )
+                    ) : selectedFile &&
+                      isGoSourceFile(selectedFile) &&
+                      !resolveSupportedTabs(selectedFile, inspectCapabilities).ast ? (
+                      <Text type="secondary">
+                        {inspectCapabilities?.workerReachable === false
+                          ? 'Go AST 需要 go-analysis-worker（ast.dump）可用；当前 Worker 不可达。'
+                          : '当前项目未声明 AST 能力（Inspect SPI）。请确认语言为 Go 且已配置 GO_DEEP Worker。'}
+                      </Text>
                     ) : (
-                      <Text type="secondary">请从左侧选择一个 class 或 java 文件</Text>
+                      <Text type="secondary">请从左侧选择一个 .go / .java / .class 文件</Text>
                     )}
                   </>
                 )}
@@ -2134,12 +2434,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                       ) : (
                         <Text type="secondary">正在加载ANTLR-AST语法树...</Text>
                       )
+                    ) : selectedFile && isGoSourceFile(selectedFile) ? (
+                      <Text type="secondary">Go 文件请使用「AST」页签（go/ast dump）</Text>
                     ) : (
                       <Text type="secondary">请从左侧选择一个文件</Text>
                     )}
                   </>
                 )}
-                
+
                 {activeTab === 3 && (
                   <div
                     style={{
@@ -2153,7 +2455,47 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                     }}
                   >
                     {!selectedCpgFile ? (
-                      <Text type="secondary">请从左侧选择一个 .class 文件</Text>
+                      selectedFile && isGoSourceFile(selectedFile) ? (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            height: '100%',
+                            minHeight: 320,
+                          }}
+                        >
+                          <Title level={5} style={{ margin: 0 }}>
+                            调用子图（非 CPG）
+                          </Title>
+                          <Text
+                            type="secondary"
+                            style={{ display: 'block', marginBottom: 8, fontSize: 12 }}
+                          >
+                            Go 暂不支持完整 CPG，此处降级展示该文件的 Neo4j 一跳调用子图；完整污点链见缺陷审计。
+                          </Text>
+                          <div style={{ flex: 1, minHeight: 260, overflow: 'hidden' }}>
+                            <Neo4jRelationGraphView
+                              results={neo4jCallGraphResults}
+                              loading={neo4jCallGraphLoading}
+                              error={neo4jCallGraphError}
+                              onErrorClose={() => setNeo4jCallGraphError(null)}
+                              displayMode={cpgNeo4jDisplayMode}
+                              onDisplayModeChange={setCpgNeo4jDisplayMode}
+                              compact
+                              showClearButton={false}
+                              title="调用子图"
+                              minHeight={240}
+                              emptyDescription={
+                                isExcludedGoEntry(selectedFile)
+                                  ? '测试、第三方（vendor/testdata）与生成代码默认不参与调用图构建。'
+                                  : '暂无调用数据；需已完成 GO_DEEP 扫描（Worker 正常执行）。'
+                              }
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <Text type="secondary">请从左侧选择一个 .class 文件</Text>
+                      )
                     ) : cpgGraph ? (
                       <>
                         <div
@@ -2275,7 +2617,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                       Neo4j 方法调用（:Method / :CALLS）
                     </Title>
                     <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
-                      在左侧选中 JAR 中的 .class 或 .java 后按类名查询；需 URL 带 projectId。
+                      {selectedFile && isGoSourceFile(selectedFile)
+                        ? '选中 .go 后按文件路径查询；需已完成 GO_DEEP 扫描（Worker 正常执行，非降级）。'
+                        : '在左侧选中 JAR 中的 .class 或 .java 后按类名查询；需 URL 带 projectId。'}
                     </Text>
                     {!projectId && (
                       <Alert
@@ -2299,7 +2643,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                         minHeight={240}
                         emptyDescription={
                           projectId
-                            ? '暂无 Neo4j 方法调用数据。请先完成项目分析写入 Method 图，或确认当前类在图数据库中已有节点。'
+                            ? selectedFile && isGoSourceFile(selectedFile)
+                              ? isExcludedGoEntry(selectedFile)
+                                ? '测试、第三方（vendor/testdata）与生成代码默认不参与调用图构建。'
+                                : neo4jCallGraphMeta?.hasGoGraph === false
+                                  ? '本项目尚未写入 Go 调用图：可能未执行 GO_DEEP 扫描，或本次分析经降级通道完成（不落图）。请恢复 go-analysis-worker 后重新扫描。'
+                                  : '该文件内暂无入图方法（项目调用图已存在）。可确认文件是否仅含未解析调用或被排除代码。'
+                              : '暂无 Neo4j 方法调用数据。请先完成项目分析写入 Method 图，或确认当前类在图数据库中已有节点。'
                             : '缺少 projectId，无法查询。'
                         }
                       />

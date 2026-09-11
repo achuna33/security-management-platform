@@ -14,6 +14,13 @@
 #   2. evt.scan.requested 消费由本服务独占（消费组 scan-orch），
 #      backend 侧双写开关保持开启至灰度完成；
 #   3. 回滚 = nginx 指回 backend + 暂停本服务消费 + replicate-scan-back.sql 回灌。
+#
+# 拆分联动登记（来源 docs/go-code-audit-tabs-design.md §5.3，M0/M1 台账项）：
+#   代码审计页 AST 链路 `/api/files/jar-file-ast` 的 .go 分支在 scan-orch 内
+#   （FileUploadController → go-analysis-worker ast-dump）。单体模式下由 backend
+#   内嵌 scan-orch 提供服务；本文件启用（scan-orchestrator 独立部署）后，
+#   `/api/files/*` 的 nginx 路由归属（随 /api/scan/ 一并切至本服务，或 backend 代理）
+#   必须在切流清单中显式决策，否则前端 8082 侧该端点对 .go 静默失效。
 services:
   scan-orchestrator:
     image: aicodeaudit/scan-orchestrator:dev # 批次六交付 Dockerfile 后改 build: { context: ., dockerfile: backend-scan-orch/Dockerfile }

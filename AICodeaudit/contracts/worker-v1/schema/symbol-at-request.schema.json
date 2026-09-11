@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/symbol-at-request.schema.json",
+  "title": "SymbolAtRequest",
+  "description": "单文件内「偏移 → 标识符」解析请求（语法级，无 go/types）；Worker 不读磁盘。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entryName", "sourceText", "offset"],
+  "properties": {
+    "entryName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "归档内相对路径；仅用于错误定位"
+    },
+    "sourceText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 524288,
+      "description": "UTF-8 源码全文，上限 512 KiB，超限 VALIDATION_FAILED"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "源码 UTF-8 字节偏移（0 基）；越界按 200 + found=false 带内返回"
+    }
+  }
+}

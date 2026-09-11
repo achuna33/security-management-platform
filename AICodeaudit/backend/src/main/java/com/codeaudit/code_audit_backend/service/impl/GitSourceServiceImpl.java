@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.GitSourceService;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
 import com.codeaudit.code_audit_backend.utils.GitAuthenticationSupport;
+import com.codeaudit.common.artifact.ArtifactStore;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,7 @@ public class GitSourceServiceImpl implements GitSourceService {
 
     private final CredentialRepository credentialRepository;
     private final FileInfoService fileInfoService;
+    private final ArtifactStore artifactStore;
 
     @Value("${uploadFilePath}")
     private String uploadFilePath;
@@ -117,8 +119,8 @@ public class GitSourceServiceImpl implements GitSourceService {
                     String packageFilename = uuid + ".zip";
                     Path zipPath = uploadDir.resolve(packageFilename);
                     validateSourceSize(sourceDir);
-                    zipDirectory(sourceDir, zipPath);
-                    validateZipSize(zipPath);
+                    zipDirectory(sourceDir, zipPath, packageFilename);
+                    validateZipSize(zipPath, packageFilename);
 
                     upsertFileInfo(projectId, uuid, packageFilename, zipPath, rawUrl, branch, existingFileInfo);
                     writeCacheMetadata(metadataPath, sourceKey, fetchedCommit);
@@ -380,8 +382,9 @@ public class GitSourceServiceImpl implements GitSourceService {
         return repoName + "-" + branch + ".zip";
     }
 
-    private void zipDirectory(Path sourceDir, Path targetZip) throws IOException {
-        try (ZipOutputStream zipOutputStream = new ZipOutputStream(Files.newOutputStream(targetZip))) {
+    private void zipDirectory(Path sourceDir, Path targetZip, String targetKey) throws IOException {
+        // 写经 ArtifactStore（local=本地；s3=写穿对象存储+本地缓存），close 即完成上传
+        try (ZipOutputStream zipOutputStream = new ZipOutputStream(artifactStore.openOutputStream(targetKey))) {
             Files.walk(sourceDir)
                     .filter(Files::isRegularFile)
                     .forEach(file -> {
@@ -415,12 +418,12 @@ public class GitSourceServiceImpl implements GitSourceService {
         }
     }
 
-    private void validateZipSize(Path zipPath) throws IOException {
+    private void validateZipSize(Path zipPath, String key) throws IOException {
         long limitBytes = toBytes(maxZipSizeMb);
         long zipBytes = Files.size(zipPath);
         if (zipBytes > limitBytes) {
             try {
-                Files.deleteIfExists(zipPath);
+                artifactStore.delete(key);
             } catch (IOException ignored) {
             }
             throw new IllegalArgumentException("Git打包制品过大，当前 "

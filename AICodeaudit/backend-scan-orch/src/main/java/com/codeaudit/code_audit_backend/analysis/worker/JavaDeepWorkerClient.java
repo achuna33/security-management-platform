@@ -22,10 +22,12 @@ public class JavaDeepWorkerClient {
 
     private static final String RUNS_PATH = "/worker/v1/analysis-runs";
     private static final String PREVIEW_PATH = "/worker/v1/rule-preview";
+    private static final String CAPABILITIES_PATH = "/worker/v1/capabilities";
 
     private final JavaDeepWorkerProperties properties;
 
     private volatile RestTemplate restTemplate;
+    private volatile RestTemplate capabilitiesRestTemplate;
 
     public boolean remoteAvailable() {
         return properties.remoteAvailable();
@@ -102,6 +104,26 @@ public class JavaDeepWorkerClient {
         return result;
     }
 
+    /**
+     * 探测 Worker capabilities（含可选 auditDialect）；失败返回 null，不抛。
+     * 独立短超时，避免复用分析 RestTemplate 的长 readTimeout。
+     */
+    public WorkerCapabilitiesResponse capabilities() {
+        if (!remoteAvailable()) {
+            return null;
+        }
+        try {
+            ResponseEntity<WorkerCapabilitiesResponse> response = capabilitiesRestTemplate().exchange(
+                    properties.normalizedEndpoint() + CAPABILITIES_PATH,
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    WorkerCapabilitiesResponse.class);
+            return response.getBody();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public void cancel(String analysisRunId) {
         if (!remoteAvailable()) {
             return;
@@ -136,6 +158,22 @@ public class JavaDeepWorkerClient {
                 restTemplate = new RestTemplate(factory);
             }
             return restTemplate;
+        }
+    }
+
+    private RestTemplate capabilitiesRestTemplate() {
+        RestTemplate current = capabilitiesRestTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (capabilitiesRestTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(1000);
+                factory.setReadTimeout(3000);
+                capabilitiesRestTemplate = new RestTemplate(factory);
+            }
+            return capabilitiesRestTemplate;
         }
     }
 

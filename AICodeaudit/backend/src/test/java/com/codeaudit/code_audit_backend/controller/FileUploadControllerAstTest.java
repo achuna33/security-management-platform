@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
+import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,7 +31,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateAstIncludesTypeInsnForNewObjectInClassBytecode() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         Method generateAst = FileUploadController.class
                 .getDeclaredMethod("generateAST", byte[].class, String.class);
         generateAst.setAccessible(true);
@@ -43,7 +45,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstIncludesTypeInsnForNewObject() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -65,7 +67,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstBindsSuperCallsToParentClass() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -92,7 +94,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstTreatsFieldReceiverCallAsInstanceInvocation() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -117,7 +119,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromWebInfClassesZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -146,7 +148,7 @@ class FileUploadControllerAstTest {
                 return "class CachedSource {}";
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.example.CachedSource";
@@ -166,7 +168,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromNestedWebInfLibJarInsideZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -188,6 +190,121 @@ class FileUploadControllerAstTest {
         assertEquals("nested:WEB-INF/lib/interlib.jar", body.get("source"));
         assertTrue(String.valueOf(body.get("content")).contains("class SysMonitorHandle"),
                 String.valueOf(body.get("content")));
+    }
+
+    @Test
+    void getJarFileAst_goEntryForwardsToWorkerAndPassesDumpThrough(@TempDir Path tempDir) throws Exception {
+        StringBuilder requested = new StringBuilder();
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+            @Override
+            public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
+                    String entryName, String sourceText) {
+                requested.append(entryName).append('|').append(sourceText.length());
+                com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse dump =
+                        new com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse();
+                dump.setEntryName(entryName);
+                dump.setLanguage("go");
+                dump.setAstText("     0  *ast.File {\ndemo FuncDecl\n");
+                dump.setParser("go/parser");
+                dump.setMode("fprint");
+                dump.setParseError(false);
+                dump.setTruncated(false);
+                return dump;
+            }
+        };
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        setUploadRoot(controller, tempDir);
+
+        String source = "package repo\n\nfunc Find(id string) {}\n";
+        Path zipPath = tempDir.resolve("go-project.zip");
+        writeZip(zipPath, new String[]{"go_vuln/repository.go"}, new byte[][]{source.getBytes(StandardCharsets.UTF_8)});
+
+        ResponseEntity<?> response = controller.getJarFileAST("go-project.zip", "go_vuln/repository.go");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<?, ?> body = (Map<?, ?>) response.getBody();
+        assertNotNull(body);
+        assertEquals("go_vuln/repository.go", body.get("filename"));
+        assertTrue(String.valueOf(body.get("content")).contains("FuncDecl"), String.valueOf(body.get("content")));
+        assertEquals("go_vuln/repository.go|" + source.length(), requested.toString());
+    }
+
+    @Test
+    void getJarFileAst_goParseErrorTextPassesThrough(@TempDir Path tempDir) throws Exception {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+            @Override
+            public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
+                    String entryName, String sourceText) {
+                com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse dump =
+                        new com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse();
+                dump.setAstText("// parse error: expected ';', found '{'");
+                dump.setParseError(true);
+                return dump;
+            }
+        };
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        setUploadRoot(controller, tempDir);
+
+        Path zipPath = tempDir.resolve("broken.zip");
+        writeZip(zipPath, new String[]{"broken.go"}, new byte[][]{"package broken\nfunc ( {\n".getBytes(StandardCharsets.UTF_8)});
+
+        ResponseEntity<?> response = controller.getJarFileAST("broken.zip", "broken.go");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<?, ?> body = (Map<?, ?>) response.getBody();
+        assertTrue(String.valueOf(body.get("content")).startsWith("// parse error:"),
+                String.valueOf(body.get("content")));
+    }
+
+    @Test
+    void getJarFileAst_workerFailureReturnsReadableTextWithoutErrorStatus(@TempDir Path tempDir) throws Exception {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+            @Override
+            public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
+                    String entryName, String sourceText) {
+                throw new IllegalStateException("GO_DEEP Worker 未启用或 endpoint 为空");
+            }
+        };
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        setUploadRoot(controller, tempDir);
+
+        Path zipPath = tempDir.resolve("worker-down.zip");
+        writeZip(zipPath, new String[]{"main.go"}, new byte[][]{"package main\n".getBytes(StandardCharsets.UTF_8)});
+
+        ResponseEntity<?> response = controller.getJarFileAST("worker-down.zip", "main.go");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<?, ?> body = (Map<?, ?>) response.getBody();
+        assertTrue(String.valueOf(body.get("content")).startsWith("// Go AST 暂不可用"),
+                String.valueOf(body.get("content")));
+    }
+
+    @Test
+    void getJarFileAst_goEntryOverSizeSkipsDump(@TempDir Path tempDir) throws Exception {
+        StringBuilder calls = new StringBuilder();
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+            @Override
+            public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
+                    String entryName, String sourceText) {
+                calls.append("called");
+                return new com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse();
+            }
+        };
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        setUploadRoot(controller, tempDir);
+
+        byte[] oversized = new byte[512 * 1024 + 1];
+        java.util.Arrays.fill(oversized, (byte) 'a');
+        Path zipPath = tempDir.resolve("oversize.zip");
+        writeZip(zipPath, new String[]{"big.go"}, new byte[][]{oversized});
+
+        ResponseEntity<?> response = controller.getJarFileAST("oversize.zip", "big.go");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<?, ?> body = (Map<?, ?>) response.getBody();
+        assertTrue(String.valueOf(body.get("content")).contains("跳过 go/ast 导出"),
+                String.valueOf(body.get("content")));
+        assertEquals("", calls.toString());
     }
 
     private static byte[] buildNewProcessBuilderClass() {
@@ -260,5 +377,9 @@ class FileUploadControllerAstTest {
         Field field = FileUploadController.class.getDeclaredField("uploadFilePath");
         field.setAccessible(true);
         field.set(controller, uploadRoot.toString());
+        // resolveUploadPath 经 ArtifactStore 物化桥解析(local=纯本地解析);单测注入本地实现
+        Field storeField = FileUploadController.class.getDeclaredField("artifactStore");
+        storeField.setAccessible(true);
+        storeField.set(controller, new com.codeaudit.common.artifact.LocalArtifactStore(uploadRoot));
     }
 }

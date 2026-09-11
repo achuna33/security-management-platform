@@ -215,6 +215,81 @@ func Fixed(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func TestAnalyzeRaceSkipsLocalShadowOfPackageVar(t *testing.T) {
+	// balance, ok := svc.Transfer(...) 在函数内声明局部 balance（遮蔽包级变量）,
+	// 不应误判为包级变量写;真实同步在被调函数内,函数体文本看不到锁,
+	// 仅靠遮蔽排除即应免报。
+	result := analyzeFixture(t, "race_shadow.go", `package rules
+
+import (
+	"fmt"
+	"net/http"
+)
+
+var balance = 1000
+
+func ShadowingHandler(w http.ResponseWriter, r *http.Request) {
+	to := r.FormValue("to")
+	balance, ok := transfer(to)
+	if !ok {
+		http.Error(w, "fail", http.StatusForbidden)
+		return
+	}
+	fmt.Fprintf(w, "balance=%d", balance)
+}
+
+func transfer(to string) (int, bool) {
+	return balance, true
+}
+`)
+	matched := findingsByRule(result, "go-race-condition")
+	if len(matched) != 0 {
+		t.Fatalf("expected no go-race-condition findings (local shadow), got %#v", matched)
+	}
+}
+
+func TestAnalyzeRaceDetectsUnlockedPackageMapWrite(t *testing.T) {
+	// 并发上下文对包级 map 无锁下标写:Go 并发 map 读写会 panic,应报;
+	// 同函数持锁(mut.Lock)则免报。
+	result := analyzeFixture(t, "race_map.go", `package rules
+
+import (
+	"fmt"
+	"net/http"
+	"sync"
+)
+
+var (
+	mu       sync.Mutex
+	sessions = map[string]string{}
+)
+
+func UnlockedHandler(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.URL.Query().Get("session")
+	if sessionID == "" {
+		sessionID = "default"
+		sessions[sessionID] = "alice"
+	}
+	fmt.Fprintln(w, sessions[sessionID])
+}
+
+func LockedHandler(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.URL.Query().Get("session")
+	mu.Lock()
+	sessions[sessionID] = "alice"
+	mu.Unlock()
+	fmt.Fprintln(w, sessions[sessionID])
+}
+`)
+	matched := findingsByRule(result, "go-race-condition")
+	if len(matched) != 1 {
+		t.Fatalf("expected exactly 1 go-race-condition finding (UnlockedHandler), got %#v", matched)
+	}
+	if matched[0].MethodName != "UnlockedHandler" {
+		t.Fatalf("expected race finding in UnlockedHandler only, got %#v", matched)
+	}
+}
+
 func TestAnalyzeDetectsGoroutineLeakBareReceive(t *testing.T) {
 	result := analyzeFixture(t, "leak.go", `package rules
 

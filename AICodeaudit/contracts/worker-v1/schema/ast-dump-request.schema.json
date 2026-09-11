@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/ast-dump-request.schema.json",
+  "title": "AstDumpRequest",
+  "description": "单文件 go/ast 文本导出请求（同步；Worker 不读磁盘，源码内联下发）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entryName", "sourceText"],
+  "properties": {
+    "entryName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "归档内相对路径；仅用于 dump 标题与错误定位"
+    },
+    "sourceText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 524288,
+      "description": "UTF-8 源码全文，上限 512 KiB，超限 VALIDATION_FAILED"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["fprint"],
+      "description": "导出模式；缺省 fprint（go/ast ast.Fprint）"
+    }
+  }
+}

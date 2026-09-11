@@ -355,4 +355,18 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
             @Param("projectId") Long projectId,
             @Param("methodIds") List<String> methodIds);
 
+    /**
+     * Go 符号跳转候选：按方法名取图内定义（pending 过滤），供
+     * GoSymbolNavigationService 做同文件/同目录/限定名/唯一性消歧。
+     */
+    @Query("MATCH (m:Method) "
+           + "WHERE m.projectId = $projectId "
+           + "AND m.language = 'go' "
+           + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+           + "AND m.name = $name "
+           + "RETURN m LIMIT 50")
+    List<Method> findGoMethodCandidatesByName(
+            @Param("projectId") Long projectId,
+            @Param("name") String name);
+
 }

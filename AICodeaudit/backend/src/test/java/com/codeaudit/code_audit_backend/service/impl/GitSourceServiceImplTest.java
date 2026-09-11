@@ -57,7 +57,8 @@ class GitSourceServiceImplTest {
         });
 
         Path uploadRoot = tempDir.resolve("uploads");
-        GitSourceServiceImpl service = new GitSourceServiceImpl(credentialRepository, fileInfoService);
+        GitSourceServiceImpl service = new GitSourceServiceImpl(
+                credentialRepository, fileInfoService, new com.codeaudit.common.artifact.LocalArtifactStore(uploadRoot));
         ReflectionTestUtils.setField(service, "uploadFilePath", uploadRoot.toString());
         ReflectionTestUtils.setField(service, "maxSourceSizeMb", 64L);
         ReflectionTestUtils.setField(service, "maxZipSizeMb", 64L);

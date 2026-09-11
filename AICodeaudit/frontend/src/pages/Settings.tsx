@@ -27,6 +27,7 @@ import { createAuthHeaders, del, get, post, put } from '../utils/api';
 import WebhookSettings from './settings/WebhookSettings';
 import LicenseSettings from './settings/LicenseSettings';
 import ScaSettingsPanel from './settings/ScaSettings';
+import CodeStoreSettingsPanel from './settings/CodeStoreSettings';
 import SastSettingsPanel from './settings/SastSettings';
 import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
 import AiModelSettingsPanel from './settings/AiModelSettings';
@@ -118,6 +119,7 @@ const SETTINGS_TAB_KEYS = [
   'audit-skills',
   'skill-engine',
   'ai-mem-docs',
+  'code-store',
   'vuln-ops',
   'webhooks',
   'credentials',
@@ -158,6 +160,7 @@ const SETTINGS_NAV_GROUPS: {
       { key: 'audit-skills', label: '审计技能', icon: <ThunderboltOutlined /> },
       { key: 'skill-engine', label: '技能检测引擎', icon: <ThunderboltOutlined /> },
       { key: 'ai-mem-docs', label: 'AI 技能文档', icon: <FileTextOutlined /> },
+      { key: 'code-store', label: '补码内容库存储', icon: <DatabaseOutlined /> },
     ],
   },
   {
@@ -888,6 +891,10 @@ const Settings: React.FC = () => {
           {
             key: 'ai-mem-docs',
             content: <AiMemDocumentSettingsPanel />,
+          },
+          {
+            key: 'code-store',
+            content: <CodeStoreSettingsPanel />,
           },
           {
             key: 'security-agent-model',

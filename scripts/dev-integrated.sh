@@ -51,7 +51,10 @@ usage() {
 
 说明:
   - 启动 backends 或 all 前，建议先执行 ./scripts/sync-integration-env.sh
+  - 启动代码审计后端前会先打包 M0 聚合根（backend-common / scan-orch / backend）
+  - 仅前端时可用: ./scripts/dev-integrated.sh start frontends
   - 前端使用 vite 直接启动，比 npm run dev 更稳定
+  - 完整 worker 栈（含 java / scan-orch）请用: AICodeaudit/scripts/start-backend-dev.sh
 EOF
 }
 
@@ -194,8 +197,23 @@ load_env_if_needed() {
   set +a
 }
 
+package_aicodeaudit() {
+  local pack_script="${AI_DIR}/scripts/start-backend-dev.sh"
+  if [ ! -x "$pack_script" ]; then
+    warn "未找到 $pack_script，跳过代码审计后端打包"
+    return 0
+  fi
+  info "打包代码审计 M0 聚合根（backend-common / scan-orch / backend）..."
+  "$pack_script" package
+}
+
 start_backends() {
   load_env_if_needed
+  if [ "${SKIP_PACKAGE:-0}" != "1" ]; then
+    package_aicodeaudit
+  else
+    warn "已跳过代码审计后端打包（SKIP_PACKAGE=1）"
+  fi
   start_backend "aicodeaudit-backend" "$AUDIT_BACKEND_DIR" "$AUDIT_BACKEND_PORT" "mvn -q -DskipTests spring-boot:run"
   start_backend "vulnops-backend" "$VULN_BACKEND_DIR" "$VULN_BACKEND_PORT" "mvn -q -DskipTests spring-boot:run"
 }

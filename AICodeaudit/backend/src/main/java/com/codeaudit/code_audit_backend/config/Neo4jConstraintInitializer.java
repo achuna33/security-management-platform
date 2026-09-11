@@ -64,6 +64,7 @@ public class Neo4jConstraintInitializer implements ApplicationRunner {
         try (Driver driver = GraphDatabase.driver(neo4jUri, authToken)) {
             ensureMethodIdConstraint(driver);
             ensureMethodProjectIdIndex(driver);
+            ensureMethodProjectFileIndex(driver);
             checkForDuplicates(driver);
             LegacyMethodIdAuditReport legacyMethodIds = auditLegacyMethodIds(driver);
             if (legacyMethodIds.hasMigratableRows()) {
@@ -138,6 +139,34 @@ public class Neo4jConstraintInitializer implements ApplicationRunner {
                     log.info("[Neo4jConstraintInitializer] Method.projectId 索引已就绪（旧语法）");
                 } catch (Exception e2) {
                     log.warn("[Neo4jConstraintInitializer] Method.projectId 索引创建跳过: {}", e2.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * 为 {@code (Method.projectId, Method.file)} 创建复合索引，加速代码审计页
+     * 「按文件查调用图」（GET /api/neo4j/call-graph/by-file）的按文件过滤。
+     */
+    private void ensureMethodProjectFileIndex(Driver driver) {
+        String cypherNew = "CREATE INDEX method_project_file IF NOT EXISTS "
+                + "FOR (m:Method) ON (m.projectId, m.file)";
+        String cypherOld = "CREATE INDEX ON :Method(projectId, file)";
+
+        try (Session session = driver.session()) {
+            try {
+                session.run(cypherNew);
+                log.info("[Neo4jConstraintInitializer] Method(projectId,file) 复合索引已就绪（4.4+/5.x 语法）");
+            } catch (Exception e1) {
+                if (isLikelyConstraintConflict(e1.getMessage())) {
+                    log.info("[Neo4jConstraintInitializer] Method(projectId,file) 索引疑似已存在: {}", e1.getMessage());
+                    return;
+                }
+                try {
+                    session.run(cypherOld);
+                    log.info("[Neo4jConstraintInitializer] Method(projectId,file) 复合索引已就绪（旧语法）");
+                } catch (Exception e2) {
+                    log.warn("[Neo4jConstraintInitializer] Method(projectId,file) 索引创建跳过: {}", e2.getMessage());
                 }
             }
         }

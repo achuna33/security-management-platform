@@ -8,8 +8,22 @@
 | GET | `/worker/v1/analysis-runs/{id}` | 轮询状态，响应 `AnalysisStatus` | `schema/analysis-status.schema.json` |
 | GET | `/worker/v1/analysis-runs/{id}/result` | 取终态结果，响应 `AnalysisResult` | `schema/analysis-result.schema.json` |
 | POST | `/worker/v1/analysis-runs/{id}/cancel` | 取消 run | — |
+| POST | `/worker/v1/ast-dump` | 同步导出单文件 `go/ast` 文本 dump（独立并发闸，不占 analysis-runs 槽位；语法错误走 200 + `parseError=true`） | `schema/ast-dump-request.schema.json` / `schema/ast-dump-response.schema.json` |
+| POST | `/worker/v1/symbol-at` | 同步解析单文件内偏移处标识符（语法级，供「跳转到定义」；未命中/语法错误走 200 + `found=false`） | `schema/symbol-at-request.schema.json` / `schema/symbol-at-response.schema.json` |
+| GET | `/worker/v1/capabilities` | 能力发现（仅 Worker 进程内能力；`ast.dump` / `symbol.at` / `analysis.runs` 等；可选 `auditDialect` 结构化审计方言，**不含** LLM 提示词正文；不含 Server 图读） | `schema/capabilities-response.schema.json` |
 
 鉴权：请求头 `X-Worker-Token`（可配 header 名）。server 上下文字段（`scanExecutionContext` / `incrementalScanPlan`）禁止出现在 wire 格式。
+
+交互能力位（Inspect SPI，见 `docs/language-analysis-inspect-spi-design.md`）：
+
+| 能力 id | 端点 | sync | 说明 |
+|---|---|---|---|
+| `ast.dump` | `POST /worker/v1/ast-dump` | true | 单文件 AST 文本；Go 已实现 |
+| `symbol.at` | `POST /worker/v1/symbol-at` | true | 偏移处标识符解析（跳转定义第一步）；Go 已实现 |
+| `analysis.runs` | `POST /worker/v1/analysis-runs` | false | 全量异步分析 |
+| `callgraph.file.sync` | （预留） | true | 单文件即时调用图；未实现 |
+
+`callgraph.file.read` 为 **Server** 能力（Neo4j），不出现在本 Worker capabilities 响应中。
 
 ## ai-audit worker（ai-audit-worker :18086，contractVersion=ai-audit-1，方案 S4-4a）
 

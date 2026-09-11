@@ -50,6 +50,18 @@ public class SystemSettingServiceImpl implements SystemSettingService {
         DEFAULT_SETTINGS.put("security.maxLoginAttempts", createDefaultConfig("5", "最大登录尝试次数", "security"));
         DEFAULT_SETTINGS.put("security.lockoutDurationMinutes", createDefaultConfig("30", "账户锁定时间(分钟)", "security"));
         DEFAULT_SETTINGS.put("security.allowedOrigins", createDefaultConfig("*", "允许的跨域来源", "security"));
+
+        // 补码内容库正文层(docs/supplement-code-store-design.md §17;系统设置运行时切换,免重启)
+        DEFAULT_SETTINGS.put("ai.audit.code-store-blob-backend",
+                createDefaultConfig("file", "补码内容库正文后端:file(本地文件)/object(对象存储)", "codestore"));
+        DEFAULT_SETTINGS.put("ai.audit.code-store-blob-endpoint",
+                createDefaultConfig("http://localhost:9000", "对象存储地址(path-style)", "codestore"));
+        DEFAULT_SETTINGS.put("ai.audit.code-store-blob-bucket",
+                createDefaultConfig("aicodeaudit-derived", "对象存储桶名", "codestore"));
+        DEFAULT_SETTINGS.put("ai.audit.code-store-blob-access-key",
+                createDefaultConfig("", "对象存储 AccessKey(私有桶 SigV4 签名用)", "codestore"));
+        DEFAULT_SETTINGS.put("ai.audit.code-store-blob-secret-key",
+                createDefaultConfig("", "对象存储 SecretKey(私有桶 SigV4 签名用)", "codestore"));
     }
 
     // 创建默认配置映射

@@ -88,6 +88,32 @@ import { VERDICT_META, confidenceGrade, confidencePercent, resolveFindingVerdict
 
 const { Text } = Typography;
 
+/** Go 源文件路径（缺陷页代码面板对 Go 文件按归档路径加载） */
+const isGoSourcePath = (path: string | null | undefined): boolean =>
+  !!path && path.toLowerCase().endsWith('.go');
+
+/** UTF-16 code-unit 偏移 → UTF-8 字节偏移（Worker go/parser 按字节定位 token） */
+const goByteOffset = (content: string, utf16Offset: number): number =>
+  new TextEncoder().encode(content.slice(0, utf16Offset)).length;
+
+/** 「跳转到定义」目标：Java 走 javaSymbolNavigate 启发式；Go 记录字节偏移交由后端解析 */
+type DefectGotoTarget =
+  | NavigateTarget
+  | { kind: 'go-symbol'; byteOffset: number };
+
+/** /api/files/go-definition 响应（Server 聚合 Worker symbol-at + Neo4j 消歧） */
+type GoDefinitionResponse = {
+  found?: boolean;
+  sameFile?: boolean;
+  entryName?: string;
+  line?: number;
+  symbol?: string;
+  kind?: string;
+  reason?: string;
+  message?: string;
+  candidates?: { name?: string; receiverType?: string | null; file?: string; packageName?: string | null }[];
+};
+
 const vulnerabilityStatusDotColor = (status: string | undefined, tokens: ThemeTokens): string => {
   switch (status) {
     case 'confirmed':
@@ -151,6 +177,8 @@ type DefectAuditContentProps = {
     className: string,
     options?: import('./DefectAudit').FetchSourceCodeOptions | string
   ) => Promise<number>;
+  /** 当前代码面板对应的类名 / Go 文件路径（Go 跳转定义需要） */
+  currentSourceClass: string | null;
 
   selectedVulnerability: DefectAuditRecord | null;
 
@@ -433,7 +461,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     endLine: number;
   } | null>(null);
   const codeContainerRef = useRef<HTMLDivElement>(null);
-  const gotoTargetRef = useRef<NavigateTarget | null>(null);
+  const gotoTargetRef = useRef<DefectGotoTarget | null>(null);
   const {
     searchParams: currentSearchParams,
     fetchSourceCode: fetchSourceCodeForProject,
@@ -531,16 +559,76 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         return;
       }
       const offset = offsetFromPoint(container, event.clientX, event.clientY, currentSourceCode);
-      gotoTargetRef.current =
-        offset == null ? null : resolveNavigateTarget(currentSourceCode, offset);
+      if (offset == null) {
+        gotoTargetRef.current = null;
+        return;
+      }
+      if (isGoSourcePath(props.currentSourceClass)) {
+        // Go：记录 UTF-8 字节偏移，交由 /api/files/go-definition 解析（Java 启发式对 Go 是假成功）
+        gotoTargetRef.current = { kind: 'go-symbol', byteOffset: goByteOffset(currentSourceCode, offset) };
+        return;
+      }
+      gotoTargetRef.current = resolveNavigateTarget(currentSourceCode, offset);
     },
-    [currentSourceCode]
+    [currentSourceCode, props.currentSourceClass]
+  );
+
+  /** Go「跳转到定义」：Server 聚合（Worker symbol-at + Neo4j 消歧） */
+  const handleGoToGoDefinition = useCallback(
+    async (byteOffset: number) => {
+      const projectId = currentSearchParams.get('projectId');
+      const fileUuid = currentSearchParams.get('fileUuid');
+      const entryName = props.currentSourceClass;
+      if (!projectId || !fileUuid || !entryName) {
+        message.warning('缺少 projectId / fileUuid / 当前文件信息，无法解析 Go 符号');
+        return;
+      }
+      const params = new URLSearchParams({
+        filename: fileUuid,
+        entryName,
+        offset: String(byteOffset),
+        projectId,
+      });
+      try {
+        const data = (await get(
+          `/api/files/go-definition?${params.toString()}`
+        )) as GoDefinitionResponse;
+        if (data.found && data.sameFile && data.line) {
+          applyCodeHighlight(data.line);
+          return;
+        }
+        if (data.found && data.entryName && data.line) {
+          await fetchSourceCodeForProject(projectId, data.entryName);
+          applyCodeHighlight(data.line);
+          return;
+        }
+        if (data.reason === 'ambiguous' && data.candidates?.length) {
+          const detail = data.candidates
+            .slice(0, 5)
+            .map((item) => `${item.receiverType ? `${item.receiverType}.` : ''}${item.name}（${item.file}）`)
+            .join('、');
+          message.warning(`符号 ${data.symbol ?? ''} 存在多个定义：${detail}`);
+          return;
+        }
+        message.info(
+          data.message || '未找到该符号的定义（可能来自外部依赖、类型定义或未入图文件）'
+        );
+      } catch (err) {
+        message.warning(`跳转失败：${err instanceof Error ? err.message : '未知错误'}`);
+      }
+    },
+    [currentSearchParams, props.currentSourceClass, fetchSourceCodeForProject]
   );
 
   const handleGoToDefinition = useCallback(async () => {
     const target = gotoTargetRef.current;
     if (!target) {
       message.warning('请右键点击类名或方法名');
+      return;
+    }
+
+    if (target.kind === 'go-symbol') {
+      await handleGoToGoDefinition(target.byteOffset);
       return;
     }
 
@@ -568,7 +656,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     if (callSiteLine > 0) {
       applyCodeHighlight(callSiteLine, methodName);
     }
-  }, [currentSearchParams, currentSourceCode, fetchSourceCodeForProject]);
+  }, [currentSearchParams, currentSourceCode, fetchSourceCodeForProject, handleGoToGoDefinition]);
 
   const navigateCallChainHop = (
     projectId: string,

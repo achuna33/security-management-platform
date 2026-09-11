@@ -1,0 +1,33 @@
+{
+  "contractVersion": "worker-v1",
+  "engine": "GO_DEEP",
+  "language": "go",
+  "auditDialect": {
+    "language": "go",
+    "engine": "GO_DEEP",
+    "engineVersion": "go-deep-ast/0.3.0",
+    "signatureDialect": "go-logical-v1",
+    "supplementFence": "go",
+    "logicalIdPrefix": "go:"
+  },
+  "capabilities": [
+    {
+      "id": "ast.dump",
+      "method": "POST",
+      "path": "/worker/v1/ast-dump",
+      "sync": true
+    },
+    {
+      "id": "symbol.at",
+      "method": "POST",
+      "path": "/worker/v1/symbol-at",
+      "sync": true
+    },
+    {
+      "id": "analysis.runs",
+      "method": "POST",
+      "path": "/worker/v1/analysis-runs",
+      "sync": false
+    }
+  ]
+}

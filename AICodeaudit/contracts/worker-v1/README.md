@@ -2,17 +2,18 @@
 
 backend 与分析 worker（go-analysis-worker :18085 / java-analysis-worker :18083）之间的 HTTP 契约单点固化。
 
-- **端点**：`POST /worker/v1/analysis-runs`（提交）→ `GET /{id}`（状态）→ `GET /{id}/result`（结果）→ `POST /{id}/cancel`（取消）；鉴权头 `X-Worker-Token`。
+- **端点**：`POST /worker/v1/analysis-runs`（提交）→ `GET /{id}`（状态）→ `GET /{id}/result`（结果）→ `POST /{id}/cancel`（取消）；同步交互：`POST /worker/v1/ast-dump`、`GET /worker/v1/capabilities`；鉴权头 `X-Worker-Token`。
 - **契约版本**：`worker-v1`。不兼容变更必须升版本（`worker-v2`），不允许原地改语义。
 
 ## 目录
 
-- `schema/`：四个 DTO 的 JSON Schema（草案性质，字段以 fixtures 为准绳）+ `error.schema.json`（统一失败体，TODO-017）。
+- `schema/`：四个 DTO 的 JSON Schema（草案性质，字段以 fixtures 为准绳）+ `error.schema.json`（统一失败体，TODO-017）+ `ast-dump-*.schema.json` + `capabilities-response.schema.json`（Inspect SPI）。
 - `fixtures/`：golden 文件（由 backend Jackson 序列化生成，含 null 字段——null 也属于契约面，worker 必须容忍）。
   - `analysis-request.{minimal,full}.json`：backend → worker 的提交载荷；
   - `analysis-status.full.json`：worker → backend 的轮询状态；
   - `analysis-result.{minimal,full}.json`：worker → backend 的最终结果；
   - `analysis-handle.json`：提交响应；
+  - `capabilities-go.json` / `capabilities-java.json`：go/java-analysis-worker 能力发现 golden（含可选 `auditDialect`）；
   - `error-*.json`：统一失败体每码一个 golden（9 码；wire/HTTP/retryable 以此为准绳，多语言实现共用）。
 - `security-agent/`：security-agent-verifier 契约（contractVersion=`security-agent-verify-1`），
   含 `schema/`、`fixtures/`（verify-request、verify-result 三态、verify-batch、verification-handle、verification-run-status）。

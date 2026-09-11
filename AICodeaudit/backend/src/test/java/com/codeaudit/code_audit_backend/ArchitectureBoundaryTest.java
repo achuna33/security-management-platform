@@ -54,4 +54,21 @@ class ArchitectureBoundaryTest {
             noClasses().that().resideInAPackage("..finding..")
                     .should().dependOnClassesThat().resideInAPackage("..scan..")
                     .because("M3 拆分前置：漏洞台账域不得直接依赖扫描编排域，跨域走事件/契约"));
+
+    /**
+     * 补码内容库双链路纪律(docs/supplement-code-store-design.md §16):
+     * 两条补码链路(外循环 Orchestrator / 内循环 SupplementMethodService)禁止绕过
+     * SupplementSourceRouter 直调 CallChainCodeExtractor.loadFullMethodBlock——
+     * 否则灰度开关切换时取码行为分叉,且对拍无法归因。
+     */
+    @ArchTest
+    static final ArchRule SUPPLEMENT_CHAINS_MUST_FETCH_VIA_ROUTER =
+            noClasses().that().haveSimpleName("SupplementMethodService")
+                    .or().haveSimpleName("HitDefectAuditOrchestrator")
+                    .should().callMethod(com.codeaudit.code_audit_backend.audit.ai.CallChainCodeExtractor.class,
+                            "loadFullMethodBlock",
+                            com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession.class, String.class)
+                    .orShould().callMethod(com.codeaudit.code_audit_backend.audit.ai.CallChainCodeExtractor.class,
+                            "loadFullMethodBlock", String.class, String.class)
+                    .because("双补码链路的取码必须经 SupplementSourceRouter(内容库优先/归档兜底/观测计数统一收口)");
 }

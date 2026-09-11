@@ -16,6 +16,12 @@ public class GoDeepWorkerProperties {
     private String authHeaderName = "X-Worker-Token";
     private int connectTimeoutMillis = 3000;
     private int readTimeoutMillis = 60000;
+    /**
+     * ast-dump 同步端点独立超时（与 analysis-runs 的 60s 长轮询配置解耦，
+     * 避免 Worker 假死时把前端树选中挂住一分钟）。
+     */
+    private int astDumpConnectTimeoutMillis = 3000;
+    private int astDumpReadTimeoutMillis = 10000;
     private int pollIntervalMillis = 1500;
     private int pollTimeoutSeconds = 3600;
     private boolean fallbackToDetector = true;

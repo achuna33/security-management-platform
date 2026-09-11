@@ -14,12 +14,17 @@ import (
 	"time"
 
 	"com.codeaudit/go-analysis-worker/internal/analyzer"
+	"com.codeaudit/go-analysis-worker/internal/astdump"
 	"com.codeaudit/go-analysis-worker/internal/model"
+	"com.codeaudit/go-analysis-worker/internal/symbolnav"
 )
 
 const (
-	runsPath       = "/worker/v1/analysis-runs"
-	authHeaderName = "X-Worker-Token"
+	runsPath         = "/worker/v1/analysis-runs"
+	astDumpPath      = "/worker/v1/ast-dump"
+	symbolAtPath     = "/worker/v1/symbol-at"
+	capabilitiesPath = "/worker/v1/capabilities"
+	authHeaderName   = "X-Worker-Token"
 )
 
 // GO-017 运行记录治理默认值（环境变量可覆盖）：
@@ -29,6 +34,12 @@ const (
 	defaultMaxRuns      = 256
 	maxTombstones       = 4096
 	janitorIntervalSecs = 30
+	// ast-dump 默认并发闸：同步轻量端点，防滥用即可，不与 analysis-runs 槽位共享。
+	defaultAstDumpConcurrency = 4
+	// ast-dump 请求体上限：512 KiB 源码 + JSON 转义与字段名余量。
+	maxAstDumpBodyBytes = astdump.MaxSourceBytes*2 + 64*1024
+	// symbol-at 与 ast-dump 同为单文件同步解析：共用并发闸，请求体仅多 offset 字段余量。
+	maxSymbolAtBodyBytes = symbolnav.MaxSourceBytes*2 + 8*1024
 )
 
 type Server struct {
@@ -36,8 +47,10 @@ type Server struct {
 	token    string
 	slots    chan struct{}
 	queueCap int
-	mu       sync.RWMutex
-	runs     map[string]*run
+	// dumpSlots 为 ast-dump 独立并发闸（满时直接 409，不排队）。
+	dumpSlots chan struct{}
+	mu        sync.RWMutex
+	runs      map[string]*run
 	// expired 已按 TTL 清理的 runID 墓碑（有界环形），用于区分
 	// "任务不存在" 与 "任务已被清理"（GO-017）。
 	expired   map[string]time.Time
@@ -77,16 +90,18 @@ func NewWithConfig(engine analyzer.Analyzer, token string, maxConcurrent, queueC
 	}
 	ttl := time.Duration(envPositive("GO_ANALYSIS_WORKER_RUN_TTL_SECONDS", defaultRunTTLSecs)) * time.Second
 	maxRuns := envPositive("GO_ANALYSIS_WORKER_MAX_RETAINED_RUNS", defaultMaxRuns)
+	dumpConcurrency := envPositive("GO_ANALYSIS_WORKER_AST_DUMP_CONCURRENCY", defaultAstDumpConcurrency)
 	server := &Server{
-		analyzer: engine,
-		token:    strings.TrimSpace(token),
-		slots:    make(chan struct{}, maxConcurrent),
-		queueCap: queueCapacity,
-		runs:     make(map[string]*run),
-		expired:  make(map[string]time.Time),
-		ttl:      ttl,
-		maxRuns:  maxRuns,
-		stop:     make(chan struct{}),
+		analyzer:  engine,
+		token:     strings.TrimSpace(token),
+		slots:     make(chan struct{}, maxConcurrent),
+		dumpSlots: make(chan struct{}, dumpConcurrency),
+		queueCap:  queueCapacity,
+		runs:      make(map[string]*run),
+		expired:   make(map[string]time.Time),
+		ttl:       ttl,
+		maxRuns:   maxRuns,
+		stop:      make(chan struct{}),
 	}
 	go server.janitor()
 	return server
@@ -182,6 +197,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/healthz", s.health)
 	mux.HandleFunc(runsPath, s.handleRuns)
 	mux.HandleFunc(runsPath+"/", s.handleRun)
+	mux.HandleFunc(astDumpPath, s.handleAstDump)
+	mux.HandleFunc(symbolAtPath, s.handleSymbolAt)
+	mux.HandleFunc(capabilitiesPath, s.handleCapabilities)
 	return mux
 }
 
@@ -191,6 +209,53 @@ func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ok", "engine": "GO_DEEP"})
+}
+
+// handleCapabilities 处理 GET /worker/v1/capabilities：声明本进程内交互/分析能力位。
+// 不含 Server 侧 callgraph.file.read（Neo4j 图读）。
+func (s *Server) handleCapabilities(writer http.ResponseWriter, request *http.Request) {
+	if !s.authorized(request) {
+		writeError(writer, errCodeUnauthorized, "unauthorized")
+		return
+	}
+	if request.Method != http.MethodGet {
+		methodNotAllowed(writer)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{
+		"contractVersion": "worker-v1",
+		"engine":          "GO_DEEP",
+		"language":        "go",
+		// auditDialect：机器契约（签名方言/补码围栏），禁止携带 languageSpec 全文。
+		"auditDialect": map[string]any{
+			"language":          "go",
+			"engine":            "GO_DEEP",
+			"engineVersion":     analyzer.AnalyzerVersion,
+			"signatureDialect":  "go-logical-v1",
+			"supplementFence":   "go",
+			"logicalIdPrefix":   "go:",
+		},
+		"capabilities": []map[string]any{
+			{
+				"id":     "ast.dump",
+				"method": "POST",
+				"path":   astDumpPath,
+				"sync":   true,
+			},
+			{
+				"id":     "symbol.at",
+				"method": "POST",
+				"path":   symbolAtPath,
+				"sync":   true,
+			},
+			{
+				"id":     "analysis.runs",
+				"method": "POST",
+				"path":   runsPath,
+				"sync":   false,
+			},
+		},
+	})
 }
 
 func (s *Server) handleRuns(writer http.ResponseWriter, request *http.Request) {
@@ -261,6 +326,94 @@ func (s *Server) handleRun(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	methodNotAllowed(writer)
+}
+
+// handleAstDump 处理 POST /worker/v1/ast-dump：同步导出单文件 go/ast 文本。
+// 源码语法错误走 200 + parseError=true；仅请求体层面问题（鉴权/方法/超限/缺字段/坏 JSON）走 HTTP 错误体。
+func (s *Server) handleAstDump(writer http.ResponseWriter, request *http.Request) {
+	if !s.authorized(request) {
+		writeError(writer, errCodeUnauthorized, "unauthorized")
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(writer)
+		return
+	}
+	defer request.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maxAstDumpBodyBytes))
+	decoder.DisallowUnknownFields()
+	var input astdump.Request
+	if err := decoder.Decode(&input); err != nil {
+		writeError(writer, errCodeValidationFailed, "invalid ast-dump request: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(input.EntryName) == "" {
+		writeError(writer, errCodeValidationFailed, "entryName is required")
+		return
+	}
+	if input.SourceText == "" {
+		writeError(writer, errCodeValidationFailed, "sourceText is required")
+		return
+	}
+	if len(input.SourceText) > astdump.MaxSourceBytes {
+		writeError(writer, errCodeValidationFailed,
+			"sourceText exceeds limit: 524288 bytes")
+		return
+	}
+	if !astdump.SupportedMode(input.Mode) {
+		writeError(writer, errCodeValidationFailed, "unsupported mode: "+input.Mode)
+		return
+	}
+	// 独立并发闸：满时直接拒绝（retryable），不排队也不占 analysis-runs 槽位。
+	select {
+	case s.dumpSlots <- struct{}{}:
+		defer func() { <-s.dumpSlots }()
+	default:
+		writeError(writer, errCodeResourceBusy, "ast-dump concurrency limit reached")
+		return
+	}
+	writeJSON(writer, http.StatusOK, astdump.Dump(input))
+}
+
+// handleSymbolAt 处理 POST /worker/v1/symbol-at：定位偏移处标识符（语法级）。
+// 与 ast-dump 同一并发闸；偏移越界 / 语法错误按 200 + Found=false 带内返回。
+func (s *Server) handleSymbolAt(writer http.ResponseWriter, request *http.Request) {
+	if !s.authorized(request) {
+		writeError(writer, errCodeUnauthorized, "unauthorized")
+		return
+	}
+	if request.Method != http.MethodPost {
+		methodNotAllowed(writer)
+		return
+	}
+	defer request.Body.Close()
+	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, maxSymbolAtBodyBytes))
+	decoder.DisallowUnknownFields()
+	var input symbolnav.Request
+	if err := decoder.Decode(&input); err != nil {
+		writeError(writer, errCodeValidationFailed, "invalid symbol-at request: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(input.EntryName) == "" {
+		writeError(writer, errCodeValidationFailed, "entryName is required")
+		return
+	}
+	if input.SourceText == "" {
+		writeError(writer, errCodeValidationFailed, "sourceText is required")
+		return
+	}
+	if len(input.SourceText) > symbolnav.MaxSourceBytes {
+		writeError(writer, errCodeValidationFailed, "sourceText exceeds limit: 524288 bytes")
+		return
+	}
+	select {
+	case s.dumpSlots <- struct{}{}:
+		defer func() { <-s.dumpSlots }()
+	default:
+		writeError(writer, errCodeResourceBusy, "symbol-at concurrency limit reached")
+		return
+	}
+	writeJSON(writer, http.StatusOK, symbolnav.Resolve(input))
 }
 
 // 提交失败的两类确定性原因（handleRuns 映射为 worker-v1 错误码）。

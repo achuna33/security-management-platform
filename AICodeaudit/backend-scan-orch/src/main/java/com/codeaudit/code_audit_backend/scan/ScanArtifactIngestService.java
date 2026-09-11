@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
+import com.codeaudit.common.artifact.ArtifactStore;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +43,7 @@ public class ScanArtifactIngestService {
     private final ProjectConfigRepository projectConfigRepository;
     private final ScanPipelineService scanPipelineService;
     private final ArtifactStoredDualPublisher artifactStoredDualPublisher;
+    private final ArtifactStore artifactStore;
 
     public ScanTaskCreateResult ingest(
             MultipartFile file,
@@ -152,22 +154,18 @@ public class ScanArtifactIngestService {
 
     private StoredArtifact storeArtifact(MultipartFile file, Long projectId, String expectedSha256)
             throws IOException {
-        Path uploadDirPath = Paths.get(uploadFilePath);
-        if (!Files.exists(uploadDirPath)) {
-            Files.createDirectories(uploadDirPath);
-        }
-
         String originalFilename = file.getOriginalFilename();
         String fileExtension = originalFilename != null && originalFilename.contains(".")
                 ? originalFilename.substring(originalFilename.lastIndexOf('.'))
                 : ".zip";
         String uniqueFilename = UUID.randomUUID().toString() + fileExtension;
-        Path filePath = uploadDirPath.resolve(uniqueFilename);
+        // 写经 ArtifactStore（local=本地；s3=写穿对象存储+本地缓存），路径仅为本地缓存布局
+        Path filePath = Paths.get(uploadFilePath, uniqueFilename);
 
         MessageDigest digest = FileContentHashUtil.newDigest();
         long totalBytesRead = 0;
         try (InputStream inputStream = file.getInputStream();
-                OutputStream outputStream = Files.newOutputStream(filePath)) {
+                OutputStream outputStream = artifactStore.openOutputStream(uniqueFilename)) {
             byte[] buffer = new byte[8192];
             int bytesRead;
             while ((bytesRead = inputStream.read(buffer)) != -1) {
@@ -179,12 +177,12 @@ public class ScanArtifactIngestService {
 
         String contentSha256 = FileContentHashUtil.toHex(digest.digest());
         if (file.getSize() >= 0 && totalBytesRead != file.getSize()) {
-            Files.deleteIfExists(filePath);
+            artifactStore.delete(uniqueFilename);
             throw new IllegalStateException("上传流大小与声明不一致");
         }
         if (StringUtils.hasText(expectedSha256)
                 && !FileContentHashUtil.matches(expectedSha256, contentSha256)) {
-            Files.deleteIfExists(filePath);
+            artifactStore.delete(uniqueFilename);
             throw new IllegalStateException("contentSha256 与服务端计算结果不一致");
         }
 

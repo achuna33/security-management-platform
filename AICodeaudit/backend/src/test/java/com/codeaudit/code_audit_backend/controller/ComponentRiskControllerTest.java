@@ -50,7 +50,7 @@ class ComponentRiskControllerTest {
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
         Map<?, ?> body = (Map<?, ?>) response.getBody();
         assertNotNull(body);
-        assertEquals("组件名称不能为空", body.get("error"));
+        assertEquals("组件名称不能为空", body.get("message"));
         assertFalse(body.containsKey("matchedPackages"));
         assertFalse(body.containsKey("findings"));
     }
@@ -65,7 +65,7 @@ class ComponentRiskControllerTest {
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
         Map<?, ?> body = (Map<?, ?>) response.getBody();
         assertNotNull(body);
-        assertEquals("组件风险查询依赖的外部服务暂不可用，请稍后重试", body.get("error"));
+        assertEquals("组件风险查询依赖的外部服务暂不可用，请稍后重试", body.get("message"));
         assertFalse(body.containsKey("matchedPackages"));
     }
 
@@ -79,7 +79,7 @@ class ComponentRiskControllerTest {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
         Map<?, ?> body = (Map<?, ?>) response.getBody();
         assertNotNull(body);
-        assertEquals("组件风险查询失败，请稍后重试", body.get("error"));
+        assertEquals("组件风险查询失败，请稍后重试", body.get("message"));
         assertFalse(body.containsKey("matchedPackages"));
         assertFalse(body.containsKey("findings"));
         assertNull(body.get("warnings"));

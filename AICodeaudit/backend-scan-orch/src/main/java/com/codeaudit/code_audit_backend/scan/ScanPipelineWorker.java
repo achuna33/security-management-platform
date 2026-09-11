@@ -87,6 +87,7 @@ public class ScanPipelineWorker {
     private final StaticAnalysisEngineRegistry staticAnalysisEngineRegistry;
     private final AnalysisRunPort analysisRunPort;
     private final ScanCompletedDualPublisher scanCompletedDualPublisher;
+    private final com.codeaudit.code_audit_backend.audit.ai.codestore.CodeStoreImportTrigger codeStoreImportTrigger;
     private final CallGraphParseService callGraphParseService;
     private final FileInfoService fileInfoService;
     private final LicenseGuard licenseGuard;
@@ -388,6 +389,8 @@ public class ScanPipelineWorker {
                 executionCtx.getProjectId(),
                 "COMPLETED",
                 pipelineResult.getTotalVulnerabilities());
+        // 补码内容库:扫描终态旁路导入(§5.1 触发①;单线程后台,失败不影响扫描)
+        codeStoreImportTrigger.triggerImport(executionCtx.getProjectId());
         log.info("Scan pipeline completed taskId={} projectId={} ruleGroups={} vulns={} components={} componentVulns={}",
                 executionCtx.getTaskId(), executionCtx.getProjectId(), pipelineResult.getRuleGroupCount(),
                 pipelineResult.getTotalVulnerabilities(),

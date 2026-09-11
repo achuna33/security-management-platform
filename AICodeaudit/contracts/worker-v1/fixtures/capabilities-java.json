@@ -1,0 +1,27 @@
+{
+  "contractVersion": "worker-v1",
+  "engine": "JAVA_DEEP",
+  "language": "java",
+  "auditDialect": {
+    "language": "java",
+    "engine": "JAVA_DEEP",
+    "engineVersion": "java-analysis-worker-0.15.0",
+    "signatureDialect": "jni-v1",
+    "supplementFence": "java",
+    "logicalIdPrefix": null
+  },
+  "capabilities": [
+    {
+      "id": "analysis.runs",
+      "method": "POST",
+      "path": "/worker/v1/analysis-runs",
+      "sync": false
+    },
+    {
+      "id": "rule.preview",
+      "method": "POST",
+      "path": "/worker/v1/rule-preview",
+      "sync": true
+    }
+  ]
+}

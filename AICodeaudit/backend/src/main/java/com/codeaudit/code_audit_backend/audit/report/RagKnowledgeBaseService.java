@@ -137,6 +137,7 @@ public class RagKnowledgeBaseService {
 
     private final EnvVariableRepository envVariableRepository;
     private final ProjectConfigService projectConfigService;
+    private final com.codeaudit.code_audit_backend.audit.ai.codestore.CodeStoreImportTrigger codeStoreImportTrigger;
     private final KnowledgeBaseMdBuilder mdBuilder;
     private final PromptTemplateService promptTemplateService;
     private final RagBuildHistoryRepository ragBuildHistoryRepository;
@@ -361,6 +362,8 @@ public class RagKnowledgeBaseService {
     private Map<String, Object> createKnowledgeBaseInternal(Long projectId, String projectName,
                                                             ProgressListener progress, boolean streamMode,
                                                             CreateOverrides overrides) {
+        // 补码内容库:KB 构建前置旁路导入(§5.1 触发②;与扫描触发经项目锁+RUNNING 去重)
+        codeStoreImportTrigger.triggerImport(projectId);
         return runWithRagProjectContext(projectId, () ->
                 createKnowledgeBaseInternalScoped(projectId, projectName, progress, streamMode, overrides));
     }

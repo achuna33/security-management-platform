@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v1/ast-dump-response.schema.json",
+  "title": "AstDumpResponse",
+  "description": "ast-dump 成功响应；源码语法错误不走 HTTP 错误体，仍 200 并置 parseError=true。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entryName", "language", "astText", "parser", "mode", "parseError", "truncated"],
+  "properties": {
+    "entryName": { "type": "string" },
+    "language": { "type": "string", "const": "go" },
+    "astText": {
+      "type": "string",
+      "description": "ast.Fprint 输出；语法错误时为 // parse error: <err>；超 1 MiB 截断并以 // ... truncated 结尾"
+    },
+    "parser": { "type": "string", "const": "go/parser" },
+    "mode": { "type": "string", "enum": ["fprint"] },
+    "parseError": { "type": "boolean" },
+    "truncated": { "type": "boolean" }
+  }
+}

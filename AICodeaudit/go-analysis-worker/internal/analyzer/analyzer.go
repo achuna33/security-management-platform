@@ -25,7 +25,8 @@ import (
 	"com.codeaudit/go-analysis-worker/internal/model"
 )
 
-const analyzerVersion = "go-deep-ast/0.3.0"
+// AnalyzerVersion is the wire engineVersion for GO_DEEP findings and capabilities.auditDialect.
+const AnalyzerVersion = "go-deep-ast/0.3.0"
 
 // analysisLevel 能力分级（GO-003 短期方案）：当前引擎为 AST + 静态类型提示的
 // 启发式分析，未接入 go/types / SSA / 指针分析，结果须按该级别解读。
@@ -327,7 +328,7 @@ func (a *astAnalyzer) Analyze(ctx context.Context, request model.AnalysisRequest
 		State:             model.StateCompleted,
 		Completeness:      completeness,
 		Engine:            defaultString(request.Engine, "GO_DEEP"),
-		AnalyzerVersion:   analyzerVersion,
+		AnalyzerVersion:   AnalyzerVersion,
 		AnalysisLevel:     analysisLevel,
 		ModelPackVersion:  request.ModelPackVersion,
 		Profile:           request.Profile,
@@ -2141,7 +2142,7 @@ func (s *analysisState) newTaintFindingV2(
 	breakdown["chainsTruncated"] = chainStats.truncated
 	return model.UnifiedFinding{
 		FindingKey: findingKey, ProjectID: s.request.ProjectID, AuditTaskID: s.request.TaskID,
-		Engine: "GO_DEEP", EngineVersion: analyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
+		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
 		RuleCode: currentRule.code, RuleVersion: s.request.ModelPackVersion,
 		Title:          defaultString(currentRule.title, currentRule.code),
 		Description:    defaultString(currentRule.description, "Untrusted input reaches a security-sensitive API."),
@@ -2204,7 +2205,7 @@ func (s *analysisState) newNegativeTaintFinding(
 	return model.UnifiedFinding{
 		FindingKey: fmt.Sprintf("go-deep-%x", hash[:12]),
 		ProjectID:  s.request.ProjectID, AuditTaskID: s.request.TaskID,
-		Engine: "GO_DEEP", EngineVersion: analyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
+		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
 		RuleCode: currentRule.code, RuleVersion: s.request.ModelPackVersion,
 		Title:          defaultString(currentRule.title, currentRule.code),
 		Description:    defaultString(currentRule.description, "Untrusted input reaches a security-sensitive API."),
@@ -2383,7 +2384,7 @@ func (s *analysisState) newDirectFinding(
 	return model.UnifiedFinding{
 		FindingKey: fmt.Sprintf("go-deep-%x", hash[:12]),
 		ProjectID:  s.request.ProjectID, AuditTaskID: s.request.TaskID,
-		Engine: "GO_DEEP", EngineVersion: analyzerVersion, AlgorithmVersion: "go-deep-ast-pattern/1",
+		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-pattern/1",
 		RuleCode: currentRule.code, RuleVersion: s.request.ModelPackVersion,
 		Title:          defaultString(currentRule.title, currentRule.code),
 		Description:    defaultString(currentRule.description, "A security-sensitive Go API pattern was detected."),
@@ -3126,11 +3127,15 @@ func containsAuthContinuation(text string) bool {
 }
 
 // raceConditionLine 检测 go-race-condition：并发上下文中的包级变量 read-modify-write 无同步。
-// 启发式门槛（三者同时满足才报，控制误报）：
-//  1. 函数对某包级变量既有赋值写、又在别处读取（丢失更新模式）；
-//  2. 处于并发上下文：HTTP handler（签名含 http.ResponseWriter / *gin.Context / *echo.Context）、
+// 启发式门槛（满足并发上下文 + 无同步原语后，命中任一模式才报，控制误报）：
+//  1. 丢失更新：函数对某包级变量既有赋值写、又在别处读取。
+//     函数内 :=/var/参数新声明的同名局部变量（遮蔽包级变量）不计入写/读——
+//     否则 `balance, ok := svc.Transfer(...)` 会把局部遮蔽误判成包级写。
+//  2. 并发 map 写：对包级 map 做下标赋值（m[k]=v）。Go 的并发 map 读写会
+//     直接 panic，单次并发上下文内的无锁写本身即风险，不要求同函数再读。
+//  3. 处于并发上下文：HTTP handler（签名含 http.ResponseWriter / *gin.Context / *echo.Context）、
 //     或函数体内有 go 语句 / time.Sleep（扩大竞争窗口的常见写法）；
-//  3. 函数体内没有任何同步原语（.lock(/.rlock(/atomic./.once./.waitgroup）。
+//  4. 函数体内没有任何同步原语（.lock(/.rlock(/atomic./.once./.waitgroup）。
 func (s *analysisState) raceConditionLine(function *function, current rule) (int, bool) {
 	if !strings.EqualFold(strings.TrimSpace(current.code), "go-race-condition") {
 		return 0, false
@@ -3141,34 +3146,45 @@ func (s *analysisState) raceConditionLine(function *function, current rule) (int
 	if !raceConcurrencyContext(function) || raceHasSynchronization(function) {
 		return 0, false
 	}
+	localDecls := raceLocalDeclarations(function)
+	isPackageVar := func(name string) bool {
+		return s.packageVars[name] && !localDecls[name]
+	}
 	writeLines := make(map[string]int)
 	writePos := make(map[string]token.Pos)
+	recordWrite := func(name string, pos token.Pos) {
+		if _, seen := writeLines[name]; !seen {
+			writeLines[name] = s.fset.Position(pos).Line
+		}
+		if _, seen := writePos[name]; !seen {
+			writePos[name] = pos
+		}
+	}
 	writeTargets := make(map[token.Pos]bool)
+	mapWriteLines := make(map[string]int)
 	ast.Inspect(function.decl.Body, func(node ast.Node) bool {
-		assigned := make(map[string]int)
 		switch current := node.(type) {
 		case *ast.AssignStmt:
 			for _, left := range current.Lhs {
-				if name, ok := left.(*ast.Ident); ok && s.packageVars[name.Name] {
-					assigned[name.Name] = s.fset.Position(current.Pos()).Line
+				if name, ok := left.(*ast.Ident); ok && isPackageVar(name.Name) {
+					recordWrite(name.Name, current.Pos())
 					writeTargets[left.Pos()] = true
-					if _, seen := writePos[name.Name]; !seen {
-						writePos[name.Name] = current.Pos()
+				}
+				// 包级 map 下标赋值：m[k] = v / m[k] += v 等
+				if index, ok := left.(*ast.IndexExpr); ok {
+					if name, ok := index.X.(*ast.Ident); ok && isPackageVar(name.Name) {
+						recordWrite(name.Name, current.Pos())
+						writeTargets[index.Pos()] = true
+						if _, exists := mapWriteLines[name.Name]; !exists {
+							mapWriteLines[name.Name] = s.fset.Position(current.Pos()).Line
+						}
 					}
 				}
 			}
 		case *ast.IncDecStmt:
-			if name, ok := current.X.(*ast.Ident); ok && s.packageVars[name.Name] {
-				assigned[name.Name] = s.fset.Position(current.Pos()).Line
+			if name, ok := current.X.(*ast.Ident); ok && isPackageVar(name.Name) {
+				recordWrite(name.Name, current.Pos())
 				writeTargets[current.X.Pos()] = true
-				if _, seen := writePos[name.Name]; !seen {
-					writePos[name.Name] = current.Pos()
-				}
-			}
-		}
-		for name, line := range assigned {
-			if _, exists := writeLines[name]; !exists {
-				writeLines[name] = line
 			}
 		}
 		return true
@@ -3178,7 +3194,7 @@ func (s *analysisState) raceConditionLine(function *function, current rule) (int
 	}
 	reads := make(map[string]bool)
 	ast.Inspect(function.decl.Body, func(node ast.Node) bool {
-		if ident, ok := node.(*ast.Ident); ok && s.packageVars[ident.Name] && !writeTargets[ident.Pos()] {
+		if ident, ok := node.(*ast.Ident); ok && isPackageVar(ident.Name) && !writeTargets[ident.Pos()] {
 			reads[ident.Name] = true
 		}
 		return true
@@ -3190,7 +3206,64 @@ func (s *analysisState) raceConditionLine(function *function, current rule) (int
 			line = writeLine
 		}
 	}
+	if line == 0 {
+		// 无同函数 RMW 时,回退检查并发 map 写(下标赋值)
+		for _, writeLine := range mapWriteLines {
+			if writeLine > 0 && (line == 0 || writeLine < line) {
+				line = writeLine
+			}
+		}
+	}
 	return line, line > 0
+}
+
+// raceLocalDeclarations 收集函数内新声明的局部标识符（参数、:= 左值、var 声明）。
+// 用于把遮蔽包级变量的局部名从 go-race-condition 的写/读匹配中排除。
+func raceLocalDeclarations(function *function) map[string]bool {
+	locals := make(map[string]bool)
+	if function.decl.Type != nil {
+		if function.decl.Type.Params != nil {
+			for _, field := range function.decl.Type.Params.List {
+				for _, name := range field.Names {
+					locals[name.Name] = true
+				}
+			}
+		}
+		if function.decl.Type.Results != nil {
+			for _, field := range function.decl.Type.Results.List {
+				for _, name := range field.Names {
+					locals[name.Name] = true
+				}
+			}
+		}
+	}
+	if function.decl.Body == nil {
+		return locals
+	}
+	ast.Inspect(function.decl.Body, func(node ast.Node) bool {
+		switch current := node.(type) {
+		case *ast.AssignStmt:
+			if current.Tok == token.DEFINE {
+				for _, left := range current.Lhs {
+					if name, ok := left.(*ast.Ident); ok {
+						locals[name.Name] = true
+					}
+				}
+			}
+		case *ast.DeclStmt:
+			if generic, ok := current.Decl.(*ast.GenDecl); ok && generic.Tok == token.VAR {
+				for _, spec := range generic.Specs {
+					if valueSpec, ok := spec.(*ast.ValueSpec); ok {
+						for _, name := range valueSpec.Names {
+							locals[name.Name] = true
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return locals
 }
 
 // raceConcurrencyContext 判断函数是否运行在并发上下文中。

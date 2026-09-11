@@ -155,6 +155,8 @@ const DefectAudit: React.FC = () => {
   const [codeCollapseKeys, setCodeCollapseKeys] = useState<string[]>(['code-content']);
   const [rightTabKey, setRightTabKey] = useState<string>('summary');
   const [sourceCode, setSourceCode] = useState<string>('');
+  /** 当前代码面板对应的类名/Go 文件路径（供「跳转到定义」等按当前文件解析） */
+  const [currentSourceClass, setCurrentSourceClass] = useState<string | null>(null);
   const [projectConfig, setProjectConfig] = useState<ProjectConfigLite | null>(null);
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<SastRuleType[]>([]);
   const [byTypeStats, setByTypeStats] = useState<Record<string, number>>({});
@@ -217,6 +219,7 @@ const DefectAudit: React.FC = () => {
       }
       loadedSourceRef.current = { projectId, className, content: next };
       setSourceCode(next);
+      setCurrentSourceClass(className);
       return true;
     },
     []
@@ -1073,6 +1076,7 @@ const DefectAudit: React.FC = () => {
                 setSelectedVulnerability={setSelectedVulnerability}
                 setRightTabKey={setRightTabKey}
                 fetchSourceCode={fetchSourceCode}
+                currentSourceClass={currentSourceClass}
                 selectedVulnerability={selectedVulnerability}
                 columns={columns}
                 filteredDefects={filteredDefects}

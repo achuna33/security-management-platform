@@ -110,7 +110,8 @@
 | GET | `/files/source-code` | 源码树 🔒 |
 | GET | `/files/jar-structure` | JAR 结构 🔒 |
 | GET | `/files/jar-file-content` | JAR 内文件内容 🔒 |
-| GET | `/files/jar-file-ast` | AST 🔒 |
+| GET | `/files/jar-file-ast` | AST（`.class`/`.java` 原链路 + `.go` 走 worker ast-dump） 🔒 |
+| GET | `/files/go-definition` | Go 跳转到定义（Server 读归档 → worker symbol-at → Neo4j 候选消歧；found/ambiguous/not-found 带内返回） 🔒 |
 | GET | `/files/jar-file-method-call-graph` | 方法调用图 🔒 |
 
 ---
@@ -151,6 +152,7 @@
 | GET ⚠️ | `/neo4j/parse-progress` | 解析进度（Web UI） 🔒 |
 | GET | `/neo4j/count-methods` | 方法计数 🔒 |
 | POST | `/neo4j/execute-query` | Cypher 查询 🔒 |
+| GET | `/neo4j/call-graph/by-file` | 按归档内文件路径查调用图（`language=go` 按文件 / `language=java` 按类名，服务端 BOOT-INF 归一；参数化 Cypher + 三重 pending 过滤；响应体与 execute-query 同构并附 meta：file/className、fallback、hasGoGraph） 🔒 |
 
 ---
 

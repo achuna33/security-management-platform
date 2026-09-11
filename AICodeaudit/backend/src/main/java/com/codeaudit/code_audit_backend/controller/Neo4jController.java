@@ -7,10 +7,12 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.neo4j.driver.Driver;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.codeaudit.code_audit_backend.scan.ScanTaskProgressBridge;
@@ -204,6 +206,237 @@ public class Neo4jController {
                     .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
                             "查询失败: " + e.getMessage(), null));
         }
+    }
+
+    /**
+     * 按归档内文件路径查询调用关系图（Phase 2 起 Go 按文件、Java 按类名统一走本端点，
+     * 收敛前端裸拼 Cypher 双轨）。
+     *
+     * <p>响应体与 {@code POST /api/neo4j/execute-query} 成功体同构（status/message/results），
+     * 前端 {@code Neo4jRelationGraphView} 可零改消费；额外 meta 携带命中的 file/className、
+     * fallback 标记与 hasGoGraph（仅空结果时计算，用于前端区分「未落图」与「该文件无边」）。
+     * 查询为参数化只读 Cypher，并对 m/other/r 三侧过滤 pending 未晋升节点（与库内读查询范式一致）。
+     */
+    @GetMapping("/call-graph/by-file")
+    public ResponseEntity<?> callGraphByFile(@RequestParam Long projectId,
+            @RequestParam String entryName,
+            @RequestParam(required = false) String language) {
+        if (projectId == null) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
+        }
+        String normalizedFile = normalizeEntryPath(entryName);
+        if (normalizedFile == null || normalizedFile.isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "entryName 不能为空", null));
+        }
+        String resolvedLanguage = resolveCallGraphLanguage(language, normalizedFile);
+        if ("java".equals(resolvedLanguage)) {
+            return callGraphByClass(projectId, normalizedFile);
+        }
+        if (!"go".equals(resolvedLanguage)) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            "by-file 调用图仅支持 go / java，无法按扩展名推断: " + normalizedFile, null));
+        }
+        try {
+            java.util.Map<String, Object> parameters = new HashMap<>();
+            parameters.put("projectId", projectId);
+            parameters.put("file", normalizedFile);
+            List<java.util.Map<String, Object>> results =
+                    neo4jService.executeQuery(GO_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+
+            String matchedFile = normalizedFile;
+            boolean fallbackUsed = false;
+            if (results.isEmpty()) {
+                String uniqueFile = findUniqueGoFileByBasename(projectId, basenameOf(normalizedFile));
+                if (uniqueFile != null && !uniqueFile.equals(normalizedFile)) {
+                    log.warn("[call-graph/by-file] exact 未命中，basename fallback: projectId={} 入参={} 命中={}",
+                            projectId, normalizedFile, uniqueFile);
+                    parameters.put("file", uniqueFile);
+                    results = neo4jService.executeQuery(GO_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+                    matchedFile = uniqueFile;
+                    fallbackUsed = true;
+                }
+            }
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("language", "go");
+            meta.put("file", matchedFile);
+            meta.put("queryMode", "by-file");
+            meta.put("fallback", fallbackUsed);
+            // B4：空结果时区分「项目未落图（未扫描/降级完成）」与「该文件无边」；
+            // 降级路径（submitCompat）不写任何 Method 节点，hasGoGraph=false 即其信号。
+            meta.put("hasGoGraph", !results.isEmpty() || hasNonPendingGoMethods(projectId));
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "查询执行失败: " + e.getMessage(), null));
+        }
+    }
+
+    /** Java 分支：entryName 归一为 JVM 类全名后按 className 查询（与原前端拼 Cypher 行为零回归）。 */
+    private ResponseEntity<?> callGraphByClass(Long projectId, String entryName) {
+        String className = entryNameToJvmClassName(entryName);
+        try {
+            java.util.Map<String, Object> parameters = new HashMap<>();
+            parameters.put("projectId", projectId);
+            parameters.put("className", className);
+            List<java.util.Map<String, Object>> results =
+                    neo4jService.executeQuery(JAVA_CALL_GRAPH_BY_CLASS_CYPHER, parameters);
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("language", "java");
+            meta.put("className", className);
+            meta.put("queryMode", "by-class");
+            meta.put("fallback", false);
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "查询执行失败: " + e.getMessage(), null));
+        }
+    }
+
+    /**
+     * Go 一跳邻域：调用方与被调方双向；三重 pending 过滤防止扫描进行中/半途回滚时
+     * 查出未晋升脏节点（范式同 MethodRepository.findCallRelationsByClassName）。
+     */
+    private static final String GO_CALL_GRAPH_BY_FILE_CYPHER =
+            "MATCH (m:Method)-[r:CALLS]-(other:Method) "
+            + "WHERE m.projectId = $projectId AND other.projectId = $projectId "
+            + "AND m.language = 'go' AND m.file = $file "
+            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(other.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(r.pendingGraphBuildNew, false) = false "
+            + "RETURN m, r, other LIMIT 500";
+
+    /**
+     * Java 一跳邻域：className 精确匹配（与原前端行为一致，不前缀展开内部类）；
+     * 旧图节点无 language 属性，coalesce 兜底为 java。
+     */
+    private static final String JAVA_CALL_GRAPH_BY_CLASS_CYPHER =
+            "MATCH (m:Method)-[r:CALLS]-(other:Method) "
+            + "WHERE m.projectId = $projectId AND other.projectId = $projectId "
+            + "AND coalesce(m.language, 'java') = 'java' "
+            + "AND m.className = $className "
+            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(other.pendingGraphBuildNew, false) = false "
+            + "AND coalesce(r.pendingGraphBuildNew, false) = false "
+            + "RETURN m, r, other LIMIT 500";
+
+    /** basename 唯一性探测：仅当恰好一个 go 文件命中时才允许 fallback（LIMIT 2 即可判定歧义）。 */
+    private static final String GO_UNIQUE_FILE_BY_BASENAME_CYPHER =
+            "MATCH (m:Method) "
+            + "WHERE m.projectId = $projectId AND m.language = 'go' "
+            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+            + "AND m.file ENDS WITH '/' + $basename "
+            + "RETURN DISTINCT m.file AS file LIMIT 2";
+
+    private static final String GO_GRAPH_METHOD_COUNT_CYPHER =
+            "MATCH (m:Method) "
+            + "WHERE m.projectId = $projectId AND m.language = 'go' "
+            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+            + "RETURN count(m) AS count";
+
+    private boolean hasNonPendingGoMethods(Long projectId) {
+        try {
+            java.util.Map<String, Object> parameters = new HashMap<>();
+            parameters.put("projectId", projectId);
+            List<java.util.Map<String, Object>> rows =
+                    neo4jService.executeQuery(GO_GRAPH_METHOD_COUNT_CYPHER, parameters);
+            if (rows.isEmpty()) {
+                return false;
+            }
+            Object count = rows.get(0).get("count");
+            return count instanceof Number && ((Number) count).longValue() > 0;
+        } catch (Exception e) {
+            log.warn("[call-graph/by-file] hasGoGraph 探测失败，按 false 处理: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 归档 entry → JVM 类全名。与前端原 {@code entryNameToJvmClassName} 语义保持一致
+     * （BOOT-INF/classes 剥离、扩展名剥离、/ → .），保证迁移后查询键零漂移。
+     */
+    static String entryNameToJvmClassName(String entryName) {
+        String className = entryName;
+        if (className.startsWith("BOOT-INF/classes/")) {
+            className = className.substring("BOOT-INF/classes/".length());
+        }
+        String lower = className.toLowerCase();
+        if (lower.endsWith(".class")) {
+            className = className.substring(0, className.length() - ".class".length());
+        } else if (lower.endsWith(".java")) {
+            className = className.substring(0, className.length() - ".java".length());
+        }
+        return className.replace('/', '.');
+    }
+
+    private String findUniqueGoFileByBasename(Long projectId, String basename) {
+        if (basename == null || basename.isEmpty()) {
+            return null;
+        }
+        java.util.Map<String, Object> parameters = new HashMap<>();
+        parameters.put("projectId", projectId);
+        parameters.put("basename", basename);
+        List<java.util.Map<String, Object>> rows =
+                neo4jService.executeQuery(GO_UNIQUE_FILE_BY_BASENAME_CYPHER, parameters);
+        if (rows.size() != 1) {
+            return null;
+        }
+        Object file = rows.get(0).get("file");
+        return file != null ? String.valueOf(file) : null;
+    }
+
+    /** 归档路径归一：反斜杠转正斜杠、去前导 ./ 与前导 /（与 Worker 落库侧 normalizeZipEntryName 语义对齐）。 */
+    static String normalizeEntryPath(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String normalized = raw.trim().replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        return normalized;
+    }
+
+    static String basenameOf(String path) {
+        if (path == null) {
+            return null;
+        }
+        int index = path.lastIndexOf('/');
+        return index >= 0 ? path.substring(index + 1) : path;
+    }
+
+    /** language 显式参数优先；缺省按扩展名推断（.go→go，.java/.class→java）。 */
+    static String resolveCallGraphLanguage(String explicit, String entryName) {
+        if (explicit != null && !explicit.trim().isEmpty()) {
+            return explicit.trim().toLowerCase();
+        }
+        String lower = entryName.toLowerCase();
+        if (lower.endsWith(".go")) {
+            return "go";
+        }
+        if (lower.endsWith(".java") || lower.endsWith(".class")) {
+            return "java";
+        }
+        return "unknown";
     }
 
     /**

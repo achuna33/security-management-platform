@@ -35,6 +35,10 @@ public class ProjectDeletionCleanupService {
     private final SecurityAgentRunRepository securityAgentRunRepository;
     private final SecurityAgentVerifyJobRepository securityAgentVerifyJobRepository;
     private final SecurityAgentVerificationResultRepository securityAgentVerificationResultRepository;
+    private final com.codeaudit.code_audit_backend.repository.CodeStoreSourceFileRepository codeStoreSourceFileRepository;
+    private final com.codeaudit.code_audit_backend.repository.CodeStoreMethodBlockRepository codeStoreMethodBlockRepository;
+    private final com.codeaudit.code_audit_backend.repository.CodeStoreImportStateRepository codeStoreImportStateRepository;
+    private final com.codeaudit.code_audit_backend.audit.ai.codestore.ContentBlobStoreFactory codeStoreBlobStoreFactory;
 
     public ProjectDeletionCleanupService(RagKnowledgeBaseService ragKnowledgeBaseService,
                                          UploadStorageCleanupService uploadStorageCleanupService,
@@ -46,7 +50,11 @@ public class ProjectDeletionCleanupService {
                                          SecurityAgentFindingRepository securityAgentFindingRepository,
                                          SecurityAgentRunRepository securityAgentRunRepository,
                                          SecurityAgentVerifyJobRepository securityAgentVerifyJobRepository,
-                                         SecurityAgentVerificationResultRepository securityAgentVerificationResultRepository) {
+                                         SecurityAgentVerificationResultRepository securityAgentVerificationResultRepository,
+                                         com.codeaudit.code_audit_backend.repository.CodeStoreSourceFileRepository codeStoreSourceFileRepository,
+                                         com.codeaudit.code_audit_backend.repository.CodeStoreMethodBlockRepository codeStoreMethodBlockRepository,
+                                         com.codeaudit.code_audit_backend.repository.CodeStoreImportStateRepository codeStoreImportStateRepository,
+                                         com.codeaudit.code_audit_backend.audit.ai.codestore.ContentBlobStoreFactory codeStoreBlobStoreFactory) {
         this.ragKnowledgeBaseService = ragKnowledgeBaseService;
         this.uploadStorageCleanupService = uploadStorageCleanupService;
         this.aiChatSessionRepository = aiChatSessionRepository;
@@ -58,6 +66,10 @@ public class ProjectDeletionCleanupService {
         this.securityAgentRunRepository = securityAgentRunRepository;
         this.securityAgentVerifyJobRepository = securityAgentVerifyJobRepository;
         this.securityAgentVerificationResultRepository = securityAgentVerificationResultRepository;
+        this.codeStoreSourceFileRepository = codeStoreSourceFileRepository;
+        this.codeStoreMethodBlockRepository = codeStoreMethodBlockRepository;
+        this.codeStoreImportStateRepository = codeStoreImportStateRepository;
+        this.codeStoreBlobStoreFactory = codeStoreBlobStoreFactory;
     }
 
     /**
@@ -74,8 +86,26 @@ public class ProjectDeletionCleanupService {
         purgeAiChatHistory(projectId);
         purgeAiAuditBatchJobs(projectId);
         purgeSecurityAgentData(projectId);
+        purgeCodeStore(projectId);
         aiAuditRuntimeCacheService.evictProject(projectId);
         log.info("[ProjectDeletion] completed artifact purge projectId={}", projectId);
+    }
+
+    /** 补码内容库:索引三表 + blob 正文按项目前缀清空(纯派生物,删序 DB 行→对象,§11)。 */
+    private void purgeCodeStore(Long projectId) {
+        try {
+            codeStoreSourceFileRepository.deleteByProjectId(projectId);
+            codeStoreMethodBlockRepository.deleteByProjectId(projectId);
+            // deleteById 对不存在的行抛 EmptyResultDataAccessException 且会把已加入的
+            // 外层事务标记 rollback-only（catch 住也回滚）——先探存在性再删
+            if (codeStoreImportStateRepository.existsById(projectId)) {
+                codeStoreImportStateRepository.deleteById(projectId);
+            }
+            codeStoreBlobStoreFactory.active().deleteProject(projectId);
+            log.info("[ProjectDeletion] purged code store projectId={}", projectId);
+        } catch (Exception e) {
+            log.warn("[ProjectDeletion] 清理补码内容库失败 projectId={}: {}", projectId, e.getMessage());
+        }
     }
 
     private void purgeNeo4jGraphData(Long projectId) {

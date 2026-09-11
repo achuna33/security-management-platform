@@ -25,75 +25,91 @@ public class Neo4jServiceImpl implements Neo4jService {
 
     @Override
     public List<Map<String, Object>> executeQuery(String cypherQuery) {
+        return executeQuery(cypherQuery, null);
+    }
+
+    @Override
+    public List<Map<String, Object>> executeQuery(String cypherQuery, Map<String, Object> parameters) {
         CypherQueryValidator.assertReadOnly(cypherQuery);
 
         try (Session session = neo4jDriver.session()) {
             return session.readTransaction(tx -> {
                 List<Map<String, Object>> results = new ArrayList<>();
-                org.neo4j.driver.Result result = tx.run(cypherQuery);
+                org.neo4j.driver.Result result = parameters == null || parameters.isEmpty()
+                        ? tx.run(cypherQuery)
+                        : tx.run(cypherQuery, parameters);
                 while (result.hasNext()) {
                     org.neo4j.driver.Record record = result.next();
-                    Map<String, Object> row = new HashMap<>();
-                    StringBuilder relationship = new StringBuilder();
-
-                    for (String key : record.keys()) {
-                        org.neo4j.driver.Value value = record.get(key);
-
-                        try {
-                            if (value.hasType(org.neo4j.driver.internal.types.InternalTypeSystem.TYPE_SYSTEM.NODE())) {
-                                // ── 节点：直接用 Driver API 提取属性，无需额外查询 ──
-                                org.neo4j.driver.types.Node node = value.asNode();
-                                Map<String, Object> nodeMap = new HashMap<>();
-                                nodeMap.put("id", String.valueOf(node.id()));
-
-                                // 标签
-                                List<String> labels = new ArrayList<>();
-                                for (String label : node.labels()) {
-                                    labels.add(label);
-                                }
-                                nodeMap.put("labels", labels);
-
-                                // 属性：使用 asMap() 直接获取，不再做字符串解析
-                                Map<String, Object> properties = new HashMap<>(node.asMap());
-                                // 确保 id/name 字段存在
-                                if (!properties.containsKey("id")) {
-                                    properties.put("id", String.valueOf(node.id()));
-                                }
-                                if (!properties.containsKey("name")) {
-                                    properties.put("name", "Method " + node.id());
-                                }
-                                nodeMap.put("properties", properties);
-                                if (properties.containsKey("name")) {
-                                    nodeMap.put("name", properties.get("name"));
-                                }
-                                row.put(key, nodeMap);
-                                relationship.append(key);
-
-                            } else if (value.hasType(org.neo4j.driver.internal.types.InternalTypeSystem.TYPE_SYSTEM.RELATIONSHIP())) {
-                                org.neo4j.driver.types.Relationship rel = value.asRelationship();
-                                Map<String, Object> relMap = new HashMap<>();
-                                relMap.put("id", String.valueOf(rel.id()));
-                                relMap.put("type", rel.type());
-                                relMap.put("startNodeId", String.valueOf(rel.startNodeId()));
-                                relMap.put("endNodeId", String.valueOf(rel.endNodeId()));
-                                relMap.put("properties", new HashMap<>(rel.asMap()));
-                                row.put(key, relMap);
-                                relationship.append("->");
-
-                            } else {
-                                // 标量/其他类型
-                                row.put(key, value.asObject());
-                            }
-                        } catch (Exception e) {
-                            // 回退：直接使用字符串表示
-                            row.put(key, value.toString());
-                        }
-                    }
-                    row.put("relationship", relationship.toString());
-                    results.add(row);
+                    results.add(toRow(record));
                 }
                 return results;
             });
         }
+    }
+
+    /**
+     * 单条记录转前端可消费的行：节点 → {id, labels, properties}，
+     * 关系 → {id, type, startNodeId, endNodeId, properties}，标量原样。
+     * 该形态是 Neo4jRelationGraphView / extractCallRelationshipLines 的消费契约。
+     */
+    private Map<String, Object> toRow(org.neo4j.driver.Record record) {
+        Map<String, Object> row = new HashMap<>();
+        StringBuilder relationship = new StringBuilder();
+
+        for (String key : record.keys()) {
+            org.neo4j.driver.Value value = record.get(key);
+
+            try {
+                if (value.hasType(org.neo4j.driver.internal.types.InternalTypeSystem.TYPE_SYSTEM.NODE())) {
+                    // ── 节点：直接用 Driver API 提取属性，无需额外查询 ──
+                    org.neo4j.driver.types.Node node = value.asNode();
+                    Map<String, Object> nodeMap = new HashMap<>();
+                    nodeMap.put("id", String.valueOf(node.id()));
+
+                    // 标签
+                    List<String> labels = new ArrayList<>();
+                    for (String label : node.labels()) {
+                        labels.add(label);
+                    }
+                    nodeMap.put("labels", labels);
+
+                    // 属性：使用 asMap() 直接获取，不再做字符串解析
+                    Map<String, Object> properties = new HashMap<>(node.asMap());
+                    // 确保 id/name 字段存在
+                    if (!properties.containsKey("id")) {
+                        properties.put("id", String.valueOf(node.id()));
+                    }
+                    if (!properties.containsKey("name")) {
+                        properties.put("name", "Method " + node.id());
+                    }
+                    nodeMap.put("properties", properties);
+                    if (properties.containsKey("name")) {
+                        nodeMap.put("name", properties.get("name"));
+                    }
+                    row.put(key, nodeMap);
+                    relationship.append(key);
+
+                } else if (value.hasType(org.neo4j.driver.internal.types.InternalTypeSystem.TYPE_SYSTEM.RELATIONSHIP())) {
+                    org.neo4j.driver.types.Relationship rel = value.asRelationship();
+                    Map<String, Object> relMap = new HashMap<>();
+                    relMap.put("id", String.valueOf(rel.id()));
+                    relMap.put("type", rel.type());
+                    relMap.put("startNodeId", String.valueOf(rel.startNodeId()));
+                    relMap.put("endNodeId", String.valueOf(rel.endNodeId()));
+                    relMap.put("properties", new HashMap<>(rel.asMap()));
+                    row.put(key, relMap);
+                    relationship.append("->");
+
+                } else {
+                    // 标量/其他类型
+                    row.put(key, value.asObject());
+                }
+            } catch (Exception e) {
+                // 回退：直接使用字符串表示
+                row.put(key, value.toString());
+            }
+        }
+        row.put("relationship", relationship.toString());
+        return row;
     }
 }

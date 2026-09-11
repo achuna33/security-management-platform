@@ -67,6 +67,8 @@ import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
+import com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse;
+import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.common.artifact.ArtifactStore;
 
@@ -92,6 +94,7 @@ public class FileUploadController {
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ClassDecompileCacheService classDecompileCacheService;
     private final ArtifactStore artifactStore;
+    private final GoDeepWorkerClient goDeepWorkerClient;
 
     private static Map<String,Map<String,String>> project_file_map;
 
@@ -104,13 +107,15 @@ public class FileUploadController {
             ProjectConfigRepository projectConfigRepository,
             UploadArtifactIntegrityService uploadArtifactIntegrityService,
             ClassDecompileCacheService classDecompileCacheService,
-            ArtifactStore artifactStore) {
+            ArtifactStore artifactStore,
+            GoDeepWorkerClient goDeepWorkerClient) {
         this.fileInfoService = fileInfoService;
         this.projectConfigService = projectConfigService;
         this.projectConfigRepository = projectConfigRepository;
         this.uploadArtifactIntegrityService = uploadArtifactIntegrityService;
         this.classDecompileCacheService = classDecompileCacheService;
         this.artifactStore = artifactStore;
+        this.goDeepWorkerClient = goDeepWorkerClient;
     }
 
     @PostMapping("/upload")
@@ -152,13 +157,13 @@ public class FileUploadController {
 
             String contentSha256 = FileContentHashUtil.toHex(digest.digest());
             if (file.getSize() >= 0 && totalBytesRead != file.getSize()) {
-                deleteUploadedFileQuietly(filePath);
+                deleteUploadedFileQuietly(uniqueFilename);
                 return integrityError("上传流大小与声明不一致（期望 "
                         + file.getSize() + " 字节，实际写入 " + totalBytesRead + " 字节），请重试");
             }
             if (StringUtils.hasText(expectedSha256)
                     && !FileContentHashUtil.matches(expectedSha256, contentSha256)) {
-                deleteUploadedFileQuietly(filePath);
+                deleteUploadedFileQuietly(uniqueFilename);
                 return integrityError("客户端 SHA-256 与服务端计算结果不一致，文件可能在传输中损坏，请重试");
             }
 
@@ -183,14 +188,14 @@ public class FileUploadController {
                     + " projectId=" + projectId + " size=" + totalBytesRead);
             return ResponseEntity.ok(response);
         } catch (AppException e) {
-            deleteUploadedFileQuietly(filePath);
+            deleteUploadedFileQuietly(buildUploadKey(filePath));
             throw e;
         } catch (IOException e) {
-            deleteUploadedFileQuietly(filePath);
+            deleteUploadedFileQuietly(buildUploadKey(filePath));
             log.error("文件上传失败: {}", e.getMessage(), e);
             throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         } catch (Exception e) {
-            deleteUploadedFileQuietly(filePath);
+            deleteUploadedFileQuietly(buildUploadKey(filePath));
             log.error("文件上传异常: {}", e.getMessage(), e);
             throw new AppException(ErrorCode.UPLOAD_FAILED, e.getMessage(), null, e);
         }
@@ -236,13 +241,23 @@ public class FileUploadController {
                 .body(errorBody(ErrorCode.FILE_INTEGRITY_MISMATCH, message));
     }
 
-    private static void deleteUploadedFileQuietly(Path filePath) {
-        if (filePath == null) {
+    /** 上传制品键（uploads 根下平铺文件名）；与 ArtifactStore 两实现的键布局一致。 */
+    private static String buildUploadKey(Path filePath) {
+        return filePath == null || filePath.getFileName() == null
+                ? null
+                : filePath.getFileName().toString();
+    }
+
+    /**
+     * 上传失败清理：经 ArtifactStore 删除（local=本地；s3=对象存储与本地缓存双向清理）。
+     */
+    private void deleteUploadedFileQuietly(String key) {
+        if (key == null || key.isEmpty()) {
             return;
         }
         try {
-            Files.deleteIfExists(filePath);
-        } catch (IOException ignored) {
+            artifactStore.delete(key);
+        } catch (Exception ignored) {
         }
     }
 
@@ -290,11 +305,26 @@ public class FileUploadController {
     }
 
     private Path resolveUploadPath(String filename) throws IOException {
-        return UploadPathSecurity.resolveUnderUploadRoot(uploadFilePath, filename);
+        // 安全校验（穿越防护）沿用 UploadPathSecurity；最终解析经 ArtifactStore 物化桥
+        // （local=纯本地解析，行为不变；s3=缓存缺失时自动从对象存储回源物化）
+        Path root = java.nio.file.Paths.get(uploadFilePath).toAbsolutePath().normalize();
+        Path resolved = UploadPathSecurity.resolveUnderUploadRoot(uploadFilePath, filename);
+        String key = root.relativize(resolved).toString().replace('\\', '/');
+        return artifactStore.toLocalPath(key);
     }
 
     private Path resolveExistingUploadPath(String filename) throws IOException {
-        return UploadPathSecurity.resolveExistingFileUnderUploadRoot(uploadFilePath, filename);
+        Path path = resolveUploadPath(filename);
+        if (!java.nio.file.Files.exists(path)) {
+            return path;
+        }
+        Path root = java.nio.file.Paths.get(uploadFilePath).toAbsolutePath().normalize();
+        Path realRoot = root.toRealPath().normalize();
+        Path realFile = path.toRealPath().normalize();
+        if (!realFile.startsWith(realRoot)) {
+            throw new IllegalArgumentException("非法 filename");
+        }
+        return realFile;
     }
 
     @GetMapping("/info")
@@ -1546,12 +1576,20 @@ public class FileUploadController {
     }
 
 
+    /** Go ast-dump 单文件源码上限（与 Worker 侧 MaxSourceBytes 对齐，512 KiB）。 */
+    private static final int MAX_GO_AST_SOURCE_BYTES = 512 * 1024;
+
     @GetMapping("/jar-file-ast")
     public ResponseEntity<?> getJarFileAST(@RequestParam String filename, @RequestParam String entryName) {
         try {
             Path jarPath = resolveUploadPath(filename);
             if (!Files.exists(jarPath)) {
                 return ResponseEntity.badRequest().body("Jar file not found");
+            }
+
+            String normalizedEntry = entryName == null ? "" : entryName.replace('\\', '/');
+            if (normalizedEntry.toLowerCase().endsWith(".go")) {
+                return getGoAst(jarPath, normalizedEntry);
             }
 
             try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
@@ -1564,7 +1602,7 @@ public class FileUploadController {
                 try (InputStream is = jarFile.getInputStream(entry)) {
                     byte[] bytes = new byte[(int) entry.getSize()];
                     is.read(bytes);
-                    
+
                     String astContent;
                     if (entryName.endsWith(".class")) {
                         // 使用 ASM 生成 AST 语法树
@@ -1588,6 +1626,48 @@ public class FileUploadController {
             throw new AppException(ErrorCode.BAD_REQUEST, e.getMessage(), null, e);
         } catch (IOException e) {
             throw new AppException(ErrorCode.INTERNAL_ERROR, e.getMessage(), null, e);
+        }
+    }
+
+    /**
+     * .go 条目：归档内读出源码后转发 go-analysis-worker ast-dump 同步导出。
+     * 语法错误（parseError）由 Worker 以 200 带内返回，此处原样透传；
+     * Worker 不可用时不抛 500，返回可读降级文本，保持树选中体验。
+     */
+    private ResponseEntity<?> getGoAst(Path jarPath, String entryName) throws IOException {
+        try (ArchiveReadHandle handle = ArchiveResolver.resolveForRead(jarPath);
+                JarFile jarFile = new JarFile(handle.getEffectivePath().toFile())) {
+            JarEntry entry = ArchiveEntryUtils.findJarEntry(jarFile, entryName);
+            if (entry == null) {
+                return ResponseEntity.badRequest().body("File not found in jar");
+            }
+            String resolvedEntryName = entry.getName().replace('\\', '/');
+            String astContent;
+            try (InputStream is = jarFile.getInputStream(entry)) {
+                byte[] bytes = ArchiveEntryUtils.readAllBytes(is);
+                if (bytes.length > MAX_GO_AST_SOURCE_BYTES) {
+                    astContent = "// 该 .go 文件超过 512 KiB，跳过 go/ast 导出";
+                } else {
+                    astContent = dumpGoAst(resolvedEntryName, new String(bytes, StandardCharsets.UTF_8));
+                }
+            }
+            Map<String, Object> response = new HashMap<>();
+            response.put("content", astContent);
+            response.put("filename", resolvedEntryName);
+            response.put("size", entry.getSize());
+            return ResponseEntity.ok(response);
+        }
+    }
+
+    private String dumpGoAst(String entryName, String sourceText) {
+        try {
+            GoAstDumpResponse dump = goDeepWorkerClient.astDump(entryName, sourceText);
+            return dump.getAstText();
+        } catch (Exception workerFailure) {
+            log.warn("[jar-file-ast] go ast-dump 失败 entry={} reason={}", entryName,
+                    workerFailure.getMessage());
+            return "// Go AST 暂不可用（go-analysis-worker 未启用或不可达）："
+                    + workerFailure.getMessage();
         }
     }
 

@@ -23,8 +23,15 @@ import java.util.Collections;
 public class GoDeepWorkerClient {
 
     private static final String RUNS_PATH = "/worker/v1/analysis-runs";
+    private static final String AST_DUMP_PATH = "/worker/v1/ast-dump";
+    private static final String SYMBOL_AT_PATH = "/worker/v1/symbol-at";
+    private static final String CAPABILITIES_PATH = "/worker/v1/capabilities";
     private final GoDeepWorkerProperties properties;
     private volatile RestTemplate restTemplate;
+    /** ast-dump 专用 client：同步轻量调用，超时与 analysis-runs 的长轮询配置解耦。 */
+    private volatile RestTemplate astDumpRestTemplate;
+    /** capabilities 探测：短超时，失败视为 worker 不可达。 */
+    private volatile RestTemplate capabilitiesRestTemplate;
 
     public boolean remoteAvailable() {
         return properties.remoteAvailable();
@@ -98,6 +105,69 @@ public class GoDeepWorkerClient {
         return collectBlocking(handle.getAnalysisRunId());
     }
 
+    /**
+     * 同步导出单文件 go/ast 文本（worker-v1 ast-dump）。
+     * 源码语法错误以 200 + parseError 带内返回，本方法不视为失败。
+     */
+    public GoAstDumpResponse astDump(String entryName, String sourceText) {
+        assertRemoteConfigured();
+        java.util.Map<String, Object> body = new java.util.HashMap<String, Object>();
+        body.put("entryName", entryName);
+        body.put("sourceText", sourceText);
+        ResponseEntity<GoAstDumpResponse> response = astDumpRestTemplate().exchange(
+                properties.normalizedEndpoint() + AST_DUMP_PATH,
+                HttpMethod.POST,
+                new HttpEntity<java.util.Map<String, Object>>(body, headers()),
+                GoAstDumpResponse.class);
+        GoAstDumpResponse result = response.getBody();
+        if (result == null || !StringUtils.hasText(result.getAstText())) {
+            throw new IllegalStateException("GO_DEEP Worker 未返回 astText");
+        }
+        return result;
+    }
+
+    /**
+     * 探测 Worker 交互/分析能力位（worker-v1 capabilities）。
+     * 未启用或网络失败时返回 {@code null}（由聚合层标记 workerReachable=false）。
+     */
+    public WorkerCapabilitiesResponse capabilities() {
+        if (!remoteAvailable()) {
+            return null;
+        }
+        try {
+            ResponseEntity<WorkerCapabilitiesResponse> response = capabilitiesRestTemplate().exchange(
+                    properties.normalizedEndpoint() + CAPABILITIES_PATH,
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    WorkerCapabilitiesResponse.class);
+            return response.getBody();
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /**
+     * 同步解析单文件内偏移处的标识符（worker-v1 symbol-at）。
+     * 复用 ast-dump 的短超时 client；语法错误 / 未命中以 200 带内返回，不视为异常。
+     */
+    public GoSymbolAtResponse symbolAt(String entryName, String sourceText, int offset) {
+        assertRemoteConfigured();
+        java.util.Map<String, Object> body = new java.util.HashMap<String, Object>();
+        body.put("entryName", entryName);
+        body.put("sourceText", sourceText);
+        body.put("offset", offset);
+        ResponseEntity<GoSymbolAtResponse> response = astDumpRestTemplate().exchange(
+                properties.normalizedEndpoint() + SYMBOL_AT_PATH,
+                HttpMethod.POST,
+                new HttpEntity<java.util.Map<String, Object>>(body, headers()),
+                GoSymbolAtResponse.class);
+        GoSymbolAtResponse result = response.getBody();
+        if (result == null) {
+            throw new IllegalStateException("GO_DEEP Worker 未返回 symbol-at 结果");
+        }
+        return result;
+    }
+
     public void cancel(String analysisRunId) {
         if (!remoteAvailable()) {
             return;
@@ -132,6 +202,39 @@ public class GoDeepWorkerClient {
                 restTemplate = new RestTemplate(factory);
             }
             return restTemplate;
+        }
+    }
+
+    private RestTemplate astDumpRestTemplate() {
+        RestTemplate current = astDumpRestTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (astDumpRestTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(Math.max(100, properties.getAstDumpConnectTimeoutMillis()));
+                factory.setReadTimeout(Math.max(100, properties.getAstDumpReadTimeoutMillis()));
+                astDumpRestTemplate = new RestTemplate(factory);
+            }
+            return astDumpRestTemplate;
+        }
+    }
+
+    private RestTemplate capabilitiesRestTemplate() {
+        RestTemplate current = capabilitiesRestTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (capabilitiesRestTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                // 能力探测：比 ast-dump 更短，失败即视为不可达
+                factory.setConnectTimeout(Math.max(100, Math.min(3000, properties.getAstDumpConnectTimeoutMillis())));
+                factory.setReadTimeout(Math.max(100, Math.min(3000, properties.getAstDumpReadTimeoutMillis())));
+                capabilitiesRestTemplate = new RestTemplate(factory);
+            }
+            return capabilitiesRestTemplate;
         }
     }
 
