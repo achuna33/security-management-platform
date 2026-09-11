@@ -42,6 +42,16 @@
 | `ai.audit.orchestrator` | 路由（编排归属 `JAVA`/`GO`，与 DIFY\|SKILL 正交） | `JAVA` | 按项目 | properties（契约已固化：contracts/ai-audit-v1 §4） | M2（实现随拆分落地） | ZCode | Go 编排全量且对拍达标后退役，Go 转默认 | M3 |
 | `ai.audit.supplement-in-dify` | 灰度（旁路补码回调链路） | `false` | 全局 + 按项目（见下行） | properties | 既有（补码闭环） | ZCode | M2 回调 URL 统一指向 ai-audit-service 后评估收敛 | M2 末 |
 | `ai.audit.supplement-in-dify-project-ids` | 灰度（按项目开启旁路补码） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
+| `ai.audit.code-store-enabled` | 灰度（补码内容库查询层：内容库优先/归档兜底，docs/supplement-code-store-design.md v2.1） | `false` | 全局；true 时见下行白名单 | properties | TODO-014 批次保留性合入 | ZCode | `CodeStoreParityGateTest` 对拍连续达标后固化 true 或删除 | M2 末 |
+| `ai.audit.code-store-project-ids` | 灰度（按项目启用内容库查询） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
+| `ai.audit.code-store-import-enabled` | 行为开关（扫描完成后旁路导入内容库，失败不影响扫描；非灰度） | `true` | 全局 | properties | 同上 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
+| `ai.audit.code-store-redis-l2-enabled` | 行为开关（内容库 Redis L2 缓存） | `false` | 全局 | properties | 同上 | ZCode | 不适用（性能开关，登记仅为完整性） | — |
+
+> **已退役（2026-09-12，多语言槽位全量固化）**：`ai.audit.language-spec-in-inputs` /
+> `ai.audit.language-slot-project-ids`（Dify language/language_spec 槽填充灰度）与
+> `ai.audit.skill-prompt-in-query` / `ai.audit.skill-prompt-project-ids`（请求级技能拼 query 灰度）
+> 已删除开关并固化默认行为（槽位与请求级技能对所有项目生效）；`ai.audit.language-overrides`
+> 为项目级语言强制覆盖的**业务配置**（非灰度），继续保留。见 TODO-014 交付记录。
 
 ## 4. 执行形态（M0，`codeql.runner.*`）
 

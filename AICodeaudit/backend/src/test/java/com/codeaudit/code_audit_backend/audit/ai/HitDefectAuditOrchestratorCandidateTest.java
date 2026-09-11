@@ -390,6 +390,6 @@ class HitDefectAuditOrchestratorCandidateTest {
     private static HitDefectAuditOrchestrator orchestrator(AuditSupplementRuntimeStore store,
                                                            SupplementInDifyPolicy policy) {
         return new HitDefectAuditOrchestrator(
-                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null, null, null, null);
     }
 }

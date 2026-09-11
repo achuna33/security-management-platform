@@ -128,6 +128,8 @@ public class AuditEvidenceContextService {
                 .evidenceId(evidence.getId())
                 .analysisRunId(evidence.getAnalysisRunId())
                 .schemaVersion(schemaVersion)
+                .engine(trimToNull(evidence.getEngine()))
+                .engineVersion(trimToNull(evidence.getEngineVersion()))
                 .proofStatus(proofStatus)
                 .degradationReason(degradationReason)
                 .available(true)
@@ -273,6 +275,9 @@ public class AuditEvidenceContextService {
         text.append("analysisRunId: ").append(firstText(evidence.getAnalysisRunId(), "unknown", null)).append('\n');
         text.append("schemaVersion: ").append(schemaVersion).append('\n');
         text.append("engine: ").append(firstText(evidence.getEngine(), "unknown", null)).append('\n');
+        if (StringUtils.hasText(evidence.getEngineVersion())) {
+            text.append("engineVersion: ").append(evidence.getEngineVersion().trim()).append('\n');
+        }
         text.append("engineProofStatus: ").append(proofStatus).append('\n');
         if (evidence.getConfidenceScore() != null) {
             text.append("engineConfidence: ").append(evidence.getConfidenceScore()).append('\n');

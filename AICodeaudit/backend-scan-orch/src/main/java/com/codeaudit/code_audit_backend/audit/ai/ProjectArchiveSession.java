@@ -392,6 +392,98 @@ public class ProjectArchiveSession implements AutoCloseable {
         return "### 补充 Go 源码: " + path + "\n```go\n" + body + "\n```";
     }
 
+    /** 脚本源文件扩展(PHP/JS 家族,整文件回传适用)。 */
+    private static final String[] SCRIPT_SOURCE_EXTS = {
+            ".php", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs"
+    };
+
+    /**
+     * 判断 hint 是否像脚本源文件路径(PHP/JS 家族,而非方法签名)。
+     * 例:{@code app/Services/UserService.php}、{@code src/services/userService.js}。
+     * 与 {@link #looksLikeGoSourceHint} 的区别:后者对一切含 '/' 的无签名串都会认领
+     * (包目录语义),脚本扩展名单在这里优先分流,保证整文件回传而非包目录拼接。
+     */
+    public static boolean looksLikeScriptSourceHint(String hint) {
+        if (hint == null) {
+            return false;
+        }
+        String h = hint.trim();
+        if (h.isEmpty() || h.indexOf('(') >= 0 || h.indexOf(':') >= 0
+                || h.indexOf('#') >= 0 || h.indexOf(';') >= 0) {
+            return false;
+        }
+        String lower = h.toLowerCase(Locale.ROOT);
+        for (String ext : SCRIPT_SOURCE_EXTS) {
+            if (lower.endsWith(ext)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 从代码包读取脚本源文件全文(PHP/JS 家族;体积帽同文本资源上限)。
+     * 语义对齐 {@link #loadGoSourceResource} 的单文件分支;目录聚合仍是 Go 专属。
+     * 找不到返回 null。
+     */
+    public TextResourceResult loadScriptSourceResource(String pathHint) {
+        if (!isZipReady() || !looksLikeScriptSourceHint(pathHint)) {
+            return null;
+        }
+        String hint = pathHint.trim();
+        synchronized (zipLock) {
+            try {
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, hint);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                String entryName = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                String lowerName = entryName.toLowerCase(Locale.ROOT);
+                boolean extMatched = false;
+                for (String ext : SCRIPT_SOURCE_EXTS) {
+                    if (lowerName.endsWith(ext)) {
+                        extMatched = true;
+                        break;
+                    }
+                }
+                if (!extMatched) {
+                    return null;
+                }
+                try (InputStream in = zipFile.getInputStream(entry)) {
+                    byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    if (content.trim().isEmpty()) {
+                        return null;
+                    }
+                    return new TextResourceResult(entryName, content);
+                }
+            } catch (Exception e) {
+                log.warn("读取脚本源文件失败 pathHint={} fileUuid={}: {}", hint, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /**
+     * 格式化为补码短消息中的脚本源文件段落(围栏按扩展名选择)。
+     */
+    public static String formatScriptSourceSupplementChunk(String entryPath, String content) {
+        String path = entryPath != null ? entryPath : "unknown.txt";
+        String body = content != null ? content : "";
+        return "### 补充源码文件: " + path + "\n```" + scriptFence(path) + "\n" + body + "\n```";
+    }
+
+    private static String scriptFence(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".php")) {
+            return "php";
+        }
+        if (lower.endsWith(".ts") || lower.endsWith(".tsx")) {
+            return "typescript";
+        }
+        return "javascript";
+    }
+
     @Getter
     public static final class TextResourceResult {
         private final String entryPath;
@@ -1057,6 +1149,220 @@ public class ProjectArchiveSession implements AutoCloseable {
 
     public int getCachedClassCount() {
         return classCache.size();
+    }
+
+    // ==================== 补码内容库导入枚举 API(docs/supplement-code-store-design.md §5.2) ====================
+    // 复用本类既有解析实现(goDeclsForEntry / parser / decompileClassFile),禁止在导入器里另写第二套解析器。
+
+    /** 归档条目概要(导入遍历用)。 */
+    public static final class EntrySummary {
+        @Getter private final String name;
+        @Getter private final long size;
+        @Getter private final boolean directory;
+
+        EntrySummary(String name, long size, boolean directory) {
+            this.name = name;
+            this.size = size;
+            this.directory = directory;
+        }
+    }
+
+    /** 列出顶层归档条目(嵌套 jar/war 以单条目出现,内部条目用 {@link #listNestedArchiveEntries} 枚举)。 */
+    public List<EntrySummary> listEntrySummaries() {
+        List<EntrySummary> out = new ArrayList<>();
+        if (!isZipReady()) {
+            return out;
+        }
+        synchronized (zipLock) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                out.add(new EntrySummary(ArchiveEntryUtils.normalizeEntryPath(entry.getName()),
+                        entry.getSize(), entry.isDirectory()));
+            }
+        }
+        return out;
+    }
+
+    /** 嵌套归档(jar/war)内条目名,形态 {@code outer.jar!inner/path};外层条目不存在或非归档返回空列表。 */
+    public List<String> listNestedArchiveEntries(String outerEntryName) {
+        List<String> out = new ArrayList<>();
+        if (!isZipReady() || outerEntryName == null || outerEntryName.trim().isEmpty()) {
+            return out;
+        }
+        synchronized (zipLock) {
+            try {
+                ZipEntry outer = ArchiveEntryUtils.findZipEntry(zipFile, outerEntryName);
+                if (outer == null || outer.isDirectory()) {
+                    return out;
+                }
+                String prefix = ArchiveEntryUtils.normalizeEntryPath(outer.getName()) + "!";
+                try (ZipInputStream zis = new ZipInputStream(zipFile.getInputStream(outer))) {
+                    java.util.zip.ZipEntry inner;
+                    int guard = 0;
+                    while ((inner = zis.getNextEntry()) != null && guard++ < 50000) {
+                        if (!inner.isDirectory()) {
+                            out.add(prefix + ArchiveEntryUtils.normalizeEntryPath(inner.getName()));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("枚举嵌套归档失败 outer={} fileUuid={}: {}", outerEntryName, fileUuid, e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 读取文本条目全文(UTF-8);条目缺失、超 {@code maxBytes} 或会话不可用返回 null。
+     */
+    public String readEntryText(String entryName, long maxBytes) {
+        if (!isZipReady() || entryName == null || entryName.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, entryName);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                try (InputStream in = zipFile.getInputStream(entry)) {
+                    byte[] bytes = readEntryBytes(in, (int) Math.min(maxBytes, Integer.MAX_VALUE));
+                    return new String(bytes, StandardCharsets.UTF_8);
+                }
+            } catch (Exception e) {
+                log.warn("读取文本条目失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /** Java 编译单元解析结果(导入用):类名 + 方法清单。 */
+    public static final class JavaMethodEntry {
+        @Getter private final String className;
+        @Getter private final String packageName;
+        @Getter private final List<CodeParser.MethodInfo> methods;
+
+        JavaMethodEntry(String className, String packageName, List<CodeParser.MethodInfo> methods) {
+            this.className = className;
+            this.packageName = packageName;
+            this.methods = methods;
+        }
+    }
+
+    /**
+     * 解析一个 Java 编译单元(.java 源码或 .class 反编译;支持 {@code outer.jar!inner.class} 嵌套形态)。
+     * 返回方法级清单;条目缺失/解析失败返回 null。
+     */
+    public JavaMethodEntry parseJavaEntry(String entryName) {
+        if (!isZipReady() || entryName == null || entryName.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                ArchiveClassContent content = loadClassContentByHint(entryName);
+                if (content == null) {
+                    return null;
+                }
+                String fullCode = content.javaSource
+                        ? new String(content.bytes, StandardCharsets.UTF_8)
+                        : FileUploadController.decompileClassFile(
+                                content.bytes, content.entryName, content.companionClasses);
+                CodeParser.ParseResult parseResult = parser.parseSourceCode(fullCode);
+                if (parseResult == null || parseResult.getMethods() == null) {
+                    return null;
+                }
+                String className = parseResult.getClassName() != null
+                        ? parseResult.getClassName()
+                        : content.entryName;
+                List<CodeParser.MethodInfo> methods = new ArrayList<>();
+                for (CodeParser.MethodInfo method : parseResult.getMethods()) {
+                    if (method != null && method.getMethodBlock() != null && !method.getMethodBlock().isEmpty()) {
+                        methods.add(method);
+                    }
+                }
+                return new JavaMethodEntry(className, extractPackageName(className), methods);
+            } catch (Exception e) {
+                log.warn("解析 Java 条目失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /** Go 函数声明视图(导入用,与内部 GoFunctionDecl 一一对应)。 */
+    public static final class GoMethodView {
+        @Getter private final String methodName;
+        @Getter private final String receiver;
+        @Getter private final int declarationLine;
+        @Getter private final int endLine;
+        @Getter private final Integer paramCount;
+        @Getter private final String block;
+
+        GoMethodView(String methodName, String receiver, int declarationLine,
+                     int endLine, Integer paramCount, String block) {
+            this.methodName = methodName;
+            this.receiver = receiver;
+            this.declarationLine = declarationLine;
+            this.endLine = endLine;
+            this.paramCount = paramCount;
+            this.block = block;
+        }
+    }
+
+    /** 解析一个 .go 条目的全部函数声明(带缓存);条目缺失/非 .go 返回空列表。 */
+    public List<GoMethodView> listGoMethods(String entryName) {
+        List<GoMethodView> out = new ArrayList<>();
+        if (!isZipReady() || entryName == null || !isGoEntry(entryName)) {
+            return out;
+        }
+        synchronized (zipLock) {
+            try {
+                ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, entryName);
+                if (entry == null) {
+                    return out;
+                }
+                for (GoFunctionDecl decl : goDeclsForEntry(entry)) {
+                    out.add(new GoMethodView(decl.methodName, decl.receiver,
+                            decl.declarationLine, decl.endLine, decl.paramCount, decl.block));
+                }
+            } catch (Exception e) {
+                log.warn("解析 Go 条目失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /** 读取 go.mod 声明的 module 名(找不到 go.mod 或解析失败返回 null)。 */
+    public String readGoModuleName() {
+        if (!isZipReady()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                Enumeration<? extends ZipEntry> entries = zipFile.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (entry.isDirectory()) {
+                        continue;
+                    }
+                    String name = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
+                    if (!"go.mod".equals(name) && !name.endsWith("/go.mod")) {
+                        continue;
+                    }
+                    try (InputStream in = zipFile.getInputStream(entry)) {
+                        byte[] bytes = readEntryBytes(in, 64 * 1024);
+                        Matcher matcher = Pattern.compile("(?m)^\\s*module\\s+(\\S+)").matcher(
+                                new String(bytes, StandardCharsets.UTF_8));
+                        if (matcher.find()) {
+                            return matcher.group(1);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("读取 go.mod 失败 fileUuid={}: {}", fileUuid, e.getMessage());
+            }
+        }
+        return null;
     }
 
     @Override

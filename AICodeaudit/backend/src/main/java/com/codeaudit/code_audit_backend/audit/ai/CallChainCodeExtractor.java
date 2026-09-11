@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.alibaba.fastjson2.JSON;
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditDialectResolver;
 import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
@@ -69,12 +70,24 @@ public class CallChainCodeExtractor {
         return buildContext(vulnerability, session,
                 AuditEvidenceContext.unavailable(
                         vulnerability != null ? vulnerability.getProofStatus() : null,
-                        "FINDING_EVIDENCE_NOT_LOADED"));
+                        "FINDING_EVIDENCE_NOT_LOADED"),
+                null);
     }
 
     public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability,
                                               ProjectArchiveSession session,
                                               AuditEvidenceContext evidenceContext) {
+        return buildContext(vulnerability, session, evidenceContext, null);
+    }
+
+    /**
+     * @param projectLanguage 项目配置语言（{@code project.language}），经 {@link AuditLanguageResolver}
+     *                        作为帧前缀 / schema 之后的兜底；可空（空则按 LanguageCodes 默认 java）
+     */
+    public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability,
+                                              ProjectArchiveSession session,
+                                              AuditEvidenceContext evidenceContext,
+                                              String projectLanguage) {
         if (vulnerability == null) {
             return null;
         }
@@ -143,9 +156,12 @@ public class CallChainCodeExtractor {
                     codeBlocks.length() + pathDetails.length(), hasEvidence,
                     evidenceContext != null && evidenceContext.isEvidenceComplete());
 
+            String language = AuditLanguageResolver.detect(
+                    chainFrames, vulnerability.getCallGraph(), projectLanguage);
             return CallChainAuditContext.builder()
                     .defectId(vulnerability.getId())
-                    .language(AuditLanguageResolver.detect(chainFrames, vulnerability.getCallGraph(), null))
+                    .language(language)
+                    .auditDialect(AuditDialectResolver.resolve(language, evidenceContext))
                     .type(type)
                     .slink(slink)
                     .rulePattern(rulePattern)

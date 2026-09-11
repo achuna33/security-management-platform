@@ -9,7 +9,7 @@ import java.util.List;
  * AI 审计上下文的语言判定(单一入口)。
  *
  * <p>判定优先级(见 docs/multi-language-dify-audit-dsl-design.md §5.1):
- * 帧逻辑签名前缀(go:)→ callGraph schemaVersion 标记 → project.language 归一。
+ * 帧逻辑签名前缀(go:/php:/js:)→ callGraph schemaVersion 标记 → project.language 归一。
  * Java 帧签名为 JNI 格式、无语言前缀,Java 的实际锚点是 project.language,
  * 存量项目该字段为空时返回 null(未知),调用方按 Java 兼容逻辑处理。
  */
@@ -17,8 +17,14 @@ public final class AuditLanguageResolver {
 
     public static final String GO = "go";
     public static final String JAVA = "java";
+    public static final String PHP = "php";
+    public static final String JAVASCRIPT = "javascript";
     /** Go worker 投影的调用图 schema 标记(go-call-graph/v1)。 */
     public static final String GO_CALL_GRAPH_SCHEMA_MARKER = "go-call-graph/";
+    /** PHP 引擎逻辑 ID 前缀(php:相对路径#符号#行号)。 */
+    public static final String PHP_SIGNATURE_PREFIX = "php:";
+    /** JS 逻辑签名前缀(js:相对路径#导出名或Class.method[#行号])。 */
+    public static final String JS_SIGNATURE_PREFIX = "js:";
 
     private AuditLanguageResolver() {
     }
@@ -26,6 +32,16 @@ public final class AuditLanguageResolver {
     /** Go worker 逻辑签名固定以 "go:" 开头且 "#" 位于前缀之后。 */
     public static boolean isGoSignature(String logicalSignature) {
         return logicalSignature != null && logicalSignature.startsWith("go:");
+    }
+
+    /** PHP 引擎逻辑签名固定以 "php:" 开头(php:file#method#line)。 */
+    public static boolean isPhpSignature(String logicalSignature) {
+        return logicalSignature != null && logicalSignature.startsWith(PHP_SIGNATURE_PREFIX);
+    }
+
+    /** JS 逻辑签名固定以 "js:" 开头(js:file#export[#line])。 */
+    public static boolean isJsSignature(String logicalSignature) {
+        return logicalSignature != null && logicalSignature.startsWith(JS_SIGNATURE_PREFIX);
     }
 
     /**
@@ -45,6 +61,20 @@ public final class AuditLanguageResolver {
                 }
             }
         }
+        if (chainFrames != null) {
+            for (CallChainFrame frame : chainFrames) {
+                if (frame != null && isPhpSignature(frame.getLogicalSignature())) {
+                    return PHP;
+                }
+            }
+        }
+        if (chainFrames != null) {
+            for (CallChainFrame frame : chainFrames) {
+                if (frame != null && isJsSignature(frame.getLogicalSignature())) {
+                    return JAVASCRIPT;
+                }
+            }
+        }
         if (callGraphJson != null && callGraphJson.contains(GO_CALL_GRAPH_SCHEMA_MARKER)) {
             return GO;
         }
@@ -52,15 +82,18 @@ public final class AuditLanguageResolver {
         if (LanguageCodes.isGo(normalized)) {
             return GO;
         }
+        if (LanguageCodes.isJavaScript(normalized)) {
+            return JAVASCRIPT;
+        }
         if (LanguageCodes.isJavaFamily(normalized)) {
             return JAVA;
         }
         return normalized;
     }
 
-    /** 归一为短码;无法识别返回空串。 */
+    /** 归一为短码;无法识别或空输入返回空串（不套用 LanguageCodes 空默认 java）。 */
     public static String normalize(String raw) {
-        if (raw == null) {
+        if (raw == null || raw.trim().isEmpty()) {
             return "";
         }
         String normalized = LanguageCodes.normalize(raw.trim());

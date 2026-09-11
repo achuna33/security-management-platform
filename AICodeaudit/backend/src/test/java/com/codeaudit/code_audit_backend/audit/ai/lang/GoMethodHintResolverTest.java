@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -218,5 +219,15 @@ class GoMethodHintResolverTest {
         assertEquals("java", AuditLanguageResolver.detect(null, "{\"schemaVersion\":\"java-cpg/v9\"}", "  "));
         // 归一后仍未知的语言返回小写短码(阶段二走 default 段)
         assertEquals("python", AuditLanguageResolver.detect(null, null, "Python"));
+        assertEquals("php", AuditLanguageResolver.detect(null, null, "PHP"));
+        assertEquals("php", AuditLanguageResolver.detect(null, null, "php语言"));
+        // 帧无 go: 时，project.language 兜底生效（修复前恒传 null → 误判 java）
+        assertEquals("php", AuditLanguageResolver.detect(
+                Collections.singletonList(CallChainFrame.builder()
+                        .logicalSignature("App\\Controller\\UserController::index")
+                        .methodName("index")
+                        .build()),
+                null,
+                "php"));
     }
 }

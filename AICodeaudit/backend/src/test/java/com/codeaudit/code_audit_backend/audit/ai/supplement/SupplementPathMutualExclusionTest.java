@@ -26,8 +26,10 @@ class SupplementPathMutualExclusionTest {
     void defaultPropertiesKeepGlobalSupplementOff() throws Exception {
         Path props = Paths.get("src/main/resources/application.properties");
         String text = new String(Files.readAllBytes(props), StandardCharsets.UTF_8);
-        assertTrue(text.contains("ai.audit.supplement-in-dify=false"));
-        // 白名单默认为空，避免建设期隐式灰度
+        // Phase D 全量切换(2026-09-10):默认 true,全部项目走画布内补码闭环;
+        // 回滚语义见 application.properties 注释(改回 false 即回 Java 外循环)
+        assertTrue(text.contains("ai.audit.supplement-in-dify=true"));
+        // 白名单保持为空(全局 true 时被忽略)
         assertTrue(text.contains("ai.audit.supplement-in-dify-project-ids="));
     }
 
@@ -43,7 +45,7 @@ class SupplementPathMutualExclusionTest {
         AuditSupplementRuntimeStore store = new AuditSupplementRuntimeStore(tokenService);
 
         HitDefectAuditOrchestrator orchestrator = new HitDefectAuditOrchestrator(
-                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null, null, null, null);
         Map<String, Object> inputs = new HashMap<>();
 
         AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,

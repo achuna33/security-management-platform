@@ -22,6 +22,8 @@ import java.util.List;
  * (java 段逐字迁移自 DEFAULT_TEMPLATE,作为零回归对拍基线);
  * 语言专项规则取 skills/lang-*-rules.yml 的 promptSection(经
  * {@link AuditSkillRegistry}),不在此处另维护副本。
+ * 扫描引擎只提供 {@link AuditDialect} 机器契约选段,不拥有提示词正文
+ * (docs/engine-sourced-language-prompt-design.md)。
  * 单段硬帽 {@value #MAX_SPEC_CHARS} 字符,超限截断并标注。
  */
 @Component
@@ -41,10 +43,22 @@ public class LanguageSpecComposer {
      * 空项目语言判为 java,Composer 收到空串意味着槽位未填,应给 default 段。
      */
     public String compose(String language) {
-        String normalized = (language == null || language.trim().isEmpty())
-                ? "" : AuditLanguageResolver.normalize(language);
+        return compose(AuditDialectResolver.fromLanguage(language));
+    }
+
+    /**
+     * 按引擎方言选签名规范段,再按 language 挂 lang-* 技能。
+     * dialect 为空时等价于 default 中立段。
+     */
+    public String compose(AuditDialect dialect) {
+        AuditDialect effective = dialect != null
+                ? dialect
+                : AuditDialectResolver.fromLanguage("");
+        String normalized = effective.getLanguage() == null
+                ? ""
+                : AuditLanguageResolver.normalize(effective.getLanguage());
         String code = normalized.isEmpty() ? "default" : normalized;
-        String signatureSpec = signatureSpecFor(normalized);
+        String signatureSpec = signatureSpecFor(effective);
         List<SkillManifest> langSkills = languageSkills(normalized);
 
         StringBuilder sb = new StringBuilder();
@@ -63,14 +77,39 @@ public class LanguageSpecComposer {
         String result = sb.toString();
         if (result.length() > MAX_SPEC_CHARS) {
             result = result.substring(0, MAX_SPEC_CHARS) + TRUNCATION_NOTE;
-            log.warn("语言规范超长截断 language={} chars>{}", code, MAX_SPEC_CHARS);
+            log.warn("语言规范超长截断 language={} dialect={} chars>{}",
+                    code, effective.getSignatureDialect(), MAX_SPEC_CHARS);
         }
         return result;
     }
 
-    private static String signatureSpecFor(String normalized) {
+    private static String signatureSpecFor(AuditDialect dialect) {
+        String signatureDialect = dialect != null ? dialect.getSignatureDialect() : null;
+        if (AuditDialect.SIGNATURE_GO_LOGICAL_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_GO;
+        }
+        if (AuditDialect.SIGNATURE_PHP_LOGICAL_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_PHP;
+        }
+        if (AuditDialect.SIGNATURE_JS_LOGICAL_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_JS;
+        }
+        if (AuditDialect.SIGNATURE_JNI_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_JAVA;
+        }
+        if (AuditDialect.SIGNATURE_DEFAULT_V1.equals(signatureDialect)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_DEFAULT;
+        }
+        // 未知 dialect：回落语言短码（兼容旧调用）
+        String normalized = dialect != null ? dialect.getLanguage() : null;
         if (AuditLanguageResolver.GO.equals(normalized)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_GO;
+        }
+        if (AuditLanguageResolver.PHP.equals(normalized)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_PHP;
+        }
+        if (AuditLanguageResolver.JAVASCRIPT.equals(normalized)) {
+            return AuditPromptDefaults.SIGNATURE_SPEC_JS;
         }
         if (AuditLanguageResolver.JAVA.equals(normalized)) {
             return AuditPromptDefaults.SIGNATURE_SPEC_JAVA;
@@ -116,6 +155,9 @@ public class LanguageSpecComposer {
         }
         if ("php".equals(code)) {
             return "PHP";
+        }
+        if (AuditLanguageResolver.JAVASCRIPT.equals(code)) {
+            return "JavaScript";
         }
         return code;
     }

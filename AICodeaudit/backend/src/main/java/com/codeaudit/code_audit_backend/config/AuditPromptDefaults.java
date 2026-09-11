@@ -374,6 +374,35 @@ public final class AuditPromptDefaults {
                     + "可直接请求 `.go` 源文件路径或包目录（如 `internal/service`），系统回传文件全文；"
                     + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > 同包帮助函数 / .go 文件。\n";
 
+    /**
+     * 供 LanguageSpecComposer 的 PHP 段(签名规范)。
+     * 逻辑签名与 PHP 引擎 logicalId 对齐:{@code php:相对路径#方法或函数名#行号}。
+     */
+    public static final String SIGNATURE_SPEC_PHP =
+            "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
+                    + "`php:app/Http/Controllers/UserController.php#show#18`；"
+                    + "退化格式填 `命名空间\\类名::方法名`（如 `App\\Http\\Controllers\\UserController::show`）、"
+                    + "`类名::方法名`（如 `UserController::show`）或文件级函数名（如 `load_config`）；"
+                    + "链上存在多个同名方法或同名函数时禁止只填方法名。\n"
+                    + "签名格式：PHP 逻辑签名以 `php:相对路径#方法或函数名#行号` 表示；"
+                    + "PHP 方法名/类名/函数名不区分大小写，但建议按源码原样填写。"
+                    + "可直接请求 `.php` 源文件路径（如 `app/Services/UserService.php`），系统回传文件全文；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer/过滤函数 > helper / .php 文件。\n";
+
+    /**
+     * 供 LanguageSpecComposer 的 JavaScript 段(签名规范)。
+     * 逻辑签名约定:{@code js:相对路径#导出名或Class.method#行号}(行号段可缺省)。
+     */
+    public static final String SIGNATURE_SPEC_JS =
+            "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整逻辑串，例如 "
+                    + "`js:src/services/userService.js#queryUser#24` 或 `js:src/utils/Validator.js#Validator.check`；"
+                    + "退化格式填 `文件路径#导出名`、`module.exports.导出名` 或链上唯一的导出函数名；"
+                    + "链上存在多个同名导出时禁止只填导出名。\n"
+                    + "签名格式：JS 逻辑签名以 `js:相对路径#导出名或Class.method#行号` 表示，"
+                    + "标识符区分大小写，请按源码原样填写。"
+                    + "可直接请求 `.js` / `.ts` / `.mjs` 源文件路径（如 `src/services/userService.js`），系统回传文件全文；"
+                    + "每轮最多 8 个，按优先级排序：传播断点 > sanitizer > helper / 源文件。\n";
+
     /** 供 LanguageSpecComposer 的 default 段(未知语言的中立通则)。 */
     public static final String SIGNATURE_SPEC_DEFAULT =
             "- **requested_methods 规范**：优先从调用栈「签名:」行原样复制完整签名；"

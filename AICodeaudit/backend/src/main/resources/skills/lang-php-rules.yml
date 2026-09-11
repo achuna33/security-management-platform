@@ -1,20 +1,27 @@
 id: lang-php-rules
 name: PHP 审计增强规则
-version: 1.0.0
+version: 1.1.0
 tier: PROMPT
-description: PHP 语言专项 Sink/过滤识别增强，覆盖动态执行、文件包含与弱类型陷阱
+description: PHP 语言专项 Source/Sink/过滤识别增强，覆盖框架语义、动态执行、文件包含与弱类型陷阱
 enabledByDefault: true
 order: 100
 triggers:
   languages: [php]
 promptSection: |
-  PHP 专项审计增强规则（用于更准确地识别 Sink 与有效过滤，不放宽结论纪律）：
-  - SQL 注入 Sink：mysqli_query/mysql_query/oci_execute 与字符串拼接、PDO::query 拼接；
-    有效过滤：PDO 预处理（prepare + bindParam/execute 参数数组）、intval 强转、驱动级白名单映射。
-  - 动态执行 Sink：eval、assert（php7 前可执行字符串）、preg_replace /e 修饰符、create_function、call_user_func* 参数可控、反引号执行；
-    有效过滤：回调名白名单（in_array 严格模式）、禁用动态构造。
+  PHP 专项审计增强规则（用于更准确地识别 Source 与有效过滤，不放宽结论纪律）：
+  - 框架输入 Source（Laravel）：$request->input/get/query/post/all()、request()->input()、路由参数；
+    （ThinkPHP）：input()、request()->param()、$this->request->param()。$_GET/$_POST/$_REQUEST/$_COOKIE/$_FILES/$_SERVER 与 php://input 同为 Source。
+  - 框架 SQL Sink（Laravel）：DB::select/statement/raw、whereRaw/orWhereRaw/selectRaw/orderByRaw/havingRaw 拼接；
+    （ThinkPHP）：Db::query/execute/raw、whereRaw/whereExp、table()->where() 原生表达式。
+    Eloquent/Query Builder 的 where() 等参数绑定形态默认不构成注入，但 Raw 系列 API 仍需核对污点。
+  - 模板输出（XSS）：Blade {{ $var }} 为转义输出，默认不构成 XSS；{!! $var !!} 为原样输出 Sink。
+  - 动态执行 Sink：eval、assert（php7 前可执行字符串）、preg_replace /e 修饰符、create_function（PHP8 已移除）、
+    call_user_func* 参数可控、反引号执行；有效过滤：回调名白名单（in_array 严格模式）、禁用动态构造。
   - 文件包含/上传：include/require 变量路径、move_uploaded_file + 未校验扩展名、file_get_contents/readfile 变量路径；
-    有效过滤：basename 去目录 + 扩展名白名单、is_uploaded_file 校验、pathinfo 校验。
+    有效过滤：basename 去目录 + 扩展名白名单、is_uploaded_file 校验、固定目录拼接且结果无 ".."。
   - 反序列化：unserialize 参数可控（重点甄别 POP 链可达类）；有效过滤：allowed_classes 限制、签名校验。
   - 弱类型陷阱：== 宽松比较绕过（0e/magic hash）、intval 截断；过滤判断必须基于严格语义（=== / strict 参数）。
-  - 过滤识别通则：addslashes/htmlspecialchars 对 SQL/命令场景不算有效过滤；GPC/魔术引号不可依赖。
+  - 过滤识别通则（三类强约束才算有效）：参数绑定（PDO prepare+bind、mysqli bind_param、Query Builder 绑定）、
+    整数化（intval/强转，仅 SQL 数字上下文）、严格白名单（in_array strict + 相等比较使用）。
+    addslashes/htmlspecialchars/mysqli_real_escape_string 对 SQL/命令场景不算有效过滤（字符集陷阱，如 GBK 宽字节）；
+    htmlspecialchars 仅对 HTML 文本输出有效；GPC/魔术引号不可依赖。

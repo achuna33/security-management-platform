@@ -96,6 +96,36 @@ class LanguageSpecComposerTest {
     }
 
     @Test
+    void composePhpIncludesSignatureSpecAndLangSkill() {
+        LanguageSpecComposer composer = composer(
+                langSkill("lang-php-rules", 100, "## PHP 专项审计增强规则\n- Sink: DB::select", "php"),
+                langSkill("lang-go-rules", 100, "## Go 专项审计增强规则\n- Sink: os/exec", "go"));
+        String spec = composer.compose("php语言");
+        assertTrue(spec.startsWith("## 语言签名规范（php）"));
+        assertTrue(spec.contains("php:app/Http/Controllers/UserController.php#show#18"));
+        assertTrue(spec.contains("## PHP 专项审计增强规则"));
+        assertTrue(spec.contains("- Sink: DB::select"));
+        // go 技能不进 php 段(维度隔离)
+        assertFalse(spec.contains("os/exec"));
+        assertTrue(spec.length() <= LanguageSpecComposer.MAX_SPEC_CHARS);
+    }
+
+    @Test
+    void composeJsIncludesSignatureSpecAndLangSkill() {
+        LanguageSpecComposer composer = composer(
+                langSkill("lang-javascript-rules", 100, "## JavaScript 专项审计增强规则\n- Sink: child_process.exec", "javascript"),
+                langSkill("lang-go-rules", 100, "## Go 专项审计增强规则\n- Sink: os/exec", "go"));
+        String spec = composer.compose("nodejs");
+        assertTrue(spec.startsWith("## 语言签名规范（javascript）"));
+        assertTrue(spec.contains("js:src/services/userService.js#queryUser#24"));
+        assertTrue(spec.contains("## JavaScript 专项审计增强规则"));
+        assertTrue(spec.contains("- Sink: child_process.exec"));
+        // go 技能不进 js 段(维度隔离)
+        assertFalse(spec.contains("os/exec"));
+        assertTrue(spec.length() <= LanguageSpecComposer.MAX_SPEC_CHARS);
+    }
+
+    @Test
     void composeDefaultUsesNeutralRules() {
         LanguageSpecComposer composer = composer();
         String spec = composer.compose("");
@@ -126,11 +156,51 @@ class LanguageSpecComposerTest {
     }
 
     @Test
+    void composeByDialectSelectsSignatureSpec() {
+        LanguageSpecComposer composer = composer();
+        String go = composer.compose(AuditDialectResolver.fromLanguage("go"));
+        assertTrue(go.contains("go:github.com/org/proj/internal/service#UserService.Query"));
+        String java = composer.compose(AuditDialectResolver.fromLanguage("java"));
+        assertTrue(java.contains("JNI 全签名"));
+        String def = composer.compose(AuditDialect.builder()
+                .language("")
+                .signatureDialect(AuditDialect.SIGNATURE_DEFAULT_V1)
+                .supplementFence("text")
+                .build());
+        assertTrue(def.startsWith("## 语言签名规范（default）"));
+        assertFalse(def.contains("JNI"));
+    }
+
+    @Test
     void goLanguageDetectionDrivesNeutralTemplate() {
         // 与 AuditLanguageResolver 的协作:go → 非 java → 中立模板条件成立
         assertEquals("go", AuditLanguageResolver.detect(
                 Arrays.asList(com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
                         .logicalSignature("go:pkg#A.B func()")
                         .build()), null, null));
+    }
+
+    @Test
+    void phpFramePrefixDrivesPhpLanguage() {
+        // php: 帧签名优先于 project.language(与 go 同优先级层)
+        assertEquals("php", AuditLanguageResolver.detect(
+                Arrays.asList(com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
+                        .logicalSignature("php:app/Foo.php#bar#1")
+                        .build()), null, "java"));
+        // project.language 归一同样可判 php
+        assertEquals("php", AuditLanguageResolver.detect(null, null, "php语言"));
+    }
+
+    @Test
+    void jsFramePrefixAndAliasesDriveJavascriptLanguage() {
+        // js: 帧签名优先于 project.language
+        assertEquals("javascript", AuditLanguageResolver.detect(
+                Arrays.asList(com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
+                        .logicalSignature("js:src/Foo.js#bar#1")
+                        .build()), null, "java"));
+        // node/typescript/js 别名归一到 javascript
+        assertEquals("javascript", AuditLanguageResolver.detect(null, null, "typescript"));
+        assertEquals("javascript", AuditLanguageResolver.detect(null, null, "node.js"));
+        assertEquals("javascript", AuditLanguageResolver.detect(null, null, "JS"));
     }
 }

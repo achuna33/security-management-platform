@@ -5,7 +5,8 @@ import com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainCodeExtractor;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainFrame;
 import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
-import com.codeaudit.code_audit_backend.audit.ai.lang.GoMethodHintResolver;
+import com.codeaudit.code_audit_backend.audit.ai.lang.MethodHintResolvers;
+import com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -30,6 +31,7 @@ public class SupplementMethodService {
     static final String EMPTY_METHODS_GUIDANCE = AuditPromptDefaults.EMPTY_REQUESTED_METHODS_GUIDANCE;
 
     private final CallChainCodeExtractor callChainCodeExtractor;
+    private final SupplementSourceRouter supplementSourceRouter;
 
     /**
      * 解析并取码。会就地更新 {@code request.alreadySupplemented}。
@@ -85,7 +87,7 @@ public class SupplementMethodService {
             CallChainFrame frame = ctx.resolveFrameByMethodHint(hint);
             if (frame == null || frame.getLogicalSignature() == null) {
                 SupplementMethodItem fallback = resolveViaArchiveFallback(
-                        archiveSession, hint, ctx, supplemented);
+                        request.getProjectId(), archiveSession, hint, ctx, supplemented);
                 items.add(fallback);
                 if (fallback.getStatus() == SupplementMethodStatus.FOUND
                         && StringUtils.hasText(fallback.getChunk())) {
@@ -110,10 +112,14 @@ public class SupplementMethodService {
             supplemented.add(sig);
             String fullBlock = frame.getMethodBlock();
             if (!StringUtils.hasText(fullBlock)) {
-                fullBlock = callChainCodeExtractor.loadFullMethodBlock(archiveSession, sig);
+                // 内容库优先(docs/supplement-code-store-design.md §6.2):Router 为双链路唯一取码源,
+                // 未启用/未导入/未命中时内部回退 ProjectArchiveSession,行为与直接调 extractor 一致
+                fullBlock = supplementSourceRouter.loadMethodBlock(
+                        request.getProjectId(), archiveSession, sig, frame.getClassName());
                 if (!StringUtils.hasText(fullBlock) && frame.getNormalizedSignature() != null) {
-                    fullBlock = callChainCodeExtractor.loadFullMethodBlock(
-                            archiveSession, frame.getNormalizedSignature());
+                    fullBlock = supplementSourceRouter.loadMethodBlock(
+                            request.getProjectId(), archiveSession, frame.getNormalizedSignature(),
+                            frame.getClassName());
                 }
             }
 
@@ -194,16 +200,23 @@ public class SupplementMethodService {
         return hints;
     }
 
-    private SupplementMethodItem resolveViaArchiveFallback(ProjectArchiveSession archiveSession,
+    private SupplementMethodItem resolveViaArchiveFallback(Long projectId,
+                                                           ProjectArchiveSession archiveSession,
                                                            String methodHint,
                                                            CallChainAuditContext ctx,
                                                            Set<String> supplementedSignatures) {
-        SupplementMethodItem xmlItem = resolveXmlResource(archiveSession, methodHint, supplementedSignatures);
+        SupplementMethodItem xmlItem = resolveXmlResource(projectId, archiveSession, methodHint, supplementedSignatures);
         if (xmlItem != null) {
             return xmlItem;
         }
+        // 脚本源文件(PHP/JS 家族)整文件回退:与 Orchestrator.loadScriptSourceSupplement 同序
+        // (双链路纪律),先于 Go 包目录回退分流(looksLikeGoSourceHint 会认领一切含 '/' 的无签名串)
+        SupplementMethodItem scriptItem = resolveScriptSource(projectId, archiveSession, methodHint, supplementedSignatures);
+        if (scriptItem != null) {
+            return scriptItem;
+        }
         // Go 源文件/包目录回退:与 Orchestrator.loadGoSourceSupplement 同序(双链路纪律)
-        SupplementMethodItem goItem = resolveGoSource(archiveSession, methodHint, supplementedSignatures);
+        SupplementMethodItem goItem = resolveGoSource(projectId, archiveSession, methodHint, supplementedSignatures);
         if (goItem != null) {
             return goItem;
         }
@@ -212,7 +225,7 @@ public class SupplementMethodService {
             return classItem;
         }
         String block = loadMethodBlockFromArchiveFallback(
-                archiveSession, methodHint, ctx, supplementedSignatures);
+                projectId, archiveSession, methodHint, ctx, supplementedSignatures);
         if (StringUtils.hasText(block)) {
             return SupplementMethodItem.builder()
                     .requested(methodHint)
@@ -265,7 +278,8 @@ public class SupplementMethodService {
                 .build();
     }
 
-    private SupplementMethodItem resolveXmlResource(ProjectArchiveSession archiveSession,
+    private SupplementMethodItem resolveXmlResource(Long projectId,
+                                                    ProjectArchiveSession archiveSession,
                                                     String pathHint,
                                                     Set<String> supplementedSignatures) {
         if (archiveSession == null || !ProjectArchiveSession.looksLikeXmlResourceHint(pathHint)) {
@@ -280,29 +294,90 @@ public class SupplementMethodService {
                     .message("本会话已补发过该 XML 资源")
                     .build();
         }
-        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadXmlResource(pathHint);
-        if (resource == null || !StringUtils.hasText(resource.getContent())) {
-            return null;
+        // 内容库优先:精确路径命中直接取 blob(§6.2.1);未命中(含模糊路径)走归档
+        String storeText = supplementSourceRouter.loadFileText(projectId, archiveSession, pathHint.trim());
+        String resolvedEntryPath;
+        String resolvedContent;
+        if (storeText != null) {
+            resolvedEntryPath = pathHint.trim();
+            resolvedContent = storeText;
+        } else {
+            ProjectArchiveSession.TextResourceResult resource = archiveSession.loadXmlResource(pathHint);
+            if (resource == null || !StringUtils.hasText(resource.getContent())) {
+                return null;
+            }
+            resolvedEntryPath = resource.getEntryPath();
+            resolvedContent = resource.getContent();
         }
         if (supplementedSignatures != null) {
             supplementedSignatures.add(dedupeKey);
-            if (resource.getEntryPath() != null) {
-                supplementedSignatures.add("xml:" + resource.getEntryPath());
+            if (resolvedEntryPath != null) {
+                supplementedSignatures.add("xml:" + resolvedEntryPath);
             }
         }
         String chunk = ProjectArchiveSession.formatXmlSupplementChunk(
-                resource.getEntryPath(), resource.getContent());
+                resolvedEntryPath, resolvedContent);
         return SupplementMethodItem.builder()
                 .requested(pathHint)
-                .resolvedSignature(resource.getEntryPath())
+                .resolvedSignature(resolvedEntryPath)
                 .status(SupplementMethodStatus.FOUND)
                 .message("已补充 XML 资源文件")
                 .chunk(chunk)
                 .build();
     }
 
+    /** 脚本源文件(.php/.js/.ts 家族)整文件回退(与 resolveXmlResource 同构,双链路纪律)。 */
+    private SupplementMethodItem resolveScriptSource(Long projectId,
+                                                     ProjectArchiveSession archiveSession,
+                                                     String pathHint,
+                                                     Set<String> supplementedSignatures) {
+        if (archiveSession == null || !ProjectArchiveSession.looksLikeScriptSourceHint(pathHint)) {
+            return null;
+        }
+        String dedupeKey = "srcfile:" + pathHint.trim();
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return SupplementMethodItem.builder()
+                    .requested(pathHint)
+                    .resolvedSignature(dedupeKey)
+                    .status(SupplementMethodStatus.ALREADY_SENT)
+                    .message("本会话已补发过该源码文件")
+                    .build();
+        }
+        // 内容库优先:精确路径命中直接取 blob(§6.2.1);未命中(含模糊路径)走归档
+        String storeText = supplementSourceRouter.loadFileText(projectId, archiveSession, pathHint.trim());
+        String resolvedEntryPath;
+        String resolvedContent;
+        if (storeText != null) {
+            resolvedEntryPath = pathHint.trim();
+            resolvedContent = storeText;
+        } else {
+            ProjectArchiveSession.TextResourceResult resource = archiveSession.loadScriptSourceResource(pathHint);
+            if (resource == null || !StringUtils.hasText(resource.getContent())) {
+                return null;
+            }
+            resolvedEntryPath = resource.getEntryPath();
+            resolvedContent = resource.getContent();
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+            if (resolvedEntryPath != null) {
+                supplementedSignatures.add("srcfile:" + resolvedEntryPath);
+            }
+        }
+        String chunk = ProjectArchiveSession.formatScriptSourceSupplementChunk(
+                resolvedEntryPath, resolvedContent);
+        return SupplementMethodItem.builder()
+                .requested(pathHint)
+                .resolvedSignature(resolvedEntryPath)
+                .status(SupplementMethodStatus.FOUND)
+                .message("已补充源码文件")
+                .chunk(chunk)
+                .build();
+    }
+
     /** Go 源文件(.go/.tmpl)或包目录回退(与 resolveXmlResource 同构,双链路纪律)。 */
-    private SupplementMethodItem resolveGoSource(ProjectArchiveSession archiveSession,
+    private SupplementMethodItem resolveGoSource(Long projectId,
+                                                 ProjectArchiveSession archiveSession,
                                                  String pathHint,
                                                  Set<String> supplementedSignatures) {
         if (archiveSession == null || !ProjectArchiveSession.looksLikeGoSourceHint(pathHint)) {
@@ -317,21 +392,32 @@ public class SupplementMethodService {
                     .message("本会话已补发过该 Go 源码")
                     .build();
         }
-        ProjectArchiveSession.TextResourceResult resource = archiveSession.loadGoSourceResource(pathHint);
-        if (resource == null || !StringUtils.hasText(resource.getContent())) {
-            return null;
+        // 内容库优先:单个 .go/.tmpl 文件精确路径命中;包目录聚合仍走归档(§6.2.1)
+        String storeText = supplementSourceRouter.loadFileText(projectId, archiveSession, pathHint.trim());
+        String resolvedEntryPath;
+        String resolvedContent;
+        if (storeText != null) {
+            resolvedEntryPath = pathHint.trim();
+            resolvedContent = storeText;
+        } else {
+            ProjectArchiveSession.TextResourceResult resource = archiveSession.loadGoSourceResource(pathHint);
+            if (resource == null || !StringUtils.hasText(resource.getContent())) {
+                return null;
+            }
+            resolvedEntryPath = resource.getEntryPath();
+            resolvedContent = resource.getContent();
         }
         if (supplementedSignatures != null) {
             supplementedSignatures.add(dedupeKey);
-            if (resource.getEntryPath() != null) {
-                supplementedSignatures.add("gosrc:" + resource.getEntryPath());
+            if (resolvedEntryPath != null) {
+                supplementedSignatures.add("gosrc:" + resolvedEntryPath);
             }
         }
         String chunk = ProjectArchiveSession.formatGoSourceSupplementChunk(
-                resource.getEntryPath(), resource.getContent());
+                resolvedEntryPath, resolvedContent);
         return SupplementMethodItem.builder()
                 .requested(pathHint)
-                .resolvedSignature(resource.getEntryPath())
+                .resolvedSignature(resolvedEntryPath)
                 .status(SupplementMethodStatus.FOUND)
                 .message("已补充 Go 源码")
                 .chunk(chunk)
@@ -397,7 +483,8 @@ public class SupplementMethodService {
         return h.equals(s) || s.endsWith(h) || h.endsWith(s);
     }
 
-    private String loadMethodBlockFromArchiveFallback(ProjectArchiveSession archiveSession,
+    private String loadMethodBlockFromArchiveFallback(Long projectId,
+                                                      ProjectArchiveSession archiveSession,
                                                       String methodHint,
                                                       CallChainAuditContext ctx,
                                                       Set<String> supplementedSignatures) {
@@ -415,11 +502,11 @@ public class SupplementMethodService {
             if (supplementedSignatures.contains(candidate)) {
                 continue;
             }
-            String block = callChainCodeExtractor.loadFullMethodBlock(archiveSession, candidate);
+            String block = supplementSourceRouter.loadMethodBlock(projectId, archiveSession, candidate);
             if (StringUtils.hasText(block)) {
                 supplementedSignatures.add(candidate);
                 String label = candidate.equals(hint) ? hint : hint + " → " + candidate;
-                String fence = ctx != null && ctx.isGoContext() ? "go" : "java";
+                String fence = ctx != null ? ctx.supplementFence() : "java";
                 if (block.indexOf('{') >= 0) {
                     return "### 补充方法实现: " + label + "\n```" + fence + "\n" + block + "\n```";
                 }
@@ -431,7 +518,7 @@ public class SupplementMethodService {
         }
         if (declarationOnly != null) {
             // 只命中接口/抽象声明（无方法体）：附带引导，避免模型把声明当实现再原样索要一轮
-            String declFence = ctx != null && ctx.isGoContext() ? "go" : "java";
+            String declFence = ctx != null ? ctx.supplementFence() : "java";
             return "### 补充方法实现: " + declarationOnlyLabel + "\n```" + declFence + "\n" + declarationOnly
                     + "\n```\n【注意：上述为接口/抽象方法声明（无方法体）。请改点名其实现类方法"
                     + "（如 XxxImpl.同名方法），勿重复请求该接口签名】";
@@ -440,86 +527,10 @@ public class SupplementMethodService {
     }
 
     /**
-     * 与 Orchestrator 同序派生候选签名（内部类 $ 等），供单测直接覆盖。
+     * 与 Orchestrator 同序派生候选签名，经 {@link MethodHintResolvers} 双链路共享。
      */
     static List<String> buildFallbackSignatureCandidates(String hint, CallChainAuditContext ctx) {
-        List<String> candidates = new ArrayList<>();
-        if (!StringUtils.hasText(hint)) {
-            return candidates;
-        }
-        // Go hint / Go 上下文:与 Orchestrator 同序分流到 Go 变体(双链路纪律见设计文档 §15.1)
-        if (GoMethodHintResolver.isGoHint(hint) || (ctx != null && ctx.isGoContext())) {
-            return GoMethodHintResolver.fallbackCandidates(hint);
-        }
-        candidates.add(hint);
-
-        Set<String> chainClassFqns = new LinkedHashSet<>();
-        if (ctx != null) {
-            List<CallChainFrame> allFrames = new ArrayList<>();
-            if (ctx.getChainFrames() != null) {
-                allFrames.addAll(ctx.getChainFrames());
-            }
-            if (ctx.getRelatedFrames() != null) {
-                allFrames.addAll(ctx.getRelatedFrames());
-            }
-            for (CallChainFrame frame : allFrames) {
-                if (frame == null) {
-                    continue;
-                }
-                String sig = frame.getLogicalSignature();
-                if (StringUtils.hasText(sig)) {
-                    String fqn = classFqnFromSignature(sig);
-                    if (StringUtils.hasText(fqn)) {
-                        int dollar = fqn.indexOf('$');
-                        chainClassFqns.add(dollar > 0 ? fqn.substring(0, dollar) : fqn);
-                    }
-                }
-            }
-        }
-
-        String hintNoParams = hint.contains("(") ? hint.substring(0, hint.indexOf('(')) : hint;
-        String params = hint.contains("(") ? hint.substring(hint.indexOf('(')) : "";
-        String[] parts = hintNoParams.split("\\.");
-        if (parts.length < 2) {
-            return candidates;
-        }
-        String methodName = parts[parts.length - 1];
-        String innerClassName = parts[parts.length - 2];
-
-        if (methodName != null && innerClassName != null && !innerClassName.contains(".")) {
-            for (String outerFqn : chainClassFqns) {
-                String simpleName = outerFqn.contains(".")
-                        ? outerFqn.substring(outerFqn.lastIndexOf('.') + 1) : outerFqn;
-                // 命中提示类名本身，或其常规实现类（接口名+Impl）：优先给出有方法体的实现
-                if (simpleName.equals(innerClassName) || simpleName.equals(innerClassName + "Impl")) {
-                    String fqVariant = outerFqn + "." + methodName + params;
-                    if (!candidates.contains(fqVariant)) {
-                        candidates.add(fqVariant);
-                    }
-                }
-            }
-        }
-
-        for (String outerFqn : chainClassFqns) {
-            if (innerClassName == null || innerClassName.isEmpty()) {
-                continue;
-            }
-            String innerVariant = outerFqn + "$" + innerClassName + "." + methodName + params;
-            if (!candidates.contains(innerVariant)) {
-                candidates.add(innerVariant);
-            }
-            if (parts.length >= 3) {
-                StringBuilder nestedInner = new StringBuilder(outerFqn);
-                for (int i = parts.length - 2; i >= 1; i--) {
-                    nestedInner.insert(outerFqn.length(), "$" + parts[i]);
-                }
-                String deepVariant = nestedInner + "." + methodName + params;
-                if (!candidates.contains(deepVariant)) {
-                    candidates.add(deepVariant);
-                }
-            }
-        }
-        return candidates;
+        return MethodHintResolvers.fallbackCandidates(hint, ctx);
     }
 
     static void appendSupplementLine(StringBuilder target, String chunk) {

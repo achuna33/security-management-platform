@@ -73,4 +73,39 @@ class SupplementMethodServiceHelpersTest {
                         + "Lcom/xq/tmall/util/OrderUtil;Lcom/xq/tmall/util/PageUtil;)Ljava/util/List;"),
                 "接口提示应派生出 Impl 实现类候选: " + candidates);
     }
+
+    @Test
+    void dualPath_fallbackCandidates_delegateToSharedSpi() {
+        com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext javaCtx =
+                com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext.builder()
+                        .language("java")
+                        .chainFrames(Collections.singletonList(
+                                com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
+                                        .logicalSignature("com.example.OrderService.getList()Ljava/util/List;")
+                                        .className("com.example.OrderService")
+                                        .methodName("getList")
+                                        .build()))
+                        .build();
+        String javaHint = "OrderService.getList";
+        assertEquals(
+                com.codeaudit.code_audit_backend.audit.ai.lang.MethodHintResolvers
+                        .fallbackCandidates(javaHint, javaCtx),
+                SupplementMethodService.buildFallbackSignatureCandidates(javaHint, javaCtx));
+
+        com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext goCtx =
+                com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext.builder()
+                        .language("go")
+                        .chainFrames(Collections.singletonList(
+                                com.codeaudit.code_audit_backend.audit.ai.CallChainFrame.builder()
+                                        .logicalSignature(
+                                                "go:github.com/org/proj#UserService.Query func(string) error")
+                                        .methodName("Query")
+                                        .build()))
+                        .build();
+        String goHint = "go:github.com/org/proj#UserService.Query func(string) error@L42";
+        assertEquals(
+                com.codeaudit.code_audit_backend.audit.ai.lang.MethodHintResolvers
+                        .fallbackCandidates(goHint, goCtx),
+                SupplementMethodService.buildFallbackSignatureCandidates(goHint, goCtx));
+    }
 }

@@ -34,6 +34,9 @@ public final class AiAuditLogEventType {
     public static final String WORKFLOW_ENSURE = "WORKFLOW_ENSURE";
     public static final String TEST_DIFY = "TEST_DIFY";
 
+    /** 补码内容库手动导入(docs/supplement-code-store-design.md §5.4;旁路触发仅日志) */
+    public static final String CODE_STORE_IMPORT = "CODE_STORE_IMPORT";
+
     public static final String RAG_BUILD_START = "RAG_BUILD_START";
     public static final String RAG_BUILD_COMPLETE = "RAG_BUILD_COMPLETE";
     public static final String RAG_BUILD_FAILED = "RAG_BUILD_FAILED";

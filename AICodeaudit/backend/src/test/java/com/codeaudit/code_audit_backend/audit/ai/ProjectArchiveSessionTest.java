@@ -19,6 +19,7 @@ import javax.tools.ToolProvider;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProjectArchiveSessionTest {
@@ -319,6 +320,61 @@ class ProjectArchiveSessionTest {
                     file.getEntryPath(), file.getContent());
             assertTrue(chunk.startsWith("### 补充 Go 源码: "));
             assertTrue(chunk.contains("```go\n"));
+        }
+    }
+
+    // ---- 多语言槽位:PHP/JS 脚本源文件整文件回退(multi-language-dify-audit-dsl-design.md §6.4/§6.5) ----
+
+    @Test
+    void loadScriptSourceResource_returnsPhpAndJsFileContent() throws Exception {
+        Path artifact = tempDir.resolve("script-src.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            putEntry(zos, "app/Services/UserService.php",
+                    "<?php\nfunction handle($id) { return $id; }\n"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/services/userService.js",
+                    "function queryUser(id) { return id; }\nmodule.exports = { queryUser };\n"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            putEntry(zos, "src/services/types.ts",
+                    "export function validate(x: string): boolean { return !!x; }\n"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        // looksLike 判定:脚本扩展命中;逻辑串(含 ':/#')与无扩展目录不命中
+        assertTrue(ProjectArchiveSession.looksLikeScriptSourceHint("app/Services/UserService.php"));
+        assertTrue(ProjectArchiveSession.looksLikeScriptSourceHint("src/services/userService.js"));
+        assertTrue(ProjectArchiveSession.looksLikeScriptSourceHint("src/services/types.ts"));
+        assertTrue(!ProjectArchiveSession.looksLikeScriptSourceHint("src/services"));
+        assertTrue(!ProjectArchiveSession.looksLikeScriptSourceHint("js:src/x.js#foo#1"));
+        assertTrue(!ProjectArchiveSession.looksLikeScriptSourceHint("php:app/Foo.php#bar#1"));
+        assertTrue(!ProjectArchiveSession.looksLikeScriptSourceHint("internal/service/service.go"));
+
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), new DefaultCodeParser())) {
+            ProjectArchiveSession.TextResourceResult php =
+                    session.loadScriptSourceResource("app/Services/UserService.php");
+            assertNotNull(php);
+            assertTrue(php.getContent().contains("function handle"));
+
+            ProjectArchiveSession.TextResourceResult js =
+                    session.loadScriptSourceResource("src/services/userService.js");
+            assertNotNull(js);
+            assertTrue(js.getContent().contains("queryUser"));
+
+            ProjectArchiveSession.TextResourceResult ts =
+                    session.loadScriptSourceResource("src/services/types.ts");
+            assertNotNull(ts);
+            assertTrue(ts.getContent().contains("validate"));
+
+            // 未命中返回 null
+            assertNull(session.loadScriptSourceResource("src/notfound.js"));
+
+            // 围栏按扩展名选择
+            assertTrue(ProjectArchiveSession.formatScriptSourceSupplementChunk(
+                    php.getEntryPath(), php.getContent()).contains("```php\n"));
+            assertTrue(ProjectArchiveSession.formatScriptSourceSupplementChunk(
+                    js.getEntryPath(), js.getContent()).contains("```javascript\n"));
+            assertTrue(ProjectArchiveSession.formatScriptSourceSupplementChunk(
+                    ts.getEntryPath(), ts.getContent()).contains("```typescript\n"));
         }
     }
 

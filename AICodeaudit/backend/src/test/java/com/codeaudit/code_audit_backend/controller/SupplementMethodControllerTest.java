@@ -75,7 +75,7 @@ class SupplementMethodControllerTest {
 
         assertEquals(403, response.getStatusCodeValue());
         assertFalse((Boolean) response.getBody().get("ok"));
-        assertEquals("supplement-in-dify disabled", response.getBody().get("error"));
+        assertEquals("supplement-in-dify disabled", response.getBody().get("message"));
         assertEquals(false, response.getBody().get("supplementInDifyEffective"));
         verify(supplementMethodService, never()).resolve(any(), any(), any());
     }
@@ -123,7 +123,7 @@ class SupplementMethodControllerTest {
 
         assertEquals(400, response.getStatusCodeValue());
         assertFalse((Boolean) response.getBody().get("ok"));
-        assertEquals("auditToken required", response.getBody().get("error"));
+        assertEquals("auditToken required", response.getBody().get("message"));
     }
 
     @Test
@@ -135,7 +135,7 @@ class SupplementMethodControllerTest {
         ResponseEntity<Map<String, Object>> response = controller.supplementMethods(body);
 
         assertEquals(401, response.getStatusCodeValue());
-        assertEquals("invalid or expired auditToken", response.getBody().get("error"));
+        assertEquals("invalid or expired auditToken", response.getBody().get("message"));
     }
 
     @Test

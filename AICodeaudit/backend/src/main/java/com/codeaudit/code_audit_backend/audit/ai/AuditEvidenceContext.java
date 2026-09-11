@@ -14,6 +14,10 @@ public class AuditEvidenceContext {
     private Long evidenceId;
     private String analysisRunId;
     private String schemaVersion;
+    /** FindingEvidence.engine，供 AuditDialect 解析。 */
+    private String engine;
+    /** FindingEvidence.engineVersion，供方言观测与兼容矩阵。 */
+    private String engineVersion;
     private String proofStatus;
     private String degradationReason;
     private boolean available;

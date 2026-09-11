@@ -45,7 +45,8 @@ class SupplementMethodApiFlowTest {
         ReflectionTestUtils.setField(tokenService, "ttlSeconds", 1800L);
         ReflectionTestUtils.setField(tokenService, "secret", "flow-test-secret");
         runtimeStore = new AuditSupplementRuntimeStore(tokenService);
-        SupplementMethodService service = new SupplementMethodService(extractor);
+        SupplementMethodService service = new SupplementMethodService(extractor,
+                new com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter(null, null, null, null, extractor, null, null));
         SupplementInDifyPolicy policy = new SupplementInDifyPolicy();
         policy.setGlobalEnabledForTests(true);
         policy.setProjectIdsRawForTests("");
@@ -92,7 +93,7 @@ class SupplementMethodApiFlowTest {
         policy.setGlobalEnabledForTests(false);
         policy.setProjectIdsRawForTests("");
         controller = new SupplementMethodController(
-                new SupplementMethodService(extractor), runtimeStore, policy);
+                new SupplementMethodService(extractor, new com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter(null, null, null, null, extractor, null, null)), runtimeStore, policy);
         CallChainFrame frame = CallChainFrame.builder()
                 .logicalSignature("com.example.Foo.bar()V")
                 .normalizedSignature("com.example.Foo.bar()V")
@@ -117,6 +118,7 @@ class SupplementMethodApiFlowTest {
         ResponseEntity<Map<String, Object>> response = controller.supplementMethods(body);
 
         assertEquals(403, response.getStatusCodeValue());
-        assertEquals("supplement-in-dify disabled", response.getBody().get("error"));
+        // ErrorResultMaps 标准失败体:消息落在 message 键(非 error)
+        assertEquals("supplement-in-dify disabled", response.getBody().get("message"));
     }
 }

@@ -1,9 +1,11 @@
 package com.codeaudit.code_audit_backend.audit.ai;
 
+import com.codeaudit.code_audit_backend.audit.ai.lang.AuditDialect;
 import com.codeaudit.code_audit_backend.audit.ai.lang.AuditLanguageResolver;
-import com.codeaudit.code_audit_backend.audit.ai.lang.GoMethodHintResolver;
+import com.codeaudit.code_audit_backend.audit.ai.lang.MethodHintResolvers;
 import lombok.Builder;
 import lombok.Data;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +19,11 @@ public class CallChainAuditContext {
     private Long defectId;
     /** 审计语言短码(go/java/php/…);null 表示未知,走 Java 兼容逻辑。判定见 {@link AuditLanguageResolver}。 */
     private String language;
+    /**
+     * 扫描引擎结构化审计方言(签名方言/补码围栏等);由 {@code AuditDialectResolver} 解析。
+     * 提示词正文仍由 LanguageSpecComposer 产出,本字段不含 LLM prose。
+     */
+    private AuditDialect auditDialect;
     /** 漏洞类型 + 描述 */
     private String type;
     /** Sink 点：类.方法 */
@@ -67,8 +74,24 @@ public class CallChainAuditContext {
     }
 
     /**
+     * 补码 Markdown 围栏语言标签:优先方言声明,否则按 language 回落。
+     */
+    public String supplementFence() {
+        if (auditDialect != null && StringUtils.hasText(auditDialect.getSupplementFence())) {
+            return auditDialect.getSupplementFence().trim();
+        }
+        if (isGoContext()) {
+            return "go";
+        }
+        if (AuditLanguageResolver.PHP.equals(language)) {
+            return "php";
+        }
+        return "java";
+    }
+
+    /**
      * 按 AI 返回的 method 字段解析链上帧(禁止默认回落到最后一帧)。
-     * Go 上下文或 hint 本身为 go: 逻辑串时分流到 {@link GoMethodHintResolver}
+     * 按 {@link #language} / hint 形态经 {@link MethodHintResolvers} 分流到语言 SPI
      * (Java 的类.方法/JNI 拆分假设对 Go 帧不成立,Go 帧 className 为 null)。
      */
     public CallChainFrame resolveFrameByMethodHint(String methodHint) {
@@ -79,68 +102,7 @@ public class CallChainAuditContext {
         if (search == null || search.isEmpty()) {
             return null;
         }
-        String hint = methodHint.trim();
-        if (GoMethodHintResolver.isGoHint(hint) || isGoContext()) {
-            return GoMethodHintResolver.resolveFrame(hint, search);
-        }
-        String requestedClassName = classNameFromMethodHint(hint);
-        String requestedMethodName = methodNameFromMethodHint(hint);
-
-        List<CallChainFrame> exact = new ArrayList<>();
-        List<CallChainFrame> classMethod = new ArrayList<>();
-        List<CallChainFrame> nestedClassMethod = new ArrayList<>();
-        List<CallChainFrame> simpleClassMatch = new ArrayList<>();
-        List<CallChainFrame> methodOnly = new ArrayList<>();
-
-        for (CallChainFrame frame : search) {
-            if (matchesSignature(hint, frame.getLogicalSignature())
-                    || matchesSignature(hint, frame.getNormalizedSignature())) {
-                exact.add(frame);
-            }
-            String cm = frame.getClassName() != null && frame.getMethodName() != null
-                    ? frame.getClassName() + "." + frame.getMethodName() : null;
-            if (cm != null && (hint.equals(cm) || hint.endsWith("." + frame.getMethodName()))) {
-                if (hint.equals(cm) || hint.contains(frame.getClassName())) {
-                    classMethod.add(frame);
-                }
-            }
-            if (requestedClassName != null && requestedMethodName != null
-                    && requestedMethodName.equals(frame.getMethodName())
-                    && isSameOrEnclosingClass(requestedClassName, frame)) {
-                nestedClassMethod.add(frame);
-            }
-            // AI often returns simple (unqualified) class names like "OrderService.getList".
-            // Match when the frame's simple class name equals the requested simple class name.
-            if (requestedClassName != null && requestedMethodName != null
-                    && requestedMethodName.equals(frame.getMethodName())
-                    && simpleClassNameMatches(requestedClassName, frame)) {
-                simpleClassMatch.add(frame);
-            }
-            if (frame.getMethodName() != null && frame.getMethodName().equals(hint)) {
-                methodOnly.add(frame);
-            }
-        }
-        if (exact.size() == 1) {
-            return exact.get(0);
-        }
-        if (exact.size() > 1) {
-            return exact.get(exact.size() - 1);
-        }
-        if (classMethod.size() == 1) {
-            return classMethod.get(0);
-        }
-        // Java source archives contain only Outer.java, while bytecode/JNI requests can name
-        // Outer$Inner.method. Accept that owner mapping only when it identifies one evidence frame.
-        if (nestedClassMethod.size() == 1) {
-            return nestedClassMethod.get(0);
-        }
-        if (simpleClassMatch.size() == 1) {
-            return simpleClassMatch.get(0);
-        }
-        if (methodOnly.size() == 1) {
-            return methodOnly.get(0);
-        }
-        return null;
+        return MethodHintResolvers.resolveFrame(language, methodHint.trim(), search);
     }
 
     private List<CallChainFrame> mergedFrameSearchScope() {
@@ -175,65 +137,8 @@ public class CallChainAuditContext {
         return false;
     }
 
-    private static boolean isSameOrEnclosingClass(String requestedClassName, CallChainFrame frame) {
-        if (frame == null) {
-            return false;
-        }
-        return isSameOrEnclosingClassName(requestedClassName, frame.getClassName())
-                || isSameOrEnclosingClassName(requestedClassName,
-                ProjectArchiveSession.classFqnFromSignature(frame.getLogicalSignature()));
-    }
-
-    private static boolean isSameOrEnclosingClassName(String requestedClassName, String frameClassName) {
-        if (requestedClassName == null || frameClassName == null) {
-            return false;
-        }
-        return requestedClassName.equals(frameClassName)
-                || requestedClassName.startsWith(frameClassName + "$")
-                || frameClassName.startsWith(requestedClassName + "$");
-    }
-
-    // AI often omits the package and returns only a simple class name (e.g. "OrderService").
-    // Match when the requested name equals the simple (unqualified) part of the frame's class.
-    private static boolean simpleClassNameMatches(String requestedClassName, CallChainFrame frame) {
-        if (requestedClassName == null || requestedClassName.contains(".") || frame == null) {
-            return false;
-        }
-        String frameClass = frame.getClassName();
-        if (frameClass != null && simpleNameOf(frameClass).equals(requestedClassName)) {
-            return true;
-        }
-        String fromSig = ProjectArchiveSession.classFqnFromSignature(frame.getLogicalSignature());
-        return fromSig != null && simpleNameOf(fromSig).equals(requestedClassName);
-    }
-
-    private static String simpleNameOf(String fqn) {
-        int dollar = fqn.indexOf('$');
-        String base = dollar > 0 ? fqn.substring(0, dollar) : fqn;
-        int dot = base.lastIndexOf('.');
-        return dot >= 0 ? base.substring(dot + 1) : base;
-    }
-
-    private static String classNameFromMethodHint(String hint) {
-        int paren = hint.indexOf('(');
-        int boundary = paren >= 0 ? paren : hint.length();
-        int lastDot = hint.lastIndexOf('.', boundary - 1);
-        return lastDot > 0 ? hint.substring(0, lastDot) : null;
-    }
-
-    private static String methodNameFromMethodHint(String hint) {
-        int paren = hint.indexOf('(');
-        int boundary = paren >= 0 ? paren : hint.length();
-        int lastDot = hint.lastIndexOf('.', boundary - 1);
-        return lastDot >= 0 && lastDot + 1 < boundary ? hint.substring(lastDot + 1, boundary) : null;
-    }
-
     private static boolean sameText(String left, String right) {
         return left != null && left.equals(right);
-    }
-
-    private static boolean matchesSignature(String hint, String signature) {
-        return signature != null && signature.equals(hint);
     }
 
     /** @deprecated 使用 {@link #resolveFrameByMethodHint} */

@@ -566,3 +566,61 @@ CREATE TABLE IF NOT EXISTS ai_model_config_sync_state (
     UNIQUE KEY uk_sync_target (sync_target)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='模型配置 Dify 远程同步状态';
+
+CREATE TABLE IF NOT EXISTS source_file (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    project_id BIGINT NOT NULL,
+    file_uuid VARCHAR(64) NOT NULL COMMENT '归档版本键(ProjectConfig.fileUuid)',
+    path VARCHAR(1024) NOT NULL COMMENT '归档内相对路径(嵌套包为 outer.jar!inner 形态)',
+    path_hash CHAR(64) NOT NULL COMMENT 'sha256(path)——突破 path(255) 前缀唯一碰撞',
+    language VARCHAR(32) NOT NULL COMMENT 'java/go/php/javascript/other',
+    sha256 CHAR(64) NOT NULL COMMENT '文件正文 sha256(幂等键)',
+    content_key CHAR(64) NULL COMMENT 'blob 键(=正文 sha256);超单文件护栏未入库为 NULL→查询走归档兜底',
+    content_bytes INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_src_proj_uuid_pathhash (project_id, file_uuid, path_hash),
+    INDEX idx_src_sha (sha256),
+    INDEX idx_src_path_prefix (project_id, file_uuid, path(191))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='补码内容库-文件级索引(正文在制品层,纯派生物)';
+
+CREATE TABLE IF NOT EXISTS method_block (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+    project_id BIGINT NOT NULL,
+    file_uuid VARCHAR(64) NOT NULL COMMENT '冗余版本键,按版本过滤无需 join',
+    file_id BIGINT NOT NULL,
+    entry_path VARCHAR(1024) NOT NULL,
+    language VARCHAR(32) NOT NULL,
+    signature VARCHAR(1024) NOT NULL COMMENT 'Java=indexKeys 全键 / Go=go:pkg#Recv.M',
+    signature_kind VARCHAR(16) NOT NULL COMMENT 'canonical/variant',
+    signature_hash CHAR(64) NOT NULL COMMENT 'sha256(签名); 非唯一——跨文件同名合法歧义集',
+    owner_name VARCHAR(512) NULL COMMENT '类FQN / Go 完整包路径',
+    start_line INT NOT NULL,
+    end_line INT NOT NULL,
+    content_key CHAR(64) NOT NULL COMMENT 'blob 键(方法体正文 sha256);variant 行共享同键,不复制正文',
+    content_bytes INT NOT NULL DEFAULT 0,
+    related_hint VARCHAR(1024) NULL COMMENT 'G6 预留',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_blk_lookup (project_id, file_uuid, signature_hash),
+    INDEX idx_blk_file (file_id),
+    INDEX idx_blk_entry (project_id, file_uuid, entry_path(255)),
+    INDEX idx_blk_owner (project_id, language, owner_name(191)),
+    UNIQUE KEY uk_blk_file_kind_hash (file_id, signature_kind, signature_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='补码内容库-方法块索引(正文在制品层,纯派生物)';
+
+CREATE TABLE IF NOT EXISTS code_store_import_state (
+    project_id BIGINT PRIMARY KEY,
+    file_uuid VARCHAR(64) NULL,
+    artifact_sha256 CHAR(64) NULL,
+    status VARCHAR(32) NOT NULL COMMENT 'RUNNING/READY/FAILED',
+    blob_backend VARCHAR(16) NOT NULL COMMENT '导入所用后端 file/object',
+    entry_count INT NOT NULL DEFAULT 0,
+    block_count INT NOT NULL DEFAULT 0,
+    bytes_total BIGINT NOT NULL DEFAULT 0 COMMENT 'blob 正文总字节(观测,不设配额)',
+    error_message VARCHAR(2048) NULL,
+    started_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='补码内容库导入状态(对齐 kb_md_ready 检查点模式)';

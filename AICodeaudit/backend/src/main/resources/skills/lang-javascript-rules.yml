@@ -1,0 +1,37 @@
+id: lang-javascript-rules
+name: JavaScript/TypeScript 审计增强规则
+version: 1.0.0
+tier: PROMPT
+description: JavaScript/TypeScript/Node.js 语言专项 Source/Sink/过滤识别增强，覆盖命令执行、动态执行、路径穿越、SSRF、原型污染与模板渲染
+enabledByDefault: true
+order: 100
+triggers:
+  languages: [javascript]
+promptSection: |
+  JavaScript 专项审计增强规则（用于更准确地识别 Source 与有效过滤，不放宽结论纪律）：
+  - 输入 Source（Express）：req.query/req.body/req.params/req.headers/req.cookies/req.files/req.signedCookies；
+    （Koa）：ctx.query/ctx.request.body/ctx.params/ctx.headers；（Fastify）：request.query/body/params/headers。
+    process.argv、req.url 解析结果同为 Source。
+  - 命令执行 Sink：child_process.exec/execSync/shell（整串 shell 解析，拼接即注入）、
+    node:child_process 同名 API；spawn/spawnSync/execFile 带数组参数且 shell:false 默认不构成注入，
+    但选项对象 {shell: true} 或拼接 args 仍需核对污点。有效过滤：白名单映射（{...}[key]）、
+    spawn 数组参数且显式 shell:false、正则 ^[a-zA-Z0-9.-]+$ 全串匹配。
+  - 动态执行 Sink：eval、new Function(...)、node:vm 的 runInContext/runInThisContext、
+    setTimeout/setInterval 字符串参数（不可达代码时除外）；有效过滤：不接收外部字符串、固定字面量。
+  - 路径穿越/任意文件 Sink：fs.readFile/readFileSync/writeFile/appendFile/unlink/createReadStream、
+    res.sendFile/download、require/import 动态路径、静态目录 serveStatic 未禁 dotfiles。
+    有效过滤：path.resolve 后以固定根目录前缀校验（resolve(root, untrusted).startsWith(root + sep)）、
+    basename 去目录 + 扩展名白名单；仅 replace('../','') 可被 "....//" 绕过，不算有效过滤。
+  - SSRF Sink：http/https/httpx.get/request、axios(/get/post)、fetch、node-fetch、got、request、
+    puppeteer.goto 的 URL 含污点；有效过滤：协议白名单（http/https）、域名白名单、
+    解析后 IP 拒私网段（127.0.0.0/8、10/8、172.16/12、192.168/16、169.254/16、::1）。
+  - 原型污染 Sink：递归 merge/extend/deepmerge/defaults/lodash.set 传入可控键名（__proto__/constructor/prototype）；
+    有效过滤：JSON.parse(JSON.stringify(...)) 剥原型、键名黑名单过滤、Object.create(null) 容器。
+  - 反序列化/模板 Sink：node-serialize unserialize 参数可控（IIFE 注入）、ejs/pug/nunjucks/handlebars
+    渲染用户模板字符串（<%= %> 输出转义、<%- %> 原样输出 XSS）；有效过滤：模板字面量固定、escapeHtml 输出。
+  - SQL Sink：mysql/pg 的 query(sqlString) 拼接、sequelize.query(raw)、mongodb 的 $where 字符串；
+    有效过滤：参数化 query(sql, params)/execute、ORM 字段绑定、MongoDB 由 BSON 类型天然隔离。
+  - 重定向/开放跳转：res.redirect/ctx.redirect 的 URL 含污点；有效过滤：相对路径校验（/ 开头且非 //）、白名单域名。
+  - 过滤识别通则（三类强约束才算有效）：参数化/绑定（query(sql, params)、ORM 绑定字段）、
+    严格白名单（显式枚举集合包含判断，非正则黑名单）、规范化后校验（decodeURIComponent 后再 path.resolve/URL 解析）。
+    URLSearchParams/get 参数直接拼接、Buffer.from 包装、JSON.stringify 序列化均不改变污点属性，不算有效过滤。

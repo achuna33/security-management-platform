@@ -42,7 +42,8 @@ class SupplementMethodServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new SupplementMethodService(extractor);
+        service = new SupplementMethodService(extractor,
+                new com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter(null, null, null, null, extractor, null, null));
     }
 
     @Test
