@@ -210,32 +210,41 @@
 
 ### TODO-014 多语言 AI 审计主路径上线（Go 优先）
 
-- 状态：`[~]`（代码面已交付：阶段 0/一/二/三 + SPI 地基 + PHP 阶段四 + JS 阶段五 + 灰度开关退役；仅剩 Go 样例端到端实机验收）
+- 状态：`[x]`（2026-09-12 全量收口并实机端到端验收通过；提交 556c0f0）
 - 负责人：ZCode（2026-09-11/12 交付）
 - 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.2；`AICodeaudit/docs/multi-language-dify-audit-dsl-design.md`
 - 目标：在不影响 Java 主路径的前提下，打开 Go 项目的 language_spec / skill 注入与编排接线，使 Go 样例可端到端完成 AI 审计。
 - 影响范围：`HitDefectAuditOrchestrator`、`audit/ai/lang/*`、Dify DSL/开关台账、相关前端展示（若有语言提示）
 - 验收标准：
-  - [ ] Go 样例：扫描 → 命中/污点 → AI 审计 SSE → 结论落库（需实机 Dify + go_vuln_scan_target 靶场，待跑）
+  - [x] Go 样例：扫描 → 命中/污点 → AI 审计 SSE → 结论落库（2026-09-12 实机验收：项目 52 + go_vuln_scan_target，
+        扫描任务 182 GO_DEEP 7s 完成，22 条发现、10 条 PROVEN conf=1.0；SSE 审计 83808(SQL_INJECTION)/83810(COMMAND_INJECTION)
+        各 1 次 Dify 调用 8-10s，BATCH_COMPLETE 2/2 零失败；两缺陷结论均「存在漏洞！/ANY_PATH_VULNERABLE」落库
+        ai_audit_result 6362/5816 字符、帧签名 `go:` 逻辑串；`audit.log:1618/1627` 记录
+        语言槽已填充 language=go signatureDialect=go-logical-v1 engine=GO_DEEP engineVersion=go-deep-ast/0.3.0 chars=2524；
+        SKILL_RESOLVED 命中 lang-go-rules；ensure 已按带槽 supplement 模板重同步 Dify 应用 742e2990）
   - [x] `language_spec`（或等价槽位）对 Go 有明确默认策略（系统默认或项目级开关），并登记 `contracts/feature-flags.md`
     —— 2026-09-12 按业主指令**取消灰度开关**：`ai.audit.language-spec-in-inputs` / `ai.audit.language-slot-project-ids` /
     `ai.audit.skill-prompt-in-query` / `ai.audit.skill-prompt-project-ids` 删除并固化全量（槽位填充与请求级技能对所有项目生效），
     台账已登记退役记录；`ai.audit.language-overrides`（项目级语言覆盖）保留为业务配置。
-  - [x] `GoMethodHintResolver` / LanguageSpecComposer 接入编排，单测覆盖（Go 19 例 / PHP 16 例 / JS 17 例 / Composer 13 例 /
-    SPI 注册序 12 例 / 槽位策略 6 例 / Dialect 8 例，2026-09-12 JDK8 全绿）
-  - [x] Java HitDefect / Candidate 既有测试零回归（2026-09-12 全量后端测试通过，见交付记录）
-  - [x] 与 TODO-001 的 DSL 同步行为一致（未重同步旧 DSL 对新 inputs 静默忽略 = 现状，状态矩阵 #2；带槽模板随 default/supplement 一并同步，不按白名单裁剪）
-- 交付记录（2026-09-12，未提交，随本批工作区一并提交）：
+  - [x] `GoMethodHintResolver` / LanguageSpecComposer 接入编排，单测覆盖（Go 19 / PHP 16 / JS 17 / Composer 13 /
+    SPI 注册序 12 / 槽位策略 6 / Dialect 8 例，2026-09-12 JDK8 全绿）
+  - [x] Java HitDefect / Candidate 既有测试零回归（2026-09-12 全量后端 1590 例零失败，含 ArchUnit 6 例）
+  - [x] 与 TODO-001 的 DSL 同步行为一致（未重同步旧 DSL 对新 inputs 静默忽略 = 现状，状态矩阵 #2；带槽模板随 default/supplement 一并同步，不按白名单裁剪——ensure 重同步即用带槽模板）
+- 交付记录（提交 556c0f0，62 文件 +6380/-438；暂存态聚焦 168 例验证后提交）：
   - **灰度开关退役**：`LanguageSlotPolicy` 去开关化（仅保留 override 归一准入）、编排器请求级技能轨道无条件生效、
-    properties/docker properties 清理、`FeatureFlagsRegistryTest` 同步、`contracts/feature-flags.md` 退役登记。
+    properties/docker properties 清理、`FeatureFlagsRegistryTest` 同步、`contracts/feature-flags.md` 退役登记
+    （并保留性登记补码内容库 4 个开关）。
   - **阶段五 JavaScript**：`LanguageCodes` javascript 归一（js/node/nodejs/typescript/ts 别名）、
     `AuditLanguageResolver` js: 帧前缀判定、`AuditDialect` js-logical-v1、`SIGNATURE_SPEC_JS`、
-    `skills/lang-javascript-rules.yml` v1.0.0（Source/Sink/Sanitizer 全景）、`JsMethodHintResolver`
-    （exact→文件+导出→限定名→链上唯一，大小写敏感、歧义拒猜）、注册序 Go→PHP→JS→Java。
+    `skills/lang-javascript-rules.yml` v1.0.0、`JsMethodHintResolver`（exact→文件+导出→限定名→链上唯一，
+    大小写敏感、歧义拒猜）、注册序 Go→PHP→JS→Java。
   - **脚本源文件整文件回退泛化**：`ProjectArchiveSession.looksLikeScriptSourceHint / loadScriptSourceResource /
     formatScriptSourceSupplementChunk`（.php/.js/.ts/.jsx/.tsx/.mjs/.cjs，围栏按扩展名）；外循环
     `loadScriptSourceSupplement` 与内循环 `resolveScriptSource` 同序接入（XML→脚本→Go 包目录→整类，
     去重键 `srcfile:`）——同时补上 PHP 阶段四遗留的 `.php` 整文件回退缺口。
+  - **保留性合入**：补码内容库查询层（codestore 包 + CodeStore 实体/仓库/控制器 + schema + S3SigV4Signer 编译依赖，
+    开关默认关）——编排器双链路取码与多语言改动同文件交错，无法按计划拆分提交；并行工作（S3 制品切换、Go AST dump、
+    inspect 等）仍在工作区未提交，由其负责人处置。
 
 
 ### TODO-015 CodeQL 运维治理或产品明确降级
@@ -339,7 +348,8 @@
 | 2026-09-09 | 待提交 | TODO-013 | Phase 0：ErrorCode/AppException/ErrorResponses + GlobalExceptionHandler；收编 SharedModelConfig/AiMem/HitDefectAuditIssueCode；Skill/SSE/前端 ApiError | common 9 例 + backend 相关 32 例绿（JDK8） | Phase 1 高频 Controller/Filter |
 | 2026-09-09 | 待提交 | TODO-013 | Phase 1–2：Filter/Controller/任务 errorCode/SSE/前端；删过渡 error；RequestMdcFilter 退役；ErrorResultMaps；RAG/Batch SSE 对齐 | backend compile + 相关单测绿（JDK8） | Phase 3 contracts/workers（另立项） |
 | 2026-09-10 | 1d1eb11 | TODO-017 | ErrorCode Phase 3：worker-v1 错误契约（schema+9 fixtures+api.md）+ 平台枚举 3 新码 + 四 HTTP worker 失败体收敛（ai-audit 404→409）+ php 退出码登记 + report-system 适配层（ApiErrorCode/advice/X-Trace-Id/Controller 收编）+ VulnOpsApiClient 解析同步 + 文档交叉引用 | java-worker 138 / verifier 33 / ai-audit 14 例（JDK21）；go vet+test 3 包 ok；report-system 233 例（JDK11）；backend-common 44 例 + VulnOpsApiClient 4 例（JDK8）；子前端 tsc 绿 | finding-registry-v1 / ai-audit-v1 api.md 错误章节待补 |
-| 2026-09-12 | 待提交 | TODO-014 | 多语言收口：灰度开关退役（language-spec-in-inputs/language-slot-project-ids/skill-prompt 两件固化全量）+ JS 阶段五（LanguageCodes 别名/js: 前缀/js-logical-v1/SIGNATURE_SPEC_JS/lang-javascript-rules v1.0.0/JsMethodHintResolver+注册序）+ 脚本源整文件回退泛化（.php/.js/.ts 双链路 srcfile: 去重，补 PHP 阶段四缺口）+ FileUploadControllerAstTest artifactStore 注入修复（并行遗留） | 全量 backend 1590 例零失败（JDK8，含 ArchUnit 6 例）；lang 包聚焦 68 例绿 | Go 样例端到端实机验收（需 Dify + go_vuln_scan_target） |
+| 2026-09-12 | 556c0f0 | TODO-014 | 多语言收口：灰度开关退役（language-spec-in-inputs/language-slot-project-ids/skill-prompt 两件固化全量）+ JS 阶段五（LanguageCodes 别名/js: 前缀/js-logical-v1/SIGNATURE_SPEC_JS/lang-javascript-rules v1.0.0/JsMethodHintResolver+注册序）+ 脚本源整文件回退泛化（.php/.js/.ts 双链路 srcfile: 去重，补 PHP 阶段四缺口）+ codestore 保留性合入（编译依赖）+ code-store 开关登记 | 暂存态聚焦 168 例绿（JDK8）；全树全量 1590 例零失败（含 ArchUnit 6 例） | Go 样例端到端实机验收 |
+| 2026-09-12 | 待提交 | TODO-014 | 端到端实机验收：项目 52(golang) ensure 按带槽模板重同步 Dify 应用 742e2990 → 上传 go_vuln_scan_target → 扫描任务 182(GO_DEEP, 7s) 22 条发现/10 条 PROVEN conf=1.0 → SSE 审计 83808(SQL_INJECTION)+83810(COMMAND_INJECTION) 各 1 次 Dify 调用，结论均「存在漏洞！/ANY_PATH_VULNERABLE」落库；audit.log 记录语言槽已填充 language=go signatureDialect=go-logical-v1 engine=GO_DEEP engineVersion=go-deep-ast/0.3.0 chars=2524；SKILL_RESOLVED 命中 lang-go-rules | ai.log 全事件链 + vulnerabilities.ai_audit_result(6362/5816 字符) 佐证 | 无——TODO-014 全验收项达成 |
 ```
 
 提交要求：
