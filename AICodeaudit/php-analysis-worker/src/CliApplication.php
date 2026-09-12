@@ -4,10 +4,7 @@ declare(strict_types=1);
 
 namespace AICodeaudit\PhpAnalysisWorker;
 
-use AICodeaudit\PhpAnalysisWorker\Ast\AstFactExtractor;
-use AICodeaudit\PhpAnalysisWorker\Framework\ProjectDetector;
-use AICodeaudit\PhpAnalysisWorker\Scan\PathScanner;
-use AICodeaudit\PhpAnalysisWorker\Schema\FactsDocument;
+use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
 
 final class CliApplication
 {
@@ -28,18 +25,10 @@ final class CliApplication
                 return 2;
             }
 
-            $scanner = new PathScanner();
-            $files = $scanner->collectPhpFiles($projectPath);
-            $detector = new ProjectDetector();
-            $projectInfo = $detector->detect($projectPath, $files, $options['framework'] ?? 'auto');
+            // 共享分析管线（与 bin/php-server HTTP 承载同源）
+            $facts = (new AnalysisPipeline())->run($projectPath, (string) ($options['framework'] ?? 'auto'));
 
-            $extractor = new AstFactExtractor($projectPath);
-            $facts = new FactsDocument($projectInfo);
-            foreach ($files as $file) {
-                $extractor->extractInto($file, $facts);
-            }
-
-            $json = json_encode($facts->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+            $json = json_encode($facts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
             if ($json === false) {
                 throw new \RuntimeException('Failed to encode facts JSON');
             }

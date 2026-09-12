@@ -123,7 +123,10 @@ public final class NestedArchiveEntryReader {
                 }
 
                 String lower = name.toLowerCase(Locale.ROOT);
+                // 源码清单覆盖 PHP/Go（TODO-021 实机联调暴露：.php/.go 不入清单 →
+                // 内容变化对 scope 指纹不可见，增量误判 IDENTICAL 复用旧结果）
                 if (lower.endsWith(".class") || lower.endsWith(".java")
+                        || lower.endsWith(".php") || lower.endsWith(".go")
                         || (includeDependencyManifests
                         && (ArtifactPathNormalizer.isDependencyManifest(fullPath)
                         || ArtifactPathNormalizer.isCallGraphSemanticConfig(fullPath)))) {

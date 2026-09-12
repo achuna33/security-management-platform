@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-xss-0104",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "xss",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-xss-raw-output",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

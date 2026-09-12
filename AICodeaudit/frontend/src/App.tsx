@@ -20,7 +20,7 @@ const UserManagement = lazy(() => import('./pages/UserManagement'));
 const RolePermissions = lazy(() => import('./pages/RolePermissions'));
 const CodeAuditPage = lazy(() => import('./pages/CodeAuditPage'));
 const RelationGraphQuery = lazy(() => import('./pages/RelationGraphQuery'));
-const SastRules = lazy(() => import('./pages/SastRules'));
+const SastRules = lazy(() => import('./pages/sastRules'));
 const DefectAudit = lazy(() => import('./pages/DefectAudit'));
 const CPGVisualizationPage = lazy(() => import('./pages/CPGVisualizationPage'));
 const EnvVariables = lazy(() => import('./pages/EnvVariables'));

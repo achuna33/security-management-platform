@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-mismatch-sql-injection-0062",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "sql-injection",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-sql-injection-raw-query",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

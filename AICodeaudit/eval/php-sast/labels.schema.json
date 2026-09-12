@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aicodeaudit.local/schema/php-sast-labels-v1.json",
+  "title": "AICodeaudit PHP SAST Eval Label V1",
+  "type": "object",
+  "required": ["sampleId", "countsTowardMetrics", "framework", "category", "expectedFindings"],
+  "properties": {
+    "sampleId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "全局唯一样例 ID，建议 <类别>-<框架>-<序号>"
+    },
+    "countsTowardMetrics": {
+      "type": "boolean",
+      "description": "是否计入统计口径；demo 演示样例必须为 false"
+    },
+    "framework": {
+      "type": "string",
+      "enum": ["vanilla", "laravel", "thinkphp"],
+      "description": "§6.6 框架场景"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "sql-injection",
+        "command-injection",
+        "file-include",
+        "xss",
+        "deserialization",
+        "unsafe-file-upload",
+        "code-execution",
+        "safe"
+      ],
+      "description": "§6.5.1 语言形态 + §7.1 规则分类；safe = 安全对照（不应报 PROVEN）"
+    },
+    "entryFiles": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "样例内 PHP 文件相对路径列表；单文件样例可省略（默认扫描全部）"
+    },
+    "expectedFindings": {
+      "type": "array",
+      "description": "期望发现；safe 样例为空数组，任何 PROVEN 判定计为 HIGH 误报",
+      "items": {
+        "type": "object",
+        "required": ["ruleCode", "minVerdict"],
+        "properties": {
+          "ruleCode": {
+            "type": "string",
+            "description": "与 PhpSastRuleConfigMigration 种子规则码一致，如 php-sql-injection-raw-query"
+          },
+          "minVerdict": {
+            "type": "string",
+            "enum": ["PROVEN", "SANITIZED"],
+            "description": "最低可接受判定档位"
+          },
+          "p0": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否 P0 规则（计入召回率分子分母）"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "notes": {
+      "type": "string",
+      "description": "标注备注（来源/理由，可选）"
+    }
+  },
+  "additionalProperties": false
+}

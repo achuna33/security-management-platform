@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-file-include-0140",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "file-include",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-file-inclusion",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

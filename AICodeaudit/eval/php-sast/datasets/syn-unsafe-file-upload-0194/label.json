@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-unsafe-file-upload-0194",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "unsafe-file-upload",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-path-traversal-write",
+            "minVerdict": "PROVEN",
+            "p0": false
+        }
+    ]
+}

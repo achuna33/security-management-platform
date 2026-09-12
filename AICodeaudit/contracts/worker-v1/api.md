@@ -102,9 +102,23 @@ run 内分析失败**不走** HTTP 错误体，以状态终态（`state=FAILED` 
 - go-analysis-worker：`error_contract_test.go` 对拍 schema enum 与 fixtures retryable；
 - 平台 `ErrorCode` 枚举新增 `METHOD_NOT_ALLOWED` / `WORKER_RESULT_NOT_READY` / `WORKER_RESULT_EXPIRED` 保持唯一真源同步。
 
-### PHP CLI worker（php-analysis-worker）退出码附录
+### PHP worker（php-analysis-worker）双承载附录
 
-php-analysis-worker 为 CLI 承载（非 HTTP），对外错误协议为**退出码 + stderr 单行**：
+php-analysis-worker 自 2026-09-12 起**双承载**：CLI（本地进程）与 HTTP（worker-v1 契约）。
+
+**HTTP 模式**（`php -S 0.0.0.0:18087 bin/php-server`，与 CLI 共享同一分析管线）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/worker/v1/capabilities` | 能力发现（engine=PHP_SAST, language=php, capability `analysis.runs`） |
+| POST | `/worker/v1/analysis-runs` | 提交 run；body=平台 `AnalysisRequest` 形态（`artifactPath` 必填，须为 worker 可访问的解压目录）；分析在请求内同步执行，响应 `AnalysisHandle`（终态即时可见） |
+| GET | `/worker/v1/analysis-runs/{id}` | 轮询状态（`AnalysisStatus` 形态） |
+| GET | `/worker/v1/analysis-runs/{id}/result` | 取终态结果：`{analysisRunId, engine, state, facts}`（facts=php-facts-v1 全量文档）；非 COMPLETED → 409 `WORKER_RESULT_NOT_READY` |
+| POST | `/worker/v1/analysis-runs/{id}/cancel` | 幂等取消（RUNNING → CANCELLED） |
+
+错误统一走本文件顶部的 worker-v1 error 契约（VALIDATION_FAILED/NOT_FOUND/METHOD_NOT_ALLOWED/WORKER_RESULT_NOT_READY/INTERNAL_ERROR）；run 记录为文件态（RunStore，runId 白名单 `[A-Za-z0-9._-]` 防路径穿越，1h TTL 机会式清理）。Java 侧 `PhpAnalysisWorkerClient` 以 `analysis.php.worker.http.*` 配置启用 HTTP 形态（优先于 CLI），非 2xx 解析为 `PhpWorkerRemoteException`（携带契约 errorCode）。
+
+**CLI 模式**（`php bin/php-analyze`，本地兜底），对外错误协议为**退出码 + stderr 单行**：
 
 | 退出码 | 语义 | 对应错误码族 | stderr |
 |---|---|---|---|

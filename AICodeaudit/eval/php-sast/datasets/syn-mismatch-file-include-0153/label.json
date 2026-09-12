@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-mismatch-file-include-0153",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "file-include",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-file-inclusion",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

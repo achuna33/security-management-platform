@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-xss-0123",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "safe",
+    "expectedFindings": []
+}

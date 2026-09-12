@@ -1,0 +1,8 @@
+{
+  "sampleId": "demo-pdo-safe",
+  "countsTowardMetrics": false,
+  "framework": "vanilla",
+  "category": "safe",
+  "expectedFindings": [],
+  "notes": "演示样例：安全对照，验证测量链路自身，不计入统计口径"
+}

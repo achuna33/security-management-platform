@@ -234,27 +234,28 @@ public class Neo4jController {
         if ("java".equals(resolvedLanguage)) {
             return callGraphByClass(projectId, normalizedFile);
         }
-        if (!"go".equals(resolvedLanguage)) {
+        if (!"go".equals(resolvedLanguage) && !"php".equals(resolvedLanguage)) {
             return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
                     .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
-                            "by-file 调用图仅支持 go / java，无法按扩展名推断: " + normalizedFile, null));
+                            "by-file 调用图仅支持 go / java / php，无法按扩展名推断: " + normalizedFile, null));
         }
         try {
             java.util.Map<String, Object> parameters = new HashMap<>();
             parameters.put("projectId", projectId);
             parameters.put("file", normalizedFile);
+            parameters.put("language", resolvedLanguage);
             List<java.util.Map<String, Object>> results =
-                    neo4jService.executeQuery(GO_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+                    neo4jService.executeQuery(FILE_CALL_GRAPH_BY_FILE_CYPHER, parameters);
 
             String matchedFile = normalizedFile;
             boolean fallbackUsed = false;
             if (results.isEmpty()) {
-                String uniqueFile = findUniqueGoFileByBasename(projectId, basenameOf(normalizedFile));
+                String uniqueFile = findUniqueFileByBasename(projectId, resolvedLanguage, basenameOf(normalizedFile));
                 if (uniqueFile != null && !uniqueFile.equals(normalizedFile)) {
                     log.warn("[call-graph/by-file] exact 未命中，basename fallback: projectId={} 入参={} 命中={}",
                             projectId, normalizedFile, uniqueFile);
                     parameters.put("file", uniqueFile);
-                    results = neo4jService.executeQuery(GO_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+                    results = neo4jService.executeQuery(FILE_CALL_GRAPH_BY_FILE_CYPHER, parameters);
                     matchedFile = uniqueFile;
                     fallbackUsed = true;
                 }
@@ -265,13 +266,13 @@ public class Neo4jController {
             response.put("message", "查询成功");
             response.put("results", results);
             Map<String, Object> meta = new HashMap<>();
-            meta.put("language", "go");
+            meta.put("language", resolvedLanguage);
             meta.put("file", matchedFile);
             meta.put("queryMode", "by-file");
             meta.put("fallback", fallbackUsed);
             // B4：空结果时区分「项目未落图（未扫描/降级完成）」与「该文件无边」；
-            // 降级路径（submitCompat）不写任何 Method 节点，hasGoGraph=false 即其信号。
-            meta.put("hasGoGraph", !results.isEmpty() || hasNonPendingGoMethods(projectId));
+            // 降级路径（submitCompat）不写任何 Method 节点，hasGraph=false 即其信号。
+            meta.put("hasGoGraph", !results.isEmpty() || hasNonPendingGoMethods(projectId, resolvedLanguage));
             response.put("meta", meta);
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -310,13 +311,13 @@ public class Neo4jController {
     }
 
     /**
-     * Go 一跳邻域：调用方与被调方双向；三重 pending 过滤防止扫描进行中/半途回滚时
-     * 查出未晋升脏节点（范式同 MethodRepository.findCallRelationsByClassName）。
+     * 按文件一跳邻域（go / php 共用，语言参数化）：调用方与被调方双向；三重 pending 过滤
+     * 防止扫描进行中/半途回滚时查出未晋升脏节点（范式同 MethodRepository.findCallRelationsByClassName）。
      */
-    private static final String GO_CALL_GRAPH_BY_FILE_CYPHER =
+    private static final String FILE_CALL_GRAPH_BY_FILE_CYPHER =
             "MATCH (m:Method)-[r:CALLS]-(other:Method) "
             + "WHERE m.projectId = $projectId AND other.projectId = $projectId "
-            + "AND m.language = 'go' AND m.file = $file "
+            + "AND m.language = $language AND m.file = $file "
             + "AND coalesce(m.pendingGraphBuildNew, false) = false "
             + "AND coalesce(other.pendingGraphBuildNew, false) = false "
             + "AND coalesce(r.pendingGraphBuildNew, false) = false "
@@ -336,26 +337,27 @@ public class Neo4jController {
             + "AND coalesce(r.pendingGraphBuildNew, false) = false "
             + "RETURN m, r, other LIMIT 500";
 
-    /** basename 唯一性探测：仅当恰好一个 go 文件命中时才允许 fallback（LIMIT 2 即可判定歧义）。 */
-    private static final String GO_UNIQUE_FILE_BY_BASENAME_CYPHER =
+    /** basename 唯一性探测（go / php 共用，语言参数化）：仅当恰好一个文件命中时才允许 fallback（LIMIT 2 即可判定歧义）。 */
+    private static final String FILE_UNIQUE_FILE_BY_BASENAME_CYPHER =
             "MATCH (m:Method) "
-            + "WHERE m.projectId = $projectId AND m.language = 'go' "
+            + "WHERE m.projectId = $projectId AND m.language = $language "
             + "AND coalesce(m.pendingGraphBuildNew, false) = false "
             + "AND m.file ENDS WITH '/' + $basename "
             + "RETURN DISTINCT m.file AS file LIMIT 2";
 
-    private static final String GO_GRAPH_METHOD_COUNT_CYPHER =
+    private static final String GRAPH_METHOD_COUNT_CYPHER =
             "MATCH (m:Method) "
-            + "WHERE m.projectId = $projectId AND m.language = 'go' "
+            + "WHERE m.projectId = $projectId AND m.language = $language "
             + "AND coalesce(m.pendingGraphBuildNew, false) = false "
             + "RETURN count(m) AS count";
 
-    private boolean hasNonPendingGoMethods(Long projectId) {
+    private boolean hasNonPendingGoMethods(Long projectId, String language) {
         try {
             java.util.Map<String, Object> parameters = new HashMap<>();
             parameters.put("projectId", projectId);
+            parameters.put("language", language);
             List<java.util.Map<String, Object>> rows =
-                    neo4jService.executeQuery(GO_GRAPH_METHOD_COUNT_CYPHER, parameters);
+                    neo4jService.executeQuery(GRAPH_METHOD_COUNT_CYPHER, parameters);
             if (rows.isEmpty()) {
                 return false;
             }
@@ -385,15 +387,16 @@ public class Neo4jController {
         return className.replace('/', '.');
     }
 
-    private String findUniqueGoFileByBasename(Long projectId, String basename) {
+    private String findUniqueFileByBasename(Long projectId, String language, String basename) {
         if (basename == null || basename.isEmpty()) {
             return null;
         }
         java.util.Map<String, Object> parameters = new HashMap<>();
         parameters.put("projectId", projectId);
+        parameters.put("language", language);
         parameters.put("basename", basename);
         List<java.util.Map<String, Object>> rows =
-                neo4jService.executeQuery(GO_UNIQUE_FILE_BY_BASENAME_CYPHER, parameters);
+                neo4jService.executeQuery(FILE_UNIQUE_FILE_BY_BASENAME_CYPHER, parameters);
         if (rows.size() != 1) {
             return null;
         }
@@ -424,7 +427,7 @@ public class Neo4jController {
         return index >= 0 ? path.substring(index + 1) : path;
     }
 
-    /** language 显式参数优先；缺省按扩展名推断（.go→go，.java/.class→java）。 */
+    /** language 显式参数优先；缺省按扩展名推断（.go→go，.java/.class→java，.php→php）。 */
     static String resolveCallGraphLanguage(String explicit, String entryName) {
         if (explicit != null && !explicit.trim().isEmpty()) {
             return explicit.trim().toLowerCase();
@@ -435,6 +438,9 @@ public class Neo4jController {
         }
         if (lower.endsWith(".java") || lower.endsWith(".class")) {
             return "java";
+        }
+        if (lower.endsWith(".php")) {
+            return "php";
         }
         return "unknown";
     }

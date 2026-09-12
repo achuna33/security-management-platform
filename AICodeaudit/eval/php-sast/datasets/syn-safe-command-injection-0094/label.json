@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-command-injection-0094",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "safe",
+    "expectedFindings": []
+}

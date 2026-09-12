@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-code-execution-0185",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "safe",
+    "expectedFindings": []
+}

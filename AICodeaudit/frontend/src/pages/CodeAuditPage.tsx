@@ -178,7 +178,7 @@ function normalizeScanResultSummary(raw: AuditTaskDetailResponse['resultSummary'
 function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolean, expanded?: boolean): string {
   if (isFolder) return tokens.color.status.warning;
   const k = key.toLowerCase();
-  if (k.endsWith('.java') || k.endsWith('.go')) return tokens.color.status.warning;
+  if (k.endsWith('.java') || k.endsWith('.go') || k.endsWith('.php')) return tokens.color.status.warning;
   if (k.endsWith('.class')) return tokens.color.secondary;
   if (k.endsWith('.xml')) return tokens.color.status.error;
   if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return tokens.color.status.success;
@@ -197,6 +197,7 @@ function isTextPreviewFile(path: string): boolean {
     normalizedPath.endsWith('.class') ||
     normalizedPath.endsWith('.java') ||
     normalizedPath.endsWith('.go') ||
+    normalizedPath.endsWith('.php') ||
     normalizedPath.endsWith('.tmpl') ||
     normalizedPath.endsWith('.xml') ||
     normalizedPath.endsWith('.properties') ||
@@ -213,6 +214,11 @@ function isTextPreviewFile(path: string): boolean {
 /** Go 源文件：参与 AST（go/ast dump）与按文件路径的调用图查询；`.tmpl` 等仅做代码查看 */
 function isGoSourceFile(path: string): boolean {
   return path.toLowerCase().endsWith('.go');
+}
+
+/** PHP 源文件：M2 起调用图按文件落 Neo4j，支持 by-file 图读与代码查看 */
+function isPhpSourceFile(path: string): boolean {
+  return path.toLowerCase().endsWith('.php');
 }
 
 /** Go 调用图排除面（与 go-analysis-worker 默认排除规则对齐）：测试 / vendor / testdata */
@@ -256,10 +262,14 @@ function fallbackSupportedTabs(path: string): Required<InspectSupportedTabs> {
     return { code: true, ast: true, antlr: true, cpg: true, callGraph: true, goToDefinition: true };
   }
   if (path.toLowerCase().endsWith('.java')) {
-    return { code: true, ast: true, antlr: true, cpg: false, callGraph: true, goToDefinition: true };
+    return { code: true, ast: true, antlr: false, cpg: false, callGraph: true, goToDefinition: true };
   }
   if (path.toLowerCase().endsWith('.go')) {
     return { code: true, ast: true, antlr: false, cpg: false, callGraph: true, goToDefinition: true };
+  }
+  if (path.toLowerCase().endsWith('.php')) {
+    // PHP：调用图 by-file 已落 Neo4j；AST/跳转定义等交互能力暂未开放
+    return { code: true, ast: false, antlr: false, cpg: false, callGraph: true, goToDefinition: false };
   }
   return { code: true, ast: false, antlr: false, cpg: false, callGraph: false, goToDefinition: false };
 }
@@ -269,8 +279,8 @@ function resolveSupportedTabs(
   inspect: InspectCapabilitiesResponse | null
 ): Required<InspectSupportedTabs> {
   const fallback = fallbackSupportedTabs(path);
-  // Go 文件优先用 Server 聚合能力（含 worker 可达性）；其它语言暂用扩展名兜底
-  if (path.toLowerCase().endsWith('.go') && inspect?.supportedTabs) {
+  // Go / PHP 优先用 Server 聚合能力（含 worker 可达性）；其它语言暂用扩展名兜底
+  if ((isGoSourceFile(path) || isPhpSourceFile(path)) && inspect?.supportedTabs) {
     const tabs = inspect.supportedTabs;
     return {
       code: tabs.code !== false,
@@ -295,6 +305,7 @@ function detectCodeLanguage(path: string): string {
     : '';
   const map: Record<string, string> = {
     java: 'java',
+    php: 'php',
     class: 'java',
     go: 'go',
     tmpl: 'go',
@@ -1646,7 +1657,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       setNeo4jCallGraphError(null);
     }
     try {
-      const language = isGoSourceFile(entryName) ? 'go' : 'java';
+      const language = isGoSourceFile(entryName) ? 'go' : isPhpSourceFile(entryName) ? 'php' : 'java';
       const data = (await get(
         `/api/neo4j/call-graph/by-file?projectId=${projectId}&entryName=${encodeURIComponent(
           entryName
@@ -2145,7 +2156,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                     const iconColor = getTreeFileIconColor(tokens, key, !nodeProps.isLeaf, nodeProps.expanded);
                     if (nodeProps.isLeaf) {
                       const k = key.toLowerCase();
-                      if (k.endsWith('.java') || k.endsWith('.go')) return <FileTextOutlined style={{ color: iconColor }} />;
+                      if (k.endsWith('.java') || k.endsWith('.go') || k.endsWith('.php')) return <FileTextOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.class')) return <CodeOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.xml')) return <FileOutlined style={{ color: iconColor }} />;
                       if (k.endsWith('.properties') || k.endsWith('.yml') || k.endsWith('.yaml')) return <SettingOutlined style={{ color: iconColor }} />;

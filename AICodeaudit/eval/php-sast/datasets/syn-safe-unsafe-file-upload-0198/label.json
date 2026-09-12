@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-unsafe-file-upload-0198",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "safe",
+    "expectedFindings": []
+}

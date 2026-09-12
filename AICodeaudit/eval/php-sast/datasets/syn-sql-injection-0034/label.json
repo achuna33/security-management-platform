@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-sql-injection-0034",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "sql-injection",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-sql-injection-raw-query",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

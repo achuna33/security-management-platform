@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-sql-injection-0051",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "safe",
+    "expectedFindings": []
+}

@@ -1,0 +1,345 @@
+/**
+ * SAST 规则中心静态配置：Java 规则类型、Go 内置检测器目录、严重级别与语言展示元数据。
+ * GO_RULE_KEYS 与后端 GoDeepRuleCatalog 内置检测器一一对应，勿随意增删。
+ */
+import { message } from 'antd';
+import type { RuleLanguageCode, UnifiedRuleRow } from '../../types/sastRule';
+
+/** 页面级 message.useMessage 实例类型（子组件经 props 复用同一实例） */
+export type RuleMessageApi = ReturnType<typeof message.useMessage>[0];
+
+/** 未传入页面实例时的静态 message 兜底（正常路径不会走到） */
+export const RULE_MESSAGE_API_FALLBACK: RuleMessageApi = message as unknown as RuleMessageApi;
+
+/** Java 规则类型选项（rule_type 取值域） */
+export const RULE_TYPES = [
+  { value: 'injection', label: '注入攻击' },
+  { value: 'xss', label: '跨站脚本' },
+  { value: 'csrf', label: '跨站请求伪造' },
+  { value: 'auth', label: '认证漏洞' },
+  { value: 'file_upload', label: '文件上传' },
+  { value: 'command_injection', label: '命令注入' },
+  { value: 'other', label: '其他' },
+];
+
+/** Go 内置检测器元数据（value 即 pattern 列保存的规则键） */
+export interface GoRuleKeyMeta {
+  value: string;
+  label: string;
+  /** 是否为污点类检测器（决定未配置 Sink 时的展示语义） */
+  taint?: boolean;
+  ruleName: string;
+  ruleType: string;
+  typeLabel: string;
+  severity: string;
+  description: string;
+}
+
+export const GO_RULE_KEYS: GoRuleKeyMeta[] = [
+  {
+    value: 'go-sql-injection',
+    label: 'go-sql-injection',
+    taint: true,
+    ruleName: 'Go SQL注入检测',
+    ruleType: 'SQL_INJECTION',
+    typeLabel: 'SQL注入',
+    severity: 'CRITICAL',
+    description: '检测用户输入拼接进入 database/sql Query/Exec 的 SQL 注入风险',
+  },
+  {
+    value: 'go-command-injection',
+    label: 'go-command-injection',
+    taint: true,
+    ruleName: 'Go 命令注入检测',
+    ruleType: 'COMMAND_INJECTION',
+    typeLabel: '命令注入',
+    severity: 'CRITICAL',
+    description: '检测用户输入进入 os/exec 命令或 shell -c 的命令注入风险',
+  },
+  {
+    value: 'go-path-traversal',
+    label: 'go-path-traversal',
+    taint: true,
+    ruleName: 'Go 路径遍历检测',
+    ruleType: 'PATH_TRAVERSAL',
+    typeLabel: '路径遍历',
+    severity: 'HIGH',
+    description: '检测用户输入进入 os.ReadFile/Open/Stat 或 http.ServeFile 的路径遍历风险',
+  },
+  {
+    value: 'go-ssrf',
+    label: 'go-ssrf',
+    taint: true,
+    ruleName: 'Go SSRF检测',
+    ruleType: 'SSRF',
+    typeLabel: 'SSRF',
+    severity: 'HIGH',
+    description: '检测 HTTP 输入进入服务端出站请求 URL 的 SSRF 风险',
+  },
+  {
+    value: 'go-xss',
+    label: 'go-xss',
+    taint: true,
+    ruleName: 'Go 反射型XSS检测',
+    ruleType: 'XSS',
+    typeLabel: '反射型XSS',
+    severity: 'HIGH',
+    description: '检测用户输入未转义直接写入 fmt.Fprintf/Fprint/Fprintln HTML 响应的反射型 XSS 风险',
+  },
+  {
+    value: 'go-open-redirect',
+    label: 'go-open-redirect',
+    taint: true,
+    ruleName: 'Go 开放重定向检测',
+    ruleType: 'OPEN_REDIRECT',
+    typeLabel: '开放重定向',
+    severity: 'MEDIUM',
+    description: '检测用户输入直接进入 http.Redirect 跳转目标的开放重定向风险',
+  },
+  {
+    value: 'go-insecure-tls',
+    label: 'go-insecure-tls',
+    ruleName: 'Go 不安全TLS配置',
+    ruleType: 'INSECURE_TLS_CONFIG',
+    typeLabel: '不安全TLS配置',
+    severity: 'HIGH',
+    description: '检测 tls.Config.InsecureSkipVerify=true 导致的证书校验绕过风险',
+  },
+  {
+    value: 'go-hardcoded-credential',
+    label: 'go-hardcoded-credential',
+    ruleName: 'Go 硬编码凭证检测',
+    ruleType: 'HARDCODED_CREDENTIALS',
+    typeLabel: '硬编码凭证',
+    severity: 'HIGH',
+    description: '检测 Go 源码中的硬编码口令、令牌、密钥和典型云访问密钥',
+  },
+  {
+    value: 'go-weak-crypto',
+    label: 'go-weak-crypto',
+    ruleName: 'Go 弱加密检测',
+    ruleType: 'INSECURE_ENCRYPTION',
+    typeLabel: '不安全加密',
+    severity: 'MEDIUM',
+    description: '检测 MD5、SHA-1、DES、RC4 等弱加密或弱哈希使用',
+  },
+  {
+    value: 'go-weak-random',
+    label: 'go-weak-random',
+    ruleName: 'Go 弱随机数检测',
+    ruleType: 'WEAK_RANDOMNESS',
+    typeLabel: '弱随机数',
+    severity: 'HIGH',
+    description: '检测 math/rand 被用于 token、session、nonce 等安全敏感值',
+  },
+  {
+    value: 'go-jwt-auth-bypass',
+    label: 'go-jwt-auth-bypass',
+    ruleName: 'Go JWT鉴权绕过检测',
+    ruleType: 'JWT_AUTH_BYPASS',
+    typeLabel: 'JWT鉴权绕过',
+    severity: 'HIGH',
+    description: '检测 JWT 解析缺少签名算法白名单或显式接受 none 签名算法',
+  },
+  {
+    value: 'go-auth-middleware-bypass',
+    label: 'go-auth-middleware-bypass',
+    ruleName: 'Go 鉴权中间件绕过检测',
+    ruleType: 'AUTH_BYPASS',
+    typeLabel: '鉴权绕过',
+    severity: 'HIGH',
+    description: '检测认证失败后写入 401/403 响应但仍继续执行后续 handler 的风险',
+  },
+  {
+    value: 'go-unsafe-usage',
+    label: 'go-unsafe-usage',
+    ruleName: 'Go unsafe滥用检测',
+    ruleType: 'UNSAFE_USAGE',
+    typeLabel: 'unsafe滥用',
+    severity: 'MEDIUM',
+    description: '检测 unsafe.Pointer/String/Slice 等绕过类型系统的内存安全风险',
+  },
+  {
+    value: 'go-race-condition',
+    label: 'go-race-condition',
+    ruleName: 'Go 竞态条件检测',
+    ruleType: 'RACE_CONDITION',
+    typeLabel: '竞态条件',
+    severity: 'MEDIUM',
+    description: '检测并发上下文中包级变量 read-modify-write 无锁的丢失更新风险',
+  },
+  {
+    value: 'go-goroutine-leak',
+    label: 'go-goroutine-leak',
+    ruleName: 'Go goroutine泄漏检测',
+    ruleType: 'RESOURCE_LEAK',
+    typeLabel: 'goroutine泄漏',
+    severity: 'MEDIUM',
+    description: '检测 goroutine 阻塞在无取消出口的裸 channel 接收上导致的资源泄漏',
+  },
+  {
+    value: 'go-csrf',
+    label: 'go-csrf',
+    ruleName: 'Go CSRF检测',
+    ruleType: 'CSRF',
+    typeLabel: 'CSRF',
+    severity: 'HIGH',
+    description: '检测 Cookie 会话认证的状态变更请求缺少 CSRF Token 或 SameSite/Origin 校验',
+  },
+  {
+    value: 'go-insecure-deserialization',
+    label: 'go-insecure-deserialization',
+    ruleName: 'Go 不安全反序列化检测',
+    ruleType: 'UNSAFE_DESERIALIZATION',
+    typeLabel: '不安全反序列化',
+    severity: 'HIGH',
+    description: '检测不受信数据进入 gob 等危险格式反序列化的风险',
+  },
+  {
+    value: 'go-information-leak',
+    label: 'go-information-leak',
+    ruleName: 'Go 信息泄露检测',
+    ruleType: 'INFORMATION_LEAK',
+    typeLabel: '信息泄露',
+    severity: 'MEDIUM',
+    description: '检测错误详情、环境变量、panic 堆栈等敏感信息返回给客户端的风险',
+  },
+  {
+    value: 'go-template-injection',
+    label: 'go-template-injection',
+    ruleName: 'Go 模板注入检测',
+    ruleType: 'TEMPLATE_INJECTION',
+    typeLabel: '模板注入',
+    severity: 'HIGH',
+    description: '检测用户输入拼接进 text/html template.Parse 模板串的注入风险',
+  },
+  {
+    value: 'go-idor',
+    label: 'go-idor',
+    ruleName: 'Go IDOR越权检测',
+    ruleType: 'IDOR',
+    typeLabel: 'IDOR越权',
+    severity: 'HIGH',
+    description: '检测用户可控对象标识未做归属校验即返回敏感数据的越权风险',
+  },
+];
+
+export const GO_RULE_TYPES = GO_RULE_KEYS.map((rule) => ({
+  value: rule.ruleType,
+  label: rule.typeLabel,
+}));
+
+/** Go 内置类型码 → 中文展示名，未知类型原样返回 */
+export const goRuleTypeLabel = (ruleType: string): string =>
+  GO_RULE_KEYS.find((rule) => rule.ruleType === ruleType)?.typeLabel || ruleType;
+
+/** PHP 规则分组类型展示名 */
+export const phpRuleTypeLabel = (ruleType: string): string =>
+  ruleType === 'TAINT'
+    ? '污点规则（TAINT）'
+    : ruleType === 'PATTERN'
+      ? '模式规则（PATTERN）'
+      : ruleType;
+
+/**
+ * PHP 规则台账 rule_type 的漏洞类型码兜底映射。
+ * 后端 PhpSastRuleConfigMigration 已在种子与存量回填中直接落漏洞类型码
+ * （与 worker findings 的 type 同源，见 PHP_RULE_VULN_TYPES 对应关系）；
+ * 此映射保留给后端未重启/未回填的存量库，取值与后端完全一致，任一生效结果相同。
+ */
+export const PHP_RULE_VULN_TYPES: Record<string, string> = {
+  'php-sql-injection-raw-query': 'SQL_INJECTION',
+  'php-command-injection': 'COMMAND_INJECTION',
+  'php-code-execution': 'CODE_EXECUTION',
+  'php-file-inclusion': 'FILE_INCLUSION',
+  'php-unserialize-tainted': 'DESERIALIZATION',
+  'php-xss-raw-output': 'XSS',
+  'php-path-traversal-read': 'PATH_TRAVERSAL_READ',
+  'php-path-traversal-write': 'PATH_TRAVERSAL_WRITE',
+  'php-ssrf': 'SSRF',
+  'php-xxe': 'XXE',
+  'php-weak-crypto': 'INSECURE_ENCRYPTION',
+  'php-hardcoded-secret': 'HARDCODED_CREDENTIALS',
+};
+
+/** PHP 引擎漏洞类型码 → 中文展示名（未收录类型原样返回） */
+export const PHP_VULN_TYPE_LABELS: Record<string, string> = {
+  SQL_INJECTION: 'SQL注入',
+  COMMAND_INJECTION: '命令注入',
+  CODE_EXECUTION: '代码执行',
+  FILE_INCLUSION: '文件包含',
+  DESERIALIZATION: '反序列化',
+  XSS: '跨站脚本',
+  PATH_TRAVERSAL_READ: '路径遍历-读取',
+  PATH_TRAVERSAL_WRITE: '路径遍历-写入',
+  SSRF: '服务器请求伪造',
+  XXE: 'XML外部实体',
+  INSECURE_ENCRYPTION: '不安全加密',
+  HARDCODED_CREDENTIALS: '硬编码凭证',
+};
+
+/** PHP 规则名（ruleCode）→ 漏洞类型码；未收录返回 undefined（回退展示 TAINT/PATTERN 种类） */
+export const phpRuleVulnType = (ruleName?: string): string | undefined =>
+  PHP_RULE_VULN_TYPES[String(ruleName || '')];
+
+export const phpVulnTypeLabel = (type?: string): string =>
+  (type && PHP_VULN_TYPE_LABELS[type]) || type || '';
+
+/** 严重级别选项（存储可能大小写不一，比较前先归一化） */
+export const SEVERITY_LEVELS = [
+  { value: 'CRITICAL', label: '严重', color: 'red' },
+  { value: 'HIGH', label: '高危', color: 'orange' },
+  { value: 'MEDIUM', label: '中危', color: 'yellow' },
+  { value: 'LOW', label: '低危', color: 'blue' },
+] as const;
+
+export const normalizeSeverity = (severity?: string): string => String(severity || '').toUpperCase();
+
+export const severityMeta = (
+  severity?: string
+): { value: string; label: string; color: string } | undefined =>
+  SEVERITY_LEVELS.find((level) => level.value === normalizeSeverity(severity));
+
+/** PHP 规则轻量维护的小写 severity 选项（与引擎种子存储格式一致） */
+export const PHP_SEVERITY_OPTIONS = [
+  { value: 'critical', label: '严重' },
+  { value: 'high', label: '高危' },
+  { value: 'medium', label: '中危' },
+  { value: 'low', label: '低危' },
+];
+
+/** 统一规则中心的语言展示元数据 */
+export const RULE_LANGUAGE_META: Record<RuleLanguageCode, { label: string; tag: string }> = {
+  java: { label: 'Java', tag: 'volcano' },
+  go: { label: 'Go', tag: 'cyan' },
+  php: { label: 'PHP', tag: 'purple' },
+  codeql: { label: 'CodeQL', tag: 'geekblue' },
+};
+
+export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'codeql'];
+
+/** 判断统一规则行是否为 Go 内置检测器规则 */
+export const isBuiltinGoRow = (row: UnifiedRuleRow): boolean =>
+  row.kind === 'sast' &&
+  row.language === 'go' &&
+  GO_RULE_KEYS.some((item) => item.value === (row.rule as { pattern?: string }).pattern);
+
+/** 从 javaDeepOptionsJson 中提取 sinkArgumentIndices，转为 "1,2" 的输入框展示格式 */
+export const extractSinkArgumentIndices = (raw?: string): string => {
+  if (!raw || typeof raw !== 'string') {
+    return '';
+  }
+  try {
+    const parsed = JSON.parse(raw) as { sinkArgumentIndices?: unknown };
+    if (parsed && Array.isArray(parsed.sinkArgumentIndices)) {
+      return parsed.sinkArgumentIndices.join(',');
+    }
+  } catch {
+    // 非 JSON 或结构不符时按空处理
+  }
+  return '';
+};
+
+/** 时间戳展示格式：2026-01-02 15:04:05 */
+export const formatRuleTime = (value?: string): string =>
+  value ? String(value).replace('T', ' ').slice(0, 19) : '-';

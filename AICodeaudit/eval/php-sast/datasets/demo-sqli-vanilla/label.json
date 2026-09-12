@@ -1,0 +1,10 @@
+{
+  "sampleId": "demo-sqli-vanilla",
+  "countsTowardMetrics": false,
+  "framework": "vanilla",
+  "category": "sql-injection",
+  "expectedFindings": [
+    { "ruleCode": "php-sql-injection-raw-query", "minVerdict": "PROVEN", "p0": true }
+  ],
+  "notes": "演示样例：验证测量链路自身，不计入统计口径"
+}

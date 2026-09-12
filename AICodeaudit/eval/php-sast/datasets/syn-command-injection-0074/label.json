@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-command-injection-0074",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "command-injection",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-command-injection",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

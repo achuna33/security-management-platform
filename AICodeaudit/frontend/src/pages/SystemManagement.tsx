@@ -914,12 +914,17 @@ const SystemManagement: React.FC = () => {
         { label: 'AI 技能引擎', value: 'AI技能引擎' },
         { label: 'CodeQL（兜底）', value: 'CodeQL' },
       ]
-    : [
-        { label: '默认引擎', value: '内置引擎' },
-        { label: 'AI 技能引擎', value: 'AI技能引擎' },
-        { label: 'CodeQL', value: 'CodeQL' },
-        { label: 'Java 高精度引擎', value: 'Java高精度引擎' },
-      ];
+    : batchTemplate.language === 'php'
+      ? [
+          { label: 'PHP 内置引擎', value: 'PHP内置引擎' },
+          { label: 'AI 技能引擎', value: 'AI技能引擎' },
+        ]
+      : [
+          { label: '默认引擎', value: '内置引擎' },
+          { label: 'AI 技能引擎', value: 'AI技能引擎' },
+          { label: 'CodeQL', value: 'CodeQL' },
+          { label: 'Java 高精度引擎', value: 'Java高精度引擎' },
+        ];
 
   const toggleSystemSelection = (systemId: number, checked: boolean) => {
     setSelectedSystemIds((prev) => {
@@ -2088,12 +2093,17 @@ const SystemManagement: React.FC = () => {
                 value={batchTemplate.language}
                 onChange={(value) => updateBatchTemplate({
                   language: value,
-                  engine: value === 'go' ? 'Go高精度引擎' : (batchTemplate.engine || '内置引擎'),
+                  engine: value === 'go'
+                    ? 'Go高精度引擎'
+                    : value === 'php'
+                      ? 'PHP内置引擎'
+                      : (batchTemplate.engine || '内置引擎'),
                 })}
                 options={[
                   { label: 'Java 源码', value: 'java源码' },
                   { label: 'Java 字节码', value: 'java字节码' },
                   { label: 'Go', value: 'go' },
+                  { label: 'PHP', value: 'php' },
                 ]}
               />
             </Form.Item>

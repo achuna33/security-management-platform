@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-code-execution-0187",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "safe",
+    "expectedFindings": []
+}

@@ -1,16 +1,24 @@
 package com.codeaudit.code_audit_backend.analysis;
 
-import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.analysis.php.PhpCallGraphPersistenceService;
+import com.codeaudit.code_audit_backend.analysis.php.PhpFactImportService;
+import com.codeaudit.code_audit_backend.analysis.php.PhpFactsIndex;
+import com.codeaudit.code_audit_backend.analysis.php.PhpFindingBaselineService;
+import com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService;
+import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.audit.php.PhpProjectDetectionResult;
 import com.codeaudit.code_audit_backend.audit.php.PhpProjectDetector;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.scan.ArtifactSimpleDetectorScanService;
 import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
 import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
 import com.codeaudit.code_audit_backend.scan.ScanStage;
+import com.codeaudit.code_audit_backend.service.SastRuleService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -20,35 +28,56 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * PHP_SAST 引擎（M1.5+M2：Worker facts 主链路 + 正则降级兜底）。
+ *
+ * <p>主链路：php-analysis-worker 产出 facts（symbols/calls/findings/parseErrors）→
+ * 符号导入 → 调用图落 Neo4j（只存关系索引，分层铁律 §5.1）→
+ * 污点 findings 按 UnifiedFinding/五档 verdict 落库（规则关联 ruleCode ↔ sast_rules.ruleName）。
+ *
+ * <p>降级红线（§10.1，CI 门禁对象）：Worker 不可用时回落内置正则检测器，
+ * 降级产物 hit=false、severity 封顶 medium、标注 degraded=regex、不合成调用图；
+ * 规则 ID 禁止合成负数 ID（legacy 分组键为展示用位置键，与 Go 引擎同口径）。
+ */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
-    private static final Map<String, Long> SYNTHETIC_RULE_IDS = new HashMap<String, Long>();
-
-    static {
-        SYNTHETIC_RULE_IDS.put("SQL_INJECTION", -2101L);
-        SYNTHETIC_RULE_IDS.put("COMMAND_INJECTION", -2102L);
-        SYNTHETIC_RULE_IDS.put("CODE_EXECUTION", -2103L);
-        SYNTHETIC_RULE_IDS.put("FILE_INCLUSION", -2104L);
-        SYNTHETIC_RULE_IDS.put("DESERIALIZATION", -2105L);
-        SYNTHETIC_RULE_IDS.put("PATH_TRAVERSAL", -2106L);
-        SYNTHETIC_RULE_IDS.put("XSS", -2107L);
-    }
+    private static final String ANALYZER_VERSION_WORKER = "php-analysis-worker/1";
+    private static final String ANALYZER_VERSION_COMPAT = "php-detector-compat/1";
 
     private final ArtifactSimpleDetectorScanService artifactSimpleDetectorScanService;
     private final VulnerabilityService vulnerabilityService;
     private final AnalysisRunService analysisRunService;
     private final PhpProjectDetector phpProjectDetector;
+    private final PhpAnalysisWorkerClient workerClient;
+    private final PhpFactImportService factImportService;
+    private final PhpCallGraphPersistenceService callGraphPersistenceService;
+    private final PhpFindingPersistenceService findingPersistenceService;
+    private final PhpFindingBaselineService baselineService;
+    private final SastRuleService sastRuleService;
+
+    /** Worker 不可用/失败时是否回落内置正则检测器（降级红线约束下降级产物不做 HIGH/hit）。 */
+    @Value("${analysis.php.fallback-to-detector:true}")
+    private boolean fallbackToDetector = true;
+
+    /** 是否把 facts 调用图写入 Neo4j（M2）；关闭时仅产出 result.callGraph。 */
+    @Value("${analysis.php.persist-call-graph:true}")
+    private boolean persistCallGraph = true;
+
     private final Map<String, AnalysisResult> completedResults = new ConcurrentHashMap<String, AnalysisResult>();
 
     @Override
@@ -57,7 +86,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     }
 
     @Override
-    public java.util.Set<String> engineCodes() {
+    public Set<String> engineCodes() {
         return new HashSet<String>(Arrays.asList(
                 AnalysisEngineCodes.PHP_SAST,
                 "php-sast",
@@ -69,53 +98,487 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     @Override
     public AnalysisCapabilities capabilities() {
+        boolean worker = workerClient.localAvailable();
         return AnalysisCapabilities.builder()
                 .languages(new HashSet<String>(Arrays.asList(LanguageCodes.PHP)))
                 .sourceAnalysis(true)
                 .bytecodeAnalysis(false)
                 .mixedArtifactAnalysis(false)
-                .callGraph(false)
+                .callGraph(worker)
                 .pointsTo(false)
                 .contextSensitive(false)
                 .fieldSensitive(false)
-                .flowSensitive(true)
+                .flowSensitive(worker)
                 .incremental(true)
                 .frameworkModels(true)
-                .evidencePath(true)
+                .evidencePath(worker)
                 .cancellation(false)
                 .legacyNeo4jTaint(false)
-                .externalProcess(false)
+                .externalProcess(worker)
                 .requiresSastPermit(true)
                 .build();
     }
 
     @Override
     public AnalysisHandle submit(AnalysisRequest request) throws IOException {
-        long start = System.currentTimeMillis();
         validateRequest(request);
+        if (workerClient.remoteAvailable()) {
+            try {
+                return submitViaWorker(request);
+            } catch (Exception remoteError) {
+                log.warn("[PHP_SAST] HTTP Worker 分析失败，尝试 CLI/降级 analysisRunId={} reason={}",
+                        request.getAnalysisRunId(), remoteError.getMessage());
+                if (!fallbackToDetector) {
+                    throw remoteError instanceof RuntimeException
+                            ? (RuntimeException) remoteError
+                            : new IllegalStateException(remoteError.getMessage(), remoteError);
+                }
+                return submitCompat(request, "PHP HTTP Worker 执行失败: " + remoteError.getMessage());
+            }
+        }
+        if (workerClient.localAvailable()) {
+            try {
+                return submitViaWorker(request);
+            } catch (Exception workerError) {
+                log.warn("[PHP_SAST] Worker 分析失败，准备降级 analysisRunId={} reason={}",
+                        request.getAnalysisRunId(), workerError.getMessage());
+                if (!fallbackToDetector) {
+                    if (workerError instanceof IOException) {
+                        throw (IOException) workerError;
+                    }
+                    if (workerError instanceof RuntimeException) {
+                        throw (RuntimeException) workerError;
+                    }
+                    throw new IOException("PHP Worker 分析失败: " + workerError.getMessage(), workerError);
+                }
+                return submitCompat(request, "PHP Worker 执行失败: " + workerError.getMessage());
+            }
+        }
+        if (!fallbackToDetector) {
+            throw new IllegalStateException("PHP Worker 未启用，且已关闭 PHP detector fallback");
+        }
+        return submitCompat(request, "PHP Worker 未启用或不可用");
+    }
+
+    // ---------------------------------------------------------------- Worker 主链路
+
+    private AnalysisHandle submitViaWorker(AnalysisRequest request) throws IOException {
+        long start = System.currentTimeMillis();
         analysisRunService.start(request, engineCode());
         try {
-            Map<Long, List<Map<String, Object>>> legacyResult = execute(request);
+            ScanExecutionContext ctx = request.getScanExecutionContext();
+            Path artifactPath = resolveArtifactPath(request, ctx);
+            PhpProjectDetectionResult detection = phpProjectDetector.detect(artifactPath);
+            ScanProgressReporter reporter = ctx != null ? ctx.getProgressReporter() : null;
+            if (reporter != null) {
+                reporter.update(45, ScanStage.SAST_SCAN,
+                        "PHP Worker facts 分析中 framework=" + detection.getFramework());
+            }
+            if (!detection.isPhpProject()) {
+                log.warn("[PHP_SAST] 未识别到 PHP 项目，继续按目录扫描 taskId={} artifact={}",
+                        ctx != null ? ctx.getTaskId() : null, artifactPath);
+            }
+
+            Map<String, Object> facts;
+            if (workerClient.remoteAvailable()) {
+                // worker-v1 HTTP 主链路：analysis-runs 提交/轮询 + facts envelope
+                facts = workerClient.analyzeRemote(request);
+            } else {
+                facts = workerClient.analyze(artifactPath,
+                        detection.getFramework() != null ? detection.getFramework().name() : null);
+            }
+            PhpFactsIndex index = factImportService.importFacts(facts);
+            if (reporter != null) {
+                reporter.update(60, ScanStage.SAST_SCAN,
+                        "PHP facts 导入完成 symbols=" + index.getCallableSymbols().size()
+                                + " resolvedCalls=" + index.resolvedEdgeCount()
+                                + " findings=" + index.getFindings().size()
+                                + " parseErrors=" + index.parseErrorCount());
+            }
+
+            Map<String, Object> callGraph = callGraphPersistenceService.buildGraph(index);
+            if (persistCallGraph && ctx != null && ctx.getProjectId() != null) {
+                // §10 失败策略：Neo4j 写入失败 → 不生成 PHP 漏洞，任务失败
+                callGraphPersistenceService.persist(ctx.getProjectId(), request.getAnalysisRunId(), callGraph);
+            }
+
+            List<UnifiedFinding> findings = mapWorkerFindings(index);
+            // 规则治理：sast_rules(language=php) 启停过滤 + 严重级别覆盖（规则管理页操作真实生效）
+            findings = applyRuleGating(findings);
+            // M4 误报基线：命中 suppress 指纹的 finding 复扫不再落库/进报告
+            PhpFindingBaselineService.BaselineFilterResult baselineFiltered =
+                    baselineService.filterFindings(ctx != null ? ctx.getProjectId() : null, findings);
+            findings = baselineFiltered.getKept();
+
             AnalysisResult result = AnalysisResult.completed(
                     request.getAnalysisRunId(),
                     engineCode(),
                     request.getProfile(),
-                    legacyResult,
+                    Collections.<Long, List<Map<String, Object>>>emptyMap(),
                     System.currentTimeMillis() - start);
+            result.setFindings(findings);
+            result.setAnalyzerVersion(ANALYZER_VERSION_WORKER);
+            result.setModelPackVersion(request.getModelPackVersion());
+            result.setCallGraph(callGraph);
+            result.setCompleteness(index.parseErrorCount() > 0
+                    ? AnalysisCompleteness.PARTIAL : AnalysisCompleteness.COMPLETE);
+            List<AnalysisWarning> warnings = new ArrayList<AnalysisWarning>();
+            if (index.parseErrorCount() > 0) {
+                warnings.add(AnalysisWarning.builder()
+                        .code("PHP_PARSE_ERRORS")
+                        .message("PHP Worker 存在解析失败文件 count=" + index.parseErrorCount())
+                        .stage("WORKER_FACTS")
+                        .severity("WARNING")
+                        .build());
+            }
+            if (baselineFiltered.getSuppressedCount() > 0) {
+                warnings.add(AnalysisWarning.builder()
+                        .code("PHP_BASELINE_SUPPRESSED")
+                        .message("命中误报基线（suppress）过滤 count="
+                                + baselineFiltered.getSuppressedCount())
+                        .stage("BASELINE_FILTER")
+                        .severity("INFO")
+                        .build());
+            }
+            if (!warnings.isEmpty()) {
+                result.setWarnings(warnings);
+            }
+            result.setRequestedEngine(request.getEngine());
+            result.setEffectiveEngine(engineCode());
+            ensureLegacyProjection(result);
+
+            int persisted = findingPersistenceService.persist(request, result);
+            result.getMetrics().setPersistedFindingCount(persisted);
+            // §15.1 任务页统计：框架/文件数/解析失败/verdict 置信分档随 resultSummary.analysis.metrics 透出
+            fillWorkerMetrics(result, index, findings, baselineFiltered.getSuppressedCount());
+            if (reporter != null) {
+                reporter.update(78, ScanStage.SAST_SCAN,
+                        "PHP SAST Worker 分析完成 findings=" + findings.size() + " persisted=" + persisted);
+            }
+            log.info("[PHP_SAST] Worker 主链路完成 projectId={} taskId={} framework={} symbols={} "
+                            + "calls={}/{} findings={} persisted={} parseErrors={}",
+                    ctx != null ? ctx.getProjectId() : null, ctx != null ? ctx.getTaskId() : null,
+                    index.getFramework(), index.getCallableSymbols().size(),
+                    index.resolvedEdgeCount(), index.getAllCalls() == null ? 0 : index.getAllCalls().size(),
+                    findings.size(), persisted, index.parseErrorCount());
+
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);
             return AnalysisHandle.of(request.getAnalysisRunId(), engineCode(), AnalysisState.COMPLETED);
         } catch (Exception e) {
-            analysisRunService.fail(request, engineCode(), e);
+            analysisRunService.fail(request, engineCode(), asException(e));
             if (e instanceof IOException) {
                 throw (IOException) e;
             }
             if (e instanceof RuntimeException) {
                 throw (RuntimeException) e;
             }
-            throw new IOException("PHP_SAST 分析失败: " + e.getMessage(), e);
+            throw new IOException("PHP Worker 分析失败: " + e.getMessage(), e);
         }
     }
+
+    /** §15.1 任务页统计：metrics.failedFileCount + stageMetrics（框架/文件数/调用图规模/verdict 置信分档）。 */
+    private void fillWorkerMetrics(AnalysisResult result, PhpFactsIndex index,
+                                   List<UnifiedFinding> findings, int suppressedCount) {
+        AnalysisMetrics metrics = result.getMetrics();
+        if (metrics == null) {
+            metrics = AnalysisMetrics.builder().build();
+            result.setMetrics(metrics);
+        }
+        metrics.setFailedFileCount(index.parseErrorCount());
+        metrics.setCandidateFindingCount(index.getFindings() == null ? 0 : index.getFindings().size());
+
+        int proven = 0;
+        int candidateVerdict = 0;
+        int sanitized = 0;
+        int notReachable = 0;
+        int inconclusive = 0;
+        if (findings != null) {
+            for (UnifiedFinding finding : findings) {
+                FindingVerdict verdict = finding != null ? finding.getProofStatus() : null;
+                if (verdict == null) {
+                    continue;
+                }
+                switch (verdict) {
+                    case PROVEN:
+                        proven++;
+                        break;
+                    case CANDIDATE:
+                        candidateVerdict++;
+                        break;
+                    case SANITIZED:
+                        sanitized++;
+                        break;
+                    case NOT_REACHABLE:
+                        notReachable++;
+                        break;
+                    case INCONCLUSIVE:
+                        inconclusive++;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        Map<String, Object> stage = new LinkedHashMap<String, Object>();
+        stage.put("framework", index.getFramework());
+        stage.put("phpFileCount", index.getPhpFileCount());
+        stage.put("symbolCount", index.getCallableSymbols() == null ? 0 : index.getCallableSymbols().size());
+        stage.put("resolvedCalls", index.resolvedEdgeCount());
+        stage.put("totalCalls", index.getAllCalls() == null ? 0 : index.getAllCalls().size());
+        stage.put("parseErrorCount", index.parseErrorCount());
+        stage.put("suppressedCount", suppressedCount);
+        stage.put("verdictProven", proven);
+        stage.put("verdictCandidate", candidateVerdict);
+        stage.put("verdictSanitized", sanitized);
+        stage.put("verdictNotReachable", notReachable);
+        stage.put("verdictInconclusive", inconclusive);
+        // §15.1 置信分档：高置信=PROVEN；中低置信=CANDIDATE+INCONCLUSIVE（否定档 SANITIZED/NOT_REACHABLE 另列）
+        stage.put("highConfidenceCount", proven);
+        stage.put("lowConfidenceCount", candidateVerdict + inconclusive);
+        metrics.setStageMetrics(stage);
+    }
+
+    /**
+     * 规则治理（worker 主链路）：按 sast_rules(language=php) 过滤停用规则并覆盖严重级别。
+     * 规则服务不可达时原样放行（不因规则读取失败中断扫描）。
+     */
+    private List<UnifiedFinding> applyRuleGating(List<UnifiedFinding> findings) {
+        if (findings == null || findings.isEmpty()) {
+            return findings;
+        }
+        Map<String, SastRule> rulesByCode;
+        try {
+            rulesByCode = new HashMap<String, SastRule>();
+            for (SastRule rule : sastRuleService.getRulesByLanguage(LanguageCodes.PHP)) {
+                if (rule != null && StringUtils.hasText(rule.getRuleName())) {
+                    rulesByCode.put(rule.getRuleName().toLowerCase(Locale.ROOT), rule);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[PHP_SAST] 读取 PHP 规则失败，本次跳过规则治理: {}", e.getMessage());
+            return findings;
+        }
+        if (rulesByCode.isEmpty()) {
+            return findings;
+        }
+        List<UnifiedFinding> kept = new ArrayList<UnifiedFinding>();
+        int suppressed = 0;
+        int overridden = 0;
+        for (UnifiedFinding finding : findings) {
+            SastRule rule = finding.getRuleCode() != null
+                    ? rulesByCode.get(finding.getRuleCode().toLowerCase(Locale.ROOT)) : null;
+            if (rule == null) {
+                kept.add(finding); // 无对应规则的 finding（规则种子缺失）原样保留
+                continue;
+            }
+            if (!rule.isEnabled()) {
+                suppressed++;
+                continue;
+            }
+            if (StringUtils.hasText(rule.getSeverity())
+                    && !rule.getSeverity().equalsIgnoreCase(finding.getSeverity())) {
+                finding.setSeverity(rule.getSeverity().toLowerCase(Locale.ROOT));
+                overridden++;
+            }
+            kept.add(finding);
+        }
+        if (suppressed > 0 || overridden > 0) {
+            log.info("[PHP_SAST] 规则治理生效 停用过滤={} 级别覆盖={}", suppressed, overridden);
+        }
+        return kept;
+    }
+
+    /** facts findings（php-facts-v1.findings）→ UnifiedFinding（五档 verdict + trace 证据）。 */
+    private List<UnifiedFinding> mapWorkerFindings(PhpFactsIndex index) {
+        List<UnifiedFinding> result = new ArrayList<UnifiedFinding>();
+        if (index.getFindings() == null) {
+            return result;
+        }
+        for (Map<String, Object> row : index.getFindings()) {
+            if (row == null || !StringUtils.hasText(text(row.get("ruleCode")))) {
+                continue;
+            }
+            List<EvidenceStep> evidence = new ArrayList<EvidenceStep>();
+            Object rawTrace = row.get("trace");
+            int sequence = 0;
+            if (rawTrace instanceof Iterable) {
+                for (Object item : (Iterable<?>) rawTrace) {
+                    if (!(item instanceof Map)) {
+                        continue;
+                    }
+                    Map<?, ?> step = (Map<?, ?>) item;
+                    evidence.add(EvidenceStep.builder()
+                            .sequence(sequence++)
+                            .kind(text(step.get("kind")))
+                            .file(text(step.get("file")))
+                            .line(integer(step.get("line")))
+                            .logicalId(text(step.get("logicalId")))
+                            .description(text(step.get("expr")))
+                            .build());
+                }
+            }
+            String file = defaultText(text(row.get("file")), "");
+            String type = defaultText(text(row.get("type")), "UNKNOWN");
+            String logicalId = text(row.get("logicalId"));
+            UnifiedFinding finding = UnifiedFinding.builder()
+                    .ruleCode(text(row.get("ruleCode")))
+                    .type(type)
+                    .severity(defaultText(text(row.get("severity")), "medium"))
+                    .proofStatus(parseVerdict(text(row.get("verdict"))))
+                    .confidenceScore(doubleValue(row.get("confidence"), 0.65D))
+                    .file(file)
+                    .line(integer(row.get("line")))
+                    .methodName(defaultText(text(row.get("methodName")),
+                            logicalIdSuffix(logicalId)))
+                    .title(type + "@" + file)
+                    .description(text(row.get("message")))
+                    .recommendation(text(row.get("fix")))
+                    .sanitizers(stringList(row.get("sanitizers")))
+                    .evidence(evidence)
+                    .build();
+            result.add(finding);
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------- 正则降级兜底（红线 §10.1）
+
+    private AnalysisHandle submitCompat(AnalysisRequest request, String fallbackReason) throws IOException {
+        long start = System.currentTimeMillis();
+        analysisRunService.start(request, engineCode());
+        try {
+            ScanExecutionContext ctx = request.getScanExecutionContext();
+            Path artifactPath = resolveArtifactPath(request, ctx);
+            PhpProjectDetectionResult detection = phpProjectDetector.detect(artifactPath);
+            ScanProgressReporter reporter = ctx != null ? ctx.getProgressReporter() : null;
+            if (reporter != null) {
+                reporter.update(50, ScanStage.SAST_SCAN,
+                        "PHP 项目识别完成（降级模式）：framework=" + detection.getFramework());
+            }
+
+            List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>();
+            int count = artifactSimpleDetectorScanService.scanAndCollect(
+                    ctx, artifactPath, request.getIncrementalScanPlan(), findings);
+            String artifactName = artifactPath.getFileName() != null
+                    ? artifactPath.getFileName().toString() : "";
+            for (VulnerabilityDTO finding : findings) {
+                decorateDegradedFinding(ctx, finding, artifactName);
+                vulnerabilityService.addVulnerabilityReturnId(finding, ctx != null ? ctx.getTaskId() : null);
+            }
+
+            AnalysisResult result = AnalysisResult.completed(
+                    request.getAnalysisRunId(),
+                    engineCode(),
+                    request.getProfile(),
+                    Collections.<Long, List<Map<String, Object>>>emptyMap(),
+                    System.currentTimeMillis() - start);
+            result.setFindings(toDegradedUnifiedFindings(findings));
+            result.setAnalyzerVersion(ANALYZER_VERSION_COMPAT);
+            result.setModelPackVersion(request.getModelPackVersion());
+            result.setAnalysisLevel("PATTERN");
+            result.setDegradedReason(fallbackReason);
+            result.setRequestedEngine(request.getEngine());
+            result.setEffectiveEngine(engineCode());
+            List<AnalysisWarning> warnings = new ArrayList<AnalysisWarning>();
+            warnings.add(AnalysisWarning.builder()
+                    .code("PHP_SAST_COMPAT_FALLBACK")
+                    .message("PHP_SAST 未实际执行 php-analysis-worker，已使用内置正则检测器降级兜底: "
+                            + defaultText(fallbackReason, "unknown"))
+                    .stage("ENGINE_FALLBACK")
+                    .severity("WARNING")
+                    .build());
+            result.setWarnings(warnings);
+            ensureLegacyProjection(result);
+            result.getMetrics().setCandidateFindingCount(count);
+            result.getMetrics().setPersistedFindingCount(findings.size());
+            // §15.1：降级路径同样透出框架与档位标记（无污点 verdict 分档，均为 INCONCLUSIVE 兜底）
+            Map<String, Object> compatStage = new LinkedHashMap<String, Object>();
+            compatStage.put("framework", detection.getFramework() != null
+                    ? detection.getFramework().name() : null);
+            compatStage.put("degraded", "regex");
+            compatStage.put("verdictInconclusive", findings.size());
+            compatStage.put("lowConfidenceCount", findings.size());
+            result.getMetrics().setStageMetrics(compatStage);
+            if (reporter != null) {
+                reporter.update(78, ScanStage.SAST_SCAN,
+                        "PHP SAST 降级扫描完成（degraded=regex）candidates=" + count);
+            }
+            log.warn("[PHP_SAST] 降级兜底完成（degraded=regex）taskId={} framework={} candidates={} "
+                            + "reason={}",
+                    ctx != null ? ctx.getTaskId() : null, detection.getFramework(), count, fallbackReason);
+
+            completedResults.put(request.getAnalysisRunId(), result);
+            analysisRunService.complete(result);
+            return AnalysisHandle.of(request.getAnalysisRunId(), engineCode(), AnalysisState.COMPLETED,
+                    request.getEngine(), engineCode(), fallbackReason);
+        } catch (Exception error) {
+            analysisRunService.fail(request, engineCode(), asException(error));
+            if (error instanceof IOException) {
+                throw (IOException) error;
+            }
+            if (error instanceof RuntimeException) {
+                throw (RuntimeException) error;
+            }
+            throw new IOException("PHP detector fallback 分析失败: " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * 降级产物装饰（红线 §10.1）：hit=false、severity 封顶 medium、
+     * 描述标注 degraded=regex、不合成调用图（callGraph 留空）。
+     */
+    private void decorateDegradedFinding(ScanExecutionContext ctx, VulnerabilityDTO dto, String artifactName) {
+        if (ctx != null) {
+            dto.setProjectId(ctx.getProjectId());
+        }
+        if (!StringUtils.hasText(dto.getStatus())) {
+            dto.setStatus("open");
+        }
+        if (dto.getDetectedTime() == null) {
+            dto.setDetectedTime(LocalDateTime.now());
+        }
+        if (!StringUtils.hasText(dto.getMethodName())) {
+            dto.setMethodName("php-file-scope");
+        }
+        if (!StringUtils.hasText(dto.getSourceLink())
+                && StringUtils.hasText(artifactName) && StringUtils.hasText(dto.getFile())) {
+            String line = StringUtils.hasText(dto.getLine()) ? dto.getLine().trim() : "1";
+            dto.setSourceLink("entry://" + artifactName + "!" + dto.getFile() + "#" + line);
+        }
+        // 红线：降级产物不作为污点命中，不报 HIGH
+        dto.setHit(Boolean.FALSE);
+        dto.setSeverity(capSeverity(dto.getSeverity()));
+        String degradedNote = "〔degraded=regex：Worker 不可用，正则降级命中，未经污点证明〕";
+        dto.setDescription(StringUtils.hasText(dto.getDescription())
+                ? dto.getDescription() + degradedNote : degradedNote);
+    }
+
+    private List<UnifiedFinding> toDegradedUnifiedFindings(List<VulnerabilityDTO> findings) {
+        List<UnifiedFinding> result = new ArrayList<UnifiedFinding>();
+        for (VulnerabilityDTO dto : findings) {
+            if (dto == null) {
+                continue;
+            }
+            result.add(UnifiedFinding.builder()
+                    .ruleCode(dto.getType())
+                    .type(dto.getType())
+                    .severity(dto.getSeverity())
+                    .file(dto.getFile())
+                    .line(parseLine(dto.getLine()))
+                    .methodName(dto.getMethodName())
+                    .title(dto.getType())
+                    .description(dto.getDescription())
+                    .recommendation(dto.getRecommendation())
+                    .proofStatus(FindingVerdict.INCONCLUSIVE)
+                    .confidenceScore(0.35D)
+                    .degradationReason("regex-fallback")
+                    .build());
+        }
+        return result;
+    }
+
+    // ---------------------------------------------------------------- 生命周期
 
     @Override
     public AnalysisStatus query(String analysisRunId) {
@@ -126,6 +589,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                 .state(result != null ? result.getState() : AnalysisState.QUEUED)
                 .progressPercent(result != null ? 100 : 0)
                 .stage(result != null ? "COMPLETED" : "QUEUED")
+                .degradedReason(result != null ? result.getDegradedReason() : null)
                 .build();
     }
 
@@ -143,39 +607,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         completedResults.remove(analysisRunId);
     }
 
-    private Map<Long, List<Map<String, Object>>> execute(AnalysisRequest request) throws IOException {
-        ScanExecutionContext ctx = request.getScanExecutionContext();
-        Path artifactPath = resolveArtifactPath(request, ctx);
-        PhpProjectDetectionResult detection = phpProjectDetector.detect(artifactPath);
-        ScanProgressReporter reporter = ctx.getProgressReporter();
-        if (reporter != null) {
-            reporter.update(50, ScanStage.SAST_SCAN,
-                    "PHP 项目识别完成：framework=" + detection.getFramework()
-                            + " files=" + detection.getPhpFileCount());
-        }
-        if (!detection.isPhpProject()) {
-            log.warn("[PHP_SAST] 未识别到 PHP 项目，继续按 PHP 文件候选扫描 taskId={} artifact={}",
-                    ctx.getTaskId(), artifactPath);
-        }
-
-        List<VulnerabilityDTO> findings = new ArrayList<VulnerabilityDTO>();
-        int count = artifactSimpleDetectorScanService.scanAndCollect(
-                ctx, artifactPath, request.getIncrementalScanPlan(), findings);
-        Map<Long, List<Map<String, Object>>> grouped = new LinkedHashMap<Long, List<Map<String, Object>>>();
-        String artifactName = artifactPath.getFileName() != null ? artifactPath.getFileName().toString() : "";
-        for (VulnerabilityDTO finding : findings) {
-            decorateFinding(ctx, finding, artifactName, detection);
-            vulnerabilityService.addVulnerabilityReturnId(finding, ctx.getTaskId());
-            addLegacyRow(grouped, finding, detection);
-        }
-        if (reporter != null) {
-            reporter.update(78, ScanStage.SAST_SCAN, "PHP SAST 扫描完成，发现 " + count + " 个候选漏洞");
-        }
-        log.info("[PHP_SAST] 扫描完成 projectId={} taskId={} framework={} phpFiles={} findings={}",
-                ctx.getProjectId(), ctx.getTaskId(), detection.getFramework(),
-                detection.getPhpFileCount(), findings.size());
-        return grouped;
-    }
+    // ---------------------------------------------------------------- 内部工具
 
     private Path resolveArtifactPath(AnalysisRequest request, ScanExecutionContext ctx) {
         String path = request != null ? request.getArtifactPath() : null;
@@ -192,90 +624,6 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         return artifactPath;
     }
 
-    private void decorateFinding(ScanExecutionContext ctx,
-                                 VulnerabilityDTO dto,
-                                 String artifactName,
-                                 PhpProjectDetectionResult detection) {
-        dto.setProjectId(ctx.getProjectId());
-        if (!StringUtils.hasText(dto.getStatus())) {
-            dto.setStatus("open");
-        }
-        if (dto.getDetectedTime() == null) {
-            dto.setDetectedTime(LocalDateTime.now());
-        }
-        if (!StringUtils.hasText(dto.getMethodName())) {
-            dto.setMethodName("php-file-scope");
-        }
-        if (!StringUtils.hasText(dto.getSourceLink())
-                && StringUtils.hasText(artifactName)
-                && StringUtils.hasText(dto.getFile())) {
-            String line = StringUtils.hasText(dto.getLine()) ? dto.getLine().trim() : "1";
-            dto.setSourceLink("entry://" + artifactName + "!" + dto.getFile() + "#" + line);
-        }
-        if (!StringUtils.hasText(dto.getCallGraph())) {
-            dto.setCallGraph(buildCallGraph(dto, detection));
-        }
-        if (dto.getHit() == null) {
-            dto.setHit(Boolean.TRUE);
-        }
-    }
-
-    private String buildCallGraph(VulnerabilityDTO dto, PhpProjectDetectionResult detection) {
-        Map<String, Object> callGraph = new LinkedHashMap<String, Object>();
-        callGraph.put("relationship", "x");
-        Map<String, Object> node = new LinkedHashMap<String, Object>();
-        node.put("name", dto.getMethodName());
-        Map<String, String> props = new LinkedHashMap<String, String>();
-        props.put("id", buildLogicalId(dto));
-        props.put("logicalId", buildLogicalId(dto));
-        props.put("language", LanguageCodes.PHP);
-        props.put("framework", detection.getFramework().name());
-        props.put("className", dto.getFile() != null ? dto.getFile() : "");
-        props.put("name", dto.getMethodName() != null ? dto.getMethodName() : "");
-        props.put("line", dto.getLine() != null ? dto.getLine() : "");
-        node.put("properties", props);
-        callGraph.put("x", node);
-        return JSONObject.toJSONString(callGraph);
-    }
-
-    private String buildLogicalId(VulnerabilityDTO dto) {
-        String file = dto.getFile() != null ? dto.getFile() : "";
-        String method = dto.getMethodName() != null ? dto.getMethodName() : "";
-        String line = dto.getLine() != null ? dto.getLine() : "";
-        return "php:" + file + "#" + method + "#" + line;
-    }
-
-    private void addLegacyRow(Map<Long, List<Map<String, Object>>> grouped,
-                              VulnerabilityDTO finding,
-                              PhpProjectDetectionResult detection) {
-        Long ruleId = SYNTHETIC_RULE_IDS.containsKey(finding.getType())
-                ? SYNTHETIC_RULE_IDS.get(finding.getType())
-                : -2199L;
-        List<Map<String, Object>> rows = grouped.get(ruleId);
-        if (rows == null) {
-            rows = new ArrayList<Map<String, Object>>();
-            grouped.put(ruleId, rows);
-        }
-        Map<String, Object> row = new LinkedHashMap<String, Object>();
-        row.put("relationship", "x");
-        row.put("type", finding.getType());
-        row.put("severity", finding.getSeverity());
-        row.put("framework", detection.getFramework().name());
-        Map<String, Object> node = new LinkedHashMap<String, Object>();
-        node.put("name", finding.getMethodName());
-        Map<String, String> props = new LinkedHashMap<String, String>();
-        props.put("id", buildLogicalId(finding));
-        props.put("logicalId", buildLogicalId(finding));
-        props.put("className", finding.getFile() != null ? finding.getFile() : "");
-        props.put("name", finding.getMethodName() != null ? finding.getMethodName() : "");
-        props.put("line", finding.getLine() != null ? finding.getLine() : "");
-        props.put("language", LanguageCodes.PHP);
-        props.put("framework", detection.getFramework().name());
-        node.put("properties", props);
-        row.put("x", node);
-        rows.add(row);
-    }
-
     private void validateRequest(AnalysisRequest request) {
         if (request == null || request.getScanExecutionContext() == null) {
             throw new IllegalArgumentException("PHP_SAST 分析请求缺少扫描上下文");
@@ -284,5 +632,134 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             throw new IllegalArgumentException("PHP_SAST 仅支持 PHP 项目，当前语言: "
                     + LanguageCodes.displayName(request.getLanguage()));
         }
+    }
+
+    /**
+     * legacy 分组投影（旧快照消费方）：按 ruleCode 分组，
+     * 键为位置负数（与 GoDeep 同口径，仅展示分组用，非规则关联）。
+     */
+    private static void ensureLegacyProjection(AnalysisResult result) {
+        if (result == null) {
+            return;
+        }
+        Map<String, List<UnifiedFinding>> grouped = new TreeMap<String, List<UnifiedFinding>>();
+        if (result.getFindings() != null) {
+            for (UnifiedFinding finding : result.getFindings()) {
+                if (finding == null) {
+                    continue;
+                }
+                String ruleCode = StringUtils.hasText(finding.getRuleCode())
+                        ? finding.getRuleCode() : "php-sast:unknown";
+                List<UnifiedFinding> group = grouped.get(ruleCode);
+                if (group == null) {
+                    group = new ArrayList<UnifiedFinding>();
+                    grouped.put(ruleCode, group);
+                }
+                group.add(finding);
+            }
+        }
+        Map<Long, List<Map<String, Object>>> legacy = new LinkedHashMap<Long, List<Map<String, Object>>>();
+        long groupId = -1L;
+        for (List<UnifiedFinding> group : grouped.values()) {
+            List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+            for (UnifiedFinding finding : group) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                row.put("ruleCode", finding.getRuleCode());
+                row.put("type", finding.getType());
+                row.put("severity", finding.getSeverity());
+                row.put("file", finding.getFile());
+                row.put("line", finding.getLine());
+                row.put("message", finding.getDescription());
+                row.put("degradationReason", finding.getDegradationReason());
+                rows.add(row);
+            }
+            legacy.put(groupId--, rows);
+        }
+        result.setLegacyRuleResults(legacy);
+        if (result.getMetrics() == null) {
+            result.setMetrics(AnalysisMetrics.builder().build());
+        }
+        result.getMetrics().setRuleGroupCount(legacy.size());
+    }
+
+    private static FindingVerdict parseVerdict(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return FindingVerdict.CANDIDATE;
+        }
+        try {
+            return FindingVerdict.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return FindingVerdict.CANDIDATE;
+        }
+    }
+
+    private static String capSeverity(String severity) {
+        if (severity == null) {
+            return "medium";
+        }
+        String lower = severity.toLowerCase(Locale.ROOT);
+        return "critical".equals(lower) || "high".equals(lower) ? "medium" : lower;
+    }
+
+    private static String logicalIdSuffix(String logicalId) {
+        if (!StringUtils.hasText(logicalId)) {
+            return null;
+        }
+        int hash = logicalId.lastIndexOf('#');
+        return hash >= 0 ? logicalId.substring(hash + 1) : logicalId;
+    }
+
+    private static Integer parseLine(String line) {
+        if (!StringUtils.hasText(line)) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(line.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static Integer integer(Object value) {
+        if (value instanceof Number) {
+            return Integer.valueOf(((Number) value).intValue());
+        }
+        if (value instanceof String) {
+            return parseLine((String) value);
+        }
+        return null;
+    }
+
+    private static Double doubleValue(Object value, double fallback) {
+        if (value instanceof Number) {
+            return Double.valueOf(((Number) value).doubleValue());
+        }
+        return Double.valueOf(fallback);
+    }
+
+    private static Exception asException(Throwable error) {
+        return error instanceof Exception ? (Exception) error : new RuntimeException(error);
+    }
+
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    /** facts 列表字段 → List&lt;String&gt;（元素 toString；非列表/空返回 null）。 */
+    private static List<String> stringList(Object value) {
+        if (!(value instanceof Iterable) || !((Iterable<?>) value).iterator().hasNext()) {
+            return null;
+        }
+        List<String> list = new ArrayList<String>();
+        for (Object item : (Iterable<?>) value) {
+            if (item != null && StringUtils.hasText(String.valueOf(item))) {
+                list.add(String.valueOf(item));
+            }
+        }
+        return list.isEmpty() ? null : list;
+    }
+
+    private static String defaultText(String value, String fallback) {
+        return StringUtils.hasText(value) ? value : fallback;
     }
 }

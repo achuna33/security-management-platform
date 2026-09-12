@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-mismatch-file-include-0151",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "file-include",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-file-inclusion",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

@@ -24,7 +24,38 @@ public class PhpWorkerProperties {
 
     private int timeoutSeconds = 300;
 
+    // ---- HTTP 承载（worker-v1 契约，对齐 GoDeepWorkerProperties 形态）----
+
+    /** 是否启用 HTTP worker（独立于 CLI 本地模式）。 */
+    private boolean httpEnabled = false;
+
+    /** worker-v1 base URL，如 http://php-analysis-worker:18087。 */
+    private String httpBaseUrl = "";
+
+    private int httpConnectTimeoutMillis = 2000;
+
+    /** 单次 HTTP 读超时（分析在提交请求内同步执行，需覆盖扫描时长）。 */
+    private int httpReadTimeoutMillis = 600000;
+
+    /** analyzeRemote 轮询总超时（秒）。 */
+    private int httpPollTimeoutSeconds = 900;
+
+    private int httpPollIntervalMillis = 500;
+
     public boolean localAvailable() {
         return enabled && StringUtils.hasText(command) && StringUtils.hasText(scriptPath);
+    }
+
+    public boolean remoteAvailable() {
+        return httpEnabled && StringUtils.hasText(httpBaseUrl);
+    }
+
+    /** 去尾部斜杠后的 endpoint 前缀。 */
+    public String normalizedEndpoint() {
+        String base = httpBaseUrl == null ? "" : httpBaseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return base;
     }
 }

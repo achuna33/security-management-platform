@@ -39,15 +39,25 @@ final class AstFactExtractor
             if ($ast === null) {
                 return;
             }
-            $traverser = new NodeTraverser();
-            $traverser->addVisitor(new FactVisitor($relative, $facts));
-            $traverser->traverse($ast);
+            $this->extractAstInto($relative, $ast, $facts);
         } catch (Error $e) {
             $facts->addParseError($relative, $e->getMessage(), $e->getStartLine());
         }
     }
 
-    private function relativePath(string $file): string
+    /**
+     * 遍历预解析 AST（§13 性能：管线单次解析后 extractor/污点引擎共享，消除双重 parse）。
+     *
+     * @param list<Node\Stmt> $ast
+     */
+    public function extractAstInto(string $relative, array $ast, FactsDocument $facts): void
+    {
+        $traverser = new NodeTraverser();
+        $traverser->addVisitor(new FactVisitor($relative, $facts));
+        $traverser->traverse($ast);
+    }
+
+    public function relativePath(string $file): string
     {
         $root = rtrim(str_replace('\\', '/', $this->projectPath), '/');
         $path = str_replace('\\', '/', $file);
@@ -71,6 +81,12 @@ final class FactVisitor extends NodeVisitorAbstract
     /** @var array<string, list<string>> */
     private array $classTraits = [];
 
+    /** @var array<string, string> use 别名小写 => FQCN */
+    private array $useMap = [];
+
+    /** @var list<array<string, mixed>> 待落档的类符号（trait 列表在 leaveNode 补齐后写入） */
+    private array $classSymbolStack = [];
+
     public function __construct(
         private string $file,
         private FactsDocument $facts
@@ -83,12 +99,26 @@ final class FactVisitor extends NodeVisitorAbstract
             $this->namespace = $node->name ? $node->name->toString() : '';
             return null;
         }
+        if ($node instanceof Node\Stmt\Use_) {
+            foreach ($node->uses as $use) {
+                $this->useMap[strtolower($use->getAlias()->toString())] = $use->name->toString();
+            }
+            return null;
+        }
+        if ($node instanceof Node\Stmt\GroupUse) {
+            $prefix = $node->prefix->toString();
+            foreach ($node->uses as $use) {
+                $this->useMap[strtolower($use->getAlias()->toString())] = $prefix . '\\' . $use->name->toString();
+            }
+            return null;
+        }
         if ($node instanceof Node\Stmt\Class_) {
             $name = $node->name ? $node->name->toString() : 'anonymous@' . $node->getStartLine();
             $fqcn = $this->qualify($name);
             $this->classStack[] = $fqcn;
             $this->classTraits[$fqcn] = [];
-            $this->facts->addSymbol([
+            // trait 列表在 Class_ leave 时才完整：符号延迟到 leaveNode 落档
+            $this->classSymbolStack[] = [
                 'kind' => 'class',
                 'name' => $name,
                 'fqcn' => $fqcn,
@@ -99,13 +129,24 @@ final class FactVisitor extends NodeVisitorAbstract
                 'file' => $this->file,
                 'startLine' => $node->getStartLine(),
                 'endLine' => $node->getEndLine(),
-            ]);
+            ];
+            return null;
+        }
+        if ($node instanceof Node\Stmt\Trait_) {
+            // trait 声明按类栈处理，其方法归属 trait FQCN（供 SymbolIndexer 合并进使用类）
+            $name = $node->name ? $node->name->toString() : 'anonymous-trait@' . $node->getStartLine();
+            $this->classStack[] = $this->qualify($name);
             return null;
         }
         if ($node instanceof Node\Stmt\TraitUse && $this->currentClass() !== null) {
             $className = $this->currentClass();
+            $symbolIndex = count($this->classSymbolStack) - 1;
             foreach ($node->traits as $trait) {
-                $this->classTraits[$className][] = $trait->toString();
+                $traitName = $this->qualifyName($trait->toString());
+                $this->classTraits[$className][] = $traitName;
+                if ($symbolIndex >= 0) {
+                    $this->classSymbolStack[$symbolIndex]['traits'][] = $traitName;
+                }
             }
             return null;
         }
@@ -145,14 +186,14 @@ final class FactVisitor extends NodeVisitorAbstract
             return null;
         }
         if ($node instanceof Node\Expr\FuncCall) {
-            $this->recordCall('function', $this->nodeName($node->name), $node->getArgs(), $node);
+            $this->recordCall('function', $this->nodeName($node->name), CallArgs::of($node), $node);
             return null;
         }
         if ($node instanceof Node\Expr\StaticCall) {
             $class = $this->nodeName($node->class);
             $method = $this->nodeName($node->name);
             $target = $class !== '' && $method !== '' ? $class . '::' . $method : '';
-            $this->recordCall('static', $target, $node->getArgs(), $node);
+            $this->recordCall('static', $target, CallArgs::of($node), $node);
             $this->recordRoute($node, $class, $method);
             return null;
         }
@@ -160,7 +201,7 @@ final class FactVisitor extends NodeVisitorAbstract
             $receiver = $this->nodeName($node->var);
             $method = $this->nodeName($node->name);
             $target = $receiver !== '' && $method !== '' ? $receiver . '->' . $method : $method;
-            $this->recordCall('instance', $target, $node->getArgs(), $node);
+            $this->recordCall('instance', $target, CallArgs::of($node), $node);
             return null;
         }
         if ($node instanceof Node\Expr\Include_) {
@@ -176,6 +217,12 @@ final class FactVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Stmt\Namespace_) {
             $this->namespace = '';
         } elseif ($node instanceof Node\Stmt\Class_) {
+            array_pop($this->classStack);
+            $symbol = array_pop($this->classSymbolStack);
+            if ($symbol !== null) {
+                $this->facts->addSymbol($symbol);
+            }
+        } elseif ($node instanceof Node\Stmt\Trait_) {
             array_pop($this->classStack);
         } elseif ($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod) {
             array_pop($this->callableStack);
@@ -214,7 +261,7 @@ final class FactVisitor extends NodeVisitorAbstract
         if (!in_array($methodLower, ['get', 'post', 'put', 'patch', 'delete', 'any', 'match'], true)) {
             return;
         }
-        $args = $node->getArgs();
+        $args = CallArgs::of($node);
         $uri = $this->argString($args[0] ?? null);
         $action = $this->routeAction($args[1] ?? null);
         $this->facts->addRoute([
@@ -279,6 +326,20 @@ final class FactVisitor extends NodeVisitorAbstract
             return $name;
         }
         return $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
+    }
+
+    /** 短名按 use 导入/当前命名空间限定为 FQCN（TraitUse 等跨文件匹配用）。 */
+    private function qualifyName(string $name): string
+    {
+        $name = trim($name, '\\');
+        if ($name === '' || str_contains($name, '\\')) {
+            return $name;
+        }
+        $lower = strtolower($name);
+        if (isset($this->useMap[$lower])) {
+            return $this->useMap[$lower];
+        }
+        return $this->qualify($name);
     }
 
     /**

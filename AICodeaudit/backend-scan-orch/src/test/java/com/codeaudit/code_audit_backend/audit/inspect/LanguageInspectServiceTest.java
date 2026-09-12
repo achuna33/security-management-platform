@@ -87,4 +87,23 @@ class LanguageInspectServiceTest {
         assertEquals(true, tabs.get("cpg"));
         assertEquals(true, tabs.get("callGraph"));
     }
+
+    @Test
+    void phpExposesCallGraphByFileOnly() {
+        // PHP（M2）：调用图按文件落 Neo4j → callGraph tab；AST/ANTLR/CPG/跳转定义不开放
+        Map<String, Object> body = languageInspectService.resolve(null, "php");
+        assertFalse((Boolean) body.get("workerReachable"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tabs = (Map<String, Object>) body.get("supportedTabs");
+        assertEquals(true, tabs.get("code"));
+        assertEquals(false, tabs.get("ast"));
+        assertEquals(false, tabs.get("antlr"));
+        assertEquals(false, tabs.get("cpg"));
+        assertEquals(true, tabs.get("callGraph"));
+        assertEquals(false, tabs.get("goToDefinition"));
+        @SuppressWarnings("unchecked")
+        List<String> caps = (List<String>) body.get("capabilities");
+        assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
+        assertEquals("php", body.get("language"));
+    }
 }

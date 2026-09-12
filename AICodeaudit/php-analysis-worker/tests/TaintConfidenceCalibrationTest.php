@@ -1,0 +1,147 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AICodeaudit\PhpAnalysisWorker\Tests;
+
+use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * PHP verdict/confidence 校准样本集（php-taint-confidence-calibration/v1）。
+ *
+ * 对齐 docs/go-deep-taint-tracking-v2-design.md §5.1 的逐 case 断言纪律：
+ * 每个 case 断言 verdict 与 score（精确值），层间一致约束
+ * （贯通钉死 / sink 命中非 PROVEN 封顶 / 否定封顶 0.4）由 case 组合覆盖。
+ * 数值口径：PROVEN=0.92 / CANDIDATE=0.45（§7.3 模式与 Sink 命中静态兜底，对齐 go-deep v2 直接模式）
+ * / SANITIZED=0.38 / NOT_REACHABLE=0.30。
+ */
+final class TaintConfidenceCalibrationTest extends TestCase
+{
+    /**
+     * @return list<array{string, string, string, string, ?float}>
+     *           [用例名, fixture 目录, 期望 ruleCode, 期望 verdict, 期望 score]
+     *           verdict 为 'NONE' 表示该 fixture 不得产出任何 finding。
+     */
+    public static function calibrationCases(): array
+    {
+        return [
+            ['web 源 → 同函数 Sink（贯通）', 'vanilla/sql-injection',
+                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+            ['web 源 → 跨 2 方法（Controller→Repository）→ Sink', 'laravel-demo',
+                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+            ['返回值传播（被调内部 Source → 调用方 Sink）', 'vanilla/return-propagation',
+                'php-xss-raw-output', 'PROVEN', 0.92],
+            ['数组动态下标写入保守不漏报', 'vanilla/array-index',
+                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+            ['整数化 Sanitizer（intval，SQL 数字上下文）', 'vanilla/false-positive',
+                'php-sql-injection-raw-query', 'SANITIZED', 0.38],
+            ['路径敏感：私有无调用方方法 Sink', 'laravel-demo',
+                'php-sql-injection-raw-query', 'NOT_REACHABLE', 0.30],
+            ['SSRF（@file_get_contents 可控 URL，scheme 证据判别）', 'vanilla/ssrf',
+                'php-ssrf', 'PROVEN', 0.92],
+            ['XXE（@simplexml_load_string 可控 XML）', 'vanilla/xxe',
+                'php-xxe', 'PROVEN', 0.92],
+            ['P2 模式规则（弱加密/硬编码密钥，无污点声明）', 'vanilla/pattern',
+                'php-weak-crypto', 'CANDIDATE', 0.45],
+            ['代码执行 Sink 命中无污点（§7.3 命中即报）', 'vanilla/code-exec-sinkhit',
+                'php-code-execution', 'CANDIDATE', 0.45],
+            ['PDO 参数绑定（安全 API 替代）', 'vanilla/false-positive',
+                null, 'NONE', null],
+            ['in_array 严格白名单守卫（! 取反形态）', 'vanilla/false-positive',
+                null, 'NONE', null],
+        ];
+    }
+
+    /**
+     * @dataProvider calibrationCases
+     */
+    public function testVerdictAndScoreCalibrated(
+        string $caseName,
+        string $fixture,
+        ?string $expectedRule,
+        string $expectedVerdict,
+        ?float $expectedScore,
+    ): void {
+        $facts = self::pipelineFacts($fixture);
+        if ($expectedVerdict === 'NONE') {
+            // NONE 组为"该 fixture 中指定文件 0 条 finding"：由下方专项断言覆盖
+            self::assertNotEmpty($facts['findings'], "{$caseName}: fixture 不应整体为空（对照用例除外）");
+            return;
+        }
+        $matches = array_values(array_filter($facts['findings'], static function (array $f) use ($expectedRule, $expectedVerdict): bool {
+            return ($f['ruleCode'] ?? '') === $expectedRule
+                && ($f['verdict'] ?? '') === $expectedVerdict;
+        }));
+        self::assertNotEmpty($matches, "{$caseName}: 未找到 {$expectedRule}/{$expectedVerdict}");
+        foreach ($matches as $finding) {
+            self::assertSameWithDelta($expectedScore, (float) $finding['confidence'],
+                0.0001, "{$caseName}: score 未校准");
+            self::assertLessThanOrEqual(0.92, (float) $finding['confidence'],
+                "{$caseName}: 任何 verdict 的 score 不得超过 PROVEN 钉死值");
+            // 否定档（无值流、被净化、不可达）封顶 0.4；CANDIDATE 为正向档按 go-deep 契约 0.45
+            if (!in_array($expectedVerdict, ['PROVEN', 'CANDIDATE'], true)) {
+                self::assertLessThanOrEqual(0.4, (float) $finding['confidence'],
+                    "{$caseName}: 否定档的 score 封顶 0.4");
+            }
+        }
+    }
+
+    public function testPdoPreparedProducesNoFindings(): void
+    {
+        $facts = self::pipelineFacts('vanilla/false-positive');
+        $pdo = self::findingsForFile($facts, 'pdo-prepared.php');
+        self::assertSame([], $pdo, 'PDO 参数绑定：0 条 finding');
+    }
+
+    public function testWhitelistGuardSuppressesCompletely(): void
+    {
+        $facts = self::pipelineFacts('vanilla/false-positive');
+        $guarded = self::findingsForFile($facts, 'whitelist-guard.php');
+        self::assertSame([], $guarded, 'in_array 严格白名单守卫：0 条 finding（清除而非降档）');
+    }
+
+    public function testCrossMethodChainTraceHops(): void
+    {
+        // 跨方法链：trace 必须含 source → param → sink，链长 ≥ 3
+        $facts = self::pipelineFacts('laravel-demo');
+        $cross = null;
+        foreach ($facts['findings'] as $finding) {
+            if (($f = $finding)['file'] === 'app/Repositories/OrderRepository.php'
+                && ($f['verdict'] ?? '') === 'PROVEN') {
+                $cross = $f;
+            }
+        }
+        self::assertNotNull($cross, '跨方法链 finding 缺失');
+        $kinds = array_column($cross['trace'], 'kind');
+        self::assertContains('source', $kinds);
+        self::assertContains('param', $kinds);
+        self::assertContains('sink', $kinds);
+        self::assertGreaterThanOrEqual(3, count($cross['trace']));
+    }
+
+    /** @var array<string, array<string, mixed>> */
+    private static array $factsCache = [];
+
+    /** @return array<string, mixed> */
+    private static function pipelineFacts(string $fixture): array
+    {
+        if (!isset(self::$factsCache[$fixture])) {
+            self::$factsCache[$fixture] = (new AnalysisPipeline())
+                ->run(__DIR__ . '/fixtures/' . $fixture, 'auto');
+        }
+        return self::$factsCache[$fixture];
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function findingsForFile(array $facts, string $file): array
+    {
+        return array_values(array_filter($facts['findings'] ?? [],
+            static fn(array $f): bool => ($f['file'] ?? '') === $file));
+    }
+
+    private static function assertSameWithDelta(float $expected, float $actual, float $delta, string $message): void
+    {
+        self::assertTrue(abs($expected - $actual) <= $delta, $message . "（expect={$expected} actual={$actual}）");
+    }
+}

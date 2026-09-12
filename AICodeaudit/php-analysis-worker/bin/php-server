@@ -1,0 +1,38 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * php-analysis-worker HTTP 承载（worker-v1 契约）。
+ *
+ * 启动：php -S 0.0.0.0:18087 bin/php-server
+ * 端点：GET /worker/v1/capabilities、POST /worker/v1/analysis-runs、
+ *       GET /worker/v1/analysis-runs/{id}[/result]、POST .../cancel
+ * 错误：统一 worker-v1 error 契约（见 contracts/worker-v1/schema/error.schema.json）
+ */
+
+// php -S（cli-server SAPI）默认继承 128M memory_limit，大项目（10 万行级）会 OOM Fatal；
+// CLI 形态（php bin/php-analyze）为 -1 不受限。这里显式拉平，env PHP_WORKER_MEMORY_LIMIT 可覆盖。
+ini_set('memory_limit', getenv('PHP_WORKER_MEMORY_LIMIT') !== false && getenv('PHP_WORKER_MEMORY_LIMIT') !== ''
+    ? (string) getenv('PHP_WORKER_MEMORY_LIMIT') : '2048M');
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+use AICodeaudit\PhpAnalysisWorker\Server\ServerRouter;
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$rawBody = $method === 'POST' ? (string) file_get_contents('php://input') : '';
+$body = $rawBody === '' ? null : json_decode($rawBody, true);
+if ($rawBody !== '' && !is_array($body)) {
+    [$status, $payload] = [400, ['success' => false, 'errorCode' => 'VALIDATION_FAILED',
+        'message' => '请求体必须为合法 JSON 对象', 'retryable' => false,
+        'requestId' => bin2hex(random_bytes(8))]];
+} else {
+    [$status, $payload] = (new ServerRouter())->handle($method, $path, $body);
+}
+
+http_response_code($status);
+header('Content-Type: application/json; charset=utf-8');
+echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";

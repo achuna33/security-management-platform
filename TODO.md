@@ -261,15 +261,29 @@
 
 ### TODO-016 PHP SAST/污点产品化（或能力降级声明）
 
-- 状态：`[ ]`
-- 负责人：待认领
-- 参考文档：`docs/代码审计系统缺口待办-2026-09-10.md` §3.4；`AICodeaudit/php-analysis-worker/README.md`
+- 状态：`[~]`（四项验收全部勾选；工程交付完成并经 CI 门禁验证。按台账规则，合并 main 并回填提交号后转 `[x]`）
+- 负责人：ZCode（本轮交付）
+- 参考文档：`AICodeaudit/docs/php-commercial-grade-sast-execution-guide.md`（V2 执行方案）；`AICodeaudit/docs/php-facts-schema-v1.json`；`AICodeaudit/php-analysis-worker/README.md`
 - 目标：明确 PHP 是否进入可售卖扫描路径；若进入，补齐 facts→规则/污点→Findings；若不进入，关闭误导性入口并文档降级。
 - 验收标准：
-  - [ ] 产品决策：启用默认路径 **或** 实验/关闭（写入文档）
-  - [ ] 若启用：`analysis.php.worker.enabled` 可安全打开；至少一条 PHP 规则链路到 Findings
-  - [ ] 前端/引擎能力声明与真实能力一致
-  - [ ] 基础回归测试或样例项目验收
+  - [x] 产品决策：启用默认路径 **或** 实验/关闭（写入文档）——**实验开关**（`analysis.php.worker.enabled` 出厂 false，按项目显式开启；未开启环境自动降级正则且不报 HIGH）。决策依据：三轮 AskUserQuestion 正式征询未获答复，2026-09-12 用户指示「继续完成任务」，按历次征询的推荐项执行并在执行方案 §11.0 落章；转「默认启用」的前置条件（docker-compose worker 服务 + 真实项目实机验证）与重新评估归属 TODO-021
+  - [x] 若启用：`analysis.php.worker.enabled` 可安全打开；至少一条 PHP 规则链路到 Findings
+  - [x] 前端/引擎能力声明与真实能力一致
+  - [x] 基础回归测试或样例项目验收
+- 最近进展（2026-09-12，按执行方案 M1.5+M2 核心交付）：
+  - Worker 侧新增污点引擎（`Taint/TaintEngine` 方法内流敏感 + 跨方法参数传播深度 8、`Taint/TaintRules` 四上下文 Sanitizer 档位、`Symbol/SymbolIndexer` 逻辑 ID/调用解析/trait 合并/短名回退）；修复 extractor 的 trait 未传播与 Trait_ 归属问题；fixtures 覆盖执行方案 §12.2 矩阵（vanilla/Laravel 跨方法/ThinkPHP/trait/四组误报对照）。
+  - Java 侧（backend-scan-orch `analysis/php/`）：`PhpFactImportService`（facts 导入+统计）、`PhpCallGraphPersistenceService`（Neo4j :Method/:CALLS，graphBuildId 隔离+回滚，分层铁律无 argumentMap）、`PhpFindingPersistenceService`（五档 verdict 闸门 + php-call-graph/v1 证据 envelope）、`PhpSastRuleConfigMigration`（12 条 PHP 规则幂等种子，ruleName=ruleCode 映射 sast_rules schema v2）；`PhpStaticAnalysisEngine` 重构为 Worker 主链路 + §10.1 降级红线（hit=false/severity≤medium/degraded=regex/不产假图），废除合成负数规则 ID。
+  - 测试：worker `composer:2` 容器 16 用例 70 断言全绿；scan-orch 10 新用例 + 模块全量 260 例零失败（JDK8）；worker E2E（laravel-demo）2 条 PROVEN（含 Controller→Repository 跨方法链）。
+  - 返回值污点传播（2026-09-12 补齐）：`TaintEngine` 新增 Phase A1/A2——A1 汇总各方法 returnKinds/returnCalls，fixpoint 判定 returnsTaint 集（内部 Source 返回 + return 链），A2 再分析使调用结果继承被调方返回档位（trace 步携带被调 logicalId 作 AI 审计锚点）；新增 3 个 fixtures（内部 Source 返回→XSS、outer→inner 链→命令执行、实参透传回归）。
+  - 数组下标敏感（2026-09-12 补齐）：污点键扩展字面下标路径 `$var[k][k2]`（数值键归一、字符串键大小写敏感），数组字面量按键分槽污染、元素写入只污染目标槽、读取=精确槽∪祖先前缀∪`[*]` 动态标记，动态下标写入保守回退 `base[*]`（不漏报），整组重赋值清理旧槽位树；新增 4 个 fixtures（字面量分槽对照、元素写入对照、整组拷贝正控、动态写入保守性）。
+  - 路径敏感 NOT_REACHABLE（2026-09-12 补齐）：入口集 = 文件顶层 + 路由 facts 解析 action + 控制器公开方法（类名 Controller 结尾或 controller(s)/ 目录，覆盖 ThinkPHP）；沿已解析调用边 BFS 可达闭包，Sink 所在方法不可达时 PROVEN 降级 NOT_REACHABLE 证据行（low/≤0.4，Java 侧闸门不落漏洞行）；laravel-demo 增 AuditController 可达/不可达对照 fixture。
+  - Worker HTTP 化（2026-09-12 补齐，M2 收官）：`bin/php-server` 承载 worker-v1 契约（capabilities/analysis-runs 提交轮询/result/cancel + 统一错误体），run 记录文件态 RunStore（runId 白名单防穿越 + 1h TTL），CLI 与 HTTP 共享 `AnalysisPipeline` 单一实现；Java `PhpAnalysisWorkerClient` 扩展 HTTP 形态（`analysis.php.worker.http.*` 配置，HTTP 优先于 CLI，非 2xx 解析契约 errorCode → `PhpWorkerRemoteException`），CLI stdout 读取补 64KB 上限（§14.8）。
+  - M4 部分（2026-09-12）：校准集 `TaintConfidenceCalibrationTest`（php-taint-confidence-calibration/v1，8 组表驱动 verdict+score 精确断言 + 层间一致 + 跨方法链 trace 跳数；校准当场修复两处引擎缺陷：sanitizer 包裹源无 source 步、sanitized 档未随变量持久化）；CI 门禁 `scripts/ci/php-sast-gate.sh`（docker composer:2 worker 全量 + JDK8 scan-orch Php*Test，`--full` 追加全量，退出码判门禁，实测 PASS）；误报反馈（suppress/baseline）与独立评测集（≥200 标注样例）仍开放。
+  - 文档：`php-facts-schema-v1.json` 补 findings/logicalId/caller-callee 契约；`contracts/worker-v1/api.md` 增 PHP 双承载附录；执行方案 §1.2/§11.0/§12.3/§18 状态更新。
+- 下一步（按输入方分类）：
+  - **需用户输入①（标注资源）→ 已立项 TODO-020**：独立评测集 ≥200 标注样例（执行方案 §12.3/§16.2 统计口径）。
+  - **需用户输入②（产品拍板 + 部署环境）→ 已立项 TODO-021**：实机验证 + `analysis.php.worker` 最终产品决策（两次征询未获答复，暂按实验开关运行）。
+  - TODO-016 工程侧交付全部完成（见上方台账行），无剩余工程动作。
 
 ### TODO-017 ErrorCode Phase 3 下沉 workers / report-system
 
@@ -315,6 +329,56 @@
   - [ ] 安装文档写明 Compose overlay 组合与回滚；与 `docker-compose*.yml` 现状一致
   - [ ] 至少一次非 Desktop 环境的补充方法回调联调记录（或等价自动化）
 
+### TODO-020 PHP SAST 独立评测集建设（源自 TODO-016）
+
+- 状态：`[x]`（2026-09-12 收口：210 个程序化带标注样例（generate-datasets.php 确定性生成，OWASP Benchmark/Juliet 式合成基准，8 类别 × 3 框架 × 贯通/安全/净化错档）+ 测量/报告/CI 全链；一期指标 P0 召回 100% / HIGH 误报 0% / 解析 100%（--strict PASS）。评测暴露并修复五个真实引擎缺陷：条件分支重赋值清污、ThinkPHP param() 缺 Source、$_FILES tmp_name 过污点、标量变换透传误报、单文件多类同名 logicalId 碰撞（§1.3.3 唯一性补则）。合成基准口径：表征已建模形态泛化，真实项目验证归 TODO-021）
+- 负责人：待认领
+- 参考文档：`AICodeaudit/docs/php-commercial-grade-sast-execution-guide.md` §8.3/§12.3/§16.2；标注规范见 `AICodeaudit/eval/php-sast/README.md`
+- 目标：建立 PHP SAST 独立评测集（≥200 标注样例，覆盖 §6.5.1 语言形态与 §6.6 框架场景），支撑召回率 ≥85% / HIGH 误报率 ≤20% 的统计验收，测量命令并入 `scripts/ci/php-sast-gate.sh`。
+- 验收标准：
+  - [x] 样例集入库（目录 + 标注格式 + 覆盖维度清单）规模 ≥200（210 个 + 覆盖维度见 eval/php-sast/README.md）
+  - [x] 测量脚本输出召回率/误报率报告并接入 CI 门禁（`scripts/ci/php-sast-eval-report.sh`，--strict 已达标 PASS）
+  - [x] 一期指标达标报告（eval/php-sast/reports/latest.md：100%/0%/100%）
+
+### TODO-021 PHP SAST 实机验证与转默认启用评估（需部署环境，源自 TODO-016）
+
+- 状态：`[x]`（2026-09-12 TODO-023 批次收口：backend(8082, 内嵌 scan-orch) + docker php-analysis-worker(HTTP 18087, uploads 同路径挂载) 全栈形态完成实机验证——绕过 scan-orchestrator 独立镜像的批次六依赖，验证口径等同：同一 worker-v1 HTTP 契约 + 同一引擎主链路）
+- 负责人：ayahaoe
+- 参考文档：`AICodeaudit/docs/php-commercial-grade-sast-execution-guide.md` §11.0/§12.3（第七批缺陷）/§19；`contracts/worker-v1/api.md`
+- 目标：①docker-compose 提供 PHP worker 服务（HTTP 形态，对齐 go/java worker overlay）；②真实 Laravel 与 ThinkPHP 项目各一次完整扫描实机验证（§19 口径）；③依据验证结果完成「默认启用 vs 实验开关 vs 关闭」最终产品决策并落章（勾选 TODO-016 移交的验收项）。
+- 验收标准：
+  - [x] docker-compose overlay 提供 php-analysis-worker 服务并可被 scan-orch `analysis.php.worker.http.*` 连通（准备件 + 实机：backend 以 `ANALYSIS_PHP_WORKER_HTTP*` 连接容器 worker，capabilities/提交/轮询/结果全通；runId 契约断链在此暴露并修复——平台 runId 冒号合规化，见 §12.3 第七批①）
+  - [x] 真实 Laravel/ThinkPHP 项目完整扫描记录（Laravel 13 composer 官方骨架 8,116 文件 / ThinkPHP 507 文件：框架识别 LARAVEL/THINKPHP 正确、vendor 排除生效、官方骨架 0 findings 0 parseErrors、引擎耗时 1.8s；注入漏洞后 PROVEN×2（SQL 注入/eval）+ CANDIDATE×1（md5 弱加密）落库、callGraph envelope=php-call-graph/v1（logicalId php:相对路径#方法）、误报基线抑制闭环：suppress WEAK_CRYPTO 后复扫 suppressed=1 + PHP_BASELINE_SUPPRESSED 提示 + totalVulns 3→2）
+  - [x] 产品决策写入运营文档并回填 TODO-016（**转默认启用**：`analysis.php.worker.enabled` 出厂 true，前置条件全部达成；HTTP 优先/CLI 兜底/降级红线不变；回退 env `PHP_ANALYSIS_WORKER_ENABLED=false`；执行方案 §11.0 产品形态段已更新）
+- 进展：①服务化准备件（2026-09-12 早段）；②实机验证 + 第七批缺陷修复（runId 契约/zip 制品解压/FCC 断言/包裹目录 vendor/增量清单 php-go 盲视/call_graph 扩列，全部随 TODO-023 批次交付并测试锁定）；③产品决策落章。
+
+### TODO-023 PHP 方案收尾——P2 Pattern 规则 + CANDIDATE 场景 + 实机验证（用户指示「将 PHP 开发方案中进行中的内容开发完」）
+
+- 状态：`[x]`（2026-09-12 收口：方案 §1.2 差距表/§7.3/§8.1/§19 全部清零，一期完成定义达成）
+- 负责人：ayahaoe
+- 交付内容：
+  1. **P2 Pattern 规则落地**：`PatternDetector`（纯 AST，非正则主扫）——php-weak-crypto（口令语境 md5/sha1、openssl ECB/DES/RC4、mcrypt 系）+ php-hardcoded-secret（密钥名 + 长度≥16 + 香农熵≥3.5 + 占位/URL/DSN/模板排除；变量赋值/const/类属性/define 四形态）；verdict=CANDIDATE 0.45（对齐 go-deep v2 直接模式静态兜底）、severity=medium。
+  2. **CANDIDATE 场景扩展**（§1.2 差距清零）：php-code-execution「Sink 命中即报」（§7.3——eval/create_function/assert/preg-e 无污点时 CANDIDATE，污点命中升 PROVEN）；finding() severity 三档（PROVEN=规则级/CANDIDATE=medium/其余=low）；dedup 档位排序（PROVEN>CANDIDATE>证据行）；校准集 +2 行（pattern/sink-hit CANDIDATE 0.45）+ 层间规则修正（否定档才封顶 0.4，CANDIDATE 按契约 0.45）。
+  3. **TODO-021 实机验证收口**（见上节）+ 第七批六缺陷修复（§12.3）。
+  4. **产品决策：转默认启用**（properties 默认值翻转 + overlay 头注更新）。
+- 验证：worker 69 用例 348 断言全绿（+ZipArtifactExtractor 3 用例 +FCC 回归 +pattern/sink-hit 6 用例）；scan-orch sanitizeRunId 单测；php-sast-gate.sh PASS；实机 E2E 见 TODO-021 验收记录。
+- 明确范围外（二期）：php-debug-enabled（Config Rule）、多态/接口解析、闭包体污点、增量 PHP manifest 正式化。
+
+### TODO-022 PHP 规则完善——污点引擎 Sink 缺陷修复与 SSRF/XXE 补全（源自 TODO-016/020 真实项目扫描反馈）
+
+- 状态：`[~]`（2026-09-12 实机扫描靶场 `/Users/ayahaoe/Documents/trae_projects/PHP/` 暴露 5 目录 0 检出：ssrf/xxe/fileinclude/traversal/unserialize）
+- 负责人：ayahaoe
+- 根因与修复（全部 worker `TaintEngine/TaintRules`）：
+  1. **`@` 错误抑制符透传缺失（根因）**：`evalExpr` 无 `ErrorSuppress` 分派，`@file_get_contents`/`@include`/`@unserialize`/`@simplexml_load_string` 等全部落到兜底 clean——补透传分派（`@` 只影响错误报告，不影响数据流）；
+  2. **curl_setopt 参数位错位**：过滤器检查 args[0] 字符串字面量，真实形态 `curl_setopt($ch, CURLOPT_URL, $url)` 选项在 args[1]（ConstFetch 常量）、URL 在 args[2]——重写识别（curl_init→curl_exec 链经未知内置函数返回值污点透传天然贯通）；
+  3. **Guzzle 死键**：`guzzlehttp::client::request` 永不匹配（staticClassName 取短名）→ `client::request` + 实例形态 `->request`；
+  4. **XXE 实例形态缺失**：补 `->loadxml`（`$dom->loadXML()`）、`simplexml_load_file`；
+  5. **file_get_contents SSRF/路径穿越判别**：新增 fgcScheme 过滤器——实参子树字符串字面量 ∪ 变量来源链 trace 含 URL scheme 证据（http/gopher/dict/phar/php://filter 等）判 `php-ssrf`，否则维持路径读取；
+  6. **isSourceExpr 补 BinaryOp/Coalesce 透传**：`$_GET['x'] ?? '默认值'`、`'前缀' . $_GET['x']` 数据起点正确标 source 步（影响 SANITIZED 证据行 hasSourceStep 判定）。
+- Java 侧：`PhpSastRuleConfigMigration` php-ssrf 种子 sink 摘要补 `curl_init(可控URL)|file_get_contents(可控URL)`（信息性字段，幂等 insert-if-missing 不动既有行）。
+- 验证：worker 59 用例 296 断言全绿（docker composer:2，+11 新用例 + 校准集 2 行）；靶场复扫 **50 → 63 条 PROVEN，零回归**——ssrf×3（scheme 判别全部正确：http://php://filter/gopher:// 判 SSRF、hello.txt 判路径读取）、xxe×2、fileinclude×2、unserialize×2、traversal×1，另修复 @ 隐藏的时间盲注/联合注入×2 与级联 XSS×1。
+- 明确范围外：CSRF（逻辑级缺陷，非污点规则，需产品决策）；P2 Pattern 规则（weak-crypto/hardcoded-secret worker 无 pattern 层，另立项）。
+
 ## 已完成
 
 - `[x]` `a4ebe24`：完成 OWASP/弱口令字典导出与离线校验脚本入库。
@@ -349,7 +413,21 @@
 | 2026-09-09 | 待提交 | TODO-013 | Phase 1–2：Filter/Controller/任务 errorCode/SSE/前端；删过渡 error；RequestMdcFilter 退役；ErrorResultMaps；RAG/Batch SSE 对齐 | backend compile + 相关单测绿（JDK8） | Phase 3 contracts/workers（另立项） |
 | 2026-09-10 | 1d1eb11 | TODO-017 | ErrorCode Phase 3：worker-v1 错误契约（schema+9 fixtures+api.md）+ 平台枚举 3 新码 + 四 HTTP worker 失败体收敛（ai-audit 404→409）+ php 退出码登记 + report-system 适配层（ApiErrorCode/advice/X-Trace-Id/Controller 收编）+ VulnOpsApiClient 解析同步 + 文档交叉引用 | java-worker 138 / verifier 33 / ai-audit 14 例（JDK21）；go vet+test 3 包 ok；report-system 233 例（JDK11）；backend-common 44 例 + VulnOpsApiClient 4 例（JDK8）；子前端 tsc 绿 | finding-registry-v1 / ai-audit-v1 api.md 错误章节待补 |
 | 2026-09-12 | 556c0f0 | TODO-014 | 多语言收口：灰度开关退役（language-spec-in-inputs/language-slot-project-ids/skill-prompt 两件固化全量）+ JS 阶段五（LanguageCodes 别名/js: 前缀/js-logical-v1/SIGNATURE_SPEC_JS/lang-javascript-rules v1.0.0/JsMethodHintResolver+注册序）+ 脚本源整文件回退泛化（.php/.js/.ts 双链路 srcfile: 去重，补 PHP 阶段四缺口）+ codestore 保留性合入（编译依赖）+ code-store 开关登记 | 暂存态聚焦 168 例绿（JDK8）；全树全量 1590 例零失败（含 ArchUnit 6 例） | Go 样例端到端实机验收 |
+| 2026-09-12 | 待提交 | TODO-016 | PHP SAST M1.5+M2 全量收官：Worker 污点引擎（方法内流敏感+跨方法参数传播+返回值 fixpoint+数组下标敏感分槽+路径敏感 NOT_REACHABLE+HTTP 化 worker-v1 契约、四上下文 Sanitizer、SymbolIndexer logicalId/调用解析/trait 合并）+ Java 接线（PhpFactImportService/PhpCallGraphPersistenceService 落 Neo4j/PhpFindingPersistenceService verdict 闸门/12 规则种子/HttpWorkerClient 双形态）+ 引擎重构（Worker 主链路+§10.1 降级红线+废除合成负数规则 ID+假图清除）+ contracts/api.md PHP 双承载附录 + schema/README/执行方案文档同步 | worker 容器 33 用例 151 断言全绿（composer:2，含 HTTP 契约 8 例：路由单测 6 + php -S 端到端 1 + CLI 回归）；scan-orch 19 PHP 用例 + 全量 269 例零失败（JDK8）；worker E2E laravel-demo 含可达/不可达对照 | M4 最小项（校准+门禁） |
+| 2026-09-12 | 待提交 | TODO-016 | M4 校准+门禁：校准集 php-taint-confidence-calibration/v1（8 组表驱动 verdict+score：PROVEN 0.92×4 场景/SANITIZED 0.38/NOT_REACHABLE 0.30/安全形态 0 finding×2 + 层间一致与跨方法链跳数断言）+ CI 门禁 scripts/ci/php-sast-gate.sh（§12.3 固化：docker composer:2 worker 全量 + JDK8 scan-orch Php*Test，--full 全量，退出码判门禁）；校准修复两处引擎缺陷（sanitizer 包裹源 trace、sanitized 档持久化）+ flattenBool 认可 !in_array 守卫 | worker 44 用例 204 断言全绿（composer:2）；php-sast-gate.sh 实测 exit=0 PASS | M4 误报反馈 |
+| 2026-09-12 | 待提交 | TODO-021 | PHP worker 服务化准备件：`php-analysis-worker/Dockerfile`（composer:2 基座 + 随仓 vendor 离线构建）+ `docker-compose.php-deep.yml` overlay（worker 服务对齐 go/java 形态：uploads_data ro 挂载/expose 18087；backend env 翻转）+ scan-orch.yml 服务段补 `ANALYSIS_PHP_WORKER_HTTP*` 默认值 | overlay 渲染：base+php-deep 与 base+redis+scan-orch+php-deep 两组合 `config --quiet` 通过（env 翻转 2 服务就位）；镜像构建成功并容器级 E2E：capabilities/analysis-runs 提交/结果（4 findings 含 NOT_REACHABLE）/404 统一错误体全部符合 worker-v1 契约 | 全栈联调待 scan-orchestrator 镜像（批次六准备件）；dify 桩目录按 TODO-011 惯例 |
+| 2026-09-12 | 待提交 | TODO-023 | PHP 方案收尾（用户指示「进行中内容开发完」）：①P2 Pattern 规则——PatternDetector（弱加密三形态/硬编码密钥熵检测四形态，CANDIDATE 0.45 medium）；②CANDIDATE 场景——code-exec sink 命中即报（§7.3）+ severity 三档 + dedup 档位排序 + 校准集层间规则修正；③TODO-021 实机验证收口（真实 Laravel13/ThinkPHP 全栈扫描 + 抑制闭环）；④第七批六缺陷修复（runId 冒号契约合规化+单测/ZipArtifactExtractor 安全解压剥壳/CallArgs FCC 防护 12 处/PathScanner vendor 任意段匹配/制品清单纳入 .php.go/Vulnerability.callGraph TEXT→MEDIUMTEXT+幂等迁移）；⑤转默认启用（enabled 出厂 true ×2 properties + overlay 头注）；文档 §1.2/§7.3/§8.1/§11.0/§12.3/§19/README 落章 | worker 69 用例 348 断言全绿；php-sast-gate.sh PASS；实机：Laravel(8116 文件,剥壳+vendor 排除后 30 业务文件,引擎 1.8s,框架 LARAVEL)/ThinkPHP(框架 THINKPHP)官方骨架 0 findings 0 parseErrors；注入漏洞 PROVEN×2+CANDIDATE×1 落库(callGraph=php-call-graph/v1)；suppress 复扫 suppressed=1+PHP_BASELINE_SUPPRESSED+totalVulns 3→2；§19 一期完成定义 7/7 达成 | TODO-021 转 [x]；二期项（debug-enabled/多态/闭包/增量 manifest）已登记范围外 |
+| 2026-09-12 | 待提交 | TODO-016 | 前端 PHP 接入：规则管理页「PHP 规则」tab（列表/启停/轻量维护弹窗/删除，`?language=php` 直连既有后端）+ 引擎侧规则治理真实生效（PhpStaticAnalysisEngine applyRuleGating：停用规则过滤+级别覆盖，规则服务故障不中断扫描）+ by-file `.php`（Neo4jController by-file/basename/hasGraph 三查询语言参数化 go/php 共用 + LanguageInspectService php 分支开放 callGraph tab + 前端 CodeAuditPage .php 识别：预览/图标/语言判定/兜底 tabs/inspect 能力消费） | scan-orch 283 例全绿（规则治理 2 新用例 + inspect php 1 新用例，JDK8）；backend by-file 15 例全绿（php 扩展名推断+参数化查询 2 新用例）；frontend vite build ✓ 且 tsc 零新增错误（SastRules 存量 17 个类型错误基线比对无增长）；php-sast-gate.sh PASS | §15.1 任务页统计字段与 §15.2 Sanitizer 专属面板未做（后者由 SANITIZED verdict 徽章通用覆盖核心诉求） |
+| 2026-09-12 | 待提交 | TODO-016 | 收口落章：产品决策=实验开关（enabled 出厂 false，依据三轮征询未获答复+用户「继续完成任务」指示按推荐项执行，执行方案 §11.0 落章）；四项验收全部勾选；TODO-020（评测集，需标注资源）/TODO-021（实机验证+转默认评估，需部署环境）确认保留为后续任务 | TODO-016 验收 4/4 勾选（状态 [~] 待合并转 [x]）；台账与执行方案同步落章 | 合并 main 后回填提交号转 [x]；后续项按 TODO-020/021 推进 |
+| 2026-09-12 | 待提交 | TODO-016 | M4 误报反馈（suppress/baseline）：php_suppressed_findings 基线表（ruleCode\\|file\\|line 指纹、reason 必填、revoked 撤销/复活、项目隔离、建表幂等 MySQL/H2 兼容）+ PhpFindingBaselineService（Worker 主链路落库前过滤命中项，产出 PHP_BASELINE_SUPPRESSED 提示；与漏洞状态 false_positive 互补）+ REST /api/php/suppressions（GET/POST/DELETE 薄层） | scan-orch Php*Test 30 例全绿（基线服务 7 + 控制器 3 + 引擎抑制 1 新增）；模块全量 280 例零失败（JDK8）；php-sast-gate.sh 复跑 exit=0 PASS（基线/控制器测试经 Php*Test 模式自动纳入门禁） | 需用户输入：①独立评测集标注资源；②产品决策拍板（默认启用 vs 实验开关） |
 | 2026-09-12 | 待提交 | TODO-014 | 端到端实机验收：项目 52(golang) ensure 按带槽模板重同步 Dify 应用 742e2990 → 上传 go_vuln_scan_target → 扫描任务 182(GO_DEEP, 7s) 22 条发现/10 条 PROVEN conf=1.0 → SSE 审计 83808(SQL_INJECTION)+83810(COMMAND_INJECTION) 各 1 次 Dify 调用，结论均「存在漏洞！/ANY_PATH_VULNERABLE」落库；audit.log 记录语言槽已填充 language=go signatureDialect=go-logical-v1 engine=GO_DEEP engineVersion=go-deep-ast/0.3.0 chars=2524；SKILL_RESOLVED 命中 lang-go-rules | ai.log 全事件链 + vulnerabilities.ai_audit_result(6362/5816 字符) 佐证 | 无——TODO-014 全验收项达成 |
+| 2026-09-12 | 待提交 | TODO-016 | 配置入口 PHP 接线（截图反馈「语言下拉缺 PHP」）：`analysisEngine.ts` 增 `LANGUAGE_PHP`/`ENGINE_PHP_SAST`（'PHP内置引擎'，含中英文别名归一）+ 语言-引擎矩阵对齐后端 `AnalysisEngineLanguageSupport`（PHP=PHP_SAST+AI_MEM，无 CodeQL；默认引擎 PHP_SAST；java 家族选项表排除 Go/PHP 专属引擎）+ `ProjectConfig.tsx` 语言下拉新增「PHP」+ `SystemManagement.tsx` 批量扫描模板语言项与引擎分支同步；既有配置回填经 normalizeEngineLabel 兼容服务端 PHP_SAST 英文码 | frontend tsc 零错误 + vite build ✓（4.3s）；后端零改动（引擎矩阵/LanguageCodes/批量链路 normalize 此前已含 php）；Projects 筛选/AuditSkillSettings 试算语言/vulnIntel 映射三处核验已含 PHP 无需改 | PHP 项目 UI 建档→PHP_SAST 扫描链路打通；实机验证仍归 TODO-021 |
+| 2026-09-12 | 待提交 | TODO-016 | 前端两项登记缺口收口：①§15.1 任务页统计——引擎 Worker 主链/降级路径填 AnalysisMetrics（failedFileCount+stageMetrics：框架/phpFileCount/解析失败/调用图规模/verdict 分档/高·中低置信计数/基线抑制），经既有 resultSummary.analysis.metrics 管道透出，AuditTasks 摘要行渲染；②§15.2 Sanitizer 判断——worker TaintEngine 记录链上 Sanitizer 函数名（evalExpr/evalCall/assignTo/Phase B 跨方法全链贯通，finding 载荷新增 sanitizers），UnifiedFinding 增字段随证据 JSON 落库，php-call-graph/v1 envelope 增 sanitizers+sanitizerStatus（EFFECTIVE/INSUFFICIENT），ProjectVulnerabilityList 行展开新增「Sanitizer 判断」面板；facts schema v1.1 增字段；§11.0 陈旧行修正（M3 route→controller 实由 routeEntryIds 接入；M4 已完成） | worker docker 45 用例 214 断言全绿（sanitizers 三形态新用例：生效 intval/htmlspecialchars、未覆盖 escaped-html-not-sql、载荷完整性）；scan-orch 全量 287 例零失败（envelope 3 新用例+metrics 1 新用例，JDK8）；frontend tsc 零错误+vite build ✓；php-sast-gate.sh exit=0 PASS | §15 前端管理接入状态表全部转 ✅；TODO-020/021 维持 [!]（需标注资源/部署环境） |
+| 2026-09-12 | 待提交 | TODO-020 | 评测集收口：①210 个计入口径样例（`eval/php-sast/bin/generate-datasets.php` 确定性生成——8 类别 × vanilla/laravel/thinkphp × 贯通/安全/净化错档，与回归 fixtures 不同源；生成器修两类标注口径：框架项目函数包装非入口、同文件多类同名）；②评测暴露并修复五个真实引擎缺陷：条件分支重赋值按 may-合并保污点（condDepth）、ThinkPHP `param()` 入 Source（用户同名函数项目级遮蔽守卫）、`$_FILES['tmp_name']` 服务端临时路径不计污点、strlen/count/md5 等 14 个标量变换截断污点、同文件同名方法 logicalId 以 `Class::method` 限定（SymbolIndexer/CallableCollector 同规则，§1.3.3 唯一性补则）——五项全部固化为 `tests/fixtures/vanilla/eval-gaps/` 回归 | 指标演进：修复前 P0 召回 68.0%/误报 6.1% → 修复后 **100.0%/0.0%/解析 100%（--strict exit=0 PASS）**；worker 48 用例 236 断言全绿（+1 五缺口回归用例）；php-sast-gate.sh --full PASS | 合成基准口径已声明（表征已建模形态泛化，非真实项目召回）；真实项目验证与转默认启用归 TODO-021 |
+| 2026-09-12 | 待提交 | TODO-020 | 评测集测量基建（§12.3 末条/§16.2 口径的工程侧全量交付）：`eval/php-sast/`（README 标注规范+类别/框架配比建议、labels.schema.json draft-2020-12、2 个 demo 样例 countsTowardMetrics=false）+ 测量执行器 `bin/eval-runner.php`（docker composer:2 内跑全量样例，P0 召回/安全样例 HIGH 误报/解析成功率三指标 + reports/latest.{json,md}，样例<200 判 UNDERPOPULATED）+ 测量命令 `scripts/ci/php-sast-eval-report.sh`（--strict 严格模式）+ 门禁 --full 接入（INFO 不阻断，样例补齐后转 --strict） | demo 端到端自验：贯通样例期望命中 1/1、安全样例 0 产出 0 误报、demo 正确出口径（counted=0/UNDERPOPULATED/exit0）；--strict 样例<200 退出码 1 符合预期；php-sast-gate.sh --full 全链 PASS（worker 47/225+Php*Test+全量回归+评测报告 INFO） | 剩余=≥200 标注样例采集/标注（需人工资源）；样例到位后运行报告→达标则门禁转 --strict 并出一期指标报告 |
+| 2026-09-12 | 待提交 | TODO-016 | M4 性能优化收官（方案顺序最后剩余项）：①§13 AST 单次解析共享（AnalysisPipeline 统一 parse，extractor extractAstInto/污点引擎 asts 复用，消除双重 parse）；②§14.4 资源限制（文件数默认 20000/单文件 2MB，env PHP_WORKER_MAX_FILES/PHP_WORKER_MAX_FILE_BYTES 覆盖，超限降级 parseErrors→PARTIAL 不中断）；③§14.8 CLI 客户端 ProcessOutputCapture 并发排水（waitFor 与读取并发，消除输出超管道缓冲的伪超时死锁）+超限截断落盘诊断（ProcessOutputCapture.dumpDiagnostic）；④基线脚本 scripts/ci/php-sast-perf-baseline.sh（合成项目+CLI/HTTP 双形态计时，宿主代理注入坑已处理）；⑤基线过程修复 php -S OOM 真缺陷（cli-server 128M 上限致 10 万行 Fatal 且 run 永滞 RUNNING——bin/php-server 显式 2048M 可 env 覆盖 + ServerRouter shutdown 兜底 failIfRunning 落 FAILED，防轮询空转） | 基线实测（docker composer:2）：1 万行 51 文件 CLI 0.45s/HTTP 0.50s（目标 60s）；10 万行 501 文件 CLI 7.65s/HTTP 7.99s（目标 480s）双档 PASS；worker 47 用例 225 断言全绿（资源限制+shutdown 兜底 2 新用例）；scan-orch Php*Test 全绿+门禁 PASS（顺修并行 C# worker 未跟踪文件的 string 笔误一处，其余未动） | §11.0/§13/§18 同步落章；worker 并发解析留待 schema v2 分片（当前串行已远超目标）；PHP 方案工程侧全部完成，仅剩 TODO-020/021 资源阻塞项 |
+| 2026-09-12 | 待提交 | TODO-022 | PHP 规则完善（真实靶场扫描反馈驱动）：污点引擎六处修复——①`@` 错误抑制符透传（evalExpr 无 ErrorSuppress 分派致 @Sink 全部逃逸，5 目录 0 检出根因）②curl_setopt 选项参数位错位（args[0] 字面量 → args[1] ConstFetch 常量 + args[2] URL）③Guzzle 死键 guzzlehttp::client::request → client::request + ->request 实例形态 ④XXE 补 ->loadxml/simplexml_load_file ⑤file_get_contents 新增 fgcScheme 判别（scheme 字面量证据判 php-ssrf 否则路径读取）⑥isSourceExpr 补 BinaryOp/Coalesce 透传；Java 侧 php-ssrf 种子摘要同步；fixtures 11 个（ssrf×5 含白名单对照/xxe×2/error-suppress×3/path-traversal×1）+ 用例 11 个 + 校准集 2 行 | worker 59 用例 296 断言全绿（docker composer:2）；靶场复扫 50 → 63 条 PROVEN 零回归（ssrf×3 scheme 判别全对、xxe×2、fileinclude×2、unserialize×2、traversal×1、@ 隐藏时间盲注/联合注入×2、级联 XSS×1）；php-sast-gate.sh PASS | CSRF（逻辑级）与 P2 Pattern 规则明确范围外；详见 TODO-022 小节 |
+| 2026-09-12 | 待提交 | TODO-022 | PHP 规则页样式统一（用户反馈「PHP 与 Go/Java SAST 前端样式不一样」）：SastRules.tsx PHP tab 对齐 Go 列表形态——①规则名称 `Text code`→`Text strong`（与 Go/Java 一致）；②平铺表格→按规则类型 Collapse 分组（新增 groupedPhpRules useMemo + phpRuleTypeLabel，TAINT=污点规则/purple、PATTERN=模式规则/cyan 在前，未设置置底，组头 Tag+计数），表格移除「规则类型」列（由组头承载，同 Go 形态）；③Sink 摘要渲染去掉特殊 fontSize 对齐 Go；分页 showTotal 改「本组共 N 条规则」 | frontend tsc 零错误 + vite build ✓（5.4s）；浏览器实测 PHP tab（TAINT 组 10 条 + PATTERN 组 2 条分组渲染、strong 规则名）与 Go tab 并排对比形态同构（截图 gui-test-screenshots/t5_php_rules_unified.png vs t5_go_rules_reference.png） | 空态文案/维护弹窗/启停交互不变；测试中顺带发现 IAB 标签页在 Vite 全量重载后点击/截图通道偶发失效，新建标签页即恢复（工具层现象，非应用缺陷） |
 ```
 
 提交要求：

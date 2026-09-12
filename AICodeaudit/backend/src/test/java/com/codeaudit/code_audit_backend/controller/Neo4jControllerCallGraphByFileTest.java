@@ -53,7 +53,39 @@ class Neo4jControllerCallGraphByFileTest {
         assertEquals("go", Neo4jController.resolveCallGraphLanguage("GO", "x/y/repo.go"));
         assertEquals("java", Neo4jController.resolveCallGraphLanguage(null, "a/b/C.class"));
         assertEquals("java", Neo4jController.resolveCallGraphLanguage(null, "a/b/C.java"));
+        assertEquals("php", Neo4jController.resolveCallGraphLanguage(null, "app/Http/Controllers/UserController.php"));
+        assertEquals("php", Neo4jController.resolveCallGraphLanguage("PHP", "app/Http/Controllers/UserController.php"));
         assertEquals("unknown", Neo4jController.resolveCallGraphLanguage(null, "a/b/pom.xml"));
+    }
+
+    @Test
+    void phpByFileRunsParameterizedLanguageQuery() {
+        // PHP by-file（M2 调用图落库）：走同一参数化 cypher，$language=php
+        when(neo4jService.executeQuery(contains("CALLS"), anyMap())).thenReturn(Collections.emptyList());
+        when(neo4jService.executeQuery(contains("ENDS WITH"), anyMap())).thenReturn(Collections.emptyList());
+        when(neo4jService.executeQuery(contains("count(m)"), anyMap())).thenReturn(Collections.emptyList());
+
+        ResponseEntity<?> response = controller.callGraphByFile(
+                34L, "app/Http/Controllers/UserController.php", null);
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<?, ?> body = (Map<?, ?>) response.getBody();
+        assertEquals("ok", body.get("status"));
+        Map<?, ?> meta = (Map<?, ?>) body.get("meta");
+        assertEquals("php", meta.get("language"));
+
+        ArgumentCaptor<String> cypherCaptor = ArgumentCaptor.forClass(String.class);
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        ArgumentCaptor<Map<String, Object>> paramsCaptor =
+                ArgumentCaptor.forClass((Class) Map.class);
+        verify(neo4jService, org.mockito.Mockito.atLeastOnce())
+                .executeQuery(cypherCaptor.capture(), paramsCaptor.capture());
+        String mainCypher = cypherCaptor.getAllValues().stream()
+                .filter(value -> value.contains("CALLS")).findFirst().orElse("");
+        assertTrue(mainCypher.contains("m.language = $language"), mainCypher);
+        int mainIndex = cypherCaptor.getAllValues().indexOf(mainCypher);
+        assertEquals("php", paramsCaptor.getAllValues().get(mainIndex).get("language"));
+        assertEquals(34L, paramsCaptor.getAllValues().get(mainIndex).get("projectId"));
     }
 
     @Test

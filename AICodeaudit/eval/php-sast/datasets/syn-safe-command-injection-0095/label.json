@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-command-injection-0095",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "safe",
+    "expectedFindings": []
+}

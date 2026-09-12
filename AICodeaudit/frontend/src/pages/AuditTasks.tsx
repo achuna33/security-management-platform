@@ -44,6 +44,18 @@ interface ResultSummary {
       failedFileCount?: number;
       failedRuleCount?: number;
       persistenceFailureCount?: number;
+      /** §15.1 语言级统计（PHP worker 填充；其它引擎可选） */
+      stageMetrics?: {
+        framework?: string;
+        phpFileCount?: number;
+        parseErrorCount?: number;
+        suppressedCount?: number;
+        highConfidenceCount?: number;
+        lowConfidenceCount?: number;
+        verdictProven?: number;
+        verdictSanitized?: number;
+        verdictNotReachable?: number;
+      };
     };
   };
   componentScan?: {
@@ -565,6 +577,24 @@ const AuditTasks: React.FC = () => {
                             {task.resultSummary.analysis.metrics.persistedFindingCount ?? 0} 条
                           </>
                         )}
+                        {(() => {
+                          // §15.1 语言级统计：框架/文件数/解析失败/置信分档（PHP worker 填充，其它引擎缺省不渲染）
+                          const stage = task.resultSummary?.analysis?.metrics?.stageMetrics;
+                          if (!stage) return null;
+                          const parts: string[] = [];
+                          if (stage.framework) parts.push(`框架 ${stage.framework}`);
+                          if (stage.phpFileCount != null) parts.push(`PHP 文件 ${stage.phpFileCount} 个`);
+                          if (stage.parseErrorCount != null && stage.parseErrorCount > 0) {
+                            parts.push(`解析失败 ${stage.parseErrorCount} 个`);
+                          }
+                          if (stage.suppressedCount != null && stage.suppressedCount > 0) {
+                            parts.push(`基线抑制 ${stage.suppressedCount} 条`);
+                          }
+                          if (stage.highConfidenceCount != null) {
+                            parts.push(`高置信 ${stage.highConfidenceCount} / 中低置信 ${stage.lowConfidenceCount ?? 0} 条`);
+                          }
+                          return parts.length > 0 ? <> · {parts.join(' · ')}</> : null;
+                        })()}
                         {task.resultSummary.componentScan?.totalComponents != null && (
                           <>
                             {' '}

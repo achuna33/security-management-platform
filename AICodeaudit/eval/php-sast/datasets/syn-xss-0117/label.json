@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-xss-0117",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "xss",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-xss-raw-output",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

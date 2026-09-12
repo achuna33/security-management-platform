@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-xss-0113",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "xss",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-xss-raw-output",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-mismatch-code-execution-0189",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "code-execution",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-code-execution",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

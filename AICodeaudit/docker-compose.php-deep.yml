@@ -1,0 +1,39 @@
+# PHP_SAST worker 服务叠加层（TODO-021 第一验收项：docker-compose 提供 php-analysis-worker 服务）
+#
+# 用法（与 java-deep overlay 同模式，叠加即开启、撤掉即回退）：
+#   docker compose -f docker-compose.yml -f docker-compose.php-deep.yml up -d
+#
+# 行为：
+#   analysis.php.worker.http.enabled=true + base-url=http://php-analysis-worker:18087
+#   → PHP_SAST 引擎优先走 worker-v1 HTTP 主链路（analysis-runs 提交/轮询 + facts envelope）；
+#   worker 不可用/失败时按 §10.1 降级链回落内置正则检测器并标注
+#   PHP_SAST_COMPAT_FALLBACK（hit=false、severity≤medium、degraded=regex）。
+#
+# 制品访问模型（对齐 go-analysis-worker）：worker 以只读方式挂载 uploads_data 卷，
+# artifactPath 必须位于该卷内（与解压制品同生命周期）。
+#
+# 状态备注：backend 为单体形态即可生效；scan-orchestrator 服务自身仍是准备件
+# （见 docker-compose.scan-orch.yml 头注，随拆分批次六交付），其 PHP worker env
+# 翻转已写入该文件服务段（本 overlay 不重复声明该服务，避免独立叠加时产生孤儿服务）。
+# 转默认启用：TODO-021 实机验证通过后已落章（analysis.php.worker.enabled 出厂 true）。
+services:
+  php-analysis-worker:
+    build:
+      context: ./php-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18087"
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: '1'
+
+  backend:
+    environment:
+      ANALYSIS_PHP_WORKER_HTTPENABLED: "true"
+      ANALYSIS_PHP_WORKER_HTTPBASEURL: http://php-analysis-worker:18087
+      ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR: "true"

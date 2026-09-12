@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-unsafe-file-upload-0197",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "safe",
+    "expectedFindings": []
+}

@@ -13,6 +13,7 @@ final class PathScanner
         'node_modules',
         'vendor',
         'storage/framework/cache',
+        'storage/framework/views',
         'storage/logs',
         'runtime/cache',
     ];
@@ -31,7 +32,16 @@ final class PathScanner
                         return true;
                     }
                     $relative = $this->relativePath($projectPath, $current->getPathname());
+                    $segments = explode('/', $relative);
                     foreach (self::SKIP_DIRS as $skip) {
+                        // 单段排除项（vendor 等）按任意路径段匹配：嵌套/子模块 vendor 同样排除
+                        //（真实项目联调暴露：顶层包裹目录使根级 vendor 匹配失效，8k vendor 文件全进扫描）
+                        if (!str_contains($skip, '/')) {
+                            if (in_array($skip, $segments, true)) {
+                                return false;
+                            }
+                            continue;
+                        }
                         if ($relative === $skip || str_starts_with($relative, $skip . '/')) {
                             return false;
                         }

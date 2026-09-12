@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-file-include-0149",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "safe",
+    "expectedFindings": []
+}

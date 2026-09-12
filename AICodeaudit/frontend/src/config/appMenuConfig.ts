@@ -74,7 +74,7 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     items: [
       { path: '/repositories', menuKey: 'repositories', label: '代码仓库', icon: 'CodeOutlined' },
       { path: '/relation-graph-query', menuKey: 'relation_graph_query', label: '关系图查询', icon: 'DatabaseOutlined' },
-      { path: '/sast-rules', menuKey: 'sast_rules', label: 'SAST规则配置', icon: 'SecurityScanOutlined' },
+      { path: '/sast-rules', menuKey: 'sast_rules', label: 'SAST规则中心', icon: 'SecurityScanOutlined' },
       { path: '/env-variables', menuKey: 'env_variables', label: '环境变量', icon: 'SettingOutlined' },
     ],
   },

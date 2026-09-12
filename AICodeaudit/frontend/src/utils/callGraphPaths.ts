@@ -141,3 +141,29 @@ export const extractCallGraphPaths = (callGraphJson?: string | null): CallGraphP
     return [];
   }
 };
+
+export type SanitizerInfo = {
+  /** 链上 Sanitizer 函数名列表 */
+  names: string[];
+  /** EFFECTIVE=该名单截断了污点（SANITIZED）；INSUFFICIENT=已遇到但未覆盖该 Sink 档 */
+  status: 'EFFECTIVE' | 'INSUFFICIENT';
+};
+
+/**
+ * §15.2 Sanitizer 判断：从 php-call-graph/v1 envelope 提取 sanitizers 名单与生效状态。
+ * 非 PHP 引擎或无名单时返回 null（调用方不渲染面板）。
+ */
+export const extractSanitizers = (callGraphJson?: string | null): SanitizerInfo | null => {
+  if (!callGraphJson) return null;
+  try {
+    const parsed = JSON.parse(callGraphJson) as CallGraphRecord;
+    const raw = parsed.sanitizers;
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+    const names = raw.map((item) => String(item)).filter(Boolean);
+    if (names.length === 0) return null;
+    const status = parsed.sanitizerStatus === 'EFFECTIVE' ? 'EFFECTIVE' : 'INSUFFICIENT';
+    return { names, status };
+  } catch {
+    return null;
+  }
+};

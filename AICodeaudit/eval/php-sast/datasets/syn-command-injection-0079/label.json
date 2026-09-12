@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-command-injection-0079",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "command-injection",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-command-injection",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

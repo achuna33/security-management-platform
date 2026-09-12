@@ -106,6 +106,7 @@ public class ArtifactManifestService {
                     continue;
                 }
                 if (!relative.endsWith(".java") && !relative.endsWith(".class")
+                        && !relative.endsWith(".php") && !relative.endsWith(".go")
                         && !ArtifactPathNormalizer.isDependencyManifest(relative)
                         && !ArtifactPathNormalizer.isCallGraphSemanticConfig(relative)) {
                     continue;

@@ -32,6 +32,7 @@ import {
   LANGUAGE_GO,
   LANGUAGE_JAVA_BYTECODE,
   LANGUAGE_JAVA_SOURCE,
+  LANGUAGE_PHP,
   getEnginesByLanguage,
   normalizeEngineForLanguage,
   normalizeEngineLabel,
@@ -209,6 +210,7 @@ const ProjectConfig: React.FC = () => {
     { value: LANGUAGE_JAVA_SOURCE, label: 'JAVA源码' },
     { value: LANGUAGE_JAVA_BYTECODE, label: 'JAVA字节码' },
     { value: LANGUAGE_GO, label: 'Go' },
+    { value: LANGUAGE_PHP, label: 'PHP' },
   ];
 
   const labelStyle: React.CSSProperties = {

@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-deserialization-0167",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "deserialization",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-unserialize-tainted",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

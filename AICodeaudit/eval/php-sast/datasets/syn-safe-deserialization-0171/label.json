@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-deserialization-0171",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "safe",
+    "expectedFindings": []
+}

@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-code-execution-0176",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "code-execution",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-code-execution",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

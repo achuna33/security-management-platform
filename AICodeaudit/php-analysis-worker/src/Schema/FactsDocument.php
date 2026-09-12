@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace AICodeaudit\PhpAnalysisWorker\Schema;
 
-final class FactsDocument
+use AICodeaudit\PhpAnalysisWorker\Symbol\FactsSymbolsAccess;
+
+final class FactsDocument implements FactsSymbolsAccess
 {
     /**
      * @param array<string, mixed> $project
@@ -21,6 +23,9 @@ final class FactsDocument
 
     /** @var list<array<string, mixed>> */
     private array $calls = [];
+
+    /** @var list<array<string, mixed>> */
+    private array $findings = [];
 
     /** @var list<array<string, mixed>> */
     private array $parseErrors = [];
@@ -49,6 +54,14 @@ final class FactsDocument
         $this->calls[] = $call;
     }
 
+    /**
+     * @param array<string, mixed> $finding
+     */
+    public function addFinding(array $finding): void
+    {
+        $this->findings[] = $finding;
+    }
+
     public function addParseError(string $file, string $message, int $line = 0): void
     {
         $this->parseErrors[] = [
@@ -56,6 +69,46 @@ final class FactsDocument
             'line' => $line,
             'message' => $message,
         ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function symbols(): array
+    {
+        return $this->symbols;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function calls(): array
+    {
+        return $this->calls;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function routes(): array
+    {
+        return $this->routes;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $symbols
+     */
+    public function replaceSymbols(array $symbols): void
+    {
+        $this->symbols = $symbols;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $calls
+     */
+    public function replaceCalls(array $calls): void
+    {
+        $this->calls = $calls;
     }
 
     /**
@@ -69,6 +122,7 @@ final class FactsDocument
             'symbols' => $this->symbols,
             'routes' => $this->routes,
             'calls' => $this->calls,
+            'findings' => $this->findings,
             'parseErrors' => $this->parseErrors,
         ];
     }

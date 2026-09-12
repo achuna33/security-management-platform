@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-code-execution-0184",
+    "countsTowardMetrics": true,
+    "framework": "vanilla",
+    "category": "code-execution",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-code-execution",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

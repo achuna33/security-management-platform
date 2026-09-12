@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-deserialization-0163",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "deserialization",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-unserialize-tainted",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

@@ -1,0 +1,13 @@
+{
+    "sampleId": "syn-code-execution-0181",
+    "countsTowardMetrics": true,
+    "framework": "laravel",
+    "category": "code-execution",
+    "expectedFindings": [
+        {
+            "ruleCode": "php-code-execution",
+            "minVerdict": "PROVEN",
+            "p0": true
+        }
+    ]
+}

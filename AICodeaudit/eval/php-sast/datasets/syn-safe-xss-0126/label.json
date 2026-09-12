@@ -1,0 +1,7 @@
+{
+    "sampleId": "syn-safe-xss-0126",
+    "countsTowardMetrics": true,
+    "framework": "thinkphp",
+    "category": "safe",
+    "expectedFindings": []
+}
