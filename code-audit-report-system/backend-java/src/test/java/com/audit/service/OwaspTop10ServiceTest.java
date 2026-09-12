@@ -48,7 +48,7 @@ class OwaspTop10ServiceTest {
         item.setDescription("描述");
         item.setRemediation("修复");
         item.setAttackExample("示例");
-        when(owaspTop10Repository.findAll()).thenReturn(List.of(item));
+        when(owaspTop10Repository.findAll()).thenReturn(Collections.singletonList(item));
 
         byte[] bytes = owaspTop10Service.exportXlsx();
 
@@ -79,7 +79,7 @@ class OwaspTop10ServiceTest {
         existing.setDescription("旧描述");
         existing.setRemediation("旧修复");
         existing.setAttackExample("旧示例");
-        when(owaspTop10Repository.findAll()).thenReturn(List.of(existing));
+        when(owaspTop10Repository.findAll()).thenReturn(Collections.singletonList(existing));
 
         byte[] xlsx = buildWorkbook(
                 new String[]{"注入类", "命令注入", "高", "新描述", "新修复", "新示例"},
