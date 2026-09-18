@@ -30,8 +30,18 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 class FileUploadControllerAstTest {
 
     @Test
+    void looksLikeArchiveEntryHintAcceptsPhpEvenWithoutSlash() throws Exception {
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        Method hint = FileUploadController.class.getDeclaredMethod("looksLikeArchiveEntryHint", String.class);
+        hint.setAccessible(true);
+        assertTrue((Boolean) hint.invoke(controller, "index.php"));
+        assertTrue((Boolean) hint.invoke(controller, "vul/sqli/sqli.php"));
+        assertFalse((Boolean) hint.invoke(controller, "Index"));
+    }
+
+    @Test
     void generateAstIncludesTypeInsnForNewObjectInClassBytecode() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         Method generateAst = FileUploadController.class
                 .getDeclaredMethod("generateAST", byte[].class, String.class);
         generateAst.setAccessible(true);
@@ -45,7 +55,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstIncludesTypeInsnForNewObject() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -67,7 +77,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstBindsSuperCallsToParentClass() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -94,7 +104,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstTreatsFieldReceiverCallAsInstanceInvocation() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -119,7 +129,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromWebInfClassesZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -148,7 +158,7 @@ class FileUploadControllerAstTest {
                 return "class CachedSource {}";
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.example.CachedSource";
@@ -168,7 +178,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromNestedWebInfLibJarInsideZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -212,7 +222,7 @@ class FileUploadControllerAstTest {
                 return dump;
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         String source = "package repo\n\nfunc Find(id string) {}\n";
@@ -242,7 +252,7 @@ class FileUploadControllerAstTest {
                 return dump;
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         Path zipPath = tempDir.resolve("broken.zip");
@@ -265,7 +275,7 @@ class FileUploadControllerAstTest {
                 throw new IllegalStateException("GO_DEEP Worker 未启用或 endpoint 为空");
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         Path zipPath = tempDir.resolve("worker-down.zip");
@@ -290,7 +300,7 @@ class FileUploadControllerAstTest {
                 return new com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse();
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         byte[] oversized = new byte[512 * 1024 + 1];
@@ -378,8 +388,55 @@ class FileUploadControllerAstTest {
         field.setAccessible(true);
         field.set(controller, uploadRoot.toString());
         // resolveUploadPath 经 ArtifactStore 物化桥解析(local=纯本地解析);单测注入本地实现
+        com.codeaudit.common.artifact.LocalArtifactStore store =
+                new com.codeaudit.common.artifact.LocalArtifactStore(uploadRoot);
         Field storeField = FileUploadController.class.getDeclaredField("artifactStore");
         storeField.setAccessible(true);
-        storeField.set(controller, new com.codeaudit.common.artifact.LocalArtifactStore(uploadRoot));
+        storeField.set(controller, store);
+        // resolveUploadPath 委托 healing 服务(规范根缺失时回源迁移);单测注入无回源候选实例
+        com.codeaudit.code_audit_backend.service.UploadPathHealingService healing =
+                new com.codeaudit.code_audit_backend.service.UploadPathHealingService(
+                        store, uploadRoot.toString(), "", emptyFileInfoService());
+        Field healingField = FileUploadController.class.getDeclaredField("uploadPathHealingService");
+        healingField.setAccessible(true);
+        healingField.set(controller, healing);
+    }
+
+    private static com.codeaudit.code_audit_backend.service.FileInfoService emptyFileInfoService() {
+        return new com.codeaudit.code_audit_backend.service.FileInfoService() {
+            @Override
+            public com.codeaudit.code_audit_backend.entity.FileInfo saveFileInfo(
+                    com.codeaudit.code_audit_backend.entity.FileInfo fileInfo) {
+                return fileInfo;
+            }
+
+            @Override
+            public java.util.Optional<com.codeaudit.code_audit_backend.entity.FileInfo> getFileInfoByUuid(String fileUuid) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public java.util.Optional<com.codeaudit.code_audit_backend.entity.FileInfo> getFileInfoByProjectId(Long projectId) {
+                return java.util.Optional.empty();
+            }
+
+            @Override
+            public java.util.List<com.codeaudit.code_audit_backend.entity.FileInfo> getFileInfosByProjectId(Long projectId) {
+                return java.util.Collections.emptyList();
+            }
+
+            @Override
+            public java.util.List<com.codeaudit.code_audit_backend.entity.FileInfo> getAllFileInfos() {
+                return java.util.Collections.emptyList();
+            }
+
+            @Override
+            public void deleteFileInfoByUuid(String fileUuid) {
+            }
+
+            @Override
+            public void deleteFileInfoByProjectId(Long projectId) {
+            }
+        };
     }
 }

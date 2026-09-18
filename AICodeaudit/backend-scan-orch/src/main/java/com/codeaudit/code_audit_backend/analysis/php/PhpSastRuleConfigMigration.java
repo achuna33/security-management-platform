@@ -23,8 +23,9 @@ import java.util.List;
  * 规则管理页启停/调级因此对 PHP 生效（docs/php-commercial-grade-sast-execution-guide.md §9.1/§10.1）。
  * 表结构沿用 sast_rules schema v2，不新增列。
  *
- * <p>rule_type 落漏洞类型码（与 worker findings 的 type 字段同源，如 SQL_INJECTION），
- * 并对早期只写引擎种类（TAINT/PATTERN）的存量行做幂等回填，使规则台账可按漏洞类型筛选归类。
+ * <p>rule_type 落漏洞类型码（与 Java SimpleAuditEngine 字典对齐，如 SQL_INJECTION /
+ * UNSAFE_DESERIALIZATION），并对早期只写引擎种类（TAINT/PATTERN）或 PHP 历史别名
+ * （PATH_TRAVERSAL_READ 等）的存量行做幂等回填，使规则台账可按漏洞类型筛选归类。
  */
 @Component
 @Slf4j
@@ -34,7 +35,8 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
      * 规则五元组：ruleName(=ruleCode) / severity / 引擎种类(TAINT|PATTERN) /
      * 漏洞类型码（与 worker TaintRules/TaintEngine findings 的 type 同源） / Sink 摘要（pattern 列非空约束）。
      */
-    static final List<String[]> PHP_RULES = Arrays.asList(
+    /** 规则五元组（三期 M-Q0 起对规则包导出开放只读访问）。 */
+    public static final List<String[]> PHP_RULES = Arrays.asList(
             new String[]{"php-sql-injection-raw-query", "high", "TAINT", "SQL_INJECTION",
                     "mysqli_query|PDO::query|PDO::exec|DB::select|DB::raw|whereRaw|selectRaw|Db::query|Db::execute"},
             new String[]{"php-command-injection", "critical", "TAINT", "COMMAND_INJECTION",
@@ -42,18 +44,20 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
             new String[]{"php-code-execution", "critical", "TAINT", "CODE_EXECUTION",
                     "eval|assert(字符串形态)|preg_replace /e|create_function(PHP<=7)"},
             new String[]{"php-file-inclusion", "high", "TAINT", "FILE_INCLUSION", "include|require 变量路径"},
-            new String[]{"php-unserialize-tainted", "critical", "TAINT", "DESERIALIZATION", "unserialize 参数可控"},
+            new String[]{"php-unserialize-tainted", "critical", "TAINT", "UNSAFE_DESERIALIZATION", "unserialize 参数可控"},
             new String[]{"php-xss-raw-output", "medium", "TAINT", "XSS",
                     "echo/print(限业务目录，排除 Blade 编译视图)|Blade {!! !!}"},
-            new String[]{"php-path-traversal-read", "high", "TAINT", "PATH_TRAVERSAL_READ",
+            new String[]{"php-path-traversal-read", "high", "TAINT", "PATH_TRAVERSAL",
                     "file_get_contents|fopen|readfile 变量路径"},
-            new String[]{"php-path-traversal-write", "high", "TAINT", "PATH_TRAVERSAL_WRITE",
+            new String[]{"php-path-traversal-write", "high", "TAINT", "ARBITRARY_FILE_WRITE",
                     "file_put_contents|unlink|move_uploaded_file 变量路径"},
             new String[]{"php-ssrf", "high", "TAINT", "SSRF",
                     "curl_exec|curl_setopt(CURLOPT_URL)|curl_init(可控URL)|fsockopen|Guzzle Client::request|file_get_contents(可控URL)"},
             new String[]{"php-xxe", "high", "TAINT", "XXE", "simplexml_load_string|DOMDocument::loadXML"},
             new String[]{"php-weak-crypto", "medium", "PATTERN", "INSECURE_ENCRYPTION", "md5/sha1 弱哈希|ECB 模式|硬编码密钥因子"},
-            new String[]{"php-hardcoded-secret", "medium", "PATTERN", "HARDCODED_CREDENTIALS", "硬编码密钥/凭证 + 熵检测"});
+            new String[]{"php-hardcoded-secret", "medium", "PATTERN", "HARDCODED_CREDENTIALS", "硬编码密钥/凭证 + 熵检测"},
+            new String[]{"php-debug-enabled", "medium", "PATTERN", "DEBUG_ENABLED",
+                    ".env APP_DEBUG=true（Laravel/ThinkPHP 生产泄露面）"});
 
     private final DataSource dataSource;
 
@@ -110,14 +114,22 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
     }
 
     /**
-     * 存量台账回填：早期种子把引擎种类（TAINT/PATTERN）写入 rule_type，
-     * 回填为漏洞类型码。幂等：值已是类型码的行不再匹配（rule_type IN ('TAINT','PATTERN')），
-     * 人工改过的其它值也不会被覆盖。
+     * 存量台账回填：
+     * <ul>
+     *   <li>早期种子把引擎种类（TAINT/PATTERN）写入 rule_type → 回填为漏洞类型码；</li>
+     *   <li>历史 PHP 细粒度别名（如 PATH_TRAVERSAL_READ、DESERIALIZATION）→ 对齐 Java 基准类型码。</li>
+     * </ul>
+     * 幂等：已是目标类型码的行不再匹配；人工改过的其它值不覆盖。
      */
     private int backfillVulnTypes(Connection conn) {
         int updated = 0;
+        // 旧引擎种类 + 已废弃的 PHP 别名（以 Java SimpleAuditEngine 字典为准）
         String sql = "UPDATE sast_rules SET rule_type = ?, update_time = CURRENT_TIMESTAMP "
-                + "WHERE rule_name = ? AND language = 'php' AND rule_type IN ('TAINT', 'PATTERN')";
+                + "WHERE rule_name = ? AND language = 'php' AND rule_type IN ("
+                + "'TAINT', 'PATTERN', "
+                + "'DESERIALIZATION', 'PATH_TRAVERSAL_READ', 'PATH_TRAVERSAL_WRITE', "
+                + "'WEAK_CRYPTO', 'HARDCODED_SECRET'"
+                + ")";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (String[] rule : PHP_RULES) {
                 ps.setString(1, rule[3]);

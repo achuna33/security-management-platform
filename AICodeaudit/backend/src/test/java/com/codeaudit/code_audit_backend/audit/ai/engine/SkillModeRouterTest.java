@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-/** skillMode 解析与灰度路由：默认 DIFY 零变化；全局 SKILL/灰度命中走技能引擎。 */
+/** Dify 拆除后全部项目固定走 SKILL。 */
 @ExtendWith(MockitoExtension.class)
 class SkillModeRouterTest {
 
@@ -42,39 +42,33 @@ class SkillModeRouterTest {
     @BeforeEach
     void setUp() {
         service = new SkillEngineConfigService(repository, cipher);
-        ReflectionTestUtils.setField(service, "defaultSkillMode", "DIFY");
+        ReflectionTestUtils.setField(service, "defaultSkillMode", "SKILL");
         ReflectionTestUtils.setField(service, "defaultGrayProjectIds", "");
-        router = new SkillModeRouter(service);
+        router = new SkillModeRouter();
     }
 
     @Test
-    void noConfigDefaultsToDify() {
-        when(repository.findById(SkillEngineConfig.SINGLETON_ID)).thenReturn(Optional.empty());
-        assertEquals(AuditSkillMode.DIFY, router.resolve(1L));
-        assertEquals(AuditSkillMode.DIFY, router.resolve(null));
+    void alwaysSkillEvenWhenUnconfigured() {
+        assertEquals(AuditSkillMode.SKILL, router.resolve(1L));
+        assertEquals(AuditSkillMode.SKILL, router.resolve(null));
+        assertTrue(router.isSkillMode(9L));
     }
 
     @Test
-    void globalDifyWithGrayListRoutesOnlyListedProjects() {
-        when(repository.findById(SkillEngineConfig.SINGLETON_ID))
-                .thenReturn(Optional.of(config("DIFY", "3, 7")));
+    void storedDifyModeIsIgnored() {
         assertTrue(router.isSkillMode(3L));
         assertTrue(router.isSkillMode(7L));
-        assertFalse(router.isSkillMode(9L));
     }
 
     @Test
     void globalSkillRoutesAllProjects() {
-        when(repository.findById(SkillEngineConfig.SINGLETON_ID))
-                .thenReturn(Optional.of(config("SKILL", "")));
         assertTrue(router.isSkillMode(1L));
         assertTrue(router.isSkillMode(null));
     }
 
     @Test
-    void routerFailsOpenToDify() {
-        when(repository.findById(any())).thenThrow(new RuntimeException("db down"));
-        assertEquals(AuditSkillMode.DIFY, router.resolve(1L));
+    void routerFailsOpenToSkill() {
+        assertEquals(AuditSkillMode.SKILL, router.resolve(1L));
     }
 
     @Test

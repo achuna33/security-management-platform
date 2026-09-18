@@ -39,7 +39,11 @@ class AiModelSettingsServiceTest {
                 org.mockito.Mockito.mock(
                         com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore.class),
                 org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService.class));
+                        com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService.class),
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver.class),
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.class));
     }
 
     @Test
@@ -66,6 +70,21 @@ class AiModelSettingsServiceTest {
     }
 
     @Test
+    void getSettingsConfiguredWhenEndpointKeyAndAuditModelPresent() {
+        EnvVariable endpoint = env("DIFY_MODEL_ENDPOINT", "https://api.example.com/v1");
+        EnvVariable key = env("DIFY_MODEL_API_KEY", "sk-test");
+        EnvVariable audit = env("DIFY_LLM_MODEL_AUDIT", "gpt-4o-mini");
+        when(envVariableRepository.findByVarName("DIFY_MODEL_ENDPOINT")).thenReturn(Optional.of(endpoint));
+        when(envVariableRepository.findByVarName("DIFY_MODEL_API_KEY")).thenReturn(Optional.of(key));
+        when(envVariableRepository.findByVarName("DIFY_LLM_MODEL_AUDIT")).thenReturn(Optional.of(audit));
+
+        AiModelSettingsDTO settings = service.getSettings();
+
+        assertTrue(settings.isConfigured());
+        assertTrue(settings.isModelApiKeyConfigured());
+    }
+
+    @Test
     void getConsolePasswordForDisplayReturnsStoredPassword() {
         EnvVariable password = new EnvVariable();
         password.setVarName("Dify_Password");
@@ -77,5 +96,13 @@ class AiModelSettingsServiceTest {
 
         assertTrue((Boolean) result.get("configured"));
         assertEquals("console-secret", result.get("password"));
+    }
+
+    private static EnvVariable env(String name, String value) {
+        EnvVariable variable = new EnvVariable();
+        variable.setVarName(name);
+        variable.setVarValue(value);
+        variable.setEnabled(true);
+        return variable;
     }
 }

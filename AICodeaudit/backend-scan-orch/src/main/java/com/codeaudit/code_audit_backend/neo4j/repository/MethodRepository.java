@@ -56,6 +56,7 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "              n.signature = m.signature, n.projectId = m.projectId, n.logicalId = m.logicalId, " +
            "              n.language = m.language, n.file = m.file, n.startLine = m.startLine, n.endLine = m.endLine, " +
            "              n.packageName = m.packageName, n.receiverType = m.receiverType, n.modulePath = m.modulePath, " +
+           "              n.synthetic = m.synthetic, " +
            "              n.graphBuildId = m.graphBuildId, " +
            "              n.pendingGraphBuildId = m.pendingGraphBuildId, " +
            "              n.pendingGraphBuildNew = CASE " +
@@ -72,6 +73,7 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "              n.packageName = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.packageName ELSE n.packageName END, " +
            "              n.receiverType = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.receiverType ELSE n.receiverType END, " +
            "              n.modulePath = CASE WHEN m.pendingGraphBuildId IS NULL THEN m.modulePath ELSE n.modulePath END, " +
+           "              n.synthetic = CASE WHEN m.pendingGraphBuildId IS NOT NULL THEN n.synthetic ELSE coalesce(m.synthetic, n.synthetic) END, " +
            "              n.graphBuildId = coalesce(m.graphBuildId, n.graphBuildId), " +
            "              n.pendingGraphBuildId = CASE " +
            "                WHEN m.pendingGraphBuildId IS NULL THEN n.pendingGraphBuildId " +
@@ -96,6 +98,12 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "MERGE (a)-[rel:CALLS]->(b) " +
            "ON CREATE SET rel.sources = coalesce(r.sources, []), " +
            "              rel.line = r.line, rel.callExpr = r.callExpr, rel.dispatchType = r.dispatchType, " +
+           "              rel.callType = r.callType, " +
+           "              rel.polymorphic = r.polymorphic, " +
+           "              rel.primary = r.primary, " +
+           "              rel.targetsCount = r.targetsCount, " +
+           "              rel.aggregated = r.aggregated, " +
+           "              rel.targetsSample = r.targetsSample, " +
            "              rel.confidence = r.confidence, rel.argMapping = r.argMapping, " +
            "              rel.syntheticReason = r.syntheticReason, " +
            "              rel.bindingBeanName = r.bindingBeanName, " +
@@ -142,6 +150,12 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "             rel.line = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.line ELSE coalesce(r.line, rel.line) END, " +
            "             rel.callExpr = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.callExpr ELSE coalesce(r.callExpr, rel.callExpr) END, " +
            "             rel.dispatchType = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.dispatchType ELSE coalesce(r.dispatchType, rel.dispatchType) END, " +
+           "             rel.callType = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.callType ELSE coalesce(r.callType, rel.callType) END, " +
+           "             rel.polymorphic = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.polymorphic ELSE coalesce(r.polymorphic, rel.polymorphic) END, " +
+           "             rel.primary = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.primary ELSE coalesce(r.primary, rel.primary) END, " +
+           "             rel.targetsCount = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.targetsCount ELSE coalesce(r.targetsCount, rel.targetsCount) END, " +
+           "             rel.aggregated = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.aggregated ELSE coalesce(r.aggregated, rel.aggregated) END, " +
+           "             rel.targetsSample = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.targetsSample ELSE coalesce(r.targetsSample, rel.targetsSample) END, " +
            "             rel.confidence = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.confidence ELSE coalesce(r.confidence, rel.confidence) END, " +
            "             rel.argMapping = CASE WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.argMapping ELSE coalesce(r.argMapping, rel.argMapping) END, " +
            "             rel.graphBuildId = coalesce(r.graphBuildId, rel.graphBuildId), " +
@@ -354,6 +368,22 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
     void deleteMethodsByIds(
             @Param("projectId") Long projectId,
             @Param("methodIds") List<String> methodIds);
+
+    /**
+     * 增量 PHP 图替换：删除指定文件声明的方法及其所有 CALLS/语义关系。
+     * 调用方闭包由 Worker facts 一并回传，因此删除后可由新边重新建立。
+     */
+    @Query("MATCH (a:Method)-[r:CALLS]->(b:Method) "
+            + "WHERE a.projectId = $projectId AND b.projectId = $projectId "
+            + "AND (a.file IN $files OR b.file IN $files) DELETE r")
+    void deleteCallRelationshipsByFiles(
+            @Param("projectId") Long projectId,
+            @Param("files") List<String> files);
+
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId AND m.file IN $files DETACH DELETE m")
+    void deleteMethodsByFiles(
+            @Param("projectId") Long projectId,
+            @Param("files") List<String> files);
 
     /**
      * Go 符号跳转候选：按方法名取图内定义（pending 过滤），供

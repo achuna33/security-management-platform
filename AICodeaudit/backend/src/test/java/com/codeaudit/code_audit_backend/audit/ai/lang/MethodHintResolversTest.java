@@ -173,4 +173,21 @@ class MethodHintResolversTest {
         assertNotNull(hit);
         assertEquals("com.example.A", hit.getClassName());
     }
+
+    @Test
+    void select_csharpLanguage_usesCsharpResolver() {
+        assertSame(CsharpMethodHintResolver.INSTANCE, MethodHintResolvers.select("csharp", "Index"));
+    }
+
+    @Test
+    void select_csharpHint_prefersCsharpEvenWhenLanguageIsJava() {
+        CallChainFrame frame = CallChainFrame.builder()
+                .logicalSignature("csharp:Home.cs#HomeController.Index")
+                .methodName("Index")
+                .build();
+        CallChainFrame resolved = MethodHintResolvers.resolveFrame("java",
+                "csharp:Home.cs#HomeController.Index",
+                Collections.singletonList(frame));
+        assertSame(frame, resolved);
+    }
 }

@@ -57,6 +57,17 @@ class SingleMethodTaintAnalyzerTest {
     }
 
     @Test
+    void sanitizerAfterUnhitSinkIsNotSanitized() {
+        SingleMethodTaintAnalyzer.Result result = analyze(
+                "String command = request.getParameter(\"cmd\");\n"
+                        + "Runtime.getRuntime().exec(\"fixed\");\n"
+                        + "validateCommand(command);",
+                RUNTIME_SINK, "validateCommand", "java.lang.Runtime.exec(Ljava/lang/String;)V");
+
+        assertEquals(FindingVerdict.NOT_REACHABLE, result.getVerdict());
+    }
+
+    @Test
     void sameNamedMethodOnUnrelatedReceiverIsNotSink() {
         SingleMethodTaintAnalyzer.Result result = analyze(
                 "String command = request.getParameter(\"cmd\");\n"
@@ -106,8 +117,25 @@ class SingleMethodTaintAnalyzerTest {
         SingleMethodTaintAnalyzer.Result result =
                 SingleMethodTaintAnalyzer.analyze(parsed, code, "Demo2.run", spec);
 
-        assertEquals(FindingVerdict.INCONCLUSIVE, result.getVerdict());
+        assertEquals(FindingVerdict.CANDIDATE, result.getVerdict());
         assertTrue(result.isAssumedSource(), "全参回退入口必须透出 assumedSource");
+    }
+
+    @Test
+    void allParamsFallbackUnconfirmedIsInconclusiveNotNotReachable() {
+        String code = "class Demo2 {\n"
+                + "  void run(String raw) throws Exception {\n"
+                + "    Runtime.getRuntime().exec(\"fixed\");\n"
+                + "  }\n"
+                + "}";
+        CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(code);
+        TaintSinkSpec spec = new TaintSinkSpec(11L, RUNTIME_SINK, null,
+                "java.lang.Runtime.exec(Ljava/lang/String;)V");
+        SingleMethodTaintAnalyzer.Result result =
+                SingleMethodTaintAnalyzer.analyze(parsed, code, "Demo2.run", spec);
+
+        assertEquals(FindingVerdict.INCONCLUSIVE, result.getVerdict());
+        assertTrue(result.isAssumedSource());
     }
 
     @Test
@@ -120,6 +148,42 @@ class SingleMethodTaintAnalyzerTest {
         assertEquals(FindingVerdict.PROVEN, result.getVerdict());
         assertFalse(result.isAssumedSource(), "真实 Web 源入口不得标记为 assumedSource");
         assertFalse(result.isIncompleteBinding());
+    }
+
+    @Test
+    void identifiedMqEntryWithCompleteBindingIsProven() {
+        String code = "class DemoMq {\n"
+                + "  @org.springframework.kafka.annotation.KafkaListener(topics = \"cmds\")\n"
+                + "  void onMessage(String command) throws Exception {\n"
+                + "    Runtime.getRuntime().exec(command);\n"
+                + "  }\n"
+                + "}";
+        CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(code);
+        TaintSinkSpec spec = new TaintSinkSpec(11L, RUNTIME_SINK, null,
+                "java.lang.Runtime.exec(Ljava/lang/String;)V");
+        SingleMethodTaintAnalyzer.Result result =
+                SingleMethodTaintAnalyzer.analyze(parsed, code, "DemoMq.onMessage", spec);
+
+        assertEquals(FindingVerdict.PROVEN, result.getVerdict());
+        assertFalse(result.isAssumedSource(), "已识别 MQ 入口完整绑定不得标 assumedSource");
+    }
+
+    @Test
+    void identifiedScheduledEntryWithCompleteBindingIsProven() {
+        String code = "class DemoJob {\n"
+                + "  @org.springframework.scheduling.annotation.Scheduled(cron = \"0 * * * * ?\")\n"
+                + "  void run(String command) throws Exception {\n"
+                + "    Runtime.getRuntime().exec(command);\n"
+                + "  }\n"
+                + "}";
+        CodeParser.ParseResult parsed = new DefaultCodeParser().parseSourceCode(code);
+        TaintSinkSpec spec = new TaintSinkSpec(11L, RUNTIME_SINK, null,
+                "java.lang.Runtime.exec(Ljava/lang/String;)V");
+        SingleMethodTaintAnalyzer.Result result =
+                SingleMethodTaintAnalyzer.analyze(parsed, code, "DemoJob.run", spec);
+
+        assertEquals(FindingVerdict.PROVEN, result.getVerdict());
+        assertFalse(result.isAssumedSource());
     }
 
     @Test

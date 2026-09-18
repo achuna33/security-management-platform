@@ -166,6 +166,11 @@ public class PhpProjectDetector {
                     || lower.contains("yiisoft/yii")) {
                 matchedSignals.add("yii-layout");
             }
+            if ("spark".equals(lower) || lower.endsWith("/spark")
+                    || lower.contains("system/codeigniter")
+                    || lower.contains("codeigniter")) {
+                matchedSignals.add("codeigniter-layout");
+            }
         }
 
         PhpProjectDetectionResult toResult() {
@@ -193,6 +198,10 @@ public class PhpProjectDetector {
             if (matchedSignals.contains("yii-layout") || matchedSignals.contains("yii-composer")) {
                 return PhpFrameworkProfile.YII;
             }
+            if (matchedSignals.contains("codeigniter-layout")
+                    || matchedSignals.contains("codeigniter-composer")) {
+                return PhpFrameworkProfile.CODEIGNITER;
+            }
             return PhpFrameworkProfile.NONE;
         }
 
@@ -212,6 +221,9 @@ public class PhpProjectDetector {
             }
             if (text.contains("yiisoft/yii2")) {
                 matchedSignals.add("yii-composer");
+            }
+            if (text.contains("codeigniter4/framework") || text.contains("codeigniter/framework")) {
+                matchedSignals.add("codeigniter-composer");
             }
         }
 

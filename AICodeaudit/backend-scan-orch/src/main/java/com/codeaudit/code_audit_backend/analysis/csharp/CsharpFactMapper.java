@@ -1,0 +1,130 @@
+package com.codeaudit.code_audit_backend.analysis.csharp;
+
+import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
+import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
+import com.codeaudit.code_audit_backend.analysis.AnalysisState;
+import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public final class CsharpFactMapper {
+
+    private CsharpFactMapper() {
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> extractFacts(Map<String, Object> envelopeOrFacts) {
+        if (envelopeOrFacts == null) {
+            return Collections.emptyMap();
+        }
+        Object factsObj = envelopeOrFacts.get("facts");
+        if (factsObj instanceof Map) {
+            return (Map<String, Object>) factsObj;
+        }
+        if ("csharp-facts-v1".equals(String.valueOf(envelopeOrFacts.get("schemaVersion")))) {
+            return envelopeOrFacts;
+        }
+        return envelopeOrFacts;
+    }
+
+    public static AnalysisResult toResult(String analysisRunId, Map<String, Object> facts) {
+        List<UnifiedFinding> findings = new ArrayList<UnifiedFinding>();
+        Set<String> seen = new HashSet<String>();
+        for (Map<String, Object> row : listOfMaps(facts.get("findings"))) {
+            findings.add(toFinding(row));
+            seen.add(findingIdentity(row));
+        }
+        // Worker ClassicAspAnalyzer copies aspFindings into findings; skip those copies.
+        // Still import aspFindings that were not already present (older envelopes).
+        for (Map<String, Object> row : listOfMaps(facts.get("aspFindings"))) {
+            if (seen.add(findingIdentity(row))) {
+                findings.add(toFinding(row));
+            }
+        }
+        List<AnalysisWarning> warnings = new ArrayList<AnalysisWarning>();
+        List<Map<String, Object>> parseErrors = listOfMaps(facts.get("parseErrors"));
+        for (Map<String, Object> err : parseErrors) {
+            warnings.add(AnalysisWarning.builder()
+                    .code("PARSE_ERROR")
+                    .message(text(err.get("message")))
+                    .build());
+        }
+        return AnalysisResult.builder()
+                .analysisRunId(analysisRunId)
+                .state(AnalysisState.COMPLETED)
+                .completeness(parseErrors.isEmpty() ? AnalysisCompleteness.COMPLETE : AnalysisCompleteness.PARTIAL)
+                .engine(AnalysisEngineCodes.CSHARP_SAST)
+                .requestedEngine(AnalysisEngineCodes.CSHARP_SAST)
+                .effectiveEngine(AnalysisEngineCodes.CSHARP_SAST)
+                .analyzerVersion("csharp-analysis-worker/0.1.0")
+                .findings(findings)
+                .callGraph(Collections.<String, Object>emptyMap())
+                .warnings(warnings)
+                .build();
+    }
+
+    static String findingIdentity(Map<String, Object> row) {
+        return text(row.get("ruleCode")) + "|" + text(row.get("file")) + "|" + text(row.get("line"));
+    }
+
+    private static UnifiedFinding toFinding(Map<String, Object> row) {
+        UnifiedFinding f = new UnifiedFinding();
+        f.setRuleCode(text(row.get("ruleCode")));
+        f.setType(text(row.get("type")));
+        f.setSeverity(text(row.get("severity")));
+        f.setFile(text(row.get("file")));
+        f.setLine(asInt(row.get("line")));
+        f.setMethodName(text(row.get("methodName")));
+        f.setProofStatus(FindingVerdict.resolve(text(row.get("verdict")), null));
+        Object conf = row.get("confidence");
+        if (conf instanceof Number) {
+            f.setConfidenceScore(((Number) conf).doubleValue());
+        }
+        f.setEngine(AnalysisEngineCodes.CSHARP_SAST);
+        f.setTitle(text(row.get("message")));
+        f.setDescription(text(row.get("message")));
+        f.setRecommendation(text(row.get("fix")));
+        return f;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> listOfMaps(Object value) {
+        if (!(value instanceof List)) {
+            return Collections.emptyList();
+        }
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (Object item : (List<?>) value) {
+            if (item instanceof Map) {
+                out.add((Map<String, Object>) item);
+            }
+        }
+        return out;
+    }
+
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static Integer asInt(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (!StringUtils.hasText(text(value))) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(text(value));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

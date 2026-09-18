@@ -43,25 +43,39 @@ public class IncrementalScanResultMerger {
 
     @Transactional
     public int mergeBaselineResults(Long projectId, Long targetTaskId, IncrementalScanPlan plan) {
+        return mergeBaselineResultsDetailed(projectId, targetTaskId, plan).copied;
+    }
+
+    public MergeStats mergeBaselineResultsDetailed(Long projectId, Long targetTaskId, IncrementalScanPlan plan) {
         long startedAt = System.nanoTime();
         try {
-            int copied = mergeBaselineResultsInternal(projectId, targetTaskId, plan);
-            runtimeMetrics.recordResultMerge(plan, copied, System.nanoTime() - startedAt);
-            return copied;
+            MergeStats stats = mergeBaselineResultsInternal(projectId, targetTaskId, plan);
+            runtimeMetrics.recordResultMerge(plan, stats.copied, System.nanoTime() - startedAt);
+            return stats;
         } catch (RuntimeException ex) {
             runtimeMetrics.recordResultMergeFailure(plan, System.nanoTime() - startedAt);
             throw ex;
         }
     }
 
-    private int mergeBaselineResultsInternal(Long projectId,
+    public static final class MergeStats {
+        public final int copied;
+        public final int removedCount;
+
+        public MergeStats(int copied, int removedCount) {
+            this.copied = copied;
+            this.removedCount = removedCount;
+        }
+    }
+
+    private MergeStats mergeBaselineResultsInternal(Long projectId,
                                              Long targetTaskId,
                                              IncrementalScanPlan plan) {
         if (plan == null || plan.getBaselineTaskId() == null || targetTaskId == null) {
-            return 0;
+            return new MergeStats(0, 0);
         }
         if (!plan.isIdenticalReplay() && !plan.isIncremental()) {
-            return 0;
+            return new MergeStats(0, 0);
         }
         AuditTask targetTask = auditTaskRepository.findById(targetTaskId)
                 .orElseThrow(() -> new IllegalStateException("任务不存在: " + targetTaskId));
@@ -74,7 +88,7 @@ public class IncrementalScanResultMerger {
                 projectId, plan.getBaselineTaskId(), targetTask, plan, detectedAt);
     }
 
-    private int copyAllBaselineResults(Long projectId,
+    private MergeStats copyAllBaselineResults(Long projectId,
                                        Long baselineTaskId,
                                        AuditTask targetTask,
                                        LocalDateTime detectedAt) {
@@ -89,18 +103,20 @@ public class IncrementalScanResultMerger {
         }
         log.info("制品一致快路径：复用基线结果 projectId={} baselineTaskId={} targetTaskId={} copied={}",
                 projectId, baselineTaskId, targetTask.getId(), copied);
-        return copied;
+        return new MergeStats(copied, 0);
     }
 
-    private int mergeUnchangedZone(Long projectId,
+    private MergeStats mergeUnchangedZone(Long projectId,
                                    Long baselineTaskId,
                                    AuditTask targetTask,
                                    IncrementalScanPlan plan,
                                    LocalDateTime detectedAt) {
         Set<String> currentFingerprints = loadSastFingerprints(projectId, targetTask.getId());
         List<Vulnerability> sastCopies = new ArrayList<Vulnerability>();
+        int removedCount = 0;
         for (Vulnerability baseline : vulnerabilityRepository.findByAuditTaskId(baselineTaskId)) {
             if (incrementalSastFilter.vulnerabilityInImpactZone(baseline.getFile(), plan)) {
+                removedCount++;
                 continue;
             }
             String fingerprint = fingerprintService.sastFingerprint(projectId, baseline);
@@ -117,9 +133,9 @@ public class IncrementalScanResultMerger {
                 && isComponentScanEnabled(targetTask, projectId)) {
             copied += copyComponentBaseline(baselineTaskId, targetTask, detectedAt);
         }
-        log.info("增量结果合并完成 projectId={} baselineTaskId={} targetTaskId={} carriedForward={}",
-                projectId, baselineTaskId, targetTask.getId(), copied);
-        return copied;
+        log.info("增量结果合并完成 projectId={} baselineTaskId={} targetTaskId={} carriedForward={} removedCount={}",
+                projectId, baselineTaskId, targetTask.getId(), copied, removedCount);
+        return new MergeStats(copied, removedCount);
     }
 
     private int copySastRows(Long baselineTaskId,

@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.component;
 
+import com.codeaudit.code_audit_backend.analysis.node.NodeLockfileHandoffService;
+import com.codeaudit.code_audit_backend.analysis.node.NodeLockfileMapper;
 import com.codeaudit.code_audit_backend.config.ScaRuntimeConfig;
 import com.codeaudit.code_audit_backend.dto.ComponentRiskFindingDTO;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
@@ -34,6 +36,7 @@ public class ComponentScanEngine {
     private final ComponentVulnerabilityAiBridgeService componentVulnerabilityAiBridgeService;
     private final ScaRuntimeConfig scaRuntimeConfig;
     private final ProjectConfigRepository projectConfigRepository;
+    private final NodeLockfileHandoffService nodeLockfileHandoffService;
 
     public ComponentScanResult scan(ScanExecutionContext ctx, Path artifactPath) {
         ComponentScanIntelHelper.IntelProbe intelProbe = componentScanIntelHelper.probe();
@@ -63,7 +66,9 @@ public class ComponentScanEngine {
             throw new IllegalStateException("依赖提取失败: " + ex.getMessage(), ex);
         }
 
-        List<ResolvedDependency> dependencies = filterDependencies(extraction.getDependencies());
+        List<ResolvedDependency> dependencies = filterDependencies(NodeLockfileMapper.mergeNpm(
+                extraction.getDependencies(),
+                nodeLockfileHandoffService.take(ctx.getTaskId())));
         if (dependencies.isEmpty()) {
             return enrich(ComponentScanResult.skipped("未识别到可扫描的组件依赖"), intelProbe);
         }

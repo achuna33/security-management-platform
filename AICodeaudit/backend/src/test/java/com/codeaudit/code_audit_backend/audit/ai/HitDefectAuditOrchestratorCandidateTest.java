@@ -4,7 +4,7 @@ import com.codeaudit.code_audit_backend.component.ComponentVulnerabilityAiBridge
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementTokenService;
-import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementInDifyPolicy;
+
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
 import org.junit.jupiter.api.Test;
@@ -194,9 +194,9 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
-    void supplementRuntimeIsNotRegisteredWhenFlagIsOff() {
+    void supplementHttpTokenIsNeverRegistered() {
         AuditSupplementRuntimeStore store = runtimeStore();
-        HitDefectAuditOrchestrator orchestrator = orchestrator(store, policy(false, ""));
+        HitDefectAuditOrchestrator orchestrator = orchestrator(store);
         Map<String, Object> inputs = new HashMap<>();
 
         AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
@@ -207,42 +207,6 @@ class HitDefectAuditOrchestratorCandidateTest {
         assertFalse(inputs.containsKey("audit_token"));
         assertFalse(inputs.containsKey("project_id"));
         assertFalse(inputs.containsKey("defect_id"));
-    }
-
-    @Test
-    void supplementRuntimeIsRegisteredAndInjectedWhenFlagIsOn() {
-        AuditSupplementRuntimeStore store = runtimeStore();
-        HitDefectAuditOrchestrator orchestrator = orchestrator(store, policy(true, ""));
-        Map<String, Object> inputs = new HashMap<>();
-
-        AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
-                "registerSupplementSessionIfNeeded",
-                9L, 99L, 1L, null, CallChainAuditContext.builder().defectId(99L).build(), null, inputs);
-
-        assertTrue(session != null && session.getTokenId() != null);
-        // 只下发 DSL 声明过的 audit_token；project/defect 上下文由 token 绑定在服务端还原
-        assertEquals(session.getTokenId(), inputs.get("audit_token"));
-        assertFalse(inputs.containsKey("project_id"));
-        assertFalse(inputs.containsKey("defect_id"));
-        assertTrue(store.resolve(session.getTokenId()).isPresent());
-
-        ReflectionTestUtils.invokeMethod(orchestrator, "removeSupplementSession", session);
-
-        assertFalse(store.resolve(session.getTokenId()).isPresent());
-    }
-
-    @Test
-    void supplementRuntimeRegistersForAllowlistedProjectWhenGlobalOff() {
-        AuditSupplementRuntimeStore store = runtimeStore();
-        HitDefectAuditOrchestrator orchestrator = orchestrator(store, policy(false, "9"));
-        Map<String, Object> inputs = new HashMap<>();
-
-        AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
-                "registerSupplementSessionIfNeeded",
-                9L, 99L, 1L, null, CallChainAuditContext.builder().defectId(99L).build(), null, inputs);
-
-        assertTrue(session != null);
-        assertEquals(session.getTokenId(), inputs.get("audit_token"));
     }
 
     @Test
@@ -301,16 +265,14 @@ class HitDefectAuditOrchestratorCandidateTest {
     @Test
     void sessionSeedsAreSharedWithSupplementRuntime() {
         AuditSupplementRuntimeStore store = runtimeStore();
-        HitDefectAuditOrchestrator orchestrator = orchestrator(store, policy(true, ""));
-        AuditSupplementSession session = ReflectionTestUtils.invokeMethod(orchestrator,
-                "registerSupplementSessionIfNeeded",
-                9L, 99L, 1L, null, CallChainAuditContext.builder().defectId(99L).build(), null, new HashMap<>());
+        HitDefectAuditOrchestrator orchestrator = orchestrator(store);
+        AuditSupplementSession session = store.register(
+                9L, 99L, 1L, CallChainAuditContext.builder().defectId(99L).build(), null);
 
         Set<String> seeds = new HashSet<>(Collections.singletonList("com.example.Foo.a()V"));
         HitDefectAuditOrchestrator.syncSessionSupplementSeeds(session, seeds);
 
         assertTrue(session.getSupplementedSignatures().contains("com.example.Foo.a()V"));
-        // 空输入/空会话不抛错
         HitDefectAuditOrchestrator.syncSessionSupplementSeeds(null, seeds);
         HitDefectAuditOrchestrator.syncSessionSupplementSeeds(session, null);
 
@@ -380,16 +342,8 @@ class HitDefectAuditOrchestratorCandidateTest {
         return new AuditSupplementRuntimeStore(tokenService);
     }
 
-    private static SupplementInDifyPolicy policy(boolean global, String projectIds) {
-        SupplementInDifyPolicy policy = new SupplementInDifyPolicy();
-        policy.setGlobalEnabledForTests(global);
-        policy.setProjectIdsRawForTests(projectIds);
-        return policy;
-    }
-
-    private static HitDefectAuditOrchestrator orchestrator(AuditSupplementRuntimeStore store,
-                                                           SupplementInDifyPolicy policy) {
+    private static HitDefectAuditOrchestrator orchestrator(AuditSupplementRuntimeStore store) {
         return new HitDefectAuditOrchestrator(
-                null, null, null, null, null, null, null, null, null, null, store, policy, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, store, null, null, null, null, null, null, null, null, null, null, null);
     }
 }

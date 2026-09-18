@@ -1,20 +1,14 @@
 package com.codeaudit.code_audit_backend.service;
 
-import com.codeaudit.code_audit_backend.config.DifyEnvDefaults;
-import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
-import com.codeaudit.code_audit_backend.entity.EnvVariable;
-import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.GraphDatabase;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import javax.sql.DataSource;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URL;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -32,8 +26,6 @@ public class ConnectionStatusService {
     private static final int HTTP_READ_TIMEOUT_MS = 8000;
 
     private final DataSource dataSource;
-    private final EnvVariableRepository envVariableRepository;
-    private final Environment environment;
 
     @Value("${spring.datasource.url}")
     private String datasourceUrl;
@@ -47,12 +39,11 @@ public class ConnectionStatusService {
     @Value("${spring.neo4j.authentication.password}")
     private String neo4jPassword;
 
-    public ConnectionStatusService(DataSource dataSource,
-                                   EnvVariableRepository envVariableRepository,
-                                   Environment environment) {
+    @Value("${artifact-store.s3.endpoint:http://localhost:9000}")
+    private String minioEndpoint;
+
+    public ConnectionStatusService(DataSource dataSource) {
         this.dataSource = dataSource;
-        this.envVariableRepository = envVariableRepository;
-        this.environment = environment;
     }
 
     public Map<String, Object> checkAll() {
@@ -62,7 +53,7 @@ public class ConnectionStatusService {
         List<Map<String, Object>> services = new ArrayList<Map<String, Object>>();
         services.add(checkMysql());
         services.add(checkNeo4j());
-        services.add(checkDify());
+        services.add(checkMinio());
         result.put("services", services);
         return result;
     }
@@ -115,45 +106,40 @@ public class ConnectionStatusService {
         return item;
     }
 
-    private Map<String, Object> checkDify() {
-        String apiUrl = resolveDifyApiUrl();
-        String baseUrl = extractBase(apiUrl);
-        Map<String, Object> item = baseItem("dify", "Dify", apiUrl);
-        item.put("baseUrl", baseUrl);
-
-        if (!StringUtils.hasText(apiUrl)) {
-            markError(item, "未配置 DIFY_API_URL", 0L);
+    private Map<String, Object> checkMinio() {
+        String endpoint = minioEndpoint == null ? "" : minioEndpoint.trim();
+        Map<String, Object> item = baseItem("minio", "MinIO", endpoint);
+        if (!StringUtils.hasText(endpoint)) {
+            markError(item, "未配置 artifact-store.s3.endpoint", 0L);
             return item;
         }
-
+        String probeUrl = endpoint.endsWith("/") ? endpoint + "minio/health/live" : endpoint + "/minio/health/live";
+        item.put("baseUrl", probeUrl);
         long start = System.currentTimeMillis();
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/");
+            URL url = new URL(probeUrl);
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(HTTP_CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(HTTP_READ_TIMEOUT_MS);
             connection.setInstanceFollowRedirects(true);
-
             int statusCode = connection.getResponseCode();
-            if (statusCode > 0 && statusCode < 500) {
-                markOk(item, "Dify 服务可达 (HTTP " + statusCode + ")", start);
+            if (statusCode >= 200 && statusCode < 300) {
+                markOk(item, "MinIO 健康检查通过 (HTTP " + statusCode + ")", start);
+            } else if (statusCode > 0 && statusCode < 500) {
+                markOk(item, "MinIO 服务可达 (HTTP " + statusCode + ")", start);
             } else {
-                markError(item, "Dify 返回异常状态码: HTTP " + statusCode, start);
+                markError(item, "MinIO 返回异常状态码: HTTP " + statusCode, start);
             }
         } catch (Exception e) {
-            markError(item, "Dify 连接失败: " + safeMessage(e), start);
+            markError(item, "MinIO 连接失败: " + safeMessage(e), start);
         } finally {
             if (connection != null) {
                 connection.disconnect();
             }
         }
         return item;
-    }
-
-    private String resolveDifyApiUrl() {
-        return DifyRuntimeConfig.readDifyApiUrl(environment, envVariableRepository);
     }
 
     private Map<String, Object> baseItem(String key, String label, String endpoint) {
@@ -190,30 +176,6 @@ public class ConnectionStatusService {
             return "";
         }
         return jdbcUrl.replaceAll("(?i)(password=)[^&]*", "$1******");
-    }
-
-    private String extractBase(String apiUrl) {
-        if (!StringUtils.hasText(apiUrl)) {
-            return DifyEnvDefaults.LOCAL_DEV_BASE_URL;
-        }
-        int idx = apiUrl.indexOf("/v1/");
-        if (idx > 0) {
-            return apiUrl.substring(0, idx);
-        }
-        try {
-            URI uri = new URI(apiUrl.trim());
-            if (StringUtils.hasText(uri.getScheme()) && StringUtils.hasText(uri.getHost())) {
-                StringBuilder sb = new StringBuilder();
-                sb.append(uri.getScheme()).append("://").append(uri.getHost());
-                if (uri.getPort() > 0) {
-                    sb.append(":").append(uri.getPort());
-                }
-                return sb.toString();
-            }
-        } catch (Exception ignored) {
-            // fall through
-        }
-        return DifyEnvDefaults.LOCAL_DEV_BASE_URL;
     }
 
     private String safeMessage(Exception e) {

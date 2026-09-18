@@ -7,11 +7,13 @@ import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 import com.codeaudit.code_audit_backend.controller.FileUploadController;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.service.PhpGraphQueryService;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveTypeUtil;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +62,14 @@ public class CallChainCodeExtractor {
     }
 
     private final CodeParser parser = new DefaultCodeParser();
+
+    /** 可选：PHP 图邻域查询；Neo4j 不可用时保持 null，填充静默跳过。 */
+    private PhpGraphQueryService phpGraphQueryService;
+
+    @Autowired(required = false)
+    public void setPhpGraphQueryService(PhpGraphQueryService phpGraphQueryService) {
+        this.phpGraphQueryService = phpGraphQueryService;
+    }
 
     public CallChainAuditContext buildContext(VulnerabilityDTO vulnerability, String fileUuid) {
         try (ProjectArchiveSession session = openArchiveSession(fileUuid)) {
@@ -158,6 +169,8 @@ public class CallChainCodeExtractor {
 
             String language = AuditLanguageResolver.detect(
                     chainFrames, vulnerability.getCallGraph(), projectLanguage);
+            Map<String, Object> phpGraphNeighborhood = buildPhpGraphNeighborhood(
+                    vulnerability, chainFrames, language);
             return CallChainAuditContext.builder()
                     .defectId(vulnerability.getId())
                     .language(language)
@@ -180,6 +193,7 @@ public class CallChainCodeExtractor {
                     .primaryCode(primaryCode)
                     .codeBlocks(codeBlocks)
                     .promptCharCount(codeBlocks.length() + pathDetails.length())
+                    .phpGraphNeighborhood(phpGraphNeighborhood)
                     .build();
         } catch (Exception e) {
             log.warn("构建调用链上下文失败 defectId={}: {}", vulnerability.getId(), e.getMessage());
@@ -617,6 +631,118 @@ public class CallChainCodeExtractor {
         return frames;
     }
 
+    private static boolean isPhpFrame(String logicalSignature, String entryHint) {
+        if (AuditLanguageResolver.isPhpSignature(logicalSignature)) {
+            return true;
+        }
+        if (entryHint == null) {
+            return false;
+        }
+        String lower = entryHint.trim().toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".php");
+    }
+
+    /**
+     * PHP 帧：按 {@code loadScriptSourceResource} 读 UTF-8 全文。
+     * file-scope 用整文件；有函数名时以行号为中心 ±40 行，找不到则整文件。均为 PROJECT。
+     * 不从 entryReach 解析额外 pathVariants。
+     */
+    private String resolvePhpScriptBlock(ProjectArchiveSession session,
+                                         String logicalSignature,
+                                         String entryHint,
+                                         String lineHint) {
+        String file = phpFilePath(logicalSignature, entryHint);
+        if (!StringUtils.hasText(file) || session == null) {
+            return null;
+        }
+        ProjectArchiveSession.TextResourceResult text = session.loadScriptSourceResource(file);
+        if (text == null || !StringUtils.hasText(text.getContent())) {
+            return null;
+        }
+        String method = phpMethodName(logicalSignature);
+        if (!StringUtils.hasText(method) || "file-scope".equalsIgnoreCase(method)) {
+            return text.getContent();
+        }
+        Integer center = parsePositiveLine(lineHint);
+        if (center == null) {
+            center = findPhpFunctionLine(text.getContent(), method);
+        }
+        if (center == null) {
+            return text.getContent();
+        }
+        return sliceAroundLine(text.getContent(), center.intValue(), 40);
+    }
+
+    private static String phpFilePath(String logicalSignature, String entryHint) {
+        if (StringUtils.hasText(entryHint) && entryHint.toLowerCase(java.util.Locale.ROOT).endsWith(".php")
+                && entryHint.indexOf('#') < 0) {
+            return entryHint.trim();
+        }
+        if (!AuditLanguageResolver.isPhpSignature(logicalSignature)) {
+            return entryHint;
+        }
+        String rest = logicalSignature.substring(AuditLanguageResolver.PHP_SIGNATURE_PREFIX.length());
+        int hash = rest.indexOf('#');
+        return hash >= 0 ? rest.substring(0, hash) : rest;
+    }
+
+    private static String phpMethodName(String logicalSignature) {
+        if (!StringUtils.hasText(logicalSignature)) {
+            return "";
+        }
+        int hash = logicalSignature.lastIndexOf('#');
+        if (hash < 0 || hash + 1 >= logicalSignature.length()) {
+            return "";
+        }
+        String suffix = logicalSignature.substring(hash + 1);
+        if (suffix.matches("\\d+")) {
+            int prev = logicalSignature.lastIndexOf('#', hash - 1);
+            if (prev >= 0) {
+                return logicalSignature.substring(prev + 1, hash);
+            }
+        }
+        return suffix;
+    }
+
+    private static Integer parsePositiveLine(String lineHint) {
+        if (!StringUtils.hasText(lineHint)) {
+            return null;
+        }
+        try {
+            int n = Integer.parseInt(lineHint.trim());
+            return n > 0 ? Integer.valueOf(n) : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private static Integer findPhpFunctionLine(String content, String method) {
+        String[] lines = content.split("\n", -1);
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
+                "function\\s+" + java.util.regex.Pattern.quote(method) + "\\b");
+        for (int i = 0; i < lines.length; i++) {
+            if (pattern.matcher(lines[i]).find()) {
+                return Integer.valueOf(i + 1);
+            }
+        }
+        return null;
+    }
+
+    private static String sliceAroundLine(String content, int line, int radius) {
+        String[] lines = content.split("\n", -1);
+        int idx = Math.max(0, line - 1);
+        int from = Math.max(0, idx - radius);
+        int to = Math.min(lines.length, idx + radius + 1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = from; i < to; i++) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(lines[i]);
+        }
+        return sb.toString();
+    }
+
     private String resolveMethodBlockForNode(ProjectArchiveSession session, String logicalSignature) {
         return resolveMethodBlockForNode(session, logicalSignature, null, null);
     }
@@ -637,6 +763,9 @@ public class CallChainCodeExtractor {
         if (session != null && session.isZipReady()) {
             if (logicalSignature.startsWith("go:")) {
                 return session.resolveGoMethodBlock(logicalSignature, entryHint, lineHint).getMethodBlock();
+            }
+            if (isPhpFrame(logicalSignature, entryHint)) {
+                return resolvePhpScriptBlock(session, logicalSignature, entryHint, lineHint);
             }
             return session.resolveMethodBlock(logicalSignature, entryHint).getMethodBlock();
         }
@@ -1008,6 +1137,129 @@ public class CallChainCodeExtractor {
             }
         }
         return false;
+    }
+
+    /**
+     * M-R2b：PHP 图邻域摘要。Neo4j 失败或非 PHP 时返回 null，不阻断审计。
+     */
+    Map<String, Object> buildPhpGraphNeighborhood(VulnerabilityDTO vulnerability,
+                                                  List<CallChainFrame> chainFrames,
+                                                  String language) {
+        if (!AuditLanguageResolver.PHP.equals(language) || vulnerability == null) {
+            return null;
+        }
+        try {
+            String sinkLogicalId = resolvePhpSinkLogicalId(chainFrames, vulnerability);
+            String entrySummary = summarizeEntryReach(vulnerability.getEntryReach());
+            boolean hasEntry = StringUtils.hasText(entrySummary);
+            List<String> callers = new ArrayList<String>();
+            boolean hasNeo4j = false;
+            if (phpGraphQueryService != null && vulnerability.getProjectId() != null
+                    && StringUtils.hasText(sinkLogicalId)) {
+                try {
+                    List<Map<String, Object>> rows = phpGraphQueryService.queryNeighborhood(
+                            vulnerability.getProjectId(), sinkLogicalId, 1, "in", true);
+                    if (rows != null) {
+                        for (Map<String, Object> row : rows) {
+                            if (row == null) {
+                                continue;
+                            }
+                            Object id = row.get("logicalId");
+                            if (!(id instanceof String) || !StringUtils.hasText((String) id)) {
+                                continue;
+                            }
+                            String callerId = (String) id;
+                            if (!callers.contains(callerId) && callers.size() < 5) {
+                                callers.add(callerId);
+                            }
+                        }
+                    }
+                    hasNeo4j = !callers.isEmpty();
+                } catch (RuntimeException ex) {
+                    log.debug("PHP 图邻域查询失败，静默跳过: {}", ex.getMessage());
+                }
+            }
+            if (!hasEntry && !hasNeo4j) {
+                return null;
+            }
+            Map<String, Object> neighborhood = new LinkedHashMap<String, Object>();
+            neighborhood.put("sinkLogicalId", sinkLogicalId != null ? sinkLogicalId : "");
+            neighborhood.put("callers", callers);
+            neighborhood.put("entryReachSummary", hasEntry ? entrySummary : "");
+            String source;
+            if (hasEntry && hasNeo4j) {
+                source = "both";
+            } else if (hasEntry) {
+                source = "entryReach";
+            } else {
+                source = "neo4j";
+            }
+            neighborhood.put("source", source);
+            return neighborhood;
+        } catch (RuntimeException ex) {
+            log.debug("PHP 图邻域填充失败，静默跳过: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    private static String resolvePhpSinkLogicalId(List<CallChainFrame> chainFrames,
+                                                  VulnerabilityDTO vulnerability) {
+        if (chainFrames != null) {
+            for (int i = chainFrames.size() - 1; i >= 0; i--) {
+                CallChainFrame frame = chainFrames.get(i);
+                if (frame == null) {
+                    continue;
+                }
+                String sig = frame.getLogicalSignature();
+                if (AuditLanguageResolver.isPhpSignature(sig)) {
+                    return sig;
+                }
+            }
+        }
+        List<Map<String, Object>> entryReach = vulnerability.getEntryReach();
+        if (entryReach != null) {
+            for (Map<String, Object> chain : entryReach) {
+                if (chain == null) {
+                    continue;
+                }
+                Object sink = chain.get("sinkLogicalId");
+                if (sink instanceof String && StringUtils.hasText((String) sink)) {
+                    return (String) sink;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String summarizeEntryReach(List<Map<String, Object>> entryReach) {
+        if (entryReach == null || entryReach.isEmpty()) {
+            return "";
+        }
+        StringBuilder summary = new StringBuilder();
+        int limit = Math.min(entryReach.size(), 8);
+        for (int i = 0; i < limit; i++) {
+            Map<String, Object> chain = entryReach.get(i);
+            if (chain == null) {
+                continue;
+            }
+            Object nodes = chain.get("nodes");
+            Object entry = chain.get("entryLogicalId");
+            if (summary.length() > 0) {
+                summary.append("; ");
+            }
+            if (nodes instanceof List && !((List<?>) nodes).isEmpty()) {
+                List<?> path = (List<?>) nodes;
+                for (int n = 0; n < path.size(); n++) {
+                    if (n > 0) {
+                        summary.append(" -> ");
+                    }
+                    summary.append(String.valueOf(path.get(n)));
+                }
+            } else if (entry != null) {
+                summary.append(String.valueOf(entry));
+            }
+        }
+        return summary.toString();
     }
 
     CallChainFrame pickPrimaryFrame(List<CallChainFrame> graded, List<CallChainFrame> chainFrames) {

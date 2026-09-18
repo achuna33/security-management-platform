@@ -35,7 +35,8 @@ class TaintCrossHopBindingStrengthenTest {
 
     @BeforeEach
     void setUp() {
-        cpgFlowService = new CPGFlowService(Mockito.mock(CPGNeo4jService.class));
+        cpgFlowService = new CPGFlowService(Mockito.mock(CPGNeo4jService.class),
+                com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService.disabled());
         parser = new DefaultCodeParser();
     }
 

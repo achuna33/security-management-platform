@@ -15,6 +15,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ScanPipelineWorkerTest {
 
     @Test
+    void phpSastEngineSkipsJavaCallGraph() {
+        ScanExecutionContext php = ScanExecutionContext.builder()
+                .taskId(1L)
+                .projectId(45L)
+                .engine("PHP_SAST")
+                .language("php")
+                .skipCallGraph(false)
+                .build();
+        assertFalse(php.isBuiltinEngine());
+        assertTrue(php.isPhpSastEngine());
+    }
+
+    @Test
     void reusableCallGraphBaselineDependsOnCallGraphCompletenessOnly() {
         CallGraphParseStats complete = new CallGraphParseStats(
                 "java源码", "AST", 12, 12, 0, 0, 120, 48,

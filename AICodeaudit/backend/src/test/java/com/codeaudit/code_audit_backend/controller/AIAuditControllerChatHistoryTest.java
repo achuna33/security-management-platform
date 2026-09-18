@@ -2,7 +2,7 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOrchestrator;
-import com.codeaudit.code_audit_backend.audit.ai.ProjectDifyWorkflowService;
+import com.codeaudit.code_audit_backend.audit.ai.NativeAgentReadinessService;
 import com.codeaudit.code_audit_backend.audit.ai.VulnerabilityAuditPathService;
 import com.codeaudit.code_audit_backend.entity.AiChatMessage;
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
@@ -13,7 +13,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
 import com.codeaudit.code_audit_backend.service.AiAuditRuntimeCacheService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
-import com.codeaudit.code_audit_backend.utils.DifyClient;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRuntime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,14 +60,14 @@ class AIAuditControllerChatHistoryTest {
     void setUp() {
         runtimeCache = new AiAuditRuntimeCacheService();
         controller = new AIAuditController(
-                mock(DifyClient.class),
+                mock(NativeAgentRuntime.class),
                 mock(EnvVariableRepository.class),
                 sessionRepository,
                 messageRepository,
                 mock(ProjectRepository.class),
                 mock(HitDefectAuditOrchestrator.class),
                 mock(AiAuditBatchJobService.class),
-                mock(ProjectDifyWorkflowService.class),
+                mock(NativeAgentReadinessService.class),
                 runtimeCache,
                 mock(AiAuditLogService.class),
                 mock(VulnerabilityAuditPathService.class),

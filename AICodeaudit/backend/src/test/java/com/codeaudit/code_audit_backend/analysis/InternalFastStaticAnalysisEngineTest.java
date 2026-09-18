@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis;
 
+import com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService;
 import com.codeaudit.code_audit_backend.audit.SastRuleExecutionResult;
 import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
 import com.codeaudit.code_audit_backend.entity.SastRule;
@@ -15,9 +16,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.codeaudit.code_audit_backend.model.AnalysisRun;
+import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
+
+import java.util.Optional;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -112,5 +124,67 @@ class InternalFastStaticAnalysisEngineTest {
         assertEquals(0, result.getMetrics().getPersistedFindingCount());
         assertEquals(1, result.getMetrics().getPersistenceFailureCount());
         assertEquals("db write failed", result.getDegradedReason());
+    }
+
+    @Test
+    void doesNotAdvertiseFrameworkModelsWithoutAModelPack() {
+        AnalysisCapabilities capabilities = engine.capabilities();
+        assertFalse(capabilities.isFrameworkModels(),
+                "默认引擎不得在无版本化框架模型包时静态宣称 frameworkModels=true");
+        assertTrue(capabilities.isCancellation(),
+                "取消已接到 SAST 检查点后才允许宣称 cancellation=true");
+    }
+
+    @Test
+    void advertisesFrameworkModelsWhenPackIsEnabledAndHealthy() {
+        InternalFastStaticAnalysisEngine withPack = new InternalFastStaticAnalysisEngine(
+                sastRuleNeo4jEngine, analysisRunService, new JavaFrameworkModelPackService());
+        assertTrue(withPack.capabilities().isFrameworkModels());
+        InternalFastStaticAnalysisEngine withoutPack = new InternalFastStaticAnalysisEngine(
+                sastRuleNeo4jEngine, analysisRunService, JavaFrameworkModelPackService.disabled());
+        assertFalse(withoutPack.capabilities().isFrameworkModels());
+    }
+
+    @Test
+    void cancelDuringExecuteDoesNotCompleteOrCache() throws Exception {
+        ScanExecutionContext context = ScanExecutionContext.builder()
+                .taskId(42L)
+                .projectId(7L)
+                .engine(AnalysisEngineCodes.INTERNAL_FAST)
+                .language("java")
+                .build();
+        final AnalysisRequest request = AnalysisRequest.fromScanContext(context, null);
+        when(sastRuleNeo4jEngine.executeForTaskDetailed(any(ScanExecutionContext.class), any()))
+                .thenAnswer(invocation -> {
+                    ScanExecutionContext ctx = invocation.getArgument(0);
+                    engine.cancel(request.getAnalysisRunId());
+                    ctx.getProgressReporter().checkCancelled();
+                    return SastRuleExecutionResult.of("java", Collections.<SastRule>emptyList(), 0,
+                            Collections.<Long, List<Map<String, Object>>>emptyMap());
+                });
+
+        assertThrows(ScanCancelledException.class, new org.junit.jupiter.api.function.Executable() {
+            @Override
+            public void execute() throws Throwable {
+                engine.submit(request);
+            }
+        });
+        verify(analysisRunService).cancel(eq(request), eq(AnalysisEngineCodes.INTERNAL_FAST), anyString());
+        verify(analysisRunService, never()).complete(any(AnalysisResult.class));
+    }
+
+    @Test
+    void collectFallsBackToPersistedAnalysisRun() {
+        AnalysisRun run = new AnalysisRun();
+        run.setAnalysisRunId("persisted-run");
+        run.setStatus(AnalysisRun.RunStatus.COMPLETED);
+        AnalysisResult persisted = AnalysisResult.completed(
+                "persisted-run", AnalysisEngineCodes.INTERNAL_FAST, "FAST", null, 9L);
+        when(analysisRunService.find("persisted-run")).thenReturn(Optional.of(run));
+        when(analysisRunService.toResult(run)).thenReturn(persisted);
+
+        AnalysisResult collected = engine.collect("persisted-run");
+        assertEquals("persisted-run", collected.getAnalysisRunId());
+        assertEquals(AnalysisState.COMPLETED, collected.getState());
     }
 }

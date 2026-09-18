@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.cpg;
 
+import com.codeaudit.code_audit_backend.audit.cpg.taint.CallContextKey;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.SanitizerInterceptionPolicy;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintBindingCause;
 import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSanitizerRegistry;
@@ -23,6 +24,13 @@ import java.util.*;
 public class CPGFlowService {
 
     private final CPGNeo4jService cpgNeo4jService;
+    private final com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService frameworkModelPackService;
+
+    private java.util.List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries() {
+        return frameworkModelPackService == null
+                ? null
+                : frameworkModelPackService.sourceEntriesWithMarkers();
+    }
 
     /**
      * 基于数据流构建Graph关系图并保存到Neo4j（无跨函数上下文）
@@ -152,7 +160,8 @@ public class CPGFlowService {
                             fullCode,
                             incomingTaintedParamIndices,
                             hopOptions.safeCrossHopState(),
-                            hopOptions.isChainEntryHop());
+                            hopOptions.isChainEntryHop(),
+                            frameworkSourceEntries());
                     if (initialSources.isAssumedSource()) {
                         cpgGraph.setAssumedTaintSource(true);
                     }
@@ -911,6 +920,10 @@ public class CPGFlowService {
         if (sinkSimpleName.isEmpty()) {
             log.debug("collectTaintedArgIndices: sinkSimpleName 为空，跳过索引收集（sinkMethodFQN={}）", sinkMethodFQN);
             return;
+        }
+        if (CallContextKey.multipleCallSites(dataFlowRelations, sinkSimpleName)) {
+            cpgGraph.setIncompleteTaintBinding(true);
+            log.debug("同一 callee {} 存在多个调用点，跨调用点污点不作为权威 PROVEN", sinkSimpleName);
         }
 
         // Set 去重（H6 修复：避免 List.contains O(n²)），最终同步回 cpgGraph.taintedArgIndices

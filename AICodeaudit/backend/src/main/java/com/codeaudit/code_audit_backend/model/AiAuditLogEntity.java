@@ -55,8 +55,8 @@ public class AiAuditLogEntity {
     @Column(name = "duration_ms")
     private Long durationMs;
 
-    @Column(name = "dify_calls")
-    private Integer difyCalls;
+    @Column(name = "llm_calls")
+    private Integer llmCalls;
 
     @Column(name = "model_name", length = 128)
     private String modelName;

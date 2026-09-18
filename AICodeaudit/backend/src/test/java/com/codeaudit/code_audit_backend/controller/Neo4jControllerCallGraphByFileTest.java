@@ -35,7 +35,7 @@ class Neo4jControllerCallGraphByFileTest {
     @BeforeEach
     void setUp() {
         neo4jService = mock(Neo4jService.class);
-        controller = new Neo4jController(neo4jService, null, null, null);
+        controller = new Neo4jController(neo4jService, null, null, null, null);
     }
 
     @Test

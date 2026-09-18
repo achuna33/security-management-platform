@@ -9,9 +9,13 @@ import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditModelSnapshot;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOptions;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOrchestrator;
-import com.codeaudit.code_audit_backend.audit.ai.ProjectDifyWorkflowService;
+import com.codeaudit.code_audit_backend.audit.ai.NativeAgentReadinessService;
 import com.codeaudit.code_audit_backend.audit.ai.SseHitDefectAuditProgressReporter;
 import com.codeaudit.code_audit_backend.audit.ai.VulnerabilityAuditPathService;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRuntime;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
@@ -31,8 +35,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
-import com.codeaudit.code_audit_backend.utils.DifyClient;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.entity.AiChatMessage;
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
@@ -58,14 +61,14 @@ public class AIAuditController {
 
     private static final Logger logger = LoggerFactory.getLogger(AIAuditController.class);
     private static final String INPUT_KEY_LLM_MODEL = "llm_model";
-    private final DifyClient difyClient;
+    private final NativeAgentRuntime nativeAgentRuntime;
     private final EnvVariableRepository envVariableRepository;
     private final AiChatSessionRepository aiChatSessionRepository;
     private final AiChatMessageRepository aiChatMessageRepository;
     private final ProjectRepository projectRepository;
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
-    private final ProjectDifyWorkflowService projectDifyWorkflowService;
+    private final NativeAgentReadinessService projectDifyWorkflowService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
@@ -116,7 +119,7 @@ public class AIAuditController {
     /**
      * 批量 hit 漏洞 AI 审计（SSE）。
      * <p>
-     * Dify 会话按漏洞自动管理：{@code scene=defect_audit:{vulnerabilityId}}，
+     * 审计会话按漏洞自动管理：{@code scene=defect_audit:{vulnerabilityId}}，
      * {@code user=project-{projectId}}。参数 {@code conversationId} 已废弃，传入将被忽略。
      */
     @GetMapping(value = "/hit-defects", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -146,7 +149,7 @@ public class AIAuditController {
                 ? AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT
                 : normalizeScene(scene);
         if (conversationId != null && !conversationId.trim().isEmpty()) {
-            logger.warn("hit-defects 忽略已废弃参数 conversationId（批量审计按 defect_audit:{{漏洞ID}} 自动管理 Dify 会话）"
+            logger.warn("hit-defects 忽略已废弃参数 conversationId（批量审计按 defect_audit:{{漏洞ID}} 自动管理审计会话）"
                     + " projectId={} scene={}", projectId, resolvedScene);
         }
         List<Long> normalizedDefectIds = normalizeDefectIds(defectIds);
@@ -254,10 +257,10 @@ public class AIAuditController {
     }
 
     /**
-     * 查询项目 Dify 工作流是否就绪（不创建）。
+     * 查询项目 Agent 就绪状态（不创建）。
      * 单漏洞审计前可先调用：若 needsConfig=true，需先配置代码审计模型。
      */
-    @GetMapping("/workflow/readiness")
+    @GetMapping({"/workflow/readiness", "/agent/readiness"})
     public ResponseEntity<Map<String, Object>> getWorkflowReadiness(@RequestParam Long projectId) {
         if (projectId == null || projectId <= 0) {
             Map<String, Object> err = ErrorResponses.toHttpBody(
@@ -269,9 +272,9 @@ public class AIAuditController {
     }
 
     /**
-     * 确保项目 Dify 工作流就绪：无 API Key 时按模型配置创建/同步工作流。
+     * 确保项目 Agent 就绪：无 API Key 时按模型配置解析（自建 Agent 直连模型供应商）。
      */
-    @PostMapping("/workflow/ensure")
+    @PostMapping({"/workflow/ensure", "/agent/ensure"})
     public ResponseEntity<Map<String, Object>> ensureWorkflow(@RequestParam Long projectId,
                                                               @RequestParam(required = false) String llmModelAudit,
                                                               @RequestParam(required = false) String llmModelAuditProvider,
@@ -406,10 +409,10 @@ public class AIAuditController {
     }
 
     /**
-     * 流式调用 Dify 并实时将 thinking/answer token 推送给前端 SSE。
+     * 流式调用自建 Agent 并实时将 thinking/answer token 推送给前端 SSE。
      * 使用 CountDownLatch 等待异步流完成后再返回，以保证多缺陷串行处理。
      *
-     * @param userKey       会话 key（userId 或 sessionId），用于 Dify userId 字段
+     * @param userKey       会话 key（userId 或 sessionId），用于审计会话归档
      * @param fullAnswerOut 出参，用于接收 AI 完整回答文本（可传 null 忽略）
      * @return 最终 conversationId
      */
@@ -425,161 +428,103 @@ public class AIAuditController {
             Map<String, Object> inputs = buildChatInputs(scene);
             persistChatMessage(chatSession, "user", "prompt", prompt, null);
 
-            logger.info("===== 流式发送给 Dify ===== userKey={} conversationId={}", userKey, conversationId);
-            logDifyInputMeta("hit-defects", inputs);
+            logger.info("===== 流式发送给自建 Agent ===== userKey={} conversationId={}", userKey, conversationId);
+            logAgentInputMeta("hit-defects", inputs);
 
-            // 1. 通知前端：新缺陷分析开始（清空上一条 streaming 状态）
             Map<String, Object> startData = new HashMap<>();
             startData.put("event", "thinking_start");
             emitter.send(SseEmitter.event().name("message").data(startData));
 
             final String[] resultConvId = {conversationId};
-            // 累积 AI 完整回答（供调用方解析 is_vulnerable 等字段）
             final StringBuilder fullAnswerBuilder = new StringBuilder();
-            final String[] lastDefectEventFingerprint = {""};
-            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-
-            projectDifyWorkflowService.resolveStreamClient(projectId).sendStreamingMessage(
-                prompt, inputs, userKey, conversationId,
-                event -> {
-                    try {
-                        // 2. 把每个 thinking / answer token 实时推送给前端
-                        String thinking = event.getThinking();
-                        String answer   = event.getAnswer();
-                        String msg      = event.getMessage();
-                        boolean workflowFailed =
-                                event.getEventType() != null
-                                        && "workflow_finished".equalsIgnoreCase(event.getEventType())
-                                        && DifyStreamClient.isWorkflowFailureMessage(msg);
-                        if (workflowFailed) {
-                            Map<String, Object> d = ErrorResponses.toHttpBody(
-                                    ErrorCode.AUDIT_WORKFLOW_FAILED, msg, null);
-                            d.put("event", "error");
-                            d.put("thinking", "");
-                            d.put("answer", msg);
-                            emitter.send(SseEmitter.event().name("message").data(d));
-                            // 记入 answer 出参，供 complete 时识别为失败
-                            fullAnswerBuilder.setLength(0);
-                            fullAnswerBuilder.append(msg);
-                            return;
-                        }
-                        String answerChunk = null;
-                        if (answer != null && !answer.isEmpty()
-                                && !DifyStreamClient.isWorkflowControlEvent(answer)) {
-                            answerChunk = answer;
-                        } else if (msg != null && !msg.isEmpty()
-                                && !DifyStreamClient.isWorkflowControlEvent(msg)
-                                && !DifyStreamClient.isWorkflowFailureMessage(msg)) {
-                            answerChunk = msg;
-                        }
-                        String eventFingerprint = String.join("||",
-                                String.valueOf(event.getEventType()),
-                                String.valueOf(thinking),
-                                String.valueOf(answerChunk),
-                                String.valueOf(event.getConversationId()));
-                        if (Objects.equals(lastDefectEventFingerprint[0], eventFingerprint)) {
-                            return;
-                        }
-                        lastDefectEventFingerprint[0] = eventFingerprint;
-
-                        if (thinking != null && !thinking.isEmpty()) {
-                            Map<String, Object> d = new HashMap<>();
-                            d.put("event", "message");
-                            d.put("thinking", thinking);
-                            d.put("answer", "");
-                            emitter.send(SseEmitter.event().name("message").data(d));
+            NativeAgentOutcome outcome = nativeAgentRuntime.run(
+                    NativeAgentRequest.chat(chatSession != null ? chatSession.getId() : null, prompt,
+                            chatSession != null ? chatSession.getProjectId() : projectId),
+                    new SkillEngineInvoker.StreamDeltaListener() {
+                        @Override
+                        public void onThinkingDelta(String delta) {
+                            if (delta == null || delta.isEmpty()) {
+                                return;
+                            }
+                            try {
+                                Map<String, Object> d = new HashMap<>();
+                                d.put("event", "message");
+                                d.put("thinking", delta);
+                                d.put("answer", "");
+                                emitter.send(SseEmitter.event().name("message").data(d));
+                            } catch (Exception e) {
+                                logger.error("SSE token 推送失败: {}", e.getMessage());
+                            }
                         }
 
-                        if (answerChunk != null) {
-                            // 实时累积完整回答
-                            fullAnswerBuilder.append(answerChunk);
-                            Map<String, Object> d = new HashMap<>();
-                            d.put("event", "message");
-                            d.put("thinking", "");
-                            d.put("answer", answerChunk);
-                            emitter.send(SseEmitter.event().name("message").data(d));
+                        @Override
+                        public void onAnswerDelta(String delta) {
+                            if (delta == null || delta.isEmpty()) {
+                                return;
+                            }
+                            fullAnswerBuilder.append(delta);
+                            try {
+                                Map<String, Object> d = new HashMap<>();
+                                d.put("event", "message");
+                                d.put("thinking", "");
+                                d.put("answer", delta);
+                                emitter.send(SseEmitter.event().name("message").data(d));
+                            } catch (Exception e) {
+                                logger.error("SSE token 推送失败: {}", e.getMessage());
+                            }
                         }
-                    } catch (Exception e) {
-                        logger.error("SSE token 推送失败: {}", e.getMessage());
-                    }
-                },
-                finalConvId -> {
-                    // 3. 流结束：持久化 conversationId，通知前端当前消息完成
-                    if (finalConvId != null && !finalConvId.isEmpty()) {
-                        resultConvId[0] = finalConvId;
-                        logger.info("getHitDefects 获取到 conversationId={}", finalConvId);
-                    }
-                    String built = fullAnswerBuilder.toString();
-                    if (DifyStreamClient.isWorkflowFailureMessage(built)) {
-                        String readable = DifyStreamClient.humanizeModelError(built);
-                        if (fullAnswerOut != null) {
-                            fullAnswerOut[0] = "";
-                        }
-                        persistChatMessage(chatSession, "assistant", "error", readable, null);
-                    } else {
-                        if (fullAnswerOut != null) {
-                            fullAnswerOut[0] = built;
-                        }
-                        persistChatMessage(chatSession, "assistant", "response", built, null);
-                    }
-                    if (resultConvId[0] != null && !resultConvId[0].isEmpty()) {
-                        chatSession.setConversationId(resultConvId[0]);
-                    }
-                    chatSession.setLastMessageAt(new Date());
-                    aiChatSessionRepository.save(chatSession);
-                    try {
-                        Map<String, Object> completeData = new HashMap<>();
-                        completeData.put("event", "message_complete");
-                        emitter.send(SseEmitter.event().name("message").data(completeData));
-                    } catch (Exception e) {
-                        logger.error("SSE message_complete 推送失败: {}", e.getMessage());
-                    }
-                    latch.countDown();
-                },
-                error -> {
-                    String readable = DifyStreamClient.humanizeModelError(error);
-                    logger.error("Dify 流式错误: {}", readable);
-                    // 出错时也写入出参（避免外部等到 null）
-                    if (fullAnswerOut != null) {
-                        fullAnswerOut[0] = fullAnswerBuilder.toString();
-                    }
-                    persistChatMessage(chatSession, "assistant", "error", readable, null);
-                    chatSession.setLastMessageAt(new Date());
-                    aiChatSessionRepository.save(chatSession);
-                    try {
-                        Map<String, Object> errData = ErrorResponses.toHttpBody(
-                                ErrorCode.AUDIT_MODEL_REQUEST_FAILED, readable, null);
-                        errData.put("event", "error");
-                        errData.put("thinking", "");
-                        errData.put("answer", "分析出错: " + readable);
-                        emitter.send(SseEmitter.event().name("message").data(errData));
-                        Map<String, Object> completData = new HashMap<>();
-                        completData.put("event", "message_complete");
-                        emitter.send(SseEmitter.event().name("message").data(completData));
-                    } catch (Exception e) {
-                        logger.error("SSE 错误事件推送失败: {}", e.getMessage());
-                    }
-                    latch.countDown();
+                    });
+            String built = outcome.hasAnswer() ? outcome.getFullAnswer() : fullAnswerBuilder.toString();
+            if (outcome.getError() != null && !outcome.hasAnswer()) {
+                String readable = LlmErrorClassifier.humanize(outcome.getError());
+                if (fullAnswerOut != null) {
+                    fullAnswerOut[0] = "";
                 }
-            );
-
-            // 等待流结束（最长 120 秒）
-            latch.await(120, java.util.concurrent.TimeUnit.SECONDS);
+                persistChatMessage(chatSession, "assistant", "error", readable, null);
+                chatSession.setLastMessageAt(new Date());
+                aiChatSessionRepository.save(chatSession);
+                try {
+                    Map<String, Object> errData = ErrorResponses.toHttpBody(
+                            ErrorCode.AUDIT_MODEL_REQUEST_FAILED, readable, null);
+                    errData.put("event", "error");
+                    errData.put("thinking", "");
+                    errData.put("answer", "分析出错: " + readable);
+                    emitter.send(SseEmitter.event().name("message").data(errData));
+                    Map<String, Object> completData = new HashMap<>();
+                    completData.put("event", "message_complete");
+                    emitter.send(SseEmitter.event().name("message").data(completData));
+                } catch (Exception e) {
+                    logger.error("SSE 错误事件推送失败: {}", e.getMessage());
+                }
+                return resultConvId[0];
+            }
+            if (fullAnswerOut != null) {
+                fullAnswerOut[0] = built;
+            }
+            persistChatMessage(chatSession, "assistant", "response", built, outcome.getFullThinking());
+            if (resultConvId[0] != null && !resultConvId[0].isEmpty()) {
+                chatSession.setConversationId(resultConvId[0]);
+            }
+            chatSession.setLastMessageAt(new Date());
+            aiChatSessionRepository.save(chatSession);
+            try {
+                Map<String, Object> completeData = new HashMap<>();
+                completeData.put("event", "message_complete");
+                emitter.send(SseEmitter.event().name("message").data(completeData));
+            } catch (Exception e) {
+                logger.error("SSE message_complete 推送失败: {}", e.getMessage());
+            }
             return resultConvId[0];
 
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            logger.error("等待 Dify 流式响应被中断");
-            return conversationId;
         } catch (Exception e) {
             logger.error("sendMessageWithStream 失败: {}", e.getMessage());
             return conversationId;
         }
     }
 
-    @PostMapping("/test-dify")
+    @PostMapping({"/test-dify", "/test-agent"})
     public ResponseEntity<Map<String, Object>> testDify(@RequestBody Map<String, String> request) {
-        logger.info("Received request to test Dify");
+        logger.info("Received request to test native agent");
 
         try {
             String type = request.getOrDefault("type", "SQL注入");
@@ -596,16 +541,16 @@ public class AIAuditController {
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "success");
-            response.put("message", "Message sent to Dify successfully");
+            response.put("message", "Message sent to agent successfully");
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            logger.error("Failed to test Dify: {}", e.getMessage());
+            logger.error("Failed to test agent: {}", e.getMessage());
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.TEST_DIFY, AiAuditLogEventType.STATUS_FAILED)
                     .operator(LogUtils.resolveUsername())
                     .error("test_dify_failed", e.getMessage()));
             Map<String, Object> response = ErrorResponses.toHttpBody(
-                    ErrorCode.BAD_GATEWAY, "Failed to send message to Dify: " + e.getMessage(), null);
+                    ErrorCode.BAD_GATEWAY, "Failed to send message to agent: " + e.getMessage(), null);
             return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus()).body(response);
         }
     }
@@ -653,119 +598,82 @@ public class AIAuditController {
             final StringBuilder streamAnswerBuilder = new StringBuilder();
             final String[] workflowFailureMessage = {null};
 
-            logger.info("========== 发送给 Dify 的内容 ==========");
+            logger.info("========== 发送给自建 Agent ==========");
             logger.info("Type: {}", type);
             logger.info("Slink: {}", slink);
             logger.info("Stack: {}", stack);
             logger.info("Code: {}", code);
             logger.info("UserId: {}", resolvedUserId);
             logger.info("ConversationId: {}", finalExistingConvId);
-            logDifyInputMeta("stream-chat", inputs);
+            logAgentInputMeta("stream-chat", inputs);
             logger.info("==========================================");
-            final String[] lastStreamChatFingerprint = {""};
 
-            projectDifyWorkflowService.resolveStreamClient(projectId).sendStreamingMessage(
-                prompt,
-                inputs,
-                resolvedUserId,
-                finalExistingConvId,
-                event -> {
-                    try {
-                        String fingerprint = String.join("||",
-                                String.valueOf(event.getEventType()),
-                                String.valueOf(event.getThinking()),
-                                String.valueOf(event.getAnswer()),
-                                String.valueOf(event.getMessage()),
-                                String.valueOf(event.getConversationId()));
-                        if (Objects.equals(lastStreamChatFingerprint[0], fingerprint)) {
-                            return;
-                        }
-                        lastStreamChatFingerprint[0] = fingerprint;
+            defectAuditExecutor.execute(() -> {
+                try {
+                    NativeAgentOutcome outcome = nativeAgentRuntime.run(
+                            NativeAgentRequest.chat(streamSession.getId(), prompt, streamSession.getProjectId()),
+                            new SkillEngineInvoker.StreamDeltaListener() {
+                                @Override
+                                public void onThinkingDelta(String delta) {
+                                    if (delta == null || delta.isEmpty()) {
+                                        return;
+                                    }
+                                    try {
+                                        Map<String, Object> eventData = new HashMap<>();
+                                        eventData.put("event", "message");
+                                        eventData.put("thinking", delta);
+                                        eventData.put("answer", "");
+                                        eventData.put("message", "");
+                                        emitter.send(SseEmitter.event().name("message").data(eventData));
+                                    } catch (Exception e) {
+                                        logger.error("Error sending SSE event: {}", e.getMessage());
+                                    }
+                                }
 
-                        boolean workflowFailed =
-                                event.getEventType() != null
-                                        && "workflow_finished".equalsIgnoreCase(event.getEventType())
-                                        && DifyStreamClient.isWorkflowFailureMessage(event.getMessage());
-                        if (workflowFailed) {
-                            workflowFailureMessage[0] = event.getMessage();
-                            logger.error("stream-chat Dify工作流失败: {}", event.getMessage());
-                            Map<String, Object> errData = ErrorResponses.toHttpBody(
-                                    ErrorCode.AUDIT_WORKFLOW_FAILED, event.getMessage(), null);
-                            errData.put("event", "error");
-                            errData.put("thinking", "");
-                            errData.put("answer", event.getMessage());
-                            errData.put("fullAnswer", event.getMessage());
-                            emitter.send(SseEmitter.event().name("message").data(errData));
-                            return;
-                        }
-
-                        Map<String, Object> eventData = new HashMap<>();
-                        eventData.put("event", event.getEventType());
-                        eventData.put("thinking", event.getThinking());
-                        eventData.put("answer", event.getAnswer());
-                        eventData.put("message", event.getMessage());
-                        String answerChunk = null;
-                        if (event.getAnswer() != null && !event.getAnswer().isEmpty()
-                                && !DifyStreamClient.isWorkflowControlEvent(event.getAnswer())) {
-                            answerChunk = event.getAnswer();
-                        } else if (event.getMessage() != null && !event.getMessage().isEmpty()
-                                && !DifyStreamClient.isWorkflowControlEvent(event.getMessage())
-                                && !DifyStreamClient.isWorkflowFailureMessage(event.getMessage())) {
-                            answerChunk = event.getMessage();
-                        }
-                        if (answerChunk != null && !answerChunk.isEmpty()) {
-                            streamAnswerBuilder.append(answerChunk);
-                        }
-                        emitter.send(SseEmitter.event()
-                            .name("message")
-                            .data(eventData));
-                    } catch (Exception e) {
-                        logger.error("Error sending SSE event: {}", e.getMessage());
+                                @Override
+                                public void onAnswerDelta(String delta) {
+                                    if (delta == null || delta.isEmpty()) {
+                                        return;
+                                    }
+                                    streamAnswerBuilder.append(delta);
+                                    try {
+                                        Map<String, Object> eventData = new HashMap<>();
+                                        eventData.put("event", "message");
+                                        eventData.put("thinking", "");
+                                        eventData.put("answer", delta);
+                                        eventData.put("message", "");
+                                        emitter.send(SseEmitter.event().name("message").data(eventData));
+                                    } catch (Exception e) {
+                                        logger.error("Error sending SSE event: {}", e.getMessage());
+                                    }
+                                }
+                            });
+                    if (outcome.getError() != null && !outcome.hasAnswer()) {
+                        workflowFailureMessage[0] = LlmErrorClassifier.humanize(outcome.getError());
+                        persistAssistantOutcome(streamSession, null, workflowFailureMessage[0]);
+                        sendModelErrorAsMessage(emitter, workflowFailureMessage[0]);
+                    } else {
+                        persistAssistantOutcome(streamSession, streamAnswerBuilder.toString(), null);
                     }
-                },
-                finalConvId -> {
-                    // 流结束时持久化会话 ID，供下次请求复用
+                    streamSession.setLastMessageAt(new Date());
+                    aiChatSessionRepository.save(streamSession);
+                    Map<String, Object> completeData = new HashMap<>();
+                    completeData.put("status", "complete");
+                    emitter.send(SseEmitter.event().name("complete").data(completeData));
+                    emitter.complete();
+                } catch (Exception e) {
+                    logger.error("自建 Agent stream-chat 失败: {}", e.getMessage());
                     try {
-                        if (finalConvId != null && !finalConvId.isEmpty()) {
-                            runtimeCache.getConversationIds().put(AiAuditRuntimeCacheService.projectConvKey(scopeId(projectId), sharedChatScene), new AiAuditRuntimeCacheService.ConvEntry(finalConvId));
-                            streamSession.setConversationId(finalConvId);
-                            logger.info("stream-chat 保存 conversationId={} projectId={}", finalConvId, projectId);
-                        }
-                        if (workflowFailureMessage[0] != null) {
-                            persistAssistantOutcome(streamSession, null, workflowFailureMessage[0]);
-                        } else {
-                            persistAssistantOutcome(streamSession, streamAnswerBuilder.toString(), null);
-                        }
-                        streamSession.setLastMessageAt(new Date());
-                        aiChatSessionRepository.save(streamSession);
-                        Map<String, Object> completeData = new HashMap<>();
-                        completeData.put("status", "complete");
-                        emitter.send(SseEmitter.event()
-                            .name("complete")
-                            .data(completeData));
-                        emitter.complete();
-                    } catch (Exception e) {
-                        logger.error("Error completing SSE: {}", e.getMessage());
-                    }
-                },
-                error -> {
-                    logger.error("Dify stream error: {}", error);
-                    try {
-                        String readable = DifyStreamClient.humanizeModelError(error);
-                        persistChatMessage(streamSession, "assistant", "error", readable, null);
-                        streamSession.setLastMessageAt(new Date());
-                        aiChatSessionRepository.save(streamSession);
-                        sendModelErrorAsMessage(emitter, readable);
+                        sendModelErrorAsMessage(emitter, e.getMessage());
                         Map<String, Object> completeData = new HashMap<>();
                         completeData.put("status", "complete");
                         emitter.send(SseEmitter.event().name("complete").data(completeData));
                         emitter.complete();
-                    } catch (Exception e) {
-                        logger.error("Error sending error event: {}", e.getMessage());
+                    } catch (Exception ex) {
                         emitter.completeWithError(e);
                     }
                 }
-            );
+            });
         } catch (Exception e) {
             logger.error("Failed to start streaming: {}", e.getMessage());
             try {
@@ -822,7 +730,7 @@ public class AIAuditController {
         emitter.onTimeout(() -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); });
         emitter.onError((ex) -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); });
 
-        // 用户消息在发起Dify请求前即入库，防止客户端断连导致数据丢失
+        // 用户消息在发起 Agent 请求前即入库，防止客户端断连导致数据丢失
         persistChatMessage(chatSession, "user", "prompt", message, null);
 
         try {
@@ -840,176 +748,85 @@ public class AIAuditController {
             waitingData.put("conversation_id", finalConversationId);
             emitter.send(SseEmitter.event().name("message").data(waitingData));
 
-            // ② 发起流式请求（在独立线程中执行，不阻塞 SSE 连接）
-            // 在后端聚合完整回答，解决前端因事件遗漏导致内容截断的问题
             final StringBuilder fullAnswerBuilder = new StringBuilder();
-            final String[] lastEventFingerprint = {""};
-            final String[] lastSentFullAnswer = {""};
-            final StringBuilder pendingAnswerChunk = new StringBuilder();
-            final long[] lastChunkEmitAt = {0L};
-            final String[] workflowFailureMessage = {null};
             Map<String, Object> inputs = buildChatInputs(AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT);
-            logDifyInputMeta("chat", inputs);
+            logAgentInputMeta("chat", inputs);
 
-            projectDifyWorkflowService.resolveStreamClient(projectId).sendStreamingMessage(
-                message,
-                inputs,
-                chatUserId,
-                finalConversationId,
-                event -> {
-                    try {
-                        Map<String, Object> eventData = new HashMap<>();
-                        eventData.put("event", event.getEventType());
-                        eventData.put("thinking", event.getThinking());
-                        eventData.put("message", event.getMessage());
+            defectAuditExecutor.execute(() -> {
+                try {
+                    NativeAgentOutcome outcome = nativeAgentRuntime.run(
+                            NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId()),
+                            new SkillEngineInvoker.StreamDeltaListener() {
+                                @Override
+                                public void onThinkingDelta(String delta) {
+                                    if (delta == null || delta.isEmpty()) {
+                                        return;
+                                    }
+                                    try {
+                                        Map<String, Object> eventData = new HashMap<>();
+                                        eventData.put("event", "message");
+                                        eventData.put("thinking", delta);
+                                        eventData.put("message", "");
+                                        eventData.put("answer", "");
+                                        eventData.put("conversation_id", finalConversationId);
+                                        emitter.send(SseEmitter.event().name("message").data(eventData));
+                                    } catch (Exception e) {
+                                        logger.error("SSE 推送事件失败: {}", e.getMessage());
+                                    }
+                                }
 
-                        // 工作流失败：记录可读错误，不把失败文案拼进正常回答
-                        boolean forceEmitFailedWorkflowEvent =
-                                event.getEventType() != null
-                                        && "workflow_finished".equalsIgnoreCase(event.getEventType())
-                                        && DifyStreamClient.isWorkflowFailureMessage(event.getMessage());
-                        if (forceEmitFailedWorkflowEvent) {
-                            workflowFailureMessage[0] = event.getMessage();
-                            logger.error("Dify工作流结束且失败: {}", event.getMessage());
-                            Map<String, Object> failBody = ErrorResponses.toHttpBody(
-                                    ErrorCode.AUDIT_WORKFLOW_FAILED, event.getMessage(), null);
-                            eventData.putAll(failBody);
-                            eventData.put("event", "error");
-                            eventData.put("answer", event.getMessage());
-                            eventData.put("fullAnswer", event.getMessage());
-                            if (event.getConversationId() != null) {
-                                eventData.put("conversation_id", event.getConversationId());
-                            }
-                            emitter.send(SseEmitter.event().name("message").data(eventData));
-                            return;
-                        }
-
-                        // 累积完整回答，每次都把聚合后的全量文本一起发给前端
-                        // 前端用 fullAnswer 直接替换内容，避免增量追加时遗漏 chunk
-                        String chunk = event.getAnswer();
-                        if (chunk != null && !chunk.isEmpty()
-                                && !DifyStreamClient.isWorkflowControlEvent(chunk)) {
-                            fullAnswerBuilder.append(chunk);
-                            pendingAnswerChunk.append(chunk);
-                        }
-                        String fullAnswer = fullAnswerBuilder.toString();
-                        String emitChunk = null;
-                        long now = System.currentTimeMillis();
-                        boolean isFinalEvent = "message_end".equalsIgnoreCase(event.getEventType())
-                                || "workflow_finished".equalsIgnoreCase(event.getEventType());
-                        boolean endsWithPunctuation = pendingAnswerChunk.length() > 0
-                                && isPunctuationChar(pendingAnswerChunk.charAt(pendingAnswerChunk.length() - 1));
-                        if (pendingAnswerChunk.length() > 0
-                                && (now - lastChunkEmitAt[0] >= 45
-                                || pendingAnswerChunk.length() >= 64
-                                || endsWithPunctuation
-                                || isFinalEvent)) {
-                            emitChunk = pendingAnswerChunk.toString();
-                            pendingAnswerChunk.setLength(0);
-                            lastChunkEmitAt[0] = now;
-                        }
-                        eventData.put("answer", emitChunk); // 批量后的增量 chunk，避免逐字抖动
-                        if (fullAnswer != null && !fullAnswer.isEmpty()) {
-                            eventData.put("fullAnswer", fullAnswer); // 仅在有内容时下发，避免前端被空串覆盖
-                        }
-
-                        // 将 conversation_id 透传给前端，便于多轮对话
-                        if (event.getConversationId() != null) {
-                            eventData.put("conversation_id", event.getConversationId());
-                        }
-
-                        // 后端去重：仅当事件有可见内容增量时下发，忽略 node_started/node_finished 等空事件。
-                        String fingerprint = String.join("||",
-                                String.valueOf(event.getEventType()),
-                                String.valueOf(event.getThinking()),
-                                String.valueOf(emitChunk),
-                                String.valueOf(event.getMessage()),
-                                String.valueOf(event.getConversationId()),
-                                fullAnswer
-                        );
-                        boolean hasDeltaText = (emitChunk != null && !emitChunk.isEmpty())
-                                || (event.getThinking() != null && !event.getThinking().isEmpty())
-                                || (event.getMessage() != null && !event.getMessage().isEmpty());
-                        boolean fullAnswerChanged = !Objects.equals(lastSentFullAnswer[0], fullAnswer);
-                        if (!hasDeltaText && !fullAnswerChanged) {
-                            return;
-                        }
-                        lastEventFingerprint[0] = fingerprint;
-                        lastSentFullAnswer[0] = fullAnswer;
-
-                        emitter.send(SseEmitter.event()
-                            .name("message")
-                            .data(eventData));
-                    } catch (Exception e) {
-                        logger.error("SSE 推送事件失败: {}", e.getMessage());
-                    }
-                },
-                finalConvId -> {
-                    // ③ 流结束：持久化 conversation_id 并通知前端
-                    // 统一使用 chatUserId 作为 key，与 getHitDefects/streamChat 共用同一会话
-                    try {
-                        if (pendingAnswerChunk.length() > 0 && workflowFailureMessage[0] == null) {
-                            Map<String, Object> flushEvent = new HashMap<>();
-                            flushEvent.put("event", "message");
-                            flushEvent.put("thinking", "");
-                            flushEvent.put("message", "");
-                            flushEvent.put("answer", pendingAnswerChunk.toString());
-                            flushEvent.put("fullAnswer", fullAnswerBuilder.toString());
-                            emitter.send(SseEmitter.event().name("message").data(flushEvent));
-                            pendingAnswerChunk.setLength(0);
-                        }
-                        if (finalConvId != null && !finalConvId.isEmpty()) {
-                            runtimeCache.getConversationIds().put(AiAuditRuntimeCacheService.projectConvKey(scopeId(projectId), AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT), new AiAuditRuntimeCacheService.ConvEntry(finalConvId));
-                            chatSession.setConversationId(finalConvId);
-                            logger.info("保存 chat conversationId={} projectId={}", finalConvId, projectId);
-                        }
-                        // 工作流失败优先落库真实原因；错误已在事件回调中推送，此处不再重复 send
-                        if (workflowFailureMessage[0] != null) {
-                            persistAssistantOutcome(chatSession, null, workflowFailureMessage[0]);
-                        } else {
-                            persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null);
-                        }
-                        chatSession.setLastMessageAt(new Date());
-                        aiChatSessionRepository.save(chatSession);
-                        Map<String, Object> completeData = new HashMap<>();
-                        completeData.put("status", "complete");
-                        if (finalConvId != null) {
-                            completeData.put("conversation_id", finalConvId);
-                        }
-                        emitter.send(SseEmitter.event().name("complete").data(completeData));
-                        emitter.complete();
-                    } catch (Exception e) {
-                        logger.error("SSE complete 推送失败: {}", e.getMessage());
-                    } finally {
-                        stopHeartbeat(heartbeatTask);
-                        markChatRequestFinished(chatRequestKey);
-                    }
-                },
-                error -> {
-                    logger.error("Dify 流式错误: {}", error);
-                    try {
-                        String readable = DifyStreamClient.humanizeModelError(error);
-                        // 用户消息已在发起请求前入库
+                                @Override
+                                public void onAnswerDelta(String delta) {
+                                    if (delta == null || delta.isEmpty()) {
+                                        return;
+                                    }
+                                    fullAnswerBuilder.append(delta);
+                                    try {
+                                        Map<String, Object> eventData = new HashMap<>();
+                                        eventData.put("event", "message");
+                                        eventData.put("thinking", "");
+                                        eventData.put("message", "");
+                                        eventData.put("answer", delta);
+                                        eventData.put("fullAnswer", fullAnswerBuilder.toString());
+                                        eventData.put("conversation_id", finalConversationId);
+                                        emitter.send(SseEmitter.event().name("message").data(eventData));
+                                    } catch (Exception e) {
+                                        logger.error("SSE 推送事件失败: {}", e.getMessage());
+                                    }
+                                }
+                            });
+                    if (outcome.getError() != null && !outcome.hasAnswer()) {
+                        String readable = LlmErrorClassifier.humanize(outcome.getError());
                         persistChatMessage(chatSession, "assistant", "error", readable, null);
-                        chatSession.setLastMessageAt(new Date());
-                        aiChatSessionRepository.save(chatSession);
                         sendModelErrorAsMessage(emitter, readable);
+                    } else {
+                        persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null);
+                    }
+                    chatSession.setLastMessageAt(new Date());
+                    aiChatSessionRepository.save(chatSession);
+                    Map<String, Object> completeData = new HashMap<>();
+                    completeData.put("status", "complete");
+                    if (finalConversationId != null) {
+                        completeData.put("conversation_id", finalConversationId);
+                    }
+                    emitter.send(SseEmitter.event().name("complete").data(completeData));
+                    emitter.complete();
+                } catch (Exception e) {
+                    logger.error("自建 Agent 对话失败: {}", e.getMessage());
+                    try {
+                        sendModelErrorAsMessage(emitter, e.getMessage());
                         Map<String, Object> completeData = new HashMap<>();
                         completeData.put("status", "complete");
-                        if (finalConversationId != null) {
-                            completeData.put("conversation_id", finalConversationId);
-                        }
                         emitter.send(SseEmitter.event().name("complete").data(completeData));
                         emitter.complete();
-                    } catch (Exception e) {
-                        logger.error("SSE 错误事件推送失败: {}", e.getMessage());
+                    } catch (Exception ex) {
                         emitter.completeWithError(e);
-                    } finally {
-                        stopHeartbeat(heartbeatTask);
-                        markChatRequestFinished(chatRequestKey);
                     }
+                } finally {
+                    stopHeartbeat(heartbeatTask);
+                    markChatRequestFinished(chatRequestKey);
                 }
-            );
+            });
         } catch (Exception e) {
             logger.error("启动 chat 流式会话失败: {}", e.getMessage());
             try {
@@ -1236,11 +1053,13 @@ public class AIAuditController {
         try {
             String prompt = buildPrompt(Type, Slink, Stack, code);
             Map<String, Object> inputs = buildChatInputs(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT);
-            logDifyInputMeta("test-dify", inputs);
-            Map<String, Object> response = difyClient.sendMessage(prompt, inputs);
-            logger.info("Dify audit response: {}", response);
+            logAgentInputMeta("test-agent", inputs);
+            NativeAgentOutcome response = nativeAgentRuntime.run(NativeAgentRequest.report(prompt), null);
+            logger.info("Native agent audit response: answerChars={} error={}",
+                    response.getFullAnswer() != null ? response.getFullAnswer().length() : 0,
+                    response.getError());
         } catch (Exception e) {
-            logger.error("Failed to send message to Dify: {}", e.getMessage());
+            logger.error("Failed to send message to native agent: {}", e.getMessage());
         }
     }
 
@@ -1271,15 +1090,15 @@ public class AIAuditController {
         return var.getVarValue().trim();
     }
 
-    private void logDifyInputMeta(String scene, Map<String, Object> inputs) {
+    private void logAgentInputMeta(String scene, Map<String, Object> inputs) {
         String llmModel = inputs == null ? null : (String) inputs.get(INPUT_KEY_LLM_MODEL);
-        logger.info("Dify请求参数 scene={} hasLlmModel={} llmModel={}",
+        logger.info("Agent 请求参数 scene={} hasLlmModel={} llmModel={}",
                 scene, llmModel != null && !llmModel.isEmpty(), llmModel == null ? "" : llmModel);
     }
 
     private void sendModelErrorAsMessage(SseEmitter emitter, String error) throws Exception {
         String safe = (error == null || error.trim().isEmpty()) ? "模型服务调用失败" : error.trim();
-        safe = DifyStreamClient.humanizeModelError(safe);
+        safe = LlmErrorClassifier.humanize(safe);
         if (safe == null || safe.trim().isEmpty()) {
             safe = "模型服务调用失败";
         }
@@ -1298,11 +1117,11 @@ public class AIAuditController {
     private void persistAssistantOutcome(AiChatSession session, String answer, String error) {
         if (error != null && !error.trim().isEmpty()) {
             persistChatMessage(session, "assistant", "error",
-                    DifyStreamClient.humanizeModelError(error.trim()), null);
+                    LlmErrorClassifier.humanize(error.trim()), null);
         } else if (answer != null && !answer.trim().isEmpty()) {
-            if (DifyStreamClient.isWorkflowFailureMessage(answer)) {
+            if (LlmErrorClassifier.isProviderFailure(answer)) {
                 persistChatMessage(session, "assistant", "error",
-                        DifyStreamClient.humanizeModelError(answer.trim()), null);
+                        LlmErrorClassifier.humanize(answer.trim()), null);
             } else {
                 persistChatMessage(session, "assistant", "response", answer.trim(), null);
             }
@@ -1373,7 +1192,7 @@ public class AIAuditController {
         session.setSystemId(sid);
         session.setProjectId(pid);
         session.setScene(scene);
-        session.setProvider("dify");
+        session.setProvider("native");
         session.setStatus("active");
         session.setLastMessageAt(new Date());
         return aiChatSessionRepository.save(session);

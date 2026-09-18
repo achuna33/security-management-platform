@@ -17,6 +17,12 @@ public final class AnalysisEngineLanguageSupport {
         if (LanguageCodes.isPhp(language)) {
             return AnalysisEngineCodes.PHP_SAST;
         }
+        if (LanguageCodes.isJavaScript(language)) {
+            return AnalysisEngineCodes.NODE_SAST;
+        }
+        if (LanguageCodes.isCsharp(language)) {
+            return AnalysisEngineCodes.CSHARP_SAST;
+        }
         return AnalysisEngineCodes.INTERNAL;
     }
 
@@ -26,6 +32,12 @@ public final class AnalysisEngineLanguageSupport {
                 : defaultEngineForLanguage(language);
         if (LanguageCodes.isPhp(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
             return AnalysisEngineCodes.PHP_SAST;
+        }
+        if (LanguageCodes.isJavaScript(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
+            return AnalysisEngineCodes.NODE_SAST;
+        }
+        if (LanguageCodes.isCsharp(language) && AnalysisEngineCodes.isInternalFast(normalizedEngine)) {
+            return AnalysisEngineCodes.CSHARP_SAST;
         }
         assertSupported(normalizedEngine, language);
         return normalizedEngine;
@@ -52,6 +64,12 @@ public final class AnalysisEngineLanguageSupport {
         if (LanguageCodes.isPhp(language)) {
             return AnalysisEngineCodes.PHP_SAST.equals(normalizedEngine);
         }
+        if (LanguageCodes.isJavaScript(language)) {
+            return AnalysisEngineCodes.NODE_SAST.equals(normalizedEngine);
+        }
+        if (LanguageCodes.isCsharp(language)) {
+            return AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine);
+        }
         if (LanguageCodes.isJavaFamily(language)) {
             return AnalysisEngineCodes.INTERNAL.equals(normalizedEngine)
                     || AnalysisEngineCodes.INTERNAL_FAST.equals(normalizedEngine)
@@ -67,13 +85,19 @@ public final class AnalysisEngineLanguageSupport {
             return "CodeQL";
         }
         if (AnalysisEngineCodes.JAVA_DEEP.equals(normalizedEngine)) {
-            return "Java 高精度引擎";
+            return "Java 深度引擎";
         }
         if (AnalysisEngineCodes.GO_DEEP.equals(normalizedEngine)) {
-            return "Go 高精度引擎";
+            return "Go AST 引擎";
         }
         if (AnalysisEngineCodes.PHP_SAST.equals(normalizedEngine)) {
             return "PHP 内置引擎";
+        }
+        if (AnalysisEngineCodes.NODE_SAST.equals(normalizedEngine)) {
+            return "Node 内置引擎";
+        }
+        if (AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine)) {
+            return "C# 内置引擎";
         }
         if (AnalysisEngineCodes.AI_MEM.equals(normalizedEngine)) {
             return "AI 技能引擎";

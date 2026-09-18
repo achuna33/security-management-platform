@@ -69,14 +69,23 @@ public final class AuditDialectResolver {
                     .build();
         }
         if (AuditLanguageResolver.JAVASCRIPT.equals(code)) {
-            // JS 尚无默认 SAST 引擎,engine 仅透传证据侧声明,用于观测
             return AuditDialect.builder()
                     .language(AuditLanguageResolver.JAVASCRIPT)
-                    .engine(trimToNull(engine))
+                    .engine(first(engine, "NODE_SAST"))
                     .engineVersion(trimToNull(engineVersion))
                     .signatureDialect(AuditDialect.SIGNATURE_JS_LOGICAL_V1)
                     .supplementFence("javascript")
                     .logicalIdPrefix(AuditLanguageResolver.JS_SIGNATURE_PREFIX)
+                    .build();
+        }
+        if (AuditLanguageResolver.CSHARP.equals(code) || "csharp".equals(code)) {
+            return AuditDialect.builder()
+                    .language(AuditLanguageResolver.CSHARP)
+                    .engine(first(engine, "CSHARP_SAST"))
+                    .engineVersion(trimToNull(engineVersion))
+                    .signatureDialect(AuditDialect.SIGNATURE_CSHARP_LOGICAL_V1)
+                    .supplementFence("csharp")
+                    .logicalIdPrefix(AuditLanguageResolver.CSHARP_SIGNATURE_PREFIX)
                     .build();
         }
         if (AuditLanguageResolver.JAVA.equals(code)) {
@@ -105,6 +114,9 @@ public final class AuditDialectResolver {
             return "";
         }
         String upper = engine.trim().toUpperCase();
+        if (upper.contains("CSHARP")) {
+            return AuditLanguageResolver.CSHARP;
+        }
         if (upper.contains("GO")) {
             return AuditLanguageResolver.GO;
         }

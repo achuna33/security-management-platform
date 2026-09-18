@@ -17,6 +17,7 @@ import com.codeaudit.code_audit_backend.audit.detector.SqlInjectionDetector;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.service.SastRuleService;
+import com.codeaudit.code_audit_backend.util.VulnerabilityTypeCatalog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -40,33 +41,7 @@ public class SimpleAuditEngine implements AuditEngine {
     // 支持的语言
     private static final List<String> SUPPORTED_LANGUAGES = Arrays.asList("java", "javascript", "typescript", "python", "xml", "go", "php");
 
-    // 支持的漏洞类型
-    private static final Map<String, String> VULNERABILITY_TYPES = new HashMap<>();
 
-    static {
-        VULNERABILITY_TYPES.put("SQL_INJECTION", "SQL注入漏洞");
-        VULNERABILITY_TYPES.put("XSS", "跨站脚本漏洞");
-        VULNERABILITY_TYPES.put("HARDCODED_CREDENTIALS", "硬编码凭证");
-        VULNERABILITY_TYPES.put("INSECURE_AUTHENTICATION", "不安全的认证机制");
-        VULNERABILITY_TYPES.put("INSECURE_ENCRYPTION", "不安全的加密实现");
-        VULNERABILITY_TYPES.put("NULL_POINTER", "空指针引用");
-        VULNERABILITY_TYPES.put("BUFFER_OVERFLOW", "缓冲区溢出");
-        VULNERABILITY_TYPES.put("UNVALIDATED_INPUT", "未验证的输入");
-        VULNERABILITY_TYPES.put("ARBITRARY_FILE_UPLOAD", "任意文件上传漏洞");
-        VULNERABILITY_TYPES.put("ARBITRARY_FILE_WRITE", "任意文件写入漏洞");
-        VULNERABILITY_TYPES.put("COMMAND_INJECTION", "命令注入漏洞");
-        VULNERABILITY_TYPES.put("PATH_TRAVERSAL", "路径遍历漏洞");
-        VULNERABILITY_TYPES.put("UNSAFE_DESERIALIZATION", "不安全反序列化漏洞");
-        VULNERABILITY_TYPES.put("SSRF", "服务端请求伪造漏洞");
-        VULNERABILITY_TYPES.put("OPEN_REDIRECT", "开放重定向漏洞");
-        VULNERABILITY_TYPES.put("UNSAFE_USAGE", "unsafe内存安全风险");
-        VULNERABILITY_TYPES.put("RACE_CONDITION", "竞态条件漏洞");
-        VULNERABILITY_TYPES.put("RESOURCE_LEAK", "资源泄漏漏洞");
-        VULNERABILITY_TYPES.put("INSECURE_TLS_CONFIG", "不安全TLS配置");
-        VULNERABILITY_TYPES.put("WEAK_RANDOMNESS", "弱随机数");
-        VULNERABILITY_TYPES.put("JWT_AUTH_BYPASS", "JWT鉴权绕过风险");
-        VULNERABILITY_TYPES.put("AUTH_BYPASS", "鉴权绕过风险");
-    }
 
     public SimpleAuditEngine() {
         this(defaultDetectors(), null);
@@ -279,7 +254,7 @@ public class SimpleAuditEngine implements AuditEngine {
 
     @Override
     public Map<String, String> getSupportedVulnerabilityTypes() {
-        return VULNERABILITY_TYPES;
+        return VulnerabilityTypeCatalog.displayNames();
     }
 
     // 检测XSS

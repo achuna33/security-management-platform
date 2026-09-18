@@ -32,21 +32,6 @@ public class Project {
     @Column(name = "detection_method", nullable = false)
     private String detectionMethod; // 检测方法
 
-    @Column(name = "rag_dataset_id", length = 255)
-    private String ragDatasetId; // RAG知识库ID（按项目隔离）
-
-    @Column(name = "dify_api_key", length = 512)
-    private String difyApiKey; // 项目级 Dify 应用 API Key（按项目隔离）
-
-    @Column(name = "dify_dsl_app_id", length = 255)
-    private String difyDslAppId; // 项目级 Dify 应用ID（按项目隔离）
-
-    @Column(name = "dify_doc_id", length = 255)
-    private String difyDocId; // 项目级 Dify 文档ID（按项目隔离）
-
-    @Column(name = "dify_kb_section_meta", columnDefinition = "MEDIUMTEXT")
-    private String difyKbSectionMeta; // 项目级知识库章节状态JSON（按项目隔离）
-
     @Column(name = "kb_md_ready", nullable = false, columnDefinition = "boolean default false")
     private Boolean kbMdReady = false; // 项目级知识库MD就绪标记（按项目隔离）
 

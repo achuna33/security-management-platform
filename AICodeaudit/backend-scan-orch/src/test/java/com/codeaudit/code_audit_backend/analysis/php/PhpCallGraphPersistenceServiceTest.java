@@ -16,8 +16,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
  * PHP 调用图落库测试（M2：镜像 GoDeep 行为——graphBuildId 隔离 + 失败回滚）。
@@ -29,7 +31,7 @@ class PhpCallGraphPersistenceServiceTest {
     @Test
     void buildsGraphWithLogicalIdNodesAndResolvedEdges() {
         PhpFactsIndex index = importService.importFacts(PhpFactImportServiceTest.cannedFacts());
-        Map<String, Object> graph = new PhpCallGraphPersistenceService(mock(MethodCallGraphService.class))
+        Map<String, Object> graph = new PhpCallGraphPersistenceService(mock(MethodCallGraphService.class), mock(PhpSemanticGraphPersistenceService.class), mock(PhpGraphSnapshotService.class))
                 .buildGraph(index);
 
         @SuppressWarnings("unchecked")
@@ -41,14 +43,68 @@ class PhpCallGraphPersistenceServiceTest {
         assertEquals("php", nodes.get(0).get("language"));
         assertEquals("LARAVEL", nodes.get(0).get("framework"));
         assertEquals("static", edges.get(0).get("callType"));
+        // M-R2a：单目标主边
+        assertEquals(Boolean.TRUE, edges.get(0).get("primary"));
+        assertEquals(1, edges.get(0).get("targetsCount"));
+        assertTrue(!edges.get(0).containsKey("polymorphic"));
         // 分层铁律：图上不得出现值流字段
         assertTrue(!edges.get(0).containsKey("argumentMap"));
     }
 
     @Test
+    void persistEdgeRowsCarryMr2aAttributesAndDispatchType() {
+        MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
+        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(
+                methodCallGraphService,
+                mock(PhpSemanticGraphPersistenceService.class),
+                mock(PhpGraphSnapshotService.class));
+
+        List<String> alts = new java.util.ArrayList<String>();
+        alts.add("php:app/I.php#impl1");
+        Map<String, Object> call = new java.util.HashMap<String, Object>();
+        call.put("callerLogicalId", "php:app/A.php#run");
+        call.put("calleeLogicalId", "php:app/I.php#impl0");
+        call.put("kind", "instance");
+        call.put("line", 9);
+        call.put("confidence", "MEDIUM");
+        call.put("alternateCallees", alts);
+        call.put("polymorphic", true);
+
+        Map<String, Object> symbol = new java.util.HashMap<String, Object>();
+        symbol.put("logicalId", "php:app/A.php#run");
+        symbol.put("name", "run");
+        symbol.put("file", "app/A.php");
+        symbol.put("kind", "method");
+
+        PhpFactsIndex index = PhpFactsIndex.builder()
+                .framework("LARAVEL")
+                .callableSymbols(java.util.Collections.singletonList(symbol))
+                .resolvedCalls(java.util.Collections.singletonList(call))
+                .build();
+        Map<String, Object> graph = service.buildGraph(index);
+        service.persist(9L, "run-mr2a", graph);
+
+        ArgumentCaptor<CallGraphProjectAccumulator> accumulatorCaptor =
+                ArgumentCaptor.forClass(CallGraphProjectAccumulator.class);
+        verify(methodCallGraphService).persistProjectCallGraph(
+                eq(9L), accumulatorCaptor.capture(), isNull(), eq("php-sast:run-mr2a"));
+        List<Map<String, Object>> rels = accumulatorCaptor.getValue().getRelationshipsList();
+        assertEquals(2, rels.size());
+        Map<String, Object> primary = rels.get(0);
+        assertEquals(Boolean.TRUE, primary.get("primary"));
+        assertEquals(2, primary.get("targetsCount"));
+        assertEquals("instance", primary.get("callType"));
+        assertEquals("instance", primary.get("dispatchType"));
+        Map<String, Object> alt = rels.get(1);
+        assertEquals(Boolean.FALSE, alt.get("primary"));
+        assertEquals(Boolean.TRUE, alt.get("polymorphic"));
+        assertEquals(2, alt.get("targetsCount"));
+    }
+
+    @Test
     void persistsAccumulatorWithGraphBuildIdAndCleansUp() {
         MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
-        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(methodCallGraphService);
+        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(methodCallGraphService, mock(PhpSemanticGraphPersistenceService.class), mock(PhpGraphSnapshotService.class));
         PhpFactsIndex index = importService.importFacts(PhpFactImportServiceTest.cannedFacts());
         Map<String, Object> graph = service.buildGraph(index);
 
@@ -71,7 +127,7 @@ class PhpCallGraphPersistenceServiceTest {
     @Test
     void rollsBackOnPersistFailure() {
         MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
-        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(methodCallGraphService);
+        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(methodCallGraphService, mock(PhpSemanticGraphPersistenceService.class), mock(PhpGraphSnapshotService.class));
         PhpFactsIndex index = importService.importFacts(PhpFactImportServiceTest.cannedFacts());
         Map<String, Object> graph = service.buildGraph(index);
         doThrow(new RuntimeException("neo4j down"))
@@ -83,5 +139,29 @@ class PhpCallGraphPersistenceServiceTest {
                 () -> service.persist(34L, "run-2", graph));
         assertEquals("neo4j down", failure.getMessage());
         verify(methodCallGraphService).rollbackProjectGraphBuild(34L, "php-sast:run-2");
+    }
+
+    @Test
+    void incrementalReplaceDeletesEdgesBeforeMethodsAndSupportsEmptyAccumulator() {
+        MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
+        PhpCallGraphPersistenceService service = new PhpCallGraphPersistenceService(
+                methodCallGraphService,
+                mock(PhpSemanticGraphPersistenceService.class),
+                mock(PhpGraphSnapshotService.class));
+
+        Map<String, Object> facts = new java.util.LinkedHashMap<String, Object>();
+        facts.put("affectedFiles", java.util.Collections.singletonList("app/Http/Controllers/UserController.php"));
+        facts.put("symbols", java.util.Collections.emptyList());
+        facts.put("routes", java.util.Collections.emptyList());
+
+        service.persistIncremental(34L, "run-empty", java.util.Collections.emptyMap(), facts);
+
+        org.mockito.InOrder order = inOrder(methodCallGraphService);
+        order.verify(methodCallGraphService).replaceProjectCallGraphFiles(
+                eq(34L),
+                eq(java.util.Collections.singletonList("app/Http/Controllers/UserController.php")),
+                any(CallGraphProjectAccumulator.class),
+                eq("php-sast:run-empty"));
+        verifyNoMoreInteractions(methodCallGraphService);
     }
 }

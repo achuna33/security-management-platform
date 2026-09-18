@@ -54,6 +54,7 @@ public class PhpFactImportService {
         }
 
         PhpFactsIndex index = PhpFactsIndex.builder()
+                .rawFacts(facts)
                 .schemaVersion(schemaVersion)
                 .framework(project != null ? text(project.get("framework")) : null)
                 .phpFileCount(project != null && project.get("phpFileCount") instanceof Number

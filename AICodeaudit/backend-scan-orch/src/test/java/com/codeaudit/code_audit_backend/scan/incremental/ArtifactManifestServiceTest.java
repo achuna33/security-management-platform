@@ -45,6 +45,34 @@ class ArtifactManifestServiceTest {
     }
 
     @Test
+    void directoryManifestFingerprintsJavascriptAndTypescriptSources() throws Exception {
+        Path src = Files.createDirectories(tempDir.resolve("src"));
+        Files.write(src.resolve("app.js"), "module.exports=1;".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(src.resolve("main.ts"), "export const x=1;".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        ArtifactManifestService service = new ArtifactManifestService(new CallGraphRuntimeConfig(1, "full"));
+
+        Map<String, String> manifest = service.buildManifest(tempDir, Collections.<String>emptyList(), 1024L);
+
+        assertTrue(manifest.containsKey("src/app.js"));
+        assertTrue(manifest.containsKey("src/main.ts"));
+    }
+
+    @Test
+    void directoryManifestFingerprintsCsharpSourcesAndCsprojNotRazor() throws Exception {
+        Path src = Files.createDirectories(tempDir.resolve("src"));
+        Files.write(src.resolve("Home.cs"), "class Home {}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(tempDir.resolve("App.csproj"), "<Project/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(src.resolve("Index.cshtml"), "<div/>".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        ArtifactManifestService service = new ArtifactManifestService(new CallGraphRuntimeConfig(1, "full"));
+
+        Map<String, String> manifest = service.buildManifest(tempDir, Collections.<String>emptyList(), 1024L);
+
+        assertTrue(manifest.containsKey("src/Home.cs"));
+        assertTrue(manifest.containsKey("App.csproj"));
+        assertTrue(!manifest.containsKey("src/Index.cshtml"));
+    }
+
+    @Test
     void directoryManifestRejectsManyRecognizedEntriesOverTotalBudget() throws Exception {
         Path sourceDir = Files.createDirectories(tempDir.resolve("src/main/java/com/example"));
         Files.write(sourceDir.resolve("One.java"), new byte[6]);

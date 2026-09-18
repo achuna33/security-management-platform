@@ -636,12 +636,14 @@ public class SastRuleController {
     public ResponseEntity<Map<String, Object>> initializeDefaultTypes() {
         try {
             // 初始化默认漏洞类型
-            boolean success = vulnerabilityTypeService.initializeDefaultTypes();
+            VulnerabilityTypeService.TypeSeedResult result = vulnerabilityTypeService.initializeDefaultTypes();
             
             // 构建响应
             Map<String, Object> response = new HashMap<>();
-            response.put("success", success);
-            response.put("message", success ? "默认漏洞类型初始化成功" : "默认漏洞类型初始化失败");
+            response.put("success", result.isSuccess());
+            response.put("inserted", result.getInserted());
+            response.put("skipped", result.getSkipped());
+            response.put("message", result.isSuccess() ? "默认漏洞类型初始化成功" : "默认漏洞类型初始化失败");
             
             return ResponseEntity.ok(response);
         } catch (Exception e) {
@@ -713,6 +715,10 @@ public class SastRuleController {
             response.put("data", createdType);
             
             return ResponseEntity.ok(response);
+        } catch (com.codeaudit.common.error.AppException e) {
+            throw e;
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "漏洞类型创建失败: " + e.getMessage(), null));
         } catch (Exception e) {
             // 构建错误响应
             return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型创建失败: " + e.getMessage(), null));
@@ -738,6 +744,10 @@ public class SastRuleController {
             response.put("data", updatedType);
             
             return ResponseEntity.ok(response);
+        } catch (com.codeaudit.common.error.AppException e) {
+            throw e;
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "漏洞类型更新失败: " + e.getMessage(), null));
         } catch (Exception e) {
             // 构建错误响应
             return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型更新失败: " + e.getMessage(), null));
@@ -761,6 +771,8 @@ public class SastRuleController {
             response.put("message", "漏洞类型删除成功");
             
             return ResponseEntity.ok(response);
+        } catch (com.codeaudit.common.error.AppException e) {
+            throw e;
         } catch (Exception e) {
             // 构建错误响应
             return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "漏洞类型删除失败: " + e.getMessage(), null));

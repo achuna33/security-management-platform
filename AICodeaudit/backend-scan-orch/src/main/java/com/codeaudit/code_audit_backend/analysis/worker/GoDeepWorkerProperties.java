@@ -24,7 +24,7 @@ public class GoDeepWorkerProperties {
     private int astDumpReadTimeoutMillis = 10000;
     private int pollIntervalMillis = 1500;
     private int pollTimeoutSeconds = 3600;
-    private boolean fallbackToDetector = true;
+    private boolean fallbackToDetector = false;
     private boolean includeTests = false;
     private boolean includeGenerated = false;
     private int maxCallDepth = 12;

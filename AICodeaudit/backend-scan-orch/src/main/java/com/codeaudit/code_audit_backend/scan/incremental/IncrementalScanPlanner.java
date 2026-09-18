@@ -132,10 +132,13 @@ public class IncrementalScanPlanner {
                     targetTask, currentArtifactPath, blackList);
 
             if (manifestsIdentical(baselineManifest, currentManifest)) {
+                if (!artifactSha256Matches(baselineTask, targetTask)) {
+                    return IncrementalScanPlan.fullScan("制品内容哈希不一致，不能 IDENTICAL 复用");
+                }
                 if (properties.isIdenticalArtifactFastPath()) {
                     return IncrementalScanPlan.identicalReplay(
                             baselineTask.getId(),
-                            "制品和扫描配置快照一致，复用基线结果");
+                            "制品哈希和扫描配置快照一致，复用基线结果");
                 }
                 return IncrementalScanPlan.fullScan("制品一致，但 IDENTICAL 快路径未启用，回退全量");
             }
@@ -408,6 +411,12 @@ public class IncrementalScanPlanner {
             }
         }
         return null;
+    }
+
+    boolean artifactSha256Matches(AuditTask baseline, AuditTask target) {
+        String left = baseline != null ? normalize(baseline.getArtifactSha256()) : "";
+        String right = target != null ? normalize(target.getArtifactSha256()) : "";
+        return StringUtils.hasText(left) && left.equals(right);
     }
 
     private boolean manifestsIdentical(Map<String, String> baseline, Map<String, String> current) {

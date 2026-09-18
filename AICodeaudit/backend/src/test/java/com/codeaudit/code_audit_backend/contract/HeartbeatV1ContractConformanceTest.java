@@ -1,0 +1,135 @@
+package com.codeaudit.code_audit_backend.contract;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+
+class HeartbeatV1ContractConformanceTest {
+
+    private static final Path CONTRACTS_DIR = Paths.get("..", "contracts", "heartbeat-v1");
+
+    private static final Map<String, String> FIXTURE_TO_SCHEMA = new LinkedHashMap<String, String>() {
+        {
+            put("heartbeat.request", "heartbeat-request");
+            put("heartbeat.ack", "heartbeat-ack");
+            put("engines.query.response", "engines-query-response");
+            put("engines.events.response", "engines-events-response");
+        }
+    };
+
+    @Test
+    void fixtureSetShouldMatchMappingAndEverySchemaShouldBeUsed() throws IOException {
+        Assumptions.assumeTrue(Files.isDirectory(CONTRACTS_DIR), "contracts/heartbeat-v1 not available");
+        assertEquals(new TreeMap<String, String>(FIXTURE_TO_SCHEMA).keySet(), fixturesOnDisk().keySet());
+        Map<String, Path> schemas = schemasOnDisk();
+        assertEquals(new java.util.TreeSet<String>(FIXTURE_TO_SCHEMA.values()), schemas.keySet());
+    }
+
+    @Test
+    void everyFixtureShouldSatisfySchemaRequiredConstAndEnum() throws IOException {
+        Assumptions.assumeTrue(Files.isDirectory(CONTRACTS_DIR), "contracts/heartbeat-v1 not available");
+        for (Map.Entry<String, String> entry : FIXTURE_TO_SCHEMA.entrySet()) {
+            Object raw = JSON.parse(new String(Files.readAllBytes(
+                    CONTRACTS_DIR.resolve("fixtures").resolve(entry.getKey() + ".json")), StandardCharsets.UTF_8));
+            JSONObject schema = readJson(schemaPath(entry.getValue()));
+            if (raw instanceof JSONArray) {
+                JSONArray array = (JSONArray) raw;
+                JSONObject itemSchema = schema.getJSONObject("items") != null ? schema.getJSONObject("items") : schema;
+                for (int i = 0; i < array.size(); i++) {
+                    checkObject(entry.getKey() + "[" + i + "]", array.getJSONObject(i), itemSchema);
+                }
+                continue;
+            }
+            checkObject(entry.getKey(), (JSONObject) raw, schema);
+        }
+    }
+
+    @Test
+    void renamingRequiredFixtureFieldFailsConformance() throws IOException {
+        Assumptions.assumeTrue(Files.isDirectory(CONTRACTS_DIR), "contracts/heartbeat-v1 not available");
+        JSONObject fixture = readJson(CONTRACTS_DIR.resolve("fixtures").resolve("heartbeat.request.json"));
+        JSONObject schema = readJson(schemaPath("heartbeat-request"));
+        fixture.remove("engineCode");
+        fixture.put("engine_code", "JAVA_DEEP");
+        AssertionError error = assertThrows(AssertionError.class,
+                () -> checkObject("drifted", fixture, schema));
+        assertTrue(error.getMessage().contains("engineCode"));
+    }
+
+    private void checkObject(String label, JSONObject target, JSONObject schema) {
+        JSONArray required = schema.getJSONArray("required");
+        org.junit.jupiter.api.Assertions.assertNotNull(required, label + " schema missing required");
+        for (Object field : required) {
+            assertTrue(target.containsKey(String.valueOf(field)),
+                    label + " missing required field '" + field + "'");
+        }
+        JSONObject properties = schema.getJSONObject("properties");
+        if (properties == null) {
+            return;
+        }
+        for (String field : properties.keySet()) {
+            if (!target.containsKey(field)) {
+                continue;
+            }
+            JSONObject prop = properties.getJSONObject(field);
+            Object actual = target.get(field);
+            if (prop.containsKey("const")) {
+                assertEquals(prop.get("const"), actual, label + "." + field + " must equal schema const");
+            }
+            if (actual instanceof String && prop.containsKey("enum")) {
+                assertTrue(prop.getJSONArray("enum").contains(actual),
+                        label + "." + field + " value not in schema enum");
+            }
+        }
+    }
+
+    private Map<String, Path> fixturesOnDisk() throws IOException {
+        Map<String, Path> byName = new TreeMap<String, Path>();
+        try (java.util.stream.Stream<Path> files = Files.list(CONTRACTS_DIR.resolve("fixtures"))) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                String name = file.getFileName().toString();
+                if (name.endsWith(".json")) {
+                    byName.put(name.substring(0, name.length() - 5), file);
+                }
+            }
+        }
+        return byName;
+    }
+
+    private Map<String, Path> schemasOnDisk() throws IOException {
+        Map<String, Path> byName = new TreeMap<String, Path>();
+        try (java.util.stream.Stream<Path> files = Files.list(CONTRACTS_DIR.resolve("schema"))) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                String name = file.getFileName().toString();
+                if (name.endsWith(".schema.json")) {
+                    byName.put(name.substring(0, name.length() - ".schema.json".length()), file);
+                }
+            }
+        }
+        return byName;
+    }
+
+    private Path schemaPath(String schemaName) {
+        return CONTRACTS_DIR.resolve("schema").resolve(schemaName + ".schema.json");
+    }
+
+    private JSONObject readJson(Path path) throws IOException {
+        return JSON.parseObject(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+    }
+}

@@ -1,8 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.engine;
 
 /**
- * 技能引擎 LLM 传输 SPI：SKILL 模式下由协议适配器实现，DIFY 模式无需本接口
- * （Orchestrator 直接走既有 DifyStreamClient）。
+ * 技能引擎 LLM 传输 SPI：由协议适配器实现；编排层经 NativeAgentRuntime 调用。
  * <p>
  * 实现约定：异步提交、立即返回句柄；增量经回调抛出；结果在 {@link #sendBlocking} 聚合返回。
  */

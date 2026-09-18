@@ -92,6 +92,20 @@ class ScanPipelineResultTest {
     }
 
     @Test
+    void fromCombined_exposesFullFallbackReason() throws Exception {
+        IncrementalScanPlan plan = IncrementalScanPlan.fullScan("无可用基线任务");
+        ScanResultSnapshot snapshot = ScanResultSnapshot.builder()
+                .effectiveMode("FULL")
+                .reason("无可用基线任务")
+                .build();
+        ScanPipelineResult result = ScanPipelineResult.fromCombined(
+                null, Collections.emptyMap(), null, null, plan, snapshot);
+
+        assertTrue(result.getResultSummaryJson().contains("\"effectiveMode\":\"FULL\""));
+        assertTrue(result.getResultSummaryJson().contains("\"fallbackReason\":\"无可用基线任务\""));
+    }
+
+    @Test
     void fromCombined_exposesPartialCompletenessAndWarnings() throws Exception {
         AnalysisWarning warning = AnalysisWarning.builder()
                 .code("CALL_GRAPH_INCOMPLETE")

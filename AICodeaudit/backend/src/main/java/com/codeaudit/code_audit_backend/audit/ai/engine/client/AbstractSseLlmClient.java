@@ -6,7 +6,7 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmRequest;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
 import com.codeaudit.code_audit_backend.audit.ai.engine.codec.LlmSseCodec;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 
@@ -23,9 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * SSE 流式传输骨架（独立于 DifyStreamClient）：POST + Accept: text/event-stream，
- * 逐事件交给协议编解码，支持总超时断流与取消；错误统一走 DifyStreamClient 的
- * Provider 级分类/人性化方法（isRateLimitMessage 等）。
+ * SSE 流式传输骨架：POST + Accept: text/event-stream，
+ * 逐事件交给协议编解码，支持总超时断流与取消；错误统一走 {@link LlmErrorClassifier}。
  * <p>
  * SSE 解析遵循规范：event:/data: 行，多行 data 以 \n 合并，空行触发事件分发。
  */
@@ -93,10 +92,10 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 if (status < 200 || status >= 300) {
                     String errorBody = readStream(connection.getErrorStream());
                     String extracted = sseCodec.extractError(errorBody);
-                    String human = DifyStreamClient.humanizeModelError(extracted);
+                    String human = LlmErrorClassifier.humanize(extracted);
                     result.setError(human != null && !human.trim().isEmpty() ? human : extracted);
-                    if (DifyStreamClient.isQuotaExhaustedMessage(extracted)
-                            || DifyStreamClient.isQuotaExhaustedMessage(human)) {
+                    if (LlmErrorClassifier.isQuotaExhausted(extracted)
+                            || LlmErrorClassifier.isQuotaExhausted(human)) {
                         result.setErrorCode(ErrorCode.LLM_QUOTA_EXHAUSTED.getCode());
                     } else {
                         result.setErrorCode(ErrorCode.wireForHttpStatus(status));
@@ -141,8 +140,8 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
             } catch (IOException e) {
                 if (!cancelled.get()) {
                     String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                    result.setError(DifyStreamClient.humanizeModelError(message));
-                    result.setErrorCode(DifyStreamClient.isTransientStreamError(message)
+                    result.setError(LlmErrorClassifier.humanize(message));
+                    result.setErrorCode(LlmErrorClassifier.isTransientStream(message)
                             ? ErrorCode.LLM_TRANSIENT.getCode()
                             : ErrorCode.LLM_STREAM_ERROR.getCode());
                 }

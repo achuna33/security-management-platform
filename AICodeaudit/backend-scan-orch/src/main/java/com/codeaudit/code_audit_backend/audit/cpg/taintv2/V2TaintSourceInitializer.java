@@ -47,6 +47,23 @@ public final class V2TaintSourceInitializer {
             Set<Integer> incomingTaintedParamIndices,
             CrossHopTaintState crossHopState,
             boolean chainEntryHop) {
+        return applyInitialSources(pollutionSourceMap, paramList, method, fullCode,
+                incomingTaintedParamIndices, crossHopState, chainEntryHop, null);
+    }
+
+    /**
+     * TODO-023 收口：frameworkSourceEntries 来自框架模型包（可空），供 SourceClassifier
+     * 优先按包 marker 做入口分类；空时分类器回落内置标记（行为不变）。
+     */
+    public static InitialSourceResult applyInitialSources(
+            Map<String, String> pollutionSourceMap,
+            List<CodeParser.ParameterInfo> paramList,
+            CodeParser.MethodInfo method,
+            String fullCode,
+            Set<Integer> incomingTaintedParamIndices,
+            CrossHopTaintState crossHopState,
+            boolean chainEntryHop,
+            List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
 
         DefaultCodeParser parser = new DefaultCodeParser();
         Map<String, String> webSources = fullCode != null
@@ -54,10 +71,11 @@ public final class V2TaintSourceInitializer {
                 : java.util.Collections.<String, String>emptyMap();
 
         if (chainEntryHop) {
-            boolean assumed = applyChainEntrySources(pollutionSourceMap, paramList, webSources, method);
+            boolean assumed = applyChainEntrySources(
+                    pollutionSourceMap, paramList, webSources, method, fullCode);
             // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用
             SourceClassifier.SourceKind sourceKind = SourceClassifier.classify(
-                    webSources, paramList, fullCode, assumed);
+                    webSources, paramList, fullCode, assumed, frameworkSourceEntries);
             return new InitialSourceResult(assumed, false, sourceKind);
         }
         CrossHopTaintState hop = crossHopState != null ? crossHopState : CrossHopTaintState.empty();
@@ -173,7 +191,8 @@ public final class V2TaintSourceInitializer {
             Map<String, String> pollutionSourceMap,
             List<CodeParser.ParameterInfo> paramList,
             Map<String, String> webSources,
-            CodeParser.MethodInfo method) {
+            CodeParser.MethodInfo method,
+            String fullCode) {
 
         for (Map.Entry<String, String> web : webSources.entrySet()) {
             pollutionSourceMap.put(web.getKey(), web.getValue());
@@ -184,9 +203,23 @@ public final class V2TaintSourceInitializer {
                 pollutionSourceMap.put(p.getName(), p.getType());
             }
         }
-        if (pollutionSourceMap.isEmpty() && !paramList.isEmpty()) {
+        if (!pollutionSourceMap.isEmpty()) {
+            return false;
+        }
+        SourceClassifier.SourceKind kind = SourceClassifier.classify(
+                webSources, paramList, fullCode, false);
+        if (SourceClassifier.isIdentifiedUntrustedEntry(kind) && !paramList.isEmpty()) {
             String methodLabel = method != null ? method.getName() : "?";
-            log.debug("V2 链首无 Web/Request 源，使用 ASSUMED 全参污点，仅允许候选结论 method={}", methodLabel);
+            log.debug("V2 链首识别到非 Web 入口 {}，按入口参数标污且允许权威判定 method={}",
+                    kind, methodLabel);
+            for (CodeParser.ParameterInfo p : paramList) {
+                pollutionSourceMap.put(p.getName(), p.getType());
+            }
+            return false;
+        }
+        if (!paramList.isEmpty()) {
+            String methodLabel = method != null ? method.getName() : "?";
+            log.debug("V2 链首无识别入口，使用 ASSUMED 全参污点，仅允许候选结论 method={}", methodLabel);
             for (CodeParser.ParameterInfo p : paramList) {
                 pollutionSourceMap.put(p.getName(), p.getType());
             }

@@ -73,6 +73,27 @@ class V2TaintSourceInitializerTest {
     }
 
     @Test
+    void chainEntry_identifiedMqIsNotAssumed() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo payload = param("payload", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("onMessage");
+
+        V2TaintSourceInitializer.InitialSourceResult result = V2TaintSourceInitializer.applyInitialSources(
+                map,
+                java.util.Collections.singletonList(payload),
+                method,
+                "@KafkaListener(topics=\"orders\")\npublic void onMessage(String payload) { }",
+                null,
+                CrossHopTaintState.empty(),
+                true);
+
+        assertFalse(result.isAssumedSource(), "已识别 MQ 入口不得走 ASSUMED 全参回退");
+        assertEquals(SourceClassifier.SourceKind.MQ, result.getSourceKind());
+        assertTrue(map.containsKey("payload"));
+    }
+
+    @Test
     void chainEntry_onlyWebAndRequestParams() {
         Map<String, String> map = new LinkedHashMap<String, String>();
         CodeParser.ParameterInfo userId = param("userId", "String");

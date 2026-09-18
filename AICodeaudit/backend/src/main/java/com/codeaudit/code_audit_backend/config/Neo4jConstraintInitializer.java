@@ -65,6 +65,7 @@ public class Neo4jConstraintInitializer implements ApplicationRunner {
             ensureMethodIdConstraint(driver);
             ensureMethodProjectIdIndex(driver);
             ensureMethodProjectFileIndex(driver);
+            ensurePhpSemanticIndexes(driver);
             checkForDuplicates(driver);
             LegacyMethodIdAuditReport legacyMethodIds = auditLegacyMethodIds(driver);
             if (legacyMethodIds.hasMigratableRows()) {
@@ -139,6 +140,39 @@ public class Neo4jConstraintInitializer implements ApplicationRunner {
                     log.info("[Neo4jConstraintInitializer] Method.projectId 索引已就绪（旧语法）");
                 } catch (Exception e2) {
                     log.warn("[Neo4jConstraintInitializer] Method.projectId 索引创建跳过: {}", e2.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * PHP 语义分层图索引（三期 M-G1/M-G4）：PhpFile/PhpClass/PhpRoute 的 projectId 索引
+     * 与 PhpClass.fqcn、PhpFile.path 单属性索引——M-G2 查询（entry-chains/paths/neighborhood）
+     * 的命中路径前置；全部幂等（IF NOT EXISTS + 旧语法回退）。
+     */
+    private void ensurePhpSemanticIndexes(Driver driver) {
+        String[][] indexes = {
+                {"php_file_project_id", "FOR (n:PhpFile) ON (n.projectId)", "ON :PhpFile(projectId)"},
+                {"php_file_path", "FOR (n:PhpFile) ON (n.path)", "ON :PhpFile(path)"},
+                {"php_class_project_id", "FOR (n:PhpClass) ON (n.projectId)", "ON :PhpClass(projectId)"},
+                {"php_class_fqcn", "FOR (n:PhpClass) ON (n.fqcn)", "ON :PhpClass(fqcn)"},
+                {"php_route_project_id", "FOR (n:PhpRoute) ON (n.projectId)", "ON :PhpRoute(projectId)"},
+        };
+        try (Session session = driver.session()) {
+            for (String[] index : indexes) {
+                String cypherNew = "CREATE INDEX " + index[0] + " IF NOT EXISTS " + index[1];
+                String cypherOld = "CREATE INDEX " + index[2];
+                try {
+                    session.run(cypherNew);
+                    log.info("[Neo4jConstraintInitializer] PHP 语义索引 {} 已就绪（4.4+/5.x）", index[0]);
+                } catch (Exception e1) {
+                    try {
+                        session.run(cypherOld);
+                        log.info("[Neo4jConstraintInitializer] PHP 语义索引 {} 已就绪（旧语法）", index[0]);
+                    } catch (Exception e2) {
+                        log.info("[Neo4jConstraintInitializer] PHP 语义索引 {} 跳过（已存在或不支持）: {}",
+                                index[0], e2.getMessage());
+                    }
                 }
             }
         }

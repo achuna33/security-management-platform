@@ -76,7 +76,10 @@ public final class ArtifactPathNormalizer {
             return false;
         }
         String lower = name.toLowerCase();
-        return lower.endsWith(".java") || lower.endsWith(".class");
+        // M-P3：与制品清单收集口径一致（NestedArchiveEntryReader/ArtifactManifestService），
+        // .php/.go 同为可扫描代码条目——否则 PHP 项目 diff 可见但增量计划丢弃变更文件
+        return lower.endsWith(".java") || lower.endsWith(".class")
+                || lower.endsWith(".php") || lower.endsWith(".go");
     }
 
     /** 会改变框架入口、Bean/代理绑定或反射注册结果的配置文件。 */

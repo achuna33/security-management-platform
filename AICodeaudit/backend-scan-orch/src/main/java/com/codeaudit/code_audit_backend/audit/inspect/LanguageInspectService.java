@@ -81,6 +81,11 @@ public class LanguageInspectService {
             // PHP（M2 起）：调用图已按文件落 Neo4j（php-analysis-worker facts），
             // 支持 by-file 图读；AST/跳转定义等 Worker 交互能力暂未开放
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
+        } else if (LanguageCodes.isJavaScript(language)) {
+            capabilities.add(CAP_CALLGRAPH_FILE_READ);
+        } else if (LanguageCodes.isCsharp(language)) {
+            // C# M4：Method/CALLS 已按文件落 Neo4j；AST/ANTLR/CPG/跳转定义不走 JVM 门面
+            capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isJavaFamily(language)) {
             // Java 交互 AST 仍走 JVM 门面；图读仍按 className（Phase 1）
             capabilities.add(CAP_CALLGRAPH_FILE_READ);

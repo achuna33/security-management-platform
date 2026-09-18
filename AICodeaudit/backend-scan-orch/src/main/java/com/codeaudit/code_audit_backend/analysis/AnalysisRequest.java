@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
 import com.codeaudit.code_audit_backend.scan.DependencyScanPolicy;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Data;
 import org.springframework.util.StringUtils;
@@ -30,6 +31,12 @@ public class AnalysisRequest {
     private List<String> changedFiles;
     private List<String> impactedMethods;
     private List<String> candidateSinkMethods;
+    /**
+     * M-R3：污点跨方法深度帽（1..12）。仅当 {@link #candidateSinkMethods} 非空时 Worker 允许 &gt;8；
+     * 缺省由 Worker 按 8 处理。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer maxCallDepth;
     private List<String> ruleCodes;
     private String modelPackVersion;
     private String baselineRunId;
@@ -63,7 +70,9 @@ public class AnalysisRequest {
                 .artifactSize(ctx != null ? ctx.getArtifactSize() : null)
                 .language(LanguageCodes.normalize(ctx != null ? ctx.getLanguage() : null))
                 .profile(profile)
-                .changedFiles(plan != null ? plan.safeChangedFiles() : null)
+                // PHP 增量图替换需要把 deletedFiles 也传给 Worker；对其它引擎这是
+                // 同样合法的受影响文件集合，避免删除文件仍被基线误认为未变更。
+                .changedFiles(plan != null ? plan.safeAffectedFiles() : null)
                 .resourceLimits(buildResourceLimits(ctx))
                 .analyzerOptions(buildAnalyzerOptions(ctx))
                 .scanExecutionContext(ctx)

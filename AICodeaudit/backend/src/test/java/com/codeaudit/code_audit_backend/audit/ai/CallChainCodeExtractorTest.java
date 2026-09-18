@@ -16,6 +16,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -326,6 +327,100 @@ class CallChainCodeExtractorTest {
             assertTrue(context.getCodeBlocks().contains("func Handler(input string)"));
             assertTrue(context.getPrimaryCode().contains("func runQuery(query string)"));
             assertTrue(context.getUnresolvedRelatedMethods().isEmpty());
+        }
+    }
+
+    private static final String PHP_AFTER_GRAPH = "{"
+            + "\"schemaVersion\":\"php-call-graph/v1\","
+            + "\"language\":\"php\","
+            + "\"relationship\":\"php0->php1\","
+            + "\"php0\":{\"properties\":{\"logicalId\":\"php:vul/sqli/sqli.php#file-scope\",\"id\":\"php:vul/sqli/sqli.php#file-scope\",\"name\":\"file-scope\",\"className\":\"vul/sqli/sqli.php\",\"file\":\"vul/sqli/sqli.php\",\"language\":\"php\",\"line\":\"1\",\"entryType\":\"file\"}},"
+            + "\"php1\":{\"properties\":{\"logicalId\":\"php:vul/sqli/sqli.php#insert\",\"id\":\"php:vul/sqli/sqli.php#insert\",\"name\":\"insert\",\"className\":\"vul/sqli/sqli.php\",\"file\":\"vul/sqli/sqli.php\",\"language\":\"php\",\"line\":\"48\"}},"
+            + "\"entryReach\":[{\"entryType\":\"file\",\"nodes\":[\"php:vul/sqli/sqli.php#file-scope\",\"php:vul/sqli/sqli.php#insert\"]}],"
+            + "\"mapperCallerGraph\":{\"schemaVersion\":\"mapper-caller-graph/v1\",\"pathCount\":1,\"limit\":8,\"truncated\":false,\"chains\":["
+            + "{\"relationship\":\"php0->php1\",\"php0\":{\"properties\":{\"logicalId\":\"php:vul/sqli/sqli.php#file-scope\",\"name\":\"file-scope\",\"file\":\"vul/sqli/sqli.php\",\"line\":\"1\"}},\"php1\":{\"properties\":{\"logicalId\":\"php:vul/sqli/sqli.php#insert\",\"name\":\"insert\",\"file\":\"vul/sqli/sqli.php\",\"line\":\"48\"}}}"
+            + "]}}";
+
+    @Test
+    void parseCallGraphVariants_phpAfterDeduplicatesRootAndChains() {
+        List<java.util.Map<String, Object>> variants = extractor.parseCallGraphVariants(PHP_AFTER_GRAPH);
+        assertEquals(1, variants.size());
+    }
+
+    @Test
+    void parseCallGraphVariants_regexEmptyStringIsEmpty() {
+        assertTrue(extractor.parseCallGraphVariants("").isEmpty());
+        assertTrue(extractor.parseCallGraphVariants(null).isEmpty());
+    }
+
+    @Test
+    void buildContext_phpFileScopeLoadsWholeFileAsProject() throws Exception {
+        Path artifact = tempDir.resolve("pikachu.zip");
+        String source = "<?php\n$id = $_GET['id'];\nmysqli_query($link, 'SELECT ' . $id);\n";
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry("vul/sqli/sqli.php"));
+            output.write(source.getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        String graph = "{"
+                + "\"relationship\":\"php0\","
+                + "\"php0\":{\"properties\":{"
+                + "\"logicalId\":\"php:vul/sqli/sqli.php#file-scope\","
+                + "\"name\":\"file-scope\",\"file\":\"vul/sqli/sqli.php\","
+                + "\"className\":\"vul/sqli/sqli.php\",\"language\":\"php\",\"line\":\"3\"}}}";
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(60L);
+        vulnerability.setType("SQL_INJECTION");
+        vulnerability.setCallGraph(graph);
+        vulnerability.setFile("vul/sqli/sqli.php");
+        vulnerability.setEntryReach(java.util.Collections.singletonList(
+                java.util.Collections.<String, Object>singletonMap("nodes",
+                        java.util.Arrays.asList("php:vul/sqli/sqli.php#file-scope", "php:extra.php#nope"))));
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            CallChainAuditContext context = extractor.buildContext(vulnerability, session);
+            assertNotNull(context);
+            assertEquals(1, context.getPathKeys().size());
+            assertEquals(CallChainFrame.CodeSource.PROJECT, context.getChainFrames().get(0).getCodeSource());
+            assertTrue(context.getChainFrames().get(0).getMethodBlock().contains("mysqli_query"));
+            assertTrue(context.getChainFrames().get(0).getMethodBlock().contains("$_GET"));
+        }
+    }
+
+    @Test
+    void buildContext_phpNamedFunctionSlicesAroundLine() throws Exception {
+        Path artifact = tempDir.resolve("fn.zip");
+        StringBuilder source = new StringBuilder("<?php\n");
+        for (int i = 0; i < 50; i++) {
+            source.append("// padding ").append(i).append("\n");
+        }
+        source.append("function insert($id) {\n    mysqli_query($link, $id);\n}\n");
+        for (int i = 0; i < 50; i++) {
+            source.append("// tail ").append(i).append("\n");
+        }
+        try (ZipOutputStream output = new ZipOutputStream(Files.newOutputStream(artifact))) {
+            output.putNextEntry(new ZipEntry("vul/sqli/sqli.php"));
+            output.write(source.toString().getBytes(StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+        String graph = "{"
+                + "\"relationship\":\"php0\","
+                + "\"php0\":{\"properties\":{"
+                + "\"logicalId\":\"php:vul/sqli/sqli.php#insert\","
+                + "\"name\":\"insert\",\"file\":\"vul/sqli/sqli.php\","
+                + "\"className\":\"vul/sqli/sqli.php\",\"language\":\"php\",\"line\":\"52\"}}}";
+        VulnerabilityDTO vulnerability = new VulnerabilityDTO();
+        vulnerability.setId(61L);
+        vulnerability.setType("SQL_INJECTION");
+        vulnerability.setCallGraph(graph);
+        try (ProjectArchiveSession session = ProjectArchiveSession.open(
+                tempDir.toString(), artifact.getFileName().toString(), null)) {
+            CallChainAuditContext context = extractor.buildContext(vulnerability, session);
+            assertNotNull(context);
+            String block = context.getChainFrames().get(0).getMethodBlock();
+            assertTrue(block.contains("function insert"));
+            assertEquals(CallChainFrame.CodeSource.PROJECT, context.getChainFrames().get(0).getCodeSource());
+            assertFalse(block.contains("// padding 0"));
         }
     }
 

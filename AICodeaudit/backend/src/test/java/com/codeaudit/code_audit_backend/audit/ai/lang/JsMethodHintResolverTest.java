@@ -178,6 +178,15 @@ class JsMethodHintResolverTest {
     }
 
     @Test
+    void fileScopeLineRoundTrip() {
+        CallChainFrame frame = jsFrame("app.js", "file-scope", "8");
+        CallChainFrame resolved = JsMethodHintResolver.INSTANCE.resolveFrame(
+                "js:app.js#file-scope#8",
+                Collections.singletonList(frame));
+        assertSame(frame, resolved);
+    }
+
+    @Test
     void parseRejectsIncompleteForms() {
         assertNull(JsMethodHintResolver.parse("js:"));
         assertNull(JsMethodHintResolver.parse("js:nofile.js"));

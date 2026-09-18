@@ -7,10 +7,11 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.client.DashScopeLlmClien
 import com.codeaudit.code_audit_backend.audit.ai.engine.client.OpenAiCompatibleLlmClient;
 import com.alibaba.fastjson2.JSONArray;
 import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentMetrics;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -33,7 +34,10 @@ public class SkillEngineInvoker {
     private final AuditChatHistoryReplayer historyReplayer;
     private final SharedModelConfigResolver modelConfigResolver;
 
-    @Value("${ai.audit.dify-timeout-seconds:180}")
+    @Autowired(required = false)
+    private NativeAgentMetrics metrics;
+
+    @Value("${ai.audit.llm-timeout-seconds:${ai.audit.dify-timeout-seconds:180}}")
     private int timeoutSeconds;
 
     @Value("${ai.audit.rate-limit-max-retries:3}")
@@ -50,7 +54,7 @@ public class SkillEngineInvoker {
         this.modelConfigResolver = modelConfigResolver;
     }
 
-    /** 与 DifyStreamOutcome 字段语义对齐的结果（conversationId 恒为 null：无服务端会话）。 */
+    /** 与编排层 LlmStreamOutcome 字段语义对齐的结果（conversationId 恒为 null：无服务端会话）。 */
     @Data
     public static class EngineStreamOutcome {
         private String fullAnswer;
@@ -78,7 +82,7 @@ public class SkillEngineInvoker {
      * SKILL 模式流式调用（无请求级模型覆盖）。
      */
     public EngineStreamOutcome stream(Long sessionId, String prompt, StreamDeltaListener listener) {
-        return stream(sessionId, prompt, null, null, null, listener);
+        return stream(sessionId, prompt, null, null, null, listener, true);
     }
 
     /**
@@ -88,6 +92,16 @@ public class SkillEngineInvoker {
     public EngineStreamOutcome stream(Long sessionId, String prompt, String snapshotModel,
                                       String snapshotProvider, String snapshotBinding,
                                       StreamDeltaListener listener) {
+        return stream(sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding, listener, true);
+    }
+
+    /**
+     * @param requireIntactContextChain 审计多轮补码需校验上下文链；聊天/报告为 false。
+     */
+    public EngineStreamOutcome stream(Long sessionId, String prompt, String snapshotModel,
+                                      String snapshotProvider, String snapshotBinding,
+                                      StreamDeltaListener listener,
+                                      boolean requireIntactContextChain) {
         SkillEngineConfig config = configService.get();
         SharedModelConfig resolved = modelConfigResolver != null
                 ? modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding)
@@ -102,7 +116,7 @@ public class SkillEngineInvoker {
         }
         // §4.2：多轮续跑前校验上下文链完整性；破链（版本回退/调用链载体被裁剪）快速失败，
         // 不允许带残缺调用链继续增量补码（重新审计将以 FULL_ONCE 重建）
-        if (sessionId != null && historyReplayer != null) {
+        if (requireIntactContextChain && sessionId != null && historyReplayer != null) {
             AuditChatHistoryReplayer.ContextChainReport chain =
                     historyReplayer.inspectContextChain(sessionId);
             if (!chain.isIntact()) {
@@ -159,11 +173,14 @@ public class SkillEngineInvoker {
             AuditLlmResult result = client.sendBlocking(request, streamCallback);
             EngineStreamOutcome outcome = toOutcome(result);
             boolean rateLimited = result.getError() != null
-                    && DifyStreamClient.isRateLimitMessage(String.valueOf(result.getError()));
+                    && LlmErrorClassifier.isRateLimit(String.valueOf(result.getError()));
             boolean transientError = result.getError() != null
-                    && DifyStreamClient.isTransientStreamError(String.valueOf(result.getError()));
+                    && LlmErrorClassifier.isTransientStream(String.valueOf(result.getError()));
             boolean retriable = !result.isTimedOut() && !result.hasAnswer()
                     && (rateLimited || transientError) && attempt < attemptLimit;
+            if (retriable && metrics != null) {
+                metrics.retry(rateLimited ? "rate_limit" : "transient");
+            }
             if (!retriable) {
                 outcome.setModelSource(resolved.getSource());
                 outcome.setModelNameSource(resolved.getModelNameSource());
@@ -246,9 +263,9 @@ public class SkillEngineInvoker {
             };
             AuditLlmResult result = client.sendBlocking(request, streamCallback);
             boolean rateLimited = result.getError() != null
-                    && DifyStreamClient.isRateLimitMessage(String.valueOf(result.getError()));
+                    && LlmErrorClassifier.isRateLimit(String.valueOf(result.getError()));
             boolean transientError = result.getError() != null
-                    && DifyStreamClient.isTransientStreamError(String.valueOf(result.getError()));
+                    && LlmErrorClassifier.isTransientStream(String.valueOf(result.getError()));
             boolean retriable = !result.isTimedOut() && !result.hasAnswer() && !result.hasToolCalls()
                     && (rateLimited || transientError) && attempt < attemptLimit;
             if (!retriable) {

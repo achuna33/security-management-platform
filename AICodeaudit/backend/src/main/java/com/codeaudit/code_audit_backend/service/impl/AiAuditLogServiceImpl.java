@@ -68,7 +68,7 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
                               String detailJson, String errorMessage) {
         AI_FILE_LOGGER.info(
                 "[AI_AUDIT] event={} status={} operator={} projectId={} systemId={} defectId={} jobId={} "
-                        + "sessionId={} scene={} conversationId={} durationMs={} difyCalls={} model={} "
+                        + "sessionId={} scene={} conversationId={} durationMs={} llmCalls={} model={} "
                         + "errorCode={} errorMessage={} requestId={} details={}",
                 nullToDash(record.getEventType()),
                 nullToDash(record.getStatus()),
@@ -104,7 +104,7 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
         entity.setScene(truncate(record.getScene(), 96));
         entity.setConversationId(truncate(record.getConversationId(), 255));
         entity.setDurationMs(record.getDurationMs());
-        entity.setDifyCalls(record.getDifyCalls());
+        entity.setLlmCalls(record.getLlmCalls());
         entity.setModelName(truncate(record.getModelName(), 128));
         entity.setErrorCode(truncate(record.getErrorCode(), 64));
         entity.setErrorMessage(errorMessage);
@@ -183,7 +183,8 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
         dto.setScene(entity.getScene());
         dto.setConversationId(entity.getConversationId());
         dto.setDurationMs(entity.getDurationMs());
-        dto.setDifyCalls(entity.getDifyCalls());
+        dto.setDifyCalls(entity.getLlmCalls());
+        dto.setLlmCalls(entity.getLlmCalls());
         dto.setModelName(entity.getModelName());
         dto.setErrorCode(entity.getErrorCode());
         dto.setErrorMessage(entity.getErrorMessage());

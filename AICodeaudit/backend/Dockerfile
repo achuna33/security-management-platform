@@ -1,9 +1,11 @@
 FROM maven:3.9-eclipse-temurin-8 AS build
 WORKDIR /build
-COPY backend/pom.xml ./pom.xml
-RUN mvn -B -q dependency:go-offline
-COPY backend/src ./src
-RUN mvn -B -q package -Dmaven.test.skip=true
+COPY backend-common backend-common
+COPY backend-scan-orch backend-scan-orch
+COPY backend backend
+RUN mvn -B -q -f backend-common/pom.xml -DskipTests install \
+ && mvn -B -q -f backend-scan-orch/pom.xml -DskipTests install \
+ && mvn -B -q -f backend/pom.xml -DskipTests package
 
 FROM eclipse-temurin:8-jre-jammy AS runtime
 WORKDIR /app
@@ -23,7 +25,7 @@ RUN apt-get update \
 RUN groupadd -g 999 dockersocket 2>/dev/null || true \
     && useradd -u 1001 -G dockersocket -m -s /bin/sh appuser
 
-COPY --from=build /build/target/code-audit-backend-*.jar /app/app.jar
+COPY --from=build /build/backend/target/code-audit-backend-*.jar /app/app.jar
 COPY scripts/install-codeql.sh /app/scripts/install-codeql.sh
 COPY docker/backend/entrypoint.sh /app/entrypoint.sh
 

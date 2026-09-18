@@ -106,4 +106,22 @@ class LanguageInspectServiceTest {
         assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
         assertEquals("php", body.get("language"));
     }
+
+    @Test
+    void csharpExposesCallGraphByFileOnly() {
+        Map<String, Object> body = languageInspectService.resolve(null, "csharp");
+        assertFalse((Boolean) body.get("workerReachable"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tabs = (Map<String, Object>) body.get("supportedTabs");
+        assertEquals(true, tabs.get("code"));
+        assertEquals(false, tabs.get("ast"));
+        assertEquals(false, tabs.get("antlr"));
+        assertEquals(false, tabs.get("cpg"));
+        assertEquals(true, tabs.get("callGraph"));
+        assertEquals(false, tabs.get("goToDefinition"));
+        @SuppressWarnings("unchecked")
+        List<String> caps = (List<String>) body.get("capabilities");
+        assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
+        assertEquals("csharp", body.get("language"));
+    }
 }

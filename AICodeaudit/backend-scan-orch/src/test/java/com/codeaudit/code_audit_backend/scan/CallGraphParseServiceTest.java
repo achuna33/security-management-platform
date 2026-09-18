@@ -20,6 +20,18 @@ class CallGraphParseServiceTest {
     Path tempDir;
 
     @Test
+    void skipEmptyJavaCallGraphWriteWhenStreamingFindsNoJavaFiles() {
+        CallGraphParseStats empty = new CallGraphParseStats(
+                "streaming", "AST+ASM", 0, 0, 0, 0, 0, 0,
+                Collections.<String>emptyList(), Collections.<String>emptyList());
+        assertTrue(CallGraphParseService.skipEmptyJavaCallGraphWrite(empty, 45L, "build-1", "php"));
+        CallGraphParseStats failed = new CallGraphParseStats(
+                "streaming", "AST+ASM", 2, 0, 0, 2, 0, 0,
+                Collections.singletonList("Broken.java"), Collections.<String>emptyList());
+        assertFalse(CallGraphParseService.skipEmptyJavaCallGraphWrite(failed, 45L, "build-1", "java源码"));
+    }
+
+    @Test
     void javaSourceGraphSwitchDefaultsToAst() {
         assertEquals("AST", CallGraphParseService.resolveJavaSourceGraphSwitch(null));
         assertEquals("AST", CallGraphParseService.resolveJavaSourceGraphSwitch(""));

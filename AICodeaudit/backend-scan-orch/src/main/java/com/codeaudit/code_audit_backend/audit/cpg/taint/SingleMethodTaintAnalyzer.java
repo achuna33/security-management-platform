@@ -49,10 +49,12 @@ public final class SingleMethodTaintAnalyzer {
             }
         }
         if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
+            SourceClassifier.SourceKind identified = SourceClassifier.classify(
+                    webSources, method.getParameters(), fullCode, false);
             for (CodeParser.ParameterInfo parameter : method.getParameters()) {
                 tainted.put(parameter.getName(), parameter.getType());
             }
-            assumedSource = true;
+            assumedSource = !SourceClassifier.isIdentifiedUntrustedEntry(identified);
         }
         if (tainted.isEmpty()) {
             return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false);
@@ -71,9 +73,10 @@ public final class SingleMethodTaintAnalyzer {
         Set<Integer> dangerous = sinkSpec.dangerousArgumentIndices(sinkSpec.getSinkLogicalId());
         Map<String, String> receiverTypes = collectReceiverTypes(method);
         boolean sinkFound = false;
-        boolean sanitizerFound = false;
         boolean incomplete = false;
         Integer sinkLine = null;
+        Integer earliestSinkLine = null;
+        Integer earliestSanitizerLine = null;
         Pattern sanitizer = compile(sinkSpec.getSanitizerPattern());
         // L1：isTainted 的 key 正则缓存（随 analyze 调用生命周期，键只增不改）
         Map<String, Pattern> taintedKeyPatternCache = new HashMap<String, Pattern>();
@@ -91,10 +94,14 @@ public final class SingleMethodTaintAnalyzer {
                         && matchesSink(target, sinkSpec.getSinkPattern(), receiverTypes);
                 if (targetIsSink) {
                     sinkFound = true;
-                    if (sinkLine == null && relation.getLine() > 0) {
+                    int relationLine = relation.getLine();
+                    if (relationLine > 0 && (earliestSinkLine == null || relationLine < earliestSinkLine.intValue())) {
+                        earliestSinkLine = Integer.valueOf(relationLine);
+                    }
+                    if (sinkLine == null && relationLine > 0) {
                         int resolvedLine = fullCode != null
-                                ? Math.max(method.getStartLine(), relation.getLine() - 1)
-                                : relation.getLine();
+                                ? Math.max(method.getStartLine(), relationLine - 1)
+                                : relationLine;
                         sinkLine = Integer.valueOf(resolvedLine);
                     }
                     if (relation.getArgIndex() < 0 && sourceTainted) {
@@ -109,9 +116,14 @@ public final class SingleMethodTaintAnalyzer {
                     }
                 }
                 if (sanitizer != null && targetIsMethod && sanitizer.matcher(target).find()) {
-                    sanitizerFound = sourceTainted || sanitizerFound;
                     if (sourceTainted) {
                         cleanValues.add(target);
+                        int sanitizerLine = relation.getLine();
+                        if (sanitizerLine > 0
+                                && (earliestSanitizerLine == null
+                                || sanitizerLine < earliestSanitizerLine.intValue())) {
+                            earliestSanitizerLine = Integer.valueOf(sanitizerLine);
+                        }
                     }
                     continue;
                 }
@@ -149,22 +161,27 @@ public final class SingleMethodTaintAnalyzer {
                 break;
             }
         }
-        if (sanitizerFound && !hit) {
-            return withEntryKind(
-                    Result.withFlags(Result.sanitized("污点在规则 sanitizer 处被清洗", sinkLine),
-                            assumedSource, false), entryKind);
+        boolean sanitizerDominates = earliestSanitizerLine != null
+                && earliestSinkLine != null
+                && earliestSanitizerLine.intValue() < earliestSinkLine.intValue();
+        FindingVerdict verdict = TaintEvidenceVerdictPolicy.resolveFinal(
+                hit, assumedSource, incomplete, sanitizerDominates && !hit);
+        String reason;
+        if (verdict == FindingVerdict.PROVEN) {
+            reason = "Source 已到达本方法 Sink 危险参数槽位";
+        } else if (verdict == FindingVerdict.CANDIDATE) {
+            reason = "Source 到达 Sink，但入口为全参回退或参数绑定不完整";
+        } else if (verdict == FindingVerdict.SANITIZED) {
+            reason = "污点在规则 sanitizer 处被清洗，且 sanitizer 支配 Sink";
+        } else if (verdict == FindingVerdict.INCONCLUSIVE) {
+            reason = assumedSource
+                    ? "全参回退入口未能形成权威否定结论"
+                    : "Source 或 Sink 参数绑定不完整";
+        } else {
+            reason = "污点未进入 Sink 危险参数槽位";
         }
-        if (!hit) {
-            return withEntryKind(
-                    Result.withFlags(Result.notReachable("污点未进入 Sink 危险参数槽位", sinkLine),
-                            assumedSource, false), entryKind);
-        }
-        if (assumedSource || incomplete) {
-            return withEntryKind(
-                    Result.withFlags(Result.inconclusive("Source 或 Sink 参数绑定不完整", sinkLine),
-                            assumedSource, incomplete), entryKind);
-        }
-        return withEntryKind(Result.proven("Source 已到达本方法 Sink 危险参数槽位", sinkLine), entryKind);
+        return withEntryKind(Result.withFlags(new Result(verdict, reason, sinkLine),
+                assumedSource, incomplete), entryKind);
     }
 
     /** 早退路径（Source 未识别）兜底分类：method 可用时按其形参/源码分类，否则 UNKNOWN。 */

@@ -24,13 +24,22 @@ public class PhpWorkerProperties {
 
     private int timeoutSeconds = 300;
 
-    // ---- HTTP 承载（worker-v1 契约，对齐 GoDeepWorkerProperties 形态）----
+    // ---- HTTP 承载（worker-v2 契约）----
 
     /** 是否启用 HTTP worker（独立于 CLI 本地模式）。 */
     private boolean httpEnabled = false;
 
-    /** worker-v1 base URL，如 http://php-analysis-worker:18087。 */
+    /** M-P3③：worker-v2 facts 分片输出协商（大项目按文件组分片，客户端逐片合并）。 */
+    private boolean factsSharding = true;
+
+    /** worker-v2 base URL，如 http://php-analysis-worker:18087。 */
     private String httpBaseUrl = "";
+
+    /** worker-v2 X-Worker-Token；为空时仅适用于本地开发。 */
+    private String httpToken = "";
+
+    /** worker-v2 鉴权头名称。 */
+    private String httpAuthHeaderName = "X-Worker-Token";
 
     private int httpConnectTimeoutMillis = 2000;
 

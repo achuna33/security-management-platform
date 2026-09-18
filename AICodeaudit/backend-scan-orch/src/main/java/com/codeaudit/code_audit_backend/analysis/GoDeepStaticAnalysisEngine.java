@@ -52,7 +52,9 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                 "go-deep",
                 "go_deep",
                 "Go高精度引擎",
-                "Go 高精度引擎"
+                "Go 高精度引擎",
+                "Go AST 引擎",
+                "Go AST引擎"
         ));
     }
 

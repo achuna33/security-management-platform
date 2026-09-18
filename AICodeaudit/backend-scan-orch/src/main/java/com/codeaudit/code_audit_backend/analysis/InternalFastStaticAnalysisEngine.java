@@ -1,23 +1,37 @@
 package com.codeaudit.code_audit_backend.analysis;
 
+import com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService;
 import com.codeaudit.code_audit_backend.audit.SastRuleNeo4jEngine;
 import com.codeaudit.code_audit_backend.audit.SastRuleExecutionResult;
-import lombok.RequiredArgsConstructor;
+import com.codeaudit.code_audit_backend.model.AnalysisRun;
+import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
+import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Component
-@RequiredArgsConstructor
 public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
 
     private final SastRuleNeo4jEngine sastRuleNeo4jEngine;
     private final AnalysisRunService analysisRunService;
-    private final Map<String, AnalysisResult> completedResults = new ConcurrentHashMap<String, AnalysisResult>();
+    private final JavaFrameworkModelPackService frameworkModelPackService;
+    private final AnalysisResultRetentionCache completedResults = new AnalysisResultRetentionCache();
+    private final AnalysisCancellationRegistry cancellations = new AnalysisCancellationRegistry();
+
+    @Autowired
+    public InternalFastStaticAnalysisEngine(SastRuleNeo4jEngine sastRuleNeo4jEngine,
+                                            AnalysisRunService analysisRunService,
+                                            JavaFrameworkModelPackService frameworkModelPackService) {
+        this.sastRuleNeo4jEngine = sastRuleNeo4jEngine;
+        this.analysisRunService = analysisRunService;
+        this.frameworkModelPackService = frameworkModelPackService != null
+                ? frameworkModelPackService
+                : JavaFrameworkModelPackService.disabled();
+    }
 
     @Override
     public String engineCode() {
@@ -43,9 +57,9 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
                 .mixedArtifactAnalysis(true)
                 .callGraph(true)
                 .incremental(true)
-                .frameworkModels(true)
+                .frameworkModels(frameworkModelPackService.enabledAndHealthy())
                 .evidencePath(true)
-                .cancellation(false)
+                .cancellation(true)
                 .legacyNeo4jTaint(true)
                 .requiresSastPermit(true)
                 .build();
@@ -55,12 +69,21 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
     public AnalysisHandle submit(AnalysisRequest request) throws IOException {
         long start = System.currentTimeMillis();
         validateRequest(request);
+        String runId = request.getAnalysisRunId();
         analysisRunService.start(request, engineCode());
+        cancellations.begin(runId);
+        attachCancelReporter(request, runId);
         try {
+            if (cancellations.isCancelled(runId)) {
+                throw new ScanCancelledException("分析运行已取消: " + runId);
+            }
             SastRuleExecutionResult execution = sastRuleNeo4jEngine.executeForTaskDetailed(
                     request.getScanExecutionContext(), request.getIncrementalScanPlan());
+            if (cancellations.isCancelled(runId)) {
+                throw new ScanCancelledException("分析运行已取消: " + runId);
+            }
             AnalysisResult result = AnalysisResult.completed(
-                    request.getAnalysisRunId(),
+                    runId,
                     engineCode(),
                     request.getProfile(),
                     execution.getRuleResults(),
@@ -82,10 +105,22 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
                     && !execution.getWarnings().isEmpty()) {
                 result.setDegradedReason(execution.getWarnings().get(0).getMessage());
             }
-            completedResults.put(request.getAnalysisRunId(), result);
+            if (cancellations.isCancelled(runId)) {
+                throw new ScanCancelledException("分析运行已取消: " + runId);
+            }
+            completedResults.put(runId, result);
             analysisRunService.complete(result);
-            return AnalysisHandle.of(request.getAnalysisRunId(), engineCode(), AnalysisState.COMPLETED);
+            return AnalysisHandle.of(runId, engineCode(), AnalysisState.COMPLETED);
+        } catch (ScanCancelledException cancelled) {
+            completedResults.remove(runId);
+            analysisRunService.cancel(request, engineCode(), cancelled.getMessage());
+            throw cancelled;
         } catch (Exception e) {
+            if (cancellations.isCancelled(runId)) {
+                completedResults.remove(runId);
+                analysisRunService.cancel(request, engineCode(), e.getMessage());
+                throw new ScanCancelledException("分析运行已取消: " + runId);
+            }
             analysisRunService.fail(request, engineCode(), e);
             if (e instanceof IOException) {
                 throw (IOException) e;
@@ -94,19 +129,21 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
                 throw (RuntimeException) e;
             }
             throw new IOException("INTERNAL_FAST 分析失败: " + e.getMessage(), e);
+        } finally {
+            cancellations.end(runId);
         }
     }
 
     @Override
     public AnalysisStatus query(String analysisRunId) {
-        AnalysisResult result = completedResults.get(analysisRunId);
+        AnalysisResult result = resolveResult(analysisRunId);
         return AnalysisStatus.builder()
                 .analysisRunId(analysisRunId)
                 .engine(engineCode())
                 .state(result != null ? result.getState() : AnalysisState.QUEUED)
                 .completeness(result != null ? result.getCompleteness() : null)
-                .progressPercent(result != null ? 100 : 0)
-                .stage(result != null ? "COMPLETED" : "QUEUED")
+                .progressPercent(result != null && result.getState() == AnalysisState.COMPLETED ? 100 : 0)
+                .stage(result != null ? String.valueOf(result.getState()) : "QUEUED")
                 .requestedEngine(result != null ? result.getRequestedEngine() : engineCode())
                 .effectiveEngine(result != null ? result.getEffectiveEngine() : engineCode())
                 .degradedReason(result != null ? result.getDegradedReason() : null)
@@ -117,16 +154,40 @@ public class InternalFastStaticAnalysisEngine implements StaticAnalysisEngine {
 
     @Override
     public AnalysisResult collect(String analysisRunId) {
-        AnalysisResult result = completedResults.get(analysisRunId);
+        AnalysisResult result = resolveResult(analysisRunId);
         if (result == null) {
             throw new IllegalStateException("分析结果尚未完成或不存在: " + analysisRunId);
+        }
+        if (result.getState() == AnalysisState.CANCELLED) {
+            throw new IllegalStateException("分析运行已取消: " + analysisRunId);
         }
         return result;
     }
 
     @Override
     public void cancel(String analysisRunId) {
+        cancellations.cancel(analysisRunId);
         completedResults.remove(analysisRunId);
+    }
+
+    private AnalysisResult resolveResult(String analysisRunId) {
+        AnalysisResult cached = completedResults.get(analysisRunId);
+        if (cached != null) {
+            return cached;
+        }
+        AnalysisRun run = analysisRunService.find(analysisRunId).orElse(null);
+        return analysisRunService.toResult(run);
+    }
+
+    private void attachCancelReporter(AnalysisRequest request, String runId) {
+        ScanExecutionContext context = request.getScanExecutionContext();
+        if (context == null) {
+            return;
+        }
+        request.setScanExecutionContext(context.toBuilder()
+                .progressReporter(new EngineCancelProgressReporter(
+                        context.getProgressReporter(), runId, cancellations))
+                .build());
     }
 
     private void validateRequest(AnalysisRequest request) {

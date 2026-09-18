@@ -30,6 +30,11 @@ public class CPGEdge {
     private String label;           // 边标签
     private String description;     // 边描述
     private int line;               // 行号
+    private String modelId;
+    private String modelVersion;
+    private Double confidence;
+    private String reason;
+    private boolean synthetic;
     
     /**
      * 创建调用边
@@ -47,6 +52,29 @@ public class CPGEdge {
                 .label("CALLS")
                 .description("Method call relationship")
                 .line(line)
+                .build();
+    }
+
+    public static CPGEdge createSyntheticCallsEdge(String sourceId,
+                                                   String targetId,
+                                                   int line,
+                                                   String modelId,
+                                                   String modelVersion,
+                                                   double confidence,
+                                                   String reason) {
+        return CPGEdge.builder()
+                .id("edge_calls_synthetic_" + sourceId + "_" + targetId + "_" + modelId)
+                .type(EdgeType.CALLS)
+                .sourceId(sourceId)
+                .targetId(targetId)
+                .label("CALLS")
+                .description("Synthetic framework-model call")
+                .line(line)
+                .modelId(modelId)
+                .modelVersion(modelVersion)
+                .confidence(Double.valueOf(confidence))
+                .reason(reason)
+                .synthetic(true)
                 .build();
     }
     

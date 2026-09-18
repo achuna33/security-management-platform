@@ -49,7 +49,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "SQL注入检测",
                     "检测不可信输入进入 JDBC 或 Spring JDBC 执行 API 的 SQL 注入风险",
-                    "injection",
+                    "SQL_INJECTION",
                     "CRITICAL",
                     "SELECT.*FROM.*WHERE.*=.*\\$",
                     "(?:java\\.sql\\.(?:Statement|PreparedStatement|CallableStatement)\\.(?:execute|executeQuery|executeUpdate|executeLargeUpdate|addBatch)"
@@ -67,7 +67,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "XSS攻击检测",
                     "检测不可信输入写入 HTTP/HTML 输出 API 的跨站脚本风险",
-                    "xss",
+                    "XSS",
                     "HIGH",
                     "<script>.*<\\/script>",
                     "java\\.io\\.(?:PrintWriter|Writer)\\.(?:print|println|write|append).*",
@@ -77,7 +77,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "命令注入检测",
                     "检测不可信输入进入 Runtime 或 ProcessBuilder 的命令注入风险",
-                    "command_injection",
+                    "COMMAND_INJECTION",
                     "CRITICAL",
                     "Runtime\\.getRuntime\\(\\)\\.exec",
                     "(?:java\\.lang\\.Runtime\\.exec|java\\.lang\\.ProcessBuilder\\.(?:start|startPipeline)).*",
@@ -87,7 +87,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "文件上传漏洞检测",
                     "检测上传文件名或路径进入 MultipartFile.transferTo 的任意文件写入风险",
-                    "file_upload",
+                    "ARBITRARY_FILE_UPLOAD",
                     "HIGH",
                     "MultipartFile.*transferTo",
                     "org\\.springframework\\.web\\.multipart\\.MultipartFile\\.transferTo.*",
@@ -119,7 +119,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "不安全反序列化检测",
                     "检测不可信数据进入 JDK、XMLDecoder 或 SnakeYAML 反序列化 API 的远程代码执行风险",
-                    "反序列化",
+                    "UNSAFE_DESERIALIZATION",
                     "CRITICAL",
                     "ObjectInputStream.*readObject",
                     "(?:java\\.io\\.ObjectInputStream\\.readObject|java\\.beans\\.XMLDecoder\\.readObject|org\\.yaml\\.snakeyaml\\.Yaml\\.(?:load|loadAs|loadAll)|com\\.esotericsoftware\\.kryo\\.Kryo\\.readClassAndObject).*",
@@ -129,7 +129,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "Fastjson反序列化检测",
                     "检测不可信 JSON 进入 Fastjson 反序列化 API 且可能触发 autoType 的风险",
-                    "反序列化",
+                    "UNSAFE_DESERIALIZATION",
                     "CRITICAL",
                     "JSON\\.parseObject",
                     "com\\.alibaba\\.fastjson\\.JSON\\.(?:parse|parseObject|parseArray).*",
@@ -139,7 +139,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "XStream反序列化检测",
                     "检测不可信 XML 进入 XStream 反序列化 API 的对象注入风险",
-                    "反序列化",
+                    "UNSAFE_DESERIALIZATION",
                     "CRITICAL",
                     "XStream.*fromXML",
                     "com\\.thoughtworks\\.xstream\\.XStream\\.(?:fromXML|unmarshal).*",
@@ -149,7 +149,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "SSRF漏洞检测",
                     "检测不可信 URL 进入服务端出站 HTTP 请求 API 的 SSRF 风险",
-                    "服务器请求伪造",
+                    "SSRF",
                     "HIGH",
                     "java\\.net\\.URL\\.<init>",
                     "(?:java\\.net\\.(?:URL|URI)\\.(?:<init>|create)|java\\.net\\.HttpURLConnection\\.connect|java\\.net\\.http\\.HttpClient\\.send|org\\.apache\\.http\\.client\\.HttpClient\\.execute|org\\.springframework\\.web\\.client\\.RestTemplate\\.(?:getForObject|getForEntity|postForObject|exchange)|okhttp3\\.OkHttpClient\\.newCall).*",
@@ -159,7 +159,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "表达式注入检测",
                     "检测不可信输入进入 SpEL、JEXL、MVEL 或 OGNL 表达式解析执行 API 的表达式注入风险",
-                    "表达式注入",
+                    "EXPRESSION_INJECTION",
                     "CRITICAL",
                     "ExpressionParser.*parseExpression",
                     "(?:org\\.springframework\\.expression\\.ExpressionParser\\.parseExpression|org\\.apache\\.commons\\.jexl3\\.JexlEngine\\.createExpression|org\\.apache\\.commons\\.jexl3\\.JexlExpression\\.evaluate|org\\.mvel2\\.MVEL\\.(?:eval|compileExpression)|ognl\\.Ognl\\.(?:parseExpression|getValue|setValue)).*",
@@ -169,7 +169,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "LDAP注入检测",
                     "检测不可信输入拼接进入 LDAP 查询过滤器的注入风险",
-                    "注入漏洞",
+                    "LDAP_INJECTION",
                     "HIGH",
                     "DirContext\\.search",
                     "(?:javax\\.naming\\.directory\\.(?:DirContext|InitialDirContext)\\.search|org\\.springframework\\.ldap\\.core\\.LdapTemplate\\.search).*",
@@ -179,7 +179,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "XPath注入检测",
                     "检测不可信输入进入 XPath 编译或求值 API 的 XPath 注入风险",
-                    "注入漏洞",
+                    "XPATH_INJECTION",
                     "HIGH",
                     "XPath\\.evaluate",
                     "(?:javax\\.xml\\.xpath\\.XPath\\.(?:compile|evaluate)|org\\.dom4j\\.Node\\.selectNodes|org\\.jdom2\\.xpath\\.XPathExpression\\.evaluate).*",
@@ -189,7 +189,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "XXE漏洞检测",
                     "检测 XML 解析器未禁用外部实体导致的 XXE 风险",
-                    "外部实体攻击-XXE漏洞",
+                    "XXE",
                     "HIGH",
                     "DocumentBuilderFactory\\.newDocumentBuilder",
                     "(?:javax\\.xml\\.parsers\\.(?:DocumentBuilder|SAXParser)\\.parse|javax\\.xml\\.stream\\.XMLInputFactory\\.createXMLStreamReader|org\\.dom4j\\.io\\.SAXReader\\.read).*",
@@ -199,7 +199,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "JNDI注入检测",
                     "检测不可信 JNDI 名称进入 InitialContext.lookup 等查找 API 的远程加载风险",
-                    "注入漏洞",
+                    "JNDI_INJECTION",
                     "CRITICAL",
                     "InitialContext.*lookup",
                     "(?:javax\\.naming\\.(?:Context|InitialContext|InitialDirContext)\\.lookup|javax\\.naming\\.directory\\.InitialDirContext\\.search).*",
@@ -209,7 +209,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "NoSQL注入检测",
                     "检测不可信输入进入 MongoDB 查询、聚合或原生命令 API 的 NoSQL 注入风险",
-                    "注入漏洞",
+                    "NOSQL_INJECTION",
                     "HIGH",
                     "MongoCollection.*find",
                     "(?:com\\.mongodb\\.client\\.MongoCollection\\.(?:find|aggregate|updateOne|updateMany|deleteOne|deleteMany)|org\\.springframework\\.data\\.mongodb\\.core\\.MongoTemplate\\.(?:find|findOne|aggregate|executeCommand)).*",
@@ -219,7 +219,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "模板注入检测",
                     "检测不可信模板内容进入 FreeMarker、Velocity、Thymeleaf 或 JSP EL 渲染 API 的模板注入风险",
-                    "表达式注入",
+                    "TEMPLATE_INJECTION",
                     "CRITICAL",
                     "Template.*process",
                     "(?:freemarker\\.template\\.Template\\.process|org\\.apache\\.velocity\\.app\\.Velocity\\.(?:evaluate|mergeTemplate)|org\\.thymeleaf\\.TemplateEngine\\.process|javax\\.el\\.ExpressionFactory\\.createValueExpression).*",
@@ -229,7 +229,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "脚本引擎注入检测",
                     "检测不可信输入进入 Java ScriptEngine、GroovyShell 或 BeanShell 动态执行 API 的脚本注入风险",
-                    "表达式注入",
+                    "CODE_EXECUTION",
                     "CRITICAL",
                     "ScriptEngine.*eval",
                     "(?:javax\\.script\\.ScriptEngine\\.eval|groovy\\.lang\\.GroovyShell\\.(?:evaluate|parse)|bsh\\.Interpreter\\.eval).*",
@@ -239,7 +239,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "开放重定向检测",
                     "检测不可信 URL 进入 sendRedirect 或 Location 响应头导致的开放重定向风险",
-                    "其他",
+                    "OPEN_REDIRECT",
                     "MEDIUM",
                     "HttpServletResponse.*sendRedirect",
                     "(?:javax\\.servlet\\.http\\.HttpServletResponse\\.sendRedirect|org\\.springframework\\.web\\.servlet\\.view\\.RedirectView\\.<init>|org\\.springframework\\.web\\.servlet\\.ModelAndView\\.<init>).*",
@@ -249,7 +249,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "日志注入检测",
                     "检测不可信输入作为日志格式化字符串直接传入日志 API 导致伪造日志行或污染审计记录的风险（调试日志中拼接参数值不属于此范畴）",
-                    "注入漏洞",
+                    "LOG_INJECTION",
                     "LOW",
                     "Logger.*(?:info|warn|error)",
                     "(?:org\\.slf4j\\.Logger\\.(?:trace|debug|info|warn|error)|java\\.util\\.logging\\.Logger\\.(?:log|info|warning|severe)).*",
@@ -269,7 +269,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "JAXB-XXE检测",
                     "检测 JAXB、Transformer 或 SchemaFactory 解析不可信 XML 时未限制外部实体的 XXE 风险",
-                    "外部实体攻击-XXE漏洞",
+                    "XXE",
                     "HIGH",
                     "Unmarshaller.*unmarshal",
                     "(?:javax\\.xml\\.bind\\.Unmarshaller\\.unmarshal|javax\\.xml\\.transform\\.TransformerFactory\\.newTransformer|javax\\.xml\\.validation\\.SchemaFactory\\.newSchema).*",
@@ -279,7 +279,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "不安全TLS证书校验检测",
                     "检测关闭主机名校验或使用信任所有证书配置导致的中间人攻击风险",
-                    "其他",
+                    "INSECURE_TLS_CONFIG",
                     "HIGH",
                     "HttpsURLConnection.*setHostnameVerifier",
                     "(?:javax\\.net\\.ssl\\.HttpsURLConnection\\.setHostnameVerifier|javax\\.net\\.ssl\\.SSLContext\\.init|org\\.apache\\.http\\.conn\\.ssl\\.NoopHostnameVerifier\\.<init>).*",
@@ -289,7 +289,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "反射调用注入检测",
                     "检测不可信类名、方法名进入反射调用链导致任意方法调用的风险",
-                    "命令执行漏洞",
+                    "REFLECTION_INJECTION",
                     "MEDIUM",
                     "Method.*invoke",
                     "(?:java\\.lang\\.Class\\.(?:forName|getMethod|getDeclaredMethod)|java\\.lang\\.reflect\\.Method\\.invoke|org\\.springframework\\.util\\.ReflectionUtils\\.invokeMethod).*",
@@ -299,7 +299,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "动态类加载检测",
                     "检测不可信路径或 URL 进入 URLClassLoader、ClassLoader.defineClass 等动态类加载 API 的风险",
-                    "命令执行漏洞",
+                    "DYNAMIC_CLASSLOAD",
                     "HIGH",
                     "URLClassLoader.*<init>",
                     "(?:java\\.net\\.URLClassLoader\\.<init>|java\\.lang\\.ClassLoader\\.defineClass|org\\.springframework\\.cglib\\.core\\.ReflectUtils\\.defineClass).*",
@@ -309,7 +309,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "弱加密算法检测",
                     "检测 MD5、SHA-1、DES、RC4 等弱哈希或弱加密算法使用",
-                    "其他",
+                    "INSECURE_ENCRYPTION",
                     "MEDIUM",
                     "MessageDigest\\.getInstance",
                     "(?:java\\.security\\.MessageDigest\\.getInstance|javax\\.crypto\\.Cipher\\.getInstance|javax\\.crypto\\.Mac\\.getInstance).*",
@@ -319,7 +319,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "弱随机数检测",
                     "检测 java.util.Random 或 Math.random 被用于安全敏感上下文（令牌、会话、验证码等）",
-                    "其他",
+                    "WEAK_RANDOMNESS",
                     "HIGH",
                     "java\\.util\\.Random\\.(?:<init>|next.*)",
                     "(?:java\\.util\\.Random\\.(?:<init>|nextInt|nextLong|nextBytes|nextDouble)|java\\.lang\\.Math\\.random).*",
@@ -329,7 +329,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "CRLF注入检测",
                     "检测不可信输入未过滤换行符直接写入 HTTP 响应头导致响应拆分或日志伪造的风险",
-                    "注入漏洞",
+                    "CRLF_INJECTION",
                     "HIGH",
                     "HttpServletResponse.*setHeader",
                     "(?:javax\\.servlet\\.http\\.HttpServletResponse\\.(?:setHeader|addHeader|setStatus|sendError)"
@@ -340,7 +340,7 @@ public final class DefaultSastRuleCatalog {
             new Definition(
                     "硬编码凭据检测",
                     "检测密码、密钥、Token 等凭据以字符串字面量直接赋值的硬编码风险",
-                    "其他",
+                    "HARDCODED_CREDENTIALS",
                     "HIGH",
                     "(?:password|secret|apiKey|token)\\s*=\\s*\"[^\"]+\"",
                     "(?:java\\.lang\\.String\\.<init>|java\\.util\\.Properties\\.setProperty"
@@ -492,6 +492,10 @@ public final class DefaultSastRuleCatalog {
 
         public String getRuleName() {
             return ruleName;
+        }
+
+        public String getRuleType() {
+            return ruleType;
         }
 
         public String getLegacyPattern() {

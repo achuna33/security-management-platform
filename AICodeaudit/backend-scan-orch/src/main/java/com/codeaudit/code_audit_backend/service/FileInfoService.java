@@ -39,6 +39,12 @@ public interface FileInfoService {
     List<FileInfo> getFileInfosByProjectId(Long projectId);
 
     /**
+     * 查询全部文件信息（上传根漂移自愈的启动迁移用，见 UploadRootStartupMigrator）
+     * @return 文件信息列表
+     */
+    List<FileInfo> getAllFileInfos();
+
+    /**
      * 根据文件UUID删除文件信息
      * @param fileUuid 文件UUID
      */

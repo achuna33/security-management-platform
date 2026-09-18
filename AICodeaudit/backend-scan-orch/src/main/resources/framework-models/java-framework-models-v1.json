@@ -1,0 +1,131 @@
+{
+  "modelId": "java-framework-models",
+  "version": "1.1.0",
+  "language": "java",
+  "entries": [
+    {
+      "id": "spring-mvc-request-param",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.springframework.web.bind.annotation.RequestParam",
+      "markers": ["@RequestParam", "@RequestBody"],
+      "argIndex": 0
+    },
+    {
+      "id": "kafka-listener",
+      "kind": "source",
+      "sourceKind": "MQ",
+      "signature": "org.springframework.kafka.annotation.KafkaListener",
+      "markers": ["@KafkaListener", "org.springframework.kafka.annotation.KafkaListener"]
+    },
+    {
+      "id": "rabbit-listener",
+      "kind": "source",
+      "sourceKind": "MQ",
+      "signature": "org.springframework.amqp.rabbit.annotation.RabbitListener",
+      "markers": ["@RabbitListener"]
+    },
+    {
+      "id": "rocketmq-listener",
+      "kind": "source",
+      "sourceKind": "MQ",
+      "signature": "org.apache.rocketmq.spring.annotation.RocketMQMessageListener",
+      "markers": ["@RocketMQMessageListener"]
+    },
+    {
+      "id": "jms-listener",
+      "kind": "source",
+      "sourceKind": "MQ",
+      "signature": "javax.jms.MessageListener",
+      "markers": ["@JmsListener", "@StreamListener", "MessageListener"]
+    },
+    {
+      "id": "dubbo-reference",
+      "kind": "source",
+      "sourceKind": "RPC",
+      "signature": "org.apache.dubbo.config.annotation.DubboReference",
+      "markers": ["@Reference", "@DubboReference", "@DubboService"]
+    },
+    {
+      "id": "feign-client",
+      "kind": "source",
+      "sourceKind": "RPC",
+      "signature": "org.springframework.cloud.openfeign.FeignClient",
+      "markers": ["@FeignClient"]
+    },
+    {
+      "id": "grpc-service",
+      "kind": "source",
+      "sourceKind": "RPC",
+      "signature": "io.grpc.stub.annotations.GrpcService",
+      "markers": ["@GrpcService", "Grpc"]
+    },
+    {
+      "id": "spring-scheduled",
+      "kind": "source",
+      "sourceKind": "SCHEDULED",
+      "signature": "org.springframework.scheduling.annotation.Scheduled",
+      "markers": ["@Scheduled"]
+    },
+    {
+      "id": "xxljob-handler",
+      "kind": "source",
+      "sourceKind": "SCHEDULED",
+      "signature": "com.xxl.job.core.handler.annotation.XxlJob",
+      "markers": ["@XxlJob", "@JobHandler"]
+    },
+    {
+      "id": "quartz-job",
+      "kind": "source",
+      "sourceKind": "SCHEDULED",
+      "signature": "org.quartz.QuartzJobBean",
+      "markers": ["QuartzJobBean", "QuartzJob"]
+    },
+    {
+      "id": "object-input-stream",
+      "kind": "source",
+      "sourceKind": "DESERIALIZATION",
+      "signature": "java.io.ObjectInputStream.readObject()Ljava/lang/Object;",
+      "markers": ["ObjectInputStream", "readUnshared("]
+    },
+    {
+      "id": "xml-decoder",
+      "kind": "source",
+      "sourceKind": "DESERIALIZATION",
+      "signature": "java.beans.XMLDecoder",
+      "markers": ["XMLDecoder"]
+    },
+    {
+      "id": "hessian-input",
+      "kind": "source",
+      "sourceKind": "DESERIALIZATION",
+      "signature": "com.caucho.hessian.io.HessianInput",
+      "markers": ["HessianInput"]
+    },
+    {
+      "id": "mybatis-xml-dollar",
+      "kind": "sink",
+      "signature": "org.apache.ibatis.scripting.xmltags.TextSqlNode.apply",
+      "markers": ["${"],
+      "argIndex": 0
+    },
+    {
+      "id": "runtime-exec",
+      "kind": "sink",
+      "signature": "java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;",
+      "argIndex": 0
+    },
+    {
+      "id": "servlet-get-parameter",
+      "kind": "propagator",
+      "signature": "javax.servlet.http.HttpServletRequest.getParameter(Ljava/lang/String;)Ljava/lang/String;",
+      "fromArg": -1,
+      "toReturn": true
+    },
+    {
+      "id": "html-utils-escape",
+      "kind": "sanitizer",
+      "signature": "org.springframework.web.util.HtmlUtils.htmlEscape(Ljava/lang/String;)Ljava/lang/String;"
+    }
+  ]
+}

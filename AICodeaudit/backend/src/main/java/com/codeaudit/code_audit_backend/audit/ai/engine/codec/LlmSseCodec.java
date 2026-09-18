@@ -2,7 +2,7 @@ package com.codeaudit.code_audit_backend.audit.ai.engine.codec;
 
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmStreamCallback;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 
 import java.util.Collections;
 import java.util.List;
@@ -71,7 +71,7 @@ public abstract class LlmSseCodec {
 
     /** 从非 2xx 错误响应体提取可读错误消息；无法解析时回落通用人性化处理。 */
     public String extractError(String errorBody) {
-        return DifyStreamClient.humanizeModelError(errorBody != null ? errorBody : "");
+        return LlmErrorClassifier.humanize(errorBody != null ? errorBody : "");
     }
 
     protected abstract FeedOutcome doFeed(String eventName, String data, AuditLlmStreamCallback callback);

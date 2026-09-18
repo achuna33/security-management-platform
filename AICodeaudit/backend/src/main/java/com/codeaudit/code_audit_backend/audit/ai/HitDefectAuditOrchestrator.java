@@ -21,8 +21,13 @@ import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillModeRouter;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentAuditContext;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRuntime;
 import com.codeaudit.code_audit_backend.audit.ai.skill.AuditSkillRegistry;
 import com.codeaudit.code_audit_backend.audit.ai.skill.ResolvedSkill;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillManifest;
@@ -33,11 +38,8 @@ import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
-import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementInDifyPolicy;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
-import com.codeaudit.code_audit_backend.utils.StreamThinkAnswerSplitter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -67,7 +69,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
- * 批量 hit 漏洞 AI 审计：每漏洞一次 Dify（可迭代补码），有界并发。
+ * 批量 hit 漏洞 AI 审计：每漏洞一次 NativeAgent（可迭代补码），有界并发。
  */
 @Component
 @Slf4j
@@ -79,7 +81,6 @@ public class HitDefectAuditOrchestrator {
     /** Dify 语言槽位输入键(docs/multi-language-dify-audit-dsl-design.md §4.1)。 */
     private static final String INPUT_KEY_LANGUAGE = "language";
     private static final String INPUT_KEY_LANGUAGE_SPEC = "language_spec";
-    private static final String INPUT_KEY_AUDIT_TOKEN = "audit_token";
     private static final String INPUT_KEY_LLM_MODEL_PROVIDER = "llm_model_provider";
     private static final String INPUT_KEY_LLM_MODEL_BINDING = "llm_model_binding";
     private static final String INPUT_KEY_CONTEXT_MODE = "context_mode";
@@ -93,11 +94,10 @@ public class HitDefectAuditOrchestrator {
     private final CallChainSendModeSelector callChainSendModeSelector;
     private final AuditPromptBuilder auditPromptBuilder;
     private final EnvVariableRepository envVariableRepository;
-    private final ProjectDifyWorkflowService projectDifyWorkflowService;
+    private final NativeAgentReadinessService projectDifyWorkflowService;
     private final AiChatSessionService aiChatSessionService;
     private final AiAuditLogService aiAuditLogService;
     private final AuditSupplementRuntimeStore auditSupplementRuntimeStore;
-    private final SupplementInDifyPolicy supplementInDifyPolicy;
     private final com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter supplementSourceRouter;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final AuditSkillRegistry auditSkillRegistry;
@@ -105,6 +105,7 @@ public class HitDefectAuditOrchestrator {
     private final SkillScriptRunner skillScriptRunner;
     private final SkillModeRouter skillModeRouter;
     private final SkillEngineInvoker skillEngineInvoker;
+    private final NativeAgentRuntime nativeAgentRuntime;
     private final AuditCompletedDualPublisher auditCompletedDualPublisher;
     private final LanguageSpecComposer languageSpecComposer;
     private final LanguageSlotPolicy languageSlotPolicy;
@@ -113,11 +114,14 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.skill.script-context-max-chars:8000}")
     private int skillScriptContextMaxChars;
 
-    @Value("${ai.audit.dify-concurrency:4}")
-    private int defaultDifyConcurrency;
+    @Value("${ai.audit.llm-concurrency:${ai.audit.dify-concurrency:4}}")
+    private int defaultAuditConcurrency;
 
     @Value("${ai.audit.max-iterations:3}")
     private int maxIterations;
+
+    @Value("${ai.audit.native-inner-supplement:true}")
+    private boolean nativeInnerSupplement;
 
     @Value("${ai.audit.supplement-max-chars-per-round:24000}")
     private int supplementMaxCharsPerRound;
@@ -128,8 +132,8 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.segment.max-rounds:8}")
     private int segmentMaxRounds;
 
-    @Value("${ai.audit.dify-timeout-seconds:180}")
-    private int difyTimeoutSeconds;
+    @Value("${ai.audit.llm-timeout-seconds:${ai.audit.dify-timeout-seconds:180}}")
+    private int llmTimeoutSeconds;
 
     @Value("${ai.audit.structured-repair-enabled:true}")
     private boolean structuredRepairEnabled;
@@ -252,7 +256,7 @@ public class HitDefectAuditOrchestrator {
                     .sessionId(sessionId)
                     .scene(scene)
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
-                    .difyCalls(0)
+                    .llmCalls(0)
                     .detail("total", 0)
                     .detail("processed", 0)
                     .detail("skipped", 0)
@@ -273,8 +277,8 @@ public class HitDefectAuditOrchestrator {
         String fileUuid = projectConfig != null ? projectConfig.getFileUuid() : null;
 
         int concurrency = options.getConcurrency() > 0
-                ? Math.min(options.getConcurrency(), defaultDifyConcurrency * 2)
-                : defaultDifyConcurrency;
+                ? Math.min(options.getConcurrency(), defaultAuditConcurrency * 2)
+                : defaultAuditConcurrency;
         Semaphore difySemaphore = new Semaphore(Math.max(1, concurrency));
 
         AtomicInteger completed = new AtomicInteger(0);
@@ -327,7 +331,7 @@ public class HitDefectAuditOrchestrator {
                             if (one.skipped) {
                                 skipped.incrementAndGet();
                                 savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
-                                        modelSnapshot, one.difyCalls, reporter);
+                                        modelSnapshot, one.llmCalls, reporter);
                                 aiAuditLogService.record(AiAuditLogRecord.of(
                                                 AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
                                         .operator(operator)
@@ -358,7 +362,7 @@ public class HitDefectAuditOrchestrator {
                             } else if (one.failed) {
                                 failed.incrementAndGet();
                                 savePathIssueAndAggregate(path, "failed", one.errorCode, one.errorMessage,
-                                        modelSnapshot, one.difyCalls, reporter);
+                                        modelSnapshot, one.llmCalls, reporter);
                                 aiAuditLogService.record(AiAuditLogRecord.of(
                                                 AiAuditLogEventType.DEFECT_AUDIT_FAILED, AiAuditLogEventType.STATUS_FAILED)
                                         .operator(operator)
@@ -368,7 +372,7 @@ public class HitDefectAuditOrchestrator {
                                         .sessionId(sessionId)
                                         .scene(scene)
                                         .durationMs(oneDuration)
-                                        .difyCalls(one.difyCalls)
+                                        .llmCalls(one.llmCalls)
                                         .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
                                         .error(one.errorCode, one.errorMessage)
                                         .detail("sendMode", one.sendMode)
@@ -391,7 +395,7 @@ public class HitDefectAuditOrchestrator {
                                         .build());
                             } else {
                                 processed.incrementAndGet();
-                                chainNodes.addAndGet(one.difyCalls);
+                                chainNodes.addAndGet(one.llmCalls);
                                 aiAuditLogService.record(AiAuditLogRecord.of(
                                                 AiAuditLogEventType.DEFECT_AUDIT_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
                                         .operator(operator)
@@ -401,7 +405,7 @@ public class HitDefectAuditOrchestrator {
                                         .sessionId(sessionId)
                                         .scene(scene)
                                         .durationMs(oneDuration)
-                                        .difyCalls(one.difyCalls)
+                                        .llmCalls(one.llmCalls)
                                         .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
                                         .detail("sendMode", one.sendMode)
                                         .detail("sendReason", one.sendReason)
@@ -440,7 +444,7 @@ public class HitDefectAuditOrchestrator {
                         .sessionId(sessionId)
                         .scene(scene)
                         .durationMs(System.currentTimeMillis() - batchStartedAt)
-                        .difyCalls(chainNodes.get())
+                        .llmCalls(chainNodes.get())
                         .detail("total", total)
                         .detail("processed", processed.get())
                         .detail("skipped", skipped.get())
@@ -466,7 +470,7 @@ public class HitDefectAuditOrchestrator {
                     .sessionId(sessionId)
                     .scene(scene)
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
-                    .difyCalls(chainNodes.get())
+                    .llmCalls(chainNodes.get())
                     .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
                     .detail("total", total)
                     .detail("processed", processed.get())
@@ -559,8 +563,7 @@ public class HitDefectAuditOrchestrator {
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
 
-        DifyStreamClient difyClient = resolveDifyClient(projectId);
-        boolean skillEngine = difyClient == null;
+        boolean skillEngine = true;
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
@@ -575,7 +578,7 @@ public class HitDefectAuditOrchestrator {
         }
 
         try {
-            int difyCalls = 0;
+            int llmCalls = 0;
             Set<String> supplementedSignatures = new HashSet<>();
             // 初始 prompt 已嵌入方法体的帧视为「已提供」：模型重复索要时按 ALREADY_SENT 处理，
             // 避免为初始上下文里已有的实现再消耗一整轮补码（如 RewardServiceImpl.getList 场景）
@@ -593,7 +596,7 @@ public class HitDefectAuditOrchestrator {
                 return AuditOneResult.failed(ErrorCode.AUDIT_CANCELLED.getCode(), "审计已取消")
                         .withSendMeta(sendPlan);
             }
-            String phase = iteration > 0 ? "supplement_round" : "dify";
+            String phase = iteration > 0 ? "supplement_round" : "llm";
             reporter.onPathProcessing(defectIndex, defectTotal, defectId, phase,
                     pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
             reporter.onStreamThinkingStart(defectId);
@@ -613,23 +616,37 @@ public class HitDefectAuditOrchestrator {
             reporter.onPromptSent(defectId, prompt);
 
             long t0 = System.currentTimeMillis();
-            DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
-                    conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+            LlmStreamOutcome outcome;
+            boolean innerGraph = nativeInnerSupplement && nativeAgentRuntime != null && iteration == 0;
+            if (innerGraph) {
+                NativeAgentOutcome agentOut = runNativeAuditGraph(
+                        projectId, defectId, prompt, inputs, ctx, archiveSession,
+                        supplementedSignatures, chatSession, reporter,
+                        Math.max(0, maxIterations - 1));
+                outcome = toStreamOutcome(agentOut);
+                llmCalls += Math.max(1, agentOut.getLlmCalls());
+                if (agentOut.getParsed() != null) {
+                    lastParsed = agentOut.getParsed();
+                }
+            } else {
+                outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
+                        conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+                llmCalls++;
+            }
             if (outcome.error == null
                     && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
                 conversationId = outcome.conversationId;
                 aiChatSessionService.persistConversationId(chatSession, conversationId);
             }
-            difyCalls++;
-            log.info("漏洞 AI 审计 FULL_ONCE defectId={} iteration={} difyMs={} frames={} promptChars={} user={} conv={}",
+            log.info("漏洞 AI 审计 FULL_ONCE defectId={} iteration={} llmMs={} frames={} promptChars={} user={} conv={} innerGraph={}",
                     defectId, iteration, System.currentTimeMillis() - t0, ctx.getFrames().size(), prompt.length(),
-                    difyUserId, conversationId);
+                    difyUserId, conversationId, innerGraph);
 
             boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
-                String readable = DifyStreamClient.humanizeModelError(outcome.error);
+                String readable = LlmErrorClassifier.humanize(outcome.error);
                 reporter.onStreamMessageComplete(defectId);
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
@@ -637,7 +654,7 @@ public class HitDefectAuditOrchestrator {
                                 outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                 readable)
                         .withSendMeta(sendPlan)
-                        .withDifyCalls(difyCalls);
+                        .withLlmCalls(llmCalls);
             }
             reporter.onStreamMessageComplete(defectId);
             if (hasPartial) {
@@ -649,28 +666,29 @@ public class HitDefectAuditOrchestrator {
                         "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
             } else {
                 String emptyHint = timedOut
-                        ? ("模型响应超时（" + difyTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
-                        : "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。";
+                        ? ("模型响应超时（" + llmTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
+                        : "模型未返回有效内容。请确认「设置 → AI 模型配置」中的端点与模型可用。";
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
                 return AuditOneResult.failed(
                                 timedOut ? ErrorCode.AUDIT_TIMEOUT.getCode() : ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(),
                                 emptyHint)
                         .withSendMeta(sendPlan)
-                        .withDifyCalls(difyCalls);
+                        .withLlmCalls(llmCalls);
             }
 
-            AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+            AiAuditAnswerParser.ParsedAiAnswer parsed = lastParsed != null && innerGraph
+                    ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
-            if (!timedOut && parsed.needsMoreInformation() && iteration < iterationLimit - 1) {
+            if (!innerGraph && !timedOut && parsed.needsMoreInformation() && iteration < iterationLimit - 1) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
                 String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures);
                 if (chunk != null && !chunk.isEmpty()) {
                     if (isGuidanceOnlySupplementChunk(chunk)) {
                         consecutiveGuidanceRounds++;
                         if (consecutiveGuidanceRounds >= MAX_CONSECUTIVE_GUIDANCE_ROUNDS) {
-                            log.warn("漏洞 AI 审计连续 {} 轮无有效 requested_methods，提前终止补码 defectId={} difyCalls={}",
-                                    consecutiveGuidanceRounds, defectId, difyCalls);
+                            log.warn("漏洞 AI 审计连续 {} 轮无有效 requested_methods，提前终止补码 defectId={} llmCalls={}",
+                                    consecutiveGuidanceRounds, defectId, llmCalls);
                             break;
                         }
                     } else {
@@ -688,9 +706,9 @@ public class HitDefectAuditOrchestrator {
             // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；已有「存在漏洞/不是漏洞」则不再续聊
             if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        difyClient, inputs, difyUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
-                difyCalls = repaired.difyCalls;
+                        inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
                     conversationId = repaired.conversationId;
                 }
@@ -702,20 +720,20 @@ public class HitDefectAuditOrchestrator {
             }
 
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
-                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls)
+                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls)
                     .withSendMeta(sendPlan);
         }
 
         if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
-            log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} difyCalls={}",
-                    defectId, difyCalls);
+            log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} llmCalls={}",
+                    defectId, llmCalls);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "达到最大补码轮次仍未得到可落库结论")
                 .withSendMeta(sendPlan)
-                .withDifyCalls(difyCalls);
+                .withLlmCalls(llmCalls);
         } finally {
             removeSupplementSession(supplementSession);
         }
@@ -747,8 +765,7 @@ public class HitDefectAuditOrchestrator {
             aiChatSessionService.resetForReaudit(chatSession);
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
-        DifyStreamClient difyClient = resolveDifyClient(projectId);
-        boolean skillEngine = difyClient == null;
+        boolean skillEngine = true;
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
@@ -763,14 +780,13 @@ public class HitDefectAuditOrchestrator {
         }
 
         try {
-            int difyCalls = 0;
+            int llmCalls = 0;
             int nextBatchIndex = 0;
             int maxRounds = Math.max(batches.size() + 1, segmentMaxRounds);
             String lastFullAnswer = null;
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
             Set<String> supplementedSignatures = new HashSet<>();
             boolean inConcludeRound = false;
-            boolean difyOwnsSupplement = supplementInDifyPolicy.isEnabled(projectId);
 
             log.info("漏洞 AI 审计 SEGMENTED defectId={} batches={} frames={} reason={}",
                     defectId, batches.size(), sendPlan.getFrameCount(), sendPlan.getReason());
@@ -779,7 +795,7 @@ public class HitDefectAuditOrchestrator {
             if (reporter.isCancelled()) {
                 return AuditOneResult.failed(ErrorCode.AUDIT_CANCELLED.getCode(), "审计已取消")
                         .withSendMeta(sendPlan)
-                        .withDifyCalls(difyCalls);
+                        .withLlmCalls(llmCalls);
             }
 
             // 已通过按需补码提供过完整代码的批次直接跳过（不消耗 Dify 轮次），避免同帧重复发送
@@ -811,7 +827,7 @@ public class HitDefectAuditOrchestrator {
                 inConcludeRound = true;
             }
 
-            reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
+            reporter.onPathProcessing(defectIndex, defectTotal, defectId, "llm",
                     pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
             reporter.onStreamThinkingStart(defectId);
             if (skillEngine) {
@@ -825,23 +841,36 @@ public class HitDefectAuditOrchestrator {
             reporter.onPromptSent(defectId, prompt);
 
             long t0 = System.currentTimeMillis();
-            DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
-                    conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+            LlmStreamOutcome outcome;
+            boolean innerGraph = nativeInnerSupplement && nativeAgentRuntime != null && !inConcludeRound;
+            if (innerGraph) {
+                NativeAgentOutcome agentOut = runNativeAuditGraph(
+                        projectId, defectId, prompt, inputs, ctx, archiveSession,
+                        supplementedSignatures, chatSession, reporter, 1);
+                outcome = toStreamOutcome(agentOut);
+                llmCalls += Math.max(1, agentOut.getLlmCalls());
+                if (agentOut.getParsed() != null) {
+                    lastParsed = agentOut.getParsed();
+                }
+            } else {
+                outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
+                        conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
+                llmCalls++;
+            }
             if (outcome.error == null
                     && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
                 conversationId = outcome.conversationId;
                 aiChatSessionService.persistConversationId(chatSession, conversationId);
             }
-            difyCalls++;
-            log.info("漏洞 AI 审计 SEGMENTED defectId={} round={} nextBatch={}/{} difyMs={} promptChars={}",
+            log.info("漏洞 AI 审计 SEGMENTED defectId={} round={} nextBatch={}/{} llmMs={} promptChars={} innerGraph={}",
                     defectId, round, nextBatchIndex, batches.size(),
-                    System.currentTimeMillis() - t0, prompt.length());
+                    System.currentTimeMillis() - t0, prompt.length(), innerGraph);
 
             boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
-                String readable = DifyStreamClient.humanizeModelError(outcome.error);
+                String readable = LlmErrorClassifier.humanize(outcome.error);
                 reporter.onStreamMessageComplete(defectId);
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + readable, null, modelSnapshot);
@@ -849,20 +878,20 @@ public class HitDefectAuditOrchestrator {
                                 outcome.errorCode != null ? outcome.errorCode : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                 readable)
                         .withSendMeta(sendPlan)
-                        .withDifyCalls(difyCalls);
+                        .withLlmCalls(llmCalls);
             }
             reporter.onStreamMessageComplete(defectId);
             if (!hasPartial) {
                 String emptyHint = timedOut
-                        ? ("模型响应超时（" + difyTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
-                        : "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。";
+                        ? ("模型响应超时（" + llmTimeoutSeconds + " 秒）且未返回有效内容，请稍后重试")
+                        : "模型未返回有效内容。请确认「设置 → AI 模型配置」中的端点与模型可用。";
                 aiChatSessionService.persistMessage(chatSession, "assistant", "error",
                         "[漏洞#" + defectId + "] " + emptyHint, null, modelSnapshot);
                 return AuditOneResult.failed(
                                 timedOut ? ErrorCode.AUDIT_TIMEOUT.getCode() : ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(),
                                 emptyHint)
                         .withSendMeta(sendPlan)
-                        .withDifyCalls(difyCalls);
+                        .withLlmCalls(llmCalls);
             }
 
             lastFullAnswer = outcome.fullAnswer;
@@ -872,14 +901,15 @@ public class HitDefectAuditOrchestrator {
             aiChatSessionService.persistMessage(chatSession, "assistant", "response",
                     "[漏洞#" + defectId + "] " + outcome.fullAnswer, thinkingToSave, modelSnapshot);
 
-            AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(outcome.fullAnswer);
+            AiAuditAnswerParser.ParsedAiAnswer parsed = lastParsed != null && innerGraph
+                    ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
             // 超时截断且无结构化结论、亦无是/否终局：直接补全，不再推进下一批
             if (timedOut && !parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        difyClient, inputs, difyUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
-                difyCalls = repaired.difyCalls;
+                        inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
                     conversationId = repaired.conversationId;
                 }
@@ -887,12 +917,12 @@ public class HitDefectAuditOrchestrator {
                     lastFullAnswer = repaired.fullAnswer;
                     lastParsed = repaired.parsed;
                     return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                            reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                            reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
                 }
             }
 
-            // 模型点名某帧补码：优先插入补充，不打断分段推进
-            if (!difyOwnsSupplement && parsed.needsMoreCode()) {
+            // 点名补码：flag 打开时已由 Runtime 内工具完成；关闭时外循环补一轮
+            if (!nativeInnerSupplement && parsed.needsMoreCode()) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
                 String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures);
                 chunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
@@ -901,17 +931,15 @@ public class HitDefectAuditOrchestrator {
                     String methodPrompt = buildDeltaSupplementPrompt(round + 1, chunk);
                         // 将补码作为下一轮内容：回退 nextBatch 标记并改用临时单批
                         // 简化：直接在本循环末尾 continue 前把 prompt 换成补码——用再入一轮
-                        reporter.onPathProcessing(defectIndex, defectTotal, defectId, "dify",
+                        reporter.onPathProcessing(defectIndex, defectTotal, defectId, "llm",
                                 pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
                         reporter.onStreamThinkingStart(defectId);
-                        if (difyClient == null) {
-                            inputs.put(INPUT_KEY_CONTEXT_MODE, "SEGMENTED");
-                            inputs.put(INPUT_KEY_CONTEXT_VERSION, "SUPPLEMENT");
-                        }
+                        inputs.put(INPUT_KEY_CONTEXT_MODE, "SEGMENTED");
+                        inputs.put(INPUT_KEY_CONTEXT_VERSION, "SUPPLEMENT");
                         aiChatSessionService.persistMessage(chatSession, "user", "prompt",
                                 "[漏洞#" + defectId + "][补码] " + methodPrompt, null, modelSnapshot);
                         reporter.onPromptSent(defectId, methodPrompt);
-                        DifyStreamOutcome suppOutcome = invokeLlmStream(difyClient, projectId, methodPrompt, inputs,
+                        LlmStreamOutcome suppOutcome = invokeLlmStream(projectId, methodPrompt, inputs,
                                 difyUserId, conversationId, defectId, reporter,
                                 chatSession != null ? chatSession.getId() : null);
                         if (suppOutcome.error == null
@@ -919,17 +947,17 @@ public class HitDefectAuditOrchestrator {
                             conversationId = suppOutcome.conversationId;
                             aiChatSessionService.persistConversationId(chatSession, conversationId);
                         }
-                        difyCalls++;
+                        llmCalls++;
                         reporter.onStreamMessageComplete(defectId);
                         if (suppOutcome.error != null) {
-                            String readable = DifyStreamClient.humanizeModelError(suppOutcome.error);
+                            String readable = LlmErrorClassifier.humanize(suppOutcome.error);
                             return AuditOneResult.failed(
                                             suppOutcome.errorCode != null
                                                     ? suppOutcome.errorCode
                                                     : ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode(),
                                             readable)
                                     .withSendMeta(sendPlan)
-                                    .withDifyCalls(difyCalls);
+                                    .withLlmCalls(llmCalls);
                         }
                         if (suppOutcome.fullAnswer != null && !suppOutcome.fullAnswer.trim().isEmpty()) {
                             lastFullAnswer = suppOutcome.fullAnswer;
@@ -942,9 +970,9 @@ public class HitDefectAuditOrchestrator {
                                 if (!lastParsed.hasStructuredConclusion()
                                         && !lastParsed.hasDefinitiveConclusion()) {
                                     StructuredRepairResult repaired = tryStructuredRepair(
-                                            difyClient, inputs, difyUserId, conversationId, chatSession,
-                                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
-                                    difyCalls = repaired.difyCalls;
+                                            inputs, difyUserId, conversationId, chatSession,
+                                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                                    llmCalls = repaired.llmCalls;
                                     if (repaired.conversationId != null) {
                                         conversationId = repaired.conversationId;
                                     }
@@ -954,7 +982,7 @@ public class HitDefectAuditOrchestrator {
                                     }
                                 }
                                 return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                                        reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
                             }
                         }
                 }
@@ -965,9 +993,9 @@ public class HitDefectAuditOrchestrator {
                 String answerToSave = outcome.fullAnswer;
                 if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                     StructuredRepairResult repaired = tryStructuredRepair(
-                            difyClient, inputs, difyUserId, conversationId, chatSession,
-                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
-                    difyCalls = repaired.difyCalls;
+                            inputs, difyUserId, conversationId, chatSession,
+                            defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                    llmCalls = repaired.llmCalls;
                     if (repaired.conversationId != null) {
                         conversationId = repaired.conversationId;
                     }
@@ -979,7 +1007,7 @@ public class HitDefectAuditOrchestrator {
                     }
                 }
                 return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, modelSnapshot,
-                        reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
             }
 
             // 还不确定 / processing：还有未发批次则继续；否则进入收束轮（下一轮 conclude）
@@ -993,26 +1021,26 @@ public class HitDefectAuditOrchestrator {
         }
 
         if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
-            log.warn("漏洞 AI 分段审计达到最大轮次，回退保存最后一次有效回复 defectId={} difyCalls={} batches={}",
-                    defectId, difyCalls, batches.size());
+            log.warn("漏洞 AI 分段审计达到最大轮次，回退保存最后一次有效回复 defectId={} llmCalls={} batches={}",
+                    defectId, llmCalls, batches.size());
             if (lastParsed == null
                     || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        difyClient, inputs, difyUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, difyCalls);
-                difyCalls = repaired.difyCalls;
+                        inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                llmCalls = repaired.llmCalls;
                 if (repaired.parsed != null && repaired.fullAnswer != null) {
                     lastFullAnswer = repaired.fullAnswer;
                     lastParsed = repaired.parsed;
                 }
             }
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, difyCalls).withSendMeta(sendPlan);
+                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "分段审计达到最大轮次仍未得到可落库结论")
                 .withSendMeta(sendPlan)
-                .withDifyCalls(difyCalls);
+                .withLlmCalls(llmCalls);
         } finally {
             removeSupplementSession(supplementSession);
         }
@@ -1513,7 +1541,7 @@ public class HitDefectAuditOrchestrator {
                                               HitDefectAuditProgressReporter reporter,
                                               int defectIndex,
                                               int defectTotal,
-                                              int difyCalls) {
+                                              int llmCalls) {
         String toSave = parsed != null && parsed.cleanAnswer != null && !parsed.cleanAnswer.trim().isEmpty()
                 ? parsed.cleanAnswer
                 : (fullAnswer != null ? fullAnswer.trim() : "");
@@ -1538,15 +1566,15 @@ public class HitDefectAuditOrchestrator {
                 log.info("漏洞 AI 审计结论已归一 defectId={} raw={} normalized={}", defectId, conclusion, normalized);
                 conclusion = normalized;
             }
-            log.info("漏洞 AI 审计结论已解析 defectId={} conclusion={} difyCalls={}",
-                    defectId, conclusion, difyCalls);
+            log.info("漏洞 AI 审计结论已解析 defectId={} conclusion={} llmCalls={}",
+                    defectId, conclusion, llmCalls);
         }
         try {
             reporter.onPathProcessing(defectIndex, defectTotal, defectId, "saving",
                     pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
             if (path != null && path.getId() != null) {
                 VulnerabilityAuditPath savedPath = vulnerabilityAuditPathService.savePathResult(
-                        path.getId(), toSave, conclusion, modelSnapshot, difyCalls);
+                        path.getId(), toSave, conclusion, modelSnapshot, llmCalls);
                 reporter.onSaved(HitDefectAuditSavedPayload.builder()
                         .defectId(defectId)
                         .pathId(savedPath.getId())
@@ -1585,7 +1613,7 @@ public class HitDefectAuditOrchestrator {
                         () -> saved != null ? saved.getFindingId() : null,
                         savedConclusion);
             }
-            return AuditOneResult.ok(difyCalls);
+            return AuditOneResult.ok(llmCalls);
         } catch (Exception e) {
             log.error("AI 审计结果落库失败 defectId={}: {}", defectId, e.getMessage(), e);
             return AuditOneResult.failed(ErrorCode.AUDIT_PERSIST_FAILED.getCode(), "审计结果落库失败: " + e.getMessage());
@@ -1698,8 +1726,7 @@ public class HitDefectAuditOrchestrator {
             aiChatSessionService.resetForReaudit(chatSession);
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
-        DifyStreamClient difyClient = resolveDifyClient(projectId);
-        boolean skillEngine = difyClient == null;
+        boolean skillEngine = true;
         Map<String, Object> inputs = buildChatInputs(scene, modelSnapshot);
         if (!skillEngine) {
             applySkillManifestInput(inputs, skills);
@@ -1724,7 +1751,7 @@ public class HitDefectAuditOrchestrator {
                 "第三方组件已知漏洞（SCA）",
                 false);
 
-        reporter.onProcessing(defectIndex, defectTotal, defectId, "dify");
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
         reporter.onStreamThinkingStart(defectId);
         if (skillEngine) {
             inputs.put(INPUT_KEY_CONTEXT_MODE, "SCA_ONCE");
@@ -1735,7 +1762,7 @@ public class HitDefectAuditOrchestrator {
                 skillEngine ? buildContextMetadata("SCA_ONCE", 1, prompt, 0) : null);
         reporter.onPromptSent(defectId, prompt);
 
-        DifyStreamOutcome outcome = invokeLlmStream(difyClient, projectId, prompt, inputs, difyUserId,
+        LlmStreamOutcome outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
                 conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
         if (outcome.error == null
                 && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
@@ -1925,13 +1952,13 @@ public class HitDefectAuditOrchestrator {
                                            String code,
                                            String message,
                                            HitDefectAuditModelSnapshot modelSnapshot,
-                                           int difyCalls,
+                                           int llmCalls,
                                            HitDefectAuditProgressReporter reporter) {
         if (path == null || path.getId() == null) {
             return;
         }
         vulnerabilityAuditPathService.savePathIssue(
-                path.getId(), status, code, message, modelSnapshot, difyCalls);
+                path.getId(), status, code, message, modelSnapshot, llmCalls);
         emitAggregateIfReady(path.getVulnerabilityId(), modelSnapshot, reporter);
     }
 
@@ -1976,12 +2003,76 @@ public class HitDefectAuditOrchestrator {
      * 限流（429/rate limit）指数退避自动重试：模型供应商限流窗口内连续请求只会连环失败，
      * 等待后原 prompt 重发（沿用已建立的 conversation）。其余错误不重试。
      */
-    /** skillMode=SKILL 时项目审计走独立技能引擎（返回 null 表示不使用 Dify 客户端）。 */
-    private DifyStreamClient resolveDifyClient(Long projectId) {
-        if (isSkillEngineMode(projectId)) {
-            return null;
+    private NativeAgentOutcome runNativeAuditGraph(Long projectId, Long defectId, String prompt,
+                                                   Map<String, Object> inputs, CallChainAuditContext ctx,
+                                                   ProjectArchiveSession archiveSession,
+                                                   Set<String> supplementedSignatures,
+                                                   AiChatSession chatSession,
+                                                   HitDefectAuditProgressReporter reporter,
+                                                   int maxInnerRounds) {
+        NativeAgentAuditContext agentCtx = new NativeAgentAuditContext();
+        agentCtx.setProjectId(projectId);
+        agentCtx.setDefectId(defectId);
+        agentCtx.setCallChain(ctx);
+        agentCtx.setArchiveSession(archiveSession);
+        if (supplementedSignatures != null) {
+            agentCtx.getSupplementedSignatures().addAll(supplementedSignatures);
         }
-        return projectDifyWorkflowService.resolveStreamClient(projectId);
+        agentCtx.setMaxInnerRounds(Math.max(0, maxInnerRounds));
+        agentCtx.setMaxCharsPerRound(supplementMaxCharsPerRound);
+        agentCtx.setInnerSupplementEnabled(true);
+        agentCtx.setChunkResolver(new NativeAgentAuditContext.ChunkResolver() {
+            @Override
+            public String resolve(AiAuditAnswerParser.ParsedAiAnswer parsed, Set<String> signatures) {
+                return resolveSupplementChunks(projectId, ctx, archiveSession, parsed, signatures);
+            }
+        });
+        Object snapshotModel = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL) : null;
+        String modelOverride = snapshotModel != null && !String.valueOf(snapshotModel).trim().isEmpty()
+                ? String.valueOf(snapshotModel).trim() : null;
+        Object providerObj = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL_PROVIDER) : null;
+        String providerOverride = providerObj != null && !String.valueOf(providerObj).trim().isEmpty()
+                ? String.valueOf(providerObj).trim() : null;
+        Object bindingObj = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL_BINDING) : null;
+        String bindingOverride = bindingObj != null && !String.valueOf(bindingObj).trim().isEmpty()
+                ? String.valueOf(bindingObj).trim() : null;
+        NativeAgentOutcome agentOut = nativeAgentRuntime.run(
+                NativeAgentRequest.auditGraph(
+                        chatSession != null ? chatSession.getId() : null,
+                        prompt, modelOverride, providerOverride, bindingOverride, agentCtx),
+                new SkillEngineInvoker.StreamDeltaListener() {
+                    @Override
+                    public void onThinkingDelta(String delta) {
+                        reporter.onStreamEvent(defectId, "message", delta, null);
+                    }
+
+                    @Override
+                    public void onAnswerDelta(String delta) {
+                        reporter.onStreamEvent(defectId, "message", null, delta);
+                    }
+
+                    @Override
+                    public void onRetryNotice(String message) {
+                        reporter.onStreamEvent(defectId, "message", null, message);
+                    }
+                });
+        if (supplementedSignatures != null) {
+            supplementedSignatures.addAll(agentCtx.getSupplementedSignatures());
+        }
+        return agentOut;
+    }
+
+    private static LlmStreamOutcome toStreamOutcome(NativeAgentOutcome agentOut) {
+        LlmStreamOutcome outcome = new LlmStreamOutcome();
+        if (agentOut == null) {
+            outcome.error = "自建 Agent 未返回结果";
+            return outcome;
+        }
+        outcome.fullAnswer = agentOut.getFullAnswer();
+        outcome.fullThinking = agentOut.getFullThinking();
+        outcome.error = agentOut.getError();
+        outcome.errorCode = agentOut.getErrorCode();
+        return outcome;
     }
 
     private boolean isSkillEngineMode(Long projectId) {
@@ -1989,21 +2080,17 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * LLM 调用统一分发：skillMode=DIFY → Dify 工作流（现状路径）；skillMode=SKILL →
-     * 独立技能引擎直连 Provider（历史回放替代 Dify 会话）。difyClient 为 null 即 SKILL 模式。
+     * LLM 调用统一走自建 Agent（单 turn，不含内循环补码）。
      */
-    private DifyStreamOutcome invokeLlmStream(DifyStreamClient difyClient, Long projectId, String prompt,
+    private LlmStreamOutcome invokeLlmStream(Long projectId, String prompt,
                                               Map<String, Object> inputs, String difyUserId,
                                               String conversationId, Long defectId,
                                               HitDefectAuditProgressReporter reporter, Long historySessionId) {
-        if (difyClient == null) {
-            return invokeSkillEngineStream(projectId, prompt, defectId, reporter, historySessionId, inputs);
-        }
-        return invokeDifyStream(difyClient, prompt, inputs, difyUserId, conversationId, defectId, reporter);
+        return invokeSkillEngineStream(projectId, prompt, defectId, reporter, historySessionId, inputs);
     }
 
     /** SKILL 模式流式调用：增量实时上报（与 DIFY 路径事件形状一致），无服务端会话。 */
-    private DifyStreamOutcome invokeSkillEngineStream(Long projectId, String prompt, Long defectId,
+    private LlmStreamOutcome invokeSkillEngineStream(Long projectId, String prompt, Long defectId,
                                                       HitDefectAuditProgressReporter reporter,
                                                       Long sessionId, Map<String, Object> inputs) {
         // inputs.llm_model 携带请求级模型选择（审计页本次所选），SHARED 来源下优先于共享默认模型
@@ -2018,13 +2105,12 @@ public class HitDefectAuditOrchestrator {
                 ? String.valueOf(bindingObj).trim() : null;
         Object contextModeObj = inputs != null ? inputs.get(INPUT_KEY_CONTEXT_MODE) : null;
         Object contextVersionObj = inputs != null ? inputs.get(INPUT_KEY_CONTEXT_VERSION) : null;
-        SkillEngineInvoker.EngineStreamOutcome engineOutcome;
-        if (skillEngineInvoker == null) {
-            engineOutcome = new SkillEngineInvoker.EngineStreamOutcome();
-            engineOutcome.setError("技能引擎调用器未装配");
+        NativeAgentOutcome engineOutcome;
+        if (nativeAgentRuntime == null) {
+            engineOutcome = NativeAgentOutcome.failed("自建 Agent 未装配", ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
         } else {
-            engineOutcome = skillEngineInvoker.stream(sessionId, prompt, modelOverride,
-                    providerOverride, bindingOverride,
+            engineOutcome = nativeAgentRuntime.run(
+                    NativeAgentRequest.audit(sessionId, prompt, modelOverride, providerOverride, bindingOverride),
                     new SkillEngineInvoker.StreamDeltaListener() {
                         @Override
                         public void onThinkingDelta(String delta) {
@@ -2042,15 +2128,13 @@ public class HitDefectAuditOrchestrator {
                         }
                     });
         }
-        DifyStreamOutcome outcome = new DifyStreamOutcome();
+        LlmStreamOutcome outcome = new LlmStreamOutcome();
         outcome.fullAnswer = engineOutcome.getFullAnswer();
         outcome.fullThinking = engineOutcome.getFullThinking();
         outcome.error = engineOutcome.getError();
         outcome.errorCode = engineOutcome.getErrorCode();
-        log.info("漏洞 AI 审计 SKILL 引擎 defectId={} projectId={} model={} source={} nameSource={} providerId={} protocol={} answerChars={} error={}",
-                defectId, projectId, engineOutcome.getModel(), engineOutcome.getModelSource(),
-                engineOutcome.getModelNameSource(), engineOutcome.getProviderId(),
-                engineOutcome.getProtocol(),
+        log.info("漏洞 AI 审计 NativeAgent defectId={} projectId={} model={} llmCalls={} answerChars={} error={}",
+                defectId, projectId, engineOutcome.getModel(), engineOutcome.getLlmCalls(),
                 engineOutcome.getFullAnswer() != null ? engineOutcome.getFullAnswer().length() : 0,
                 engineOutcome.getError());
         try {
@@ -2059,12 +2143,8 @@ public class HitDefectAuditOrchestrator {
                     .projectId(projectId)
                     .defectId(defectId)
                     .modelName(engineOutcome.getModel())
-                    .detail("engine", "SKILL")
-                    .detail("modelSource", engineOutcome.getModelSource())
-                    .detail("modelNameSource", engineOutcome.getModelNameSource())
-                    .detail("providerId", engineOutcome.getProviderId())
-                    .detail("protocol", engineOutcome.getProtocol())
-                    .detail("providerCheck", engineOutcome.getProviderCheck())
+                    .detail("engine", "NATIVE")
+                    .detail("llmCalls", String.valueOf(engineOutcome.getLlmCalls()))
                     .detail("contextMode", contextModeObj != null ? String.valueOf(contextModeObj) : null)
                     .detail("contextVersion", contextVersionObj != null ? String.valueOf(contextVersionObj) : null)
                     .detail("contextHash", com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore
@@ -2076,58 +2156,20 @@ public class HitDefectAuditOrchestrator {
         return outcome;
     }
 
-    private DifyStreamOutcome invokeDifyStream(DifyStreamClient client, String prompt, Map<String, Object> inputs,
-                                               String userId, String conversationId, Long activeDefectId,
-                                               HitDefectAuditProgressReporter reporter) {
-        DifyStreamOutcome outcome = invokeDifyStreamOnce(
-                client, prompt, inputs, userId, conversationId, activeDefectId, reporter);
-        int attempt = 0;
-        String lastConversationId = outcome.conversationId != null && !outcome.conversationId.isEmpty()
-                ? outcome.conversationId : conversationId;
-        while (attempt < rateLimitMaxRetries
-                && isRetriableOutcome(outcome)
-                && !reporter.isCancelled()) {
-            attempt++;
-            boolean transientNetwork = isTransientErrorOutcome(outcome);
-            long delayMs = rateLimitRetryDelayMs(attempt,
-                    transientNetwork ? Math.max(3, rateLimitRetryBaseDelaySeconds / 2) : rateLimitRetryBaseDelaySeconds);
-            log.warn("漏洞 AI 审计命中{}，退避重试 defectId={} attempt={}/{} delayMs={} prevError={}",
-                    transientNetwork ? "瞬态网络中断" : "模型限流",
-                    activeDefectId, attempt, rateLimitMaxRetries, delayMs,
-                    AiAuditAnswerParser.previewForLog(outcome.error, 200));
-            reporter.onStreamEvent(activeDefectId, "message", null,
-                    (transientNetwork ? "【网络重试】模型输出流中断，" : "【限流退避】模型调用触发限流，")
-                            + (delayMs / 1000) + " 秒后自动重试（第 " + attempt
-                            + "/" + rateLimitMaxRetries + " 次）…");
-            try {
-                Thread.sleep(delayMs);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                return outcome;
-            }
-            outcome = invokeDifyStreamOnce(
-                    client, prompt, inputs, userId, lastConversationId, activeDefectId, reporter);
-            if (outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
-                lastConversationId = outcome.conversationId;
-            }
-        }
-        return outcome;
-    }
-
-    static boolean isRateLimitOutcome(DifyStreamOutcome outcome) {
+    static boolean isRateLimitOutcome(LlmStreamOutcome outcome) {
         return outcome != null
                 && outcome.error != null
-                && DifyStreamClient.isRateLimitMessage(outcome.error);
+                && LlmErrorClassifier.isRateLimit(outcome.error);
     }
 
-    static boolean isTransientErrorOutcome(DifyStreamOutcome outcome) {
+    static boolean isTransientErrorOutcome(LlmStreamOutcome outcome) {
         return outcome != null
                 && outcome.error != null
-                && DifyStreamClient.isTransientStreamError(outcome.error);
+                && LlmErrorClassifier.isTransientStream(outcome.error);
     }
 
     /** 限流与瞬态网络中断都值得退避重试；余额不足等非瞬态错误不重试。 */
-    static boolean isRetriableOutcome(DifyStreamOutcome outcome) {
+    static boolean isRetriableOutcome(LlmStreamOutcome outcome) {
         return isRateLimitOutcome(outcome) || isTransientErrorOutcome(outcome);
     }
 
@@ -2136,166 +2178,6 @@ public class HitDefectAuditOrchestrator {
         int baseSeconds = Math.max(1, baseDelaySeconds);
         long delaySeconds = (long) baseSeconds << Math.min(attempt - 1, 6);
         return Math.min(delaySeconds, 120L) * 1000L;
-    }
-
-    private DifyStreamOutcome invokeDifyStreamOnce(DifyStreamClient client, String prompt, Map<String, Object> inputs,
-                                                   String userId, String conversationId, Long activeDefectId,
-                                                   HitDefectAuditProgressReporter reporter) {
-        final String[] resultConvId = {conversationId};
-        final StringBuilder fullAnswer = new StringBuilder();
-        final StringBuilder fullThinking = new StringBuilder();
-        final String[] lastFingerprint = {""};
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        final String[] errorHolder = {null};
-        final String[] errorCodeHolder = {null};
-        final AtomicBoolean timedOut = new AtomicBoolean(false);
-        final AtomicInteger streamEventCount = new AtomicInteger(0);
-        final StreamThinkAnswerSplitter answerSplitter = new StreamThinkAnswerSplitter();
-
-        DifyStreamClient.StreamHandle handle = client.sendStreamingMessage(
-                prompt,
-                inputs,
-                userId,
-                conversationId,
-                event -> {
-                    try {
-                        if (timedOut.get()) {
-                            return;
-                        }
-                        String thinking = event.getThinking();
-                        String answer = event.getAnswer();
-                        String msg = event.getMessage();
-                        boolean workflowFailed =
-                                event.getEventType() != null
-                                        && "workflow_finished".equalsIgnoreCase(event.getEventType())
-                                        && DifyStreamClient.isWorkflowFailureMessage(msg);
-                        if (workflowFailed) {
-                            errorHolder[0] = msg;
-                            errorCodeHolder[0] = ErrorCode.AUDIT_WORKFLOW_FAILED.getCode();
-                            reporter.onStreamEvent(activeDefectId, "error", null, msg);
-                            return;
-                        }
-                        String answerChunk = selectVisibleAnswerChunk(
-                                event.getEventType(), answer, msg, fullAnswer.toString());
-                        String thinkingToEmit = thinking;
-                        String answerToEmit = answerChunk;
-                        if (answerChunk != null && !answerChunk.isEmpty()) {
-                            StreamThinkAnswerSplitter.Delta split = answerSplitter.appendAnswerChunk(answerChunk);
-                            if (!split.getThinkingDelta().isEmpty()) {
-                                thinkingToEmit = mergeStreamText(thinkingToEmit, split.getThinkingDelta());
-                            }
-                            answerToEmit = split.getAnswerDelta().isEmpty() ? null : split.getAnswerDelta();
-                        }
-                        String fingerprint = String.join("||",
-                                String.valueOf(event.getEventType()),
-                                String.valueOf(thinkingToEmit),
-                                String.valueOf(answerToEmit),
-                                String.valueOf(event.getConversationId()));
-                        if (Objects.equals(lastFingerprint[0], fingerprint)) {
-                            return;
-                        }
-                        lastFingerprint[0] = fingerprint;
-                        streamEventCount.incrementAndGet();
-                        if (thinkingToEmit != null && !thinkingToEmit.isEmpty()) {
-                            fullThinking.append(thinkingToEmit);
-                        }
-                        if (answerToEmit != null) {
-                            fullAnswer.append(answerToEmit);
-                        }
-                        if ((thinkingToEmit == null || thinkingToEmit.isEmpty())
-                                && (answerToEmit == null || answerToEmit.isEmpty())) {
-                            return;
-                        }
-                        reporter.onStreamEvent(activeDefectId, "message", thinkingToEmit, answerToEmit);
-                    } catch (Exception e) {
-                        log.warn("流式事件上报失败: {}", e.getMessage());
-                    }
-                },
-                finalConvId -> {
-                    if (finalConvId != null && !finalConvId.isEmpty()) {
-                        resultConvId[0] = finalConvId;
-                    }
-                    latch.countDown();
-                },
-                error -> {
-                    if (!timedOut.get()) {
-                        errorHolder[0] = DifyStreamClient.humanizeModelError(error);
-                        errorCodeHolder[0] = ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode();
-                    }
-                    latch.countDown();
-                }
-        );
-
-        try {
-            boolean completedInTime = latch.await(difyTimeoutSeconds, TimeUnit.SECONDS);
-            if (!completedInTime && errorHolder[0] == null) {
-                timedOut.set(true);
-                errorHolder[0] = "模型响应超时（" + difyTimeoutSeconds + " 秒），请稍后重试";
-                errorCodeHolder[0] = ErrorCode.AUDIT_TIMEOUT.getCode();
-                // 必须断开底层 HTTP，否则 thinking token 会继续推送，前端一直「思考中」
-                handle.cancel();
-                log.warn("Dify 流式调用超时已强制断开 defectId={} timeoutSeconds={} streamEvents={} "
-                                + "thinkingChars={} answerChars={} timeoutKind={}",
-                        activeDefectId,
-                        difyTimeoutSeconds,
-                        streamEventCount.get(),
-                        fullThinking.length(),
-                        fullAnswer.length(),
-                        describeStreamTimeoutKind(streamEventCount.get(), fullThinking.length(), fullAnswer.length()));
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            timedOut.set(true);
-            handle.cancel();
-            errorHolder[0] = "审计线程被中断";
-            errorCodeHolder[0] = ErrorCode.AUDIT_INTERRUPTED.getCode();
-        }
-
-        DifyStreamOutcome outcome = new DifyStreamOutcome();
-        outcome.conversationId = resultConvId[0];
-        String answerText = fullAnswer.toString();
-        String thinkingText = fullThinking.toString();
-        outcome.fullThinking = thinkingText;
-        // 部分模型/工作流只推 thinking、不推 answer：用 thinking 兜底，避免空响应失败
-        if ((answerText == null || answerText.trim().isEmpty())
-                && thinkingText != null && !thinkingText.trim().isEmpty()) {
-            log.warn("Dify 流式仅返回 thinking，无 answer，已用 thinking 兜底落库 defectId={} thinkingChars={}",
-                    activeDefectId, thinkingText.length());
-            outcome.fullAnswer = thinkingText;
-        } else {
-            outcome.fullAnswer = answerText;
-        }
-        // 超时也保留已收到的部分内容，便于后续结构化补全
-        if (timedOut.get() && outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty()) {
-            log.warn("Dify 流式超时但已收到部分内容 defectId={} partialChars={} timeoutSeconds={} "
-                            + "streamEvents={} thinkingChars={} answerChars={} timeoutKind={}",
-                    activeDefectId,
-                    outcome.fullAnswer.length(),
-                    difyTimeoutSeconds,
-                    streamEventCount.get(),
-                    thinkingText != null ? thinkingText.length() : 0,
-                    answerText != null ? answerText.length() : 0,
-                    describeStreamTimeoutKind(streamEventCount.get(),
-                            thinkingText != null ? thinkingText.length() : 0,
-                            answerText != null ? answerText.length() : 0));
-        }
-        outcome.error = errorHolder[0];
-        outcome.errorCode = errorCodeHolder[0];
-        if (outcome.error == null && (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty())) {
-            log.warn("Dify 流式调用完成但无有效 answer defectId={} conversationId={} streamEvents={} "
-                            + "thinkingChars={} answerChars={}",
-                    activeDefectId,
-                    outcome.conversationId,
-                    streamEventCount.get(),
-                    thinkingText != null ? thinkingText.length() : 0,
-                    answerText != null ? answerText.length() : 0);
-            outcome.errorCode = ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode();
-        } else if (outcome.error == null && DifyStreamClient.isWorkflowFailureMessage(outcome.fullAnswer)) {
-            outcome.error = DifyStreamClient.humanizeModelError(outcome.fullAnswer);
-            outcome.fullAnswer = "";
-            outcome.errorCode = ErrorCode.AUDIT_WORKFLOW_FAILED.getCode();
-        }
-        return outcome;
     }
 
     /**
@@ -2308,7 +2190,7 @@ public class HitDefectAuditOrchestrator {
         String normalizedEventType = eventType == null
                 ? "" : eventType.trim().toLowerCase(java.util.Locale.ROOT);
         boolean workflowFinished = "workflow_finished".equals(normalizedEventType);
-        if (DifyStreamClient.isWorkflowControlEvent(normalizedEventType)) {
+        if (LlmErrorClassifier.isWorkflowControlEvent(normalizedEventType)) {
             if (!workflowFinished || !isVisibleModelText(answer)) {
                 return null;
             }
@@ -2317,7 +2199,7 @@ public class HitDefectAuditOrchestrator {
         if (isVisibleModelText(answer)) {
             return answer;
         }
-        if (isVisibleModelText(message) && !DifyStreamClient.isWorkflowFailureMessage(message)) {
+        if (isVisibleModelText(message) && !LlmErrorClassifier.isProviderFailure(message)) {
             return message;
         }
         return null;
@@ -2343,7 +2225,7 @@ public class HitDefectAuditOrchestrator {
         if (text == null || text.trim().isEmpty()) {
             return false;
         }
-        return !DifyStreamClient.isWorkflowControlEvent(text.trim().toLowerCase(java.util.Locale.ROOT));
+        return !LlmErrorClassifier.isWorkflowControlEvent(text.trim().toLowerCase(java.util.Locale.ROOT));
     }
 
     private static String mergeStreamText(String base, String extra) {
@@ -2360,7 +2242,6 @@ public class HitDefectAuditOrchestrator {
      * 同一 conversation 再发一轮短提示，强制模型只输出 JSON 结论。
      */
     private StructuredRepairResult tryStructuredRepair(
-            DifyStreamClient difyClient,
             Map<String, Object> inputs,
             String difyUserId,
             String conversationId,
@@ -2370,30 +2251,28 @@ public class HitDefectAuditOrchestrator {
             HitDefectAuditProgressReporter reporter,
             int defectIndex,
             int defectTotal,
-            int difyCallsSoFar) {
+            int llmCallsSoFar) {
         StructuredRepairResult result = new StructuredRepairResult();
-        result.difyCalls = difyCallsSoFar;
+        result.llmCalls = llmCallsSoFar;
         result.conversationId = conversationId;
         if (!structuredRepairEnabled || reporter.isCancelled()) {
             return result;
         }
         String repairPrompt = auditPromptBuilder.buildStructuredRepairPrompt();
-        reporter.onProcessing(defectIndex, defectTotal, defectId, "dify");
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
         reporter.onStreamThinkingStart(defectId);
-        if (difyClient == null) {
-            inputs.put(INPUT_KEY_CONTEXT_MODE, "REPAIR");
-            inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
-        }
+        inputs.put(INPUT_KEY_CONTEXT_MODE, "REPAIR");
+        inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
         aiChatSessionService.persistMessage(chatSession, "user", "prompt",
                 "[漏洞#" + defectId + "][结构化补全] " + repairPrompt, null, modelSnapshot);
         reporter.onPromptSent(defectId, repairPrompt);
 
         long t0 = System.currentTimeMillis();
-        DifyStreamOutcome outcome = invokeLlmStream(difyClient,
+        LlmStreamOutcome outcome = invokeLlmStream(
                 chatSession != null ? chatSession.getProjectId() : null,
                 repairPrompt, inputs, difyUserId,
                 conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
-        result.difyCalls = difyCallsSoFar + 1;
+        result.llmCalls = llmCallsSoFar + 1;
         if (outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
             result.conversationId = outcome.conversationId;
             aiChatSessionService.persistConversationId(chatSession, outcome.conversationId);
@@ -2428,7 +2307,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     private static final class StructuredRepairResult {
-        int difyCalls;
+        int llmCalls;
         String conversationId;
         String fullAnswer;
         AiAuditAnswerParser.ParsedAiAnswer parsed;
@@ -2744,6 +2623,7 @@ public class HitDefectAuditOrchestrator {
         return inputs;
     }
 
+    /** HTTP 补码口已关闭，不再签发 audit_token。 */
     private AuditSupplementSession registerSupplementSessionIfNeeded(Long projectId,
                                                                      Long defectId,
                                                                      Long systemId,
@@ -2751,19 +2631,7 @@ public class HitDefectAuditOrchestrator {
                                                                      CallChainAuditContext ctx,
                                                                      ProjectArchiveSession archiveSession,
                                                                      Map<String, Object> inputs) {
-        if (!supplementInDifyPolicy.isEnabled(projectId)) {
-            return null;
-        }
-        AuditSupplementSession session = auditSupplementRuntimeStore.register(
-                projectId, defectId, systemId, pathId(path), pathKeyHash(path), ctx, archiveSession);
-        if (inputs != null) {
-            // 只发送 Dify 工作流 DSL 声明过的输入变量；project/defect/path 上下文
-            // 由 audit_token 绑定在服务端还原，多余 inputs 会被 Dify 静默忽略
-            inputs.put(INPUT_KEY_AUDIT_TOKEN, session.getTokenId());
-        }
-        log.info("AI 审计补码旁路已启用 projectId={} defectId={} pathId={} tokenExp={}",
-                projectId, defectId, pathId(path), session.getExpiresAtEpochMs());
-        return session;
+        return null;
     }
 
     private void removeSupplementSession(AuditSupplementSession session) {
@@ -2894,7 +2762,7 @@ public class HitDefectAuditOrchestrator {
         return "有部分输出但未完成";
     }
 
-    private static final class DifyStreamOutcome {
+    private static final class LlmStreamOutcome {
         String conversationId;
         String fullAnswer;
         String fullThinking;
@@ -2933,7 +2801,7 @@ public class HitDefectAuditOrchestrator {
         final String skipMessage;
         final String errorCode;
         final String errorMessage;
-        final int difyCalls;
+        final int llmCalls;
         final String sendMode;
         final String sendReason;
         final Integer segmentBatches;
@@ -2943,7 +2811,7 @@ public class HitDefectAuditOrchestrator {
         private AuditOneResult(boolean skipped, boolean failed,
                                String skipCode, String skipMessage,
                                String errorCode, String errorMessage,
-                               int difyCalls,
+                               int llmCalls,
                                String sendMode, String sendReason,
                                Integer segmentBatches, Integer frameCount, Integer totalCodeChars) {
             this.skipped = skipped;
@@ -2952,7 +2820,7 @@ public class HitDefectAuditOrchestrator {
             this.skipMessage = skipMessage;
             this.errorCode = errorCode;
             this.errorMessage = errorMessage;
-            this.difyCalls = difyCalls;
+            this.llmCalls = llmCalls;
             this.sendMode = sendMode;
             this.sendReason = sendReason;
             this.segmentBatches = segmentBatches;
@@ -2968,15 +2836,15 @@ public class HitDefectAuditOrchestrator {
             return new AuditOneResult(false, true, null, null, code, message, 0, null, null, null, null, null);
         }
 
-        static AuditOneResult ok(int difyCalls) {
-            return new AuditOneResult(false, false, null, null, null, null, difyCalls, null, null, null, null, null);
+        static AuditOneResult ok(int llmCalls) {
+            return new AuditOneResult(false, false, null, null, null, null, llmCalls, null, null, null, null, null);
         }
 
         AuditOneResult withSendMeta(CallChainSendPlan plan) {
             if (plan == null) {
                 return this;
             }
-            return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, difyCalls,
+            return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, llmCalls,
                     plan.getMode() != null ? plan.getMode().name() : null,
                     plan.getReason(),
                     plan.batchCount(),
@@ -2984,7 +2852,7 @@ public class HitDefectAuditOrchestrator {
                     plan.getTotalCodeChars());
         }
 
-        AuditOneResult withDifyCalls(int calls) {
+        AuditOneResult withLlmCalls(int calls) {
             return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, calls,
                     sendMode, sendReason, segmentBatches, frameCount, totalCodeChars);
         }

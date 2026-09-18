@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.security;
 
+import com.codeaudit.code_audit_backend.engine.EngineHeartbeatPaths;
 import com.codeaudit.code_audit_backend.license.LicenseBypassRegistry;
 import com.codeaudit.code_audit_backend.util.JwtUtil;
 import com.codeaudit.common.error.ErrorCode;
@@ -34,9 +35,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return LicenseBypassRegistry.isAllowedWithoutLicense(
-                request.getMethod(),
-                LicenseEnforcementFilter.resolveApiPath(request));
+        String path = LicenseEnforcementFilter.resolveApiPath(request);
+        if (EngineHeartbeatPaths.isIngest(request.getMethod(), path)) {
+            return true;
+        }
+        return LicenseBypassRegistry.isAllowedWithoutLicense(request.getMethod(), path);
     }
 
     @Override

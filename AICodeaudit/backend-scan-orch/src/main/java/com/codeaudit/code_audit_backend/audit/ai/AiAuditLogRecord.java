@@ -82,6 +82,11 @@ public class AiAuditLogRecord {
         return this;
     }
 
+    public AiAuditLogRecord llmCalls(Integer llmCalls) {
+        this.difyCalls = llmCalls;
+        return this;
+    }
+
     public AiAuditLogRecord modelName(String modelName) {
         this.modelName = modelName;
         return this;
@@ -112,6 +117,7 @@ public class AiAuditLogRecord {
     public String getConversationId() { return conversationId; }
     public Long getDurationMs() { return durationMs; }
     public Integer getDifyCalls() { return difyCalls; }
+    public Integer getLlmCalls() { return difyCalls; }
     public String getModelName() { return modelName; }
     public String getErrorCode() { return errorCode; }
     public String getErrorMessage() { return errorMessage; }

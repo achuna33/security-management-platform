@@ -19,7 +19,7 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * 按 projectId + scene 解析/持久化 Dify 会话（与主聊天隔离逻辑一致）。
+ * 按 projectId + scene 解析/持久化 NativeAgent 会话（与主聊天隔离逻辑一致）。
  */
 @Service
 @RequiredArgsConstructor
@@ -103,7 +103,7 @@ public class AiChatSessionService {
         session.setSystemId(sid);
         session.setProjectId(pid);
         session.setScene(scene);
-        session.setProvider("dify");
+        session.setProvider("native");
         session.setStatus("active");
         session.setLastMessageAt(new Date());
         return aiChatSessionRepository.save(session);
@@ -135,16 +135,23 @@ public class AiChatSessionService {
     }
 
     public void persistConversationId(AiChatSession session, String conversationId) {
-        if (session == null || conversationId == null || conversationId.isEmpty()) {
+        if (session == null) {
             return;
         }
-        session.setConversationId(conversationId);
+        String conv = conversationId;
+        if (session.getId() != null && (conv == null || conv.isEmpty() || !conv.startsWith("native:"))) {
+            conv = "native:" + session.getId();
+        }
+        if (conv == null || conv.isEmpty()) {
+            return;
+        }
+        session.setConversationId(conv);
         session.setLastMessageAt(new Date());
         aiChatSessionRepository.save(session);
-        warmMemoryCache(scopeId(session.getProjectId()), session.getScene(), conversationId);
+        warmMemoryCache(scopeId(session.getProjectId()), session.getScene(), conv);
     }
 
-    /** 强制重审时清空 Dify conversation，保留 DB 消息记录。 */
+    /** 强制重审时清空 conversationId，保留 DB 消息记录。 */
     public void clearConversationId(AiChatSession session) {
         if (session == null) {
             return;
@@ -191,6 +198,15 @@ public class AiChatSessionService {
     /**
      * 按主聊天相同规则落库单条消息（user/assistant + category + 可选 thinking）。
      */
+    /** NativeAgent 内循环补码：把再审 prompt 写入同一会话，供历史回放。 */
+    public void persistUserDelta(Long sessionId, String content) {
+        if (sessionId == null || content == null || content.trim().isEmpty()) {
+            return;
+        }
+        AiChatSession session = aiChatSessionRepository.findById(sessionId).orElse(null);
+        persistMessage(session, "user", "prompt", content, null);
+    }
+
     public void persistMessage(AiChatSession session, String role, String category, String content, String thinking) {
         persistMessage(session, role, category, content, thinking, null);
     }

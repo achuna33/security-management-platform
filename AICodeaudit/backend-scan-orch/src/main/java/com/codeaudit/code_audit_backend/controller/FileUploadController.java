@@ -32,6 +32,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -58,6 +59,7 @@ import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
+import com.codeaudit.code_audit_backend.service.UploadPathHealingService;
 import com.codeaudit.code_audit_backend.utils.JarClassEntryMatcher;
 import com.codeaudit.code_audit_backend.utils.JarSubclassEntryFinder;
 import com.codeaudit.code_audit_backend.utils.FileContentHashUtil;
@@ -95,6 +97,7 @@ public class FileUploadController {
     private final ClassDecompileCacheService classDecompileCacheService;
     private final ArtifactStore artifactStore;
     private final GoDeepWorkerClient goDeepWorkerClient;
+    private final UploadPathHealingService uploadPathHealingService;
 
     private static Map<String,Map<String,String>> project_file_map;
 
@@ -108,7 +111,8 @@ public class FileUploadController {
             UploadArtifactIntegrityService uploadArtifactIntegrityService,
             ClassDecompileCacheService classDecompileCacheService,
             ArtifactStore artifactStore,
-            GoDeepWorkerClient goDeepWorkerClient) {
+            GoDeepWorkerClient goDeepWorkerClient,
+            UploadPathHealingService uploadPathHealingService) {
         this.fileInfoService = fileInfoService;
         this.projectConfigService = projectConfigService;
         this.projectConfigRepository = projectConfigRepository;
@@ -116,6 +120,7 @@ public class FileUploadController {
         this.classDecompileCacheService = classDecompileCacheService;
         this.artifactStore = artifactStore;
         this.goDeepWorkerClient = goDeepWorkerClient;
+        this.uploadPathHealingService = uploadPathHealingService;
     }
 
     @PostMapping("/upload")
@@ -306,11 +311,9 @@ public class FileUploadController {
 
     private Path resolveUploadPath(String filename) throws IOException {
         // 安全校验（穿越防护）沿用 UploadPathSecurity；最终解析经 ArtifactStore 物化桥
-        // （local=纯本地解析，行为不变；s3=缓存缺失时自动从对象存储回源物化）
-        Path root = java.nio.file.Paths.get(uploadFilePath).toAbsolutePath().normalize();
-        Path resolved = UploadPathSecurity.resolveUnderUploadRoot(uploadFilePath, filename);
-        String key = root.relativize(resolved).toString().replace('\\', '/');
-        return artifactStore.toLocalPath(key);
+        // （local=纯本地解析，行为不变；s3=缓存缺失时自动从对象存储回源物化）。
+        // 规范根缺失时由 healing 服务按 DB 落库路径/legacy 候选回源并迁入（上传根漂移自愈）
+        return uploadPathHealingService.resolve(filename);
     }
 
     private Path resolveExistingUploadPath(String filename) throws IOException {
@@ -1439,11 +1442,13 @@ public class FileUploadController {
             return false;
         }
         String trimmed = className.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
         return trimmed.contains("/")
                 || trimmed.contains("\\")
-                || trimmed.endsWith(".java")
-                || trimmed.endsWith(".xml")
-                || trimmed.endsWith(".class");
+                || lower.endsWith(".java")
+                || lower.endsWith(".xml")
+                || lower.endsWith(".class")
+                || lower.endsWith(".php");
     }
 
     private boolean isNestedJarEntryName(String name) {

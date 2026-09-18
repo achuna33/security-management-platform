@@ -435,6 +435,62 @@ class ScanPipelineServiceTest {
     }
 
     @Test
+    void createScanTaskResult_phpConfig_defaultsToPhpSastAndSkipsJavaCallGraph() {
+        ProjectConfigDTO config = phpProjectConfig();
+        config.setEngine(null);
+        when(auditTaskRepository.existsByProjectIdAndStatusIn(eq(PROJECT_ID), any()))
+                .thenReturn(false);
+        when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(config);
+        when(auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc(anyString()))
+                .thenReturn(Optional.<AuditTask>empty());
+        when(projectService.getProjectEntityById(PROJECT_ID)).thenReturn(projectEntity());
+        when(auditTaskRepository.save(any(AuditTask.class))).thenAnswer(invocation -> {
+            AuditTask saved = invocation.getArgument(0);
+            saved.setId(105L);
+            return saved;
+        });
+
+        ScanTaskCreateResult result = scanPipelineService.createScanTaskResult(baseRequest());
+
+        assertTrue(result.isNewlyCreated());
+        ArgumentCaptor<AuditTask> captor = ArgumentCaptor.forClass(AuditTask.class);
+        verify(auditTaskRepository).save(captor.capture());
+        AuditTask saved = captor.getValue();
+        assertEquals("PHP_SAST", saved.getEngine());
+        assertTrue(saved.getIdempotencyKey().startsWith("42:latest:PHP_SAST"));
+        assertTrue(Boolean.TRUE.equals(saved.getSkipCallGraph()));
+        verify(auditTaskProcessor).processAuditTask(105L);
+    }
+
+    @Test
+    void createScanTaskResult_phpConfigAlwaysSkipsJavaCallGraph() {
+        ProjectConfigDTO config = phpProjectConfig();
+        config.setEngine("PHP内置引擎");
+        when(auditTaskRepository.existsByProjectIdAndStatusIn(eq(PROJECT_ID), any()))
+                .thenReturn(false);
+        when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(config);
+        when(auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc(anyString()))
+                .thenReturn(Optional.<AuditTask>empty());
+        when(projectService.getProjectEntityById(PROJECT_ID)).thenReturn(projectEntity());
+        when(auditTaskRepository.save(any(AuditTask.class))).thenAnswer(invocation -> {
+            AuditTask saved = invocation.getArgument(0);
+            saved.setId(106L);
+            return saved;
+        });
+
+        ScanTaskCreateRequest request = baseRequest();
+        request.setSkipCallGraph(false);
+
+        scanPipelineService.createScanTaskResult(request);
+
+        ArgumentCaptor<AuditTask> captor = ArgumentCaptor.forClass(AuditTask.class);
+        verify(auditTaskRepository).save(captor.capture());
+        assertEquals("PHP_SAST", captor.getValue().getEngine());
+        assertTrue(Boolean.TRUE.equals(captor.getValue().getSkipCallGraph()));
+        verify(auditTaskProcessor).processAuditTask(106L);
+    }
+
+    @Test
     void createScanTaskResult_goConfigRejectsExplicitInternalEngine() {
         when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(goProjectConfig());
 
@@ -470,6 +526,49 @@ class ScanPipelineServiceTest {
         ProjectConfigDTO config = projectConfig();
         config.setLanguage("go");
         config.setEngine("CodeQL");
+        return config;
+    }
+
+    @Test
+    void createScanTaskResult_csharpConfig_defaultsToCsharpSastAndSkipsJavaCallGraph() {
+        ProjectConfigDTO config = csharpProjectConfig();
+        config.setEngine(null);
+        when(auditTaskRepository.existsByProjectIdAndStatusIn(eq(PROJECT_ID), any()))
+                .thenReturn(false);
+        when(projectConfigService.getProjectConfigByProjectId(PROJECT_ID)).thenReturn(config);
+        when(auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc(anyString()))
+                .thenReturn(Optional.<AuditTask>empty());
+        when(projectService.getProjectEntityById(PROJECT_ID)).thenReturn(projectEntity());
+        when(auditTaskRepository.save(any(AuditTask.class))).thenAnswer(invocation -> {
+            AuditTask saved = invocation.getArgument(0);
+            saved.setId(107L);
+            return saved;
+        });
+
+        ScanTaskCreateResult result = scanPipelineService.createScanTaskResult(baseRequest());
+
+        assertTrue(result.isNewlyCreated());
+        ArgumentCaptor<AuditTask> captor = ArgumentCaptor.forClass(AuditTask.class);
+        verify(auditTaskRepository).save(captor.capture());
+        AuditTask saved = captor.getValue();
+        assertEquals("CSHARP_SAST", saved.getEngine());
+        assertFalse("INTERNAL".equals(saved.getEngine()));
+        assertTrue(saved.getIdempotencyKey().startsWith("42:latest:CSHARP_SAST"));
+        assertTrue(Boolean.TRUE.equals(saved.getSkipCallGraph()));
+        verify(auditTaskProcessor).processAuditTask(107L);
+    }
+
+    private ProjectConfigDTO csharpProjectConfig() {
+        ProjectConfigDTO config = projectConfig();
+        config.setLanguage("csharp");
+        config.setEngine(null);
+        return config;
+    }
+
+    private ProjectConfigDTO phpProjectConfig() {
+        ProjectConfigDTO config = projectConfig();
+        config.setLanguage("php");
+        config.setEngine(null);
         return config;
     }
 

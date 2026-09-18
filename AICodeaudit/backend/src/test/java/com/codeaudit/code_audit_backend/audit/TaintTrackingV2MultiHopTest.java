@@ -28,7 +28,8 @@ class TaintTrackingV2MultiHopTest {
     @BeforeEach
     void setUp() {
         cpgFlowService = new CPGFlowService(
-                Mockito.mock(com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService.class));
+                Mockito.mock(com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService.class),
+                com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService.disabled());
         parser = new DefaultCodeParser();
     }
 

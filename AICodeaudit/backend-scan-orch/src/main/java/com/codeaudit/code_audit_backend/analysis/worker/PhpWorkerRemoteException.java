@@ -1,8 +1,8 @@
 package com.codeaudit.code_audit_backend.analysis.worker;
 
 /**
- * PHP worker-v1 HTTP 失败（统一错误契约解析产物）。
- * errorCode 为 contracts/worker-v1/schema/error.schema.json 枚举的 wire 串。
+ * PHP worker-v2 HTTP 失败（统一错误契约解析产物）。
+ * errorCode 为 contracts/worker-v2/schema/error.schema.json 枚举的 wire 串。
  */
 public class PhpWorkerRemoteException extends RuntimeException {
 

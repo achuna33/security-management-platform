@@ -49,4 +49,6 @@ public interface CodeQlRuleRepository extends JpaRepository<CodeQlRule, Long> {
      * @return 规则列表
      */
     List<CodeQlRule> findByRuleTypeAndEnabled(String ruleType, boolean enabled);
+
+    long countByRuleType(String ruleType);
 }

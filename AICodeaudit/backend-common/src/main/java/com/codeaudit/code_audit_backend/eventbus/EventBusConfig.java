@@ -39,7 +39,7 @@ public class EventBusConfig {
 
     @Bean
     public ArtifactStore artifactStore(
-            @Value("${uploadFilePath:${user.dir}/uploads/}") String uploadFilePath,
+            @Value("${uploadFilePath:${user.home}/.aicodeaudit/uploads/}") String uploadFilePath,
             @Value("${artifact-store.backend:local}") String backend,
             @Value("${artifact-store.s3.endpoint:http://localhost:9000}") String s3Endpoint,
             @Value("${artifact-store.s3.bucket:aicodeaudit-artifacts}") String s3Bucket,

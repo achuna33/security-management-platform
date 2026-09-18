@@ -5,5 +5,6 @@ public enum PhpFrameworkProfile {
     THINKPHP,
     SYMFONY,
     YII,
+    CODEIGNITER,
     NONE
 }

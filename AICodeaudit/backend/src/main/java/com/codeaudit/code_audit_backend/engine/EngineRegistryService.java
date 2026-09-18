@@ -1,0 +1,335 @@
+package com.codeaudit.code_audit_backend.engine;
+
+import com.codeaudit.code_audit_backend.model.EngineInstance;
+import com.codeaudit.code_audit_backend.model.EngineInstanceEvent;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+public class EngineRegistryService {
+
+    private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_OFFSET_DATE_TIME;
+
+    private static final Map<String, String> ENGINE_NAMES;
+
+    static {
+        Map<String, String> names = new LinkedHashMap<String, String>();
+        names.put("JAVA_DEEP", "Java 高精度引擎");
+        names.put("GO_DEEP", "Go 高精度引擎");
+        names.put("PHP_SAST", "PHP 静态分析引擎");
+        names.put("NODE_SAST", "Node 静态分析引擎");
+        names.put("CSHARP_SAST", "C# 静态分析引擎");
+        names.put("AI_MEM", "AI 技能引擎");
+        ENGINE_NAMES = Collections.unmodifiableMap(names);
+    }
+
+    private final EngineInstanceStore instanceStore;
+    private final EngineInstanceEventStore eventStore;
+    private final EngineRegistryProperties properties;
+    private final Clock clock;
+    private final EngineHealthProbe healthProbe;
+
+    @Autowired
+    public EngineRegistryService(EngineInstanceStore instanceStore,
+                                 EngineInstanceEventStore eventStore,
+                                 EngineRegistryProperties properties,
+                                 EngineHealthProbe healthProbe) {
+        this(instanceStore, eventStore, properties, healthProbe, Clock.systemUTC());
+    }
+
+    public EngineRegistryService(EngineInstanceStore instanceStore,
+                                 EngineInstanceEventStore eventStore,
+                                 EngineRegistryProperties properties,
+                                 EngineHealthProbe healthProbe,
+                                 Clock clock) {
+        this.instanceStore = instanceStore;
+        this.eventStore = eventStore;
+        this.properties = properties;
+        this.healthProbe = healthProbe;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    @Transactional
+    public Map<String, Object> ingest(EngineHeartbeatPayload payload, String sourceIp) {
+        Instant now = clock.instant();
+        String code = payload.getEngineCode().trim().toUpperCase();
+        String key = payload.getInstanceKey().trim();
+        EngineInstance existing = instanceStore.findByEngineCodeAndInstanceKey(code, key);
+        if (existing == null) {
+            EngineInstance created = new EngineInstance();
+            created.setEngineCode(code);
+            created.setInstanceKey(key);
+            applyHeartbeatFields(created, payload, sourceIp, now);
+            created.setFirstSeenAt(now);
+            created.setStartedAt(now);
+            created.setStatus(EngineInstance.STATUS_ONLINE);
+            created.setOfflineReason(null);
+            instanceStore.save(created);
+            writeEvent(created, EngineInstanceEvent.REGISTERED, now, "first heartbeat");
+            if (payload.isShuttingDown()) {
+                markGracefulShutdown(created, now);
+            }
+            return ack(now);
+        }
+
+        String previousBoot = existing.getBootId();
+        String previousStatus = existing.getStatus();
+        String previousReason = existing.getOfflineReason();
+        applyHeartbeatFields(existing, payload, sourceIp, now);
+        boolean bootChanged = StringUtils.hasText(payload.getBootId())
+                && previousBoot != null
+                && !previousBoot.equals(payload.getBootId());
+        if (bootChanged) {
+            existing.setStartedAt(now);
+        }
+        if (payload.isShuttingDown()) {
+            instanceStore.save(existing);
+            if (bootChanged) {
+                writeEvent(existing, EngineInstanceEvent.RESTARTED, now,
+                        "bootId " + previousBoot + " -> " + payload.getBootId());
+            }
+            boolean alreadyShutdown = EngineInstance.STATUS_OFFLINE.equals(previousStatus)
+                    && EngineInstance.REASON_SHUTDOWN.equals(previousReason);
+            if (!alreadyShutdown) {
+                markGracefulShutdown(existing, now);
+            }
+            return ack(now);
+        }
+
+        if (EngineInstance.STATUS_OFFLINE.equals(previousStatus)) {
+            existing.setStatus(EngineInstance.STATUS_ONLINE);
+            existing.setOfflineReason(null);
+            instanceStore.save(existing);
+            if (bootChanged) {
+                writeEvent(existing, EngineInstanceEvent.RESTARTED, now,
+                        "bootId " + previousBoot + " -> " + payload.getBootId());
+            }
+            writeEvent(existing, EngineInstanceEvent.RESUMED, now, "heartbeat after OFFLINE");
+            return ack(now);
+        }
+
+        instanceStore.save(existing);
+        if (bootChanged) {
+            writeEvent(existing, EngineInstanceEvent.RESTARTED, now,
+                    "bootId " + previousBoot + " -> " + payload.getBootId());
+        }
+        return ack(now);
+    }
+
+    public Map<String, Object> queryEngines() {
+        Instant now = clock.instant();
+        List<EngineInstance> all = instanceStore.findAll();
+        int online = 0;
+        int offline = 0;
+        Map<String, List<EngineInstance>> byCode = new LinkedHashMap<String, List<EngineInstance>>();
+        List<EngineInstance> sorted = new ArrayList<EngineInstance>(all);
+        Collections.sort(sorted, new Comparator<EngineInstance>() {
+            @Override
+            public int compare(EngineInstance a, EngineInstance b) {
+                int c = nullToEmpty(a.getEngineCode()).compareTo(nullToEmpty(b.getEngineCode()));
+                if (c != 0) {
+                    return c;
+                }
+                return nullToEmpty(a.getInstanceKey()).compareTo(nullToEmpty(b.getInstanceKey()));
+            }
+        });
+        for (EngineInstance instance : sorted) {
+            if (EngineInstance.STATUS_ONLINE.equals(instance.getStatus())) {
+                online++;
+            } else {
+                offline++;
+            }
+            String code = instance.getEngineCode();
+            if (!byCode.containsKey(code)) {
+                byCode.put(code, new ArrayList<EngineInstance>());
+            }
+            byCode.get(code).add(instance);
+        }
+        List<Map<String, Object>> groups = new ArrayList<Map<String, Object>>();
+        for (Map.Entry<String, List<EngineInstance>> entry : byCode.entrySet()) {
+            Map<String, Object> group = new LinkedHashMap<String, Object>();
+            group.put("engineCode", entry.getKey());
+            group.put("engineName", engineName(entry.getKey()));
+            List<Map<String, Object>> instances = new ArrayList<Map<String, Object>>();
+            for (EngineInstance instance : entry.getValue()) {
+                instances.add(toInstanceView(instance, now));
+            }
+            group.put("instances", instances);
+            groups.add(group);
+        }
+        Map<String, Object> summary = new LinkedHashMap<String, Object>();
+        summary.put("total", all.size());
+        summary.put("online", online);
+        summary.put("offline", offline);
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("summary", summary);
+        body.put("groups", groups);
+        return body;
+    }
+
+    public List<Map<String, Object>> queryEvents(String engineCode, int limit) {
+        int capped = Math.max(1, Math.min(limit, 200));
+        List<EngineInstanceEvent> events = eventStore.findRecent(engineCode, capped);
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>();
+        for (EngineInstanceEvent event : events) {
+            Map<String, Object> row = new LinkedHashMap<String, Object>();
+            row.put("engineCode", event.getEngineCode());
+            row.put("instanceKey", event.getInstanceKey());
+            row.put("bootId", event.getBootId());
+            row.put("eventType", event.getEventType());
+            row.put("sourceIp", event.getSourceIp());
+            row.put("occurredAt", formatTime(event.getOccurredAt()));
+            row.put("detail", event.getDetail());
+            out.add(row);
+        }
+        return out;
+    }
+
+    /**
+     * Marks ONLINE instances whose last heartbeat is older than the threshold.
+     * Concurrent callers only persist one OFFLINE event thanks to the conditional update.
+     */
+    @Transactional
+    public int sweepOffline(Instant now) {
+        Instant cutoff = now.minusSeconds(Math.max(1, properties.getOfflineThresholdSeconds()));
+        List<EngineInstance> stale = instanceStore.findOnlineWithHeartbeatBefore(cutoff);
+        int marked = 0;
+        for (EngineInstance instance : stale) {
+            if (properties.isHealthProbeEnabled()
+                    && healthProbe != null
+                    && healthProbe.isReachable(instance.getAdvertisedUrl())) {
+                continue;
+            }
+            int updated = instanceStore.markOfflineIfStillOnlineAndStale(
+                    instance.getId(), cutoff, EngineInstance.REASON_TIMEOUT, now);
+            if (updated > 0) {
+                instance.setStatus(EngineInstance.STATUS_OFFLINE);
+                instance.setOfflineReason(EngineInstance.REASON_TIMEOUT);
+                instance.setLastOfflineAt(now);
+                writeEvent(instance, EngineInstanceEvent.OFFLINE, now, EngineInstance.REASON_TIMEOUT);
+                marked++;
+            }
+        }
+        return marked;
+    }
+
+    @Transactional
+    public int purgeOldEvents(Instant now) {
+        int days = Math.max(1, properties.getEventRetentionDays());
+        Instant cutoff = now.minus(Duration.ofDays(days));
+        return eventStore.deleteOlderThan(cutoff);
+    }
+
+    public Instant now() {
+        return clock.instant();
+    }
+
+    private void markGracefulShutdown(EngineInstance instance, Instant now) {
+        instance.setStatus(EngineInstance.STATUS_OFFLINE);
+        instance.setOfflineReason(EngineInstance.REASON_SHUTDOWN);
+        instance.setLastOfflineAt(now);
+        instanceStore.save(instance);
+        writeEvent(instance, EngineInstanceEvent.SHUTDOWN, now, EngineInstance.REASON_SHUTDOWN);
+    }
+
+    private void applyHeartbeatFields(EngineInstance instance, EngineHeartbeatPayload payload,
+                                      String sourceIp, Instant now) {
+        instance.setBootId(payload.getBootId());
+        instance.setHostname(payload.getHostname());
+        instance.setPort(payload.getPort());
+        instance.setSourceIp(sourceIp);
+        instance.setAdvertisedUrl(payload.getAdvertisedUrl());
+        instance.setEngineVersion(payload.getEngineVersion());
+        instance.setContractVersion(payload.getContractVersion());
+        instance.setMaxConcurrency(payload.getMaxConcurrency());
+        instance.setActiveRuns(payload.getActiveRuns());
+        instance.setQueueDepth(payload.getQueueDepth());
+        instance.setLastHeartbeatAt(now);
+    }
+
+    private void writeEvent(EngineInstance instance, String type, Instant now, String detail) {
+        EngineInstanceEvent event = new EngineInstanceEvent();
+        event.setEngineCode(instance.getEngineCode());
+        event.setInstanceKey(instance.getInstanceKey());
+        event.setBootId(instance.getBootId());
+        event.setEventType(type);
+        event.setSourceIp(instance.getSourceIp());
+        event.setOccurredAt(now);
+        event.setDetail(trimDetail(detail));
+        eventStore.save(event);
+    }
+
+    private Map<String, Object> ack(Instant now) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("accepted", Boolean.TRUE);
+        body.put("serverTime", Long.valueOf(now.toEpochMilli()));
+        body.put("intervalSeconds", Integer.valueOf(properties.getHeartbeatIntervalSeconds()));
+        return body;
+    }
+
+    private Map<String, Object> toInstanceView(EngineInstance instance, Instant now) {
+        Map<String, Object> view = new LinkedHashMap<String, Object>();
+        view.put("instanceKey", instance.getInstanceKey());
+        view.put("bootId", instance.getBootId());
+        view.put("hostname", instance.getHostname());
+        view.put("sourceIp", instance.getSourceIp());
+        view.put("advertisedUrl", instance.getAdvertisedUrl());
+        view.put("status", instance.getStatus());
+        view.put("offlineReason", instance.getOfflineReason());
+        view.put("engineVersion", instance.getEngineVersion());
+        view.put("contractVersion", instance.getContractVersion());
+        view.put("maxConcurrency", instance.getMaxConcurrency());
+        view.put("activeRuns", instance.getActiveRuns());
+        view.put("queueDepth", instance.getQueueDepth());
+        view.put("lastHeartbeatAt", formatTime(instance.getLastHeartbeatAt()));
+        view.put("heartbeatAgeSeconds", ageSeconds(instance.getLastHeartbeatAt(), now));
+        view.put("startedAt", formatTime(instance.getStartedAt()));
+        view.put("firstSeenAt", formatTime(instance.getFirstSeenAt()));
+        return view;
+    }
+
+    private static long ageSeconds(Instant last, Instant now) {
+        if (last == null || now == null) {
+            return 0L;
+        }
+        long seconds = Duration.between(last, now).getSeconds();
+        return seconds < 0 ? 0L : seconds;
+    }
+
+    private static String formatTime(Instant instant) {
+        if (instant == null) {
+            return null;
+        }
+        return ISO.format(instant.atOffset(ZoneOffset.UTC));
+    }
+
+    private static String engineName(String code) {
+        String name = ENGINE_NAMES.get(code);
+        return name != null ? name : code;
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String trimDetail(String detail) {
+        if (detail == null) {
+            return null;
+        }
+        return detail.length() <= 512 ? detail : detail.substring(0, 512);
+    }
+}

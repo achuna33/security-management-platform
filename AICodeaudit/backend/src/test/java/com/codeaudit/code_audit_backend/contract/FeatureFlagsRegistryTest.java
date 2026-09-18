@@ -17,6 +17,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
+import com.codeaudit.code_audit_backend.analysis.worker.CsharpWorkerProperties;
+import com.codeaudit.code_audit_backend.analysis.worker.NodeWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpWorkerProperties;
 import com.codeaudit.code_audit_backend.eventbus.EventBusProperties;
 
@@ -39,7 +41,9 @@ class FeatureFlagsRegistryTest {
             EventBusProperties.class,
             JavaDeepWorkerProperties.class,
             GoDeepWorkerProperties.class,
-            PhpWorkerProperties.class
+            PhpWorkerProperties.class,
+            NodeWorkerProperties.class,
+            CsharpWorkerProperties.class
     };
 
     /** 无属性类的既有 @Value 开关(skill-mode/补码/编排/codeql 执行形态)。 */
@@ -47,8 +51,7 @@ class FeatureFlagsRegistryTest {
             "ai.audit.skill-mode",
             "ai.audit.skill-mode-gray-project-ids",
             "ai.audit.orchestrator",
-            "ai.audit.supplement-in-dify",
-            "ai.audit.supplement-in-dify-project-ids",
+            "ai.audit.native-inner-supplement",
             "codeql.runner.mode"
     };
 

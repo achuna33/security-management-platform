@@ -31,7 +31,7 @@ public class JavaDeepWorkerProperties {
     private int pollTimeoutSeconds = 3600;
 
     /** If remote worker fails, fallback to Phase 0 compatible in-process implementation. */
-    private boolean fallbackToCompat = true;
+    private boolean fallbackToCompat = false;
 
     public boolean remoteAvailable() {
         return enabled && StringUtils.hasText(endpoint);

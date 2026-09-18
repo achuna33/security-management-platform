@@ -24,7 +24,7 @@ import com.codeaudit.code_audit_backend.utils.MdcUtils;
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.neo4j.service.Neo4jFailureClassifier;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -344,7 +344,7 @@ public class AuditTaskProcessor {
         Throwable current = failure;
         while (current != null) {
             String message = current.getMessage();
-            if (DifyStreamClient.isQuotaExhaustedMessage(message)) {
+            if (LlmErrorClassifier.isQuotaExhausted(message)) {
                 return true;
             }
             if (message != null) {
@@ -369,7 +369,7 @@ public class AuditTaskProcessor {
         Throwable current = failure;
         while (current != null) {
             String message = current.getMessage();
-            if (DifyStreamClient.isQuotaExhaustedMessage(message)) {
+            if (LlmErrorClassifier.isQuotaExhausted(message)) {
                 return ErrorCode.LLM_QUOTA_EXHAUSTED;
             }
             if (message != null) {
@@ -389,7 +389,7 @@ public class AuditTaskProcessor {
     static String buildModelFailureMessage(Throwable failure) {
         Throwable unwrapped = unwrapExecution(failure);
         String raw = unwrapped.getMessage();
-        String human = DifyStreamClient.humanizeModelError(raw);
+        String human = LlmErrorClassifier.humanize(raw);
         if (human != null && !human.trim().isEmpty()) {
             if (human.startsWith("技能引擎模型调用失败") || human.startsWith("GLM 调用失败")
                     || human.startsWith("模型供应商")) {

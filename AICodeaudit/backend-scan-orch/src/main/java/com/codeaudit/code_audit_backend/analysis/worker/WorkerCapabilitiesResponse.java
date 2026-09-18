@@ -6,8 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Worker {@code GET /worker/v1/capabilities} 成功响应
- * （wire 与 contracts/worker-v1/schema/capabilities-response.schema.json 对齐）。
+ * PHP worker-v2 {@code GET /worker/v2/capabilities} 成功响应
+ * （wire 与 contracts/worker-v2/schema/capabilities-response.schema.json 对齐）。
  */
 @Data
 public class WorkerCapabilitiesResponse {

@@ -13,6 +13,8 @@ public final class AnalysisEngineCodes {
     public static final String JAVA_DEEP = "JAVA_DEEP";
     public static final String GO_DEEP = "GO_DEEP";
     public static final String PHP_SAST = "PHP_SAST";
+    public static final String NODE_SAST = "NODE_SAST";
+    public static final String CSHARP_SAST = "CSHARP_SAST";
     public static final String AI_MEM = "AI_MEM";
     public static final String EXTERNAL_SARIF = "EXTERNAL_SARIF";
     public static final String HYBRID = "HYBRID";
@@ -41,13 +43,18 @@ public final class AnalysisEngineCodes {
                 || "java_deep".equalsIgnoreCase(code)
                 || "java高精度引擎".equalsIgnoreCase(code)
                 || "java 高精度引擎".equalsIgnoreCase(code)
+                || "java 深度引擎".equalsIgnoreCase(code)
+                || "java深度引擎".equalsIgnoreCase(code)
                 || "高精度引擎".equalsIgnoreCase(code)) {
             return JAVA_DEEP;
         }
         if ("go-deep".equalsIgnoreCase(code)
                 || "go_deep".equalsIgnoreCase(code)
                 || "go高精度引擎".equalsIgnoreCase(code)
-                || "go 高精度引擎".equalsIgnoreCase(code)) {
+                || "go 高精度引擎".equalsIgnoreCase(code)
+                || "go ast 引擎".equalsIgnoreCase(code)
+                || "go ast引擎".equalsIgnoreCase(code)
+                || "goast引擎".equalsIgnoreCase(code)) {
             return GO_DEEP;
         }
         if ("php-sast".equalsIgnoreCase(code)
@@ -58,6 +65,20 @@ public final class AnalysisEngineCodes {
                 || "php商业级引擎".equalsIgnoreCase(code)
                 || "php 商业级引擎".equalsIgnoreCase(code)) {
             return PHP_SAST;
+        }
+        if ("node-sast".equalsIgnoreCase(code)
+                || "node_sast".equalsIgnoreCase(code)
+                || "js-sast".equalsIgnoreCase(code)
+                || "js_sast".equalsIgnoreCase(code)
+                || "node内置引擎".equalsIgnoreCase(code)
+                || "node 内置引擎".equalsIgnoreCase(code)) {
+            return NODE_SAST;
+        }
+        if ("csharp-sast".equalsIgnoreCase(code)
+                || "csharp_sast".equalsIgnoreCase(code)
+                || "C#内置引擎".equals(code)
+                || "C# 内置引擎".equals(code)) {
+            return CSHARP_SAST;
         }
         if ("ai-mem".equalsIgnoreCase(code)
                 || "ai_mem".equalsIgnoreCase(code)
@@ -91,6 +112,14 @@ public final class AnalysisEngineCodes {
 
     public static boolean isPhpSast(String engineCode) {
         return PHP_SAST.equals(normalize(engineCode));
+    }
+
+    public static boolean isNodeSast(String engineCode) {
+        return NODE_SAST.equals(normalize(engineCode));
+    }
+
+    public static boolean isCsharpSast(String engineCode) {
+        return CSHARP_SAST.equals(normalize(engineCode));
     }
 
     public static boolean isAiMem(String engineCode) {

@@ -1,0 +1,168 @@
+package com.codeaudit.code_audit_backend.audit.ai.engine;
+
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 模型供应商错误分类与人读化。从 {@code DifyStreamClient} 静态方法抽出，
+ * 行为对齐（含 GLM 429+1113 余额不足不按限流重试）。
+ */
+public final class LlmErrorClassifier {
+
+    private static final java.util.Set<String> WORKFLOW_CONTROL_EVENTS =
+            java.util.Collections.unmodifiableSet(new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "workflow_started",
+                    "workflow_finished",
+                    "node_started",
+                    "node_finished",
+                    "iteration_started",
+                    "iteration_completed",
+                    "parallel_branch_started",
+                    "parallel_branch_finished",
+                    "message_end",
+                    "message_replace",
+                    "ping"
+            )));
+
+    private static final Pattern NO_PROVIDER = Pattern.compile(
+            "(?i)Model\\s*id\\s*:\\s*([^,\\n\\r'\"]+)\\s*,?\\s*has no provider supported");
+
+    private LlmErrorClassifier() {
+    }
+
+    /**
+     * 将模型供应商原始错误转为用户可读说明。
+     * 对无法识别的原文原样返回（空串保持为空）。
+     */
+    public static String humanize(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text = raw.trim();
+        if (text.isEmpty()) {
+            return "";
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+
+        Matcher noProvider = NO_PROVIDER.matcher(text);
+        if (noProvider.find()) {
+            String modelId = noProvider.group(1).trim();
+            return "当前选用的模型「" + modelId + "」没有可用的模型供应商。"
+                    + "请到「设置 → AI 模型配置」更换已接入的模型，或核对供应商 API Key。";
+        }
+        if (lower.contains("has no provider supported")) {
+            return "当前选用的模型没有可用的模型供应商。"
+                    + "请到「设置 → AI 模型配置」更换已接入的模型，并核对供应商与 API Key。";
+        }
+        if (lower.contains("invalid_api_key") || lower.contains("incorrect api key")
+                || (lower.contains("authentication") && lower.contains("api"))) {
+            return "模型供应商 API Key 无效或未配置，请在「设置 → AI 模型配置」检查对应供应商凭证。";
+        }
+        if (isQuotaExhausted(text)) {
+            return "模型供应商余额不足或无可用资源包（GLM 错误码 1113），请充值或更换模型后重试。";
+        }
+        if (lower.contains("model_not_found")
+                || (lower.contains("the model") && lower.contains("does not exist"))
+                || (lower.contains("does not exist") && lower.contains("model"))) {
+            return "指定的模型不存在或未开通，请在「设置 → AI 模型配置」中更换可用模型。";
+        }
+        if (isRateLimit(text)) {
+            return "模型调用触发限流，请稍后重试或降低并发。";
+        }
+        if (text.startsWith("工作流执行失败") || text.startsWith("Dify 工作流执行失败")) {
+            String prefix = text.startsWith("Dify 工作流执行失败") ? "Dify 工作流执行失败" : "工作流执行失败";
+            String detail = text.substring(prefix.length()).replaceFirst("^[：:\\s]+", "").trim();
+            if (!detail.isEmpty()) {
+                String nested = humanize(detail);
+                if (nested != null && !nested.isEmpty() && !nested.equals(detail)) {
+                    return nested;
+                }
+                return "模型调用失败：" + detail;
+            }
+            return "模型调用失败，请查看运行日志。";
+        }
+        return text;
+    }
+
+    /** 是否为余额不足/配额用尽类错误（充值才能解决，退避重试无效）。 */
+    public static boolean isQuotaExhausted(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("insufficient_quota")
+                || lower.contains("exceeded your current quota")
+                || lower.contains("billing")
+                || raw.contains("余额不足")
+                || raw.contains("无可用资源包")
+                || lower.contains("\"code\":\"1113\"")
+                || lower.contains("code: 1113")
+                || raw.contains("模型供应商余额不足");
+    }
+
+    /**
+     * 是否为瞬态网络/流中断类错误（上游断流、连接重置、不完整读取）。
+     */
+    public static boolean isTransientStream(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("chunkedencodingerror")
+                || lower.contains("connection broken")
+                || lower.contains("incompleteread")
+                || lower.contains("connection reset")
+                || lower.contains("connection aborted")
+                || lower.contains("remotedisconnected")
+                || lower.contains("connection broken: incompletedread");
+    }
+
+    /**
+     * 是否为模型供应商限流类错误（429 / rate limit / RPM 超限）。
+     * 余额不足/配额用尽不是瞬时限流：GLM 以 429 返回 1113，重试无意义。
+     */
+    public static boolean isRateLimit(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        if (isQuotaExhausted(raw)) {
+            return false;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("rate limit")
+                || lower.contains("too many requests")
+                || lower.contains("429")
+                || lower.contains("requests per minute")
+                || lower.contains("requests per second")
+                || lower.contains("model rate limit exceeded")
+                || raw.contains("模型调用触发限流");
+    }
+
+    /** Dify/通用工作流控制 SSE 事件名：无用户可见文本。 */
+    public static boolean isWorkflowControlEvent(String eventType) {
+        if (eventType == null || eventType.isEmpty()) {
+            return false;
+        }
+        return WORKFLOW_CONTROL_EVENTS.contains(eventType.trim().toLowerCase(Locale.ROOT));
+    }
+
+    /** 判断是否为模型侧失败类可读消息（用于落库与前端展示，避免当成正常回答）。 */
+    public static boolean isProviderFailure(String message) {
+        if (message == null || message.trim().isEmpty()) {
+            return false;
+        }
+        String m = message.trim();
+        return m.contains("工作流执行失败")
+                || m.contains("没有可用的模型供应商")
+                || m.contains("模型供应商 API Key")
+                || m.contains("模型供应商额度不足")
+                || m.contains("模型供应商余额不足")
+                || m.contains("指定的模型不存在")
+                || m.contains("模型调用触发限流")
+                || m.contains("模型调用失败")
+                || m.contains("Dify 工作流执行失败")
+                || m.toLowerCase(Locale.ROOT).contains("has no provider supported")
+                || m.toLowerCase(Locale.ROOT).contains("plugininvokeerror");
+    }
+}

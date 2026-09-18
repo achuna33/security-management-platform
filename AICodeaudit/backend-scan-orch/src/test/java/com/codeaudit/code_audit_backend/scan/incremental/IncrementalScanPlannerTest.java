@@ -419,6 +419,70 @@ class IncrementalScanPlannerTest {
         assertEquals(IncrementalScanMode.IDENTICAL, plan.getMode());
         assertEquals(10L, plan.getBaselineTaskId());
         assertTrue(plan.isIdenticalReplay());
+        assertEquals("IDENTICAL", plan.toSummaryMap().get("effectiveMode"));
+        assertEquals(null, plan.toSummaryMap().get("fallbackReason"));
+    }
+
+    @Test
+    void plan_identicalRequiresMatchingArtifactSha256(@TempDir Path tempDir) throws Exception {
+        Path currentArtifact = Files.createFile(tempDir.resolve("current.zip"));
+        AuditTask baseline = successTask(10L);
+        baseline.setArtifactSha256(repeat('a', 64));
+        AuditTask target = successTask(20L);
+        target.setArtifactSha256(repeat('b', 64));
+
+        Map<String, String> manifest = new HashMap<String, String>();
+        manifest.put("src/Main.java", "hash-1");
+
+        ScanOptions options = new ScanOptions();
+        options.setScanMode(ScanOptions.MODE_INCREMENTAL);
+        when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
+        when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+                .thenReturn(Optional.of(baseline));
+        when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
+                .thenReturn(Optional.of(manifest));
+        when(artifactManifestCacheService.getOrBuild(
+                target, currentArtifact, Collections.emptyList()))
+                .thenReturn(manifest);
+
+        IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
+
+        assertEquals(IncrementalScanMode.FULL, plan.getMode());
+        assertEquals("FULL", plan.toSummaryMap().get("effectiveMode"));
+        assertTrue(String.valueOf(plan.toSummaryMap().get("fallbackReason")).contains("制品内容哈希不一致"));
+    }
+
+    @Test
+    void plan_missingArtifactSha256CannotIdenticalReplay(@TempDir Path tempDir) throws Exception {
+        Path currentArtifact = Files.createFile(tempDir.resolve("current.zip"));
+        AuditTask baseline = successTask(10L);
+        baseline.setArtifactSha256(null);
+        AuditTask target = successTask(20L);
+        target.setArtifactSha256(null);
+
+        Map<String, String> manifest = new HashMap<String, String>();
+        manifest.put("src/Main.java", "hash-1");
+
+        ScanOptions options = new ScanOptions();
+        options.setScanMode(ScanOptions.MODE_INCREMENTAL);
+        when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
+        when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+                .thenReturn(Optional.of(baseline));
+        when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
+                .thenReturn(Optional.of(manifest));
+        when(artifactManifestCacheService.getOrBuild(
+                target, currentArtifact, Collections.emptyList()))
+                .thenReturn(manifest);
+
+        IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
+
+        assertEquals(IncrementalScanMode.FULL, plan.getMode());
+        assertEquals("FULL", plan.toSummaryMap().get("effectiveMode"));
+        assertTrue(plan.getReason().contains("制品内容哈希不一致"));
     }
 
     @Test

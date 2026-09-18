@@ -86,6 +86,8 @@ public class IncrementalScanPlan {
     public Map<String, Object> toSummaryMap() {
         Map<String, Object> summary = new LinkedHashMap<String, Object>();
         summary.put("mode", mode != null ? mode.name() : null);
+        summary.put("effectiveMode", mode != null ? mode.name() : null);
+        summary.put("fallbackReason", isFullScan() ? reason : null);
         summary.put("baselineTaskId", baselineTaskId);
         summary.put("changedFiles", safeChangedFiles());
         summary.put("addedFiles", addedFiles != null ? addedFiles : Collections.<String>emptyList());

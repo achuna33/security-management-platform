@@ -7,7 +7,10 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.config.DifyEnvDefaults;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
@@ -39,7 +42,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 系统设置中的 AI 模型配置：保存 Provider API Key / Endpoint，同步到 Dify，并拉取可用模型。
+ * 系统设置中的 AI 模型配置：保存 Provider API Key / Endpoint，双写共享键供 NativeAgent 直连。
  */
 @Service
 @RequiredArgsConstructor
@@ -68,6 +71,8 @@ public class AiModelSettingsService {
     private final Environment environment;
     private final SharedModelConfigStore sharedModelConfigStore;
     private final AiModelConfigSyncStateService syncStateService;
+    private final SharedModelConfigResolver sharedModelConfigResolver;
+    private final SkillEngineInvoker skillEngineInvoker;
 
     private volatile String cachedConsoleToken;
     private volatile long cachedConsoleTokenExpireAt;
@@ -83,7 +88,8 @@ public class AiModelSettingsService {
         dto.setConsolePasswordConfigured(StringUtils.hasText(read(KEY_DIFY_PASSWORD, read("DIFY_PASSWORD", ""))));
         dto.setProvider(read(KEY_MODEL_PROVIDER, DEFAULT_PROVIDER));
         dto.setModelEndpoint(read(KEY_MODEL_ENDPOINT, ""));
-        dto.setModelApiKeyConfigured(StringUtils.hasText(read(KEY_MODEL_API_KEY, "")));
+        dto.setModelApiKeyConfigured(StringUtils.hasText(read(KEY_MODEL_API_KEY, ""))
+                || StringUtils.hasText(read(SharedModelConfigStore.KEY_API_KEY_ENC, "")));
         dto.setCustomModelName(read(KEY_CUSTOM_MODEL_NAME, ""));
         dto.setModelType(read(KEY_MODEL_TYPE, DEFAULT_MODEL_TYPE));
         dto.setMode(read(KEY_MODEL_MODE, DEFAULT_MODE));
@@ -159,7 +165,7 @@ public class AiModelSettingsService {
         result.put("success", true);
         result.put("settings", getSettings());
 
-        boolean syncToDify = update.getSyncToDify() == null || Boolean.TRUE.equals(update.getSyncToDify());
+        boolean syncToDify = Boolean.TRUE.equals(update.getSyncToDify());
         if (syncToDify) {
             // §5.3：本地已提交 → 记 PENDING；远程成败落 SYNCED/FAILED（可重试，不回滚本地共享配置）
             String configVersion = String.valueOf(System.currentTimeMillis());
@@ -208,34 +214,44 @@ public class AiModelSettingsService {
             }
             result.put("difySyncOk", remoteOk);
         } else {
-            result.put("providerSync", Collections.singletonMap("attempted", false));
-            result.put("defaultModelSync", Collections.singletonMap("attempted", false));
+            Map<String, Object> skipped = new LinkedHashMap<>();
+            skipped.put("attempted", false);
+            skipped.put("reason", "Dify 已拆除，仅保存本地凭据");
+            result.put("providerSync", skipped);
+            result.put("defaultModelSync", skipped);
+            result.put("difySyncOk", false);
         }
         return result;
     }
 
     public Map<String, Object> testConnection() {
         Map<String, Object> result = new LinkedHashMap<>();
-        String apiUrl = readDifyApiUrl();
-        String baseUrl = extractBase(apiUrl);
-        AuthContext auth = getConsoleAuth(baseUrl);
-        if (auth == null) {
-            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "无法登录 Dify Console，请检查服务地址与账号密码");
-            result.put("baseUrl", baseUrl);
+        try {
+            sharedModelConfigStore.syncFromDifySettings();
+        } catch (Exception e) {
+            log.warn("测试连接前双写共享配置失败: {}", e.getMessage());
+        }
+        SharedModelConfig resolved = sharedModelConfigResolver.resolve(null);
+        if (resolved == null || !resolved.isOk()) {
+            String msg = resolved != null && StringUtils.hasText(resolved.getMessage())
+                    ? resolved.getMessage()
+                    : "自建 Agent 未就绪：请填写 Provider、Endpoint、API Key 与审计模型";
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, msg);
             return result;
         }
-        JSONObject providers = getConsoleJson(baseUrl + "/console/api/workspaces/current/model-providers", auth);
-        if (providers == null) {
-            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "已登录但无法访问 model-providers 接口");
-            result.put("baseUrl", baseUrl);
+        SkillEngineInvoker.EngineStreamOutcome ping = skillEngineInvoker.testConnection(resolved);
+        if (ping != null && ping.getError() == null) {
+            result.put("success", true);
+            result.put("message", "直连模型成功（" + firstNonBlank(resolved.getModel(), resolved.getProtocol() != null
+                    ? resolved.getProtocol().name() : "provider") + "）");
+            result.put("endpoint", resolved.getEndpoint());
+            result.put("model", resolved.getModel());
             return result;
         }
-        JSONArray data = providers.getJSONArray("data");
-        int count = data == null ? 0 : data.size();
-        result.put("success", true);
-        result.put("message", "Dify Console 连接成功，当前工作区可见 " + count + " 个模型供应商");
-        result.put("baseUrl", baseUrl);
-        result.put("providerCount", count);
+        String err = ping != null ? ping.getError() : "探测无响应";
+        ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, err);
+        result.put("endpoint", resolved.getEndpoint());
+        result.put("model", resolved.getModel());
         return result;
     }
 
@@ -310,80 +326,52 @@ public class AiModelSettingsService {
 
     public List<Map<String, String>> listAvailableModels(String type) {
         List<Map<String, String>> result = new ArrayList<>();
-        try {
-            String apiUrl = readDifyApiUrl();
-            String baseUrl = extractBase(apiUrl);
-            String difyType = "embedding".equalsIgnoreCase(type) || "text-embedding".equalsIgnoreCase(type)
-                    ? "text-embedding" : "llm";
-            List<String> endpoints = Arrays.asList(
-                    baseUrl + "/console/api/workspaces/current/models/model-types/" + difyType,
-                    baseUrl + "/v1/workspaces/current/models/model-types/" + difyType
-            );
-            List<AuthContext> authCandidates = buildAuthCandidates(baseUrl);
-            if (authCandidates.isEmpty()) {
-                return result;
-            }
-            boolean has401 = false;
-            for (String endpoint : endpoints) {
-                for (AuthContext authContext : authCandidates) {
-                    EndpointFetchResult fetchResult = fetchModelsFromEndpoint(endpoint, authContext);
-                    if (fetchResult.statusCode == 401) {
-                        has401 = true;
-                    }
-                    if (!fetchResult.models.isEmpty()) {
-                        return fetchResult.models;
-                    }
-                }
-            }
-            if (has401) {
-                invalidateConsoleAuthCache();
-                authCandidates = buildAuthCandidates(baseUrl);
-                for (String endpoint : endpoints) {
-                    for (AuthContext authContext : authCandidates) {
-                        EndpointFetchResult retry = fetchModelsFromEndpoint(endpoint, authContext);
-                        if (!retry.models.isEmpty()) {
-                            return retry.models;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.debug("查询可用模型失败: {}", e.getMessage());
+        boolean embedding = "embedding".equalsIgnoreCase(type) || "text-embedding".equalsIgnoreCase(type);
+        if (embedding) {
+            addModelOption(result, read(KEY_EMBED_MODEL, ""), read(KEY_EMBED_PROVIDER, ""));
+            return result;
         }
+        addModelOption(result, read(KEY_LLM_AUDIT, ""), read(KEY_MODEL_PROVIDER, ""));
+        addModelOption(result, read(SharedModelConfigStore.KEY_AUDIT_MODEL, ""), read(KEY_MODEL_PROVIDER, ""));
+        addModelOption(result, read(KEY_CUSTOM_MODEL_NAME, ""), read(KEY_MODEL_PROVIDER, ""));
+        addModelOption(result, read(KEY_LLM_RAG, ""), read(KEY_MODEL_PROVIDER, ""));
+        addModelOption(result, read(SharedModelConfigStore.KEY_RAG_MODEL, ""), read(KEY_MODEL_PROVIDER, ""));
         return result;
+    }
+
+    private void addModelOption(List<Map<String, String>> result, String model, String provider) {
+        if (!StringUtils.hasText(model)) {
+            return;
+        }
+        String value = model.trim();
+        for (Map<String, String> existing : result) {
+            if (value.equals(existing.get("value"))) {
+                return;
+            }
+        }
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("value", value);
+        row.put("label", value);
+        row.put("provider", provider == null ? "" : provider.trim());
+        result.add(row);
     }
 
     public List<Map<String, Object>> listProviders() {
         List<Map<String, Object>> result = new ArrayList<>();
-        String apiUrl = readDifyApiUrl();
-        String baseUrl = extractBase(apiUrl);
-        AuthContext auth = getConsoleAuth(baseUrl);
-        if (auth == null) {
-            return result;
-        }
-        JSONObject resp = getConsoleJson(baseUrl + "/console/api/workspaces/current/model-providers", auth);
-        if (resp == null) {
-            return result;
-        }
-        JSONArray data = resp.getJSONArray("data");
-        if (data == null) {
-            return result;
-        }
-        for (int i = 0; i < data.size(); i++) {
-            JSONObject item = data.getJSONObject(i);
-            if (item == null) {
-                continue;
-            }
+        String[][] builtins = {
+                {"openai_api_compatible", "OpenAI-API-compatible"},
+                {"openai", "OpenAI"},
+                {"deepseek", "DeepSeek"},
+                {"tongyi", "通义千问 / DashScope"},
+                {"zhipuai", "智谱 AI"},
+                {"moonshot", "Moonshot"},
+                {"anthropic", "Anthropic"},
+        };
+        for (String[] item : builtins) {
             Map<String, Object> row = new LinkedHashMap<>();
-            String provider = firstNonBlank(item.getString("provider"), item.getString("provider_name"));
-            row.put("provider", provider == null ? "" : provider);
-            row.put("label", firstNonBlank(
-                    item.getString("label"),
-                    item.getJSONObject("label") != null ? item.getJSONObject("label").getString("zh_Hans") : null,
-                    item.getJSONObject("label") != null ? item.getJSONObject("label").getString("en_US") : null,
-                    provider
-            ));
-            row.put("status", item.getString("status"));
+            row.put("provider", item[0]);
+            row.put("label", item[1]);
+            row.put("status", "active");
             result.add(row);
         }
         return result;
@@ -1634,9 +1622,10 @@ public class AiModelSettingsService {
     }
 
     private boolean isConfigured(AiModelSettingsDTO dto) {
-        return StringUtils.hasText(dto.getDifyBaseUrl())
-                && StringUtils.hasText(dto.getConsoleEmail())
-                && dto.isConsolePasswordConfigured();
+        boolean hasModel = StringUtils.hasText(dto.getLlmModelAudit())
+                || StringUtils.hasText(dto.getCustomModelName());
+        boolean hasEndpoint = StringUtils.hasText(dto.getModelEndpoint());
+        return dto.isModelApiKeyConfigured() && hasEndpoint && hasModel;
     }
 
     private String resolveApiUrl(String difyApiUrl, String difyBaseUrl) {

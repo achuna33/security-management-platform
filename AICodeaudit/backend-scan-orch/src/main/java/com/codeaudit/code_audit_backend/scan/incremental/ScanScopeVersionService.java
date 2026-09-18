@@ -28,6 +28,12 @@ public class ScanScopeVersionService {
     @Value("${scan.analysis.go-deep-model-version:go-deep-contract-1}")
     private String goDeepModelVersion;
 
+    @Value("${scan.analysis.node-sast-model-version:node-sast-contract-1}")
+    private String nodeSastModelVersion;
+
+    @Value("${scan.analysis.csharp-sast-model-version:csharp-sast-contract-3}")
+    private String csharpSastModelVersion;
+
     @Value("${scan.analysis.external-engine-model-version:external-engine-contract-1}")
     private String externalEngineModelVersion;
 
@@ -72,6 +78,12 @@ public class ScanScopeVersionService {
         }
         if (AnalysisEngineCodes.isGoDeep(normalizedEngine)) {
             return normalized(goDeepModelVersion, "go-deep-contract-1");
+        }
+        if (AnalysisEngineCodes.isNodeSast(normalizedEngine)) {
+            return normalized(nodeSastModelVersion, "node-sast-contract-1");
+        }
+        if (AnalysisEngineCodes.isCsharpSast(normalizedEngine)) {
+            return normalized(csharpSastModelVersion, "csharp-sast-contract-3");
         }
         return normalized(externalEngineModelVersion, "external-engine-contract-1")
                 + ":" + normalizedEngine;

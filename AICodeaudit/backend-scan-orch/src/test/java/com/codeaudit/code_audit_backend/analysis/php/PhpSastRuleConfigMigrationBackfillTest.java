@@ -41,6 +41,10 @@ class PhpSastRuleConfigMigrationBackfillTest {
             insertLegacyRow(stmt, "php-weak-crypto", "medium", "PATTERN");
             // 已回填过的行：值保持不变，且第二次运行不应再触碰
             insertLegacyRow(stmt, "php-xxe", "high", "XXE");
+            // 历史 PHP 细粒度别名：应对齐到 Java 基准类型码
+            insertLegacyRow(stmt, "php-unserialize-tainted", "critical", "DESERIALIZATION");
+            insertLegacyRow(stmt, "php-path-traversal-read", "high", "PATH_TRAVERSAL_READ");
+            insertLegacyRow(stmt, "php-path-traversal-write", "high", "PATH_TRAVERSAL_WRITE");
             // 同名但非 PHP 语言的行：不受回填影响
             stmt.execute("INSERT INTO sast_rules (rule_name, language, severity, rule_type, pattern, enabled) "
                     + "VALUES ('php-ssrf', 'java', 'high', 'TAINT', 'x', true)");
@@ -65,6 +69,12 @@ class PhpSastRuleConfigMigrationBackfillTest {
         assertEquals("SQL_INJECTION", afterFirst.get("php-sql-injection-raw-query"), "TAINT 应回填为漏洞类型码");
         assertEquals("INSECURE_ENCRYPTION", afterFirst.get("php-weak-crypto"), "PATTERN 应回填为漏洞类型码");
         assertEquals("XXE", afterFirst.get("php-xxe"), "已回填的行不应被改动");
+        assertEquals("UNSAFE_DESERIALIZATION", afterFirst.get("php-unserialize-tainted"),
+                "历史 DESERIALIZATION 应对齐 Java 基准");
+        assertEquals("PATH_TRAVERSAL", afterFirst.get("php-path-traversal-read"),
+                "历史 PATH_TRAVERSAL_READ 应对齐 Java 基准");
+        assertEquals("ARBITRARY_FILE_WRITE", afterFirst.get("php-path-traversal-write"),
+                "历史 PATH_TRAVERSAL_WRITE 应对齐 Java 基准");
         assertEquals("TAINT", afterFirst.get("php-future-custom"), "种子外的行不应被触碰");
         assertEquals("TAINT", ruleTypeByLanguage("php-ssrf", "java"), "非 PHP 行不应被触碰");
         // 缺失的种子行按漏洞类型码直接插入

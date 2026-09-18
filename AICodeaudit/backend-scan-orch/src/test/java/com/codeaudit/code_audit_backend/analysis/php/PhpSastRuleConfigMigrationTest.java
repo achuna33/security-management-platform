@@ -54,14 +54,15 @@ class PhpSastRuleConfigMigrationTest {
         expected.put("php-command-injection", "COMMAND_INJECTION");
         expected.put("php-code-execution", "CODE_EXECUTION");
         expected.put("php-file-inclusion", "FILE_INCLUSION");
-        expected.put("php-unserialize-tainted", "DESERIALIZATION");
+        expected.put("php-unserialize-tainted", "UNSAFE_DESERIALIZATION");
         expected.put("php-xss-raw-output", "XSS");
-        expected.put("php-path-traversal-read", "PATH_TRAVERSAL_READ");
-        expected.put("php-path-traversal-write", "PATH_TRAVERSAL_WRITE");
+        expected.put("php-path-traversal-read", "PATH_TRAVERSAL");
+        expected.put("php-path-traversal-write", "ARBITRARY_FILE_WRITE");
         expected.put("php-ssrf", "SSRF");
         expected.put("php-xxe", "XXE");
         expected.put("php-weak-crypto", "INSECURE_ENCRYPTION");
         expected.put("php-hardcoded-secret", "HARDCODED_CREDENTIALS");
+        expected.put("php-debug-enabled", "DEBUG_ENABLED");
         for (String[] rule : PhpSastRuleConfigMigration.PHP_RULES) {
             String want = expected.get(rule[0]);
             assertTrue(want != null, "缺少映射断言的规则: " + rule[0]);

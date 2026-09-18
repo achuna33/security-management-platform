@@ -54,6 +54,11 @@ public class FileInfoServiceImpl implements FileInfoService {
     }
 
     @Override
+    public List<FileInfo> getAllFileInfos() {
+        return fileInfoRepository.findAll();
+    }
+
+    @Override
     public void deleteFileInfoByUuid(String fileUuid) {
         log.debug("根据UUID删除文件信息: {}", fileUuid);
         fileInfoRepository.findByFileUuid(fileUuid).ifPresent(fileInfo -> {

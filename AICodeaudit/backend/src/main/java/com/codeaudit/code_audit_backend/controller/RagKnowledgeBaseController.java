@@ -3,6 +3,11 @@ package com.codeaudit.code_audit_backend.controller;
 import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResponses;
 
+import com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndex;
+import com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndexService;
+import com.codeaudit.code_audit_backend.audit.ai.rag.RagHit;
+import com.codeaudit.code_audit_backend.audit.ai.rag.RagQuery;
+import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
 import com.codeaudit.code_audit_backend.audit.report.RagKnowledgeBaseService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -13,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class RagKnowledgeBaseController {
 
     private final RagKnowledgeBaseService ragService;
+    private final LocalRagIndexService localRagIndexService;
+    private final RagRetriever ragRetriever;
 
     @Value("${rag.stream.timeout.ms:1800000}")
     private long ragStreamTimeoutMs;
@@ -63,8 +71,32 @@ public class RagKnowledgeBaseController {
 
     @GetMapping("/status")
     public ResponseEntity<Map<String, Object>> getStatus(@RequestParam Long projectId) {
-        Map<String, Object> result = ragService.getKnowledgeBaseStatus(projectId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        LocalRagIndex index = localRagIndexService.status(projectId);
+        boolean exists = index != null && index.getChunkCount() > 0;
+        result.put("paused", false);
+        result.put("engine", "LOCAL");
+        result.put("exists", exists);
+        result.put("datasetId", exists ? "local-" + projectId : null);
+        result.put("documentCount", exists ? index.getChunkCount() : 0);
+        result.put("fileCount", exists ? index.getFileCount() : 0);
+        result.put("updatedAt", exists ? index.getUpdatedAt() : null);
+        result.put("embeddingSource", exists ? index.getEmbeddingSource() : null);
+        result.put("embeddingModel", exists ? index.getEmbeddingModel() : null);
+        result.put("message", exists ? "本地知识库索引已就绪（关键词 + 同源 embedding）" : "尚未构建本地知识库索引");
         return ResponseEntity.ok(result);
+    }
+
+    @GetMapping("/search")
+    public ResponseEntity<Map<String, Object>> search(@RequestParam Long projectId,
+                                                      @RequestParam String q,
+                                                      @RequestParam(defaultValue = "5") int topK) {
+        List<RagHit> hits = ragRetriever.retrieve(new RagQuery(projectId, q, topK, 0.05d));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", true);
+        body.put("hits", hits);
+        body.put("count", hits.size());
+        return ResponseEntity.ok(body);
     }
 
     @GetMapping("/history")
@@ -76,120 +108,79 @@ public class RagKnowledgeBaseController {
     @PostMapping("/create")
     public ResponseEntity<Map<String, Object>> create(@RequestParam Long projectId,
                                                        @RequestParam(defaultValue = "") String projectName) {
-        log.info("创建RAG知识库 projectId={}", projectId);
-        Map<String, Object> result = ragService.createKnowledgeBase(projectId, projectName);
-        return ResponseEntity.ok(result);
+        return buildNow(projectId);
     }
 
     @PostMapping("/rebuild")
     public ResponseEntity<Map<String, Object>> rebuild(@RequestParam Long projectId,
                                                         @RequestParam(defaultValue = "") String projectName) {
-        log.info("重建RAG知识库 projectId={}", projectId);
-        Map<String, Object> result = ragService.rebuildKnowledgeBase(projectId, projectName);
-        return ResponseEntity.ok(result);
+        return buildNow(projectId);
     }
 
     @GetMapping(value = "/create-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter createStream(@RequestParam Long projectId,
                                    @RequestParam(defaultValue = "") String projectName) {
-        log.info("流式创建RAG知识库 projectId={}", projectId);
-        SseEmitter emitter = new SseEmitter(ragStreamTimeoutMs);
-        ScheduledFuture<?> hbTask = startHeartbeat(emitter);
-        emitter.onCompletion(() -> stopHeartbeat(hbTask));
-        emitter.onTimeout(() -> stopHeartbeat(hbTask));
-        emitter.onError((e) -> stopHeartbeat(hbTask));
-        RAG_STREAM_EXECUTOR.submit(() -> {
-            try {
-                ragService.createKnowledgeBaseStream(projectId, projectName, emitter);
-            } catch (Exception e) {
-                log.error("流式创建知识库异常 projectId={}: {}", projectId, e.getMessage(), e);
-            }
-        });
-        return emitter;
+        return indexStream(projectId);
     }
 
     @GetMapping("/create-preview")
     public ResponseEntity<Map<String, Object>> createPreview(@RequestParam Long projectId,
                                                              @RequestParam(defaultValue = "") String projectName) {
-        return ResponseEntity.ok(ragService.getCreatePreview(projectId, projectName));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("success", true);
+        body.put("fileCount", localRagIndexService.previewFileCount(projectId));
+        body.put("engine", "LOCAL");
+        body.put("message", "将扫描项目制品中的源码/文档并建立本地关键词索引，不上传 Dify");
+        return ResponseEntity.ok(body);
     }
 
     @PostMapping("/create-config")
     public ResponseEntity<Map<String, Object>> saveCreateConfig(@RequestBody CreateConfigRequest request) {
-        if (request == null || request.getProjectId() == null) {
-            return ResponseEntity.badRequest().body(error("projectId 不能为空"));
+        Long projectId = request != null ? request.getProjectId() : null;
+        String ruleJson = null;
+        if (request != null && request.getProcessRule() != null) {
+            ruleJson = com.alibaba.fastjson2.JSON.toJSONString(request.getProcessRule());
         }
-        Map<String, Object> processRule = request.getProcessRule();
-        if (processRule == null) {
-            processRule = new LinkedHashMap<>();
-            processRule.put("mode", "automatic");
-        }
-        ragService.savePendingCreateConfig(
-                request.getProjectId(),
-                request.getProjectName() == null ? "" : request.getProjectName(),
-                request.getText(),
-                request.getIndexingTechnique(),
-                request.getEmbeddingModel(),
-                request.getEmbeddingProvider(),
-                processRule
-        );
+        ragService.saveCreateConfig(projectId,
+                request != null ? request.getProjectName() : null,
+                request != null ? request.getIndexingTechnique() : null,
+                request != null ? request.getEmbeddingModel() : null,
+                request != null ? request.getEmbeddingProvider() : null,
+                ruleJson);
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("success", true);
+        ok.put("message", "已保存本地检索权重，创建/重建后按该配置检索");
         return ResponseEntity.ok(ok);
     }
 
     @GetMapping(value = "/rebuild-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter rebuildStream(@RequestParam Long projectId,
                                     @RequestParam(defaultValue = "") String projectName) {
-        log.info("流式重建RAG知识库 projectId={}", projectId);
-        SseEmitter emitter = new SseEmitter(ragStreamTimeoutMs);
-        ScheduledFuture<?> hbTask = startHeartbeat(emitter);
-        emitter.onCompletion(() -> stopHeartbeat(hbTask));
-        emitter.onTimeout(() -> stopHeartbeat(hbTask));
-        emitter.onError((e) -> stopHeartbeat(hbTask));
-        RAG_STREAM_EXECUTOR.submit(() -> {
-            try {
-                ragService.rebuildKnowledgeBaseStream(projectId, projectName, emitter);
-            } catch (Exception e) {
-                log.error("流式重建知识库异常 projectId={}: {}", projectId, e.getMessage(), e);
-            }
-        });
-        return emitter;
+        return indexStream(projectId);
     }
 
     @DeleteMapping("/delete")
     public ResponseEntity<Map<String, Object>> delete(@RequestParam Long projectId) {
-        log.info("删除RAG知识库 projectId={}", projectId);
-        Map<String, Object> result = ragService.deleteKnowledgeBase(projectId);
+        boolean deleted = localRagIndexService.delete(projectId);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
+        result.put("deleted", deleted);
         return ResponseEntity.ok(result);
     }
 
     @GetMapping(value = "/upload-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter uploadStream(@RequestParam Long projectId,
                                    @RequestParam(defaultValue = "") String projectName) {
-        log.info("仅上传MD到Dify projectId={}", projectId);
-        SseEmitter emitter = new SseEmitter(ragUploadStreamTimeoutMs);
-        ScheduledFuture<?> hbTask = startHeartbeat(emitter);
-        emitter.onCompletion(() -> stopHeartbeat(hbTask));
-        emitter.onTimeout(() -> stopHeartbeat(hbTask));
-        emitter.onError((e) -> stopHeartbeat(hbTask));
-        RAG_STREAM_EXECUTOR.submit(() -> {
-            try {
-                ragService.uploadMdToDifyStream(projectId, projectName, emitter);
-            } catch (Exception e) {
-                log.error("上传MD到Dify异常 projectId={}: {}", projectId, e.getMessage(), e);
-            }
-        });
-        return emitter;
+        return indexStream(projectId);
     }
 
-    /**
-     * 将项目中保存的 datasetId 回填到 DSL 的 knowledge-retrieval 并导入/发布到 Dify（项目级 app）。
-     */
     @PostMapping("/sync-workflow-dsl")
     public ResponseEntity<Map<String, Object>> syncWorkflowDsl(@RequestParam Long projectId) {
-        log.info("手动同步知识库到 DSL 工作流 projectId={}", projectId);
-        return ResponseEntity.ok(ragService.syncKnowledgeWorkflowDsl(projectId));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("success", true);
+        result.put("attempted", false);
+        result.put("message", "本地 RAG 无需同步 DSL");
+        return ResponseEntity.ok(result);
     }
 
     @DeleteMapping("/md-ready")
@@ -229,20 +220,76 @@ public class RagKnowledgeBaseController {
     @GetMapping(value = "/resume-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter resumeStream(@RequestParam Long projectId,
                                    @RequestParam(defaultValue = "") String projectName) {
-        log.info("从断点恢复RAG知识库构建 projectId={}", projectId);
-        SseEmitter emitter = new SseEmitter(ragStreamTimeoutMs);
-        ScheduledFuture<?> hbTask = startHeartbeat(emitter);
+        return indexStream(projectId);
+    }
+
+    private ResponseEntity<Map<String, Object>> buildNow(Long projectId) {
+        try {
+            LocalRagIndex index = localRagIndexService.build(projectId, null);
+            Map<String, Object> ok = new LinkedHashMap<>();
+            ok.put("success", true);
+            ok.put("chunkCount", index.getChunkCount());
+            ok.put("fileCount", index.getFileCount());
+            return ResponseEntity.ok(ok);
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(error(e.getMessage()));
+        }
+    }
+
+    private SseEmitter indexStream(final Long projectId) {
+        final SseEmitter emitter = new SseEmitter(ragStreamTimeoutMs);
+        final ScheduledFuture<?> hbTask = startHeartbeat(emitter);
         emitter.onCompletion(() -> stopHeartbeat(hbTask));
         emitter.onTimeout(() -> stopHeartbeat(hbTask));
         emitter.onError((e) -> stopHeartbeat(hbTask));
-        RAG_STREAM_EXECUTOR.submit(() -> {
-            try {
-                ragService.resumeKnowledgeBaseStream(projectId, projectName, emitter);
-            } catch (Exception e) {
-                log.error("断点恢复异常 projectId={}: {}", projectId, e.getMessage(), e);
+        RAG_STREAM_EXECUTOR.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    localRagIndexService.build(projectId, new LocalRagIndexService.ProgressListener() {
+                        @Override
+                        public void status(String status, String message) {
+                            sendNamed(emitter, "status", statusPayload(status, message));
+                        }
+
+                        @Override
+                        public void progress(int percentage, String message) {
+                            Map<String, Object> p = new LinkedHashMap<>();
+                            p.put("percentage", percentage);
+                            p.put("message", message);
+                            sendNamed(emitter, "progress", p);
+                        }
+                    });
+                    Map<String, Object> done = new LinkedHashMap<>();
+                    done.put("qualityStatus", "COMPLETE");
+                    done.put("roundsUsed", 1);
+                    done.put("engine", "LOCAL");
+                    sendNamed(emitter, "done", done);
+                    emitter.complete();
+                } catch (Exception e) {
+                    Map<String, Object> err = new LinkedHashMap<>();
+                    err.put("message", e.getMessage());
+                    err.put("errorCode", "LOCAL_RAG_INDEX_FAILED");
+                    sendNamed(emitter, "error", err);
+                    emitter.complete();
+                }
             }
         });
         return emitter;
+    }
+
+    private Map<String, Object> statusPayload(String status, String message) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("status", status);
+        d.put("message", message);
+        return d;
+    }
+
+    private void sendNamed(SseEmitter emitter, String name, Map<String, Object> payload) {
+        try {
+            emitter.send(SseEmitter.event().name(name).data(payload));
+        } catch (Exception ignored) {
+        }
     }
 
     private Map<String, Object> error(String message) {

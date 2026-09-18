@@ -107,6 +107,16 @@ public class ArtifactManifestService {
                 }
                 if (!relative.endsWith(".java") && !relative.endsWith(".class")
                         && !relative.endsWith(".php") && !relative.endsWith(".go")
+                        && !relative.endsWith(".js") && !relative.endsWith(".mjs")
+                        && !relative.endsWith(".cjs") && !relative.endsWith(".ts")
+                        && !relative.endsWith(".mts") && !relative.endsWith(".cts")
+                        && !relative.endsWith(".jsx") && !relative.endsWith(".tsx")
+                        && !relative.endsWith(".cs") && !relative.endsWith(".csproj")
+                        && !relative.endsWith(".sln") && !relative.endsWith(".aspx")
+                        && !relative.endsWith(".ascx") && !relative.endsWith(".master")
+                        && !relative.endsWith(".asp") && !relative.endsWith(".config")
+                        && !(relative.endsWith(".dll") && (relative.toLowerCase().contains("/bin/")
+                        || relative.toLowerCase().startsWith("bin/")))
                         && !ArtifactPathNormalizer.isDependencyManifest(relative)
                         && !ArtifactPathNormalizer.isCallGraphSemanticConfig(relative)) {
                     continue;

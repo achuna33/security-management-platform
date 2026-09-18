@@ -4,9 +4,13 @@ import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -21,7 +25,7 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
 
     private static final Pattern PHP_VARIABLE_PATTERN = Pattern.compile("\\$[A-Za-z_][A-Za-z0-9_]*");
     private static final Pattern ASSIGNMENT_PATTERN = Pattern.compile(
-            "\\s*(\\$[A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+?);?\\s*$");
+            "\\s*(\\$[A-Za-z_][A-Za-z0-9_]*)\\s*\\.?=(?!=)\\s*(.+?);?\\s*$");
     private static final Pattern SOURCE_PATTERN = Pattern.compile(
             "(?i)(\\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)\\b|php://input|\\$request\\s*->\\s*(input|get|query|post|all)\\s*\\(|request\\s*\\(\\s*\\)\\s*->\\s*(input|get|query|post|param)\\s*\\(|\\binput\\s*\\(|->\\s*param\\s*\\()"
     );
@@ -51,7 +55,8 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
     );
     private static final Pattern UNSERIALIZE_SINK_PATTERN = Pattern.compile("(?i)\\bunserialize\\s*\\(");
     private static final Pattern XSS_SINK_PATTERN = Pattern.compile("(?i)(\\becho\\b|\\bprint\\b|\\{!!)");
-    private static final Pattern HTML_ESCAPE_PATTERN = Pattern.compile("(?i)\\b(htmlspecialchars|htmlentities|e\\s*\\()\\s*\\(");
+    private static final Pattern HTML_ESCAPE_PATTERN = Pattern.compile("(?i)\\b(htmlspecialchars|htmlentities|e)\\s*\\(");
+    private static final Pattern FUNCTION_START_PATTERN = Pattern.compile("(?i)\\bfunction\\s+[A-Za-z_]");
 
     @Override
     public List<VulnerabilityDTO> detect(String code, String language, String filePath) {
@@ -61,11 +66,12 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
         }
 
         String[] lines = code.split("\\r?\\n", -1);
-        Set<String> taintedVariables = collectTaintedVariables(lines);
+        Map<Integer, Set<String>> lineTaintMap = buildLineTaintMap(lines);
         Set<String> emitted = new HashSet<String>();
         for (int i = 0; i < lines.length; i++) {
             String line = stripComment(lines[i]);
-            if (line.trim().isEmpty() || !taintReaches(line, taintedVariables)) {
+            Set<String> scopeTaint = lineTaintMap.getOrDefault(i, Collections.<String>emptySet());
+            if (line.trim().isEmpty() || !taintReaches(line, scopeTaint)) {
                 continue;
             }
             int lineNumber = i + 1;
@@ -99,7 +105,7 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
             }
             if (UNSERIALIZE_SINK_PATTERN.matcher(line).find()) {
                 addFinding(findings, emitted, filePath, lineNumber,
-                        "DESERIALIZATION", "high",
+                        "UNSAFE_DESERIALIZATION", "high",
                         "PHP 反序列化：用户输入进入 unserialize",
                         "避免对用户输入调用 unserialize；改用 JSON，并校验结构和类型。");
                 continue;
@@ -146,8 +152,63 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
         return tainted;
     }
 
+    private Map<Integer, Set<String>> buildLineTaintMap(String[] lines) {
+        Map<Integer, Set<String>> result = new HashMap<Integer, Set<String>>();
+        List<int[]> scopes = findFunctionScopes(lines);
+        Set<Integer> covered = new HashSet<Integer>();
+        for (int[] scope : scopes) {
+            String[] scopeLines = Arrays.copyOfRange(lines, scope[0], scope[1]);
+            Set<String> tainted = collectTaintedVariables(scopeLines);
+            for (int i = scope[0]; i < scope[1]; i++) {
+                result.put(i, tainted);
+                covered.add(i);
+            }
+        }
+        List<String> fileLevelLines = new ArrayList<String>();
+        List<Integer> fileLevelIndices = new ArrayList<Integer>();
+        for (int i = 0; i < lines.length; i++) {
+            if (!covered.contains(i)) {
+                fileLevelLines.add(lines[i]);
+                fileLevelIndices.add(i);
+            }
+        }
+        if (!fileLevelLines.isEmpty()) {
+            Set<String> tainted = collectTaintedVariables(fileLevelLines.toArray(new String[0]));
+            for (int idx : fileLevelIndices) {
+                result.put(idx, tainted);
+            }
+        }
+        return result;
+    }
+
     private boolean taintReaches(String line, Set<String> taintedVariables) {
         return SOURCE_PATTERN.matcher(line).find() || containsTaintedVariable(line, taintedVariables);
+    }
+
+    /** Returns [startLine, endLine) ranges for each function/method body in the file. */
+    private List<int[]> findFunctionScopes(String[] lines) {
+        List<int[]> scopes = new ArrayList<int[]>();
+        for (int i = 0; i < lines.length; i++) {
+            if (FUNCTION_START_PATTERN.matcher(lines[i]).find()) {
+                int depth = 0;
+                int start = i;
+                for (int j = i; j < lines.length; j++) {
+                    for (char c : lines[j].toCharArray()) {
+                        if (c == '{') depth++;
+                        else if (c == '}') depth--;
+                    }
+                    if (depth > 0 && j > start) {
+                        continue;
+                    }
+                    if (depth == 0 && j >= start) {
+                        scopes.add(new int[]{start, j + 1});
+                        i = j;
+                        break;
+                    }
+                }
+            }
+        }
+        return scopes;
     }
 
     private boolean containsTaintedVariable(String line, Set<String> taintedVariables) {
@@ -214,11 +275,23 @@ public class PhpTaintPatternDetector implements SecurityIssueDetector {
         if (line == null) {
             return "";
         }
-        int pos = line.indexOf("//");
-        if (pos >= 0) {
-            return line.substring(0, pos);
+        // strip /* ... */ inline block comments first
+        String s = line.replaceAll("/\\*.*?\\*/", "");
+        // strip // and # line comments
+        int slashSlash = s.indexOf("//");
+        int hash = s.indexOf('#');
+        int lineCommentPos = -1;
+        if (slashSlash >= 0 && hash >= 0) {
+            lineCommentPos = Math.min(slashSlash, hash);
+        } else if (slashSlash >= 0) {
+            lineCommentPos = slashSlash;
+        } else if (hash >= 0) {
+            lineCommentPos = hash;
         }
-        return line;
+        if (lineCommentPos >= 0) {
+            return s.substring(0, lineCommentPos);
+        }
+        return s;
     }
 
     private String removeStringLiterals(String line) {

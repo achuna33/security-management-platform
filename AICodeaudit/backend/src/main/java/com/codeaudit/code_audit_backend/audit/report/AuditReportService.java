@@ -1,17 +1,15 @@
 package com.codeaudit.code_audit_backend.audit.report;
 
-import com.codeaudit.code_audit_backend.config.DifyEnvDefaults;
-import com.codeaudit.code_audit_backend.config.DifyRuntimeConfig;
-import com.codeaudit.code_audit_backend.entity.EnvVariable;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRuntime;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
-import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -19,25 +17,20 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class AuditReportService {
 
-    private static final String DEFAULT_DIFY_API_KEY = "";
-    private static final String DEFAULT_DIFY_API_URL = DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL;
     private static final int MAX_RETRIES = 2;
 
     private final VulnerabilityRepository vulnerabilityRepository;
     private final ProjectRepository projectRepository;
     private final AuditReportRepository auditReportRepository;
-    private final EnvVariableRepository envVariableRepository;
     private final ReportContextBuilder contextBuilder;
     private final MarkdownSchemaValidator validator;
-    private final Environment environment;
+    private final NativeAgentRuntime nativeAgentRuntime;
 
     public void generateAndStream(Long projectId, SseEmitter emitter) {
         try {
@@ -52,24 +45,19 @@ public class AuditReportService {
             sendStatus(emitter, "已收集 " + ctx.getAuditedCount() + " 个已审计漏洞，开始生成报告...", "generating");
 
             String reportPrompt = buildReportPrompt(ctx);
-            String difyApiKey = getEnvValue("DIFY_REPORT_API_KEY", getEnvValue("DIFY_API_KEY", DEFAULT_DIFY_API_KEY));
-            String difyApiUrl = getEnvValue("DIFY_REPORT_API_URL", getEnvValue("DIFY_API_URL", DEFAULT_DIFY_API_URL));
-
-            DifyStreamClient reportClient = new DifyStreamClient(difyApiKey, difyApiUrl);
 
             String[] mdHolder = {null};
             int retryCount = 0;
             MarkdownSchemaValidator.ValidationResult validation = null;
             String retryPrompt = reportPrompt;
-            String[] convIdHolder = {null};
 
             while (retryCount <= MAX_RETRIES) {
                 if (retryCount > 0) {
                     sendStatus(emitter, "第 " + retryCount + " 次重试生成（修补缺失章节）...", "retrying");
                 }
-                mdHolder[0] = streamFromDify(reportClient, retryPrompt, emitter, convIdHolder);
+                mdHolder[0] = streamFromNativeAgent(retryPrompt, emitter);
                 if (mdHolder[0] == null) {
-                    sendStatus(emitter, "Dify 调用失败", "error");
+                    sendStatus(emitter, "自建 Agent 调用失败", "error");
                     break;
                 }
                 validation = validator.validate(mdHolder[0]);
@@ -117,47 +105,36 @@ public class AuditReportService {
         }
     }
 
-    private String streamFromDify(DifyStreamClient client, String prompt, SseEmitter emitter, String[] convIdHolder) {
-        CountDownLatch latch = new CountDownLatch(1);
+    private String streamFromNativeAgent(String prompt, SseEmitter emitter) {
         StringBuilder mdBuilder = new StringBuilder();
-        boolean[] failed = {false};
-
-        client.sendStreamingMessage(
-                prompt,
-                new HashMap<>(),
-                "report-generator",
-                convIdHolder[0],
-                event -> {
-                    try {
-                        String chunk = event.getAnswer();
-                        if (chunk != null && !chunk.isEmpty()) {
-                            mdBuilder.append(chunk);
-                            Map<String, Object> tokenData = new HashMap<>();
-                            tokenData.put("chunk", chunk);
-                            emitter.send(SseEmitter.event().name("md_token").data(tokenData));
-                        }
-                    } catch (Exception e) {
-                        log.warn("SSE token 推送失败: {}", e.getMessage());
+        NativeAgentOutcome outcome = nativeAgentRuntime.run(
+                NativeAgentRequest.report(prompt),
+                new SkillEngineInvoker.StreamDeltaListener() {
+                    @Override
+                    public void onThinkingDelta(String delta) {
+                        // 报告只推 markdown 正文
                     }
-                },
-                convId -> {
-                    if (convId != null && !convId.isEmpty()) convIdHolder[0] = convId;
-                    latch.countDown();
-                },
-                err -> {
-                    log.error("Dify 报告流式错误: {}", err);
-                    failed[0] = true;
-                    latch.countDown();
-                }
-        );
 
-        try {
-            latch.await(180, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+                    @Override
+                    public void onAnswerDelta(String delta) {
+                        if (delta == null || delta.isEmpty()) {
+                            return;
+                        }
+                        mdBuilder.append(delta);
+                        try {
+                            Map<String, Object> tokenData = new HashMap<>();
+                            tokenData.put("chunk", delta);
+                            emitter.send(SseEmitter.event().name("md_token").data(tokenData));
+                        } catch (Exception e) {
+                            log.warn("SSE token 推送失败: {}", e.getMessage());
+                        }
+                    }
+                });
+        if (outcome.getError() != null && !outcome.hasAnswer()) {
+            log.error("自建 Agent 报告流式错误: {}", outcome.getError());
+            return null;
         }
-
-        return failed[0] ? null : mdBuilder.toString();
+        return mdBuilder.length() > 0 ? mdBuilder.toString() : outcome.getFullAnswer();
     }
 
     private String buildReportPrompt(ReportContextBuilder.ReportContext ctx) {
@@ -193,9 +170,5 @@ public class AuditReportService {
         } catch (Exception e) {
             log.warn("SSE status 推送失败: {}", e.getMessage());
         }
-    }
-
-    private String getEnvValue(String varName, String defaultValue) {
-        return DifyRuntimeConfig.readValue(environment, envVariableRepository, varName, defaultValue);
     }
 }

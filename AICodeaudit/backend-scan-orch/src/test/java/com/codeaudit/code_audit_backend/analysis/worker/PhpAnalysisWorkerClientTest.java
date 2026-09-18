@@ -21,11 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
- * PHP worker-v1 HTTP 客户端契约测试（对齐 GoDeepWorkerClient 交互形态）。
+ * PHP worker-v2 HTTP 客户端契约测试（对齐 GoDeepWorkerClient 交互形态）。
  */
 class PhpAnalysisWorkerClientTest {
 
@@ -57,18 +58,18 @@ class PhpAnalysisWorkerClientTest {
 
     @Test
     void capabilitiesParsesWorkerV1Contract() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/capabilities"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/capabilities"))
                 .andExpect(method(HttpMethod.GET))
-                .andRespond(withSuccess("{\"contractVersion\":\"worker-v1\",\"engine\":\"PHP_SAST\","
+                .andRespond(withSuccess("{\"contractVersion\":\"worker-v2\",\"engine\":\"PHP_SAST\","
                         + "\"language\":\"php\",\"capabilities\":"
                         + "[{\"id\":\"analysis.runs\",\"method\":\"POST\","
-                        + "\"path\":\"/worker/v1/analysis-runs\",\"sync\":false}]}",
+                        + "\"path\":\"/worker/v2/analysis-runs\",\"sync\":false}]}",
                         MediaType.APPLICATION_JSON));
 
         WorkerCapabilitiesResponse capabilities = client.capabilities();
         server.verify();
         assertNotNull(capabilities);
-        assertEquals("worker-v1", capabilities.getContractVersion());
+        assertEquals("worker-v2", capabilities.getContractVersion());
         assertEquals("php", capabilities.getLanguage());
         assertEquals("analysis.runs", capabilities.getCapabilities().get(0).getId());
     }
@@ -80,14 +81,27 @@ class PhpAnalysisWorkerClientTest {
     }
 
     @Test
+    void configuredTokenIsSentOnV2Requests() {
+        properties.setHttpToken("secret-token");
+        server.expect(requestTo("http://php-worker:18087/worker/v2/capabilities"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Worker-Token", "secret-token"))
+                .andRespond(withSuccess("{\"contractVersion\":\"worker-v2\",\"engine\":\"PHP_SAST\","
+                        + "\"language\":\"php\",\"capabilities\":[]}", MediaType.APPLICATION_JSON));
+
+        assertNotNull(client.capabilities());
+        server.verify();
+    }
+
+    @Test
     void analyzeRemoteSubmitsPollsAndCollectsFacts() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(jsonPath("$.analysisRunId").value("run-77"))
                 .andExpect(jsonPath("$.artifactPath").exists())
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs/run-77/result"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-77/result"))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"COMPLETED\",\"facts\":{\"schemaVersion\":\"php-facts-v1\","
@@ -101,13 +115,13 @@ class PhpAnalysisWorkerClientTest {
 
     @Test
     void analyzeRemotePollsUntilTerminal() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"RUNNING\"}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs/run-88"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-88"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"state\":\"COMPLETED\","
                         + "\"progressPercent\":100}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs/run-88/result"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-88/result"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"state\":\"COMPLETED\","
                         + "\"facts\":{\"schemaVersion\":\"php-facts-v1\",\"findings\":[]}}",
                         MediaType.APPLICATION_JSON));
@@ -119,7 +133,7 @@ class PhpAnalysisWorkerClientTest {
 
     @Test
     void analyzeRemoteFailedStateThrowsWithWorkerMessage() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-99\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"FAILED\",\"degradedReason\":\"project dir missing\"}",
                         MediaType.APPLICATION_JSON));
@@ -131,7 +145,7 @@ class PhpAnalysisWorkerClientTest {
 
     @Test
     void errorContractMappedToRemoteException() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
                 .andRespond(withStatus(org.springframework.http.HttpStatus.BAD_REQUEST)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body("{\"success\":false,\"errorCode\":\"VALIDATION_FAILED\","
@@ -147,7 +161,7 @@ class PhpAnalysisWorkerClientTest {
 
     @Test
     void notFoundRunMappedFromErrorContract() {
-        server.expect(requestTo("http://php-worker:18087/worker/v1/analysis-runs/ghost/result"))
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/ghost/result"))
                 .andRespond(withStatus(org.springframework.http.HttpStatus.NOT_FOUND)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body("{\"success\":false,\"errorCode\":\"NOT_FOUND\","
@@ -182,12 +196,96 @@ class PhpAnalysisWorkerClientTest {
 
     @org.junit.jupiter.api.Test
     void sanitizeRunIdCompliesWithWorkerContract() {
-        // 平台 runId 形如 "taskId:ENGINE:revision"（冒号）——worker-v1 白名单 [A-Za-z0-9._-]（TODO-021 实机联调暴露）
+        // 平台 runId 形如 "taskId:ENGINE:revision"（冒号）——worker-v2 白名单 [A-Za-z0-9._-]（TODO-021 实机联调暴露）
         org.junit.jupiter.api.Assertions.assertEquals("183_PHP_SAST_latest",
                 PhpAnalysisWorkerClient.sanitizeRunId("183:PHP_SAST:latest"));
         org.junit.jupiter.api.Assertions.assertEquals("run-77",
                 PhpAnalysisWorkerClient.sanitizeRunId("run-77"));
         org.junit.jupiter.api.Assertions.assertNull(PhpAnalysisWorkerClient.sanitizeRunId(null));
+    }
+
+    @org.junit.jupiter.api.Test
+    void mergeShardsReassemblesFactsV2() {
+        // M-P3③：worker-v2 分片合并（片 0 标头权威 + 数组段按序拼接，与 FactsSharder::merge 同构）
+        java.util.Map<String, Object> s0 = new java.util.LinkedHashMap<String, Object>();
+        s0.put("schemaVersion", "php-facts-v1");
+        java.util.Map<String, Object> project = new java.util.LinkedHashMap<String, Object>();
+        project.put("framework", "LARAVEL");
+        s0.put("project", project);
+        s0.put("shardIndex", 0);
+        s0.put("shardCount", 2);
+        s0.put("symbols", java.util.Arrays.asList(
+                java.util.Collections.singletonMap("logicalId", "php:a.php#f0")));
+        s0.put("findings", java.util.Arrays.asList(
+                java.util.Collections.singletonMap("ruleCode", "php-ssrf")));
+        java.util.Map<String, Object> s1 = new java.util.LinkedHashMap<String, Object>();
+        s1.put("schemaVersion", "php-facts-v1");
+        s1.put("project", project);
+        s1.put("shardIndex", 1);
+        s1.put("shardCount", 2);
+        s1.put("symbols", java.util.Arrays.asList(
+                java.util.Collections.singletonMap("logicalId", "php:b.php#f1")));
+        s1.put("findings", java.util.Arrays.asList(
+                java.util.Collections.singletonMap("ruleCode", "php-xxe")));
+
+        java.util.Map<String, Object> merged = PhpAnalysisWorkerClient.mergeShards(
+                java.util.Arrays.asList(s0, s1));
+        org.junit.jupiter.api.Assertions.assertEquals("php-facts-v1", merged.get("schemaVersion"));
+        org.junit.jupiter.api.Assertions.assertEquals(2,
+                ((java.util.List<?>) merged.get("symbols")).size());
+        org.junit.jupiter.api.Assertions.assertEquals(2,
+                ((java.util.List<?>) merged.get("findings")).size());
+        org.junit.jupiter.api.Assertions.assertSame(project, merged.get("project"));
+    }
+
+    @org.junit.jupiter.api.Test
+    void mergeShardsRejectsMissingOrDuplicateIndexes() {
+        java.util.Map<String, Object> shard = new java.util.LinkedHashMap<String, Object>();
+        shard.put("schemaVersion", "php-facts-v1");
+        shard.put("project", java.util.Collections.singletonMap("framework", "NONE"));
+        shard.put("shardIndex", 0);
+        shard.put("shardCount", 2);
+        shard.put("symbols", java.util.Collections.emptyList());
+        shard.put("routes", java.util.Collections.emptyList());
+        shard.put("calls", java.util.Collections.emptyList());
+        shard.put("findings", java.util.Collections.emptyList());
+        shard.put("parseErrors", java.util.Collections.emptyList());
+        assertThrows(IllegalArgumentException.class,
+                () -> PhpAnalysisWorkerClient.mergeShards(java.util.Arrays.asList(shard, shard)));
+    }
+
+    @Test
+    void cliArtifactAcceptsPharAndZipAndRejectsPlainFile() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("php-cli-art-");
+        try {
+            java.nio.file.Path zip = dir.resolve("app.zip");
+            java.nio.file.Path phar = dir.resolve("app.phar");
+            java.nio.file.Path txt = dir.resolve("notes.txt");
+            java.nio.file.Files.write(zip, new byte[] { 1 });
+            java.nio.file.Files.write(phar, new byte[] { 1 });
+            java.nio.file.Files.write(txt, new byte[] { 1 });
+            org.junit.jupiter.api.Assertions.assertTrue(PhpAnalysisWorkerClient.isAcceptableCliArtifact(dir));
+            org.junit.jupiter.api.Assertions.assertTrue(PhpAnalysisWorkerClient.isAcceptableCliArtifact(zip));
+            org.junit.jupiter.api.Assertions.assertTrue(PhpAnalysisWorkerClient.isAcceptableCliArtifact(phar));
+            org.junit.jupiter.api.Assertions.assertFalse(PhpAnalysisWorkerClient.isAcceptableCliArtifact(txt));
+            properties.setEnabled(true);
+            properties.setScriptPath("/opt/php-analyze");
+            PhpAnalysisWorkerClient local = new PhpAnalysisWorkerClient(properties, new ObjectMapper());
+            IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                    () -> local.analyze(txt, "auto", null, null, null));
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    thrown.getMessage().contains("unpacked project directory")
+                            || thrown.getMessage().contains(".zip"));
+        } finally {
+            java.nio.file.Files.walk(dir)
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .forEach(path -> {
+                        try {
+                            java.nio.file.Files.deleteIfExists(path);
+                        } catch (java.io.IOException ignored) {
+                        }
+                    });
+        }
     }
 
     private AnalysisRequest request() {

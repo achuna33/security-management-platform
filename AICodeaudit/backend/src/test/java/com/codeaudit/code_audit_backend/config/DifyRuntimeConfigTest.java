@@ -31,9 +31,11 @@ class DifyRuntimeConfigTest {
         });
 
         assertEquals("http://runtime-host:5001/v1/chat-messages",
-                DifyRuntimeConfig.readDifyApiUrl(environment, repo));
+                EnvConfig.readDifyApiUrl(environment, repo));
         assertEquals("http://runtime-host:5001/v1/chat-messages",
-                DifyRuntimeConfig.readValue(environment, repo, "DIFY_API_URL", "http://fallback/v1/chat-messages"));
+                EnvConfig.readValue(environment, repo, "DIFY_API_URL", "http://fallback/v1/chat-messages"));
+        assertEquals("http://runtime-host:5001/v1/chat-messages",
+                DifyRuntimeConfig.readDifyApiUrl(environment, repo));
     }
 
     @Test
@@ -50,7 +52,7 @@ class DifyRuntimeConfigTest {
         });
 
         assertEquals("http://runtime-report-host:5001/v1/chat-messages",
-                DifyRuntimeConfig.readDifyReportApiUrl(environment, repo));
+                EnvConfig.readDifyReportApiUrl(environment, repo));
     }
 
     private static EnvVariable env(String name, String value) {

@@ -16,6 +16,7 @@ import org.springframework.util.StringUtils;
 import java.time.Duration;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -219,6 +220,7 @@ public class SastCallChainQueryService {
         int effectiveLimit = initialLimit;
         SastCallChainQueryResult queryResult = null;
         TransactionConfig txConfig = readTxConfig();
+        long queryDeadline = now() + resolveQueryBudgetMillis();
         try (Session session = neo4jDriver.session()) {
             Map<String, Object> countParams = new HashMap<String, Object>();
             countParams.put("projectId", Long.valueOf(projectId));
@@ -226,8 +228,15 @@ public class SastCallChainQueryService {
             long sinkCount = countMatchingSinks(session, countParams, txConfig);
             while (true) {
                 queryResult = queryVariableLengthPathsOnce(
-                        session, projectId, sinkPatternRegex, effectiveLimit, maxDepth, sinkCount, txConfig);
+                        session, projectId, sinkPatternRegex, effectiveLimit, maxDepth, sinkCount,
+                        txConfig, queryDeadline);
                 if (!queryResult.isTruncated() || queryResult.getLimit() >= autoExpandMaxLimit) {
+                    break;
+                }
+                if (queryResult.isTimeoutTruncated() || now() >= queryDeadline) {
+                    log.warn("[SAST][Neo4j] 调用链查询时间预算耗尽，停止自动扩容 projectId={} pattern={} "
+                                    + "limit={} truncated={}",
+                            projectId, sinkPatternRegex, queryResult.getLimit(), queryResult.isTruncated());
                     break;
                 }
                 int nextLimit = nextExpandedLimit(queryResult.getLimit(), autoExpandMaxLimit);
@@ -272,39 +281,139 @@ public class SastCallChainQueryService {
                                                                   int limit,
                                                                   int maxDepth,
                                                                   long sinkCount,
-                                                                  TransactionConfig txConfig) {
+                                                                  TransactionConfig txConfig,
+                                                                  long queryDeadlineMillis) {
         int effectiveLimit = Math.max(1, limit);
-        int sinkScanLimit = resolveSinkScanLimit(effectiveLimit);
-        // sink-first：先定位少量 sink 再反向扩展，避免全图 variable-length 扫描
-        String cypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                + "WITH sink "
-                + "ORDER BY coalesce(sink.logicalId, sink.id), sink.id "
-                + "LIMIT $sinkScanLimit "
-                + "MATCH path = (root:Method)-[:CALLS*0.." + maxDepth + "]->(sink) "
-                + "WHERE root.projectId = $projectId "
-                + "AND coalesce(root.pendingGraphBuildNew, false) = false "
-                + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                + "WITH nodes(path) AS pathNodes "
-                + "ORDER BY size(pathNodes) DESC, "
-                + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
-                + "RETURN pathNodes LIMIT $queryLimit";
+        int sinkPageSize = resolveSinkScanLimit(effectiveLimit);
+        int sinkSkip = 0;
+        int scannedSinks = 0;
+        List<Map<String, Object>> mergedRaw = new ArrayList<Map<String, Object>>();
+        boolean pathLimitHit = false;
+        boolean timeoutHit = false;
 
-        List<Map<String, Object>> rawRows = new ArrayList<Map<String, Object>>();
-        Map<String, Object> params = new HashMap<String, Object>();
-        params.put("projectId", Long.valueOf(projectId));
-        params.put("sinkPattern", sinkPatternRegex);
-        params.put("queryLimit", Long.valueOf(resolveProbeQueryLimit(effectiveLimit)));
-        params.put("sinkScanLimit", Long.valueOf(sinkScanLimit));
+        while (true) {
+            int remainingPathBudget = Math.max(1, effectiveLimit - mergedRaw.size());
+            SinkPage page = querySinkPathPage(
+                    session, projectId, sinkPatternRegex, maxDepth, sinkSkip, sinkPageSize,
+                    remainingPathBudget, txConfig);
+            if (page.sinkKeyCount == 0) {
+                break;
+            }
+            scannedSinks += page.sinkKeyCount;
+            mergedRaw.addAll(page.rows);
+            if (mergedRaw.size() > effectiveLimit) {
+                pathLimitHit = true;
+                mergedRaw = new ArrayList<Map<String, Object>>(mergedRaw.subList(0, effectiveLimit));
+                break;
+            }
+            if (page.rawPathCount > remainingPathBudget) {
+                pathLimitHit = true;
+                break;
+            }
+            if (!hasAnotherSinkPage(page.sinkKeyCount, sinkPageSize)) {
+                break;
+            }
+            if (now() >= queryDeadlineMillis) {
+                timeoutHit = true;
+                log.warn("[SAST][Neo4j] 调用链查询时间预算耗尽，停止 Sink 分页 projectId={} pattern={} "
+                                + "scannedSinks={} sinkCount={} budgetMillis={}",
+                        projectId, sinkPatternRegex, scannedSinks, sinkCount, resolveQueryBudgetMillis());
+                break;
+            }
+            sinkSkip += sinkPageSize;
+            if (sinkCount >= 0 && scannedSinks >= sinkCount) {
+                break;
+            }
+            if (sinkSkip > 1_000_000) {
+                break;
+            }
+        }
 
-        rawRows = session.readTransaction(tx -> {
-            List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
-            Result result = tx.run(cypher, params);
+        boolean truncated = isSinkScanLimited(sinkCount, scannedSinks) || pathLimitHit || timeoutHit;
+        List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(mergedRaw);
+        return new SastCallChainQueryResult(
+                deduped,
+                truncated,
+                sinkCount,
+                mergedRaw.size(),
+                deduped.size(),
+                effectiveLimit,
+                maxDepth,
+                sinkPageSize,
+                scannedSinks,
+                timeoutHit);
+    }
+
+    /** 查询级时间预算（含自动扩容重查与全部 Sink 分页），与单事务超时共用同一配置口径。 */
+    long resolveQueryBudgetMillis() {
+        return Math.max(5, sastScanProperties.getNeo4jQueryTimeoutSeconds()) * 1000L;
+    }
+
+    long now() {
+        return System.currentTimeMillis();
+    }
+
+    static boolean hasAnotherSinkPage(int pageSinkCount, int sinkPageSize) {
+        return pageSinkCount >= Math.max(1, sinkPageSize);
+    }
+
+    private SinkPage querySinkPathPage(Session session,
+                                       int projectId,
+                                       String sinkPatternRegex,
+                                       int maxDepth,
+                                       int sinkSkip,
+                                       int sinkPageSize,
+                                       int pathBudget,
+                                       TransactionConfig txConfig) {
+        Map<String, Object> keyParams = new HashMap<String, Object>();
+        keyParams.put("projectId", Long.valueOf(projectId));
+        keyParams.put("sinkPattern", sinkPatternRegex);
+        keyParams.put("sinkSkip", Long.valueOf(Math.max(0, sinkSkip)));
+        keyParams.put("sinkPageSize", Long.valueOf(Math.max(1, sinkPageSize)));
+        List<String> sinkKeys = session.readTransaction(tx -> {
+            String keyCypher = "MATCH (sink:Method) "
+                    + "WHERE sink.projectId = $projectId "
+                    + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
+                    + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
+                    + "RETURN coalesce(sink.logicalId, sink.id) AS sinkKey "
+                    + "ORDER BY coalesce(sink.logicalId, sink.id), sink.id "
+                    + "SKIP $sinkSkip LIMIT $sinkPageSize";
+            List<String> keys = new ArrayList<String>();
+            Result result = tx.run(keyCypher, keyParams);
+            while (result.hasNext()) {
+                String key = result.next().get("sinkKey").asString("");
+                if (key != null && !key.isEmpty()) {
+                    keys.add(key);
+                }
+            }
+            return keys;
+        }, txConfig);
+        if (sinkKeys.isEmpty()) {
+            return new SinkPage(0, 0, Collections.<Map<String, Object>>emptyList());
+        }
+
+        Map<String, Object> pathParams = new HashMap<String, Object>();
+        pathParams.put("projectId", Long.valueOf(projectId));
+        pathParams.put("sinkKeys", sinkKeys);
+        pathParams.put("queryLimit", Long.valueOf(resolveProbeQueryLimit(pathBudget)));
+        List<Map<String, Object>> rows = session.readTransaction(tx -> {
+            String cypher = "MATCH (sink:Method) "
+                    + "WHERE sink.projectId = $projectId "
+                    + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
+                    + "AND coalesce(sink.logicalId, sink.id) IN $sinkKeys "
+                    + "MATCH path = (root:Method)-[:CALLS*0.." + maxDepth + "]->(sink) "
+                    + "WHERE root.projectId = $projectId "
+                    + "AND coalesce(root.pendingGraphBuildNew, false) = false "
+                    + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
+                    + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
+                    + "AND all(rel IN relationships(path) "
+                    + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
+                    + "WITH nodes(path) AS pathNodes "
+                    + "ORDER BY size(pathNodes) DESC, "
+                    + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
+                    + "RETURN pathNodes LIMIT $queryLimit";
+            List<Map<String, Object>> pageRows = new ArrayList<Map<String, Object>>();
+            Result result = tx.run(cypher, pathParams);
             while (result.hasNext()) {
                 Record record = result.next();
                 List<Object> pathNodesObj = record.get("pathNodes").asList();
@@ -315,27 +424,24 @@ public class SastCallChainQueryService {
                     }
                 }
                 if (!pathNodes.isEmpty()) {
-                    rows.add(pathNodesToRow(pathNodes));
+                    pageRows.add(pathNodesToRow(pathNodes));
                 }
             }
-            return rows;
+            return pageRows;
         }, txConfig);
+        return new SinkPage(sinkKeys.size(), rows.size(), rows);
+    }
 
-        boolean pathLimitHit = rawRows.size() > effectiveLimit;
-        List<Map<String, Object>> boundedRawRows = pathLimitHit
-                ? new ArrayList<Map<String, Object>>(rawRows.subList(0, effectiveLimit))
-                : rawRows;
-        List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(boundedRawRows);
-        boolean truncated = isSinkScanLimited(sinkCount, sinkScanLimit) || pathLimitHit;
-        return new SastCallChainQueryResult(
-                deduped,
-                truncated,
-                sinkCount,
-                rawRows.size(),
-                deduped.size(),
-                effectiveLimit,
-                maxDepth,
-                sinkScanLimit);
+    private static final class SinkPage {
+        final int sinkKeyCount;
+        final int rawPathCount;
+        final List<Map<String, Object>> rows;
+
+        SinkPage(int sinkKeyCount, int rawPathCount, List<Map<String, Object>> rows) {
+            this.sinkKeyCount = sinkKeyCount;
+            this.rawPathCount = rawPathCount;
+            this.rows = rows;
+        }
     }
 
     private long countMatchingSinks(Session session, Map<String, Object> params, TransactionConfig txConfig) {

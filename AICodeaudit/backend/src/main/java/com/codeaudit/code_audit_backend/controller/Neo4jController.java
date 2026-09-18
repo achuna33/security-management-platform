@@ -12,12 +12,15 @@ import org.springframework.web.bind.annotation.RestController;
 import org.neo4j.driver.Driver;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import com.codeaudit.code_audit_backend.scan.ScanTaskProgressBridge;
 import com.codeaudit.code_audit_backend.service.Neo4jGraphHealthService;
 import com.codeaudit.code_audit_backend.service.Neo4jService;
+import com.codeaudit.code_audit_backend.service.PhpGraphQueryService;
+import com.codeaudit.code_audit_backend.analysis.php.PhpGraphSnapshotService;
 import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResponses;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,17 +49,34 @@ public class Neo4jController {
     private final Neo4jGraphHealthService neo4jGraphHealthService;
     private final ScanTaskProgressBridge scanTaskProgressBridge;
     private final Driver neo4jDriver;
+    private final PhpGraphQueryService phpGraphQueryService;
+    private final PhpGraphSnapshotService phpGraphSnapshotService;
 
     @Autowired
     public Neo4jController(
             Neo4jService neo4jService,
             Neo4jGraphHealthService neo4jGraphHealthService,
             ScanTaskProgressBridge scanTaskProgressBridge,
-            Driver neo4jDriver) {
+            Driver neo4jDriver,
+            PhpGraphQueryService phpGraphQueryService,
+            PhpGraphSnapshotService phpGraphSnapshotService) {
         this.neo4jService = neo4jService;
         this.neo4jGraphHealthService = neo4jGraphHealthService;
         this.scanTaskProgressBridge = scanTaskProgressBridge;
         this.neo4jDriver = neo4jDriver;
+        this.phpGraphQueryService = phpGraphQueryService;
+        this.phpGraphSnapshotService = phpGraphSnapshotService;
+    }
+
+    /** 保持既有单元测试与少量手工组装调用的五参数兼容。 */
+    public Neo4jController(
+            Neo4jService neo4jService,
+            Neo4jGraphHealthService neo4jGraphHealthService,
+            ScanTaskProgressBridge scanTaskProgressBridge,
+            Driver neo4jDriver,
+            PhpGraphQueryService phpGraphQueryService) {
+        this(neo4jService, neo4jGraphHealthService, scanTaskProgressBridge,
+                neo4jDriver, phpGraphQueryService, null);
     }
 
     @GetMapping("/health")
@@ -443,6 +463,240 @@ public class Neo4jController {
             return "php";
         }
         return "unknown";
+    }
+
+    /**
+     * PHP 反向入口可达性（M-G2，TODO-038）。
+     * 返回能通过 CALLS 链抵达 sink 方法的所有调用方，并标注关联的 :PhpRoute 入口。
+     */
+    @GetMapping("/php/entry-chains")
+    public ResponseEntity<?> phpEntryChains(@RequestParam Long projectId,
+            @RequestParam String method,
+            @RequestParam(defaultValue = "8") int maxHops,
+            @RequestParam(defaultValue = "true") boolean polymorphic) {
+        if (projectId == null) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
+        }
+        if (method == null || method.trim().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "method 不能为空", null));
+        }
+        try {
+            List<java.util.Map<String, Object>> results =
+                    phpGraphQueryService.queryEntryChains(projectId, method.trim(), maxHops, polymorphic);
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("projectId", projectId);
+            meta.put("method", method.trim());
+            meta.put("maxHops", Math.min(Math.max(1, maxHops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("polymorphic", polymorphic);
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "entry-chains 查询失败: " + e.getMessage(), null));
+        }
+    }
+
+    /**
+     * PHP 两方法间最短路径（M-G2，TODO-038）。
+     * allShortestPaths over CALLS，供 finding 证据链补强与调试。
+     */
+    @GetMapping("/php/paths")
+    public ResponseEntity<?> phpPaths(@RequestParam Long projectId,
+            @RequestParam String from,
+            @RequestParam String to,
+            @RequestParam(defaultValue = "8") int maxHops,
+            @RequestParam(defaultValue = "true") boolean polymorphic) {
+        if (projectId == null) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
+        }
+        if (from == null || from.trim().isEmpty() || to == null || to.trim().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "from 和 to 不能为空", null));
+        }
+        try {
+            List<java.util.Map<String, Object>> results =
+                    phpGraphQueryService.queryPaths(projectId, from.trim(), to.trim(), maxHops, polymorphic);
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("projectId", projectId);
+            meta.put("from", from.trim());
+            meta.put("to", to.trim());
+            meta.put("maxHops", Math.min(Math.max(1, maxHops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("polymorphic", polymorphic);
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "paths 查询失败: " + e.getMessage(), null));
+        }
+    }
+
+    /**
+     * PHP N 跳邻域展开（M-G2，TODO-038）。
+     * 前端关系图页的展开查询原语；direction: both | out | in。
+     */
+    @GetMapping("/php/neighborhood")
+    public ResponseEntity<?> phpNeighborhood(@RequestParam Long projectId,
+            @RequestParam String method,
+            @RequestParam(defaultValue = "2") int hops,
+            @RequestParam(defaultValue = "both") String direction,
+            @RequestParam(defaultValue = "true") boolean polymorphic) {
+        if (projectId == null) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "projectId 不能为空", null));
+        }
+        if (method == null || method.trim().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "method 不能为空", null));
+        }
+        String resolvedDir = resolveNeighborhoodDirection(direction);
+        try {
+            List<java.util.Map<String, Object>> results =
+                    phpGraphQueryService.queryNeighborhood(projectId, method.trim(), hops, resolvedDir, polymorphic);
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("projectId", projectId);
+            meta.put("method", method.trim());
+            meta.put("hops", Math.min(Math.max(1, hops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("direction", resolvedDir);
+            meta.put("polymorphic", polymorphic);
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "neighborhood 查询失败: " + e.getMessage(), null));
+        }
+    }
+
+    @GetMapping("/php/semantic-neighborhood")
+    public ResponseEntity<?> phpSemanticNeighborhood(@RequestParam Long projectId,
+            @RequestParam String node,
+            @RequestParam(defaultValue = "Method") String nodeType) {
+        if (projectId == null || node == null || node.trim().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            "projectId 和 node 不能为空", null));
+        }
+        try {
+            Map<String, Object> meta = new HashMap<>();
+            meta.put("projectId", projectId);
+            meta.put("node", node.trim());
+            meta.put("nodeType", nodeType);
+            Map<String, Object> response = new HashMap<>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", phpGraphQueryService.querySemanticNeighborhood(
+                    projectId, node.trim(), nodeType));
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (Exception error) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "semantic-neighborhood 查询失败: " + error.getMessage(), null));
+        }
+    }
+
+    /**
+     * PHP 图规模与 fan-in/fan-out 热点统计。
+     */
+    @GetMapping("/php/graph-stats")
+    public ResponseEntity<?> phpGraphStats(@RequestParam Long projectId,
+            @RequestParam(defaultValue = "10") int limit) {
+        if (projectId == null) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            "projectId 不能为空", null));
+        }
+        try {
+            Map<String, Object> stats = phpGraphQueryService.queryGraphStats(projectId, limit);
+            Map<String, Object> response = new HashMap<String, Object>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", stats.get("hotspots"));
+            response.put("meta", stats);
+            return ResponseEntity.ok(response);
+        } catch (Exception error) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "graph-stats 查询失败: " + error.getMessage(), null));
+        }
+    }
+
+    @GetMapping("/php/graph-diff")
+    public ResponseEntity<?> phpGraphDiff(@RequestParam Long projectId,
+            @RequestParam String fromBuild,
+            @RequestParam String toBuild) {
+        if (projectId == null || fromBuild == null || fromBuild.trim().isEmpty()
+                || toBuild == null || toBuild.trim().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            "projectId、fromBuild、toBuild 均不能为空", null));
+        }
+        try {
+            if (phpGraphSnapshotService == null) {
+                throw new IllegalStateException("PHP graph snapshot service unavailable");
+            }
+            Map<String, Object> diff = phpGraphSnapshotService.diff(
+                    projectId, fromBuild.trim(), toBuild.trim());
+            List<Map<String, Object>> results = new ArrayList<Map<String, Object>>();
+            appendRows(results, diff.get("nodeChanges"));
+            appendRows(results, diff.get("edgeChanges"));
+            Map<String, Object> meta = new HashMap<String, Object>();
+            meta.put("projectId", projectId);
+            meta.put("fromBuild", fromBuild.trim());
+            meta.put("toBuild", toBuild.trim());
+            meta.put("summary", diff.get("summary"));
+            meta.put("truncated", diff.get("truncated"));
+            Map<String, Object> response = new HashMap<String, Object>();
+            response.put("status", "ok");
+            response.put("message", "查询成功");
+            response.put("results", results);
+            response.put("meta", meta);
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException error) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
+                            error.getMessage(), null));
+        } catch (Exception error) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "graph-diff 查询失败: " + error.getMessage(), null));
+        }
+    }
+
+    private static String resolveNeighborhoodDirection(String raw) {
+        if ("out".equalsIgnoreCase(raw) || "in".equalsIgnoreCase(raw)) {
+            return raw.toLowerCase();
+        }
+        return "both";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void appendRows(List<Map<String, Object>> target, Object rows) {
+        if (!(rows instanceof List)) {
+            return;
+        }
+        for (Object row : (List<?>) rows) {
+            if (row instanceof Map) {
+                target.add((Map<String, Object>) row);
+            }
+        }
     }
 
     /**

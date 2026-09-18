@@ -78,7 +78,25 @@ public final class SastRuleExecutionResult {
         return detailed(projectLanguage, selectedRules, executedRuleCount, ruleResults,
                 persistedFindingCount, failedRuleCount, timedOutStageCount,
                 taintTrackingFailureCount, persistenceFailureCount, truncatedResultCount,
-                warnings, Collections.<UnifiedFinding>emptyList(), 0, 0);
+                warnings, Collections.<UnifiedFinding>emptyList(), 0, 0, null);
+    }
+
+    public static SastRuleExecutionResult detailed(String projectLanguage,
+                                                   List<SastRule> selectedRules,
+                                                   int executedRuleCount,
+                                                   Map<Long, List<Map<String, Object>>> ruleResults,
+                                                   int persistedFindingCount,
+                                                   int failedRuleCount,
+                                                   int timedOutStageCount,
+                                                   int taintTrackingFailureCount,
+                                                   int persistenceFailureCount,
+                                                   int truncatedResultCount,
+                                                   List<AnalysisWarning> warnings,
+                                                   Map<String, Object> extraStageMetrics) {
+        return detailed(projectLanguage, selectedRules, executedRuleCount, ruleResults,
+                persistedFindingCount, failedRuleCount, timedOutStageCount,
+                taintTrackingFailureCount, persistenceFailureCount, truncatedResultCount,
+                warnings, Collections.<UnifiedFinding>emptyList(), 0, 0, extraStageMetrics);
     }
 
     public static SastRuleExecutionResult detailed(String projectLanguage,
@@ -95,6 +113,27 @@ public final class SastRuleExecutionResult {
                                                    List<UnifiedFinding> findings,
                                                    int persistedEvidenceCount,
                                                    int deduplicatedFindingCount) {
+        return detailed(projectLanguage, selectedRules, executedRuleCount, ruleResults,
+                persistedFindingCount, failedRuleCount, timedOutStageCount,
+                taintTrackingFailureCount, persistenceFailureCount, truncatedResultCount,
+                warnings, findings, persistedEvidenceCount, deduplicatedFindingCount, null);
+    }
+
+    public static SastRuleExecutionResult detailed(String projectLanguage,
+                                                   List<SastRule> selectedRules,
+                                                   int executedRuleCount,
+                                                   Map<Long, List<Map<String, Object>>> ruleResults,
+                                                   int persistedFindingCount,
+                                                   int failedRuleCount,
+                                                   int timedOutStageCount,
+                                                   int taintTrackingFailureCount,
+                                                   int persistenceFailureCount,
+                                                   int truncatedResultCount,
+                                                   List<AnalysisWarning> warnings,
+                                                   List<UnifiedFinding> findings,
+                                                   int persistedEvidenceCount,
+                                                   int deduplicatedFindingCount,
+                                                   Map<String, Object> extraStageMetrics) {
         List<SastRule> stableRules = selectedRules == null
                 ? new ArrayList<SastRule>()
                 : new ArrayList<SastRule>(selectedRules);
@@ -133,6 +172,13 @@ public final class SastRuleExecutionResult {
         metrics.put("ruleLanguages", ruleLanguages);
         metrics.put("ruleVersions", ruleVersions);
         metrics.put("ruleSetVersion", SastRuleVersioning.ruleSetVersion(stableRules));
+        if (extraStageMetrics != null) {
+            for (Map.Entry<String, Object> entry : extraStageMetrics.entrySet()) {
+                if (entry.getKey() != null) {
+                    metrics.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
         boolean partial = failedRuleCount > 0
                 || timedOutStageCount > 0
                 || taintTrackingFailureCount > 0

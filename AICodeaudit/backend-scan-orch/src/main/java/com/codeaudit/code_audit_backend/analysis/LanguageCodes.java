@@ -19,6 +19,7 @@ public final class LanguageCodes {
     public static final String PHP = "php";
     /** JavaScript/TypeScript/Node.js 归一短码（多语言 AI 审计阶段五）。 */
     public static final String JAVASCRIPT = "javascript";
+    public static final String CSHARP = "csharp";
 
     private static final List<String> JAVA_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
             JAVA,
@@ -40,6 +41,9 @@ public final class LanguageCodes {
             JAVASCRIPT, "js", "nodejs", "node.js", "node", "typescript", "ts",
             "js语言", "javascript语言", "typescript语言", "all"
     ));
+    private static final List<String> CSHARP_RULE_LANGUAGES = Collections.unmodifiableList(Arrays.asList(
+            CSHARP, "cs", "c#", "csharp语言", "c#语言", ".net", "dotnet", "aspnet", "all"
+    ));
 
     private LanguageCodes() {
     }
@@ -53,7 +57,7 @@ public final class LanguageCodes {
         if ("go".equals(lower) || "golang".equals(lower) || "go语言".equals(lower)) {
             return GO;
         }
-        if ("php".equals(lower) || "php语言".equals(lower)) {
+        if ("php".equals(lower) || "php语言".equals(lower) || "php源码".equals(lower)) {
             return PHP;
         }
         if ("javascript".equals(lower) || "js".equals(lower) || "nodejs".equals(lower)
@@ -61,6 +65,11 @@ public final class LanguageCodes {
                 || "javascript语言".equals(lower) || "typescript".equals(lower) || "ts".equals(lower)
                 || "typescript语言".equals(lower)) {
             return JAVASCRIPT;
+        }
+        if ("csharp".equals(lower) || "cs".equals(lower) || "c#".equals(lower)
+                || "csharp语言".equals(lower) || "c#语言".equals(lower)
+                || ".net".equals(lower) || "dotnet".equals(lower) || "aspnet".equals(lower)) {
+            return CSHARP;
         }
         if ("java源码".equals(raw) || "java source".equals(lower) || "java-source".equals(lower)) {
             return JAVA_SOURCE;
@@ -84,6 +93,10 @@ public final class LanguageCodes {
 
     public static boolean isJavaScript(String language) {
         return JAVASCRIPT.equals(normalize(language));
+    }
+
+    public static boolean isCsharp(String language) {
+        return CSHARP.equals(normalize(language));
     }
 
     public static boolean isJavaFamily(String language) {
@@ -110,6 +123,9 @@ public final class LanguageCodes {
         if (JAVASCRIPT.equals(normalized)) {
             return JS_RULE_LANGUAGES;
         }
+        if (CSHARP.equals(normalized)) {
+            return CSHARP_RULE_LANGUAGES;
+        }
         return Collections.unmodifiableList(Arrays.asList(normalized, "all"));
     }
 
@@ -123,6 +139,9 @@ public final class LanguageCodes {
         }
         if (JAVASCRIPT.equals(normalized)) {
             return "JavaScript";
+        }
+        if (CSHARP.equals(normalized)) {
+            return "C#";
         }
         if (JAVA_SOURCE.equals(normalized)) {
             return "Java源码";

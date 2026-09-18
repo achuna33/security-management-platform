@@ -17,7 +17,7 @@ import java.util.Set;
  * {@link com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService} 内循环
  * 必须经此入口分流，禁止各写一套 if/else（设计文档 §15.1）。
  *
- * <p>注册序：Go → PHP → JavaScript → Java 兜底（hint 前缀或语言码优先匹配）。
+ * <p>注册序：Go → PHP → JavaScript → C# → Java 兜底（hint 前缀或语言码优先匹配）。
  */
 public final class MethodHintResolvers {
 
@@ -25,6 +25,7 @@ public final class MethodHintResolvers {
             new GoMethodHintResolverAdapter(),
             PhpMethodHintResolver.INSTANCE,
             JsMethodHintResolver.INSTANCE,
+            CsharpMethodHintResolver.INSTANCE,
             JavaMethodHintResolver.INSTANCE
     ));
 

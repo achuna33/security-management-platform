@@ -114,9 +114,98 @@ class SastCallChainQueryServiceTest {
     }
 
     @Test
+    void unanalyzedCountIsZeroWhenTotalUnknownOrFullyScanned() {
+        assertEquals(0, SastCallChainQueryResult.unanalyzedCount(-1L, 10));
+        assertEquals(0, SastCallChainQueryResult.unanalyzedCount(10L, 10));
+        assertEquals(40, SastCallChainQueryResult.unanalyzedCount(50L, 10));
+    }
+
+    @Test
+    void truncatedResultExposesUnanalyzedSinkAndPathCounts() {
+        SastCallChainQueryResult truncated = new SastCallChainQueryResult(
+                java.util.Collections.<java.util.Map<String, Object>>emptyList(),
+                true, 80L, 120, 100, 100, 12, 50, 50);
+        assertEquals(50, truncated.getAnalyzedSinkCount());
+        assertEquals(30, truncated.getUnanalyzedSinkCount());
+        assertEquals(100, truncated.getAnalyzedPathCount());
+        assertEquals(20, truncated.getUnanalyzedPathCount());
+        assertTrue(SastCallChainQueryService.hasAnotherSinkPage(50, 50));
+        assertFalse(SastCallChainQueryService.hasAnotherSinkPage(12, 50));
+    }
+
+    @Test
     void resolveProbeQueryLimit_addsOneSentinelRow() {
         assertEquals(101L, SastCallChainQueryService.resolveProbeQueryLimit(100));
         assertEquals(2L, SastCallChainQueryService.resolveProbeQueryLimit(0));
+    }
+
+    @Test
+    void variableLengthPaginationFlagsTimeoutWhenQueryBudgetExhausted() {
+        Driver driver = mock(Driver.class);
+        Session session = mock(Session.class);
+        Transaction tx = mock(Transaction.class);
+        when(driver.session()).thenReturn(session);
+        when(session.readTransaction(
+                ArgumentMatchers.<TransactionWork<Object>>any(), any(TransactionConfig.class)))
+                .thenAnswer(invocation -> ((TransactionWork<?>) invocation.getArgument(0)).execute(tx));
+        List<String> sinkKeys = new ArrayList<String>();
+        for (int i = 0; i < 100; i++) {
+            sinkKeys.add("com.example.Sink.s" + i);
+        }
+        when(tx.run(anyString(), ArgumentMatchers.<Map<String, Object>>any()))
+                .thenAnswer(invocation -> {
+                    String cypher = invocation.getArgument(0);
+                    if (cypher.contains("RETURN count(sink)")) {
+                        return countResult(500L);
+                    }
+                    if (cypher.contains("AS sinkKey")) {
+                        return sinkKeyResult(sinkKeys.toArray(new String[0]));
+                    }
+                    return resultWithRecords(new ArrayList<Record>());
+                });
+
+        SastScanProperties properties = new SastScanProperties();
+        properties.setCallChainLimit(100);
+        properties.setCallChainAutoExpandMaxLimit(100);
+        properties.setNeo4jQueryTimeoutSeconds(5);
+        // 每次 now() 前进 6000ms：第一页扫完后（第 2 次 now()）即超过 5000ms 查询预算
+        SastCallChainQueryService service = new SastCallChainQueryService(
+                driver, mock(Neo4jService.class), properties) {
+            private long clock;
+            @Override
+            long now() {
+                clock += 6000L;
+                return clock;
+            }
+        };
+
+        SastCallChainQueryResult result = service.queryCallChainsDetailed(7, "com.example.Sink.*", null);
+
+        assertTrue(result.isTruncated());
+        assertTrue(result.isTimeoutTruncated());
+        assertEquals(100, result.getAnalyzedSinkCount());
+        assertEquals(400, result.getUnanalyzedSinkCount());
+    }
+
+    @Test
+    void truncationFlagSeparatesTimeoutFromLimitTruncation() {
+        SastCallChainQueryResult byLimit = new SastCallChainQueryResult(
+                java.util.Collections.<java.util.Map<String, Object>>emptyList(),
+                true, 80L, 120, 100, 100, 12, 50, 50);
+        SastCallChainQueryResult byTimeout = new SastCallChainQueryResult(
+                java.util.Collections.<java.util.Map<String, Object>>emptyList(),
+                true, 80L, 120, 100, 100, 12, 50, 50, true);
+
+        assertFalse(byLimit.isTimeoutTruncated());
+        assertTrue(byTimeout.isTimeoutTruncated());
+        assertEquals("TAINT_QUERY_TRUNCATED",
+                SastRuleNeo4jEngine.truncationWarningCode(byLimit));
+        assertEquals("TAINT_QUERY_TIMEOUT",
+                SastRuleNeo4jEngine.truncationWarningCode(byTimeout));
+        assertTrue(SastRuleNeo4jEngine.truncationWarningMessage(byTimeout, 30)
+                .contains("时间预算耗尽"));
+        assertTrue(SastRuleNeo4jEngine.truncationWarningMessage(byLimit, 30)
+                .contains("数量或深度上限"));
     }
 
     @Test
@@ -140,7 +229,13 @@ class SastCallChainQueryServiceTest {
                         return countResult(1L);
                     }
                     Map<String, Object> params = invocation.getArgument(1);
-                    queryLimits.add((Long) params.get("queryLimit"));
+                    if (cypher.contains("RETURN pathNodes")) {
+                        queryLimits.add((Long) params.get("queryLimit"));
+                        return pathResult(3);
+                    }
+                    if (cypher.contains("AS sinkKey")) {
+                        return sinkKeyResult("com.example.Sink.a");
+                    }
                     return pathResult(3);
                 });
 
@@ -175,6 +270,9 @@ class SastCallChainQueryServiceTest {
                     String cypher = invocation.getArgument(0);
                     if (cypher.contains("RETURN count(sink)")) {
                         return countResult(1L);
+                    }
+                    if (cypher.contains("AS sinkKey")) {
+                        return sinkKeyResult("com.example.Job.run()V");
                     }
                     pathCypher.set(cypher);
                     return singleNodePathResult("com.example.Job.run()V");
@@ -320,6 +418,18 @@ class SastCallChainQueryServiceTest {
             row.put(vars[i], node);
         }
         return row;
+    }
+
+    private static Result sinkKeyResult(String... keys) {
+        List<Record> records = new ArrayList<Record>();
+        for (String key : keys) {
+            Record record = mock(Record.class);
+            Value value = mock(Value.class);
+            when(record.get("sinkKey")).thenReturn(value);
+            when(value.asString("")).thenReturn(key);
+            records.add(record);
+        }
+        return resultWithRecords(records);
     }
 
     private static Result countResult(long sinkCount) {

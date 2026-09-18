@@ -53,6 +53,10 @@ public class ScanExecutionContext {
         return AnalysisEngineCodes.isGoDeep(engine);
     }
 
+    public boolean isPhpSastEngine() {
+        return AnalysisEngineCodes.isPhpSast(engine);
+    }
+
     public boolean isAiMemEngine() {
         return AnalysisEngineCodes.isAiMem(engine);
     }

@@ -29,6 +29,10 @@ public class CsharpWorkerProperties {
     /** worker-v1 base URL, e.g. http://csharp-analysis-worker:18088 */
     private String httpBaseUrl = "";
 
+    private String httpToken = "";
+
+    private String httpAuthHeaderName = "X-Worker-Token";
+
     private int httpConnectTimeoutMillis = 2000;
 
     private int httpReadTimeoutMillis = 600000;
@@ -36,6 +40,9 @@ public class CsharpWorkerProperties {
     private int httpPollTimeoutSeconds = 900;
 
     private int httpPollIntervalMillis = 500;
+
+    /** Fail-closed: worker failure does not complete as Java INTERNAL. */
+    private boolean fallbackToCompat = false;
 
     public boolean localAvailable() {
         return enabled && StringUtils.hasText(command) && StringUtils.hasText(scriptPath);

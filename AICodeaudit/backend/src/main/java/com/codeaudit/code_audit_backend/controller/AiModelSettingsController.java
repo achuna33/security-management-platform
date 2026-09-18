@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 系统设置 - AI 模型配置（API Key / Endpoint → 同步到 Dify → 拉取可用模型）。
+ * 系统设置 - AI 模型配置（API Key / Endpoint 双写共享键，NativeAgent 直连）。
  */
 @RestController
 @RequestMapping("/api/system/ai-model")

@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 
 /**
- * 删除项目时统一清理：上传落地文件、RAG/Dify、AI 对话历史及相关库表。
+ * 删除项目时统一清理：上传落地文件、本地 RAG 索引、AI 对话历史及相关库表。
  */
 @Service
 public class ProjectDeletionCleanupService {

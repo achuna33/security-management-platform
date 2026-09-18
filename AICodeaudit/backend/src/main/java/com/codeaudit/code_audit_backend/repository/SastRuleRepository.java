@@ -70,4 +70,6 @@ public interface SastRuleRepository extends JpaRepository<SastRule, Long> {
      * @return 规则列表
      */
     List<SastRule> findByRuleTypeAndEnabled(String ruleType, boolean enabled);
+
+    long countByRuleType(String ruleType);
 }

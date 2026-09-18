@@ -19,12 +19,14 @@ public final class AuditLanguageResolver {
     public static final String JAVA = "java";
     public static final String PHP = "php";
     public static final String JAVASCRIPT = "javascript";
+    public static final String CSHARP = "csharp";
     /** Go worker 投影的调用图 schema 标记(go-call-graph/v1)。 */
     public static final String GO_CALL_GRAPH_SCHEMA_MARKER = "go-call-graph/";
     /** PHP 引擎逻辑 ID 前缀(php:相对路径#符号#行号)。 */
     public static final String PHP_SIGNATURE_PREFIX = "php:";
     /** JS 逻辑签名前缀(js:相对路径#导出名或Class.method[#行号])。 */
     public static final String JS_SIGNATURE_PREFIX = "js:";
+    public static final String CSHARP_SIGNATURE_PREFIX = "csharp:";
 
     private AuditLanguageResolver() {
     }
@@ -42,6 +44,13 @@ public final class AuditLanguageResolver {
     /** JS 逻辑签名固定以 "js:" 开头(js:file#export[#line])。 */
     public static boolean isJsSignature(String logicalSignature) {
         return logicalSignature != null && logicalSignature.startsWith(JS_SIGNATURE_PREFIX);
+    }
+
+    public static boolean isCsharpSignature(String logicalSignature) {
+        return logicalSignature != null
+                && (logicalSignature.startsWith(CSHARP_SIGNATURE_PREFIX)
+                || logicalSignature.startsWith("csharp-il:")
+                || logicalSignature.startsWith("asp:"));
     }
 
     /**
@@ -75,6 +84,13 @@ public final class AuditLanguageResolver {
                 }
             }
         }
+        if (chainFrames != null) {
+            for (CallChainFrame frame : chainFrames) {
+                if (frame != null && isCsharpSignature(frame.getLogicalSignature())) {
+                    return CSHARP;
+                }
+            }
+        }
         if (callGraphJson != null && callGraphJson.contains(GO_CALL_GRAPH_SCHEMA_MARKER)) {
             return GO;
         }
@@ -84,6 +100,9 @@ public final class AuditLanguageResolver {
         }
         if (LanguageCodes.isJavaScript(normalized)) {
             return JAVASCRIPT;
+        }
+        if (LanguageCodes.isCsharp(normalized)) {
+            return CSHARP;
         }
         if (LanguageCodes.isJavaFamily(normalized)) {
             return JAVA;

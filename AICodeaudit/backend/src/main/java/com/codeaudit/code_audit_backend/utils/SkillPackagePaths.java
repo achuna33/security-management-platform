@@ -7,7 +7,7 @@ import java.nio.file.Paths;
 
 /**
  * 技能包路径：内置技能留在 classpath（resources/skills）；ZIP 导入的技能包安装到
- * jar 外 {@code config/skills/<skillId>/}（可写、可热加载），仿 {@link DifyDslPaths} 的运行时目录模式。
+ * jar 外 {@code config/skills/<skillId>/}（可写、可热加载）。
  */
 public final class SkillPackagePaths {
 

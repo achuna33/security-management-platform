@@ -28,6 +28,8 @@ public final class SourceClassifier {
         MQ(35d),
         /** 定时任务入口：@Scheduled / XxlJob / Quartz。 */
         SCHEDULED(35d),
+        /** 反序列化入口：ObjectInputStream / XMLDecoder 等。 */
+        DESERIALIZATION(35d),
         /** 内部调用全参回退（无法识别具体入口类型）。 */
         ASSUMED_ALL_PARAMS(30d),
         /** 无参方法等完全未知入口。 */
@@ -51,6 +53,21 @@ public final class SourceClassifier {
             "@RocketMQMessageListener", "@JmsListener", "@StreamListener", "MessageListener"};
     private static final String[] SCHEDULED_MARKERS = {"@Scheduled", "@XxlJob", "@JobHandler",
             "QuartzJobBean", "QuartzJob"};
+    private static final String[] DESERIALIZATION_MARKERS = {
+            "ObjectInputStream", "XMLDecoder", "HessianInput", "readUnshared("};
+
+    /**
+     * 已识别的非启发式入口：参数本身就是不可信输入，完整绑定后允许权威 PROVEN。
+     * 全参回退（ASSUMED_ALL_PARAMS）和 UNKNOWN 不在此列。
+     */
+    public static boolean isIdentifiedUntrustedEntry(SourceKind kind) {
+        return kind == SourceKind.WEB_REQUEST
+                || kind == SourceKind.FILE_UPLOAD
+                || kind == SourceKind.RPC
+                || kind == SourceKind.MQ
+                || kind == SourceKind.SCHEDULED
+                || kind == SourceKind.DESERIALIZATION;
+    }
 
     /**
      * 链首入口分类。
@@ -64,6 +81,22 @@ public final class SourceClassifier {
                                       List<CodeParser.ParameterInfo> paramList,
                                       String fullCode,
                                       boolean assumedSource) {
+        return classify(webSources, paramList, fullCode, assumedSource, null);
+    }
+
+    /**
+     * 链首入口分类（TODO-023 收口：优先读框架模型包 source 条目的 marker，包缺失/无命中回落内置标记）。
+     *
+     * <p>包是内置标记的超集：包命中与内置命中对同一份代码给出相同 SourceKind，
+     * 包仅在覆盖新框架（包新增条目）时产生增量判定。</p>
+     *
+     * @param frameworkSourceEntries 框架模型包 source 条目（可空；空即走内置标记）
+     */
+    public static SourceKind classify(Map<String, String> webSources,
+                                      List<CodeParser.ParameterInfo> paramList,
+                                      String fullCode,
+                                      boolean assumedSource,
+                                      List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
         if (webSources != null && !webSources.isEmpty()) {
             return SourceKind.WEB_REQUEST;
         }
@@ -80,6 +113,12 @@ public final class SourceClassifier {
             }
         }
         if (fullCode != null && !fullCode.isEmpty()) {
+            if (frameworkSourceEntries != null && !frameworkSourceEntries.isEmpty()) {
+                SourceKind packKind = matchFrameworkSourceEntries(fullCode, frameworkSourceEntries);
+                if (packKind != null) {
+                    return packKind;
+                }
+            }
             if (containsAny(fullCode, MQ_MARKERS)) {
                 return SourceKind.MQ;
             }
@@ -89,11 +128,34 @@ public final class SourceClassifier {
             if (containsAny(fullCode, SCHEDULED_MARKERS)) {
                 return SourceKind.SCHEDULED;
             }
+            if (containsAny(fullCode, DESERIALIZATION_MARKERS)) {
+                return SourceKind.DESERIALIZATION;
+            }
         }
         if (assumedSource) {
             return SourceKind.ASSUMED_ALL_PARAMS;
         }
         return paramList == null || paramList.isEmpty() ? SourceKind.UNKNOWN : SourceKind.ASSUMED_ALL_PARAMS;
+    }
+
+    /** 包条目命中优先级与内置顺序一致（MQ → RPC → SCHEDULED → DESERIALIZATION → WEB_REQUEST），保证确定性。 */
+    private static SourceKind matchFrameworkSourceEntries(String fullCode,
+            List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> entries) {
+        SourceKind[] precedence = {SourceKind.MQ, SourceKind.RPC, SourceKind.SCHEDULED,
+                SourceKind.DESERIALIZATION, SourceKind.WEB_REQUEST};
+        for (SourceKind kind : precedence) {
+            for (com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry entry : entries) {
+                if (entry == null || !kind.name().equals(entry.getSourceKind())) {
+                    continue;
+                }
+                for (String marker : entry.getMarkers()) {
+                    if (marker != null && !marker.isEmpty() && containsMarker(fullCode, marker)) {
+                        return kind;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static boolean hasType(CodeParser.ParameterInfo param, String[] candidates) {
@@ -120,9 +182,22 @@ public final class SourceClassifier {
 
     private static boolean containsAny(String text, String[] markers) {
         for (String marker : markers) {
-            if (text.contains(marker)) {
+            if (containsMarker(text, marker)) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    /** 短名 `@KafkaListener` 与全限定 `@org.springframework.kafka.annotation.KafkaListener` 都算命中。 */
+    private static boolean containsMarker(String text, String marker) {
+        if (text.contains(marker)) {
+            return true;
+        }
+        if (marker.startsWith("@") && marker.length() > 1) {
+            String name = marker.substring(1);
+            return text.contains("." + name + "(") || text.contains("." + name + " ")
+                    || text.contains("." + name + "\n");
         }
         return false;
     }

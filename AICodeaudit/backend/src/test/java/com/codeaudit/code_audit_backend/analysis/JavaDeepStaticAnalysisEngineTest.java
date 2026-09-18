@@ -56,6 +56,7 @@ class JavaDeepStaticAnalysisEngineTest {
     @Test
     void fallsBackToCompatWhenWorkerDisabled() throws Exception {
         when(workerClient.remoteAvailable()).thenReturn(false);
+        when(workerProperties.isFallbackToCompat()).thenReturn(true);
         when(rulePackService.buildEnabledRulePack()).thenReturn(JavaDeepRulePack.builder()
                 .schemaVersion(JavaDeepRulePackService.SCHEMA_VERSION)
                 .source("test")
@@ -115,6 +116,9 @@ class JavaDeepStaticAnalysisEngineTest {
         assertTrue(capabilities.isSourceAnalysis());
         assertTrue(capabilities.isFlowSensitive());
         assertTrue(capabilities.isEvidencePath());
+        assertTrue(capabilities.isFieldSensitive(), "Worker 已有实例字段流，应宣称 fieldSensitive");
+        assertFalse(capabilities.isPointsTo());
+        assertFalse(capabilities.isContextSensitive());
         assertFalse(capabilities.isBytecodeAnalysis());
         assertFalse(capabilities.isMixedArtifactAnalysis());
         assertFalse(capabilities.isIncremental());

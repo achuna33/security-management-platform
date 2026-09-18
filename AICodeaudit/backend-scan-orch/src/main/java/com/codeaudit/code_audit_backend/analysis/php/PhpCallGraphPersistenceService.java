@@ -31,6 +31,12 @@ public class PhpCallGraphPersistenceService {
 
     private final MethodCallGraphService methodCallGraphService;
 
+    /** M-G1 语义分层图（:PhpFile/:PhpClass/:PhpRoute + 六关系边）。 */
+    private final PhpSemanticGraphPersistenceService semanticGraphPersistenceService;
+
+    /** M-G4：保存已落库 PHP 图的完整快照，供历史 graph-diff 使用。 */
+    private final PhpGraphSnapshotService graphSnapshotService;
+
     /**
      * 组装语言中立的调用图 Map（nodes/edges，logicalId 键），供
      * AnalysisResult.callGraph 与 per-finding envelope 复用。
@@ -60,23 +66,28 @@ public class PhpCallGraphPersistenceService {
             node.put("framework", index.getFramework());
             nodes.add(node);
         }
-        List<Map<String, Object>> edges = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> call : index.getResolvedCalls()) {
-            Map<String, Object> edge = new LinkedHashMap<String, Object>();
-            edge.put("callerId", text(call.get("callerLogicalId")));
-            edge.put("calleeId", text(call.get("calleeLogicalId")));
-            edge.put("callType", defaultText(text(call.get("kind")), "unknown"));
-            edge.put("line", call.get("line"));
-            edge.put("confidence", defaultText(text(call.get("confidence")), "MEDIUM"));
-            edges.add(edge);
-        }
+        // M-R2a：主边 / 备选 / 扇出溢出聚合（PhpCallGraphEdgeBuilder）
+        PhpCallGraphEdgeBuilder.Result edgeResult = PhpCallGraphEdgeBuilder.build(index);
+        nodes.addAll(edgeResult.extraNodes);
         graph.put("nodes", nodes);
-        graph.put("edges", edges);
+        graph.put("edges", edgeResult.edges);
         return graph;
     }
 
     /** 落图（事务 + graphBuildId 隔离 + 失败回滚，镜像 Go 引擎）。 */
     public void persist(Long projectId, String analysisRunId, Map<String, Object> callGraph) {
+        persist(projectId, analysisRunId, callGraph, null);
+    }
+
+    /**
+     * M-G1：扩展 persist——rawFacts（worker 原始文档）非空时同步落语义分层图
+     *（:PhpFile/:PhpClass/:PhpRoute + CONTAINS/DECLARED_IN/EXTENDS/IMPLEMENTS/USES_TRAIT/ROUTES_TO），
+     * 与主图同 graphBuildId 隔离，失败回滚含语义层。
+     *
+     * @param rawFacts worker php-facts 原始文档（symbols 含 class 行 + routes）
+     */
+    public void persist(Long projectId, String analysisRunId, Map<String, Object> callGraph,
+                        java.util.Map<String, Object> rawFacts) {
         if (projectId == null || callGraph == null || callGraph.isEmpty()) {
             return;
         }
@@ -90,18 +101,91 @@ public class PhpCallGraphPersistenceService {
         String graphBuildId = "php-sast:" + defaultText(analysisRunId, String.valueOf(System.currentTimeMillis()));
         try {
             methodCallGraphService.persistProjectCallGraph(projectId, accumulator, null, graphBuildId);
+            // M-G1 语义分层图（同 graphBuildId；结构事实，量小直写）
+            if (rawFacts != null && !rawFacts.isEmpty()) {
+                PhpSemanticGraphPersistenceService.SemanticRows semanticRows =
+                        PhpSemanticGraphPersistenceService.buildRows(
+                                projectId,
+                                rawList(rawFacts.get("symbols")),
+                                rawList(rawFacts.get("routes")),
+                                nodes);
+                semanticGraphPersistenceService.persist(projectId, graphBuildId, semanticRows);
+            }
             methodCallGraphService.cleanupProjectGraphBuild(projectId, graphBuildId);
+            semanticGraphPersistenceService.cleanup(projectId, graphBuildId);
+            graphSnapshotService.capture(projectId, graphBuildId);
             log.info("[PHP_SAST] 调用图落库完成 projectId={} nodes={} edges={} graphBuildId={}",
                     projectId, nodes.size(), edges.size(), graphBuildId);
         } catch (RuntimeException failure) {
             try {
                 methodCallGraphService.rollbackProjectGraphBuild(projectId, graphBuildId);
+                semanticGraphPersistenceService.rollback(projectId, graphBuildId);
             } catch (RuntimeException ignored) {
                 // 保留原始落图失败异常
             }
             throw failure;
         }
     }
+
+    /**
+     * M-G4 增量图更新：按 rawFacts.affectedFiles 删除旧 PHP 子图，
+     * 再写入本次 Worker 回传的受影响节点/边；语义层采用同一 affectedFiles。
+     */
+    public void persistIncremental(Long projectId, String analysisRunId,
+                                   Map<String, Object> callGraph,
+                                   java.util.Map<String, Object> rawFacts) {
+        if (projectId == null) {
+            return;
+        }
+        List<String> affectedFiles = stringList(rawFacts != null ? rawFacts.get("affectedFiles") : null);
+        if (affectedFiles.isEmpty()) {
+            log.warn("[PHP_SAST] 增量 facts 缺少 affectedFiles，跳过增量图写入 projectId={}", projectId);
+            return;
+        }
+        String graphBuildId = "php-sast:" + defaultText(analysisRunId, String.valueOf(System.currentTimeMillis()));
+        List<Map<String, Object>> nodes = nodeRows(projectId, callGraph != null ? callGraph.get("nodes") : null);
+        List<Map<String, Object>> edges = edgeRows(projectId, callGraph != null ? callGraph.get("edges") : null);
+        CallGraphProjectAccumulator accumulator = new CallGraphProjectAccumulator();
+        accumulator.merge(new CallGraphFilePayload("php-analysis-worker-incremental", "php", nodes, edges));
+        PhpSemanticGraphPersistenceService.SemanticRows semanticRows =
+                PhpSemanticGraphPersistenceService.buildRows(
+                        projectId,
+                        rawList(rawFacts.get("symbols")),
+                        rawList(rawFacts.get("routes")),
+                        nodes);
+        methodCallGraphService.replaceProjectCallGraphFiles(
+                projectId, affectedFiles, accumulator, graphBuildId);
+        semanticGraphPersistenceService.persistIncremental(
+                projectId, graphBuildId, affectedFiles, semanticRows);
+        graphSnapshotService.capture(projectId, graphBuildId);
+    }
+
+    private static java.util.List<Map<String, Object>> rawList(Object raw) {
+        java.util.List<Map<String, Object>> result = new java.util.ArrayList<Map<String, Object>>();
+        if (raw instanceof Iterable) {
+            for (Object item : (Iterable<?>) raw) {
+                if (item instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> row = (Map<String, Object>) item;
+                    result.add(row);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static List<String> stringList(Object raw) {
+        List<String> result = new ArrayList<String>();
+        if (raw instanceof Iterable) {
+            for (Object item : (Iterable<?>) raw) {
+                if (item != null && StringUtils.hasText(String.valueOf(item))) {
+                    result.add(String.valueOf(item));
+                }
+            }
+        }
+        return result;
+    }
+
 
     private List<Map<String, Object>> nodeRows(Long projectId, Object rawNodes) {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
@@ -125,7 +209,7 @@ public class PhpCallGraphPersistenceService {
             row.put("signature", defaultText(text(source.get("signature")), logicalId));
             row.put("projectId", projectId);
             row.put("language", defaultText(text(source.get("language")), "php"));
-            copy(row, source, "file", "startLine", "endLine", "framework");
+            copy(row, source, "file", "startLine", "endLine", "framework", "synthetic");
             result.add(row);
         }
         return result;
@@ -150,7 +234,15 @@ public class PhpCallGraphPersistenceService {
             row.put("callerId", MethodNeo4jIds.storageId(projectId, callerId));
             row.put("calleeId", MethodNeo4jIds.storageId(projectId, calleeId));
             row.put("sources", Collections.singletonList(GRAPH_SOURCE));
-            copy(row, source, "line", "callType", "dispatchType", "confidence");
+            copy(row, source, "line", "callType", "dispatchType", "confidence", "polymorphic",
+                    "primary", "targetsCount", "aggregated", "targetsSample");
+            // PHP facts 用 callType；共享 Cypher 侧字段为 dispatchType——双向同步避免落空
+            if (row.get("dispatchType") == null && row.get("callType") != null) {
+                row.put("dispatchType", row.get("callType"));
+            }
+            if (row.get("callType") == null && row.get("dispatchType") != null) {
+                row.put("callType", row.get("dispatchType"));
+            }
             result.add(row);
         }
         return result;

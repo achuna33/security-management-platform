@@ -220,6 +220,48 @@ public class MethodCallGraphService {
                 projectId, methodNodes.size(), relationships.size());
     }
 
+    /**
+     * 增量 PHP 子图替换。
+     *
+     * <p>受影响文件的旧方法节点以 DETACH DELETE 原子移除，随后仅 MERGE
+     * Worker 回传的受影响方法、边界端点和新 CALLS 边。该方法不调用全量
+     * graphBuild cleanup，因此不会误删项目中未受影响的其余图。
+     */
+    @Transactional
+    public void replaceProjectCallGraphFiles(Long projectId,
+                                             List<String> affectedFiles,
+                                             CallGraphProjectAccumulator accumulator,
+                                             String graphBuildId) {
+        if (projectId == null || affectedFiles == null || affectedFiles.isEmpty()) {
+            return;
+        }
+        List<String> files = new ArrayList<String>();
+        for (String file : affectedFiles) {
+            if (StringUtils.hasText(file)) {
+                files.add(file.replace('\\', '/'));
+            }
+        }
+        if (files.isEmpty()) {
+            return;
+        }
+        // 先删除受影响文件参与的全部 CALLS 边，再删节点。
+        // 这样跨文件旧边不会因边界端点仍被保留而残留。
+        methodRepository.deleteCallRelationshipsByFiles(projectId, files);
+        methodRepository.deleteMethodsByFiles(projectId, files);
+        if (accumulator == null || accumulator.isEmpty()) {
+            log.info("[PHP_SAST] 增量调用图仅删除旧文件 projectId={} files={}", projectId, files.size());
+            return;
+        }
+        List<Map<String, Object>> methodNodes = withGraphBuildId(
+                accumulator.getMethodNodesList(), graphBuildId);
+        List<Map<String, Object>> relationships = withGraphBuildId(
+                accumulator.getRelationshipsList(), graphBuildId);
+        persistNodeBatchesWithRetry(projectId, methodNodes, null);
+        persistRelationshipBatchesWithRetry(projectId, relationships, null);
+        log.info("[PHP_SAST] 增量调用图替换完成 projectId={} files={} nodes={} edges={} graphBuildId={}",
+                projectId, files.size(), methodNodes.size(), relationships.size(), graphBuildId);
+    }
+
     @Transactional
     public void cleanupProjectGraphBuild(Long projectId, String graphBuildId) {
         if (projectId == null || !StringUtils.hasText(graphBuildId)) {
@@ -272,6 +314,23 @@ public class MethodCallGraphService {
             }
             Map<String, Object> copy = new HashMap<String, Object>(row);
             copy.put("pendingGraphBuildId", graphBuildId);
+            enriched.add(copy);
+        }
+        return enriched;
+    }
+
+    private static List<Map<String, Object>> withGraphBuildId(List<Map<String, Object>> rows,
+                                                               String graphBuildId) {
+        if (!StringUtils.hasText(graphBuildId) || rows == null || rows.isEmpty()) {
+            return rows != null ? rows : Collections.<Map<String, Object>>emptyList();
+        }
+        List<Map<String, Object>> enriched = new ArrayList<Map<String, Object>>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            Map<String, Object> copy = new HashMap<String, Object>(row);
+            copy.put("graphBuildId", graphBuildId);
             enriched.add(copy);
         }
         return enriched;

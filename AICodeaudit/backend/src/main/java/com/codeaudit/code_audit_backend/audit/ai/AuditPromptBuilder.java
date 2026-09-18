@@ -9,6 +9,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * 构建 AI 漏洞审计 Prompt（支持 {CodeBlocks}、{Stack}、{RulePattern} 等）。
  * <p>
@@ -121,9 +124,52 @@ public class AuditPromptBuilder {
             prompt.append("（missingRequiredCode=true：首轮必须 requested_methods 补码，禁止直接终局。）\n");
         }
         prompt.append("</untrusted_static_analysis_evidence>\n\n");
+        appendPhpGraphNeighborhood(prompt, ctx);
         appendRequestSkillSections(prompt, ctx);
         prompt.append(AuditPromptDefaults.EVIDENCE_AWARE_RULES);
         return prompt.toString();
+    }
+
+    /** M-R2b：PHP 方言下追加图邻域；source 缺失或非 PHP 时不追加。 */
+    private static void appendPhpGraphNeighborhood(StringBuilder prompt, CallChainAuditContext ctx) {
+        if (ctx == null || !AuditLanguageResolver.PHP.equals(ctx.getLanguage())) {
+            return;
+        }
+        Map<String, Object> neighborhood = ctx.getPhpGraphNeighborhood();
+        if (neighborhood == null || neighborhood.isEmpty()) {
+            return;
+        }
+        Object source = neighborhood.get("source");
+        if (source == null || "none".equals(String.valueOf(source))) {
+            return;
+        }
+        prompt.append("## 图邻域（调用方 Top5 / 入口可达）\n");
+        Object sink = neighborhood.get("sinkLogicalId");
+        if (sink != null && StringUtils.hasText(String.valueOf(sink))) {
+            prompt.append("sinkLogicalId: ").append(sink).append('\n');
+        }
+        Object callers = neighborhood.get("callers");
+        prompt.append("callers:\n");
+        if (callers instanceof List && !((List<?>) callers).isEmpty()) {
+            int n = 0;
+            for (Object caller : (List<?>) callers) {
+                if (caller == null || !StringUtils.hasText(String.valueOf(caller))) {
+                    continue;
+                }
+                prompt.append("- ").append(caller).append('\n');
+                n++;
+                if (n >= 5) {
+                    break;
+                }
+            }
+        } else {
+            prompt.append("（无调用方）\n");
+        }
+        Object entry = neighborhood.get("entryReachSummary");
+        if (entry != null && StringUtils.hasText(String.valueOf(entry))) {
+            prompt.append("entryReach: ").append(entry).append('\n');
+        }
+        prompt.append("source: ").append(source).append("\n\n");
     }
 
     /** 请求级技能轨道(默认关,由 Orchestrator 灰度填充 ctx.requestSkillSections;语言维技能经 language_spec 槽,防双写)。 */

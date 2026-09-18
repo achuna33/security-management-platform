@@ -42,4 +42,10 @@ public class UnifiedFinding {
     /** 链上 Sanitizer 函数名（SANITIZED=生效名单；其余 verdict=已遇到但未覆盖该 Sink 档），随证据 JSON 落库；PHP worker 产出。 */
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private List<String> sanitizers;
+    /** 从路由/控制器/任务入口到 finding sink 的结构可达性证据，随 evidence envelope 落库。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private List<java.util.Map<String, Object>> entryReach;
+    /** Worker 入口链被 8 条帽或深度帽截断时为 true，映射到 mapperCallerGraph.truncated。 */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean entryReachTruncated;
 }

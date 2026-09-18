@@ -100,6 +100,8 @@ public class ScanPipelineResult {
             Map<String, Object> analysis = new HashMap<String, Object>();
             analysis.put("analysisRunId", analysisResult.getAnalysisRunId());
             analysis.put("engine", analysisResult.getEngine());
+            analysis.put("requestedEngine", analysisResult.getRequestedEngine());
+            analysis.put("effectiveEngine", analysisResult.getEffectiveEngine());
             analysis.put("completeness", completeness.name());
             analysis.put("degradedReason", analysisResult.getDegradedReason());
             analysis.put("metrics", analysisResult.getMetrics());

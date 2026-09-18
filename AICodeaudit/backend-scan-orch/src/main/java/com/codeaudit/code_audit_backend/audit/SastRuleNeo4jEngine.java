@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -106,6 +107,7 @@ public class SastRuleNeo4jEngine {
                                                           IncrementalScanPlan plan) throws IOException {
         ScanProgressReporter reporter = ctx.getProgressReporter();
         if (reporter != null) {
+            reporter.checkCancelled();
             reporter.update(48, ScanStage.SAST_SCAN, "执行内置 SAST 规则与污点追踪...");
         }
         SastRuleExecutionResult result = executeSastRulesQueryDetailed(
@@ -168,6 +170,9 @@ public class SastRuleNeo4jEngine {
                     new HashMap<Long, List<Map<String, Object>>>());
         }
 
+        if (reporter != null) {
+            reporter.checkCancelled();
+        }
         long rulesStart = System.currentTimeMillis();
         RuleExecutionState executionState = new RuleExecutionState();
         Map<Long, List<Map<String, Object>>> resultMap = executeRulesParallel(
@@ -192,10 +197,12 @@ public class SastRuleNeo4jEngine {
                     0,
                     0,
                     executionState.truncatedResultCount.get(),
-                    executionState.warningsSnapshot());
+                    executionState.warningsSnapshot(),
+                    executionState.coverageMetrics());
         }
 
         if (reporter != null) {
+            reporter.checkCancelled();
             reporter.update(65, ScanStage.SAST_SCAN, "SAST 规则完成，开始污点追踪...");
         }
         long taintStart = System.currentTimeMillis();
@@ -241,6 +248,7 @@ public class SastRuleNeo4jEngine {
                 projectId, taintHitMap.size(), taintHitCount, System.currentTimeMillis() - taintStart);
 
         if (reporter != null) {
+            reporter.checkCancelled();
             reporter.update(72, ScanStage.SAST_SCAN, "污点追踪完成，写入漏洞记录...");
         }
         long persistStart = System.currentTimeMillis();
@@ -264,7 +272,8 @@ public class SastRuleNeo4jEngine {
                 executionState.warningsSnapshot(),
                 persistence.findings,
                 persistence.persistedEvidenceCount,
-                persistence.deduplicatedFindingCount);
+                persistence.deduplicatedFindingCount,
+                executionState.coverageMetrics());
     }
 
     private static int countCandidates(Map<Long, List<Map<String, Object>>> resultMap) {
@@ -318,6 +327,9 @@ public class SastRuleNeo4jEngine {
         if (parallelism <= 1 || enabledRules.size() == 1) {
             Map<Long, List<Map<String, Object>>> sequential = new HashMap<Long, List<Map<String, Object>>>();
             for (SastRule rule : enabledRules) {
+                if (reporter != null) {
+                    reporter.checkCancelled();
+                }
                 collectRuleResult(projectId, rule, sequential, executionState);
                 onRuleDone.run();
             }
@@ -331,6 +343,9 @@ public class SastRuleNeo4jEngine {
                 @Override
                 public void run() {
                     try {
+                        if (reporter != null) {
+                            reporter.checkCancelled();
+                        }
                         collectRuleResult(projectId, rule, resultMap, executionState);
                     } finally {
                         onRuleDone.run();
@@ -377,6 +392,7 @@ public class SastRuleNeo4jEngine {
                 result.put("sanitizerPattern", sanitizerPattern != null ? sanitizerPattern : "");
                 results.add(result);
             }
+            executionState.recordCoverage(queryResult);
             if (queryResult.isTruncated()) {
                 executionState.recordTruncation(rule, queryResult);
             }
@@ -521,6 +537,19 @@ public class SastRuleNeo4jEngine {
         return error.getMessage();
     }
 
+    static String truncationWarningCode(SastCallChainQueryResult result) {
+        return result != null && result.isTimeoutTruncated()
+                ? "TAINT_QUERY_TIMEOUT"
+                : "TAINT_QUERY_TRUNCATED";
+    }
+
+    static String truncationWarningMessage(SastCallChainQueryResult result, int unread) {
+        if (result != null && result.isTimeoutTruncated()) {
+            return "调用链查询时间预算耗尽，仍有 " + unread + " 项 Sink/路径未分析";
+        }
+        return "调用链查询触发数量或深度上限，仍有 " + unread + " 项 Sink/路径未分析";
+    }
+
     public static String taintAlgorithmVersion() {
         // 2026-09 引擎整合：V1 已删除，V2 为唯一污点引擎，算法版本不再按配置切换。
         // 2026-09-05 整改（v2.1）：断因感知 verdict（引擎局限断链 INCONCLUSIVE）、
@@ -535,6 +564,10 @@ public class SastRuleNeo4jEngine {
         private final AtomicInteger failedRuleCount = new AtomicInteger(0);
         private final AtomicInteger timedOutStageCount = new AtomicInteger(0);
         private final AtomicInteger truncatedResultCount = new AtomicInteger(0);
+        private final AtomicInteger analyzedSinkCount = new AtomicInteger(0);
+        private final AtomicInteger unanalyzedSinkCount = new AtomicInteger(0);
+        private final AtomicInteger analyzedPathCount = new AtomicInteger(0);
+        private final AtomicInteger unanalyzedPathCount = new AtomicInteger(0);
         private final Set<Long> truncatedRuleIds = Collections.synchronizedSet(new HashSet<Long>());
         private final List<AnalysisWarning> warnings = Collections.synchronizedList(
                 new ArrayList<AnalysisWarning>());
@@ -566,6 +599,25 @@ public class SastRuleNeo4jEngine {
                     .build());
         }
 
+        private void recordCoverage(SastCallChainQueryResult result) {
+            if (result == null) {
+                return;
+            }
+            analyzedSinkCount.addAndGet(result.getAnalyzedSinkCount());
+            unanalyzedSinkCount.addAndGet(result.getUnanalyzedSinkCount());
+            analyzedPathCount.addAndGet(result.getAnalyzedPathCount());
+            unanalyzedPathCount.addAndGet(result.getUnanalyzedPathCount());
+        }
+
+        private Map<String, Object> coverageMetrics() {
+            Map<String, Object> coverage = new LinkedHashMap<String, Object>();
+            coverage.put("analyzedSinkCount", analyzedSinkCount.get());
+            coverage.put("unanalyzedSinkCount", unanalyzedSinkCount.get());
+            coverage.put("analyzedPathCount", analyzedPathCount.get());
+            coverage.put("unanalyzedPathCount", unanalyzedPathCount.get());
+            return coverage;
+        }
+
         private void recordTruncation(SastRule rule, SastCallChainQueryResult result) {
             truncatedResultCount.incrementAndGet();
             if (rule != null && rule.getId() != null) {
@@ -578,13 +630,19 @@ public class SastRuleNeo4jEngine {
             details.put("limit", result.getLimit());
             details.put("maxDepth", result.getMaxDepth());
             details.put("sinkScanLimit", result.getSinkScanLimit());
+            details.put("analyzedSinkCount", result.getAnalyzedSinkCount());
+            details.put("unanalyzedSinkCount", result.getUnanalyzedSinkCount());
+            details.put("analyzedPathCount", result.getAnalyzedPathCount());
+            details.put("unanalyzedPathCount", result.getUnanalyzedPathCount());
+            details.put("timeoutTruncated", result.isTimeoutTruncated());
+            int unread = result.getUnanalyzedSinkCount() + result.getUnanalyzedPathCount();
             addWarning(AnalysisWarning.builder()
-                    .code("SAST_QUERY_TRUNCATED")
-                    .message("调用链查询触发数量或深度上限，仍有结果未分析")
+                    .code(truncationWarningCode(result))
+                    .message(truncationWarningMessage(result, unread))
                     .stage(ScanStage.SAST_SCAN.name())
                     .severity("ERROR")
                     .ruleId(rule != null ? rule.getId() : null)
-                    .count(1)
+                    .count(Math.max(1, unread))
                     .details(details)
                     .build());
         }

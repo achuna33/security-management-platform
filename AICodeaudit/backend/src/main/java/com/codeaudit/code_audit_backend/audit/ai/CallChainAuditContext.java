@@ -9,6 +9,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 单条漏洞 AI 审计所需的调用链与代码上下文。
@@ -59,6 +60,12 @@ public class CallChainAuditContext {
     private String primaryCode;
     private String codeBlocks;
     private int promptCharCount;
+    /**
+     * M-R2b：PHP 图邻域摘要（sink 调用方 Top5 + entryReach）。
+     * 结构：sinkLogicalId / callers / entryReachSummary / source
+     * （entryReach|neo4j|both|none）。非 PHP 或不可用时为 null。
+     */
+    private Map<String, Object> phpGraphNeighborhood;
 
     public boolean hasResolvableFrames() {
         return chainFrames != null && !chainFrames.isEmpty();
@@ -85,6 +92,12 @@ public class CallChainAuditContext {
         }
         if (AuditLanguageResolver.PHP.equals(language)) {
             return "php";
+        }
+        if (AuditLanguageResolver.CSHARP.equals(language)) {
+            return "csharp";
+        }
+        if (AuditLanguageResolver.JAVASCRIPT.equals(language)) {
+            return "javascript";
         }
         return "java";
     }

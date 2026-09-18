@@ -36,6 +36,9 @@ public class PhpFactsIndex {
 
     private List<Map<String, Object>> parseErrors;
 
+    /** 原始 facts 文档（M-P3③：incremental 元数据等顶层键判断用）。 */
+    private java.util.Map<String, Object> rawFacts;
+
     public int resolvedEdgeCount() {
         return resolvedCalls == null ? 0 : resolvedCalls.size();
     }

@@ -124,11 +124,14 @@ public class PhpFindingPersistenceService {
         }
     }
 
+    private static final String MAPPER_CALLER_GRAPH_SCHEMA = "mapper-caller-graph/v1";
+    private static final int ENTRY_REACH_CAP = 8;
+
     /**
-     * Worker 原始 nodes/edges + 按 trace logicalId 投影 relationship 路径
-     * （前端/AI 提取器消费的既有 envelope 结构，PHP 帧签名 php: 前缀驱动语言判定）。
+     * Worker 原始 nodes/edges + 按 entryReach 投影 relationship / mapperCallerGraph.chains。
+     * 权威源是 entryReach.nodes，不是 evidence logicalId 序列。
      */
-    private String toFindingCallGraphJson(Map<String, Object> callGraph, UnifiedFinding finding) {
+    String toFindingCallGraphJson(Map<String, Object> callGraph, UnifiedFinding finding) {
         if (callGraph == null || callGraph.isEmpty()) {
             return null;
         }
@@ -142,18 +145,12 @@ public class PhpFindingPersistenceService {
             envelope.put("sanitizerStatus",
                     finding.getProofStatus() == FindingVerdict.SANITIZED ? "EFFECTIVE" : "INSUFFICIENT");
         }
+        if (finding != null && finding.getEntryReach() != null && !finding.getEntryReach().isEmpty()) {
+            envelope.put("entryReach", finding.getEntryReach());
+        }
 
         List<EvidenceStep> evidence = finding != null && finding.getEvidence() != null
                 ? finding.getEvidence() : Collections.<EvidenceStep>emptyList();
-        List<String> logicalIds = new ArrayList<String>();
-        for (EvidenceStep step : evidence) {
-            if (step == null || !StringUtils.hasText(step.getLogicalId())) {
-                continue;
-            }
-            if (!logicalIds.contains(step.getLogicalId())) {
-                logicalIds.add(step.getLogicalId());
-            }
-        }
         List<Map<String, Object>> nodes = graphNodes(callGraph.get("nodes"));
         Map<String, Map<String, Object>> nodeByLogicalId = new HashMap<String, Map<String, Object>>();
         for (Map<String, Object> node : nodes) {
@@ -162,46 +159,277 @@ public class PhpFindingPersistenceService {
                 nodeByLogicalId.put(logicalId, node);
             }
         }
-        StringBuilder relationship = new StringBuilder();
-        int index = 0;
-        for (String logicalId : logicalIds) {
-            Map<String, Object> source = nodeByLogicalId.get(logicalId);
-            if (source == null) {
+
+        boolean truncated = finding != null && Boolean.TRUE.equals(finding.getEntryReachTruncated());
+        List<Map<String, Object>> reaches = finding != null && finding.getEntryReach() != null
+                ? finding.getEntryReach() : Collections.<Map<String, Object>>emptyList();
+        if (reaches.size() > ENTRY_REACH_CAP) {
+            truncated = true;
+        }
+
+        List<Map<String, Object>> chains = new ArrayList<Map<String, Object>>();
+        int reachIndex = 0;
+        for (Map<String, Object> reach : reaches) {
+            if (reachIndex >= ENTRY_REACH_CAP) {
+                truncated = true;
+                break;
+            }
+            reachIndex++;
+            if (reach == null) {
                 continue;
             }
-            String key = "php" + index++;
-            if (relationship.length() > 0) {
-                relationship.append("->");
+            List<String> lids = reachNodes(reach.get("nodes"));
+            List<Map<String, Object>> phpNodes = new ArrayList<Map<String, Object>>();
+            String sinkLid = text(reach.get("sinkLogicalId"));
+            boolean entryPlaced = false;
+            for (String lid : lids) {
+                Map<String, Object> source = nodeByLogicalId.get(lid);
+                if (source == null) {
+                    continue;
+                }
+                boolean isEntry = !entryPlaced;
+                boolean isSink = StringUtils.hasText(sinkLid) && sinkLid.equals(lid);
+                phpNodes.add(projectNode(source, lid, reach, finding, evidence, isEntry, isSink));
+                entryPlaced = true;
             }
-            relationship.append(key);
-            Map<String, Object> properties = new LinkedHashMap<String, Object>(source);
-            properties.put("logicalId", logicalId);
-            properties.put("id", logicalId);
-            EvidenceStep matched = matchingEvidence(evidence, logicalId);
-            if (matched != null) {
-                if (!properties.containsKey("line") && matched.getLine() != null) {
-                    properties.put("line", String.valueOf(matched.getLine()));
-                }
-                if (!properties.containsKey("name") && StringUtils.hasText(matched.getMethodName())) {
-                    properties.put("name", matched.getMethodName());
-                }
-                if (!properties.containsKey("file") && StringUtils.hasText(matched.getFile())) {
-                    properties.put("file", matched.getFile());
-                }
+            if (phpNodes.isEmpty()) {
+                continue;
             }
+            chains.add(selfContainedChain(phpNodes));
+        }
+
+        if (!chains.isEmpty()) {
+            Map<String, Object> winner = selectWinner(chains);
+            promoteWinner(envelope, winner);
+            Map<String, Object> mapper = new LinkedHashMap<String, Object>();
+            mapper.put("schemaVersion", MAPPER_CALLER_GRAPH_SCHEMA);
+            mapper.put("pathCount", Integer.valueOf(chains.size()));
+            mapper.put("limit", Integer.valueOf(ENTRY_REACH_CAP));
+            mapper.put("truncated", Boolean.valueOf(truncated));
+            mapper.put("chains", chains);
+            envelope.put("mapperCallerGraph", mapper);
+            int relationshipNodes = relationshipLength(text(envelope.get("relationship")));
+            log.info("[PHP_SAST] callGraph projected relationshipNodes={} chains={} entryReachEmpty=false findingKey={}",
+                    relationshipNodes, chains.size(), finding != null ? finding.getFindingKey() : null);
+            return writeEnvelope(envelope);
+        }
+
+        // 分支 B：CANDIDATE 或 PROVEN 空/不可投影 entryReach → 最多单节点 sink
+        String sinkLid = sinkLogicalIdFromEvidence(evidence);
+        Map<String, Object> sinkSource = sinkLid != null ? nodeByLogicalId.get(sinkLid) : null;
+        if (sinkSource != null) {
+            Map<String, Object> properties = projectNode(
+                    sinkSource, sinkLid, null, finding, evidence, false, true);
+            envelope.put("relationship", "php0");
             Map<String, Object> nodeEnvelope = new LinkedHashMap<String, Object>();
             nodeEnvelope.put("properties", properties);
-            envelope.put(key, nodeEnvelope);
+            envelope.put("php0", nodeEnvelope);
+            log.info("[PHP_SAST] callGraph projected relationshipNodes=1 chains=0 entryReachEmpty=true sinkNode=1 findingKey={}",
+                    finding != null ? finding.getFindingKey() : null);
+            return writeEnvelope(envelope);
         }
-        if (relationship.length() > 0) {
-            envelope.put("relationship", relationship.toString());
-        }
+
+        log.info("[PHP_SAST] callGraph projected relationshipNodes=0 chains=0 entryReachEmpty=true sinkNode=0 findingKey={}",
+                finding != null ? finding.getFindingKey() : null);
+        return writeEnvelope(envelope);
+    }
+
+    private String writeEnvelope(Map<String, Object> envelope) {
         try {
             return objectMapper.writeValueAsString(envelope);
         } catch (JsonProcessingException e) {
             log.warn("[PHP_SAST] 调用图证据序列化失败: {}", e.getMessage());
             return null;
         }
+    }
+
+    private Map<String, Object> projectNode(Map<String, Object> source,
+                                            String logicalId,
+                                            Map<String, Object> reach,
+                                            UnifiedFinding finding,
+                                            List<EvidenceStep> evidence,
+                                            boolean isEntry,
+                                            boolean isSink) {
+        Map<String, Object> properties = new LinkedHashMap<String, Object>();
+        for (Map.Entry<String, Object> entry : source.entrySet()) {
+            if ("startLine".equals(entry.getKey())) {
+                continue;
+            }
+            properties.put(entry.getKey(), entry.getValue());
+        }
+        properties.put("logicalId", logicalId);
+        properties.put("id", logicalId);
+        properties.put("language", "php");
+        if (!StringUtils.hasText(text(properties.get("name")))) {
+            properties.put("name", logicalIdSuffix(logicalId));
+        }
+        if (!StringUtils.hasText(text(properties.get("className")))
+                && StringUtils.hasText(text(properties.get("file")))) {
+            properties.put("className", text(properties.get("file")));
+        }
+        String line = null;
+        if (isSink && finding != null && finding.getLine() != null) {
+            line = String.valueOf(finding.getLine());
+        } else if (source.get("startLine") != null) {
+            line = String.valueOf(source.get("startLine"));
+        } else {
+            EvidenceStep matched = matchingEvidence(evidence, logicalId);
+            if (matched != null && matched.getLine() != null) {
+                line = String.valueOf(matched.getLine());
+            }
+        }
+        if (line != null) {
+            properties.put("line", line);
+        }
+        if (isEntry && reach != null) {
+            copyIfPresent(properties, reach, "entryType");
+            copyIfPresent(properties, reach, "routeUri");
+            copyIfPresent(properties, reach, "routeHttpMethod");
+            copyIfPresent(properties, reach, "routeFramework");
+            if (reach.get("polymorphic") != null) {
+                properties.put("polymorphic", reach.get("polymorphic"));
+            }
+        }
+        return properties;
+    }
+
+    private static void copyIfPresent(Map<String, Object> target, Map<String, Object> reach, String key) {
+        Object value = reach.get(key);
+        if (value != null && StringUtils.hasText(String.valueOf(value))) {
+            target.put(key, value);
+        }
+    }
+
+    private Map<String, Object> selfContainedChain(List<Map<String, Object>> phpNodes) {
+        Map<String, Object> chain = new LinkedHashMap<String, Object>();
+        StringBuilder relationship = new StringBuilder();
+        for (int i = 0; i < phpNodes.size(); i++) {
+            String key = "php" + i;
+            if (relationship.length() > 0) {
+                relationship.append("->");
+            }
+            relationship.append(key);
+            Map<String, Object> nodeEnvelope = new LinkedHashMap<String, Object>();
+            nodeEnvelope.put("properties", phpNodes.get(i));
+            chain.put(key, nodeEnvelope);
+        }
+        Map<String, Object> ordered = new LinkedHashMap<String, Object>();
+        ordered.put("relationship", relationship.toString());
+        ordered.putAll(chain);
+        return ordered;
+    }
+
+    private Map<String, Object> selectWinner(List<Map<String, Object>> chains) {
+        Map<String, Object> winner = chains.get(0);
+        int bestLen = relationshipLength(text(winner.get("relationship")));
+        String bestKey = chainPathKey(winner);
+        for (int i = 1; i < chains.size(); i++) {
+            Map<String, Object> candidate = chains.get(i);
+            int len = relationshipLength(text(candidate.get("relationship")));
+            String key = chainPathKey(candidate);
+            if (len > bestLen || (len == bestLen && key.compareTo(bestKey) < 0)) {
+                winner = candidate;
+                bestLen = len;
+                bestKey = key;
+            }
+        }
+        return winner;
+    }
+
+    private void promoteWinner(Map<String, Object> envelope, Map<String, Object> winner) {
+        envelope.put("relationship", winner.get("relationship"));
+        for (Map.Entry<String, Object> entry : winner.entrySet()) {
+            if ("relationship".equals(entry.getKey())) {
+                continue;
+            }
+            envelope.put(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static String chainPathKey(Map<String, Object> chain) {
+        String relationship = text(chain.get("relationship"));
+        if (!StringUtils.hasText(relationship)) {
+            return "";
+        }
+        StringBuilder key = new StringBuilder();
+        for (String nodeKey : relationship.split("->")) {
+            Object nodeObj = chain.get(nodeKey.trim());
+            if (!(nodeObj instanceof Map)) {
+                continue;
+            }
+            Object propsObj = ((Map<?, ?>) nodeObj).get("properties");
+            String logicalId = nodeKey.trim();
+            if (propsObj instanceof Map) {
+                Object lid = ((Map<?, ?>) propsObj).get("logicalId");
+                if (lid == null) {
+                    lid = ((Map<?, ?>) propsObj).get("id");
+                }
+                if (lid != null) {
+                    logicalId = String.valueOf(lid);
+                }
+            }
+            if (key.length() > 0) {
+                key.append("->");
+            }
+            key.append(logicalId);
+        }
+        return key.toString();
+    }
+
+    private static int relationshipLength(String relationship) {
+        if (!StringUtils.hasText(relationship)) {
+            return 0;
+        }
+        int count = 1;
+        int from = 0;
+        while (true) {
+            int idx = relationship.indexOf("->", from);
+            if (idx < 0) {
+                break;
+            }
+            count++;
+            from = idx + 2;
+        }
+        return count;
+    }
+
+    private String sinkLogicalIdFromEvidence(List<EvidenceStep> evidence) {
+        String last = null;
+        for (EvidenceStep step : evidence) {
+            if (step == null || !StringUtils.hasText(step.getLogicalId())) {
+                continue;
+            }
+            if ("sink".equalsIgnoreCase(step.getKind())) {
+                return step.getLogicalId();
+            }
+            last = step.getLogicalId();
+        }
+        return last;
+    }
+
+    private List<String> reachNodes(Object raw) {
+        List<String> result = new ArrayList<String>();
+        if (!(raw instanceof Iterable)) {
+            return result;
+        }
+        for (Object item : (Iterable<?>) raw) {
+            if (item != null) {
+                String lid = String.valueOf(item);
+                if (StringUtils.hasText(lid)) {
+                    result.add(lid);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static String logicalIdSuffix(String logicalId) {
+        if (!StringUtils.hasText(logicalId)) {
+            return logicalId;
+        }
+        int hash = logicalId.lastIndexOf('#');
+        return hash >= 0 && hash + 1 < logicalId.length()
+                ? logicalId.substring(hash + 1) : logicalId;
     }
 
     private List<Map<String, Object>> graphNodes(Object rawNodes) {

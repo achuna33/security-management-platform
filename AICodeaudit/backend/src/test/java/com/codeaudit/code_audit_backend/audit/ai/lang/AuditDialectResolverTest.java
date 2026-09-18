@@ -43,11 +43,28 @@ class AuditDialectResolverTest {
     void jsLanguageMapsToJsLogicalDialect() {
         AuditDialect dialect = AuditDialectResolver.fromLanguage("typescript");
         assertEquals(AuditLanguageResolver.JAVASCRIPT, dialect.getLanguage());
-        // JS 尚无默认 SAST 引擎:engine 不造默认值,仅透传证据侧声明
-        assertNull(dialect.getEngine());
+        assertEquals("NODE_SAST", dialect.getEngine());
         assertEquals(AuditDialect.SIGNATURE_JS_LOGICAL_V1, dialect.getSignatureDialect());
         assertEquals("javascript", dialect.getSupplementFence());
         assertEquals("js:", dialect.getLogicalIdPrefix());
+    }
+
+    @Test
+    void csharpLanguageMapsToCsharpLogicalDialect() {
+        AuditDialect dialect = AuditDialectResolver.fromLanguage("csharp");
+        assertEquals(AuditLanguageResolver.CSHARP, dialect.getLanguage());
+        assertEquals("CSHARP_SAST", dialect.getEngine());
+        assertEquals(AuditDialect.SIGNATURE_CSHARP_LOGICAL_V1, dialect.getSignatureDialect());
+        assertEquals("csharp", dialect.getSupplementFence());
+        assertEquals("csharp:", dialect.getLogicalIdPrefix());
+    }
+
+    @Test
+    void csharpEngineInfersLanguageBeforeJavaSubstring() {
+        assertEquals(AuditLanguageResolver.CSHARP, AuditDialectResolver.languageFromEngine("CSHARP_SAST"));
+        AuditDialect dialect = AuditDialectResolver.resolve("", "CSHARP_SAST", "csharp-analysis-worker/0.1.0");
+        assertEquals(AuditLanguageResolver.CSHARP, dialect.getLanguage());
+        assertEquals(AuditDialect.SIGNATURE_CSHARP_LOGICAL_V1, dialect.getSignatureDialect());
     }
 
     @Test

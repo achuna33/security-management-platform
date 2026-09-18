@@ -37,6 +37,7 @@ import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanResultMe
 import com.codeaudit.code_audit_backend.scan.incremental.ProjectScanModeService;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
+import org.neo4j.driver.exceptions.ServiceUnavailableException;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeVersionService;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
@@ -181,7 +182,7 @@ public class ScanPipelineWorker {
                 ctx.getEngine(),
                 scanOptions,
                 callGraphRuntimeConfig.resolvedUnpackMaxDepth());
-        final ScanExecutionContext executionCtx = ctx.toBuilder()
+        ScanExecutionContext executionCtx = ctx.toBuilder()
                 .incrementalScanPlan(incrementalPlan)
                 .scanScopeSnapshot(scanScopeSnapshot)
                 .build();
@@ -209,10 +210,11 @@ public class ScanPipelineWorker {
         AnalysisResult analysisResult = null;
         List<AnalysisWarning> pipelineWarnings = new ArrayList<AnalysisWarning>();
         boolean sastResultComplete = false;
+        IncrementalScanResultMerger.MergeStats mergeStats = new IncrementalScanResultMerger.MergeStats(0, 0);
 
         if (incrementalPlan.isIdenticalReplay()) {
             reporter.update(80, resolveAnalysisStage(executionCtx), "制品与基线一致，复用扫描结果...");
-            incrementalScanResultMerger.mergeBaselineResults(
+            mergeStats = incrementalScanResultMerger.mergeBaselineResultsDetailed(
                     executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
             sastResultComplete = true;
         } else {
@@ -228,14 +230,38 @@ public class ScanPipelineWorker {
                             reporter.update(mapCallGraphProgress(parsePhasePercent), ScanStage.PARSE_CALLGRAPH, message);
                         }
                     };
-                    CallGraphParseStats incrementalStats;
+                    CallGraphParseStats incrementalStats = null;
                     try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
                             ScanResourceGovernor.Stage.CALL_GRAPH, executionCtx.getProjectId(), executionCtx.getTaskId())) {
                         incrementalStats = callGraphParseService.parseCallGraphIncremental(
                                 executionCtx.getProjectId(), artifactFilename, incrementalPlan, listener,
                                 executionCtx.getScanOptions());
+                    } catch (Exception incrementalGraphFailure) {
+                        throwIfNeo4jUnavailable(incrementalGraphFailure);
+                        pipelineWarnings.add(AnalysisWarning.builder()
+                                .code("CALL_GRAPH_INCREMENTAL_FAILED")
+                                .message("增量调用图失败，回退全量: " + incrementalGraphFailure.getMessage())
+                                .stage(ScanStage.PARSE_CALLGRAPH.name())
+                                .severity("ERROR")
+                                .count(1)
+                                .build());
+                        incrementalPlan = IncrementalScanPlan.fullScan(
+                                "增量调用图失败，回退全量: " + incrementalGraphFailure.getMessage());
+                        executionCtx = executionCtx.toBuilder()
+                                .incrementalScanPlan(incrementalPlan)
+                                .build();
+                        reporter.update(6, ScanStage.PARSE_CALLGRAPH, "增量调用图失败，回退全量重建...");
+                        try (ScanResourceGovernor.ResourcePermit ignored = scanResourceGovernor.acquire(
+                                ScanResourceGovernor.Stage.CALL_GRAPH, executionCtx.getProjectId(), executionCtx.getTaskId())) {
+                            incrementalStats = callGraphParseService.parseCallGraph(
+                                    executionCtx.getProjectId(), artifactFilename, listener,
+                                    executionCtx.getScanOptions());
+                        } catch (Exception fullGraphFailure) {
+                            throwIfNeo4jUnavailable(fullGraphFailure);
+                            throw fullGraphFailure;
+                        }
                     }
-                    reportCallGraphParseStats(executionCtx, incrementalStats, "增量");
+                    reportCallGraphParseStats(executionCtx, incrementalStats, incrementalPlan.isFullScan() ? "全量" : "增量");
                     recordCallGraphIntegrity(executionCtx, incrementalStats, pipelineWarnings);
                     recordCallGraphBaseline(executionCtx, contentSha256, incrementalStats);
                     reporter.update(45, ScanStage.PARSE_CALLGRAPH, buildCallGraphCompleteMessage(incrementalStats));
@@ -265,6 +291,9 @@ public class ScanPipelineWorker {
                         fullStats = callGraphParseService.parseCallGraph(
                                 executionCtx.getProjectId(), artifactFilename, listener,
                                 executionCtx.getScanOptions());
+                    } catch (Exception graphFailure) {
+                        throwIfNeo4jUnavailable(graphFailure);
+                        throw graphFailure;
                     }
                     reportCallGraphParseStats(executionCtx, fullStats, "全量");
                     recordCallGraphIntegrity(executionCtx, fullStats, pipelineWarnings);
@@ -310,7 +339,7 @@ public class ScanPipelineWorker {
             if (incrementalPlan.isIncremental()) {
                 reporter.update(80, analysisStage, "合并增量基线结果...");
                 long mergeStart = System.currentTimeMillis();
-                incrementalScanResultMerger.mergeBaselineResults(
+                mergeStats = incrementalScanResultMerger.mergeBaselineResultsDetailed(
                         executionCtx.getProjectId(), executionCtx.getTaskId(), incrementalPlan);
                 log.info("[ScanPipeline] 增量基线合并完成 projectId={} taskId={} elapsedMs={}",
                         executionCtx.getProjectId(), executionCtx.getTaskId(),
@@ -365,7 +394,7 @@ public class ScanPipelineWorker {
         }
 
         ScanResultSnapshot resultSnapshot = buildResultSnapshot(
-                executionCtx, incrementalPlan, componentScanResult, result);
+                executionCtx, incrementalPlan, componentScanResult, result, mergeStats.removedCount);
         if (analysisResult != null) {
             if (!pipelineWarnings.isEmpty()) {
                 mergePipelineWarnings(analysisResult, pipelineWarnings);
@@ -407,10 +436,33 @@ public class ScanPipelineWorker {
         return overwrite;
     }
 
+    static void throwIfNeo4jUnavailable(Throwable error) {
+        if (!isNeo4jUnavailable(error)) {
+            return;
+        }
+        throw new IllegalStateException("图数据库未连接（bolt://127.0.0.1:7687），请启动 Neo4j", error);
+    }
+
+    static boolean isNeo4jUnavailable(Throwable error) {
+        Throwable cursor = error;
+        while (cursor != null) {
+            if (cursor instanceof ServiceUnavailableException) {
+                return true;
+            }
+            String message = cursor.getMessage();
+            if (message != null && (message.contains("7687") || message.contains("Unable to connect"))) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
     private ScanResultSnapshot buildResultSnapshot(ScanExecutionContext ctx,
                                                    IncrementalScanPlan incrementalPlan,
                                                    ComponentScanResult componentScanResult,
-                                                   Map<Long, List<Map<String, Object>>> result) {
+                                                   Map<Long, List<Map<String, Object>>> result,
+                                                   int removedCount) {
         int engineRuleGroupCount = result != null ? result.size() : 0;
         int engineFindingCount = countCandidateVulns(result);
         long storedSastCount = ctx != null && ctx.getTaskId() != null
@@ -430,7 +482,8 @@ public class ScanPipelineWorker {
                 engineFindingCount,
                 storedSastCount,
                 storedComponentCount,
-                storedComponentVulnerabilityCount);
+                storedComponentVulnerabilityCount,
+                removedCount);
     }
 
     private void resetTaskSnapshots(ScanExecutionContext ctx) {
@@ -552,10 +605,12 @@ public class ScanPipelineWorker {
         if (ctx.isSkipCallGraph()) {
             return false;
         }
-        if (LanguageCodes.isGo(ctx.getLanguage())) {
+        if (LanguageCodes.isGo(ctx.getLanguage())
+                || LanguageCodes.isPhp(ctx.getLanguage())
+                || LanguageCodes.isJavaScript(ctx.getLanguage())) {
             return false;
         }
-        if (ctx.isCodeQlEngine() || ctx.isAiMemEngine()) {
+        if (ctx.isCodeQlEngine() || ctx.isAiMemEngine() || ctx.isPhpSastEngine()) {
             return false;
         }
         if (ctx.isJavaDeepEngine()) {
@@ -585,15 +640,20 @@ public class ScanPipelineWorker {
     }
 
     private Path resolveTaskArtifactPath(ScanExecutionContext ctx, String artifactFilename) {
-        if (ctx != null && StringUtils.hasText(ctx.getArtifactPath())) {
-            Path path = Paths.get(ctx.getArtifactPath()).normalize();
-            if (Files.exists(path) && (Files.isRegularFile(path) || Files.isDirectory(path))) {
-                return path;
-            }
-            log.warn("[ScanPipeline] 任务制品快照路径不可用，尝试按文件名回退 taskId={} path={}",
-                    ctx.getTaskId(), path);
+        Path bound = TaskArtifactBinder.resolve(
+                ctx != null ? ctx.getArtifactPath() : null,
+                artifactFilename,
+                new TaskArtifactBinder.FilenameResolver() {
+                    @Override
+                    public Path resolve(String filename) {
+                        return callGraphParseService.resolveUploadedArtifactPath(filename);
+                    }
+                });
+        if (bound == null && ctx != null && StringUtils.hasText(ctx.getArtifactPath())) {
+            log.warn("[ScanPipeline] 任务制品快照路径不可用，禁止回退到项目当前文件 taskId={} path={}",
+                    ctx.getTaskId(), ctx.getArtifactPath());
         }
-        return callGraphParseService.resolveUploadedArtifactPath(artifactFilename);
+        return bound;
     }
 
     private void assertTaskArtifactIntegrity(ScanExecutionContext ctx, Path artifactPath, String artifactFilename) {
@@ -672,6 +732,11 @@ public class ScanPipelineWorker {
                                           CallGraphParseStats stats,
                                           List<AnalysisWarning> warnings) {
         if (stats != null && stats.isComplete()) {
+            return;
+        }
+        if (stats != null && stats.getTotalFiles() <= 0 && stats.getFailedFiles() <= 0) {
+            log.info("[ScanPipeline] 无可解析 Java 调用图文件，跳过完整性告警 projectId={} taskId={} {}",
+                    ctx.getProjectId(), ctx.getTaskId(), stats.toLogLine());
             return;
         }
         Map<String, Object> details = new LinkedHashMap<String, Object>();

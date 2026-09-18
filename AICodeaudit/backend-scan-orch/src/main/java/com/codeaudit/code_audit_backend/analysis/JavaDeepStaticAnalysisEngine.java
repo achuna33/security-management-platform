@@ -55,6 +55,7 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                 "java-deep",
                 "Java高精度引擎",
                 "Java 高精度引擎",
+                "Java 深度引擎",
                 "高精度引擎"
         ));
     }
@@ -69,7 +70,7 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                 .callGraph(true)
                 .pointsTo(false)
                 .contextSensitive(false)
-                .fieldSensitive(false)
+                .fieldSensitive(true)
                 .flowSensitive(true)
                 .incremental(false)
                 .frameworkModels(false)
@@ -87,6 +88,9 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
         attachRulePack(request);
         if (workerClient.remoteAvailable()) {
             return submitRemote(request);
+        }
+        if (!workerProperties.isFallbackToCompat()) {
+            throw new IllegalStateException("JAVA_DEEP Worker 未启用或不可用，且已关闭兼容回退");
         }
         return submitCompat(request, "JAVA_DEEP Worker 未启用或不可用");
     }

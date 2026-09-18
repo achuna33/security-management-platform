@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.php.PhpFactImportService;
 import com.codeaudit.code_audit_backend.analysis.php.PhpFactsIndex;
 import com.codeaudit.code_audit_backend.analysis.php.PhpFindingBaselineService;
 import com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService;
+import com.codeaudit.code_audit_backend.analysis.php.PhpGraphCandidateService;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.audit.php.PhpProjectDetectionResult;
 import com.codeaudit.code_audit_backend.audit.php.PhpProjectDetector;
@@ -16,6 +17,7 @@ import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
 import com.codeaudit.code_audit_backend.scan.ScanStage;
 import com.codeaudit.code_audit_backend.service.SastRuleService;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.codeaudit.code_audit_backend.util.VulnerabilityTypeCatalog;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -68,6 +70,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     private final PhpCallGraphPersistenceService callGraphPersistenceService;
     private final PhpFindingPersistenceService findingPersistenceService;
     private final PhpFindingBaselineService baselineService;
+    private final PhpGraphCandidateService graphCandidateService;
     private final SastRuleService sastRuleService;
 
     /** Worker 不可用/失败时是否回落内置正则检测器（降级红线约束下降级产物不做 HIGH/hit）。 */
@@ -98,7 +101,8 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     @Override
     public AnalysisCapabilities capabilities() {
-        boolean worker = workerClient.localAvailable();
+        // PHP worker 可独立部署；能力声明必须覆盖远程 HTTP v2 形态，不能只看本地 CLI。
+        boolean worker = workerClient.localAvailable() || workerClient.remoteAvailable();
         return AnalysisCapabilities.builder()
                 .languages(new HashSet<String>(Arrays.asList(LanguageCodes.PHP)))
                 .sourceAnalysis(true)
@@ -112,7 +116,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                 .incremental(true)
                 .frameworkModels(true)
                 .evidencePath(worker)
-                .cancellation(false)
+                .cancellation(workerClient.remoteAvailable())
                 .legacyNeo4jTaint(false)
                 .externalProcess(worker)
                 .requiresSastPermit(true)
@@ -124,32 +128,36 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         validateRequest(request);
         if (workerClient.remoteAvailable()) {
             try {
-                return submitViaWorker(request);
+                return submitViaWorker(request, false);
             } catch (Exception remoteError) {
                 log.warn("[PHP_SAST] HTTP Worker 分析失败，尝试 CLI/降级 analysisRunId={} reason={}",
                         request.getAnalysisRunId(), remoteError.getMessage());
+                if (workerClient.localAvailable()) {
+                    try {
+                        return submitViaWorker(request, true);
+                    } catch (Exception cliError) {
+                        log.warn("[PHP_SAST] HTTP 失败后 CLI 仍失败 analysisRunId={} reason={}",
+                                request.getAnalysisRunId(), cliError.getMessage());
+                        if (!fallbackToDetector) {
+                            throw wrapWorkerFailure(cliError);
+                        }
+                        return submitCompat(request, "PHP HTTP+CLI Worker 执行失败: " + cliError.getMessage());
+                    }
+                }
                 if (!fallbackToDetector) {
-                    throw remoteError instanceof RuntimeException
-                            ? (RuntimeException) remoteError
-                            : new IllegalStateException(remoteError.getMessage(), remoteError);
+                    throw wrapWorkerFailure(remoteError);
                 }
                 return submitCompat(request, "PHP HTTP Worker 执行失败: " + remoteError.getMessage());
             }
         }
         if (workerClient.localAvailable()) {
             try {
-                return submitViaWorker(request);
+                return submitViaWorker(request, false);
             } catch (Exception workerError) {
                 log.warn("[PHP_SAST] Worker 分析失败，准备降级 analysisRunId={} reason={}",
                         request.getAnalysisRunId(), workerError.getMessage());
                 if (!fallbackToDetector) {
-                    if (workerError instanceof IOException) {
-                        throw (IOException) workerError;
-                    }
-                    if (workerError instanceof RuntimeException) {
-                        throw (RuntimeException) workerError;
-                    }
-                    throw new IOException("PHP Worker 分析失败: " + workerError.getMessage(), workerError);
+                    throw wrapWorkerFailure(workerError);
                 }
                 return submitCompat(request, "PHP Worker 执行失败: " + workerError.getMessage());
             }
@@ -162,12 +170,14 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     // ---------------------------------------------------------------- Worker 主链路
 
-    private AnalysisHandle submitViaWorker(AnalysisRequest request) throws IOException {
+    private AnalysisHandle submitViaWorker(AnalysisRequest request, boolean httpFailedFallbackToCli)
+            throws IOException {
         long start = System.currentTimeMillis();
         analysisRunService.start(request, engineCode());
         try {
             ScanExecutionContext ctx = request.getScanExecutionContext();
             Path artifactPath = resolveArtifactPath(request, ctx);
+            log.debug("[PHP_SAST] artifactKind={} path={}", artifactKind(artifactPath), artifactPath);
             PhpProjectDetectionResult detection = phpProjectDetector.detect(artifactPath);
             ScanProgressReporter reporter = ctx != null ? ctx.getProgressReporter() : null;
             if (reporter != null) {
@@ -179,13 +189,29 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                         ctx != null ? ctx.getTaskId() : null, artifactPath);
             }
 
+            // M-G3：已有 PHP 图先给出结构候选，Worker 只负责值流验证。
+            // 首次扫描图尚不存在时返回空集合，Worker 保持完整扫描，不牺牲召回率。
+            List<String> candidateSinkMethods = graphCandidateService
+                    .collectCandidateSinkMethods(ctx != null ? ctx.getProjectId() : null);
+            request.setCandidateSinkMethods(candidateSinkMethods);
+            // M-R3：候选规模启发式（候选越少可略加深）：≤10 个候选深度 14，其余 12；
+            // 无候选不设置（保持默认 8）。Worker 侧 ABSOLUTE 帽再闸（现 14）。
+            if (candidateSinkMethods != null && !candidateSinkMethods.isEmpty()
+                    && request.getMaxCallDepth() == null) {
+                request.setMaxCallDepth(Integer.valueOf(
+                        resolveRequestedMaxCallDepth(candidateSinkMethods.size())));
+            }
+
+            // M-R2c：httpFailedFallbackToCli=true 时禁止再打 HTTP，强制 CLI。
             Map<String, Object> facts;
-            if (workerClient.remoteAvailable()) {
-                // worker-v1 HTTP 主链路：analysis-runs 提交/轮询 + facts envelope
-                facts = workerClient.analyzeRemote(request);
-            } else {
+            boolean useCli = httpFailedFallbackToCli || !workerClient.remoteAvailable();
+            if (useCli) {
                 facts = workerClient.analyze(artifactPath,
-                        detection.getFramework() != null ? detection.getFramework().name() : null);
+                        detection.getFramework() != null ? detection.getFramework().name() : null,
+                        request.getChangedFiles(), candidateSinkMethods,
+                        request.getMaxCallDepth());
+            } else {
+                facts = workerClient.analyzeRemote(request);
             }
             PhpFactsIndex index = factImportService.importFacts(facts);
             if (reporter != null) {
@@ -196,10 +222,18 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                                 + " parseErrors=" + index.parseErrorCount());
             }
 
+            // M-G4：增量 facts 只包含受影响闭包，执行精准文件替换；不再跳过图写入。
+            boolean incrementalFacts = index.getRawFacts().get("incremental") != null;
             Map<String, Object> callGraph = callGraphPersistenceService.buildGraph(index);
             if (persistCallGraph && ctx != null && ctx.getProjectId() != null) {
                 // §10 失败策略：Neo4j 写入失败 → 不生成 PHP 漏洞，任务失败
-                callGraphPersistenceService.persist(ctx.getProjectId(), request.getAnalysisRunId(), callGraph);
+                if (incrementalFacts) {
+                    callGraphPersistenceService.persistIncremental(
+                            ctx.getProjectId(), request.getAnalysisRunId(), callGraph, index.getRawFacts());
+                } else {
+                    callGraphPersistenceService.persist(
+                            ctx.getProjectId(), request.getAnalysisRunId(), callGraph, index.getRawFacts());
+                }
             }
 
             List<UnifiedFinding> findings = mapWorkerFindings(index);
@@ -237,6 +271,15 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                         .message("命中误报基线（suppress）过滤 count="
                                 + baselineFiltered.getSuppressedCount())
                         .stage("BASELINE_FILTER")
+                        .severity("INFO")
+                        .build());
+            }
+            if (httpFailedFallbackToCli) {
+                result.setDegradedReason("http_to_cli");
+                warnings.add(AnalysisWarning.builder()
+                        .code("PHP_HTTP_TO_CLI")
+                        .message("degraded=http_to_cli：HTTP Worker 失败后改走 CLI 完成分析")
+                        .stage("WORKER_ROUTE")
                         .severity("INFO")
                         .build());
             }
@@ -419,7 +462,8 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                 }
             }
             String file = defaultText(text(row.get("file")), "");
-            String type = defaultText(text(row.get("type")), "UNKNOWN");
+            // 以 Java SimpleAuditEngine 字典为基准归一 type，避免 WEAK_CRYPTO 等别名流入台账
+            String type = VulnerabilityTypeCatalog.canonicalize(text(row.get("type")));
             String logicalId = text(row.get("logicalId"));
             UnifiedFinding finding = UnifiedFinding.builder()
                     .ruleCode(text(row.get("ruleCode")))
@@ -431,10 +475,12 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                     .line(integer(row.get("line")))
                     .methodName(defaultText(text(row.get("methodName")),
                             logicalIdSuffix(logicalId)))
-                    .title(type + "@" + file)
+                    .title(VulnerabilityTypeCatalog.displayName(type) + "@" + file)
                     .description(text(row.get("message")))
                     .recommendation(text(row.get("fix")))
                     .sanitizers(stringList(row.get("sanitizers")))
+                    .entryReach(mapList(row.get("entryReach")))
+                    .entryReachTruncated(booleanValue(row.get("entryReachTruncated")))
                     .evidence(evidence)
                     .build();
             result.add(finding);
@@ -560,14 +606,15 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             if (dto == null) {
                 continue;
             }
+            String type = VulnerabilityTypeCatalog.canonicalize(dto.getType());
             result.add(UnifiedFinding.builder()
-                    .ruleCode(dto.getType())
-                    .type(dto.getType())
+                    .ruleCode(StringUtils.hasText(dto.getSlink()) ? dto.getSlink() : type)
+                    .type(type)
                     .severity(dto.getSeverity())
                     .file(dto.getFile())
                     .line(parseLine(dto.getLine()))
                     .methodName(dto.getMethodName())
-                    .title(dto.getType())
+                    .title(VulnerabilityTypeCatalog.displayName(type))
                     .description(dto.getDescription())
                     .recommendation(dto.getRecommendation())
                     .proofStatus(FindingVerdict.INCONCLUSIVE)
@@ -604,10 +651,31 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     @Override
     public void cancel(String analysisRunId) {
+        if (workerClient.remoteAvailable()) {
+            workerClient.cancel(analysisRunId);
+        }
         completedResults.remove(analysisRunId);
     }
 
     // ---------------------------------------------------------------- 内部工具
+
+    private static String artifactKind(Path artifactPath) {
+        if (artifactPath == null) {
+            return "unknown";
+        }
+        if (Files.isDirectory(artifactPath)) {
+            return "dir";
+        }
+        Path namePath = artifactPath.getFileName();
+        String name = namePath != null ? namePath.toString().toLowerCase(Locale.ROOT) : "";
+        if (name.endsWith(".phar")) {
+            return "phar";
+        }
+        if (name.endsWith(".zip")) {
+            return "zip";
+        }
+        return "file";
+    }
 
     private Path resolveArtifactPath(AnalysisRequest request, ScanExecutionContext ctx) {
         String path = request != null ? request.getArtifactPath() : null;
@@ -730,6 +798,16 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         return null;
     }
 
+    private static Boolean booleanValue(Object value) {
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        if (value instanceof String && StringUtils.hasText((String) value)) {
+            return Boolean.valueOf("true".equalsIgnoreCase(((String) value).trim()));
+        }
+        return null;
+    }
+
     private static Double doubleValue(Object value, double fallback) {
         if (value instanceof Number) {
             return Double.valueOf(((Number) value).doubleValue());
@@ -739,6 +817,13 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     private static Exception asException(Throwable error) {
         return error instanceof Exception ? (Exception) error : new RuntimeException(error);
+    }
+
+    private static IOException wrapWorkerFailure(Exception error) {
+        if (error instanceof IOException) {
+            return (IOException) error;
+        }
+        return new IOException(error.getMessage(), error);
     }
 
     private static String text(Object value) {
@@ -761,5 +846,30 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     private static String defaultText(String value, String fallback) {
         return StringUtils.hasText(value) ? value : fallback;
+    }
+
+    private static List<Map<String, Object>> mapList(Object value) {
+        if (!(value instanceof Iterable)) {
+            return null;
+        }
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        for (Object item : (Iterable<?>) value) {
+            if (item instanceof Map) {
+                Map<String, Object> row = new LinkedHashMap<String, Object>();
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) item).entrySet()) {
+                    row.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                result.add(row);
+            }
+        }
+        return result.isEmpty() ? null : result;
+    }
+
+    /** M-R3 候选规模启发式：候选越少可略加深（≤10 → 14，其余 → 12）；与 Worker ABSOLUTE 帽（14）对齐。 */
+    static int resolveRequestedMaxCallDepth(int candidateCount) {
+        if (candidateCount <= 0) {
+            return 0;
+        }
+        return candidateCount <= 10 ? 14 : 12;
     }
 }

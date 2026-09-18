@@ -141,6 +141,7 @@ public class LocalCodeQlRunner extends AbstractCodeQlRunner {
                         + stage + ". Output:\n" + output);
             }
         } catch (InterruptedException e) {
+            p.destroyForcibly();
             Thread.currentThread().interrupt();
             throw new IOException("RUNNER_EXEC_FAILED: local codeql interrupted at stage " + stage, e);
         }

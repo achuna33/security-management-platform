@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.scan;
 
+import com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelGraphWriter;
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
 import com.codeaudit.code_audit_backend.config.CallGraphSettingsDefaults;
 import com.codeaudit.code_audit_backend.config.InterfaceImplementationBridgeProperties;
@@ -95,6 +96,9 @@ public class CallGraphParseService {
     private final ScanStageExecutorService scanStageExecutorService;
     private final CallGraphBuildStateService callGraphBuildStateService;
     private final InterfaceImplementationBridgeProperties interfaceImplementationBridgeProperties;
+
+    @Autowired(required = false)
+    private FrameworkModelGraphWriter frameworkModelGraphWriter;
 
     @Autowired
     public CallGraphParseService(MethodCallGraphService methodCallGraphService,
@@ -465,6 +469,7 @@ public class CallGraphParseService {
             try {
                 CallGraphParseStats stats = dispatchArtifactSplit(split, projectId, listener, graphBuildId);
                 markGraphBuildFinished(projectId, graphBuildId, stats);
+                persistFrameworkModelEdges(projectId);
                 emitQualityWarningIfNeeded(projectId, stats);
                 return stats;
             } catch (Exception e) {
@@ -481,6 +486,7 @@ public class CallGraphParseService {
                 CallGraphParseStats stats = parseArtifactStreaming(
                         artifactPath.toFile(), blackList, unpackDepth, projectId, listener, graphBuildId, language);
                 markGraphBuildFinished(projectId, graphBuildId, stats);
+                persistFrameworkModelEdges(projectId);
                 emitQualityWarningIfNeeded(projectId, stats);
                 return stats;
             } catch (Exception e) {
@@ -503,6 +509,17 @@ public class CallGraphParseService {
     private void markGraphBuildFinished(Long projectId, String graphBuildId, CallGraphParseStats stats) {
         if (callGraphBuildStateService != null) {
             callGraphBuildStateService.markFinished(projectId, graphBuildId, stats);
+        }
+    }
+
+    private void persistFrameworkModelEdges(Long projectId) {
+        if (frameworkModelGraphWriter == null || projectId == null) {
+            return;
+        }
+        try {
+            frameworkModelGraphWriter.persist(projectId);
+        } catch (Exception e) {
+            log.warn("框架模型合成边写入跳过 projectId={} reason={}", projectId, e.getMessage());
         }
     }
 
@@ -653,6 +670,9 @@ public class CallGraphParseService {
         CallGraphParseStats merged = CallGraphParseStats.merge(javaStats, classStats,
                 "混编（java+class）", algorithm.name() + "+ASM",
                 accumulator.getNodeCount(), accumulator.getRelationshipCount());
+        if (skipEmptyJavaCallGraphWrite(merged, projectId, graphBuildId, null)) {
+            return merged;
+        }
         assertFullBuildParseSucceeded(graphBuildId, projectId, merged);
         persistAccumulator(projectId, listener, accumulator, graphBuildId, sharedGlobalIndex);
 
@@ -1031,6 +1051,9 @@ public class CallGraphParseService {
                 accumulator.getNodeCount(), accumulator.getRelationshipCount(),
                 failedEntries, java.util.Collections.emptyList());
 
+        if (skipEmptyJavaCallGraphWrite(stats, projectId, graphBuildId, projectLanguage)) {
+            return stats;
+        }
         assertFullBuildParseSucceeded(graphBuildId, projectId, stats);
         persistAccumulator(projectId, listener, accumulator, graphBuildId, sharedGlobalIndex);
         return stats;
@@ -1138,6 +1161,9 @@ public class CallGraphParseService {
                 graphAlgoName,
                 accumulator,
                 progressScope);
+        if (skipEmptyJavaCallGraphWrite(stats, projectId, graphBuildId, null)) {
+            return stats;
+        }
         assertFullBuildParseSucceeded(graphBuildId, projectId, stats);
         persistAccumulator(projectId, listener, accumulator, graphBuildId, globalDeclarationIndex);
         return new CallGraphParseStats(
@@ -1360,6 +1386,23 @@ public class CallGraphParseService {
                     projectId,
                     "全量调用图解析不完整，保留现有调用图: " + stats.toLogLine());
         }
+    }
+
+    /**
+     * PHP/Go/JS 等非 Java 制品没有 .java/.class 时，streaming 计数全为 0。
+     * 这不是解析失败：不得覆盖已有图，也不得中断后续语言引擎自建调用图。
+     */
+    static boolean skipEmptyJavaCallGraphWrite(CallGraphParseStats stats,
+                                               Long projectId,
+                                               String graphBuildId,
+                                               String projectLanguage) {
+        if (stats == null || stats.getTotalFiles() > 0 || stats.getFailedFiles() > 0) {
+            return false;
+        }
+        log.info("[CallGraph] 制品无可解析 .java/.class，跳过 Java 调用图写入（保留现有调用图）"
+                        + " projectId={} language={} graphBuildId={} {}",
+                projectId, projectLanguage, graphBuildId, stats.toLogLine());
+        return true;
     }
 
     private static void logArtifactInventory(Long projectId, Map<String, byte[]> fileBytesMap) {

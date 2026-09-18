@@ -29,7 +29,7 @@ class TaintSanitizerCrossHopTest {
     void setUp() {
         com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService mockNeo4j =
                 Mockito.mock(com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService.class);
-        cpgFlowService = new CPGFlowService(mockNeo4j);
+        cpgFlowService = new CPGFlowService(mockNeo4j, com.codeaudit.code_audit_backend.analysis.framework.JavaFrameworkModelPackService.disabled());
         parser = new DefaultCodeParser();
     }
 

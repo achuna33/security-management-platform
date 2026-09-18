@@ -106,6 +106,18 @@ class WorkerContractConformanceTest {
     }
 
     @Test
+    void optionalFactsEnvelopeDoesNotChangeGoResultGolden() throws Exception {
+        Path withFacts = FIXTURE_DIR.resolve("analysis-result.with-facts.json");
+        assertTrue(Files.isRegularFile(withFacts), "optional facts fixture missing");
+        JsonNode node = MAPPER.readTree(Files.readAllBytes(withFacts));
+        assertTrue(node.has("facts"), "with-facts fixture must carry facts");
+        assertEquals("NODE_SAST", node.path("engine").asText());
+        String goJson = MAPPER.writeValueAsString(buildFullResult());
+        JsonNode goNode = MAPPER.readTree(goJson);
+        assertTrue(!goNode.has("facts"), "Go AnalysisResult DTO must omit facts so existing goldens stay green");
+    }
+
+    @Test
     void analysisHandleMatchesGoldenFixture() throws Exception {
         golden("analysis-handle.json", AnalysisHandle.of(
                 "42:GO_DEEP:main", "GO_DEEP", AnalysisState.QUEUED,

@@ -1,10 +1,12 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.engine.EngineRegistryService;
 import com.codeaudit.code_audit_backend.service.ConnectionStatusService;
 import com.sun.management.OperatingSystemMXBean;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.management.ManagementFactory;
@@ -12,6 +14,7 @@ import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.management.ThreadMXBean;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -19,9 +22,24 @@ import java.util.Map;
 public class SystemMonitorController {
 
     private final ConnectionStatusService connectionStatusService;
+    private final EngineRegistryService engineRegistryService;
 
-    public SystemMonitorController(ConnectionStatusService connectionStatusService) {
+    public SystemMonitorController(ConnectionStatusService connectionStatusService,
+                                   EngineRegistryService engineRegistryService) {
         this.connectionStatusService = connectionStatusService;
+        this.engineRegistryService = engineRegistryService;
+    }
+
+    @GetMapping("/engines")
+    public ResponseEntity<Map<String, Object>> getEngines() {
+        return ResponseEntity.ok(engineRegistryService.queryEngines());
+    }
+
+    @GetMapping("/engines/events")
+    public ResponseEntity<List<Map<String, Object>>> getEngineEvents(
+            @RequestParam(value = "engineCode", required = false) String engineCode,
+            @RequestParam(value = "limit", required = false, defaultValue = "50") int limit) {
+        return ResponseEntity.ok(engineRegistryService.queryEvents(engineCode, limit));
     }
 
     @GetMapping("/connection-status")

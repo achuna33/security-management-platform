@@ -28,6 +28,7 @@ public class ScanResultSnapshot {
     boolean componentScanEnabled;
     String reason;
     String scopeFingerprint;
+    int removedCount;
 
     public static ScanResultSnapshot from(ScanExecutionContext ctx,
                                           IncrementalScanPlan plan,
@@ -37,6 +38,19 @@ public class ScanResultSnapshot {
                                           long storedSastCount,
                                           long storedComponentCount,
                                           long storedComponentVulnerabilityCount) {
+        return from(ctx, plan, componentScanResult, engineRuleGroupCount, engineFindingCount,
+                storedSastCount, storedComponentCount, storedComponentVulnerabilityCount, 0);
+    }
+
+    public static ScanResultSnapshot from(ScanExecutionContext ctx,
+                                          IncrementalScanPlan plan,
+                                          ComponentScanResult componentScanResult,
+                                          int engineRuleGroupCount,
+                                          int engineFindingCount,
+                                          long storedSastCount,
+                                          long storedComponentCount,
+                                          long storedComponentVulnerabilityCount,
+                                          int removedCount) {
         return ScanResultSnapshot.builder()
                 .taskId(ctx != null ? ctx.getTaskId() : null)
                 .projectId(ctx != null ? ctx.getProjectId() : null)
@@ -53,6 +67,7 @@ public class ScanResultSnapshot {
                 .componentScanEnabled(componentScanResult != null)
                 .reason(plan != null ? plan.getReason() : null)
                 .scopeFingerprint(resolveScopeFingerprint(ctx))
+                .removedCount(removedCount)
                 .build();
     }
 
@@ -61,6 +76,7 @@ public class ScanResultSnapshot {
         summary.put("taskId", taskId);
         summary.put("projectId", projectId);
         summary.put("effectiveMode", effectiveMode);
+        summary.put("fallbackReason", "FULL".equals(effectiveMode) ? reason : null);
         summary.put("baselineTaskId", baselineTaskId);
         summary.put("identicalReplay", identicalReplay);
         summary.put("incremental", incremental);
@@ -74,6 +90,7 @@ public class ScanResultSnapshot {
         summary.put("componentScanEnabled", componentScanEnabled);
         summary.put("reason", reason);
         summary.put("scopeFingerprint", scopeFingerprint);
+        summary.put("removedCount", Integer.valueOf(removedCount));
         return summary;
     }
 

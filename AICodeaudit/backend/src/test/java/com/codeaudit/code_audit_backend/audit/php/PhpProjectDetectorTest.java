@@ -66,6 +66,20 @@ class PhpProjectDetectorTest {
         assertEquals(PhpFrameworkProfile.NONE, result.getFramework());
     }
 
+    @Test
+    void detectsCodeIgniterDirectoryProject() throws IOException {
+        Files.createDirectories(tempDir.resolve("system/CodeIgniter"));
+        Files.write(tempDir.resolve("composer.json"),
+                "{\"require\":{\"codeigniter4/framework\":\"^4.5\"}}".getBytes(StandardCharsets.UTF_8));
+        Files.write(tempDir.resolve("spark"), "#!/usr/bin/env php".getBytes(StandardCharsets.UTF_8));
+        Files.write(tempDir.resolve("app.php"), "<?php".getBytes(StandardCharsets.UTF_8));
+
+        PhpProjectDetectionResult result = detector.detect(tempDir);
+
+        assertTrue(result.isPhpProject());
+        assertEquals(PhpFrameworkProfile.CODEIGNITER, result.getFramework());
+    }
+
     private void addZipEntry(ZipOutputStream zos, String name, String content) throws IOException {
         zos.putNextEntry(new ZipEntry(name));
         zos.write(content.getBytes(StandardCharsets.UTF_8));

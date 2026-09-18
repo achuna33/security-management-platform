@@ -1,0 +1,96 @@
+package com.codeaudit.code_audit_backend.audit.ai.nativeagent;
+
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser;
+import com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext;
+import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+/**
+ * 审计内循环上下文（FULL_ONCE / SEGMENTED 点名）。补码签名集合与 Orchestrator 共享，避免双补码。
+ */
+public final class NativeAgentAuditContext {
+
+    public interface ChunkResolver {
+        String resolve(AiAuditAnswerParser.ParsedAiAnswer parsed, Set<String> supplementedSignatures);
+    }
+
+    private Long projectId;
+    private Long defectId;
+    private CallChainAuditContext callChain;
+    private ProjectArchiveSession archiveSession;
+    private final Set<String> supplementedSignatures = new LinkedHashSet<String>();
+    private int maxInnerRounds = 2;
+    private int maxCharsPerRound = 24000;
+    private ChunkResolver chunkResolver;
+    private boolean innerSupplementEnabled;
+
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    public void setProjectId(Long projectId) {
+        this.projectId = projectId;
+    }
+
+    public Long getDefectId() {
+        return defectId;
+    }
+
+    public void setDefectId(Long defectId) {
+        this.defectId = defectId;
+    }
+
+    public CallChainAuditContext getCallChain() {
+        return callChain;
+    }
+
+    public void setCallChain(CallChainAuditContext callChain) {
+        this.callChain = callChain;
+    }
+
+    public ProjectArchiveSession getArchiveSession() {
+        return archiveSession;
+    }
+
+    public void setArchiveSession(ProjectArchiveSession archiveSession) {
+        this.archiveSession = archiveSession;
+    }
+
+    public Set<String> getSupplementedSignatures() {
+        return supplementedSignatures;
+    }
+
+    public int getMaxInnerRounds() {
+        return maxInnerRounds;
+    }
+
+    public void setMaxInnerRounds(int maxInnerRounds) {
+        this.maxInnerRounds = Math.max(0, maxInnerRounds);
+    }
+
+    public int getMaxCharsPerRound() {
+        return maxCharsPerRound;
+    }
+
+    public void setMaxCharsPerRound(int maxCharsPerRound) {
+        this.maxCharsPerRound = maxCharsPerRound;
+    }
+
+    public ChunkResolver getChunkResolver() {
+        return chunkResolver;
+    }
+
+    public void setChunkResolver(ChunkResolver chunkResolver) {
+        this.chunkResolver = chunkResolver;
+    }
+
+    public boolean isInnerSupplementEnabled() {
+        return innerSupplementEnabled;
+    }
+
+    public void setInnerSupplementEnabled(boolean innerSupplementEnabled) {
+        this.innerSupplementEnabled = innerSupplementEnabled;
+    }
+}

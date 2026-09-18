@@ -204,9 +204,10 @@ class IncrementalScanResultMergerTest {
         when(fingerprintService.sastFingerprint(7L, kept)).thenReturn("keep");
         when(batchWriter.insertSast(any())).thenReturn(1);
 
-        int copied = merger.mergeBaselineResults(7L, 20L, plan);
+        IncrementalScanResultMerger.MergeStats stats = merger.mergeBaselineResultsDetailed(7L, 20L, plan);
 
-        assertEquals(1, copied);
+        assertEquals(1, stats.copied);
+        assertEquals(1, stats.removedCount);
         ArgumentCaptor<List<Vulnerability>> sastCaptor = listCaptor();
         verify(batchWriter).insertSast(sastCaptor.capture());
         assertEquals(1, sastCaptor.getValue().size());

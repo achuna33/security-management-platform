@@ -9,6 +9,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SourceClassifierTest {
 
@@ -40,6 +42,16 @@ class SourceClassifierTest {
         assertEquals(SourceClassifier.SourceKind.SCHEDULED, SourceClassifier.classify(
                 null, Collections.<CodeParser.ParameterInfo>emptyList(),
                 "@Scheduled(cron=\"0 0 * * * ?\")\npublic void nightly() {}", true));
+        assertEquals(SourceClassifier.SourceKind.DESERIALIZATION, SourceClassifier.classify(
+                null, Collections.singletonList(param("input", "java.io.InputStream")),
+                "void load(java.io.InputStream input) { new java.io.ObjectInputStream(input); }", false));
+        assertEquals(SourceClassifier.SourceKind.MQ, SourceClassifier.classify(
+                null, Collections.singletonList(param("msg", "String")),
+                "@org.springframework.kafka.annotation.KafkaListener(topics=\"t\") void onMessage(String msg) {}",
+                false));
+        assertTrue(SourceClassifier.isIdentifiedUntrustedEntry(SourceClassifier.SourceKind.MQ));
+        assertTrue(SourceClassifier.isIdentifiedUntrustedEntry(SourceClassifier.SourceKind.DESERIALIZATION));
+        assertFalse(SourceClassifier.isIdentifiedUntrustedEntry(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS));
     }
 
     @Test
@@ -57,5 +69,32 @@ class SourceClassifierTest {
         p.setName(name);
         p.setType(type);
         return p;
+    }
+
+    @Test
+    void frameworkPackEntriesDriveClassificationWithBuiltinFallback() {
+        com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry mq =
+                new com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry();
+        mq.setKind("source");
+        mq.setSourceKind("MQ");
+        mq.setMarkers(java.util.Arrays.asList("@ServiceActivator"));
+        // 包内新框架标记（内置数组没有 @ServiceActivator）→ 包命中生效
+        assertEquals(SourceClassifier.SourceKind.MQ, SourceClassifier.classify(
+                null, Collections.singletonList(param("msg", "String")),
+                "@ServiceActivator(inputChannel = \"ch\")\nclass A {}",
+                true,
+                java.util.Collections.singletonList(mq)));
+        // 包为空时同一份代码回落内置标记 → 内置无此标记，不识别（保持既有行为），走全参回退
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("msg", "String")),
+                "@ServiceActivator(inputChannel = \"ch\")\nclass A {}",
+                true,
+                java.util.Collections.<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry>emptyList()));
+        // 包与内置同标记（@KafkaListener）→ 同一判定，证明超集一致性
+        assertEquals(SourceClassifier.SourceKind.MQ, SourceClassifier.classify(
+                null, Collections.singletonList(param("msg", "String")),
+                "@KafkaListener(topics=\"t\")\npublic void onMessage(String msg) {}",
+                true,
+                java.util.Collections.singletonList(mq)));
     }
 }

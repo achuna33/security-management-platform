@@ -50,6 +50,6 @@ public class AiModelSettingsDTO {
     /** 嵌入模型 Provider */
     private String embeddingProvider;
 
-    /** Dify 连接与 Console 账号是否就绪 */
+    /** 自建 Agent 直连是否就绪（endpoint + API Key + 审计模型名） */
     private boolean configured;
 }

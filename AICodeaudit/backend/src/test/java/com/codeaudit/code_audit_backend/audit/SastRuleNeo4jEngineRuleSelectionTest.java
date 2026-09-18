@@ -182,7 +182,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
 
         assertEquals(AnalysisCompleteness.PARTIAL, result.getCompleteness());
         assertEquals(1, result.getTruncatedResultCount());
-        assertEquals("SAST_QUERY_TRUNCATED", result.getWarnings().get(0).getCode());
+        assertEquals("TAINT_QUERY_TRUNCATED", result.getWarnings().get(0).getCode());
         assertEquals(100, result.getWarnings().get(0).getDetails().get("limit"));
     }
 

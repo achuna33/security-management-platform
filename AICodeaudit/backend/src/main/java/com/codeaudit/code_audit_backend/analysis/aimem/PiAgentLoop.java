@@ -8,7 +8,7 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
 import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
 import com.codeaudit.code_audit_backend.scan.ScanStage;
-import com.codeaudit.code_audit_backend.utils.DifyStreamClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmErrorClassifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 
@@ -145,7 +145,7 @@ final class PiAgentLoop {
     }
 
     static String readableModelError(String raw) {
-        String human = DifyStreamClient.humanizeModelError(raw);
+        String human = LlmErrorClassifier.humanize(raw);
         if (!StringUtils.hasText(human)) {
             human = raw;
         }
