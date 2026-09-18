@@ -158,7 +158,9 @@ final class HttpServerContractTest extends TestCase
     {
         $port = 18100 + random_int(0, 400);
         $routerScript = dirname(__DIR__) . '/bin/php-server';
-        $cmd = sprintf('%s -S 127.0.0.1:%d %s 2>/dev/null',
+        // exec 前缀：无重定向时 proc_open 仍经 sh -c，proc_terminate 只能杀到 shell，
+        // php -S 孙进程会变孤儿泄漏（持管道写端 + 占端口跨日累积）。exec 让 shell 自替换为 php。
+        $cmd = sprintf('exec %s -S 127.0.0.1:%d %s 2>/dev/null',
             escapeshellarg(PHP_BINARY), $port, escapeshellarg($routerScript));
         $proc = proc_open($cmd, [
             0 => ['pipe', 'r'],
