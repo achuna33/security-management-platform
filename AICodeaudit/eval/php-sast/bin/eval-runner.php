@@ -21,6 +21,28 @@ const VERDICT_RANK = ['SANITIZED' => 1, 'PROVEN' => 2];
 $datasetsDir = $argv[1] ?? null;
 $reportsDir = $argv[2] ?? null;
 $strict = in_array('--strict', $argv, true);
+// 三期 M-Q0：--rule <ruleCode> 单规则黄金回归模式（只跑该规则的黄金样例，详见 tests/golden-rules.json）
+$ruleOnly = null;
+foreach ($argv as $i => $a) {
+    if ($a === '--rule' && isset($argv[$i + 1])) {
+        $ruleOnly = $argv[$i + 1];
+        break;
+    }
+}
+if ($ruleOnly !== null && is_file(__DIR__ . '/../../php-analysis-worker/tests/golden-rules.json')) {
+    $manifest = json_decode((string) file_get_contents(__DIR__ . '/../../php-analysis-worker/tests/golden-rules.json'), true);
+    $spec = $manifest['rules'][$ruleOnly] ?? null;
+    if ($spec === null) {
+        fwrite(STDERR, "unknown rule: {$ruleOnly}\n");
+        exit(2);
+    }
+    $fixture = dirname(__DIR__, 2) . '/php-analysis-worker/tests/fixtures/' . $spec['fixture'];
+    $facts = (new AICodeaudit\PhpAnalysisWorker\AnalysisPipeline())->run($fixture, 'auto');
+    $hits = array_values(array_filter($facts['findings'] ?? [], fn($f) => ($f['file'] ?? '') === $spec['file']
+        && ($f['ruleCode'] ?? '') === $ruleOnly && ($f['verdict'] ?? '') === $spec['expectVerdict']));
+    printf("GOLDEN %s: %s (%d hit)\n", $ruleOnly, $hits !== [] ? 'PASS' : 'FAIL', count($hits));
+    exit($hits !== [] ? 0 : 1);
+}
 if (!is_string($datasetsDir) || !is_string($reportsDir) || !is_dir($datasetsDir)) {
     fwrite(STDERR, "usage: eval-runner.php <datasetsDir> <reportsDir> [--strict]\n");
     exit(2);
