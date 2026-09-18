@@ -2289,6 +2289,8 @@ security-agent-testbed/
 - 沙箱接口；**已完成制品只读卷、允许根目录白名单、制品 SHA-256 校验、源码读取总量限制、任务临时目录内部化与清理**
 - 本地 Harness；**已完成 `HarnessExecutionService`、模板级超时、取消、`harness-result.json` 快照、静态属性 Harness、无 Shell 进程 Harness、可执行文件白名单、环境变量清空和输出截断**
 - JWT、签名、Mask、Crypto 首批 V1 模板；**已完成静态 V1 复核、`JWT_ALGORITHM_MUTATION` 静态属性 Harness、`MASKING_PROPERTY_TEST` 静态属性 Harness，并已为可独立编译的 Java Token 解码、Mask 方法和固定 IV 加密方法接入 JVM 动态复现；JWT 首批覆盖 Auth0 JWT 与 JJWT parseClaimsJwt 路径**
+- Token 过期时间与签名重放窗口；**已完成 `TOKEN_EXPIRED_ACCEPTED_REPRODUCED`（声明存在性检查但无过期时间校验时的翻转复现：`JWT_EXPIRED_CLAIM_DYNAMIC`）、`TOKEN_NOT_BEFORE_ACCEPTED_REPRODUCED`（exp 校验存在但 nbf 未校验：合法 exp + 未来 nbf 变异）与 `SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED`（带时间戳参数验签方法接受过期时间戳签名：`SIGNATURE_REPLAY_WINDOW_DYNAMIC`）E4 动态 Harness；exp/nbf 守门按维度拆分，重放窗口边界与 nonce 一次性变体待继续**
+- JWT 库适配；**Auth0 java-jwt、JJWT、nimbus-jose-jwt（SignedJWT/PlainJWT/JWSObject）三类 stub 已支持动态 Harness，claim stub 支持数字 exp/nbf；analyzer `JWT_DECODE` 信号已覆盖 nimbus parse 且同窗口出现显式 verify/JWSVerifier 时排除候选**
 - 结果回传和证据存储；**已完成主平台同步/异步 worker client、超时轮询配置、远端不支持时本地静态回落**
 
 验收：
@@ -2390,7 +2392,7 @@ security-agent-testbed/
 | Verify Worker | P1 | Worker 鉴权、沙箱运行环境 | 已完成骨架、只读模板、异步任务、资源边界、静态属性 Harness 和无 Shell 进程 Harness |
 | JWT / 签名 V1 模板 | P1 | Verify Worker | 已完成 `TOKEN_SIGNATURE_VERIFICATION_BYPASS`、`TOKEN_UNSIGNED_ALGORITHM_ALLOWED`、`TOKEN_CLAIM_VALIDATION_MISSING`、`SIGNATURE_INVALID_INPUT_ACCEPTED` Java 方法级 E4 动态复现首版；JWT 首批适配 Auth0 JWT 与 JJWT |
 | Crypto / Mask V1 模板 | P1 | Verify Worker | 已完成 Masking 静态属性 Harness，并对可独立编译 Java Mask 方法和固定 IV 加密方法完成 E4 动态复现首版 |
-| E4 复现证据 | P1 | 动态 Harness、进程级超时/强杀、测试样本库 | 已完成 JWT 解码信任路径、JJWT `parseClaimsJwt`、none 算法策略、Claim 校验缺失、无效签名被接受、Masking 空实现、固定 IV 重复密文首版；时间戳/重放窗口和更多语言模板待开发 |
+| E4 复现证据 | P1 | 动态 Harness、进程级超时/强杀、测试样本库 | 已完成 JWT 解码信任路径、JJWT `parseClaimsJwt`、none 算法策略、Claim 校验缺失、无效签名被接受、Masking 空实现、固定 IV 重复密文、**过期 exp Token 被信任（`TOKEN_EXPIRED_ACCEPTED_REPRODUCED`）、未来 nbf Token 被信任（`TOKEN_NOT_BEFORE_ACCEPTED_REPRODUCED`）、签名时间戳重放窗口缺失（`SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED`）**、**nimbus-jose-jwt `SignedJWT.parse` 信任路径**首版；重放窗口边界/nonce 一次性（需服务端状态，归入阶段 5.4）和更多语言模板待开发 |
 | 误报 / 漏报反馈 | P1 | Finding 详情页 | 待开发 |
 | 质量评估面板 | P1 | 反馈和指标数据 | 待开发 |
 
@@ -2421,7 +2423,8 @@ security-agent-testbed/
 
 ```text
 阶段 5.3 下一工作包（继续收口）
-  -> 补齐签名时间戳/重放窗口、更多 JWT 库适配动态 Harness
+  -> 过期 exp / 未来 nbf / 签名重放窗口 / nimbus 首批适配已于 2026-09-19 落地
+     （nonce 一次性需服务端状态，归入阶段 5.4 V2 测试环境验证）
   -> 扩展 Crypto/Mask 多语言与依赖隔离样本
   -> 补充 Worker / 主平台联调、运行时健康检查和基准样本库
 ```

@@ -19,6 +19,20 @@
 
 ## 已完成
 
+### TODO-028 [x] Security Agent 阶段 5.3 收尾：未来 nbf 变异 + nimbus-jose-jwt 库适配
+- 负责人：本轮开发
+- 目标：补齐时间维度变异（nbf）与第三类 JWT 库适配；不破坏既有 80 项 agent 测试。
+- 完成内容：① 时间声明 Harness 升级双断言——过期 exp Token（exit 29）与"合法 exp + 未来 nbf"Token（exit 32）同轮复现，新增 `TOKEN_NOT_BEFORE_ACCEPTED_REPRODUCED`（E4）；exp/nbf 守门拆分为 `hasExpiryEnforcement`/`hasNotBeforeEnforcement`，"查 exp 未查 nbf"可被独立复现。② JWT stub 数字 claim 支持并修复引号扫描跨值 bug（数字值后跟字符串键时 `get("exp")` 会返回下一个键名）——Auth0/JJWT/nimbus 三套 stub 的 value() 改为"先判类型再取值"。③ nimbus-jose-jwt 适配：worker 新增 SignedJWT/PlainJWT/JWT/JWTClaimsSet/JWSVerifier stub 与 `signedjwt/plainjwt/jwsobject.parse` 不安全解析信号；analyzer `JWT_DECODE` 加 nimbus 信号，同窗口出现显式 `.verify(`/`JWSVerifier` 时不报 BYPASS。
+- 验证：verifier 全量 40 测试（新增 nimbus E4、exp 存在性复现、nbf 独立复现 3 例）；backend agent 包全量 80 测试（JDK 8，新增 nimbus 候选/verify 排除 2 例）。
+- 残留：nonce 一次性需服务端状态归入阶段 5.4；重放窗口边界变体、更多 JWT 库（java-jwt 旧版 API）、Crypto/Mask 多语言样本待后续。
+
+### TODO-027 [x] Security Agent 阶段 5.3 收尾：Token 过期 exp 与签名重放窗口 E4 动态 Harness
+- 负责人：本轮开发
+- 目标：补齐文档 §25 第一项「签名时间戳/重放窗口」动态复现；不得改变既有模板行为。
+- 完成内容：`TOKEN_CLAIM_VALIDATION_MISSING` 新增过期 Token 维度——窗口仅有声明存在性检查而缺过期时间校验信号（无 `verify(`/`parseClaimsJws`/时钟+exp）时跑 `JWT_EXPIRED_CLAIM_DYNAMIC`（payload 含 `exp=now-86400`），复现则由 DISPROVED 翻转为 E4 `TOKEN_EXPIRED_ACCEPTED_REPRODUCED`；`SIGNATURE_INVALID_INPUT_ACCEPTED` 新增重放窗口维度——识别带时间戳参数（timestamp/nonce/ts）的三参验签方法，无 `System.currentTimeMillis`/`Math.abs` 窗口比较信号时跑 `SIGNATURE_REPLAY_WINDOW_DYNAMIC`（过期 172800s 时间戳签名被接受 → E4 `SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED`），未复现落回原无效签名逻辑。主平台 reasonCode 透传，无契约变更。
+- 验证：`security-agent-verifier` 全量 37 测试通过（含新增 4 例：过期 Token 翻转复现、过期校验存在保持 DISPROVED、重放窗口复现、窗口比较守门回落）。
+- 残留：未来 nbf / 重放窗口边界 / nonce 一次性变异、更多 JWT 库适配、Crypto/Mask 多语言样本、Worker↔主平台联调与健康检查待后续工作包。
+
 ### TODO-026 [x] JAVA_DEEP 能力对齐（S7）
 - 负责人：本轮开发
 - 目标：capabilities 与 Worker 一致；降级不得显示成 JAVA_DEEP 成功。

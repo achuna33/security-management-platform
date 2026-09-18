@@ -240,6 +240,192 @@ class VerificationExecutorTest {
     }
 
     @Test
+    void reproducesExpiredTokenAcceptedWhenOnlyClaimPresenceChecked() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "TOKEN_CLAIM_VALIDATION_MISSING",
+                "src/demo/TokenService.java", 5);
+        request.setArtifactPath(artifact("token-claim-expired.zip",
+                "src/demo/TokenService.java", ""
+                        + "import io.jsonwebtoken.Claims;\n"
+                        + "import io.jsonwebtoken.Jwts;\n"
+                        + "\n"
+                        + "class TokenService {\n"
+                        + "  String authentication(String token) {\n"
+                        + "    Claims claims = Jwts.parserBuilder().requireIssuer(\"my-iss\").build()\n"
+                        + "        .parseClaimsJwt(token).getBody();\n"
+                        + "    return claims.getSubject();\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("VERIFIED", result.getStatus());
+        assertEquals("E4", result.getEvidenceLevel());
+        assertEquals("TOKEN_EXPIRED_ACCEPTED_REPRODUCED", result.getReasonCode());
+        assertEquals("JWT_EXPIRED_CLAIM_DYNAMIC",
+                result.getFacts().get("expiredTokenHarnessTemplate"));
+        assertEquals(Boolean.TRUE, result.getFacts().get("expiredTokenAccepted"));
+    }
+
+    @Test
+    void keepsClaimValidationDisprovedWhenExpirationEnforced() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "TOKEN_CLAIM_VALIDATION_MISSING",
+                "src/demo/TokenService.java", 5);
+        request.setArtifactPath(artifact("token-claim-expiry-checked.zip",
+                "src/demo/TokenService.java", ""
+                        + "import io.jsonwebtoken.Claims;\n"
+                        + "import io.jsonwebtoken.Jwts;\n"
+                        + "\n"
+                        + "class TokenService {\n"
+                        + "  String authentication(String token) {\n"
+                        + "    Claims claims = Jwts.parserBuilder().setSigningKey(\"k\").build()\n"
+                        + "        .parseClaimsJws(token).getBody();\n"
+                        + "    if (claims.getExpiration() == null) {\n"
+                        + "      return null;\n"
+                        + "    }\n"
+                        + "    return claims.getSubject();\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("DISPROVED", result.getStatus());
+        assertEquals("TOKEN_CLAIM_VALIDATION_PRESENT", result.getReasonCode());
+    }
+
+    @Test
+    void reproducesSignatureReplayWindowMissing() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "SIGNATURE_INVALID_INPUT_ACCEPTED",
+                "src/demo/CallbackSignatureService.java", 3);
+        request.setArtifactPath(artifact("signature-replay.zip",
+                "src/demo/CallbackSignatureService.java", ""
+                        + "class CallbackSignatureService {\n"
+                        + "  boolean verifyCallback(String body, String timestamp, String sign) {\n"
+                        + "    boolean signatureOk = sign.length() > 0;\n"
+                        + "    return signatureOk;\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("VERIFIED", result.getStatus());
+        assertEquals("E4", result.getEvidenceLevel());
+        assertEquals("SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED", result.getReasonCode());
+        assertEquals("SIGNATURE_REPLAY_WINDOW_DYNAMIC",
+                result.getFacts().get("dynamicHarnessTemplate"));
+        assertEquals("timestamp", result.getFacts().get("timestampParameter"));
+    }
+
+    @Test
+    void skipsSignatureTimestampHarnessWhenWindowCompared() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "SIGNATURE_INVALID_INPUT_ACCEPTED",
+                "src/demo/CallbackSignatureService.java", 3);
+        request.setArtifactPath(artifact("signature-window-checked.zip",
+                "src/demo/CallbackSignatureService.java", ""
+                        + "class CallbackSignatureService {\n"
+                        + "  boolean verifyCallback(String body, String timestamp, String sign) {\n"
+                        + "    long ts = Long.parseLong(timestamp);\n"
+                        + "    if (Math.abs(System.currentTimeMillis() / 1000L - ts) > 300L) {\n"
+                        + "      return false;\n"
+                        + "    }\n"
+                        + "    return sign.length() > 0;\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("DISPROVED", result.getStatus());
+        assertEquals("SIGNATURE_VERIFICATION_PRESENT", result.getReasonCode());
+    }
+
+    @Test
+    void reproducesNimbusSignedJwtParseTrustPathWithoutVerification() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "TOKEN_SIGNATURE_VERIFICATION_BYPASS",
+                "src/demo/NimbusTokenService.java", 6);
+        request.setArtifactPath(artifact("nimbus-token.zip",
+                "src/demo/NimbusTokenService.java", ""
+                        + "import com.nimbusds.jwt.SignedJWT;\n"
+                        + "\n"
+                        + "class NimbusTokenService {\n"
+                        + "  String load(String token) throws Exception {\n"
+                        + "    String subject = SignedJWT.parse(token).getJWTClaimsSet().getSubject();\n"
+                        + "    return subject;\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("VERIFIED", result.getStatus());
+        assertEquals("E4", result.getEvidenceLevel());
+        assertEquals("TOKEN_SIGNATURE_BYPASS_REPRODUCED", result.getReasonCode());
+        assertEquals("JWT_SIGNATURE_BYPASS_DYNAMIC", result.getFacts().get("dynamicHarnessTemplate"));
+    }
+
+    @Test
+    void reproducesExpiredTokenWhenOnlyExpiryPresenceChecked() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "TOKEN_CLAIM_VALIDATION_MISSING",
+                "src/demo/TokenService.java", 6);
+        request.setArtifactPath(artifact("token-exp-presence.zip",
+                "src/demo/TokenService.java", ""
+                        + "import io.jsonwebtoken.Claims;\n"
+                        + "import io.jsonwebtoken.Jwts;\n"
+                        + "\n"
+                        + "class TokenService {\n"
+                        + "  String authentication(String token) {\n"
+                        + "    Claims claims = Jwts.parserBuilder().setSigningKey(\"local-key\").build()\n"
+                        + "        .parseClaimsJwt(token).getBody();\n"
+                        + "    if (claims.get(\"exp\") == null) {\n"
+                        + "      return null;\n"
+                        + "    }\n"
+                        + "    return claims.getSubject();\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("VERIFIED", result.getStatus());
+        assertEquals("E4", result.getEvidenceLevel());
+        assertEquals("TOKEN_EXPIRED_ACCEPTED_REPRODUCED", result.getReasonCode());
+        assertEquals(Boolean.TRUE, result.getFacts().get("expiredTokenAccepted"));
+    }
+
+    @Test
+    void reproducesNotBeforeAcceptedWhenExpiryCheckedButNotBeforeMissing() throws Exception {
+        VerificationExecutor executor = executor();
+        VerifyRequest request = request("CRYPTO_PRIVACY", "TOKEN_CLAIM_VALIDATION_MISSING",
+                "src/demo/TokenService.java", 6);
+        request.setArtifactPath(artifact("token-nbf-missing.zip",
+                "src/demo/TokenService.java", ""
+                        + "import io.jsonwebtoken.Claims;\n"
+                        + "import io.jsonwebtoken.Jwts;\n"
+                        + "\n"
+                        + "class TokenService {\n"
+                        + "  String authentication(String token) {\n"
+                        + "    Claims claims = Jwts.parserBuilder().setSigningKey(\"local-key\").build()\n"
+                        + "        .parseClaimsJwt(token).getBody();\n"
+                        + "    Object exp = claims.get(\"exp\");\n"
+                        + "    if (exp == null || Long.parseLong(String.valueOf(exp)) <= System.currentTimeMillis() / 1000L) {\n"
+                        + "      return null;\n"
+                        + "    }\n"
+                        + "    return claims.getSubject();\n"
+                        + "  }\n"
+                        + "}\n").toString());
+
+        VerifyResult result = executor.verify(request);
+
+        assertEquals("VERIFIED", result.getStatus());
+        assertEquals("E4", result.getEvidenceLevel());
+        assertEquals("TOKEN_NOT_BEFORE_ACCEPTED_REPRODUCED", result.getReasonCode());
+        assertEquals(Boolean.FALSE, result.getFacts().get("expiredTokenAccepted"));
+        assertEquals(Boolean.TRUE, result.getFacts().get("notBeforeTokenAccepted"));
+    }
+
+    @Test
     void rejectsArtifactDigestMismatchBeforeVerification() throws Exception {
         VerificationExecutor executor = executor();
         VerifyRequest request = request("CONFIG", "CONFIG_CORS_WILDCARD_ORIGIN",

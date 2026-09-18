@@ -30,7 +30,9 @@ public class CryptoPrivacyRiskAnalyzer implements SecurityAgentAnalyzer {
             "(?:SecretKeySpec|IvParameterSpec|hmacShaKeyFor|setSigningKey)\\s*\\("
                     + "\\s*[\"']([^\"']+)[\"']");
     private static final Pattern JWT_DECODE = Pattern.compile(
-            "(?:JWT\\.decode\\s*\\(|parseClaimsJwt\\s*\\(|verifySignature\\s*[=:]\\s*false)",
+            "(?:(?:JWT\\.decode|(?:SignedJWT|PlainJWT|JWSObject)\\.parse)\\s*\\("
+                    + "|parseClaimsJwt\\s*\\("
+                    + "|verifySignature\\s*[=:]\\s*false)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern TOKEN_VERIFY = Pattern.compile(
             "(?:\\.verify\\s*\\(|parseClaimsJws\\s*\\(|parserBuilder\\s*\\(|JWT\\.require\\s*\\()",
@@ -215,6 +217,11 @@ public class CryptoPrivacyRiskAnalyzer implements SecurityAgentAnalyzer {
                     evidence));
         }
         if (!JWT_DECODE.matcher(line).find()) {
+            return;
+        }
+        // nimbus/JJWT 的 parse/parseClaimsJwt 不含验签语义；同窗口已出现显式 verify 调用时不报
+        if (line.contains("parse(") && window != null
+                && (window.contains(".verify(") || window.contains("JWSVerifier"))) {
             return;
         }
         Map<String, Object> evidence = SecurityAgentCandidateSupport.evidence(
