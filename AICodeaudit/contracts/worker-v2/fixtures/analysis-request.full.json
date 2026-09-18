@@ -1,0 +1,28 @@
+{
+  "analysisRunId" : "42:GO_DEEP:main",
+  "taskId" : 42,
+  "projectId" : 7,
+  "revision" : "main",
+  "engine" : "GO_DEEP",
+  "artifactPath" : "/app/uploads/2026/demo.zip",
+  "artifactSha256" : "3f5a19c0b9ce4f96d3a9a0f4a1c2b3d4e5f60718",
+  "artifactType" : "zip",
+  "artifactSize" : 1048576,
+  "language" : "go",
+  "profile" : "DEEP",
+  "classpathMode" : "AUTO",
+  "changedFiles" : [ "pkg/a/a.go", "pkg/b/b.go" ],
+  "impactedMethods" : [ "pkg/a.Handler" ],
+  "candidateSinkMethods" : [ "database.Exec" ],
+  "ruleCodes" : [ "GO_SQLI_001", "GO_SSRF_002" ],
+  "modelPackVersion" : "go-rules-2026.09",
+  "baselineRunId" : "40:GO_DEEP:main",
+  "resourceLimits" : {
+    "timeoutSeconds" : 900
+  },
+  "analyzerOptions" : {
+    "scanDependencies" : false,
+    "scanComponentVulnerabilities" : true,
+    "unzipFileBlacklist" : [ "*.exe", "*.dll" ]
+  }
+}

@@ -50,6 +50,7 @@ public sealed class RoslynAnalyzer
             ExtractCalls(root, relative, facts);
             ExtractShallowSinkHits(root, relative, code, facts);
         }
+        ResolveCallees(facts);
     }
 
     private static void ExtractTypes(CompilationUnitSyntax root, string relative, FactsDocument facts)
@@ -198,6 +199,62 @@ public sealed class RoslynAnalyzer
                     ["callerLogicalId"] = callerLogicalId,
                     ["calleeLogicalId"] = null
                 });
+            }
+        }
+    }
+
+    internal static void ResolveCallees(FactsDocument facts)
+    {
+        var byName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var symbol in facts.Symbols)
+        {
+            var kind = symbol.GetValueOrDefault("kind")?.ToString();
+            var logicalId = symbol.GetValueOrDefault("logicalId")?.ToString();
+            var name = symbol.GetValueOrDefault("name")?.ToString();
+            if (string.IsNullOrWhiteSpace(logicalId) || string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+            if (kind is not ("method" or "function" or "il-method"))
+            {
+                continue;
+            }
+            if (!byName.TryGetValue(name, out var names))
+            {
+                names = new List<string>();
+                byName[name] = names;
+            }
+            names.Add(logicalId);
+        }
+
+        foreach (var call in facts.Calls)
+        {
+            var existing = call.GetValueOrDefault("calleeLogicalId")?.ToString();
+            if (!string.IsNullOrWhiteSpace(existing))
+            {
+                continue;
+            }
+            var to = call.GetValueOrDefault("to")?.ToString();
+            if (string.IsNullOrWhiteSpace(to))
+            {
+                continue;
+            }
+            var file = call.GetValueOrDefault("file")?.ToString() ?? "";
+            if (byName.TryGetValue(to, out var hits) && hits.Count == 1)
+            {
+                call["calleeLogicalId"] = hits[0];
+                call["confidence"] = "HIGH";
+                continue;
+            }
+            if (hits != null && hits.Count > 1)
+            {
+                var sameFile = hits.Where(id => id.Contains(":" + file + "#", StringComparison.Ordinal)
+                    || id.Contains(":" + file.Replace('\\', '/') + "#", StringComparison.Ordinal)).ToList();
+                if (sameFile.Count == 1)
+                {
+                    call["calleeLogicalId"] = sameFile[0];
+                    call["confidence"] = "MEDIUM";
+                }
             }
         }
     }

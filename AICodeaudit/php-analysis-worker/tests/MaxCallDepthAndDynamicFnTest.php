@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+namespace AICodeaudit\PhpAnalysisWorker\Tests;
+
+use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
+use AICodeaudit\PhpAnalysisWorker\CliApplication;
+use AICodeaudit\PhpAnalysisWorker\Server\RunStore;
+use AICodeaudit\PhpAnalysisWorker\Server\ServerRouter;
+use AICodeaudit\PhpAnalysisWorker\Taint\TaintEngine;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * M-R3：跨方法深度帽与 `$fn(...)` 字面量 / 不可解析路径。
+ * 经 CLI、HTTP、共享管线驱动真实 analyze 入口。
+ */
+final class MaxCallDepthAndDynamicFnTest extends TestCase
+{
+    private const SINK = 'php:chain.php#hop9';
+
+    public function testResolveMaxCallDepthBounds(): void
+    {
+        self::assertSame(8, TaintEngine::resolveMaxCallDepth([]));
+        self::assertSame(8, TaintEngine::resolveMaxCallDepth(['maxCallDepth' => 12]));
+        self::assertSame(8, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [],
+            'maxCallDepth' => 12,
+        ]));
+        self::assertSame(8, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [self::SINK],
+        ]));
+        self::assertSame(12, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [self::SINK],
+            'maxCallDepth' => 12,
+        ]));
+        self::assertSame(14, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [self::SINK],
+            'maxCallDepth' => 99,
+        ]));
+        self::assertSame(14, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [self::SINK],
+            'maxCallDepth' => 14,
+        ]));
+        self::assertSame(1, TaintEngine::resolveMaxCallDepth([
+            'candidateSinkMethods' => [self::SINK],
+            'maxCallDepth' => 1,
+        ]));
+        self::assertSame(5, TaintEngine::resolveMaxCallDepth([
+            'maxCallDepth' => 5,
+        ]));
+    }
+
+    public function testDefaultCapMissesDeepSinkEvenIfDepthTwelveRequested(): void
+    {
+        $facts = $this->cliFacts('vanilla/depth-chain', [
+            '--max-call-depth', '12',
+        ]);
+        self::assertSame([], $this->proven($facts), '无候选时请求 12 仍帽 8，hop9 不得 PROVEN');
+    }
+
+    public function testCandidatesAndDepthTwelveReachDeepSinkViaCli(): void
+    {
+        $shallow = $this->cliFacts('vanilla/depth-chain', [
+            '--candidate-sinks', self::SINK,
+        ]);
+        self::assertSame([], $this->proven($shallow), '有候选但未加深时 hop9 仍不可达');
+
+        $deep = $this->cliFacts('vanilla/depth-chain', [
+            '--candidate-sinks', self::SINK,
+            '--max-call-depth', '12',
+        ]);
+        $proven = $this->proven($deep);
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        self::assertSame(self::SINK, $proven[0]['logicalId']);
+    }
+
+    public function testHttpBodyMaxCallDepthChangesEffectiveCap(): void
+    {
+        $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
+        $router = new ServerRouter(new AnalysisPipeline(), $store);
+
+        [$status, $handle] = $router->handle('POST', '/worker/v2/analysis-runs', [
+            'analysisRunId' => 'depth-http-1',
+            'engine' => 'PHP_SAST',
+            'artifactPath' => __DIR__ . '/fixtures/vanilla/depth-chain',
+            'candidateSinkMethods' => [self::SINK],
+            'maxCallDepth' => 12,
+        ]);
+        self::assertSame(202, $status);
+        $this->waitForCompleted($router, 'depth-http-1');
+        [$status2, $result] = $router->handle('GET', '/worker/v2/analysis-runs/depth-http-1/result', null);
+        self::assertSame(200, $status2);
+        $proven = $this->proven($result['facts'] ?? []);
+        self::assertCount(1, $proven, 'HTTP maxCallDepth=12 + 候选应收口 hop9');
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+    }
+
+    public function testLiteralFnResolvesToTargetNotCandidate(): void
+    {
+        $facts = $this->cliFacts('vanilla/fn-literal');
+        $proven = $this->proven($facts);
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        $candidates = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['verdict'] ?? '') === 'CANDIDATE'
+            && ($f['ruleCode'] ?? '') === 'php-code-execution'));
+        self::assertSame([], $candidates, '字面量 $fn 不得再报 code-execution CANDIDATE');
+    }
+
+    public function testUnresolvedFnWithTaintEmitsCandidate(): void
+    {
+        $facts = $this->cliFacts('vanilla/fn-unresolved');
+        $candidates = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['verdict'] ?? '') === 'CANDIDATE'
+            && ($f['file'] ?? '') === 'run.php'));
+        self::assertNotEmpty($candidates);
+        self::assertSame('php-code-execution', $candidates[0]['ruleCode']);
+        self::assertSame([], $this->proven($facts));
+    }
+
+    /**
+     * @param list<string> $extra
+     * @return array<string, mixed>
+     */
+    private function cliFacts(string $fixture, array $extra = []): array
+    {
+        $project = __DIR__ . '/fixtures/' . $fixture;
+        $output = sys_get_temp_dir() . '/php-facts-' . uniqid('', true) . '.json';
+        $argv = array_merge([
+            'php-analyze',
+            '--project',
+            $project,
+            '--output',
+            $output,
+            '--framework',
+            'auto',
+        ], $extra);
+        $code = (new CliApplication())->run($argv);
+        self::assertSame(0, $code, 'worker 对 ' . $fixture . ' 执行失败');
+        self::assertFileExists($output);
+        $facts = json_decode((string) file_get_contents($output), true);
+        self::assertIsArray($facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, mixed> $facts
+     * @return list<array<string, mixed>>
+     */
+    private function proven(array $facts): array
+    {
+        return array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['verdict'] ?? '') === 'PROVEN'));
+    }
+
+    private function waitForCompleted(ServerRouter $router, string $runId): void
+    {
+        for ($i = 0; $i < 100; $i++) {
+            [$status, $body] = $router->handle('GET', '/worker/v2/analysis-runs/' . $runId, null);
+            if ($status === 200 && ($body['state'] ?? '') === 'COMPLETED') {
+                return;
+            }
+            usleep(100_000);
+        }
+        self::fail('异步 PHP worker run 未在测试窗口内完成: ' . $runId);
+    }
+}

@@ -7,59 +7,137 @@ import (
 	"strings"
 )
 
-// csrfLine detects the common Go handler shape used by the training fixture:
-// cookie-backed authentication plus a state-changing request, without a
-// request token or an equivalent SameSite/Origin guard.
+// csrfLine detects a cookie/session-authenticated handler that applies a
+// state-changing request input without a CSRF token or SameSite/Origin guard.
+// Fixture tokens such as `balance-=` / `transfer` remain sufficient but are
+// not required.
 func (s *analysisState) csrfLine(function *function, current rule) (int, bool) {
 	if strings.TrimSpace(current.code) != "go-csrf" || !hasWebHandlerSignature(function) {
 		return 0, false
 	}
-	text := strings.ToLower(strings.ReplaceAll(formatNode(s.fset, function.decl.Body), " ", ""))
-	if !strings.Contains(text, ".cookie(") && !strings.Contains(text, "currentuser(") {
+	text := compactNodeText(s.fset, function.decl.Body)
+	if !csrfHasSessionAuth(text) || !csrfHasStateChangingInput(text) {
 		return 0, false
 	}
-	if !strings.Contains(text, "formvalue(") &&
-		!strings.Contains(text, "balance-=") &&
-		!strings.Contains(text, "transfer") {
-		return 0, false
-	}
-	if strings.Contains(text, "formvalue(\"csrf\")") ||
-		strings.Contains(text, "csrf") && (strings.Contains(text, "samesite") ||
-			strings.Contains(text, "origin") || strings.Contains(text, "referer")) {
+	if csrfHasRequestGuard(text) {
 		return 0, false
 	}
 	if line := firstFunctionLine(s, function, func(node ast.Node, nodeText string) bool {
-		return strings.Contains(nodeText, "balance -=") || strings.Contains(nodeText, "transfer")
+		return csrfStateChangeNode(nodeText)
 	}); line > 0 {
 		return line, true
 	}
 	return function.startLine, true
 }
 
+func csrfHasSessionAuth(text string) bool {
+	return strings.Contains(text, ".cookie(") ||
+		strings.Contains(text, "currentuser(") ||
+		strings.Contains(text, ".session(") ||
+		strings.Contains(text, "getsession(")
+}
+
+func csrfHasStateChangingInput(text string) bool {
+	return strings.Contains(text, "formvalue(") ||
+		strings.Contains(text, "postformvalue(") ||
+		strings.Contains(text, ".postform(") ||
+		strings.Contains(text, "parseform(") ||
+		strings.Contains(text, "parsemultipartform(") ||
+		strings.Contains(text, "method==\"post\"") ||
+		strings.Contains(text, "method==\"put\"") ||
+		strings.Contains(text, "method==\"delete\"") ||
+		strings.Contains(text, "method==\"patch\"") ||
+		strings.Contains(text, "-=") ||
+		strings.Contains(text, "+=") ||
+		strings.Contains(text, "transfer")
+}
+
+func csrfHasRequestGuard(text string) bool {
+	if strings.Contains(text, "formvalue(\"csrf\")") ||
+		strings.Contains(text, "header.get(\"x-csrf") ||
+		strings.Contains(text, "csrftoken") {
+		return true
+	}
+	return strings.Contains(text, "csrf") && (strings.Contains(text, "samesite") ||
+		strings.Contains(text, "origin") || strings.Contains(text, "referer"))
+}
+
+func csrfStateChangeNode(nodeText string) bool {
+	compact := strings.ToLower(strings.ReplaceAll(nodeText, " ", ""))
+	return strings.Contains(compact, "formvalue(") ||
+		strings.Contains(compact, "postformvalue(") ||
+		strings.Contains(compact, "parseform(") ||
+		strings.Contains(compact, "parsemultipartform(") ||
+		strings.Contains(nodeText, "balance -=") ||
+		strings.Contains(strings.ToLower(nodeText), "transfer")
+}
+
 // idorLine detects a user-controlled object identifier returned with a
 // sensitive field when no ownership check is present in the handler.
+// `ssn` / `user_id` fixture tokens remain sufficient but are not required.
 func (s *analysisState) idorLine(function *function, current rule) (int, bool) {
 	if strings.TrimSpace(current.code) != "go-idor" || !hasWebHandlerSignature(function) {
 		return 0, false
 	}
-	text := strings.ToLower(strings.ReplaceAll(formatNode(s.fset, function.decl.Body), " ", ""))
-	if !strings.Contains(text, "user_id") || !strings.Contains(text, "ssn") {
+	text := compactNodeText(s.fset, function.decl.Body)
+	if !idorHasUserControlledID(text) || !idorHasObjectLookup(text) || !idorHasSensitiveExposure(text) {
 		return 0, false
 	}
-	if !strings.Contains(text, "users[id]") && !strings.Contains(text, "finduserbyid(") {
-		return 0, false
-	}
-	if strings.Contains(text, "currentuserid(") ||
-		strings.Contains(text, "id!=currentuid") ||
-		strings.Contains(text, "id==currentuid") {
+	if idorHasOwnershipCheck(text) {
 		return 0, false
 	}
 	if line := firstFunctionLine(s, function, func(node ast.Node, nodeText string) bool {
-		return strings.Contains(strings.ToLower(nodeText), "ssn")
+		lower := strings.ToLower(nodeText)
+		return strings.Contains(lower, "ssn") ||
+			strings.Contains(lower, ".email") ||
+			strings.Contains(lower, "byid(")
 	}); line > 0 {
 		return line, true
 	}
 	return function.startLine, true
+}
+
+func idorHasUserControlledID(text string) bool {
+	return strings.Contains(text, "user_id") ||
+		strings.Contains(text, "userid") ||
+		strings.Contains(text, "account_id") ||
+		strings.Contains(text, "accountid") ||
+		strings.Contains(text, ".get(\"id\")") ||
+		strings.Contains(text, ".get('id')") ||
+		strings.Contains(text, "formvalue(\"id\")") ||
+		strings.Contains(text, ".pathvalue(")
+}
+
+func idorHasObjectLookup(text string) bool {
+	return strings.Contains(text, "users[id]") ||
+		strings.Contains(text, "[id]") ||
+		strings.Contains(text, "byid(") ||
+		strings.Contains(text, "finduser")
+}
+
+func idorHasSensitiveExposure(text string) bool {
+	for name := range sensitiveFieldNames {
+		if strings.Contains(text, name) {
+			return true
+		}
+	}
+	return strings.Contains(text, ".email") ||
+		strings.Contains(text, ".phone") ||
+		strings.Contains(text, ".mobile")
+}
+
+func idorHasOwnershipCheck(text string) bool {
+	return strings.Contains(text, "currentuserid(") ||
+		strings.Contains(text, "id!=currentuid") ||
+		strings.Contains(text, "id==currentuid") ||
+		strings.Contains(text, "ownerid") && (strings.Contains(text, "==") || strings.Contains(text, "!="))
+}
+
+func compactNodeText(fset *token.FileSet, node ast.Node) string {
+	if node == nil {
+		return ""
+	}
+	return strings.ToLower(strings.ReplaceAll(formatNode(fset, node), " ", ""))
 }
 
 // safeRedirectGuard recognizes the fixed fixture's local validation helper.

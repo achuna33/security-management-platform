@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+php /app/bin/heartbeat.php &
+HB_PID=$!
+term() {
+  kill -TERM "$HB_PID" 2>/dev/null || true
+  wait "$HB_PID" 2>/dev/null || true
+  exit 0
+}
+trap term TERM INT
+php -S 0.0.0.0:18087 /app/bin/php-server &
+SERVER_PID=$!
+wait "$SERVER_PID"

@@ -35,10 +35,180 @@ final class SymbolIndex
     /** @var array<string, array<string, mixed>> key: logicalId => symbol */
     public array $symbolByLogicalId = [];
 
+    /** @var array<string, list<string>> 类 fqcn 小写 => 直接+传递接口 fqcn 小写 */
+    public array $interfacesOf = [];
+
+    /** @var array<string, list<string>> 接口 fqcn 小写 => 实现类 fqcn 小写（含传递闭包） */
+    public array $implementorsOf = [];
+
+    /** @var array<string, list<string>> 父类 fqcn 小写 => 子类 fqcn 小写（抽象父类多态分发用） */
+    public array $childrenOf = [];
+
     public function methodLogicalId(string $file, string $name, ?string $classShort = null): string
     {
         // classShort 非空 = 同文件同名碰撞限定（Class::method）；惯例形态不变
         return 'php:' . $file . '#' . ($classShort !== null && $classShort !== '' ? $classShort . '::' . $name : $name);
+    }
+
+    /**
+     * 实例调用多态解析（M-P1）：返回目标 logicalId 列表（首元素为主目标）。
+     * - 普通类：自身（含 trait 合并/父类单级回退）命中 → 单目标；未命中且定义 __call → 魔术兜底；
+     * - 接口/抽象类：全部实现/子类的同名方法（may 并集），无一会师时 __call 兜底。
+     * @return list<string>
+     */
+    public function resolveInstanceTargets(string $classOrInterface, string $method): array
+    {
+        $root = $this->normalizeTypeFqcn($classOrInterface);
+        $methodLower = strtolower($method);
+        if (isset($this->classesByFqcn[$root]) && !$this->isPolymorphicRoot($root)) {
+            $direct = $this->resolveStaticTarget($classOrInterface, $method);
+            if ($direct !== null) {
+                return [$direct];
+            }
+            return $this->magicCallFallback($root, $methodLower);
+        }
+        // 接口/抽象类：实现者（含传递）并集；抽象父类另并入子类闭包
+        $targets = [];
+        $roots = array_merge(
+            $this->implementorsOf[$root] ?? [],
+            $this->childrenOf[$root] ?? []
+        );
+        foreach (array_unique($roots) as $impl) {
+            $symbol = $this->methodsByClass[$impl][$methodLower] ?? null;
+            if ($symbol !== null) {
+                $targets[] = $symbol['logicalId'];
+            }
+        }
+        if ($targets !== []) {
+            return $targets;
+        }
+        return $this->magicCallFallback($root, $methodLower);
+    }
+
+    /**
+     * 动态方法名候选（M-P1 `$obj->$m()` 未知形态）：接收类型（接口则全部实现）
+     * 的 public 方法并集，扇出上限截断（防图膨胀）。
+     * @return list<string>
+     */
+    public function publicMethodTargets(string $classOrInterface, int $cap = 20): array
+    {
+        $root = $this->normalizeTypeFqcn($classOrInterface);
+        $classes = isset($this->classesByFqcn[$root]) && !$this->isPolymorphicRoot($root)
+            ? [$root]
+            : array_values(array_unique(array_merge(
+                $this->implementorsOf[$root] ?? [],
+                $this->childrenOf[$root] ?? []
+            )));
+        $targets = [];
+        foreach ($classes as $class) {
+            foreach ($this->methodsByClass[$class] ?? [] as $symbol) {
+                if (($symbol['visibility'] ?? 'public') !== 'public') {
+                    continue;
+                }
+                $nameLower = strtolower((string) ($symbol['name'] ?? ''));
+                if ($nameLower === '__construct' || str_starts_with($nameLower, '__')) {
+                    continue;
+                }
+                $targets[] = $symbol['logicalId'];
+                if (count($targets) >= $cap) {
+                    return $targets;
+                }
+            }
+        }
+        return $targets;
+    }
+
+    /** 类型名归一：小写 FQCN；未命中全名时按唯一短名回退（use 导入后以短名类型提示）。 */
+    private function normalizeTypeFqcn(string $class): string
+    {
+        $lower = strtolower(ltrim($class, '\\'));
+        if (isset($this->classesByFqcn[$lower])) {
+            return $lower;
+        }
+        $short = str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
+        $byShort = $this->classByShortName[$short] ?? null;
+        return $byShort !== null && $byShort !== '' ? $byShort : $lower;
+    }
+
+    /** 接口或抽象类（多态分发根）。 */
+    public function isPolymorphicRoot(string $fqcnLower): bool
+    {
+        $symbol = $this->classesByFqcn[$this->normalizeTypeFqcn($fqcnLower)] ?? null;
+        if ($symbol === null) {
+            return false;
+        }
+        return ($symbol['isInterface'] ?? false) === true
+            || ($symbol['abstract'] ?? false) === true;
+    }
+
+    /** @return list<string> __call 魔术兜边（类自身或首个定义 __call 的实现者） */
+    private function magicCallFallback(string $rootLower, string $methodLower): array
+    {
+        if ($methodLower === '') {
+            return [];
+        }
+        $rootLower = $this->normalizeTypeFqcn($rootLower);
+        $classes = isset($this->classesByFqcn[$rootLower]) && !$this->isPolymorphicRoot($rootLower)
+            ? [$rootLower]
+            : array_values(array_unique(array_merge(
+                $this->implementorsOf[$rootLower] ?? [],
+                $this->childrenOf[$rootLower] ?? []
+            )));
+        foreach ($classes as $class) {
+            $magic = $this->methodsByClass[$class]['__call'] ?? null;
+            if ($magic !== null) {
+                return [$magic['logicalId']];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * 构建 implements 传递闭包与实现/子类倒排（M-P1）。
+     * 接口 extends 接口的父接口并入 interfacesOf；实现类的接口继承由实现者向下传递。
+     */
+    public function buildHierarchyIndexes(): void
+    {
+        // 直接关系：class implements（含接口 extends 父接口并入父接口集）
+        $direct = [];
+        foreach ($this->classesByFqcn as $fqcn => $symbol) {
+            $list = [];
+            foreach ((array) ($symbol['interfaces'] ?? []) as $iface) {
+                $list[] = strtolower(ltrim((string) $iface, '\\'));
+            }
+            if (($symbol['isInterface'] ?? false) === true && !empty($symbol['parent'])) {
+                // 接口 extends 接口：父接口按接口语义并入
+                $list[] = strtolower(ltrim((string) $symbol['parent'], '\\'));
+            }
+            $direct[$fqcn] = array_values(array_unique($list));
+        }
+        // 传递闭包（带环防护）
+        foreach (array_keys($this->classesByFqcn) as $fqcn) {
+            $seen = [];
+            $queue = $direct[$fqcn] ?? [];
+            while ($queue !== []) {
+                $iface = array_shift($queue);
+                if ($iface === '' || isset($seen[$iface])) {
+                    continue;
+                }
+                $seen[$iface] = true;
+                foreach ($direct[$iface] ?? [] as $parentIface) {
+                    $queue[] = $parentIface;
+                }
+            }
+            $this->interfacesOf[$fqcn] = array_keys($seen);
+        }
+        // 倒排
+        foreach ($this->interfacesOf as $fqcn => $ifaces) {
+            foreach ($ifaces as $iface) {
+                $this->implementorsOf[$iface][] = $fqcn;
+            }
+        }
+        foreach ($this->classesByFqcn as $fqcn => $symbol) {
+            if (!empty($symbol['parent'])) {
+                $this->childrenOf[strtolower(ltrim((string) $symbol['parent'], '\\'))][] = $fqcn;
+            }
+        }
     }
 
     public function resolveStaticTarget(string $class, string $method): ?string

@@ -1,0 +1,80 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * worker-v2 单 run 子进程。ServerRouter 只负责创建 RUNNING 记录和启动本脚本；
+ * 本脚本负责分析、分片落盘和终态写入，因此 cancel 请求可以独立终止本进程。
+ */
+
+ini_set('memory_limit', getenv('PHP_WORKER_MEMORY_LIMIT') !== false && getenv('PHP_WORKER_MEMORY_LIMIT') !== ''
+    ? (string) getenv('PHP_WORKER_MEMORY_LIMIT') : '2048M');
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
+use AICodeaudit\PhpAnalysisWorker\Server\FactsSharder;
+use AICodeaudit\PhpAnalysisWorker\Server\RunStore;
+use AICodeaudit\PhpAnalysisWorker\Server\ServerRouter;
+
+$options = getopt('', ['run-dir:', 'run-id:']);
+$runDir = is_array($options) && isset($options['run-dir']) ? (string) $options['run-dir'] : '';
+$runId = is_array($options) && isset($options['run-id']) ? (string) $options['run-id'] : '';
+if ($runDir === '' || !RunStore::isValidRunId($runId)) {
+    fwrite(STDERR, "php-analysis-worker run usage: --run-dir DIR --run-id ID\n");
+    exit(2);
+}
+
+$store = new RunStore($runDir);
+register_shutdown_function(static function () use ($store, $runId): void {
+    ServerRouter::failIfRunning($store, $runId);
+});
+
+$run = $store->read($runId);
+if ($run === null || ($run['state'] ?? '') !== 'RUNNING') {
+    exit(0);
+}
+
+try {
+    $request = is_array($run['request'] ?? null) ? $run['request'] : [];
+    $artifactPath = (string) ($request['artifactPath'] ?? '');
+    $framework = (string) ($request['framework'] ?? 'auto');
+    $changedFiles = is_array($request['changedFiles'] ?? null) ? $request['changedFiles'] : null;
+    $candidateSinkMethods = is_array($request['candidateSinkMethods'] ?? null)
+        ? array_values(array_filter($request['candidateSinkMethods'], 'is_string'))
+        : null;
+    $maxCallDepth = null;
+    if (isset($request['maxCallDepth']) && is_numeric($request['maxCallDepth'])) {
+        $parsedDepth = (int) $request['maxCallDepth'];
+        if ($parsedDepth > 0) {
+            $maxCallDepth = $parsedDepth;
+        }
+    }
+    $rulePack = isset($request['rulePack']) && is_string($request['rulePack'])
+        ? $request['rulePack'] : null;
+    $facts = (new AnalysisPipeline())->run(
+        $artifactPath,
+        $framework,
+        $changedFiles,
+        $rulePack,
+        $candidateSinkMethods,
+        $maxCallDepth
+    );
+    $shardingEnabled = (bool) ($request['shardingEnabled'] ?? false);
+    $targetShardFiles = max(10, min(10000, (int) ($request['targetShardFiles'] ?? 100)));
+    if ($shardingEnabled) {
+        $shards = (new FactsSharder($targetShardFiles))->shard($facts);
+        if ($shards !== null) {
+            $store->completeSharded($runId, $shards);
+        } else {
+            $store->complete($runId, $facts);
+        }
+    } else {
+        $store->complete($runId, $facts);
+    }
+} catch (\Throwable $e) {
+    $store->fail($runId, $e->getMessage());
+}
+
+exit(0);

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineMonitorQueryResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "groups"],
+  "properties": {
+    "summary": {
+      "type": "object",
+      "required": ["total", "online", "offline"],
+      "properties": {
+        "total": { "type": "integer" },
+        "online": { "type": "integer" },
+        "offline": { "type": "integer" }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["engineCode", "engineName", "instances"],
+        "properties": {
+          "engineCode": { "type": "string" },
+          "engineName": { "type": "string" },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "instanceKey",
+                "hostname",
+                "sourceIp",
+                "status",
+                "lastHeartbeatAt",
+                "heartbeatAgeSeconds",
+                "startedAt"
+              ],
+              "properties": {
+                "instanceKey": { "type": "string" },
+                "bootId": { "type": "string" },
+                "hostname": { "type": "string" },
+                "sourceIp": { "type": "string" },
+                "advertisedUrl": { "type": "string" },
+                "status": { "type": "string", "enum": ["ONLINE", "OFFLINE"] },
+                "offlineReason": { "type": ["string", "null"] },
+                "engineVersion": { "type": "string" },
+                "contractVersion": { "type": "string" },
+                "maxConcurrency": { "type": ["integer", "null"] },
+                "activeRuns": { "type": ["integer", "null"] },
+                "queueDepth": { "type": ["integer", "null"] },
+                "lastHeartbeatAt": { "type": "string" },
+                "heartbeatAgeSeconds": { "type": "integer" },
+                "startedAt": { "type": "string" },
+                "firstSeenAt": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

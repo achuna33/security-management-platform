@@ -110,3 +110,7 @@ analysis.java-deep.worker.fallback-to-compat=true
 
 如果 Worker 关闭或执行失败，且 `fallback-to-compat=true`，主后端会自动回落到兼容模式，
 复用现有内置 SAST 执行与落库路径。
+
+## 引擎心跳
+
+空 `ENGINE_HEARTBEAT_SERVER_URL` 时不启动心跳（一条 INFO）。compose 默认指向 `http://backend:8082`，token 与 backend `engine.registry.heartbeat-token` 相同（`ENGINE_HEARTBEAT_TOKEN`）。失败不影响扫描。

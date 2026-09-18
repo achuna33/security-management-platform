@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineMonitorEventsResponse",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["engineCode", "instanceKey", "eventType", "occurredAt"],
+    "properties": {
+      "engineCode": { "type": "string" },
+      "instanceKey": { "type": "string" },
+      "bootId": { "type": "string" },
+      "eventType": {
+        "type": "string",
+        "enum": ["REGISTERED", "RESTARTED", "RESUMED", "OFFLINE", "SHUTDOWN"]
+      },
+      "sourceIp": { "type": "string" },
+      "occurredAt": { "type": "string" },
+      "detail": { "type": "string" }
+    }
+  }
+}

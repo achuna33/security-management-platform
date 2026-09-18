@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "worker-v2/capabilities-response.schema.json",
+  "title": "WorkerCapabilitiesResponse",
+  "description": "GET /worker/v2/capabilities 成功响应。仅声明本 Worker 进程内能力，不含 Server 侧图读能力。可选 auditDialect 为结构化审计方言（签名方言/补码围栏），不含 LLM 提示词正文。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contractVersion", "engine", "language", "capabilities"],
+  "properties": {
+    "contractVersion": {
+      "type": "string",
+      "const": "worker-v2"
+    },
+    "engine": {
+      "type": "string",
+      "minLength": 1,
+      "description": "引擎码，如 GO_DEEP / JAVA_DEEP"
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1,
+      "description": "主语言码，小写，如 go / java"
+    },
+    "auditDialect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "engine", "signatureDialect", "supplementFence"],
+      "description": "结构化审计方言；backend LanguageSpecComposer 按 signatureDialect 选段。禁止携带 languageSpec 全文。",
+      "properties": {
+        "language": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engine": {
+          "type": "string",
+          "minLength": 1
+        },
+        "engineVersion": {
+          "type": ["string", "null"]
+        },
+        "signatureDialect": {
+          "type": "string",
+          "minLength": 1,
+          "description": "jni-v1 / go-logical-v1 / php-logical-v1 / default-v1"
+        },
+        "supplementFence": {
+          "type": "string",
+          "minLength": 1,
+          "description": "补码 Markdown 代码围栏语言标签，如 go / java / php"
+        },
+        "logicalIdPrefix": {
+          "type": ["string", "null"],
+          "description": "逻辑签名前缀；Java JNI 可为空"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "method", "path", "sync"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "稳定能力位，如 ast.dump、analysis.runs"
+          },
+          "method": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "DELETE"]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Worker 相对路径，以 /worker/v2/ 开头"
+          },
+          "sync": {
+            "type": "boolean",
+            "description": "true=同步短请求；false=异步 analysis-runs 类"
+          }
+        }
+      }
+    }
+  }
+}

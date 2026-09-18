@@ -87,6 +87,18 @@ final class FactVisitor extends NodeVisitorAbstract
     /** @var list<array<string, mixed>> 待落档的类符号（trait 列表在 leaveNode 补齐后写入） */
     private array $classSymbolStack = [];
 
+    /** @var array<string, string> 当前 callable 作用域：'$var'（小写）=> 类型提示 FQCN（new/参数类型） */
+    private array $varTypes = [];
+
+    /** @var array<string, string> 当前 callable 作用域：'$var'（小写）=> 字符串字面量赋值（动态名解析） */
+    private array $stringLiterals = [];
+
+    /** @var array<string, string> 类属性类型表：'fqcn\prop'（小写）=> FQCN（构造注入 $this->x = new X） */
+    private array $classPropTypes = [];
+
+    /** @var list<array{varTypes: array<string, string>, literals: array<string, string>}> 作用域栈 */
+    private array $scopeStack = [];
+
     public function __construct(
         private string $file,
         private FactsDocument $facts
@@ -96,6 +108,7 @@ final class FactVisitor extends NodeVisitorAbstract
     public function enterNode(Node $node)
     {
         if ($node instanceof Node\Stmt\Namespace_) {
+            $this->useMap = [];
             $this->namespace = $node->name ? $node->name->toString() : '';
             return null;
         }
@@ -123,8 +136,10 @@ final class FactVisitor extends NodeVisitorAbstract
                 'name' => $name,
                 'fqcn' => $fqcn,
                 'namespace' => $this->namespace,
-                'parent' => $node->extends ? $node->extends->toString() : null,
-                'interfaces' => array_map(static fn(Node\Name $name): string => $name->toString(), $node->implements),
+                'parent' => $node->extends ? $this->qualifyName($node->extends) : null,
+                'interfaces' => array_map(fn(Node\Name $name): string => $this->qualifyName($name), $node->implements),
+                'abstract' => $node->isAbstract(),
+                'isInterface' => false,
                 'traits' => [],
                 'file' => $this->file,
                 'startLine' => $node->getStartLine(),
@@ -138,11 +153,32 @@ final class FactVisitor extends NodeVisitorAbstract
             $this->classStack[] = $this->qualify($name);
             return null;
         }
+        if ($node instanceof Node\Stmt\Interface_) {
+            // M-P1：接口符号入档（isInterface=true；extends 父接口并入 interfaces 语义）
+            $name = $node->name ? $node->name->toString() : 'anonymous-iface@' . $node->getStartLine();
+            $fqcn = $this->qualify($name);
+            $this->classStack[] = $fqcn;
+            $this->classSymbolStack[] = [
+                'kind' => 'class',
+                'name' => $name,
+                'fqcn' => $fqcn,
+                'namespace' => $this->namespace,
+                'parent' => null,
+                'interfaces' => array_map(fn(Node\Name $n): string => $this->qualifyName($n), $node->extends),
+                'abstract' => true,
+                'isInterface' => true,
+                'traits' => [],
+                'file' => $this->file,
+                'startLine' => $node->getStartLine(),
+                'endLine' => $node->getEndLine(),
+            ];
+            return null;
+        }
         if ($node instanceof Node\Stmt\TraitUse && $this->currentClass() !== null) {
             $className = $this->currentClass();
             $symbolIndex = count($this->classSymbolStack) - 1;
             foreach ($node->traits as $trait) {
-                $traitName = $this->qualifyName($trait->toString());
+                $traitName = $this->qualifyName($trait);
                 $this->classTraits[$className][] = $traitName;
                 if ($symbolIndex >= 0) {
                     $this->classSymbolStack[$symbolIndex]['traits'][] = $traitName;
@@ -154,6 +190,7 @@ final class FactVisitor extends NodeVisitorAbstract
             $name = $node->name->toString();
             $fqfn = $this->qualify($name);
             $this->callableStack[] = $fqfn;
+            $this->pushScope($node->params);
             $this->facts->addSymbol([
                 'kind' => 'function',
                 'name' => $name,
@@ -171,6 +208,23 @@ final class FactVisitor extends NodeVisitorAbstract
             $method = $node->name->toString();
             $id = $className . '::' . $method;
             $this->callableStack[] = $id;
+            // M-P2 Symfony 路由：#[Route] / #[Get]/#[Post]… 属性 → 入口可达性
+            //（action 统一短类名@方法 形态，routeEntryIds 兼容解析）
+            if ($className !== 'file-scope') {
+                $this->recordAttributeRoutes($node, $className, $method);
+            }
+            // M-P1 构造器属性提升（PHP 8 promoted）：无赋值语句，直接登记属性类型
+            if ($className !== 'file-scope' && strtolower($method) === '__construct') {
+                foreach ($node->params as $param) {
+                    if ($param instanceof Node\Param && method_exists($param, 'isPromoted') && $param->isPromoted()
+                        && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()
+                        && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                        $this->classPropTypes[strtolower($className) . '\\' . strtolower($param->var->name)]
+                            = $this->qualifyName($param->type);
+                    }
+                }
+            }
+            $this->pushScope($node->params);
             $this->facts->addSymbol([
                 'kind' => 'method',
                 'name' => $method,
@@ -185,15 +239,36 @@ final class FactVisitor extends NodeVisitorAbstract
             ]);
             return null;
         }
+        if ($node instanceof Node\Expr\Assign) {
+            $this->trackAssignment($node);
+            return null;
+        }
         if ($node instanceof Node\Expr\FuncCall) {
-            $this->recordCall('function', $this->nodeName($node->name), CallArgs::of($node), $node);
+            $extra = [];
+            if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+                // 可变函数 $fn(...)：字面量赋值已知时给解析器提示（M-P1）
+                $lit = $this->stringLiterals['$' . strtolower($node->name->name)] ?? null;
+                if ($lit !== null) {
+                    $extra['functionNameLiteral'] = $lit;
+                }
+            }
+            $this->recordCall('function', $this->nodeName($node->name), CallArgs::of($node), $node, $extra);
+            $this->recordCallableDispatch($node);
             return null;
         }
         if ($node instanceof Node\Expr\StaticCall) {
             $class = $this->nodeName($node->class);
             $method = $this->nodeName($node->name);
             $target = $class !== '' && $method !== '' ? $class . '::' . $method : '';
-            $this->recordCall('static', $target, CallArgs::of($node), $node);
+            $extra = [];
+            // $class::$m() 动态类名：字面量赋值提示
+            if ($node->class instanceof Node\Expr\Variable && is_string($node->class->name)) {
+                $lit = $this->stringLiterals['$' . strtolower($node->class->name)] ?? null;
+                if ($lit !== null) {
+                    $extra['classLiteral'] = $lit;
+                }
+            }
+            $this->recordCall('static', $target, CallArgs::of($node), $node, $extra);
             $this->recordRoute($node, $class, $method);
             return null;
         }
@@ -201,7 +276,19 @@ final class FactVisitor extends NodeVisitorAbstract
             $receiver = $this->nodeName($node->var);
             $method = $this->nodeName($node->name);
             $target = $receiver !== '' && $method !== '' ? $receiver . '->' . $method : $method;
-            $this->recordCall('instance', $target, CallArgs::of($node), $node);
+            $extra = $this->receiverTypeHint($node->var);
+            // M-P2 CodeIgniter4：$routes->get/post/...('/uri', 'Ctrl::method')（app/Config/Routes.php）
+            $this->recordCiRoute($node, $receiver, $method);
+            if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+                // $obj->$m() 动态方法名：字面量已知给精确提示，未知标 dynamicName
+                $lit = $this->stringLiterals['$' . strtolower($node->name->name)] ?? null;
+                if ($lit !== null) {
+                    $extra['methodNameLiteral'] = $lit;
+                } else {
+                    $extra['dynamicName'] = true;
+                }
+            }
+            $this->recordCall('instance', $target, CallArgs::of($node), $node, $extra);
             return null;
         }
         if ($node instanceof Node\Expr\Include_) {
@@ -216,7 +303,10 @@ final class FactVisitor extends NodeVisitorAbstract
     {
         if ($node instanceof Node\Stmt\Namespace_) {
             $this->namespace = '';
-        } elseif ($node instanceof Node\Stmt\Class_) {
+            $this->useMap = [];
+        } elseif ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Interface_) {
+            // M-G1 缺陷修复：接口声明符号原先从不输出（Interface_ 只在 enterNode 压栈，
+            // leaveNode 无 pop 分支——符号永压栈底，语义层接口节点缺失、IMPLEMENTS 边被静默跳过）
             array_pop($this->classStack);
             $symbol = array_pop($this->classSymbolStack);
             if ($symbol !== null) {
@@ -226,6 +316,7 @@ final class FactVisitor extends NodeVisitorAbstract
             array_pop($this->classStack);
         } elseif ($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod) {
             array_pop($this->callableStack);
+            $this->popScope();
         }
         return null;
     }
@@ -249,6 +340,215 @@ final class FactVisitor extends NodeVisitorAbstract
             'confidence' => str_contains($target, '<dynamic>') || str_contains($target, '$') ? 'LOW' : 'HIGH',
         ];
         $this->facts->addCall(array_merge($row, $extra));
+    }
+
+    /** 进入新 callable 作用域：保存现场，按形参类型声明初始化 varTypes。 */
+    private function pushScope(array $params): void
+    {
+        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals];
+        $this->varTypes = [];
+        $this->stringLiterals = [];
+        foreach ($params as $param) {
+            if ($param instanceof Node\Param
+                && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
+                && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()) {
+                $this->varTypes['$' . strtolower($param->var->name)] = $this->qualifyName($param->type);
+            }
+        }
+    }
+
+    private function popScope(): void
+    {
+        $saved = array_pop($this->scopeStack);
+        if ($saved !== null) {
+            $this->varTypes = $saved['varTypes'];
+            $this->stringLiterals = $saved['literals'];
+        }
+    }
+
+    /** M-P1 作用域追踪：$var = new X（类型）、$var = 'lit'（动态名字面量）、$this->prop = new X（类属性类型表）。 */
+    private function trackAssignment(Node\Expr\Assign $node): void
+    {
+        if ($node->var instanceof Node\Expr\Variable && is_string($node->var->name)) {
+            $key = '$' . strtolower($node->var->name);
+            if ($node->expr instanceof Node\Expr\New_ && $node->expr->class instanceof Node\Name) {
+                $this->varTypes[$key] = $this->qualifyName($node->expr->class);
+            } elseif ($node->expr instanceof Node\Scalar\String_) {
+                $this->stringLiterals[$key] = $node->expr->value;
+            } elseif (($containerClass = $this->containerMakeClass($node->expr)) !== null) {
+                // Q2 服务容器构造点（图侧提示同构）：app(X::class)/App::make/Container::get
+                $this->varTypes[$key] = $containerClass;
+            }
+            return;
+        }
+        if ($node->var instanceof Node\Expr\PropertyFetch
+            && $node->var->var instanceof Node\Expr\Variable
+            && strtolower((string) $node->var->var->name) === 'this'
+            && $node->var->name instanceof Node\Identifier) {
+            $type = null;
+            if ($node->expr instanceof Node\Expr\New_ && $node->expr->class instanceof Node\Name) {
+                $type = $this->qualifyName($node->expr->class);
+            } elseif ($node->expr instanceof Node\Expr\Variable && is_string($node->expr->name)) {
+                // Laravel 构造注入主形态：$this->gw = $gw（形参类型声明）
+                $type = $this->varTypes['$' . strtolower($node->expr->name)] ?? null;
+            }
+            $class = $this->currentClass();
+            if ($type !== null && $class !== null) {
+                $this->classPropTypes[strtolower($class) . '\\' . strtolower($node->var->name->toString())] = $type;
+            }
+        }
+    }
+
+    /** 实例调用接收者类型提示：局部 varTypes / $this->prop 类属性表。 @return array<string, mixed> */
+    private function receiverTypeHint(Node\Expr $receiver): array
+    {
+        if ($receiver instanceof Node\Expr\Variable && is_string($receiver->name)) {
+            $type = $this->varTypes['$' . strtolower($receiver->name)] ?? null;
+            if ($type !== null) {
+                return ['receiverType' => $type];
+            }
+            return [];
+        }
+        if ($receiver instanceof Node\Expr\PropertyFetch
+            && $receiver->var instanceof Node\Expr\Variable
+            && strtolower((string) $receiver->var->name) === 'this'
+            && $receiver->name instanceof Node\Identifier) {
+            $class = $this->currentClass();
+            if ($class !== null) {
+                $type = $this->classPropTypes[strtolower($class) . '\\' . strtolower($receiver->name->toString())] ?? null;
+                if ($type !== null) {
+                    return ['receiverType' => $type];
+                }
+            }
+        }
+        return [];
+    }
+
+    /**
+     * call_user_func / call_user_func_array（M-P1）：静态可解析形态合成调用边——
+     * 'fn' / 'Cls::m' 字符串、[$obj|'Cls'|Cls::class, 'm'] 数组；不可解析保持原函数行（无目标）。
+     */
+    private function recordCallableDispatch(Node\Expr\FuncCall $node): void
+    {
+        if (!$node->name instanceof Node\Name) {
+            return;
+        }
+        $short = strtolower($node->name->getLast());
+        if ($short !== 'call_user_func' && $short !== 'call_user_func_array') {
+            return;
+        }
+        $args = CallArgs::of($node);
+        if (!isset($args[0])) {
+            return;
+        }
+        $spec = $args[0]->value;
+        if ($spec instanceof Node\Scalar\String_) {
+            $this->recordCall(str_contains($spec->value, '::') ? 'static' : 'function', $spec->value, [], $node);
+            return;
+        }
+        if ($spec instanceof Node\Expr\Array_ && count($spec->items) >= 2
+            && $spec->items[0] !== null && $spec->items[1] !== null) {
+            $target0 = $spec->items[0]->value;
+            $target1 = $spec->items[1]->value;
+            if ($target1 instanceof Node\Scalar\String_) {
+                if ($target0 instanceof Node\Scalar\String_) {
+                    $this->recordCall('static', $target0->value . '::' . $target1->value, [], $node);
+                } elseif ($target0 instanceof Node\Expr\ClassConstFetch && $target0->class instanceof Node\Name) {
+                    $this->recordCall('static', $target0->class->toString() . '::' . $target1->value, [], $node);
+                } elseif ($target0 instanceof Node\Expr\Variable || $target0 instanceof Node\Expr\PropertyFetch) {
+                    $this->recordCall('instance', '$dispatch->' . $target1->value, [], $node, $this->receiverTypeHint($target0));
+                }
+            }
+        }
+    }
+
+    /** Q2 服务容器字面量类名（图侧）：app(X::class)/App::make(X::class)/Container::get(X::class)。 */
+    private function containerMakeClass(Node\Expr $expr): ?string
+    {
+        $isContainer = false;
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
+            $isContainer = in_array(strtolower($expr->name->getLast()), ['app', 'resolve'], true);
+        } elseif ($expr instanceof Node\Expr\StaticCall && $expr->class instanceof Node\Name) {
+            $classShort = strtolower($expr->class->getLast());
+            $method = $expr->name instanceof Node\Identifier ? strtolower($expr->name->toString()) : '';
+            $isContainer = ($classShort === 'app' && $method === 'make')
+                || ($classShort === 'container' && in_array($method, ['get', 'make'], true));
+        }
+        if (!$isContainer) {
+            return null;
+        }
+        $args = CallArgs::of($expr);
+        if (isset($args[0]) && $args[0]->value instanceof Node\Expr\ClassConstFetch
+            && $args[0]->value->class instanceof Node\Name
+            && !$args[0]->value->class->isSpecialClassName()) {
+            return $this->qualifyName($args[0]->value->class);
+        }
+        return null;
+    }
+
+    /** Symfony PHP 属性路由：#[Route('/path')]、#[Get]/#[Post]/#[Put]/#[Delete]/#[Patch]。 */
+    private function recordAttributeRoutes(Node\Stmt\ClassMethod $node, string $classFqcn, string $method): void
+    {
+        foreach ($node->attrGroups as $group) {
+            foreach ($group->attrs as $attr) {
+                $name = strtolower($attr->name->getLast());
+                $httpMethod = $this->attributeHttpMethod($name);
+                if ($httpMethod === null) {
+                    continue;
+                }
+                $uri = '/';
+                $args = $attr->args;
+                if (isset($args[0]) && $args[0]->value instanceof Node\Scalar\String_) {
+                    $uri = $args[0]->value->value;
+                }
+                $short = str_contains($classFqcn, '\\')
+                    ? substr($classFqcn, strrpos($classFqcn, '\\') + 1) : $classFqcn;
+                $this->facts->addRoute([
+                    'framework' => 'SYMFONY',
+                    'httpMethod' => $httpMethod,
+                    'uri' => $uri,
+                    'action' => $short . '@' . $method,
+                    'file' => $this->file,
+                    'line' => $node->getStartLine(),
+                ]);
+            }
+        }
+    }
+
+    /** @return string|null 属性名映射 HTTP 方法（Route 以首个参数为 path） */
+    private function attributeHttpMethod(string $attrShortLower): ?string
+    {
+        if ($attrShortLower === 'route') {
+            return 'ANY';
+        }
+        return in_array($attrShortLower, ['get', 'post', 'put', 'patch', 'delete'], true)
+            ? strtoupper($attrShortLower) : null;
+    }
+
+    /** CI4 路由：$routes->get('/uri', 'Home::index')（action 'Cls::m' 归一 '@'）。 */
+    private function recordCiRoute(Node\Expr\MethodCall $node, string $receiver, string $method): void
+    {
+        if ($receiver !== '$routes') {
+            return;
+        }
+        $methodLower = strtolower($method);
+        if (!in_array($methodLower, ['get', 'post', 'put', 'patch', 'delete', 'add', 'match'], true)) {
+            return;
+        }
+        $args = CallArgs::of($node);
+        $uri = $this->argString($args[0] ?? null);
+        $action = $this->argString($args[1] ?? null);
+        if ($uri === null || $action === null || !str_contains($action, '::')) {
+            return;
+        }
+        $this->facts->addRoute([
+            'framework' => 'CODEIGNITER',
+            'httpMethod' => $methodLower === 'add' || $methodLower === 'match' ? 'ANY' : strtoupper($methodLower),
+            'uri' => $uri,
+            'action' => str_replace('::', '@', $action),
+            'file' => $this->file,
+            'line' => $node->getStartLine(),
+        ]);
     }
 
     private function recordRoute(Node\Expr\StaticCall $node, string $class, string $method): void
@@ -328,12 +628,33 @@ final class FactVisitor extends NodeVisitorAbstract
         return $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
     }
 
-    /** 短名按 use 导入/当前命名空间限定为 FQCN（TraitUse 等跨文件匹配用）。 */
-    private function qualifyName(string $name): string
+    /** 按 PHP 名称解析规则应用 use/namespace，保留 self/static/parent 特殊名。 */
+    private function qualifyName(string|Node\Name $name): string
     {
+        $fullyQualified = $name instanceof Node\Name && $name->isFullyQualified();
+        $name = $name instanceof Node\Name ? $name->toString() : $name;
         $name = trim($name, '\\');
-        if ($name === '' || str_contains($name, '\\')) {
+        if ($name === '') {
             return $name;
+        }
+        if (in_array(strtolower($name), ['self', 'static', 'parent'], true)) {
+            return $name;
+        }
+        if ($fullyQualified) {
+            return $name;
+        }
+        if (str_starts_with(strtolower($name), 'namespace\\')) {
+            return $this->qualify(substr($name, strlen('namespace\\')));
+        }
+        $parts = explode('\\', $name);
+        $first = strtolower((string) array_shift($parts));
+        $suffix = implode('\\', $parts);
+        if (isset($this->useMap[$first])) {
+            return rtrim($this->useMap[$first], '\\')
+                . ($suffix !== '' ? '\\' . $suffix : '');
+        }
+        if ($suffix !== '') {
+            return $this->qualify($name);
         }
         $lower = strtolower($name);
         if (isset($this->useMap[$lower])) {

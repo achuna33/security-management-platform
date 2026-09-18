@@ -1,0 +1,22 @@
+{
+  "analysisRunId" : "42:GO_DEEP:main",
+  "taskId" : null,
+  "projectId" : null,
+  "revision" : null,
+  "engine" : "GO_DEEP",
+  "artifactPath" : "/app/uploads/2026/demo.zip",
+  "artifactSha256" : null,
+  "artifactType" : null,
+  "artifactSize" : null,
+  "language" : null,
+  "profile" : null,
+  "classpathMode" : null,
+  "changedFiles" : null,
+  "impactedMethods" : null,
+  "candidateSinkMethods" : null,
+  "ruleCodes" : null,
+  "modelPackVersion" : null,
+  "baselineRunId" : null,
+  "resourceLimits" : null,
+  "analyzerOptions" : null
+}

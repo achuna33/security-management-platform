@@ -9,7 +9,7 @@ use AICodeaudit\PhpAnalysisWorker\Server\ServerRouter;
 use PHPUnit\Framework\TestCase;
 
 /**
- * worker-v1 HTTP 契约测试：路由单测（capabilities/analysis-runs/错误契约）
+ * worker-v2 HTTP 契约测试：路由单测（capabilities/analysis-runs/错误契约）
  * + `php -S bin/php-server` 端到端（docker composer:2 承载）。
  */
 final class HttpServerContractTest extends TestCase
@@ -28,9 +28,9 @@ final class HttpServerContractTest extends TestCase
 
     public function testCapabilitiesContract(): void
     {
-        [$status, $body] = $this->route('GET', '/worker/v1/capabilities', null);
+        [$status, $body] = $this->route('GET', '/worker/v2/capabilities', null);
         self::assertSame(200, $status);
-        self::assertSame('worker-v1', $body['contractVersion']);
+        self::assertSame('worker-v2', $body['contractVersion']);
         self::assertSame('PHP_SAST', $body['engine']);
         self::assertSame('php', $body['language']);
         self::assertSame('analysis.runs', $body['capabilities'][0]['id']);
@@ -39,7 +39,7 @@ final class HttpServerContractTest extends TestCase
 
     public function testSubmitValidatesArtifactPathRequired(): void
     {
-        [$status, $body] = $this->route('POST', '/worker/v1/analysis-runs',
+        [$status, $body] = $this->route('POST', '/worker/v2/analysis-runs',
             ['engine' => 'PHP_SAST', 'analysisRunId' => 'r-1']);
         self::assertSame(400, $status);
         self::assertFalse($body['success']);
@@ -54,17 +54,18 @@ final class HttpServerContractTest extends TestCase
         $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
         $router = new ServerRouter(new \AICodeaudit\PhpAnalysisWorker\AnalysisPipeline(), $store);
 
-        [$status, $handle] = $router->handle('POST', '/worker/v1/analysis-runs', [
+        [$status, $handle] = $router->handle('POST', '/worker/v2/analysis-runs', [
             'analysisRunId' => 'contract-run-1',
             'engine' => 'PHP_SAST',
             'artifactPath' => __DIR__ . '/fixtures/laravel-demo',
         ]);
-        self::assertSame(200, $status);
+        self::assertSame(202, $status);
         self::assertSame('contract-run-1', $handle['analysisRunId']);
-        self::assertSame('COMPLETED', $handle['state']);
+        self::assertSame('RUNNING', $handle['state']);
         self::assertSame('PHP_SAST', $handle['effectiveEngine']);
 
-        [$status2, $result] = $router->handle('GET', '/worker/v1/analysis-runs/contract-run-1/result', null);
+        $this->waitForCompleted($router, 'contract-run-1');
+        [$status2, $result] = $router->handle('GET', '/worker/v2/analysis-runs/contract-run-1/result', null);
         self::assertSame(200, $status2);
         self::assertSame('php-facts-v1', $result['facts']['schemaVersion']);
         self::assertNotEmpty($result['facts']['findings']);
@@ -72,10 +73,55 @@ final class HttpServerContractTest extends TestCase
 
     public function testStatusAndUnknownRun(): void
     {
-        [$status, $body] = $this->route('GET', '/worker/v1/analysis-runs/no-such-run', null);
+        [$status, $body] = $this->route('GET', '/worker/v2/analysis-runs/no-such-run', null);
         self::assertSame(404, $status);
         self::assertSame('NOT_FOUND', $body['errorCode']);
         self::assertFalse($body['success']);
+    }
+
+    public function testDuplicateRunIdReturnsConflictWithoutOverwriting(): void
+    {
+        $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
+        $router = new ServerRouter(new \AICodeaudit\PhpAnalysisWorker\AnalysisPipeline(), $store,
+            null, 'X-Worker-Token', __DIR__ . '/../bin/php-run');
+        $store->create('duplicate-run', ['artifactPath' => '/does-not-matter']);
+
+        [$status, $body] = $router->handle('POST', '/worker/v2/analysis-runs', [
+            'analysisRunId' => 'duplicate-run',
+            'engine' => 'PHP_SAST',
+            'artifactPath' => __DIR__ . '/fixtures/vanilla/sql-injection',
+        ]);
+
+        self::assertSame(409, $status);
+        self::assertSame('CONFLICT', $body['errorCode']);
+        self::assertSame('RUNNING', $store->read('duplicate-run')['state']);
+    }
+
+    public function testConfiguredTokenIsRequired(): void
+    {
+        $router = new ServerRouter(new \AICodeaudit\PhpAnalysisWorker\AnalysisPipeline(),
+            new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true)),
+            'secret-token');
+
+        [$status] = $router->handle('GET', '/worker/v2/capabilities', null);
+        self::assertSame(401, $status);
+        [$status2, $body2] = $router->handle('GET', '/worker/v2/capabilities', null,
+            ['X-Worker-Token' => 'secret-token']);
+        self::assertSame(200, $status2);
+        self::assertSame('worker-v2', $body2['contractVersion']);
+    }
+
+    public function testCancelIsTerminalAndCannotBeOverwrittenByCompletion(): void
+    {
+        $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
+        $store->create('cancel-run');
+        $router = new ServerRouter(new \AICodeaudit\PhpAnalysisWorker\AnalysisPipeline(), $store);
+
+        [$status, $body] = $router->handle('POST', '/worker/v2/analysis-runs/cancel-run/cancel', null);
+        self::assertSame(200, $status);
+        self::assertSame('CANCELLED', $body['state']);
+        $store->complete('cancel-run', ['schemaVersion' => 'php-facts-v1']);
+        self::assertSame('CANCELLED', $store->read('cancel-run')['state']);
     }
 
     public function testResultNotReadyConflictOnRunningRun(): void
@@ -83,25 +129,25 @@ final class HttpServerContractTest extends TestCase
         $store = new RunStore(sys_get_temp_dir() . '/aicodeaudit-php-worker-runs-test-' . uniqid('', true));
         $store->create('still-running');
         [$status, $body] = (new ServerRouter(new \AICodeaudit\PhpAnalysisWorker\AnalysisPipeline(), $store))
-            ->handle('GET', '/worker/v1/analysis-runs/still-running/result', null);
+            ->handle('GET', '/worker/v2/analysis-runs/still-running/result', null);
         self::assertSame(409, $status);
         self::assertSame('WORKER_RESULT_NOT_READY', $body['errorCode']);
     }
 
     public function testMethodNotAllowedAndUnknownPath(): void
     {
-        [$status, $body] = $this->route('POST', '/worker/v1/capabilities', []);
+        [$status, $body] = $this->route('POST', '/worker/v2/capabilities', []);
         self::assertSame(405, $status);
         self::assertSame('METHOD_NOT_ALLOWED', $body['errorCode']);
 
-        [$status2, $body2] = $this->route('GET', '/worker/v1/unknown', null);
+        [$status2, $body2] = $this->route('GET', '/worker/v2/unknown', null);
         self::assertSame(404, $status2);
         self::assertSame('NOT_FOUND', $body2['errorCode']);
     }
 
     public function testRunIdTraversalGuard(): void
     {
-        [$status, $body] = $this->route('GET', '/worker/v1/analysis-runs/..%2Fetc%2Fpasswd', null);
+        [$status, $body] = $this->route('GET', '/worker/v2/analysis-runs/..%2Fetc%2Fpasswd', null);
         self::assertSame(400, $status);
         self::assertSame('VALIDATION_FAILED', $body['errorCode']);
     }
@@ -123,28 +169,28 @@ final class HttpServerContractTest extends TestCase
         try {
             $this->waitReady("127.0.0.1", $port, 50);
 
-            $caps = $this->httpJson('GET', "http://127.0.0.1:{$port}/worker/v1/capabilities");
-            self::assertSame('worker-v1', $caps['body']['contractVersion']);
+            $caps = $this->httpJson('GET', "http://127.0.0.1:{$port}/worker/v2/capabilities");
+            self::assertSame('worker-v2', $caps['body']['contractVersion']);
 
-            $submit = $this->httpJson('POST', "http://127.0.0.1:{$port}/worker/v1/analysis-runs", [
+            $submit = $this->httpJson('POST', "http://127.0.0.1:{$port}/worker/v2/analysis-runs", [
                 'analysisRunId' => 'e2e-run-' . $port,
                 'engine' => 'PHP_SAST',
                 'artifactPath' => __DIR__ . '/fixtures/vanilla/sql-injection',
             ]);
-            self::assertSame(200, $submit['status']);
-            self::assertSame('COMPLETED', $submit['body']['state']);
+            self::assertSame(202, $submit['status']);
+            self::assertSame('RUNNING', $submit['body']['state']);
 
-            $status = $this->httpJson('GET', "http://127.0.0.1:{$port}/worker/v1/analysis-runs/e2e-run-{$port}");
+            $status = $this->waitHttpForCompleted($port, "e2e-run-{$port}");
             self::assertSame('COMPLETED', $status['body']['state']);
             self::assertSame(100, $status['body']['progressPercent']);
 
             $result = $this->httpJson('GET',
-                "http://127.0.0.1:{$port}/worker/v1/analysis-runs/e2e-run-{$port}/result");
+                "http://127.0.0.1:{$port}/worker/v2/analysis-runs/e2e-run-{$port}/result");
             self::assertSame(200, $result['status']);
             self::assertSame('php-facts-v1', $result['body']['facts']['schemaVersion']);
             self::assertNotEmpty($result['body']['facts']['findings']);
 
-            $missing = $this->httpJson('GET', "http://127.0.0.1:{$port}/worker/v1/analysis-runs/ghost");
+            $missing = $this->httpJson('GET', "http://127.0.0.1:{$port}/worker/v2/analysis-runs/ghost");
             self::assertSame(404, $missing['status']);
             self::assertSame('NOT_FOUND', $missing['body']['errorCode']);
         } finally {
@@ -164,6 +210,32 @@ final class HttpServerContractTest extends TestCase
             usleep(100_000);
         }
         self::fail("php -S 未在 {$host}:{$port} 就绪");
+    }
+
+    private function waitForCompleted(ServerRouter $router, string $runId): void
+    {
+        for ($i = 0; $i < 100; $i++) {
+            [$status, $body] = $router->handle('GET', '/worker/v2/analysis-runs/' . $runId, null);
+            if ($status === 200 && ($body['state'] ?? '') === 'COMPLETED') {
+                return;
+            }
+            usleep(100_000);
+        }
+        self::fail('异步 PHP worker run 未在测试窗口内完成: ' . $runId);
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function waitHttpForCompleted(int $port, string $runId): array
+    {
+        for ($i = 0; $i < 100; $i++) {
+            $status = $this->httpJson('GET',
+                "http://127.0.0.1:{$port}/worker/v2/analysis-runs/" . $runId);
+            if (($status['body']['state'] ?? '') === 'COMPLETED') {
+                return $status;
+            }
+            usleep(100_000);
+        }
+        self::fail('异步 PHP worker HTTP run 未在测试窗口内完成: ' . $runId);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */

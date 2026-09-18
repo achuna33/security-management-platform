@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "worker-v2/facts-shard.schema.json",
+  "title": "PHP Facts Shard",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "project",
+    "shardIndex",
+    "shardCount",
+    "symbols",
+    "routes",
+    "calls",
+    "findings",
+    "parseErrors"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "php-facts-v1" },
+    "project": { "type": "object" },
+    "shardIndex": { "type": "integer", "minimum": 0 },
+    "shardCount": { "type": "integer", "minimum": 1 },
+    "incremental": { "type": "object" },
+    "shardFiles": { "type": "integer", "minimum": 1 },
+    "symbols": { "type": "array", "items": { "type": "object" } },
+    "routes": { "type": "array", "items": { "type": "object" } },
+    "calls": { "type": "array", "items": { "type": "object" } },
+    "findings": { "type": "array", "items": { "type": "object" } },
+    "parseErrors": { "type": "array", "items": { "type": "object" } }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "engineCode": "JAVA_DEEP",
+    "instanceKey": "java-analysis-worker:18083",
+    "bootId": "5f3a0c1e-9b2d-4e11-8a77-0b1c2d3e4f5a",
+    "eventType": "REGISTERED",
+    "sourceIp": "172.18.0.7",
+    "occurredAt": "2026-09-18T01:00:00Z",
+    "detail": "first heartbeat"
+  }
+]

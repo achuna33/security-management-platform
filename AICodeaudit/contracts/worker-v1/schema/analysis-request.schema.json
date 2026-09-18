@@ -22,6 +22,7 @@
     "changedFiles": { "type": ["array", "null"], "items": { "type": "string" } },
     "impactedMethods": { "type": ["array", "null"], "items": { "type": "string" } },
     "candidateSinkMethods": { "type": ["array", "null"], "items": { "type": "string" } },
+    "maxCallDepth": { "type": ["integer", "null"], "description": "optional taint call-depth cap; omit when unset so Go/Java goldens stay unchanged" },
     "ruleCodes": { "type": ["array", "null"], "items": { "type": "string" } },
     "modelPackVersion": { "type": ["string", "null"] },
     "baselineRunId": { "type": ["string", "null"] },

@@ -20,13 +20,58 @@ final class CliApplication
             }
 
             $projectPath = realpath($project);
-            if ($projectPath === false || !is_dir($projectPath)) {
-                fwrite(STDERR, "Project path does not exist or is not a directory: {$project}\n");
+            if (!self::isAcceptableProjectPath($projectPath)) {
+                fwrite(STDERR, "Project path does not exist or is not a directory or zip/phar artifact: {$project}\n");
                 return 2;
             }
 
+            // M-P3 增量：--changed 相对路径列表（逗号分隔，可选）
+            $changed = null;
+            if (isset($options['changed']) && is_string($options['changed']) && $options['changed'] !== '') {
+                $changed = array_values(array_filter(
+                    array_map('trim', explode(',', $options['changed'])),
+                    static fn(string $f): bool => $f !== ''
+                ));
+            }
+
+            $candidateSinkMethods = null;
+            if (isset($options['candidate-sinks'])
+                && is_string($options['candidate-sinks'])
+                && $options['candidate-sinks'] !== '') {
+                $candidateSinkMethods = array_values(array_filter(
+                    array_map('trim', explode(',', $options['candidate-sinks'])),
+                    static fn(string $f): bool => $f !== ''
+                ));
+            }
+
+            $maxCallDepth = null;
+            if (isset($options['max-call-depth']) && is_numeric($options['max-call-depth'])) {
+                $parsedDepth = (int) $options['max-call-depth'];
+                if ($parsedDepth > 0) {
+                    $maxCallDepth = $parsedDepth;
+                }
+            }
+
+            // 三期 M-Q0：--rule-pack <file>（JSON 文件；校验失败 fail-closed）
+            $rulePack = null;
+            if (isset($options['rule-pack']) && is_string($options['rule-pack'])) {
+                $raw = @file_get_contents($options['rule-pack']);
+                if ($raw === false) {
+                    fwrite(STDERR, "Rule pack file not readable: {$options['rule-pack']}\n");
+                    return 2;
+                }
+                $rulePack = $raw;
+            }
+
             // 共享分析管线（与 bin/php-server HTTP 承载同源）
-            $facts = (new AnalysisPipeline())->run($projectPath, (string) ($options['framework'] ?? 'auto'));
+            $facts = (new AnalysisPipeline())->run(
+                $projectPath,
+                (string) ($options['framework'] ?? 'auto'),
+                $changed,
+                $rulePack,
+                $candidateSinkMethods,
+                $maxCallDepth
+            );
 
             $json = json_encode($facts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
             if ($json === false) {
@@ -72,6 +117,24 @@ final class CliApplication
 
     private function usage(): string
     {
-        return "Usage: php bin/php-analyze --project <dir> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none]\n";
+        return "Usage: php bin/php-analyze --project <dir|zip|phar> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none] [--changed rel/path1.php,rel/path2.php] [--candidate-sinks logicalId1,logicalId2] [--max-call-depth N] [--rule-pack pack.json]\n";
+    }
+
+    /** CLI 门闸：目录，或 .zip/.phar 文件（解压只发生在 AnalysisPipeline/ZipArtifactExtractor）。 */
+    public static function isAcceptableProjectPath(string|false|null $resolved): bool
+    {
+        if (!is_string($resolved) || $resolved === '') {
+            return false;
+        }
+        if (is_dir($resolved)) {
+            return true;
+        }
+        return is_file($resolved) && self::isZipOrPharPath($resolved);
+    }
+
+    public static function isZipOrPharPath(string $path): bool
+    {
+        $lower = strtolower($path);
+        return str_ends_with($lower, '.zip') || str_ends_with($lower, '.phar');
     }
 }

@@ -21,14 +21,22 @@ use PhpParser\PrettyPrinter\Standard;
  * in_array 严格白名单清全档）；addslashes / *_real_escape_string 不是 Sanitizer（§6.5.2）。
  *
  * 跨方法：从污点调用点沿已解析调用边携带「污点实参」重分析被调方法
- * （call-string-lite，深度 <= 8，状态去重）；返回值传播为已知限制。
+ * （call-string-lite，默认深度 <= 8，有图候选时可请求加深至 12，状态去重）；返回值经 fixpoint 传播。
  * verdict：PROVEN（完整 Source→Sink 链）/ SANITIZED（Sink 命中但有效档被清，
  * 仅证据行，由 Java 侧落库闸门过滤为不落漏洞行）。
  */
 final class TaintEngine
 {
     private const KINDS = ['sql', 'xss', 'cmd', 'file', 'generic'];
-    private const MAX_CALL_DEPTH = 8;
+    /** 默认跨方法污点深度；无图候选时强制不超过此值。 */
+    private const DEFAULT_MAX_CALL_DEPTH = 8;
+    /** 有非空 candidateSinkMethods 时允许请求加深的绝对帽。 */
+    /** M-R3 候选规模启发式：Java 侧少量候选（≤10）请求 14；本闸为跨方法污点深度绝对上限。 */
+    private const ABSOLUTE_MAX_CALL_DEPTH = 14;
+    private const MAX_ENTRY_REACH = 8;
+
+    /** 本 run 生效的跨方法深度帽（analyze 入口按候选与请求解析）。 */
+    private int $maxCallDepth = self::DEFAULT_MAX_CALL_DEPTH;
 
     private const FIX_ADVICE = [
         'php-sql-injection-raw-query' => '使用 PDO prepare+bind、Laravel/ThinkPHP Query Builder 参数绑定，禁止拼接 Raw SQL。',
@@ -48,6 +56,21 @@ final class TaintEngine
     private Parser $parser;
     private Standard $printer;
 
+    /** @var array<string, string> 类属性类型表：'fqcn\prop'（小写）=> FQCN（M-P1 构造注入推断，跨方法） */
+    private array $classPropTypes = [];
+
+    /** @var array<string, array<string, string>> 构造器提升属性类型缓存：类 fqcn 小写 => [prop 小写 => 类型] */
+    private array $promotedCache = [];
+
+    /** @var list<array<string, mixed>> resolved calls 上下文（M-P3 反向调用方闭包用） */
+    private array $callsContext = [];
+
+    /** @var array<string, array<string, mixed>> 静态属性污点槽：'fqcn::$prop'（小写）=> {kinds, trace}（Q2 跨方法） */
+    private array $staticPropTaint = [];
+
+    /** @var array<string, list<string>> 静态属性读者：键 => 读取该键的 callable logicalId（Q2 写后读重分析） */
+    private array $staticPropReaders = [];
+
     /** @var array<string, array{node: Node\Stmt\ClassMethod|Node\Stmt\Function_, file: string, class: ?string, params: list<?string>}> */
     private array $callables = [];
 
@@ -64,10 +87,39 @@ final class TaintEngine
     }
 
     /**
+     * 跨方法污点深度帽：无候选强制 ≤8；有非空 candidateSinkMethods 时允许请求 1..12。
+     *
+     * @param array<string, mixed> $context
+     */
+    public static function resolveMaxCallDepth(array $context): int
+    {
+        $candidates = $context['candidateSinkMethods'] ?? null;
+        $hasCandidates = is_array($candidates) && $candidates !== [];
+        $requested = $context['maxCallDepth'] ?? null;
+        $requestedInt = is_int($requested) || (is_string($requested) && is_numeric($requested))
+            ? (int) $requested
+            : null;
+        if ($requestedInt !== null && $requestedInt <= 0) {
+            $requestedInt = null;
+        }
+        if (!$hasCandidates) {
+            if ($requestedInt === null) {
+                return self::DEFAULT_MAX_CALL_DEPTH;
+            }
+            return max(1, min(self::DEFAULT_MAX_CALL_DEPTH, $requestedInt));
+        }
+        if ($requestedInt === null) {
+            return self::DEFAULT_MAX_CALL_DEPTH;
+        }
+        return max(1, min(self::ABSOLUTE_MAX_CALL_DEPTH, $requestedInt));
+    }
+
+    /**
      * @param list<string> $files 绝对路径
      * @param array{routes?: list<array<string, mixed>>, calls?: list<array<string, mixed>>, framework?: string,
      *        asts?: array<string, ?list<PhpParser\Node\Stmt>>} $context
      *        路径敏感 NOT_REACHABLE 上下文：routes（路由 facts）与 calls（已解析调用边）
+     *        candidateSinkMethods：图候选 logicalId，非空时作为 Worker 验证白名单
      *        构建入口集与可达闭包；缺省时按「文件顶层 + 全部公开方法」保守入口。
      *        asts：管线单次解析的共享 AST（绝对路径 → 语句列表；失败文件为空列表），
      *        命中时不再重复 file_get_contents+parse（§13 性能：消除双重 parse）。
@@ -78,6 +130,8 @@ final class TaintEngine
         $findings = [];
         $queue = [];
         $asts = $context['asts'] ?? [];
+        $this->callsContext = $context['calls'] ?? [];
+        $this->maxCallDepth = self::resolveMaxCallDepth($context);
         foreach ($files as $file) {
             if (array_key_exists($file, $asts)) {
                 $ast = $asts[$file] ?? [];
@@ -96,9 +150,18 @@ final class TaintEngine
             }
         }
 
+        // M-P3 增量模式：changedFiles 非空时限定分析范围——变更文件 callables ∪
+        # 调用方闭包（未变更 caller 的污点要能流进变更方法）；callables 表保持全量
+        # （Phase B 被调链沿 callSites 传播不受限）；findings 只产出受影响闭包，
+        # 未变更文件由平台侧复用基线（findingMerge 口径）
+        $affected = $this->affectedCallableIds($context['affectedFiles'] ?? null);
+
         // Phase A1：全部调用点以干净参数分析，收集直接发现、污点调用边与返回污点材料
         $analyses = [];
         foreach ($this->callables as $logicalId => $meta) {
+            if ($affected !== null && !isset($affected[$logicalId])) {
+                continue;
+            }
             $result = $this->analyzeCallable($meta, []);
             $analyses[$logicalId] = $result;
             foreach ($result['findings'] as $finding) {
@@ -140,7 +203,10 @@ final class TaintEngine
         // Phase A2：返回值污点再分析——调用结果继承被调方 return 档位
         // （$v = readInput() 且 readInput 返回内部 Source 时 $v 变污点）
         if ($this->returnsTaint !== []) {
-            foreach ($this->callables as $meta) {
+            foreach ($this->callables as $logicalId2 => $meta) {
+                if ($affected !== null && !isset($affected[$logicalId2])) {
+                    continue;
+                }
                 $result = $this->analyzeCallable($meta, []);
                 foreach ($result['findings'] as $finding) {
                     $findings[] = $finding;
@@ -156,7 +222,7 @@ final class TaintEngine
         $visited = [];
         while ($queue !== []) {
             $site = array_shift($queue);
-            if ($site['depth'] >= self::MAX_CALL_DEPTH) {
+            if ($site['depth'] >= $this->maxCallDepth) {
                 continue;
             }
             $callee = $site['callee'];
@@ -204,7 +270,50 @@ final class TaintEngine
             }
         }
 
-        return $this->applyReachability($this->dedup($findings), $context);
+        // Q2 静态属性写后读：Phase B 使槽污染时，重分析读取该槽的 callables（跨方法状态完成闭环）
+        foreach ($this->staticPropTaint as $key => $_entry) {
+            foreach (array_keys($this->staticPropReaders[$key] ?? []) as $readerId) {
+                $meta = $this->callables[$readerId] ?? null;
+                if ($meta === null) {
+                    continue;
+                }
+                $rf = $this->analyzeCallable($meta, [])['findings'];
+                foreach ($rf as $finding) {
+                    $findings[] = $finding;
+                }
+            }
+        }
+        $findings = $this->filterGraphCandidates($this->dedup($findings), $context['candidateSinkMethods'] ?? null);
+        return $this->applyReachability($findings, $context);
+    }
+
+    /**
+     * 图层只给出可能的 Sink，最终是否命中仍由本引擎值流结果决定。
+     * 没有候选时不收窄，兼容首次构图和图服务暂时不可用。
+     *
+     * @param list<array<string, mixed>> $findings
+     * @param list<string>|null $candidates
+     * @return list<array<string, mixed>>
+     */
+    private function filterGraphCandidates(array $findings, ?array $candidates): array
+    {
+        if (!is_array($candidates) || $candidates === []) {
+            return $findings;
+        }
+        $allowed = [];
+        foreach ($candidates as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                $allowed[$candidate] = true;
+            }
+        }
+        if ($allowed === []) {
+            return $findings;
+        }
+        return array_values(array_filter($findings, static function (array $finding) use ($allowed): bool {
+            $logicalId = (string) ($finding['logicalId'] ?? '');
+            // Pattern/config findings do not have Sink logicalId，不能被图候选误删。
+            return $logicalId === '' || isset($allowed[$logicalId]);
+        }));
     }
 
     // ---------------------------------------------------------------- 路径敏感可达性（§8.2 降误报）
@@ -223,9 +332,14 @@ final class TaintEngine
     {
         $framework = strtoupper((string) ($context['framework'] ?? 'NONE'));
         $entries = [];
+        $entryMetadata = [];
         foreach ($this->callables as $logicalId => $meta) {
             if (str_ends_with($logicalId, '#file-scope')) {
                 $entries[$logicalId] = true;
+                $entryMetadata[$logicalId][] = [
+                    'entryType' => 'file',
+                    'entryLogicalId' => $logicalId,
+                ];
                 continue;
             }
             if (($meta['visibility'] ?? 'public') !== 'public') {
@@ -239,16 +353,60 @@ final class TaintEngine
             $isController = str_ends_with(strtolower($short), 'controller')
                 || str_contains($file, '/controllers/')
                 || str_contains($file, '/controller/');
-            if ($framework === 'LARAVEL' || $framework === 'THINKPHP') {
+            if (in_array($framework, ['LARAVEL', 'THINKPHP', 'SYMFONY', 'YII', 'CODEIGNITER'], true)) {
+                // M-P2：五框架控制器公开方法视为入口；非控制器方法只能经路由/调用边到达
                 if ($isController) {
                     $entries[$logicalId] = true;
+                    $entryMetadata[$logicalId][] = [
+                        'entryType' => 'controller',
+                        'entryLogicalId' => $logicalId,
+                    ];
                 }
             } else {
                 $entries[$logicalId] = true; // 未知/vanilla 框架：公开方法保守视为入口
+                $entryMetadata[$logicalId][] = [
+                    'entryType' => 'public-method',
+                    'entryLogicalId' => $logicalId,
+                ];
             }
         }
-        foreach ($this->routeEntryIds($context['routes'] ?? []) as $id) {
+        foreach ($this->routeEntryMetadata($context['routes'] ?? []) as $id => $metadata) {
             $entries[$id] = true;
+            $entryMetadata[$id] = array_merge($entryMetadata[$id] ?? [], $metadata);
+        }
+
+        // Q2 入口集扩展：artisan 命令（*Command::handle）、队列 Job（implements ShouldQueue 的
+        // handle）、事件监听器（*Listener 的 public 方法）——此前这些入口只能经路由/调用边
+        // 到达，真实 Laravel 中多为独立入口（NOT_REACHABLE 保守面偏大）
+        $shouldQueueImpls = [];
+        foreach ($this->index->implementorsOf ?? [] as $iface => $impls) {
+            if (str_ends_with($iface, 'shouldqueue')) {
+                foreach ($impls as $impl) {
+                    $shouldQueueImpls = array_merge($shouldQueueImpls, [$impl],
+                        $this->index->childrenOf[$impl] ?? []);
+                }
+            }
+        }
+        foreach ($this->callables as $logicalId => $meta) {
+            $class = (string) ($meta['class'] ?? '');
+            if ($class === '' || ($meta['visibility'] ?? 'public') !== 'public') {
+                continue;
+            }
+            $short = str_contains($class, '\\') ? substr($class, strrpos($class, '\\') + 1) : $class;
+            $shortLower = strtolower($short);
+            $nameLower = strtolower((string) ($meta['name'] ?? ''));
+            $isCommand = str_ends_with($shortLower, 'command');
+            $isListener = str_ends_with($shortLower, 'listener');
+            $isQueueJob = in_array(strtolower(ltrim($class, '\\')), $shouldQueueImpls, true);
+            if (($isCommand && in_array($nameLower, ['handle', '__invoke'], true))
+                || ($isQueueJob && in_array($nameLower, ['handle'], true))
+                || $isListener) {
+                $entries[$logicalId] = true;
+                $entryMetadata[$logicalId][] = [
+                    'entryType' => $isCommand ? 'artisan-command' : ($isQueueJob ? 'queue-job' : 'listener'),
+                    'entryLogicalId' => $logicalId,
+                ];
+            }
         }
 
         $adjacency = [];
@@ -256,14 +414,24 @@ final class TaintEngine
             $caller = (string) ($call['callerLogicalId'] ?? '');
             $callee = (string) ($call['calleeLogicalId'] ?? '');
             if ($caller !== '' && $callee !== '') {
-                $adjacency[$caller][] = $callee;
+                $adjacency[$caller][] = ['to' => $callee, 'polymorphic' => false];
+            }
+            // M-P1 多态/动态多目标：备选目标同等参与可达性（may 边）
+            foreach ((array) ($call['alternateCallees'] ?? []) as $alt) {
+                if (is_string($alt) && $alt !== '' && $caller !== '') {
+                    $adjacency[$caller][] = ['to' => $alt, 'polymorphic' => true];
+                }
             }
         }
         $reachable = $entries;
         $queue = array_keys($entries);
         while ($queue !== []) {
             $current = array_shift($queue);
-            foreach ($adjacency[$current] ?? [] as $next) {
+            foreach ($adjacency[$current] ?? [] as $edge) {
+                $next = (string) ($edge['to'] ?? '');
+                if ($next === '') {
+                    continue;
+                }
                 if (!isset($reachable[$next])) {
                     $reachable[$next] = true;
                     $queue[] = $next;
@@ -276,7 +444,22 @@ final class TaintEngine
                 continue;
             }
             $logicalId = (string) ($finding['logicalId'] ?? '');
-            if ($logicalId === '' || isset($reachable[$logicalId])) {
+            if ($logicalId === '') {
+                continue;
+            }
+            $finding['entryReach'] = $this->entryReachForSink(
+                $logicalId,
+                $entries,
+                $entryMetadata,
+                $adjacency
+            );
+            $reach = $finding['entryReach'];
+            if (is_array($reach) && count($reach) >= self::MAX_ENTRY_REACH) {
+                $finding['entryReachTruncated'] = true;
+            } elseif (is_array($reach) && $reach === [] && isset($reachable[$logicalId])) {
+                $finding['entryReachTruncated'] = true;
+            }
+            if (isset($reachable[$logicalId])) {
                 continue;
             }
             $finding['verdict'] = 'NOT_REACHABLE';
@@ -287,6 +470,149 @@ final class TaintEngine
         }
         unset($finding);
         return $findings;
+    }
+
+    /**
+     * 为每个污点 sink 生成有限数量的入口→sink 结构链。
+     *
+     * @param array<string, true> $entries
+     * @param array<string, list<array<string, mixed>>> $entryMetadata
+     * @param array<string, list<array{to: string, polymorphic: bool}>> $adjacency
+     * @return list<array<string, mixed>>
+     */
+    private function entryReachForSink(
+        string $sinkLogicalId,
+        array $entries,
+        array $entryMetadata,
+        array $adjacency
+    ): array {
+        $chains = [];
+        $seen = [];
+        foreach (array_keys($entries) as $entryId) {
+            if (count($chains) >= self::MAX_ENTRY_REACH) {
+                break;
+            }
+            $path = $this->findEntryPath($entryId, $sinkLogicalId, $adjacency);
+            if ($path === null) {
+                continue;
+            }
+            foreach ($entryMetadata[$entryId] ?? [[
+                'entryType' => 'unknown',
+                'entryLogicalId' => $entryId,
+            ]] as $metadata) {
+                if (count($chains) >= self::MAX_ENTRY_REACH) {
+                    break;
+                }
+                $routeUri = isset($metadata['routeUri']) ? (string) $metadata['routeUri'] : '';
+                $routeMethod = isset($metadata['routeHttpMethod'])
+                    ? (string) $metadata['routeHttpMethod'] : '';
+                $key = ($metadata['entryType'] ?? 'unknown') . '|'
+                    . ($metadata['entryLogicalId'] ?? $entryId) . '|'
+                    . $routeMethod . '|' . $routeUri . '|'
+                    . implode('>', $path['nodes']);
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $chain = [
+                    'entryType' => (string) ($metadata['entryType'] ?? 'unknown'),
+                    'entryLogicalId' => (string) ($metadata['entryLogicalId'] ?? $entryId),
+                    'sinkLogicalId' => $sinkLogicalId,
+                    'depth' => count($path['nodes']) - 1,
+                    'nodes' => $path['nodes'],
+                    'polymorphic' => $path['polymorphic'],
+                ];
+                if ($routeUri !== '') {
+                    $chain['routeUri'] = $routeUri;
+                }
+                if ($routeMethod !== '') {
+                    $chain['routeHttpMethod'] = $routeMethod;
+                }
+                if (isset($metadata['routeFramework']) && (string) $metadata['routeFramework'] !== '') {
+                    $chain['routeFramework'] = (string) $metadata['routeFramework'];
+                }
+                $chains[] = $chain;
+            }
+        }
+        return $chains;
+    }
+
+    /**
+     * @param array<string, list<array{to: string, polymorphic: bool}>> $adjacency
+     * @return array{nodes: list<string>, polymorphic: bool}|null
+     */
+    private function findEntryPath(string $entryId, string $sinkLogicalId, array $adjacency): ?array
+    {
+        if ($entryId === $sinkLogicalId) {
+            return ['nodes' => [$entryId], 'polymorphic' => false];
+        }
+        $queue = [[
+            'node' => $entryId,
+            'nodes' => [$entryId],
+            'polymorphic' => false,
+        ]];
+        $visited = [$entryId => true];
+        while ($queue !== []) {
+            $current = array_shift($queue);
+            $nodes = $current['nodes'];
+            if (count($nodes) - 1 >= $this->maxCallDepth) {
+                continue;
+            }
+            foreach ($adjacency[$current['node']] ?? [] as $edge) {
+                $next = (string) ($edge['to'] ?? '');
+                if ($next === '' || isset($visited[$next])) {
+                    continue;
+                }
+                $nextNodes = array_merge($nodes, [$next]);
+                $nextPolymorphic = $current['polymorphic'] || !empty($edge['polymorphic']);
+                if ($next === $sinkLogicalId) {
+                    return ['nodes' => $nextNodes, 'polymorphic' => $nextPolymorphic];
+                }
+                $visited[$next] = true;
+                $queue[] = [
+                    'node' => $next,
+                    'nodes' => $nextNodes,
+                    'polymorphic' => $nextPolymorphic,
+                ];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $routes
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function routeEntryMetadata(array $routes): array
+    {
+        $metadata = [];
+        foreach ($routes as $route) {
+            $action = (string) ($route['action'] ?? '');
+            $sep = strpos($action, '@');
+            if ($sep === false || $sep === 0 || $sep + 1 >= strlen($action)) {
+                continue;
+            }
+            $class = substr($action, 0, $sep);
+            $method = substr($action, $sep + 1);
+            $resolved = $this->index->resolveStaticTarget($class, $method);
+            if ($resolved === null && !str_contains($class, '\\')) {
+                $short = $this->index->classByShortName[strtolower($class)] ?? null;
+                if ($short !== null && $short !== '') {
+                    $resolved = $this->index->resolveStaticTarget($short, $method);
+                }
+            }
+            if ($resolved === null) {
+                continue;
+            }
+            $metadata[$resolved][] = [
+                'entryType' => 'route',
+                'entryLogicalId' => $resolved,
+                'routeUri' => (string) ($route['uri'] ?? ''),
+                'routeHttpMethod' => (string) ($route['httpMethod'] ?? ''),
+                'routeFramework' => (string) ($route['framework'] ?? ''),
+            ];
+        }
+        return $metadata;
     }
 
     /**
@@ -396,6 +722,9 @@ final class TaintEngine
             'returnCalls' => [],
             'varCallSources' => [],
             'condDepth' => 0,
+            // M-P1 实例类型推断（§6.4）：形参类型声明 + $v = new X 赋值点 + 动态名字面量
+            'varTypes' => $this->initialVarTypes($meta['node']),
+            'stringLiterals' => [],
         ];
         $stmts = $meta['node']->stmts ?? [];
         $this->walkStmts($stmts, $state);
@@ -405,6 +734,66 @@ final class TaintEngine
             'returnKinds' => $state['returnKinds'],
             'returnCalls' => $state['returnCalls'],
         ];
+    }
+
+    /** @return array<string, string> '$var' 小写 => 类型 FQCN（形参类型声明，self/static/parent 除外） */
+    private function initialVarTypes(Node\Stmt\ClassMethod|Node\Stmt\Function_ $node): array
+    {
+        $types = [];
+        foreach ($node->params as $param) {
+            if ($param instanceof Node\Param
+                && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
+                && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()) {
+                $types['$' . strtolower($param->var->name)] = $param->type->toString();
+            }
+        }
+        return $types;
+    }
+
+    /**
+     * 受影响 callables（M-P3）：changedFiles（相对路径集合）非空时返回白名单，
+     * null 表示全量。白名单 = 变更文件 callables ∪ 其传递调用方（caller 闭包，
+     * 沿 resolved calls 反向迭代至不动点——未变更 caller 的 Source 链要能流进变更方法）。
+     * @param array<string, true>|null $changedFiles
+     * @return array<string, true>|null
+     */
+    private function affectedCallableIds(?array $changedFiles): ?array
+    {
+        if ($changedFiles === null || $changedFiles === []) {
+            return null;
+        }
+        $affected = [];
+        foreach ($this->callables as $logicalId => $meta) {
+            if (isset($changedFiles[(string) ($meta['file'] ?? '')])) {
+                $affected[$logicalId] = true;
+            }
+        }
+        // 反向调用方闭包：caller→callee 边的 callee 在 affected 时并入 caller
+        $edges = [];
+        foreach (($this->callsContext ?? []) as $call) {
+            $caller = (string) ($call['callerLogicalId'] ?? '');
+            $callee = (string) ($call['calleeLogicalId'] ?? '');
+            if ($caller !== '' && $callee !== '') {
+                $edges[] = [$caller, $callee];
+                foreach ((array) ($call['alternateCallees'] ?? []) as $alt) {
+                    if (is_string($alt) && $alt !== '') {
+                        $edges[] = [$caller, $alt];
+                    }
+                }
+            }
+        }
+        $changedFlag = true;
+        while ($changedFlag) {
+            $changedFlag = false;
+            foreach ($edges as [$caller, $callee]) {
+                if (isset($affected[$callee]) && !isset($affected[$caller])
+                    && isset($this->callables[$caller])) {
+                    $affected[$caller] = true;
+                    $changedFlag = true;
+                }
+            }
+        }
+        return $affected;
     }
 
     private function methodNameOf(Node\Stmt\ClassMethod|Node\Stmt\Function_ $node): string
@@ -441,7 +830,29 @@ final class TaintEngine
             // 条件分支体按 may-路径走：体内赋值不覆盖污点（见 assignTo 合并），防止
             // `if ($x === '') { $x = 'default'; }` 清污漏报（评测集 syn-* 暴露的真实缺口）
             $state['condDepth']++;
-            $this->walkStmts($stmt->stmts, $state);
+            // Q2 路径敏感净化：is_int/is_numeric/ctype_digit 守卫分支内按「整数化已确认」
+            // 清 sql 档（§6.5.2 数字上下文强约束），仅作用于命中守卫的 then 分支，分支外保留
+            $numericGuarded = $this->numericGuardVars($stmt->cond);
+            if ($numericGuarded !== []) {
+                $savedTainted = $state['tainted'];
+                foreach ($numericGuarded as $key) {
+                    $entry = $state['tainted'][$key] ?? null;
+                    if ($entry === null) {
+                        continue;
+                    }
+                    $kinds = array_values(array_diff($entry['kinds'], ['sql']));
+                    if ($kinds === []) {
+                        unset($state['tainted'][$key]);
+                    } else {
+                        $entry['kinds'] = $kinds;
+                        $state['tainted'][$key] = $entry;
+                    }
+                }
+                $this->walkStmts($stmt->stmts, $state);
+                $state['tainted'] = $savedTainted; // 分支结束恢复（守卫只在分支内成立）
+            } else {
+                $this->walkStmts($stmt->stmts, $state);
+            }
             if ($stmt->else !== null) {
                 $this->walkStmts($stmt->else->stmts, $state);
             }
@@ -565,18 +976,118 @@ final class TaintEngine
     private function calleeOf(Node\Expr $expr, array $state): ?string
     {
         if ($expr instanceof Node\Expr\FuncCall) {
-            $name = $this->callName($expr);
-            return $name === null ? null : $this->resolveCallee($expr, $name, $state);
+            $name = $this->callName($expr, $state);
+            return $name === null ? null : ($this->resolveCallees($expr, $name, $state)[0] ?? null);
         }
         if ($expr instanceof Node\Expr\StaticCall) {
             $method = $expr->name instanceof Node\Identifier ? $expr->name->toString() : $this->print($expr->name);
-            return $this->resolveCallee($expr, $this->staticClassName($expr) . '::' . $method, $state);
+            return $this->resolveCallees($expr, $this->staticClassName($expr, $state) . '::' . $method, $state)[0] ?? null;
         }
         if ($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\NullsafeMethodCall) {
             $method = $expr->name instanceof Node\Identifier ? $expr->name->toString() : '';
-            return $method !== '' ? $this->resolveCallee($expr, '->' . $method, $state) : null;
+            return $method !== '' ? ($this->resolveCallees($expr, '->' . $method, $state)[0] ?? null) : null;
         }
         return null;
+    }
+
+    /**
+     * Q2 服务容器构造点：app(X::class) / App::make(X::class) / Container::get(X::class)（含 make()/resolve() 助手）
+     * ——字面量 ClassConstFetch 实参返回类名，否则 null。
+     */
+    private function containerMakeClass(Node\Expr $expr): ?string
+    {
+        if (!$expr instanceof Node\Expr\FuncCall && !$expr instanceof Node\Expr\StaticCall) {
+            return null;
+        }
+        $short = '';
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
+            $short = strtolower($expr->name->getLast());
+            if (!in_array($short, ['app', 'resolve'], true)) {
+                return null;
+            }
+        } elseif ($expr instanceof Node\Expr\StaticCall && $expr->class instanceof Node\Name) {
+            $classShort = strtolower($expr->class->getLast());
+            $method = $expr->name instanceof Node\Identifier ? strtolower($expr->name->toString()) : '';
+            $isMake = ($classShort === 'app' && in_array($method, ['make'], true))
+                || ($classShort === 'container' && in_array($method, ['get', 'make'], true));
+            if (!$isMake) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+        $args = CallArgs::of($expr);
+        if (isset($args[0]) && $args[0]->value instanceof Node\Expr\ClassConstFetch
+            && $args[0]->value->class instanceof Node\Name
+            && !$args[0]->value->class->isSpecialClassName()) {
+            return $args[0]->value->class->toString();
+        }
+        return null;
+    }
+
+    /** Q2 静态属性键：self/static/parent 解析当前类，ClassName::$x 类名小写归一。 */
+    private function staticPropKey(Node\Expr\StaticPropertyFetch $node, array $state): ?string
+    {
+        if (!$node->name instanceof Node\VarLikeIdentifier) {
+            return null;
+        }
+        $class = strtolower($this->staticClassNameOf($node->class, $state));
+        if ($class === '') {
+            return null;
+        }
+        return $class . '::$' . strtolower($node->name->toString());
+    }
+
+    /** 静态属性/调用的类名归一（self/static/parent → 当前类；Name 短名回退保持原样小写）。 */
+    private function staticClassNameOf($class, array $state): string
+    {
+        if ($class instanceof Node\Name) {
+            $text = $class->toString();
+            if (in_array(strtolower($text), ['self', 'static'], true)) {
+                return (string) ($state['class'] ?? '');
+            }
+            if (strtolower($text) === 'parent') {
+                $current = strtolower(ltrim((string) ($state['class'] ?? ''), '\\'));
+                $classSymbol = $this->index->classesByFqcn[$current] ?? null;
+                if ($classSymbol === null && !str_contains($current, '\\')) {
+                    $resolved = $this->index->classByShortName[$current] ?? null;
+                    $classSymbol = $resolved !== null
+                        ? ($this->index->classesByFqcn[$resolved] ?? null) : null;
+                }
+                return is_array($classSymbol) ? (string) ($classSymbol['parent'] ?? '') : '';
+            }
+            return $text;
+        }
+        return '';
+    }
+
+    /**
+     * Q2 路径敏感净化：条件中的整数化守卫变量（is_int/is_numeric/ctype_digit/ctype_xdigit）。
+     * @param Node\Expr $cond
+     * @return list<string> 污点键（'$var'）
+     */
+    private function numericGuardVars(Node\Expr $cond): array
+    {
+        $keys = [];
+        // `!is_numeric($x)` 是拒绝分支，不能证明 then 分支中的 `$x` 为数字。
+        foreach ($this->flattenPositiveBool($cond) as $part) {
+            if (!$part instanceof Node\Expr\FuncCall || !$part->name instanceof Node\Name) {
+                continue;
+            }
+            $short = strtolower($part->name->getLast());
+            if (!in_array($short, ['is_int', 'is_integer', 'is_long', 'is_numeric', 'ctype_digit', 'ctype_xdigit'], true)) {
+                continue;
+            }
+            $args = CallArgs::of($part);
+            if (!isset($args[0])) {
+                continue;
+            }
+            $key = $this->varKeyOf($args[0]->value);
+            if ($key !== null) {
+                $keys[] = $key;
+            }
+        }
+        return $keys;
     }
 
     /** in_array($x, [...], true) 严格白名单守卫：清全档并标记（§6.5.2 第 3 类强约束）。 */
@@ -586,7 +1097,7 @@ final class TaintEngine
             if (!$part instanceof Node\Expr\FuncCall) {
                 continue;
             }
-            $name = $this->callName($part);
+            $name = $this->callName($part, $state);
             if ($name === null || strtolower($name) !== 'in_array') {
                 continue;
             }
@@ -618,6 +1129,18 @@ final class TaintEngine
         return [$expr];
     }
 
+    /** @return list<Node\Expr> 只返回正向条件，排除 BooleanNot 子树。 */
+    private function flattenPositiveBool(Node\Expr $expr): array
+    {
+        if ($expr instanceof Node\Expr\BinaryOp\BooleanAnd || $expr instanceof Node\Expr\BinaryOp\BooleanOr) {
+            return array_merge($this->flattenPositiveBool($expr->left), $this->flattenPositiveBool($expr->right));
+        }
+        if ($expr instanceof Node\Expr\BooleanNot) {
+            return [];
+        }
+        return [$expr];
+    }
+
     // ---------------------------------------------------------------- 表达式层
 
     /**
@@ -637,17 +1160,49 @@ final class TaintEngine
             // 否则 @file_get_contents/@include/@unserialize 等 Sink 全部被跳过（靶场实测漏检根因）
             return $this->evalExpr($node->expr, $state);
         }
+        if ($node instanceof Node\Expr\Variable && $node->name instanceof Node\Expr\Variable) {
+            // $$name 可变变量（§6.5.1：标记 dynamic，不入 PROVEN/HIGH）：名字本身污点时，
+            // 攻击者可控制读取哪个变量——值按可能污点保守处理，Sink 处降级 CANDIDATE
+            $inner = $this->evalExpr($node->name, $state);
+            if ($inner['kinds'] !== []) {
+                $dyn = $this->result(self::KINDS);
+                $dyn['dynamic'] = true;
+                return $dyn;
+            }
+            return $clean;
+        }
         if ($node instanceof Node\Expr\Variable && is_string($node->name)) {
             $key = '$' . strtolower($node->name);
             if (in_array(strtolower($node->name), TaintRules::SUPER_GLOBALS, true)) {
                 return $this->result(self::KINDS); // 超全局 Source（数组粗粒度）
             }
             if (isset($state['tainted'][$key])) {
-                return [
-                    'kinds' => $state['tainted'][$key]['kinds'],
-                    'sanitized' => $state['tainted'][$key]['sanitized'] ?? [],
-                    'sanitizers' => $state['tainted'][$key]['sanitizers'] ?? [],
+                $entry = $state['tainted'][$key];
+                $read = [
+                    'kinds' => $entry['kinds'],
+                    'sanitized' => $entry['sanitized'] ?? [],
+                    'sanitizers' => $entry['sanitizers'] ?? [],
                 ];
+                if (!empty($entry['dynamic'])) {
+                    $read['dynamic'] = true;
+                }
+                return $read;
+            }
+            // 数组粗粒度聚合（§6.5.1：任一元素污点污染整个数组）：字面槽分槽赋值后，
+            // 整组读（跨方法传参主形态 $svc->handle($details)）取首个槽污点
+            $prefix = $key . '[';
+            foreach ($state['tainted'] as $slotKey => $slot) {
+                if (is_string($slotKey) && str_starts_with($slotKey, $prefix)) {
+                    $read = [
+                        'kinds' => $slot['kinds'],
+                        'sanitized' => $slot['sanitized'] ?? [],
+                        'sanitizers' => $slot['sanitizers'] ?? [],
+                    ];
+                    if (!empty($slot['dynamic'])) {
+                        $read['dynamic'] = true;
+                    }
+                    return $read;
+                }
             }
             return $clean;
         }
@@ -657,8 +1212,8 @@ final class TaintEngine
             if ($this->isFilesTmpName($node)) {
                 return $clean;
             }
-            // 下标敏感读取：基座语义（超全局 Source/接收者污点）∪ 槽位路径污染
-            $kinds = $this->evalExpr($node->var, $state)['kinds'];
+            // 下标敏感读取：基座语义（超全局 Source/接收者污点/整组键，不含槽聚合）∪ 槽位路径污染
+            $kinds = $this->wholeVarKinds($node->var, $state);
             $key = $this->varKeyOf($node);
             if ($key !== null) {
                 $kinds = array_merge($kinds, $this->readPathTaint($key, $state));
@@ -685,6 +1240,22 @@ final class TaintEngine
             return ['kinds' => array_values(array_unique($kinds)),
                 'sanitized' => array_values(array_unique($sanitized)),
                 'sanitizers' => array_values(array_unique($sanitizers))];
+        }
+        if ($node instanceof Node\Expr\StaticPropertyFetch) {
+            // Q2 静态属性（§6.5.1 二期遗留）：self::$x / ClassName::$x 跨方法污点槽（引擎级）
+            $key = $this->staticPropKey($node, $state);
+            if ($key !== null) {
+                $this->staticPropReaders[$key][(string) ($state['logicalId'] ?? '')] = true;
+            }
+            if ($key !== null && isset($this->staticPropTaint[$key])) {
+                $entry = $this->staticPropTaint[$key];
+                $read = ['kinds' => $entry['kinds'], 'sanitized' => [], 'sanitizers' => []];
+                if (!empty($entry['dynamic'])) {
+                    $read['dynamic'] = true;
+                }
+                return $read;
+            }
+            return $clean;
         }
         if ($node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch) {
             $key = strtolower($this->print($node));
@@ -743,11 +1314,11 @@ final class TaintEngine
             ];
         }
         if ($node instanceof Node\Expr\FuncCall) {
-            return $this->evalCall($node, $this->callName($node) ?? '', $state);
+            return $this->evalCall($node, $this->callName($node, $state) ?? '', $state);
         }
         if ($node instanceof Node\Expr\StaticCall) {
             $method = $node->name instanceof Node\Identifier ? $node->name->toString() : $this->print($node->name);
-            return $this->evalCall($node, $this->staticClassName($node) . '::' . $method, $state);
+            return $this->evalCall($node, $this->staticClassName($node, $state) . '::' . $method, $state);
         }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             $method = $node->name instanceof Node\Identifier ? $node->name->toString() : $this->print($node->name);
@@ -801,7 +1372,69 @@ final class TaintEngine
             ));
         }
         if ($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction) {
-            return $clean; // 闭包体不跨作用域分析（已知限制）
+            // §6.5.1「闭包 use 捕获：捕获即传播」：闭包体内联近似分析——
+            // Closure 按 use 白名单带入捕获变量污点（含数组槽前缀），未捕获的外层污点按
+            // PHP 作用域语义不可见；ArrowFunction 按值自动捕获全量带入；
+            // 形参视为无污点（调用点不可知，保守）；findings/callSites 与外层共享
+            $closureState = $state;
+            if ($node instanceof Node\Expr\Closure) {
+                $captured = [];
+                $byRefKeys = [];
+                foreach ($node->uses as $use) {
+                    if ($use->var instanceof Node\Expr\Variable && is_string($use->var->name)) {
+                        $key = '$' . strtolower($use->var->name);
+                        $captured[$key] = true;
+                        if ($use->byRef) {
+                            // Q2 引用捕获回写：闭包内赋值经 may-union 写回外层
+                            $byRefKeys[] = $key;
+                        }
+                    }
+                }
+                $kept = [];
+                if ($captured !== []) {
+                    foreach ($state['tainted'] as $key => $value) {
+                        $base = explode('[', (string) $key)[0];
+                        if (isset($captured[$base])) {
+                            $kept[$key] = $value;
+                        }
+                    }
+                }
+                $closureState['tainted'] = $kept;
+            }
+            foreach ($node->params as $param) {
+                if ($param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                    unset($closureState['tainted']['$' . strtolower($param->var->name)]);
+                }
+            }
+            $closureState['findings'] = &$state['findings'];
+            $closureState['callSites'] = &$state['callSites'];
+            if ($node instanceof Node\Expr\Closure) {
+                $this->walkStmts($node->stmts, $closureState);
+                // Q2 引用捕获回写：use (&$x) 的闭包体赋值 may-union 回外层（执行时机未知，保守合并）
+                foreach ($byRefKeys as $key) {
+                    $inner = $closureState['tainted'][$key] ?? null;
+                    $outer = $state['tainted'][$key] ?? null;
+                    if ($inner === null) {
+                        continue;
+                    }
+                    if ($outer === null) {
+                        $state['tainted'][$key] = $inner;
+                    } else {
+                        $state['tainted'][$key] = [
+                            'kinds' => array_values(array_unique(array_merge($outer['kinds'], $inner['kinds']))),
+                            'trace' => $outer['trace'] !== [] ? $outer['trace'] : $inner['trace'],
+                            'sanitized' => array_values(array_unique(array_merge(
+                                (array) ($outer['sanitized'] ?? []), (array) ($inner['sanitized'] ?? [])))),
+                            'sanitizers' => array_values(array_unique(array_merge(
+                                (array) ($outer['sanitizers'] ?? []), (array) ($inner['sanitizers'] ?? [])))),
+                        ];
+                    }
+                }
+            } else {
+                $this->evalExpr($node->expr, $closureState);
+            }
+            unset($closureState['findings'], $closureState['callSites']);
+            return $clean;
         }
         return $clean;
     }
@@ -821,7 +1454,7 @@ final class TaintEngine
         // Source：框架输入全局函数（request()/input()/param()）；
         // 用户自定义同名函数遮蔽时降级为普通调用（不误当框架 Source）
         if (in_array($short, TaintRules::SOURCE_FUNCTIONS, true)) {
-            $shadowed = $this->resolveCallee($node, $target, $state);
+            $shadowed = $this->resolveCallees($node, $target, $state)[0] ?? null;
             if ($shadowed === null || !isset($this->callables[$shadowed])) {
                 return $this->result(self::KINDS);
             }
@@ -877,22 +1510,40 @@ final class TaintEngine
             $unionKinds = array_merge($unionKinds, $this->evalExpr($node->var, $state)['kinds']);
         }
 
-        // 用户调用边：解析被调方并登记污点实参（Phase B 输入）
-        $callee = $this->resolveCallee($node, $target, $state);
-        if ($callee !== null && isset($this->callables[$callee])) {
+        // 用户调用边：解析被调方并登记污点实参（Phase B 输入）。
+        // M-P1：实例调用经类型推断可解析出多目标（接口实现并集/动态名候选），may 语义全登记；
+        // call_user_func 数据实参从 index 1 起（index 0 是目标 spec）；__call 兜底目标的数据实参
+        // 落入第二形参 $args（$obj->m($x) => __call('m', [$x])）
+        $callees = $this->resolveCallees($node, $target, $state);
+        $isDispatch = $node instanceof Node\Expr\FuncCall
+            && in_array($this->callShortName($node, $state), ['call_user_func', 'call_user_func_array'], true);
+        foreach ($callees as $callee) {
+            if (!isset($this->callables[$callee])) {
+                continue;
+            }
             // 返回值污点传播：被调方 return 档位（fixpoint 产物）并入调用结果
             if (isset($this->returnsTaint[$callee])) {
                 $unionKinds = array_merge($unionKinds, $this->returnsTaint[$callee]);
             }
+            $magicCall = $this->isMagicCallCallee($callee);
             $taintedArgs = [];
             foreach ($argResults as $index => $res) {
                 if ($res['kinds'] === [] || !isset($nodeArgs[$index])) {
                     continue;
                 }
+                $paramIndex = $index;
+                if ($magicCall) {
+                    $paramIndex = 1;
+                } elseif ($isDispatch) {
+                    $paramIndex = $index - 1;
+                }
+                if ($paramIndex < 0) {
+                    continue;
+                }
                 $argExpr = $nodeArgs[$index]->value;
                 $argKey = $this->varKeyOf($argExpr);
                 $taintedArgs[] = [
-                    'index' => $index,
+                    'index' => $paramIndex,
                     'kinds' => $res['kinds'],
                     'sanitizers' => $res['sanitizers'] ?? [],
                     'trace' => $argKey !== null ? ($state['tainted'][$argKey]['trace'] ?? []) : [],
@@ -909,6 +1560,26 @@ final class TaintEngine
                     'callerLogicalId' => $state['logicalId'],
                 ];
             }
+        }
+
+        // M-R3：`$fn(...)` 非字面量 / 不可解析 → 污点实参时产出 CANDIDATE（替换整段跳过）
+        if ($node instanceof Node\Expr\FuncCall
+            && $target === ''
+            && $callees === []
+            && $node->name instanceof Node\Expr\Variable
+            && $unionKinds !== []) {
+            $argExpr = isset($nodeArgs[0]) ? $nodeArgs[0]->value : $node;
+            $origin = $this->exprOriginTrace($argExpr, $state);
+            $state['findings'][] = $this->finding(
+                $this->rule('php-code-execution', 'CODE_EXECUTION', 'critical'),
+                'CANDIDATE',
+                0.45,
+                $state,
+                $node->getStartLine(),
+                $argExpr,
+                $origin,
+                $unionSanitizers
+            );
         }
 
         return [
@@ -962,6 +1633,21 @@ final class TaintEngine
             }
         }
 
+        // Q2 静态属性写：self::$x = tainted / ClassName::$x = tainted → 引擎级槽
+        if ($var instanceof Node\Expr\StaticPropertyFetch) {
+            $key = $this->staticPropKey($var, $state);
+            if ($key !== null) {
+                if ($result['kinds'] !== []) {
+                    $this->staticPropTaint[$key] = [
+                        'kinds' => $result['kinds'],
+                        'trace' => array_merge($originTrace, [$step]),
+                    ];
+                } else {
+                    unset($this->staticPropTaint[$key]); // 清洁赋值清槽（may 语义下保守清）
+                }
+            }
+            return;
+        }
         $targets = [];
         if ($var instanceof Node\Expr\List_ || $var instanceof Node\Expr\Array_) {
             foreach ($var->items as $item) {
@@ -978,6 +1664,38 @@ final class TaintEngine
                 $targets[] = $key;
             }
         }
+        // M-P1 类型/字面量追踪：$v = new X（类型）、$v = 'lit'（动态名）、$this->prop = new X（类属性表）
+        if ($var instanceof Node\Expr\Variable && is_string($var->name)) {
+            $key = '$' . strtolower($var->name);
+            if ($rhs instanceof Node\Expr\New_ && $rhs->class instanceof Node\Name
+                && !$rhs->class->isSpecialClassName()) {
+                $state['varTypes'][$key] = $rhs->class->toString();
+                unset($state['stringLiterals'][$key]);
+            } elseif ($rhs instanceof Node\Scalar\String_) {
+                $state['stringLiterals'][$key] = $rhs->value;
+            } elseif (($containerClass = $this->containerMakeClass($rhs)) !== null) {
+                // Q2 服务容器构造点：app(X::class)/App::make(X::class)/Container::get(X::class)
+                $state['varTypes'][$key] = $containerClass;
+                unset($state['stringLiterals'][$key]);
+            }
+        } elseif ($var instanceof Node\Expr\PropertyFetch
+            && $var->var instanceof Node\Expr\Variable
+            && strtolower((string) $var->var->name) === 'this'
+            && $var->name instanceof Node\Identifier
+            && ($state['class'] ?? null) !== null) {
+            $type = null;
+            if ($rhs instanceof Node\Expr\New_ && $rhs->class instanceof Node\Name
+                && !$rhs->class->isSpecialClassName()) {
+                $type = $rhs->class->toString();
+            } elseif ($rhs instanceof Node\Expr\Variable && is_string($rhs->name)) {
+                // Laravel 构造注入主形态：$this->gw = $gw（形参类型声明）
+                $type = $state['varTypes']['$' . strtolower($rhs->name)] ?? null;
+            }
+            if ($type !== null) {
+                $this->classPropTypes[strtolower((string) $state['class']) . '\\' . strtolower($var->name->toString())]
+                    = $type;
+            }
+        }
         foreach ($targets as $key) {
             if ($rhsCallee !== null) {
                 $state['varCallSources'][$key][] = $rhsCallee;
@@ -989,6 +1707,7 @@ final class TaintEngine
                 $state['tainted'][$key] = [
                     'kinds' => array_values(array_unique(array_merge(
                         $existing['kinds'], $result['kinds']))),
+                    'dynamic' => ($existing['dynamic'] ?? false) || !empty($result['dynamic']),
                     'trace' => $existing['trace'] !== [] ? $existing['trace'] : $trace,
                     'sanitized' => array_values(array_unique(array_merge(
                         (array) ($existing['sanitized'] ?? []), (array) $result['sanitized']))),
@@ -1000,6 +1719,7 @@ final class TaintEngine
                 // sanitizers 名单同步持久化（§15.2 Sanitizer 判断展示）
                 $state['tainted'][$key] = [
                     'kinds' => $result['kinds'],
+                    'dynamic' => !empty($result['dynamic']),
                     'trace' => $trace,
                     'sanitized' => $result['sanitized'],
                     'sanitizers' => $result['sanitizers'] ?? [],
@@ -1199,10 +1919,16 @@ final class TaintEngine
     {
         $active = in_array($sinkKind, $result['kinds'], true)
             || ($sinkKind === 'generic' && $result['kinds'] !== []);
-        $origin = $this->originTraceOf($argExpr, $state);
+        // 拼接/插值表达式直传 Sink 时沿子表达式递归找回污点变量 trace（一期遗漏形态）
+        $origin = $this->exprOriginTrace($argExpr, $state);
         $sanitizers = $result['sanitizers'] ?? [];
 
         if ($active) {
+            if (!empty($result['dynamic'])) {
+                // §6.5.1 可变变量（$$name）路径：污点可证但目标动态，降级 CANDIDATE 不入 PROVEN/HIGH
+                $state['findings'][] = $this->finding($rule, 'CANDIDATE', 0.45, $state, $line, $argExpr, $origin, $sanitizers);
+                return;
+            }
             $state['findings'][] = $this->finding($rule, 'PROVEN', 0.92, $state, $line, $argExpr, $origin, $sanitizers);
             return;
         }
@@ -1320,7 +2046,7 @@ final class TaintEngine
             return $method !== '' && $this->isRequestSource($expr->var, $method);
         }
         if ($expr instanceof Node\Expr\FuncCall) {
-            $name = $this->callName($expr);
+            $name = $this->callName($expr, $state);
             if ($name === null) {
                 return false;
             }
@@ -1359,29 +2085,202 @@ final class TaintEngine
                 return true;
             }
         }
+        // Symfony request bag：$request->query->get('q') / $this->request->attributes->get(…)（§6.5）
+        if (in_array($methodLower, TaintRules::REQUEST_BAG_METHODS, true)) {
+            foreach (TaintRules::REQUEST_BAG_SUFFIXES as $suffix) {
+                if (str_ends_with($receiverText, $suffix)) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
-    private function resolveCallee(Node\Expr\CallLike $node, string $target, array $state): ?string
+    /**
+     * 调用目标解析（M-P1 多目标）：返回 logicalId 列表。
+     * 实例调用：$this（类内）→ 接收者类型推断（形参类型/$v=new/$this->prop 构造注入）→
+     * 接口/抽象多态实现并集；动态方法名按字面量或接收类型全 public 候选；__call 魔术兜底。
+     * @return list<string>
+     */
+    private function resolveCallees(Node\Expr\CallLike $node, string $target, array $state): array
     {
         if ($node instanceof Node\Expr\FuncCall) {
-            return $target === '' ? null : $this->index->resolveFunctionTarget($target);
+            if ($target === '') {
+                if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+                    $lit = $state['stringLiterals']['$' . strtolower($node->name->name)] ?? null;
+                    if (is_string($lit) && $lit !== '') {
+                        $id = $this->index->resolveFunctionTarget($lit);
+                        return $id !== null ? [$id] : [];
+                    }
+                }
+                return [];
+            }
+            $short = strtolower(str_contains($target, '\\') ? substr($target, strrpos($target, '\\') + 1) : $target);
+            if ($short === 'call_user_func' || $short === 'call_user_func_array') {
+                $dispatch = $this->resolveCallableDispatch($node, $state);
+                if ($dispatch !== []) {
+                    return $dispatch;
+                }
+                return [];
+            }
+            $id = $this->index->resolveFunctionTarget($target);
+            return $id !== null ? [$id] : [];
         }
         if ($node instanceof Node\Expr\StaticCall) {
             $sep = strpos($target, '::');
             if ($sep === false) {
-                return null;
+                return [];
             }
-            return $this->index->resolveStaticTarget(substr($target, 0, $sep), substr($target, $sep + 2));
+            $id = $this->index->resolveStaticTarget(substr($target, 0, $sep), substr($target, $sep + 2));
+            return $id !== null ? [$id] : [];
         }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             if ($node->var instanceof Node\Expr\Variable && is_string($node->var->name)
                 && strtolower($node->var->name) === 'this' && $state['class'] !== null) {
-                return $this->index->resolveThisTarget($state['class'], ltrim($target, '->'));
+                return $this->index->resolveInstanceTargets((string) $state['class'], ltrim($target, '->'));
             }
-            return null;
+            $receiverType = $this->typeOfReceiver($node->var, $state);
+            if ($receiverType === null) {
+                return [];
+            }
+            if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+                // 动态方法名：字面量已知精确解析，未知取接收类型 public 候选（扇出上限）
+                $literal = $state['stringLiterals']['$' . strtolower($node->name->name)] ?? null;
+                if ($literal !== null) {
+                    return $this->index->resolveInstanceTargets($receiverType, $literal);
+                }
+                return $this->index->publicMethodTargets($receiverType);
+            }
+            $method = $node->name instanceof Node\Identifier ? $node->name->toString() : '';
+            if ($method === '') {
+                return [];
+            }
+            return $this->index->resolveInstanceTargets($receiverType, $method);
+        }
+        return [];
+    }
+
+    /** FuncCall 短名（小写，去命名空间）。 */
+    private function callShortName(Node\Expr\FuncCall $node, array $state = []): string
+    {
+        $name = $this->callName($node, $state);
+        if ($name === null) {
+            return '';
+        }
+        $lower = strtolower($name);
+        return str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
+    }
+
+    /** __call 魔术兜底目标（logicalId 尾段 #Class::__call / #__call）。 */
+    private function isMagicCallCallee(string $logicalId): bool
+    {
+        $tail = substr($logicalId, (int) strrpos($logicalId, '#') + 1);
+        return $tail === '__call' || str_ends_with($tail, '::__call');
+    }
+
+    /**
+     * call_user_func(_array) 目标合成（M-P1 污点侧，与 extractor 图侧同口径）：
+     * 'fn' / 'Cls::m' 字符串与 [$obj|'Cls'|Cls::class, 'm'] 数组形态。
+     * @return list<string>
+     */
+    private function resolveCallableDispatch(Node\Expr\FuncCall $node, array $state): array
+    {
+        $args = CallArgs::of($node);
+        if (!isset($args[0])) {
+            return [];
+        }
+        $spec = $args[0]->value;
+        if ($spec instanceof Node\Scalar\String_) {
+            if (str_contains($spec->value, '::')) {
+                [$class, $method] = explode('::', $spec->value, 2);
+                $id = $this->index->resolveStaticTarget($class, $method);
+                return $id !== null ? [$id] : [];
+            }
+            $id = $this->index->resolveFunctionTarget($spec->value);
+            return $id !== null ? [$id] : [];
+        }
+        if ($spec instanceof Node\Expr\Array_ && count($spec->items) >= 2
+            && $spec->items[0] !== null && $spec->items[1] !== null) {
+            $target0 = $spec->items[0]->value;
+            $target1 = $spec->items[1]->value;
+            if (!$target1 instanceof Node\Scalar\String_) {
+                return [];
+            }
+            if ($target0 instanceof Node\Scalar\String_) {
+                $id = $this->index->resolveStaticTarget($target0->value, $target1->value);
+                return $id !== null ? [$id] : [];
+            }
+            if ($target0 instanceof Node\Expr\ClassConstFetch && $target0->class instanceof Node\Name) {
+                $id = $this->index->resolveStaticTarget($target0->class->toString(), $target1->value);
+                return $id !== null ? [$id] : [];
+            }
+            $receiverType = $this->typeOfReceiver($target0, $state);
+            if ($receiverType !== null) {
+                return $this->index->resolveInstanceTargets($receiverType, $target1->value);
+            }
+        }
+        return [];
+    }
+
+    /** 接收者静态类型（M-P1）：形参类型声明 / $v = new X 赋值点 / $this->prop 构造注入属性表。 */
+    private function typeOfReceiver(Node\Expr $receiver, array $state): ?string
+    {
+        if ($receiver instanceof Node\Expr\Variable && is_string($receiver->name)) {
+            return $state['varTypes']['$' . strtolower($receiver->name)] ?? null;
+        }
+        if ($receiver instanceof Node\Expr\PropertyFetch
+            && $receiver->var instanceof Node\Expr\Variable
+            && strtolower((string) $receiver->var->name) === 'this'
+            && $receiver->name instanceof Node\Identifier
+            && ($state['class'] ?? null) !== null) {
+            $key = strtolower((string) $state['class']) . '\\' . strtolower($receiver->name->toString());
+            if (isset($this->classPropTypes[$key])) {
+                return $this->classPropTypes[$key];
+            }
+            // M-P1 构造器属性提升兜底（$this->gw = $gw 赋值不存在时）
+            return $this->promotedPropertyType((string) $state['class'], strtolower($receiver->name->toString()));
         }
         return null;
+    }
+
+    /** 构造器提升属性类型（按类名缓存；FQCN 小写归一后匹配 callables 的 __construct params）。 */
+    private function promotedPropertyType(string $classFqcn, string $propLower): ?string
+    {
+        $classLower = strtolower(ltrim($classFqcn, '\\'));
+        if (!isset($this->promotedCache[$classLower])) {
+            $this->promotedCache[$classLower] = [];
+            foreach ($this->callables as $meta) {
+                if (strtolower((string) ($meta['class'] ?? '')) !== $classLower
+                    || strtolower((string) ($meta['name'] ?? '')) !== '__construct') {
+                    continue;
+                }
+                $ctor = $meta['node'] ?? null;
+                if (!$ctor instanceof Node\Stmt\ClassMethod) {
+                    continue;
+                }
+                foreach ($ctor->params as $param) {
+                    if ($param instanceof Node\Param && method_exists($param, 'isPromoted') && $param->isPromoted()
+                        && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()
+                        && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                        $this->promotedCache[$classLower][strtolower($param->var->name)] = $param->type->toString();
+                    }
+                }
+                break;
+            }
+        }
+        return $this->promotedCache[$classLower][$propLower] ?? null;
+    }
+
+    /** 下标读取的基座污点：仅整组键/超全局，不做字面槽聚合（保槽隔离语义）。 @return list<string> */
+    private function wholeVarKinds(Node\Expr $var, array $state): array
+    {
+        if ($var instanceof Node\Expr\Variable && is_string($var->name)) {
+            if (in_array(strtolower($var->name), TaintRules::SUPER_GLOBALS, true)) {
+                return self::KINDS;
+            }
+            return $state['tainted']['$' . strtolower($var->name)]['kinds'] ?? [];
+        }
+        return $this->evalExpr($var, $state)['kinds'];
     }
 
     /**
@@ -1445,16 +2344,31 @@ final class TaintEngine
         return str_contains($name, 'FILTER_VALIDATE_INT') || str_contains($name, 'FILTER_VALIDATE_FLOAT');
     }
 
-    private function callName(Node\Expr\FuncCall $node): ?string
+    private function callName(Node\Expr\FuncCall $node, array $state = []): ?string
     {
-        return $node->name instanceof Node\Name ? $node->name->toString() : null;
+        if ($node->name instanceof Node\Name) {
+            return $node->name->toString();
+        }
+        if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+            $lit = $state['stringLiterals']['$' . strtolower($node->name->name)] ?? null;
+            if (is_string($lit) && $lit !== '') {
+                return $lit;
+            }
+        }
+        return null;
     }
 
-    private function staticClassName(Node\Expr\StaticCall $node): string
+    private function staticClassName(Node\Expr\StaticCall $node, array $state = []): string
     {
         if ($node->class instanceof Node\Name) {
             $text = $node->class->toString();
-            return str_contains($text, '\\') ? substr($text, strrpos($text, '\\') + 1) : $text;
+            if (in_array(strtolower($text), ['self', 'static'], true)) {
+                return (string) ($state['class'] ?? $text);
+            }
+            if (strtolower($text) === 'parent') {
+                return $this->staticClassNameOf($node->class, $state);
+            }
+            return $text;
         }
         return $this->print($node->class);
     }
@@ -1481,7 +2395,9 @@ final class TaintEngine
         if ($type === 'XSS') {
             return 'xss';
         }
-        if (str_starts_with($type, 'PATH_TRAVERSAL') || $type === 'FILE_INCLUSION') {
+        if (str_starts_with($type, 'PATH_TRAVERSAL')
+            || $type === 'FILE_INCLUSION'
+            || $type === 'ARBITRARY_FILE_WRITE') {
             return 'file';
         }
         return 'generic';

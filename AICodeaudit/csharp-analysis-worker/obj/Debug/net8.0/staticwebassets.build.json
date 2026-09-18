@@ -1,0 +1,11 @@
+{
+  "Version": 1,
+  "Hash": "a+NBYsLcftRqNa0w2Cg0Dw4RmwXW9sxwJfj3pQzS50c=",
+  "Source": "CsharpAnalysisWorker",
+  "BasePath": "_content/CsharpAnalysisWorker",
+  "Mode": "Default",
+  "ManifestType": "Build",
+  "ReferencedProjectsConfiguration": [],
+  "DiscoveryPatterns": [],
+  "Assets": []
+}

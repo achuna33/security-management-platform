@@ -31,7 +31,15 @@
 | `analysis.go-deep.worker.fallback-to-detector` | 降级链（回落内置 detector） | `true` | 全局 | properties | 引擎分离既有 | ZCode | **长期保留** | 长期 |
 | `analysis.go-deep.worker.include-tests` | 行为开关（扫描是否含测试目录，非灰度） | `false` | 全局 | properties | 既有 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
 | `analysis.go-deep.worker.include-generated` | 行为开关（扫描是否含生成代码，非灰度） | `false` | 全局 | properties | 既有 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
-| `analysis.php.worker.enabled` | 路由（PHP CLI 子进程） | `false` | 全局 | properties | 既有 | ZCode | PHP 引擎 worker-v1 化后并入统一开关 | M4 评估 |
+| `analysis.php.worker.enabled` | 路由（PHP CLI 子进程） | `false`（registry 历史默认）；**application 出厂多为 `true`** | 全局 | properties / `PHP_ANALYSIS_WORKER_ENABLED` | 既有 | ZCode | 以 application 出厂为准；registry 仅作灰度登记 | M4 评估 |
+| `analysis.php.worker.http-enabled` | 路由（PHP HTTP worker 优先于 CLI） | `false`（**application 全局**）；php-deep overlay / `ANALYSIS_PHP_WORKER_HTTPENABLED=true` 为**生产推荐** | 全局 | properties/ENV；`docker-compose.php-deep.yml` | M-G3/M-Q0 | ZCode | M-R2c：HTTP 失败强制 CLI（`degraded=http_to_cli`）+ capabilities 60s TTL；M-R1 认证后评估全局翻 true，不晚于 M-Q4 | M-R2c / M-R1 后评估 |
+| `analysis.php.worker.facts-sharding` | 行为开关（PHP facts 分片传输与消费） | `true` | 全局 | `ANALYSIS_PHP_WORKER_FACTS_SHARDING` | TODO-030/M-Q0 | ZCode | facts v2 分片协议稳定并成为唯一传输形态后删除 | M-Q4 |
+| `analysis.node.worker.enabled` | 路由（Node CLI 子进程） | `false`（属性类）；**application 出厂 `true`** | 全局 | properties / `NODE_ANALYSIS_WORKER_ENABLED` | NODE_SAST M0 | ZCode | CLI smoke 后保持出厂 true | M0 |
+| `analysis.node.worker.http-enabled` | 路由（Node HTTP worker :18089） | `false` | 全局 | properties/ENV；`docker-compose.node-deep.yml` | NODE_SAST M0 | ZCode | overlay 验证后评估翻 true | M0.5 |
+| `analysis.node.worker.fallback-to-compat` | 降级链（失败回落冻结正则；M0 出厂 fail-closed） | `false` | 全局 | properties / `ANALYSIS_NODE_WORKER_FALLBACK_TO_COMPAT` | NODE_SAST M0 | ZCode | CLI smoke 后再评估翻 true；能力长期保留 | 长期 |
+| `analysis.csharp.worker.enabled` | 路由（C# CLI 子进程） | `false`（属性类）；**application 出厂 `true`** | 全局 | properties / `CSHARP_ANALYSIS_WORKER_ENABLED` | CSHARP_SAST M0 | ZCode | CLI smoke 后保持出厂 true | M0 |
+| `analysis.csharp.worker.http-enabled` | 路由（C# HTTP worker :18088） | `false` | 全局 | properties/ENV；`docker-compose.csharp-deep.yml` | CSHARP_SAST M0 | ZCode | overlay 网关 timeout ≥600s 后评估翻 true | M0.5 |
+| `analysis.csharp.worker.fallback-to-compat` | 降级链（M0 出厂 fail-closed，禁止回落 Java INTERNAL） | `false` | 全局 | properties / `ANALYSIS_CSHARP_WORKER_FALLBACK_TO_COMPAT` | CSHARP_SAST M0 | ZCode | 能力长期保留；默认保持 false | 长期 |
 
 ## 3. AI 审计编排（M2，`ai.audit.*`）
 
@@ -40,13 +48,15 @@
 | `ai.audit.skill-mode` | 路由（审计执行模式 `DIFY`/`SKILL`） | `DIFY` | 全局 + 按项目（见下行） | properties | 技能引擎分离方案 | ZCode | 与 `ai.audit.orchestrator` 合并为单一编排开关 | M2 末 |
 | `ai.audit.skill-mode-gray-project-ids` | 灰度（DIFY 全局下按项目走 SKILL） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行合并 | M2 末 |
 | `ai.audit.orchestrator` | 路由（编排归属 `JAVA`/`GO`，与 DIFY\|SKILL 正交） | `JAVA` | 按项目 | properties（契约已固化：contracts/ai-audit-v1 §4） | M2（实现随拆分落地） | ZCode | Go 编排全量且对拍达标后退役，Go 转默认 | M3 |
-| `ai.audit.supplement-in-dify` | 灰度（旁路补码回调链路） | `false` | 全局 + 按项目（见下行） | properties | 既有（补码闭环） | ZCode | M2 回调 URL 统一指向 ai-audit-service 后评估收敛 | M2 末 |
-| `ai.audit.supplement-in-dify-project-ids` | 灰度（按项目开启旁路补码） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
+| `ai.audit.native-inner-supplement` | 路由（点名补码内循环归属 NativeAgent） | `true` | 全局 | properties | 自建 Agent 加深 | ZCode | Runtime 内循环稳定后可去掉 false 回滚枝 | 下一大版本 |
 | `ai.audit.code-store-enabled` | 灰度（补码内容库查询层：内容库优先/归档兜底，docs/supplement-code-store-design.md v2.1） | `false` | 全局；true 时见下行白名单 | properties | TODO-014 批次保留性合入 | ZCode | `CodeStoreParityGateTest` 对拍连续达标后固化 true 或删除 | M2 末 |
 | `ai.audit.code-store-project-ids` | 灰度（按项目启用内容库查询） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
 | `ai.audit.code-store-import-enabled` | 行为开关（扫描完成后旁路导入内容库，失败不影响扫描；非灰度） | `true` | 全局 | properties | 同上 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
 | `ai.audit.code-store-redis-l2-enabled` | 行为开关（内容库 Redis L2 缓存） | `false` | 全局 | properties | 同上 | ZCode | 不适用（性能开关，登记仅为完整性） | — |
 
+> **已退役（2026-09-18，Dify HTTP 补码口关闭）**：`ai.audit.supplement-in-dify` /
+> `ai.audit.supplement-in-dify-project-ids`。点名补码改由 `ai.audit.native-inner-supplement` 驱动进程内工具。
+>
 > **已退役（2026-09-12，多语言槽位全量固化）**：`ai.audit.language-spec-in-inputs` /
 > `ai.audit.language-slot-project-ids`（Dify language/language_spec 槽填充灰度）与
 > `ai.audit.skill-prompt-in-query` / `ai.audit.skill-prompt-project-ids`（请求级技能拼 query 灰度）

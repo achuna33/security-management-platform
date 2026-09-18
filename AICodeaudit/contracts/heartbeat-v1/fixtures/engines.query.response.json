@@ -1,0 +1,29 @@
+{
+  "summary": { "total": 1, "online": 1, "offline": 0 },
+  "groups": [
+    {
+      "engineCode": "JAVA_DEEP",
+      "engineName": "Java 高精度引擎",
+      "instances": [
+        {
+          "instanceKey": "java-analysis-worker:18083",
+          "bootId": "5f3a0c1e-9b2d-4e11-8a77-0b1c2d3e4f5a",
+          "hostname": "java-analysis-worker",
+          "sourceIp": "172.18.0.7",
+          "advertisedUrl": "http://java-analysis-worker:18083",
+          "status": "ONLINE",
+          "offlineReason": null,
+          "engineVersion": "1.4.0",
+          "contractVersion": "worker-v1",
+          "maxConcurrency": 2,
+          "activeRuns": 1,
+          "queueDepth": 0,
+          "lastHeartbeatAt": "2026-09-18T01:30:12Z",
+          "heartbeatAgeSeconds": 3,
+          "startedAt": "2026-09-17T14:04:31Z",
+          "firstSeenAt": "2026-09-10T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}

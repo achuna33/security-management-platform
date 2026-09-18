@@ -13,6 +13,7 @@ public sealed class FactsDocument
     public List<Dictionary<string, object?>> Findings { get; } = new();
     public List<Dictionary<string, object?>> AspFindings { get; } = new();
     public List<Dictionary<string, object?>> ParseErrors { get; } = new();
+    public List<string> AffectedFiles { get; } = new();
 
     public FactsDocument(Dictionary<string, object?> project)
     {
@@ -47,7 +48,8 @@ public sealed class FactsDocument
         ["aspIncludes"] = AspIncludes,
         ["findings"] = Findings,
         ["aspFindings"] = AspFindings,
-        ["parseErrors"] = ParseErrors
+        ["parseErrors"] = ParseErrors,
+        ["affectedFiles"] = AffectedFiles
     };
 }
 

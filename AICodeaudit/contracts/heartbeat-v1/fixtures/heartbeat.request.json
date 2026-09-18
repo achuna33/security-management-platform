@@ -1,0 +1,14 @@
+{
+  "engineCode": "JAVA_DEEP",
+  "instanceKey": "java-analysis-worker:18083",
+  "bootId": "5f3a0c1e-9b2d-4e11-8a77-0b1c2d3e4f5a",
+  "hostname": "java-analysis-worker",
+  "port": 18083,
+  "engineVersion": "1.4.0",
+  "contractVersion": "worker-v1",
+  "advertisedUrl": "http://java-analysis-worker:18083",
+  "maxConcurrency": 2,
+  "activeRuns": 1,
+  "queueDepth": 0,
+  "shuttingDown": false
+}

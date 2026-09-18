@@ -22,6 +22,11 @@
     "metrics": { "type": ["object", "null"], "additionalProperties": true },
     "artifacts": { "type": ["object", "null"], "additionalProperties": true },
     "callGraph": { "type": ["object", "null"], "additionalProperties": true },
+    "facts": {
+      "type": ["object", "null"],
+      "description": "optional language facts document; Node uses node-facts-v1 in facts.schemaVersion",
+      "additionalProperties": true
+    },
     "warnings": { "type": ["array", "null"], "items": { "type": "object" } },
     "legacyRuleResults": {
       "type": ["object", "null"],

@@ -21,11 +21,24 @@ final class TaintRules
     /**
      * 方法调用 Source：接收者变量名（小写，含 $this->request 属性链）=> 允许的方法名（小写）。
      * Laravel：$request->input/get/query/post/all/only/except；
-     * ThinkPHP：request()/param()/get()/post()。
+     * ThinkPHP：request()/param()/get()/post()；
+     * CI3：$this->input->post/get/get_post/cookie/server/user_agent（M-P2）；
+     * CI4：$this->request->getPost/getPostGet（M-P2）。
      */
     public const REQUEST_VAR_METHODS = [
-        'request' => ['input', 'get', 'query', 'post', 'all', 'only', 'except', 'param'],
+        'request' => ['input', 'get', 'query', 'post', 'all', 'only', 'except', 'param',
+            'getpost', 'getpostget'],
+        'input' => ['post', 'get', 'get_post', 'cookie', 'server', 'user_agent'],
     ];
+
+    /**
+     * Symfony request bag Source（§6.5 一期 Source 表）：$request->query->get() 等属性包读取。
+     * 后缀匹配接收者文本（$request->query / $this->request->attributes …），方法取输入读取族。
+     */
+    public const REQUEST_BAG_SUFFIXES = [
+        '->query', '->attributes', '->request', '->cookies', '->server', '->headers', '->json',
+    ];
+    public const REQUEST_BAG_METHODS = ['get', 'all', 'getstring', 'getint', 'getboolean'];
 
     /** 全局函数 Source（小写函数名；ThinkPHP input()/param()，Laravel 助手 request()）。 */
     public const SOURCE_FUNCTIONS = ['request', 'input', 'param'];
@@ -62,6 +75,8 @@ final class TaintRules
         '->havingraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
         'db::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
         'db::execute' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
+        'schema::raw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'note' => 'Laravel Schema::raw 原生表达式（M-P2 Facade 别名补全）'],
         '->whereexp' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
         '->query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
         '->exec' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
@@ -85,16 +100,27 @@ final class TaintRules
 
         // 文件包含（P0；include/require 在 AST 层处理）
         // 文件读/写（P1）；file_get_contents 带 URL scheme 证据时改判 php-ssrf（fgcScheme 过滤器）
-        'file_get_contents' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL_READ', 'severity' => 'high',
+        // 类型码对齐 Java SimpleAuditEngine：PATH_TRAVERSAL / ARBITRARY_FILE_WRITE
+        'file_get_contents' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL', 'severity' => 'high',
             'argFilter' => 'fgcScheme'],
-        'readfile' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL_READ', 'severity' => 'high'],
-        'fopen' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL_READ', 'severity' => 'high'],
-        'file_put_contents' => ['rule' => 'php-path-traversal-write', 'type' => 'PATH_TRAVERSAL_WRITE', 'severity' => 'high'],
-        'unlink' => ['rule' => 'php-path-traversal-write', 'type' => 'PATH_TRAVERSAL_WRITE', 'severity' => 'high'],
-        'move_uploaded_file' => ['rule' => 'php-path-traversal-write', 'type' => 'PATH_TRAVERSAL_WRITE', 'severity' => 'high'],
+        'readfile' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL', 'severity' => 'high'],
+        'fopen' => ['rule' => 'php-path-traversal-read', 'type' => 'PATH_TRAVERSAL', 'severity' => 'high'],
+        'file_put_contents' => ['rule' => 'php-path-traversal-write', 'type' => 'ARBITRARY_FILE_WRITE', 'severity' => 'high'],
+        'unlink' => ['rule' => 'php-path-traversal-write', 'type' => 'ARBITRARY_FILE_WRITE', 'severity' => 'high'],
+        'move_uploaded_file' => ['rule' => 'php-path-traversal-write', 'type' => 'ARBITRARY_FILE_WRITE', 'severity' => 'high'],
+
+        // ORM/查询构造器原生 SQL（M-P2：Doctrine createQuery/createNativeQuery、Yii createCommand、CI db）
+        '->createquery' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'note' => 'Doctrine createQuery DQL 拼接'],
+        '->createnativequery' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'note' => 'Doctrine createNativeQuery'],
+        '->createcommand' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'note' => 'Yii Yii::$app->db->createCommand 原生 SQL'],
+        '->rawsql' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'note' => '查询构造器 rawSql 形态'],
 
         // 反序列化（P0）
-        'unserialize' => ['rule' => 'php-unserialize-tainted', 'type' => 'DESERIALIZATION', 'severity' => 'critical'],
+        'unserialize' => ['rule' => 'php-unserialize-tainted', 'type' => 'UNSAFE_DESERIALIZATION', 'severity' => 'critical'],
 
         // SSRF（P1）。静态类名匹配取短名（staticClassName 去命名空间），故 Guzzle 键为 client::request；
         // 实例形态 $client->request('GET', $url) 走 ->request（receiver 无关，污点门控，与 ->query 同风格）。
@@ -133,10 +159,30 @@ final class TaintRules
     /** XSS 输出 Sink（echo/print，AST 层处理；Blade 模板不在 worker 范围）。 */
     public const XSS_RULE = ['rule' => 'php-xss-raw-output', 'type' => 'XSS', 'severity' => 'medium'];
 
+    /** @var array<string, array<string, mixed>> 规则包覆盖层（三期 M-Q0：仅新增键，内置优先） */
+    private static array $overlaySinks = [];
+
+    /** 规则包覆盖层注入（RulePack::apply 校验后调用；每 run 重置防跨 run 泄漏）。 */
+    public static function setOverlaySinks(array $overlay): void
+    {
+        self::$overlaySinks = $overlay;
+    }
+
+    /** 内置 Sink 键集合（规则包「内置优先防降级」判定用）。 @return array<string, true> */
+    public static function BUILTIN_SINK_KEYS(): array
+    {
+        $keys = [];
+        foreach (self::SINKS as $key => $_) {
+            $keys[$key] = true;
+        }
+        return $keys;
+    }
+
     /** @return array<string, array<string, mixed>>|null */
     public static function sinkFor(string $target): ?array
     {
-        return self::SINKS[strtolower($target)] ?? null;
+        $key = strtolower($target);
+        return self::SINKS[$key] ?? self::$overlaySinks[$key] ?? null;
     }
 
     /** @return string|null 上下文类型（numeric/xss/cmd/file/...）或 null（非 sanitizer） */
@@ -147,6 +193,7 @@ final class TaintRules
 
     public static function isSink(string $target): bool
     {
-        return isset(self::SINKS[strtolower($target)]);
+        $key = strtolower($target);
+        return isset(self::SINKS[$key]) || isset(self::$overlaySinks[$key]);
     }
 }

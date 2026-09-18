@@ -1,6 +1,6 @@
 # go-audit-server
 
-Dify 审计流程的 Go 编排服务(设计方案:`docs/go引擎/Go版Dify审计流程设计方案.md`,对应 Java 实现 `backend` Spring Boot 模块)。
+自建 Agent 审计流程的 Go 编排服务（设计方案：`docs/go引擎/Go版自建Agent审计流程设计方案.md`，对应 Java 实现 `backend` Spring Boot 模块）。Dify 客户端已拆除。
 
 ## 当前范围(P2 流式核心 + P3 单缺陷审计会话 + P4 旁路补码全量)
 
@@ -10,8 +10,8 @@ Dify 审计流程的 Go 编排服务(设计方案:`docs/go引擎/Go版Dify审计
 
 | 组件 | 位置 | 对应 Java |
 | --- | --- | --- |
-| 配置读取(props → env → env_variables → 默认) | `internal/config` | `DifyRuntimeConfig` |
-| Dify SSE 流式客户端(重试/会话重建/事件解析/错误文案) | `internal/stream` | `DifyStreamClient` |
+| 配置读取(props → env → env_variables → 默认) | `internal/config` | `EnvConfig` |
+| LLM SSE 流式客户端 | `internal/stream` | `AuditLlmClient` / NativeAgentRuntime |
 | 16 字段答案解析(严格 JSON 合约/多级兜底/一致性纠偏) | `internal/auditcore/answerparser.go` | `AiAuditAnswerParser` |
 | 审计提示词模板与构建(默认/语言中立/证据段/技能段) | `internal/auditcore/prompt.go` + `prompttexts.go`(生成) | `AuditPromptDefaults` + `AuditPromptBuilder` |
 | 单缺陷审计会话(补码外循环/终局规则/审计轮帽/取消) | `internal/orchestrator` | `HitDefectAuditOrchestrator.auditOneFullOnce` |

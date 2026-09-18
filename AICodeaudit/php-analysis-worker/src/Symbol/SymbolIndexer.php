@@ -20,6 +20,7 @@ final class SymbolIndexer
         $symbols = $facts->symbols();
         $this->registerSymbols($index, $symbols);
         $this->mergeTraitMethods($index);
+        $index->buildHierarchyIndexes();
         $facts->replaceSymbols($symbols);
 
         $calls = $facts->calls();
@@ -137,43 +138,97 @@ final class SymbolIndexer
 
             $kind = (string) ($call['kind'] ?? '');
             $to = (string) ($call['to'] ?? '');
-            $call['calleeLogicalId'] = $this->resolveCallee($index, $kind, $to, $from);
-            if ($call['calleeLogicalId'] !== null && ($call['confidence'] ?? '') === 'LOW') {
-                // 解析成功的边不再是低置信（原本仅因目标动态而 LOW 的）
-                $call['confidence'] = 'MEDIUM';
+            $resolved = $this->resolveCalleeTargets($index, $kind, $to, $from, $call);
+            if ($resolved !== []) {
+                $call['calleeLogicalId'] = $resolved[0];
+                if (count($resolved) > 1) {
+                    // M-P1 多态/动态多目标：主目标 + 备选（图侧扇出语义，v1.2 契约）
+                    $call['alternateCallees'] = array_slice($resolved, 1);
+                    $call['polymorphic'] = true;
+                }
+                if (($call['confidence'] ?? '') === 'LOW') {
+                    // 解析成功的边不再是低置信（原本仅因目标动态而 LOW 的）
+                    $call['confidence'] = 'MEDIUM';
+                }
             }
         }
         unset($call);
     }
 
-    private function resolveCallee(SymbolIndex $index, string $kind, string $to, string $from): ?string
+    /**
+     * 调用目标解析（M-P1 扩展）：返回 logicalId 列表（多态/动态多目标）。
+     *
+     * @param array<string, mixed> $call 携带 extractor 提示（receiverType/methodNameLiteral/dynamicName/classLiteral/functionNameLiteral）
+     * @return list<string>
+     */
+    private function resolveCalleeTargets(SymbolIndex $index, string $kind, string $to, string $from, array $call): array
     {
         if ($to === '' || $to === '<dynamic>') {
-            return null;
+            $to = '';
         }
         if ($kind === 'function') {
-            return $index->resolveFunctionTarget($to);
+            $literal = (string) ($call['functionNameLiteral'] ?? '');
+            $target = $literal !== '' ? $literal : $to;
+            if ($target === '') {
+                return [];
+            }
+            $id = $index->resolveFunctionTarget($target);
+            return $id !== null ? [$id] : [];
         }
         if ($kind === 'static') {
-            $sep = strpos($to, '::');
-            if ($sep === false) {
-                return null;
+            $class = (string) ($call['classLiteral'] ?? '');
+            if ($class === '') {
+                $sep = strpos($to, '::');
+                if ($sep === false) {
+                    return [];
+                }
+                $class = substr($to, 0, $sep);
             }
-            $class = substr($to, 0, $sep);
-            $method = substr($to, $sep + 2);
-            return $this->resolveStaticClass($index, $class, $method);
+            $method = '';
+            $sep = strpos($to, '::');
+            if ($sep !== false) {
+                $method = substr($to, $sep + 2);
+            }
+            if ($method === '') {
+                return [];
+            }
+            $id = $this->resolveStaticClass($index, $class, $method);
+            return $id !== null ? [$id] : [];
         }
         if ($kind === 'instance') {
-            // 仅 $this->method()（类内）与 trait 内 $this 调用
-            if (preg_match('/^\$this->(\w+)$/i', $to, $m) !== 1) {
-                return null;
+            // 1) $this->method()（类内，含 trait 合并与父类）
+            if (preg_match('/^\$this->(\w+)$/i', $to, $m) === 1) {
+                $callerClass = $this->classOfCaller($index, $from);
+                if ($callerClass !== null) {
+                    $targets = $index->resolveInstanceTargets($callerClass, $m[1]);
+                    if ($targets !== []) {
+                        return $targets;
+                    }
+                    // 类内未命中且无 __call：保持未解析（父类在外部文件时由 receiverType 路径兜底）
+                }
             }
-            $callerClass = $this->classOfCaller($index, $from);
-            return $callerClass !== null
-                ? $index->resolveThisTarget($callerClass, $m[1])
-                : null;
+            $receiverType = (string) ($call['receiverType'] ?? '');
+            if ($receiverType === '') {
+                return [];
+            }
+            $methodName = (string) ($call['methodNameLiteral'] ?? '');
+            if ($methodName === '') {
+                if ($to !== '' && preg_match('/->(\$?\w+)$/i', $to, $m) === 1 && $m[1][0] !== '$') {
+                    $methodName = $m[1];
+                }
+            }
+            if ($methodName !== '') {
+                // 2) 已知接收类型 + 方法名：精确或多态实现并集
+                return $index->resolveInstanceTargets($receiverType, $methodName);
+            }
+            // 3) 动态方法名（未知字面量）：接收类型全部 public 方法候选（扇出上限内）
+            $candidates = $index->publicMethodTargets($receiverType);
+            if ($candidates !== []) {
+                return $candidates;
+            }
+            return [];
         }
-        return null;
+        return [];
     }
 
     private function resolveStaticClass(SymbolIndex $index, string $class, string $method): ?string

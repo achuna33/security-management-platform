@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using AICodeaudit.CsharpAnalysisWorker.Taint;
 
 namespace AICodeaudit.CsharpAnalysisWorker.Host;
 
@@ -113,11 +114,20 @@ public static class WorkerEndpoints
                 supplementFence = "csharp",
                 logicalIdPrefix = "csharp:"
             },
+            runtime = new
+            {
+                os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+                arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+                framework = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription
+            },
             capabilities = new[]
             {
                 new { id = "analysis.runs", method = "POST", path = "/worker/v1/analysis-runs", sync = false }
             }
         }));
+
+        app.MapGet("/healthz", () => Results.Json(new { status = "ok", engine = "CSHARP_SAST" }));
+        app.MapGet("/worker/v1/health", () => Results.Json(new { status = "ok", engine = "CSHARP_SAST" }));
 
         app.MapPost("/worker/v1/analysis-runs", async (HttpRequest request) =>
         {
@@ -179,7 +189,26 @@ public static class WorkerEndpoints
             store.Create(runId, new { artifactPath, engine = ReadString(body, "engine") });
             try
             {
-                var facts = pipeline.Run(artifactPath, frameworkHint ?? "auto", scanMode);
+                var maxDepth = CompilationTaintEngine.DefaultMaxDepth;
+                if (body.TryGetValue("maxCallDepth", out var depthEl)
+                    && depthEl.ValueKind == JsonValueKind.Number
+                    && depthEl.TryGetInt32(out var parsedDepth))
+                {
+                    maxDepth = parsedDepth;
+                }
+                var decompile = false;
+                if (body.TryGetValue("analyzerOptions", out var deopt)
+                    && deopt.ValueKind == JsonValueKind.Object
+                    && deopt.TryGetProperty("decompile", out var deEl)
+                    && deEl.ValueKind == JsonValueKind.True)
+                {
+                    decompile = true;
+                }
+                var facts = pipeline.Run(artifactPath, frameworkHint ?? "auto", scanMode,
+                    ReadStringList(body, "changedFiles"),
+                    ReadStringList(body, "ruleCodes"),
+                    maxDepth,
+                    decompile);
                 store.Complete(runId, facts);
             }
             catch (Exception ex)
@@ -278,5 +307,26 @@ public static class WorkerEndpoints
         }
 
         return el.GetString();
+    }
+
+    private static List<string>? ReadStringList(Dictionary<string, JsonElement> body, string key)
+    {
+        if (!body.TryGetValue(key, out var el) || el.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+        var result = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var value = item.GetString();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    result.Add(value);
+                }
+            }
+        }
+        return result;
     }
 }

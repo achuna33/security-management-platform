@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace AICodeaudit\PhpAnalysisWorker\Server;
 
 /**
- * worker-v1 统一失败体（contracts/worker-v1/schema/error.schema.json）。
+ * worker-v2 统一失败体（contracts/worker-v2/schema/error.schema.json）。
  * errorCode 值域与 Java/Go worker 输出相同 wire 串（TODO-017 契约）。
  */
 final class WorkerError

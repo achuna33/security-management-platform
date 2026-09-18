@@ -13,7 +13,7 @@ public sealed class AnalysisSpec
     public List<SpecEntry> FrameworkEntries { get; set; } = new();
 }
 
-public sealed class SpecEntry
+public class SpecEntry
 {
     public string Id { get; set; } = "";
     public List<string> Patterns { get; set; } = new();
@@ -92,7 +92,10 @@ public sealed class TaintEngine
         }
     }
 
-    private void AnalyzeFile(string relative, string code, FactsDocument facts)
+    public void AnalyzeText(string relative, string code, FactsDocument facts) =>
+        AnalyzeFile(relative, code, facts);
+
+    internal void AnalyzeFile(string relative, string code, FactsDocument facts)
     {
         var lines = code.Replace("\r\n", "\n").Split('\n');
         var tainted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -173,7 +176,8 @@ public sealed class TaintEngine
                     }
                     else if (usesTaint && sourceHits.Count > 0)
                     {
-                        verdict = "PROVEN";
+                        // M0: line-level YAML is not IFDS. Cap at CANDIDATE until Compilation/IOperation.
+                        verdict = "CANDIDATE";
                         confidence = 0.85;
                     }
                     else if (sourceHits.Count > 0)

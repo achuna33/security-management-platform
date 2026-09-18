@@ -21,24 +21,26 @@ final class ZipArtifactExtractor
     private const MAX_TOTAL_BYTES = 1073741824;
 
     /**
-     * zip 则安全解压到临时目录并返回路径（含可能的单顶层包裹目录，由调用方按需下钻）；
-     * 非 zip（目录/不存在文件）返回 null，由调用方按既有目录语义处理。
+     * zip/phar 则安全解压到临时目录并返回路径（含可能的单顶层包裹目录，由调用方按需下钻）；
+     * 非归档（目录/普通文件）返回 null，由调用方按既有目录语义处理。
+     * 仅用 ZipArchive 读条目，不 include phar、不走 phar 流包装器。
      *
      * @return string|null
      */
     public static function extractIfArchive(string $path): ?string
     {
-        if (!is_file($path) || strtolower(substr($path, -4)) !== '.zip') {
+        if (!self::isZipOrPharFile($path)) {
             return null;
         }
         if (!class_exists(\ZipArchive::class)) {
-            throw new \RuntimeException('PHP Zip 扩展不可用，无法解压 zip 制品: ' . $path);
+            throw new \RuntimeException('PHP Zip 扩展不可用，无法解压 zip/phar 制品: ' . $path);
         }
         $zip = new \ZipArchive();
         $opened = $zip->open($path, \ZipArchive::RDONLY);
         if ($opened !== true) {
             throw new \RuntimeException("zip 制品打开失败 (code={$opened}): " . basename($path));
         }
+        $target = null;
         try {
             $entries = $zip->numFiles;
             if ($entries > self::MAX_ENTRIES) {
@@ -89,9 +91,23 @@ final class ZipArtifactExtractor
                 }
             }
             return $target;
+        } catch (\Throwable $e) {
+            if (is_string($target) && is_dir($target)) {
+                self::remove($target);
+            }
+            throw $e;
         } finally {
             $zip->close();
         }
+    }
+
+    public static function isZipOrPharFile(string $path): bool
+    {
+        if (!is_file($path)) {
+            return false;
+        }
+        $lower = strtolower($path);
+        return str_ends_with($lower, '.zip') || str_ends_with($lower, '.phar');
     }
 
     /**

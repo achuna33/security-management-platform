@@ -98,10 +98,19 @@ public sealed class AspxAnalyzer
                 ["line"] = 1
             });
 
-            // Inline <%= %> XSS candidates
+            // <%: %> is encoded; skip. <%= Request %> without HtmlEncode is CANDIDATE.
+            var encodedBlocks = new Regex(@"<%:\s*(?<expr>.*?)\s*%>", RegexOptions.Singleline);
             foreach (Match m in ExprBlock.Matches(text))
             {
                 var expr = m.Groups["expr"].Value.Trim();
+                if (encodedBlocks.IsMatch("<%: " + expr + " %>"))
+                {
+                    continue;
+                }
+                if (IsEncoded(expr))
+                {
+                    continue;
+                }
                 if (expr.Contains("Request", StringComparison.OrdinalIgnoreCase)
                     || expr.Contains("Eval", StringComparison.OrdinalIgnoreCase))
                 {
@@ -112,6 +121,7 @@ public sealed class AspxAnalyzer
                         $"ASPX expression may reflect untrusted data: {Truncate(expr, 80)}",
                         "aspx",
                         fix: "Encode output (HttpUtility.HtmlEncode) or use <%: %> / AntiXss.",
+                        sanitizers: Array.Empty<string>(),
                         trace: new[]
                         {
                             FindingBuilder.TraceStep("sink", relative, line, expr)
@@ -122,12 +132,13 @@ public sealed class AspxAnalyzer
             foreach (Match m in CodeBlock.Matches(text))
             {
                 var code = m.Groups["code"].Value;
+                var line = LineOf(text, m.Index);
                 if (code.Contains("Response.Write", StringComparison.OrdinalIgnoreCase)
-                    && code.Contains("Request", StringComparison.OrdinalIgnoreCase))
+                    && code.Contains("Request", StringComparison.OrdinalIgnoreCase)
+                    && !IsEncoded(code))
                 {
-                    var line = LineOf(text, m.Index);
                     facts.AddFinding(FindingBuilder.Create(
-                        "csharp-xss", "XSS", "medium", "PROVEN", 0.8,
+                        "csharp-xss", "XSS", "medium", "CANDIDATE", 0.8,
                         relative, line,
                         "ASPX inline Response.Write with Request data",
                         "aspx",
@@ -136,6 +147,21 @@ public sealed class AspxAnalyzer
                         {
                             FindingBuilder.TraceStep("source", relative, line, "Request"),
                             FindingBuilder.TraceStep("sink", relative, line, "Response.Write")
+                        }));
+                }
+                if ((code.Contains("SqlCommand", StringComparison.OrdinalIgnoreCase)
+                     || code.Contains("ExecuteNonQuery", StringComparison.OrdinalIgnoreCase))
+                    && (code.Contains("Request", StringComparison.OrdinalIgnoreCase) || code.Contains("+")))
+                {
+                    facts.AddFinding(FindingBuilder.Create(
+                        "csharp-sql-injection", "SQL_INJECTION", "high", "CANDIDATE", 0.7,
+                        relative, line,
+                        "ASPX inline SQL sink may concatenate Request data",
+                        "aspx",
+                        fix: "Use SqlParameter; never concatenate Request into SQL.",
+                        trace: new[]
+                        {
+                            FindingBuilder.TraceStep("sink", relative, line, "SqlCommand")
                         }));
                 }
             }
@@ -179,4 +205,10 @@ public sealed class AspxAnalyzer
     private static int LineOf(string text, int index) => text[..Math.Max(0, index)].Count(c => c == '\n') + 1;
 
     private static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "...";
+
+    private static bool IsEncoded(string expr) =>
+        expr.Contains("HtmlEncode", StringComparison.OrdinalIgnoreCase)
+        || expr.Contains("HttpUtility.HtmlEncode", StringComparison.OrdinalIgnoreCase)
+        || expr.Contains("AntiXss", StringComparison.OrdinalIgnoreCase)
+        || expr.Contains("<%:");
 }

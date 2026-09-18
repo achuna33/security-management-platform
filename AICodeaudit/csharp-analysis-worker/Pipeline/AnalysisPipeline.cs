@@ -16,11 +16,26 @@ public sealed class AnalysisPipeline
     public Dictionary<string, object?> Run(
         string projectPath,
         string frameworkHint = "auto",
-        string scanModeHint = "auto")
+        string scanModeHint = "auto",
+        IReadOnlyList<string>? changedFiles = null,
+        IReadOnlyList<string>? ruleCodes = null,
+        int maxCallDepth = CompilationTaintEngine.DefaultMaxDepth,
+        bool decompile = false)
     {
         var inventory = ProjectInventory.Scan(projectPath, frameworkHint, scanModeHint);
         var facts = new FactsDocument(inventory.ToProjectFact());
-        var spec = SpecLoader.Load();
+        if (changedFiles != null)
+        {
+            foreach (var file in changedFiles)
+            {
+                if (!string.IsNullOrWhiteSpace(file))
+                {
+                    facts.AffectedFiles.Add(file.Replace('\\', '/'));
+                }
+            }
+        }
+        var allow = RuleCodeFilter.AllowSet(ruleCodes);
+        var spec = RuleCodeFilter.FilterSpec(SpecLoader.Load(), allow);
 
         var mode = inventory.ScanMode;
         var runSource = mode is "SOURCE" or "HYBRID" or "LEGACY_WEB";
@@ -31,12 +46,13 @@ public sealed class AnalysisPipeline
         if (runSource && inventory.CsharpFiles.Count > 0)
         {
             new RoslynAnalyzer().Analyze(inventory, facts);
+            new CompilationTaintEngine(spec).Analyze(inventory, facts, maxCallDepth);
             new TaintEngine(spec).Analyze(inventory, facts);
         }
 
         if (runIl)
         {
-            new DnlibAnalyzer(spec).Analyze(inventory, facts);
+            new DnlibAnalyzer(spec, decompile).Analyze(inventory, facts);
         }
 
         if (runAspx)
@@ -50,12 +66,14 @@ public sealed class AnalysisPipeline
         }
 
         DedupFindings(facts);
+        RuleCodeFilter.FilterFindings(facts, allow);
         return facts.ToDictionary();
     }
 
-    public void RunToFile(string projectPath, string outputPath, string frameworkHint = "auto", string scanModeHint = "auto")
+    public void RunToFile(string projectPath, string outputPath, string frameworkHint = "auto",
+        string scanModeHint = "auto", IReadOnlyList<string>? ruleCodes = null)
     {
-        var facts = Run(projectPath, frameworkHint, scanModeHint);
+        var facts = Run(projectPath, frameworkHint, scanModeHint, null, ruleCodes);
         var json = JsonSerializer.Serialize(facts, new JsonSerializerOptions
         {
             WriteIndented = true,
@@ -66,21 +84,32 @@ public sealed class AnalysisPipeline
 
     private static void DedupFindings(FactsDocument facts)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var unique = new List<Dictionary<string, object?>>();
+        var best = new Dictionary<string, Dictionary<string, object?>>(StringComparer.Ordinal);
         foreach (var finding in facts.Findings)
         {
             var key = string.Join("|",
                 finding.GetValueOrDefault("ruleCode"),
                 finding.GetValueOrDefault("file"),
-                finding.GetValueOrDefault("line"),
-                finding.GetValueOrDefault("message"));
-            if (seen.Add(key))
+                finding.GetValueOrDefault("line"));
+            if (!best.TryGetValue(key, out var existing) || Rank(finding) > Rank(existing))
             {
-                unique.Add(finding);
+                best[key] = finding;
             }
         }
         facts.Findings.Clear();
-        facts.Findings.AddRange(unique);
+        facts.Findings.AddRange(best.Values);
+    }
+
+    private static int Rank(Dictionary<string, object?> finding)
+    {
+        var v = finding.GetValueOrDefault("verdict")?.ToString();
+        return v switch
+        {
+            "PROVEN" => 40,
+            "SANITIZED" => 30,
+            "CANDIDATE" => 20,
+            "INCONCLUSIVE" => 10,
+            _ => 0
+        };
     }
 }

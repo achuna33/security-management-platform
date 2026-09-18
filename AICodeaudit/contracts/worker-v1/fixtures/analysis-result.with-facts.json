@@ -1,0 +1,14 @@
+{
+  "analysisRunId": "1_NODE_SAST_latest",
+  "state": "COMPLETED",
+  "engine": "NODE_SAST",
+  "facts": {
+    "schemaVersion": "node-facts-v1",
+    "project": { "language": "javascript", "framework": "EXPRESS" },
+    "symbols": [],
+    "routes": [],
+    "calls": [],
+    "findings": [],
+    "parseErrors": []
+  }
+}

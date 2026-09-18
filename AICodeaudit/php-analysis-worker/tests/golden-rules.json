@@ -1,0 +1,18 @@
+{
+  "comment": "黄金样例清单（三期 M-Q0）：ruleCode -> {fixture, file, expectVerdict, expectLine?}。每条内置规则必须有正例；eval-runner --rule 与导入强校验共用。",
+  "rules": {
+    "php-sql-injection-raw-query": {"fixture": "vanilla/sql-injection", "file": "index.php", "expectVerdict": "PROVEN"},
+    "php-command-injection": {"fixture": "vanilla/command-injection", "file": "run.php", "expectVerdict": "PROVEN"},
+    "php-code-execution": {"fixture": "vanilla/code-exec-sinkhit", "file": "eval-fixed.php", "expectVerdict": "CANDIDATE"},
+    "php-file-inclusion": {"fixture": "vanilla/file-include", "file": "page.php", "expectVerdict": "PROVEN"},
+    "php-unserialize-tainted": {"fixture": "vanilla/unserialize", "file": "data.php", "expectVerdict": "PROVEN"},
+    "php-xss-raw-output": {"fixture": "vanilla/xss-echo", "file": "name.php", "expectVerdict": "PROVEN"},
+    "php-path-traversal-read": {"fixture": "vanilla/path-traversal", "file": "concat-prefix.php", "expectVerdict": "PROVEN"},
+    "php-path-traversal-write": {"fixture": "vanilla/poly", "file": "dynamic-unknown.php", "expectVerdict": "PROVEN"},
+    "php-ssrf": {"fixture": "vanilla/ssrf", "file": "curl-setopt.php", "expectVerdict": "PROVEN"},
+    "php-xxe": {"fixture": "vanilla/xxe", "file": "simplexml.php", "expectVerdict": "PROVEN"},
+    "php-weak-crypto": {"fixture": "vanilla/pattern", "file": "weak-crypto.php", "expectVerdict": "CANDIDATE"},
+    "php-hardcoded-secret": {"fixture": "vanilla/pattern", "file": "hardcoded-secret.php", "expectVerdict": "CANDIDATE"},
+    "php-debug-enabled": {"fixture": "vanilla/config/debug-on", "file": ".env", "expectVerdict": "CANDIDATE"}
+  }
+}

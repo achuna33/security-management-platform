@@ -156,6 +156,81 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 
 // 回归：平台扫描经 rulePack 下发规则（非 worker 默认表），5 个新增检测器
 // 必须能仅凭 pack 内的规则键触发，否则目录/种子缺失会导致线上漏检。
+func TestAnalyzeDetectsCsrfWithoutFixtureTokens(t *testing.T) {
+	result := analyzeFixture(t, "csrf.go", `package rules
+
+import "net/http"
+
+func UpdateProfile(w http.ResponseWriter, r *http.Request) {
+	_, _ = r.Cookie("session")
+	email := r.PostFormValue("email")
+	saveProfile(email)
+}
+
+func saveProfile(email string) {}
+`)
+	if matched := findingsByRule(result, "go-csrf"); len(matched) == 0 {
+		t.Fatalf("expected CSRF finding without balance/transfer tokens, all findings = %#v", result.Findings)
+	}
+}
+
+func TestAnalyzeDetectsIdorWithoutSsnFixture(t *testing.T) {
+	result := analyzeFixture(t, "idor.go", `package rules
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func ShowAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	rec := findRecordByID(id)
+	fmt.Fprint(w, rec.Email)
+}
+
+type record struct{ Email string }
+
+func findRecordByID(id string) record { return record{} }
+`)
+	if matched := findingsByRule(result, "go-idor"); len(matched) == 0 {
+		t.Fatalf("expected IDOR finding without ssn/user_id tokens, all findings = %#v", result.Findings)
+	}
+}
+
+func TestAnalyzeStillDetectsGoVulnStyleCsrfAndIdor(t *testing.T) {
+	result := analyzeSnippet(t, map[string]string{
+		"go.mod":     "module example.com/missing-rules\n\ngo 1.22\n",
+		"handler.go": missingRulesFixture,
+	}, nil)
+	if matched := findingsByRule(result, "go-csrf"); len(matched) == 0 {
+		t.Fatalf("go_vuln-style CSRF fixture should still hit, all findings = %#v", result.Findings)
+	}
+	if matched := findingsByRule(result, "go-idor"); len(matched) == 0 {
+		t.Fatalf("go_vuln-style IDOR fixture should still hit, all findings = %#v", result.Findings)
+	}
+}
+
+func TestNewConstructorDoesNotImplyRandExceptMathRand(t *testing.T) {
+	result := analyzeFixture(t, "ctors.go", `package rules
+
+import (
+	"errors"
+	"html/template"
+	"net/http"
+)
+
+func Handler(w http.ResponseWriter, r *http.Request) {
+	err := errors.New("boom")
+	tmpl := template.New("hello")
+	parsed, _ := tmpl.Parse("ok")
+	_, _ = err, parsed
+}
+`)
+	if matched := findingsByRule(result, "go-weak-random"); len(matched) != 0 {
+		t.Fatalf("errors.New / template.New must not be treated as rand.Rand: %#v", matched)
+	}
+}
+
 func TestAnalyzeRunsNewDetectorsFromRulePack(t *testing.T) {
 	rules := make([]any, 0, 5)
 	for _, code := range []string{

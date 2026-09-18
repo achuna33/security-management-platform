@@ -87,6 +87,33 @@ sinks:
       - "UPDATE "
       - "DELETE "
     artifactKinds: [asp]
+  - id: ssrf
+    ruleCode: csharp-ssrf
+    type: SSRF
+    severity: high
+    patterns:
+      - "HttpClient"
+      - "GetAsync"
+      - "WebRequest.Create"
+      - "WebClient"
+    artifactKinds: [cs]
+  - id: xxe
+    ruleCode: csharp-xxe
+    type: XXE
+    severity: high
+    patterns:
+      - "XmlDocument"
+      - "XmlReader.Create"
+      - "XmlTextReader"
+    artifactKinds: [cs]
+  - id: ldap
+    ruleCode: csharp-ldap-injection
+    type: LDAP_INJECTION
+    severity: high
+    patterns:
+      - "DirectorySearcher"
+      - "DirectoryEntry"
+    artifactKinds: [cs]
   - id: asp_xss
     ruleCode: asp-xss
     type: XSS

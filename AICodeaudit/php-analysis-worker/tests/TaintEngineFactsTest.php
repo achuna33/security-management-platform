@@ -251,6 +251,257 @@ final class TaintEngineFactsTest extends TestCase
         self::assertSame([], $forFile, '一等公民可调用是函数值引用，不应产出 finding 也不应中断分析');
     }
 
+    public function testVanillaClosureUseCaptureProven(): void
+    {
+        // §6.5.1「闭包 use 捕获：捕获即传播」——Laravel 闭包路由常见形态
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'use-capture.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        $kinds = array_column($proven[0]['trace'], 'kind');
+        self::assertContains('source', $kinds);
+        self::assertContains('sink', $kinds);
+    }
+
+    public function testVanillaClosureArrowAutoCaptureProven(): void
+    {
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'arrow-auto-capture.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-command-injection', $proven[0]['ruleCode']);
+    }
+
+    public function testVanillaClosureScopeSemanticsNoFindings(): void
+    {
+        // 形参无污点（调用点不可知）+ 未 use 捕获的外层污点按作用域不可见
+        $facts = self::factsFor('vanilla/closure');
+        foreach (['param-clean.php', 'no-capture-blind.php'] as $file) {
+            $forFile = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['file'] ?? '') === $file));
+            self::assertSame([], $forFile, "{$file} 不应产出 finding");
+        }
+    }
+
+    public function testVanillaSymfonyQueryBagProven(): void
+    {
+        // Symfony request bag（§6.5 一期 Source 表）：$request->query->get('q')
+        $facts = self::factsFor('vanilla/symfony');
+        $proven = self::provenFor($facts['findings'], 'query-bag.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-xss-raw-output', $proven[0]['ruleCode']);
+    }
+
+    public function testVanillaConfigDebugEnabledCandidate(): void
+    {
+        // P2 Config Rule（§7.3 php-debug-enabled）：.env APP_DEBUG=true → CANDIDATE；false 对照不报
+        $on = self::factsFor('vanilla/config/debug-on');
+        $hits = array_values(array_filter($on['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertCount(1, $hits);
+        self::assertSame('CANDIDATE', $hits[0]['verdict']);
+        self::assertSame('medium', $hits[0]['severity']);
+        self::assertSame('.env', $hits[0]['file']);
+        self::assertSame(3, $hits[0]['line']);
+
+        $off = self::factsFor('vanilla/config/debug-off');
+        $offHits = array_values(array_filter($off['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertSame([], $offHits);
+    }
+
+    public function testVanillaPolyInterfaceUnionProvenBothImpls(): void
+    {
+        // M-P1 多态并集：形参类型为接口 → 全部实现 may 传播（两实现各有 Sink 均命中）
+        $facts = self::factsFor('vanilla/poly');
+        $proven = self::provenFor($facts['findings'], 'interface-union.php');
+        self::assertCount(2, $proven);
+        $rules = array_map(static fn(array $f): string => $f['ruleCode'], $proven);
+        sort($rules);
+        self::assertSame(['php-sql-injection-raw-query', 'php-xss-raw-output'], $rules);
+        // 图侧：接口调用的多目标边（主目标 + alternateCallees）
+        $edge = null;
+        foreach ($facts['calls'] as $call) {
+            if (($call['file'] ?? '') === 'interface-union.php' && ($call['line'] ?? 0) === 26) {
+                $edge = $call;
+            }
+        }
+        self::assertNotNull($edge, '接口调用边缺失');
+        self::assertSame('php:interface-union.php#SqlHandler::handle', $edge['calleeLogicalId']);
+        self::assertContains('php:interface-union.php#EchoHandler::handle', $edge['alternateCallees'] ?? []);
+        self::assertTrue((bool) $edge['polymorphic']);
+    }
+
+    public function testVanillaPolyInstanceTypingAndDynamicMethod(): void
+    {
+        $facts = self::factsFor('vanilla/poly');
+        // $v = new X 赋值点类型推断：精确目标
+        $proven = self::provenFor($facts['findings'], 'instance-typed.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        // 动态方法名字面量：$obj->$m() 精确解析
+        $proven = self::provenFor($facts['findings'], 'dynamic-method.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-command-injection', $proven[0]['ruleCode']);
+        // 动态名未知：接收类型 public 候选 may 边传播
+        $proven = self::provenFor($facts['findings'], 'dynamic-unknown.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-path-traversal-write', $proven[0]['ruleCode']);
+    }
+
+    public function testVanillaPolyCallUserFuncThreeForms(): void
+    {
+        $facts = self::factsFor('vanilla/poly');
+        $proven = self::provenFor($facts['findings'], 'call-user-func.php');
+        self::assertCount(3, $proven);
+        self::assertSame(['5', '12', '17'], array_map(static fn(array $f): string => (string) $f['line'], $proven));
+        foreach ($proven as $f) {
+            self::assertSame('php-xss-raw-output', $f['ruleCode']);
+        }
+    }
+
+    public function testVanillaPolyMagicCallFallback(): void
+    {
+        // __call 兜底：未知方法经魔术方法转发，实参落入 $args 形参（index 1）
+        $facts = self::factsFor('vanilla/poly');
+        $proven = self::provenFor($facts['findings'], 'magic-call.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        $edges = array_values(array_filter($facts['calls'], static fn(array $c): bool =>
+            ($c['file'] ?? '') === 'magic-call.php' && ($c['line'] ?? 0) === 14));
+        self::assertNotEmpty($edges);
+        self::assertSame('php:magic-call.php#__call', $edges[0]['calleeLogicalId'] ?? null);
+    }
+
+    public function testVanillaPolyVariableVariableCandidate(): void
+    {
+        // §6.5.1 $$name：污点可证但目标动态 → CANDIDATE 0.45，不入 PROVEN/HIGH
+        $facts = self::factsFor('vanilla/poly');
+        $forFile = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'variable-variable.php'));
+        self::assertCount(1, $forFile);
+        self::assertSame('CANDIDATE', $forFile[0]['verdict']);
+        self::assertSame('medium', $forFile[0]['severity']);
+        self::assertSameWithDeltaTaint(0.45, (float) $forFile[0]['confidence']);
+    }
+
+    public function testVanillaSymfonyRoutesAndDoctrineSink(): void
+    {
+        // M-P2 Symfony：#[Route] 属性路由入口 + Doctrine createQuery Sink + bag Source
+        $facts = self::factsFor('vanilla/symfony');
+        self::assertSame('SYMFONY', strtoupper((string) ($facts['project']['framework'] ?? '')));
+        $proven = self::provenFor($facts['findings'], 'controller.php');
+        self::assertGreaterThanOrEqual(2, count($proven));
+        foreach ($proven as $f) {
+            self::assertSame('php-sql-injection-raw-query', $f['ruleCode']);
+        }
+        $routes = array_values(array_filter($facts['routes'] ?? [], static fn(array $r): bool =>
+            ($r['framework'] ?? '') === 'SYMFONY'));
+        self::assertCount(1, $routes);
+        self::assertSame('/user/search', $routes[0]['uri']);
+        self::assertSame('UserController@search', $routes[0]['action']);
+    }
+
+    public function testVanillaYiiRequestSourceAndCreateCommand(): void
+    {
+        // M-P2 Yii：Yii::$app->request->get Source + db->createCommand Sink
+        $facts = self::factsFor('vanilla/yii');
+        $proven = self::provenFor($facts['findings'], 'site.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        self::assertSame(10, $proven[0]['line']);
+    }
+
+    public function testVanillaCiLegacyAndV4Sources(): void
+    {
+        // M-P2 CI3 $this->input->post + CI4 $this->request->getPost，均通向 db->query Sink
+        $facts = self::factsFor('vanilla/ci');
+        $proven = self::provenFor($facts['findings'], 'welcome.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+
+        $facts4 = self::factsFor('vanilla/ci4');
+        self::assertSame('CODEIGNITER', strtoupper((string) ($facts4['project']['framework'] ?? '')));
+        $proven4 = self::provenFor($facts4['findings'], 'demo.php');
+        self::assertCount(1, $proven4);
+        $ciRoutes = array_values(array_filter($facts4['routes'] ?? [], static fn(array $r): bool =>
+            ($r['framework'] ?? '') === 'CODEIGNITER'));
+        self::assertCount(1, $ciRoutes);
+        self::assertSame('Demo@index', $ciRoutes[0]['action']);
+    }
+
+    public function testVanillaTemplateRawOutputCandidate(): void
+    {
+        // M-P2 模板原样输出：Blade {!! !!} 与 Twig |raw → CANDIDATE；{{ }} 转义不报
+        $facts = self::factsFor('vanilla/template');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'views.blade.php' || ($f['file'] ?? '') === 'list.twig'));
+        self::assertCount(3, $hits);
+        foreach ($hits as $hit) {
+            self::assertSame('php-xss-raw-output', $hit['ruleCode']);
+            self::assertSame('CANDIDATE', $hit['verdict']);
+            self::assertSame('medium', $hit['severity']);
+        }
+        // 转义输出（{{ $comment }} / {{ note }}）不报：blade 仅行 4/5 命中，twig 仅行 3
+        $blade = array_values(array_filter($hits, static fn(array $f): bool => ($f['file'] ?? '') === 'views.blade.php'));
+        self::assertSame([4, 5], array_map(static fn(array $f): int => $f['line'], $blade));
+    }
+
+    public function testPrecisionPathSensitiveGuard(): void
+    {
+        // Q2 路径敏感净化：is_int 守卫分支内清 sql 档不报（:7），分支外仍报（:9）
+        $facts = self::factsFor('vanilla/precision');
+        $proven = self::provenFor($facts['findings'], 'guarded-branch.php');
+        self::assertCount(1, $proven);
+        self::assertSame(9, $proven[0]['line']);
+    }
+
+    public function testNegativeNumericGuardDoesNotSanitizeThenBranch(): void
+    {
+        $facts = self::factsFor('vanilla/precision');
+        $findings = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'negative-numeric-guard.php'));
+        self::assertNotEmpty($findings, '`!is_numeric` then 分支不能清除 SQL 污点');
+        self::assertContains('PROVEN', array_column($findings, 'verdict'));
+    }
+
+    public function testPrecisionByRefWriteback(): void
+    {
+        // Q2 引用捕获回写：use (&$x) 闭包内写污点 → 外层 sink 命中
+        $facts = self::factsFor('vanilla/precision');
+        $proven = self::provenFor($facts['findings'], 'byref-writeback.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-xss-raw-output', $proven[0]['ruleCode']);
+    }
+
+    public function testPrecisionStaticPropCrossMethod(): void
+    {
+        // Q2 静态属性槽：store 写入（Phase B 污点）→ flush 读取命中（读者重分析）
+        $facts = self::factsFor('vanilla/precision');
+        $proven = self::provenFor($facts['findings'], 'static-prop.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-path-traversal-write', $proven[0]['ruleCode']);
+    }
+
+    public function testParentStaticPropertyUsesParentClassSlot(): void
+    {
+        $facts = self::factsFor('vanilla/precision');
+        $findings = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'parent-static.php'));
+        self::assertNotEmpty($findings, '`parent::$value` 应与父类静态属性槽一致');
+        self::assertContains('PROVEN', array_column($findings, 'verdict'));
+    }
+
+    public function testPrecisionContainerMakeAndEntries(): void
+    {
+        $facts = self::factsFor('vanilla/precision');
+        // app(X::class) 构造点 → 实例方法解析
+        $proven = self::provenFor($facts['findings'], 'container-make.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        // 入口扩展：队列 Job handle / artisan Command handle（无路由也可达）
+        self::assertCount(1, self::provenFor($facts['findings'], 'queue-job.php'));
+        self::assertCount(1, self::provenFor($facts['findings'], 'artisan-command.php'));
+        // __set/__get 接收者污点透传
+        self::assertCount(1, self::provenFor($facts['findings'], 'magic-prop.php'));
+    }
+
     private static function assertSameWithDeltaTaint(float $expected, float $actual): void
     {
         self::assertTrue(abs($expected - $actual) <= 0.0001, "confidence expect={$expected} actual={$actual}");

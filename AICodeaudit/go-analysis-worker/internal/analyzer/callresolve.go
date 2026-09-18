@@ -201,7 +201,7 @@ func collectLocalVarTypes(fset *token.FileSet, fn *function) map[string]string {
 				if !ok {
 					continue
 				}
-				record(ident.Name, inferredTypeOfValue(current.Rhs[index]))
+				record(ident.Name, inferredTypeOfValue(fn, current.Rhs[index]))
 			}
 		case *ast.DeclStmt:
 			declaration, ok := node.(*ast.DeclStmt).Decl.(*ast.GenDecl)
@@ -225,7 +225,8 @@ func collectLocalVarTypes(fset *token.FileSet, fn *function) map[string]string {
 }
 
 // inferredTypeOfValue 从构造表达式推断类型名（T{} / &T{} / make(T) / new(T)）。
-func inferredTypeOfValue(expr ast.Expr) string {
+// pkg.New 仅在导入为 math/rand 时视为 *rand.Rand；其它 New 构造器不伪造类型。
+func inferredTypeOfValue(fn *function, expr ast.Expr) string {
 	switch node := expr.(type) {
 	case *ast.CompositeLit:
 		if node.Type != nil {
@@ -233,7 +234,7 @@ func inferredTypeOfValue(expr ast.Expr) string {
 		}
 	case *ast.UnaryExpr:
 		if node.Op == token.AND {
-			return inferredTypeOfValue(node.X)
+			return inferredTypeOfValue(fn, node.X)
 		}
 	case *ast.CallExpr:
 		if ident, ok := node.Fun.(*ast.Ident); ok {
@@ -245,8 +246,10 @@ func inferredTypeOfValue(expr ast.Expr) string {
 			}
 		}
 		if selector, ok := node.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "New" {
-			if receiver, ok := selector.X.(*ast.Ident); ok {
-				return receiver.Name + ".Rand"
+			if receiver, ok := selector.X.(*ast.Ident); ok && fn != nil && fn.parsedFile != nil {
+				if imported, ok := fn.parsedFile.imports[receiver.Name]; ok && imported == "math/rand" {
+					return receiver.Name + ".Rand"
+				}
 			}
 		}
 	}

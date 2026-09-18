@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "node-pp-gadgets-v1",
+  "description": "Static Node.js prototype-pollution gadget property paths. Matching never executes user code; verdict cap is CANDIDATE.",
+  "gadgets": [
+    {
+      "id": "env-node-options",
+      "paths": ["NODE_OPTIONS", "process.env.NODE_OPTIONS"],
+      "impact": "code-exec"
+    },
+    {
+      "id": "child-process-shell",
+      "paths": [".shell", "opts.shell", "options.shell"],
+      "impact": "command"
+    },
+    {
+      "id": "main-module",
+      "paths": ["mainModule.require", "process.mainModule", "Module._load"],
+      "impact": "code-exec"
+    },
+    {
+      "id": "exec-argv",
+      "paths": ["execArgv", "process.execArgv"],
+      "impact": "command"
+    },
+    {
+      "id": "spawn-file",
+      "paths": ["spawnfile", "opts.file"],
+      "impact": "command"
+    }
+  ]
+}

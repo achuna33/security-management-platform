@@ -5,6 +5,10 @@ It parses PHP source with `nikic/php-parser`, resolves a cross-file symbol index
 and proves source→sink taint paths, writing a JSON facts document
 that the Java backend imports into call graph persistence and finding persistence.
 
+Heartbeat is a companion CLI (`bin/heartbeat.php`) because `php -S` has no timer.
+The container entry `bin/php-worker-entry` starts both the HTTP server and the heartbeat loop.
+Empty `ENGINE_HEARTBEAT_SERVER_URL` skips the loop.
+
 The worker only parses source code. It must not include or execute files from
 the audited project. Zip artifacts (the platform's `artifactPath` form) are
 safely extracted first: Zip-Slip entry skipping, entry-count and total-size
@@ -43,6 +47,11 @@ Top-level sections:
   e.g. `$_GET['url'] ?? 'http://…'`) reports `php-ssrf`, otherwise the
   path-read rule. Code-execution sinks report on sink hit alone
   (CANDIDATE 0.45, §7.3) and upgrade to PROVEN when taint reaches them.
+  Closures are analyzed inline: `use (...)` captures carry taint
+  (allow-listed, array slots included), arrow functions auto-capture by
+  value, and closure parameters are treated as untainted; Symfony request
+  bags (`$request->query->get()` etc.) are sources. The root `.env` with
+  `APP_DEBUG=true` reports `php-debug-enabled` (CANDIDATE).
   P2 pattern rules (`php-weak-crypto`: password-context md5/sha1,
   ECB/DES/RC4 ciphers, mcrypt; `php-hardcoded-secret`: secret-named
   literals with length ≥ 16 and Shannon entropy ≥ 3.5) emit CANDIDATE
@@ -74,7 +83,7 @@ php bin/php-analyze \
 
 `--framework` accepts `auto`, `laravel`, `thinkphp`, `symfony`, `yii`, or `none`.
 
-HTTP server（worker-v1 契约，与 CLI 共享同一分析管线）：
+HTTP server（worker-v2 契约，与 CLI 共享同一分析管线）：
 
 ```bash
 php -S 0.0.0.0:18087 bin/php-server
@@ -89,12 +98,12 @@ docker build -t aicodeaudit/php-analysis-worker:dev php-analysis-worker
 docker run -p 18087:18087 -v /path/to/uploads:/app/uploads:ro aicodeaudit/php-analysis-worker:dev
 ```
 
-Endpoints: `GET /worker/v1/capabilities`, `POST /worker/v1/analysis-runs`
+Endpoints: `GET /worker/v2/capabilities`, `POST /worker/v2/analysis-runs`
 (body = platform `AnalysisRequest` shape, `artifactPath` must be a directory
-readable by the worker), `GET /worker/v1/analysis-runs/{id}`,
+readable by the worker), `GET /worker/v2/analysis-runs/{id}`,
 `GET .../{id}/result` (facts envelope), `POST .../{id}/cancel`.
-Errors follow the unified worker-v1 error contract
-(`contracts/worker-v1/schema/error.schema.json`); run records are
+Errors follow the unified worker-v2 error contract
+(`contracts/worker-v2/schema/error.schema.json`); run records are
 file-backed (runId whitelisted to `[A-Za-z0-9._-]`, 1h TTL).
 
 ## Test

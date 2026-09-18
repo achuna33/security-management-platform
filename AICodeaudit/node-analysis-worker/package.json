@@ -1,0 +1,15 @@
+{
+  "name": "node-analysis-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NODE_SAST AST facts and taint worker",
+  "bin": {
+    "node-analyze": "./bin/node-analyze"
+  },
+  "scripts": {
+    "test": "node src/heartbeat.test.js && node src/pipeline.test.js"
+  },
+  "dependencies": {
+    "typescript": "^5.6.3"
+  }
+}

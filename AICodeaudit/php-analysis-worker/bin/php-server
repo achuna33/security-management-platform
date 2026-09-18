@@ -4,12 +4,12 @@
 declare(strict_types=1);
 
 /**
- * php-analysis-worker HTTP 承载（worker-v1 契约）。
+ * php-analysis-worker HTTP 承载（worker-v2 契约）。
  *
  * 启动：php -S 0.0.0.0:18087 bin/php-server
- * 端点：GET /worker/v1/capabilities、POST /worker/v1/analysis-runs、
- *       GET /worker/v1/analysis-runs/{id}[/result]、POST .../cancel
- * 错误：统一 worker-v1 error 契约（见 contracts/worker-v1/schema/error.schema.json）
+ * 端点：GET /worker/v2/capabilities、POST /worker/v2/analysis-runs、
+ *       GET /worker/v2/analysis-runs/{id}[/result]、POST .../cancel
+ * 错误：统一 worker-v2 error 契约（见 contracts/worker-v2/schema/error.schema.json）
  */
 
 // php -S（cli-server SAPI）默认继承 128M memory_limit，大项目（10 万行级）会 OOM Fatal；
@@ -23,14 +23,36 @@ use AICodeaudit\PhpAnalysisWorker\Server\ServerRouter;
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+if ($method === 'GET' && $path === '/healthz') {
+    http_response_code(200);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['status' => 'ok', 'engine' => 'PHP_SAST'], JSON_UNESCAPED_SLASHES), "\n";
+    return;
+}
+$headers = [];
+foreach (function_exists('getallheaders') ? (getallheaders() ?: []) : [] as $name => $value) {
+    $headers[(string) $name] = (string) $value;
+}
+if (!isset($headers['X-Worker-Token']) && isset($_SERVER['HTTP_X_WORKER_TOKEN'])) {
+    $headers['X-Worker-Token'] = (string) $_SERVER['HTTP_X_WORKER_TOKEN'];
+}
+$authHeaderName = getenv('PHP_WORKER_AUTH_HEADER') ?: 'X-Worker-Token';
+$workerToken = getenv('PHP_WORKER_TOKEN');
+$workerToken = $workerToken === false ? null : (string) $workerToken;
 $rawBody = $method === 'POST' ? (string) file_get_contents('php://input') : '';
 $body = $rawBody === '' ? null : json_decode($rawBody, true);
 if ($rawBody !== '' && !is_array($body)) {
-    [$status, $payload] = [400, ['success' => false, 'errorCode' => 'VALIDATION_FAILED',
-        'message' => '请求体必须为合法 JSON 对象', 'retryable' => false,
-        'requestId' => bin2hex(random_bytes(8))]];
+    // 交给路由统一做鉴权；未授权请求不应因 JSON 解析顺序泄露接口行为。
+    $body = null;
+    [$status, $payload] = (new ServerRouter(
+        workerToken: $workerToken,
+        authHeaderName: $authHeaderName,
+    ))->handle($method, $path, $body, $headers);
 } else {
-    [$status, $payload] = (new ServerRouter())->handle($method, $path, $body);
+    [$status, $payload] = (new ServerRouter(
+        workerToken: $workerToken,
+        authHeaderName: $authHeaderName,
+    ))->handle($method, $path, $body, $headers);
 }
 
 http_response_code($status);

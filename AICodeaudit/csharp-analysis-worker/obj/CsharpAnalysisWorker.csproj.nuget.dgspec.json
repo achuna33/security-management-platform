@@ -1,0 +1,112 @@
+{
+  "format": 1,
+  "restore": {
+    "/Users/ayahaoe/Documents/trae_projects/安全综合管理平台/AICodeaudit/csharp-analysis-worker/CsharpAnalysisWorker.csproj": {}
+  },
+  "projects": {
+    "/Users/ayahaoe/Documents/trae_projects/安全综合管理平台/AICodeaudit/csharp-analysis-worker/CsharpAnalysisWorker.csproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "/Users/ayahaoe/Documents/trae_projects/安全综合管理平台/AICodeaudit/csharp-analysis-worker/CsharpAnalysisWorker.csproj",
+        "projectName": "CsharpAnalysisWorker",
+        "projectPath": "/Users/ayahaoe/Documents/trae_projects/安全综合管理平台/AICodeaudit/csharp-analysis-worker/CsharpAnalysisWorker.csproj",
+        "packagesPath": "/Users/ayahaoe/.nuget/packages/",
+        "outputPath": "/Users/ayahaoe/Documents/trae_projects/安全综合管理平台/AICodeaudit/csharp-analysis-worker/obj/",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "/Users/ayahaoe/.nuget/NuGet/NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {}
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "dependencies": {
+            "Microsoft.CodeAnalysis.CSharp": {
+              "target": "Package",
+              "version": "[4.11.0, )"
+            },
+            "Microsoft.CodeAnalysis.CSharp.Workspaces": {
+              "target": "Package",
+              "version": "[4.11.0, )"
+            },
+            "Microsoft.NET.ILLink.Tasks": {
+              "suppressParent": "All",
+              "target": "Package",
+              "version": "[8.0.31, )",
+              "autoReferenced": true
+            },
+            "YamlDotNet": {
+              "target": "Package",
+              "version": "[16.1.3, )"
+            },
+            "dnlib": {
+              "target": "Package",
+              "version": "[4.4.0, )"
+            }
+          },
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "downloadDependencies": [
+            {
+              "name": "Microsoft.AspNetCore.App.Runtime.linux-arm64",
+              "version": "[8.0.31, 8.0.31]"
+            },
+            {
+              "name": "Microsoft.NETCore.App.Host.linux-arm64",
+              "version": "[8.0.31, 8.0.31]"
+            },
+            {
+              "name": "Microsoft.NETCore.App.Runtime.linux-arm64",
+              "version": "[8.0.31, 8.0.31]"
+            }
+          ],
+          "frameworkReferences": {
+            "Microsoft.AspNetCore.App": {
+              "privateAssets": "none"
+            },
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "/Users/ayahaoe/.dotnet/sdk/8.0.425/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "linux-arm64": {
+          "#import": []
+        }
+      }
+    }
+  }
+}

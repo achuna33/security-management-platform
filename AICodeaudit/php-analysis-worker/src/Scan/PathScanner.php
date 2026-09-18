@@ -58,7 +58,51 @@ final class PathScanner
             if (strtolower($file->getExtension()) !== 'php') {
                 continue;
             }
+            // Blade 模板走专门通道（M-P2：raw 输出文本检测，不进 PHP 语义分析）
+            if (str_ends_with(strtolower($file->getFilename()), '.blade.php')) {
+                continue;
+            }
             $files[] = $file->getPathname();
+        }
+        sort($files);
+        return $files;
+    }
+
+    /**
+     * 模板文件（M-P2）：Blade（.blade.php）与 Twig（.twig），供原样输出检测。
+     * @return list<string>
+     */
+    public function collectTemplateFiles(string $projectPath): array
+    {
+        $files = [];
+        // 与 PHP 收集同一 SKIP_DIRS 语义（真实 Laravel 实测：vendor 内框架自带
+        // blade 模板 {!! !!} 数十条噪声——业务模板才是检测对象）
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator($projectPath, \FilesystemIterator::SKIP_DOTS),
+                function (\SplFileInfo $current) use ($projectPath): bool {
+                    if (!$current->isDir()) {
+                        return true;
+                    }
+                    $relative = $this->relativePath($projectPath, $current->getPathname());
+                    $segments = explode('/', $relative);
+                    foreach (self::SKIP_DIRS as $skip) {
+                        if (!str_contains($skip, '/') && in_array($skip, $segments, true)) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            )
+        );
+        foreach ($iterator as $file) {
+            if (!$file instanceof \SplFileInfo || !$file->isFile()) {
+                continue;
+            }
+            $name = strtolower($file->getFilename());
+            if (str_ends_with($name, '.blade.php') || str_ends_with($name, '.twig')) {
+                $files[] = $file->getPathname();
+            }
         }
         sort($files);
         return $files;

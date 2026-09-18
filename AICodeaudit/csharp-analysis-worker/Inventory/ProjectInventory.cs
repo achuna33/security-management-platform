@@ -28,11 +28,7 @@ public sealed class ProjectInventory
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var asp = Enumerate(root, "*.asp");
-        var dlls = Enumerate(root, "*.dll")
-            .Where(p => p.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                        || p.Contains("/bin/", StringComparison.OrdinalIgnoreCase)
-                        || Path.GetDirectoryName(p)?.EndsWith("bin", StringComparison.OrdinalIgnoreCase) == true)
-            .ToList();
+        var dlls = Enumerate(root, "*.dll").Where(PathUtil.IsBinDll).ToList();
         var csprojs = Enumerate(root, "*.csproj");
 
         var frameworks = new List<string>();
@@ -56,11 +52,12 @@ public sealed class ProjectInventory
                     AddUnique(frameworks, "aspnet-mvc");
                     signals.Add("csproj:aspnet-mvc");
                 }
-                foreach (var match in System.Text.RegularExpressions.Regex.Matches(text, @"<TargetFramework(?:s)?>([^<]+)</TargetFramework(?:s)?>"))
+                foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                             text, @"<TargetFramework(?:s)?>([^<]+)</TargetFramework(?:s)?>"))
                 {
-                    foreach (var part in match.Groups[1].Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (var part in match.Groups[1].Value.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
                     {
-                        AddUnique(tfms, part);
+                        AddUnique(tfms, part.Trim());
                     }
                 }
             }
@@ -133,11 +130,7 @@ public sealed class ProjectInventory
         ["signals"] = Signals
     };
 
-    public string Rel(string absolute)
-    {
-        var rel = Path.GetRelativePath(Root, absolute).Replace('\\', '/');
-        return rel;
-    }
+    public string Rel(string absolute) => PathUtil.Posix(Path.GetRelativePath(Root, absolute));
 
     private static string ResolveScanMode(string hint, int cs, int dll, int aspx, int asp)
     {
@@ -162,9 +155,7 @@ public sealed class ProjectInventory
 
     private static List<string> Enumerate(string root, string pattern) =>
         Directory.EnumerateFiles(root, pattern, SearchOption.AllDirectories)
-            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                        && !p.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)
-                        && !p.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+            .Where(p => !PathUtil.IsIgnoredScanPath(p))
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .Take(20000)
             .ToList();

@@ -45,6 +45,18 @@ final class CallableCollector extends NodeVisitorAbstract
         return null;
     }
 
+    public function leaveNode(Node $node)
+    {
+        // 离开类/trait 后清空当前类上下文：后续顶层函数不得错标为该类方法
+        // （M-P1 实测暴露：class X{} 之后定义同名顶层函数，会以 Class::fn 键覆盖真正的方法条目）
+        if ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Trait_) {
+            $this->class = '';
+        } elseif ($node instanceof Node\Stmt\Namespace_) {
+            $this->namespace = '';
+        }
+        return null;
+    }
+
     /** 入口判定用：ClassMethod 可见性；全局函数视为 public。 */
     private function visibilityOf(Node\Stmt\ClassMethod|Node\Stmt\Function_ $node): string
     {

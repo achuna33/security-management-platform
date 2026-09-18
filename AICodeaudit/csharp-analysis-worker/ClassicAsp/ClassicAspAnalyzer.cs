@@ -72,10 +72,20 @@ public sealed class ClassicAspAnalyzer
 
             var lines = text.Replace("\r\n", "\n").Split('\n');
             var taintedLines = new List<(int Line, string Expr)>();
+            var encoded = false;
             for (var i = 0; i < lines.Length; i++)
             {
                 var line = lines[i];
                 var lineNo = i + 1;
+                if (line.TrimStart().StartsWith("'") || line.Contains("<!--"))
+                {
+                    continue;
+                }
+                if (line.Contains("Server.HTMLEncode", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("Server.URLEncode", StringComparison.OrdinalIgnoreCase))
+                {
+                    encoded = true;
+                }
                 if (RequestRead.IsMatch(line))
                 {
                     taintedLines.Add((lineNo, "Request"));
@@ -83,10 +93,13 @@ public sealed class ClassicAspAnalyzer
 
                 if (ResponseWrite.IsMatch(line) && (taintedLines.Count > 0 || RequestRead.IsMatch(line)))
                 {
+                    if (encoded || line.Contains("HTMLEncode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                     var src = taintedLines.LastOrDefault();
-                    var verdict = RequestRead.IsMatch(line) || src.Line > 0 ? "PROVEN" : "CANDIDATE";
                     facts.AddAspFinding(FindingBuilder.Create(
-                        "asp-xss", "XSS", "medium", verdict, verdict == "PROVEN" ? 0.85 : 0.6,
+                        "asp-xss", "XSS", "medium", "CANDIDATE", 0.6,
                         relative, lineNo,
                         "Classic ASP Response.Write may reflect Request data",
                         "asp",
@@ -98,10 +111,8 @@ public sealed class ClassicAspAnalyzer
                 if (SqlExec.IsMatch(line) && (taintedLines.Count > 0 || line.Contains("&") || line.Contains("+")))
                 {
                     var src = taintedLines.LastOrDefault();
-                    var usesConcat = line.Contains("&") || line.Contains("+") || RequestRead.IsMatch(line);
-                    var verdict = usesConcat && (src.Line > 0 || RequestRead.IsMatch(line)) ? "PROVEN" : "CANDIDATE";
                     facts.AddAspFinding(FindingBuilder.Create(
-                        "asp-sql-injection", "SQL_INJECTION", "high", verdict, verdict == "PROVEN" ? 0.85 : 0.55,
+                        "asp-sql-injection", "SQL_INJECTION", "high", "CANDIDATE", 0.55,
                         relative, lineNo,
                         "Classic ASP SQL / ADODB sink may use untrusted input",
                         "asp",

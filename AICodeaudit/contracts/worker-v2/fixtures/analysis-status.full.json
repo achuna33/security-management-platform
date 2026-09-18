@@ -1,0 +1,43 @@
+{
+  "analysisRunId" : "42:GO_DEEP:main",
+  "engine" : "GO_DEEP",
+  "state" : "RUNNING",
+  "completeness" : "PARTIAL",
+  "progressPercent" : 50,
+  "stage" : "SAST_SCAN",
+  "message" : "分析中",
+  "requestedEngine" : "GO_DEEP",
+  "effectiveEngine" : "GO_DEEP",
+  "degradedReason" : null,
+  "metrics" : {
+    "elapsedMs" : 3000,
+    "ruleGroupCount" : 6,
+    "candidateFindingCount" : 11,
+    "persistedFindingCount" : 0,
+    "failedFileCount" : 0,
+    "failedRuleCount" : 0,
+    "timedOutStageCount" : 0,
+    "truncatedResultCount" : 0,
+    "persistenceFailureCount" : 0,
+    "stageMetrics" : null
+  },
+  "warnings" : [ {
+    "code" : "CLASSPATH_MODE_DEGRADED",
+    "message" : "classpath 降级",
+    "stage" : "PARSE",
+    "severity" : "WARN",
+    "ruleId" : null,
+    "count" : null,
+    "path" : null,
+    "unresolvedClassCount" : null,
+    "sampleUnresolvedClasses" : null,
+    "requestedClasspathMode" : null,
+    "effectiveClasspathMode" : null,
+    "details" : null
+  } ],
+  "submittedAt" : "2026-09-08T10:00:00Z",
+  "startedAt" : "2026-09-08T10:00:01Z",
+  "completedAt" : null,
+  "queueDepth" : 2,
+  "activeCount" : 1
+}

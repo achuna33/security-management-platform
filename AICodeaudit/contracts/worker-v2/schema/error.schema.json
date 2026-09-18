@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v2/error.schema.json",
+  "title": "WorkerError",
+  "description": "worker-v2 统一失败体（TODO-017）。与平台 AICodeaudit/docs/api/errors-and-conventions.md 的失败契约同构：success/errorCode/message/retryable 必填，requestId/details 可选（worker 无全链路 trace 基建，requestId 由失败出口现生成）。errorCode 值域为平台 ErrorCode 枚举的 worker 子集，多语言实现（Java/Go/PHP）必须输出相同 wire 串。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["success", "errorCode", "message", "retryable"],
+  "properties": {
+    "success": {
+      "type": "boolean",
+      "const": false
+    },
+    "errorCode": {
+      "type": "string",
+      "enum": [
+        "UNAUTHORIZED",
+        "VALIDATION_FAILED",
+        "NOT_FOUND",
+        "CONFLICT",
+        "SCAN_RESOURCE_BUSY",
+        "WORKER_RESULT_NOT_READY",
+        "WORKER_RESULT_EXPIRED",
+        "METHOD_NOT_ALLOWED",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "requestId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "details": {
+      "description": "可选结构化补充（如 Bean 校验的 field/message 列表）"
+    }
+  }
+}

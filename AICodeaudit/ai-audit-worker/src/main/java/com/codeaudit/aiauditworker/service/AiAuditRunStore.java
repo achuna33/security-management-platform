@@ -177,6 +177,22 @@ public class AiAuditRunStore {
         return OffsetDateTime.now().toString();
     }
 
+    public int snapshotActiveCount() {
+        return executor.getActiveCount();
+    }
+
+    public int snapshotQueueDepth() {
+        try {
+            return executor.getThreadPoolExecutor().getQueue().size();
+        } catch (IllegalStateException e) {
+            return 0;
+        }
+    }
+
+    public int snapshotMaxConcurrency() {
+        return executor.getMaxPoolSize();
+    }
+
     @PreDestroy
     public void shutdown() {
         reaper.shutdownNow();

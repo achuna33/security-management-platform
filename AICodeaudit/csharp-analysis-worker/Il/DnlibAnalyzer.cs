@@ -10,10 +10,12 @@ namespace AICodeaudit.CsharpAnalysisWorker.Il;
 public sealed class DnlibAnalyzer
 {
     private readonly AnalysisSpec _spec;
+    private readonly bool _decompile;
 
-    public DnlibAnalyzer(AnalysisSpec? spec = null)
+    public DnlibAnalyzer(AnalysisSpec? spec = null, bool decompile = false)
     {
         _spec = spec ?? SpecLoader.Load();
+        _decompile = decompile;
     }
 
     public void Analyze(ProjectInventory inventory, FactsDocument facts)
@@ -97,11 +99,14 @@ public sealed class DnlibAnalyzer
                                 ["callerLogicalId"] = logicalId,
                                 ["calleeLogicalId"] = calleeId
                             });
-
-                            ScanIlSink(facts, relative, logicalId, method.Name.String, startLine,
-                                callee.FullName, callee.Name.String);
                         }
+                        new IlValueFlow(_spec).AnalyzeMethod(facts, relative, logicalId, method, startLine);
                     }
+                }
+
+                if (_decompile)
+                {
+                    new OptionalDecompiler().TryDecompile(dll, module, facts, new TaintEngine(_spec));
                 }
 
                 facts.AddAssembly(new Dictionary<string, object?>
@@ -129,42 +134,6 @@ public sealed class DnlibAnalyzer
             finally
             {
                 module?.Dispose();
-            }
-        }
-    }
-
-    private void ScanIlSink(
-        FactsDocument facts,
-        string relative,
-        string logicalId,
-        string methodName,
-        int line,
-        string calleeFullName,
-        string calleeName)
-    {
-        foreach (var sink in _spec.Sinks.Where(s =>
-                     s.ArtifactKinds == null || s.ArtifactKinds.Contains("il") || s.ArtifactKinds.Contains("cs")))
-        {
-            foreach (var pattern in sink.Patterns)
-            {
-                if (!calleeFullName.Contains(pattern, StringComparison.OrdinalIgnoreCase)
-                    && !calleeName.Contains(pattern, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                facts.AddFinding(FindingBuilder.Create(
-                    sink.RuleCode, sink.Type, sink.Severity, "CANDIDATE", 0.5,
-                    relative, Math.Max(line, 1),
-                    $"IL call to sink-like API '{calleeFullName}'",
-                    "il",
-                    logicalId,
-                    methodName,
-                    "Inspect callers for untrusted data flowing into this API.",
-                    trace: new[]
-                    {
-                        FindingBuilder.TraceStep("sink", relative, Math.Max(line, 1), calleeFullName, logicalId)
-                    }));
             }
         }
     }
@@ -197,7 +166,7 @@ public sealed class DnlibAnalyzer
 
             var points = method.Body.Instructions
                 .Select(i => i.SequencePoint)
-                .Where(sp => sp is not null && !sp.IsHidden)
+                .Where(sp => sp != null && sp.StartLine > 0 && sp.StartLine < 0xFEEFEE)
                 .Cast<SequencePoint>()
                 .ToList();
             if (points.Count == 0)

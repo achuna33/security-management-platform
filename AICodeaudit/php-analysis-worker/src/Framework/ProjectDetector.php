@@ -87,6 +87,13 @@ final class ProjectDetector
             $signals[] = 'yii';
             return 'yii';
         }
+        // CodeIgniter（M-P2）：CI4 spark CLI / system 目录 / composer 依赖（CI3 application/system）
+        if (is_file($projectPath . '/spark') || is_dir($projectPath . '/system/CodeIgniter')
+            || str_contains($requiresText, 'codeigniter4/framework')
+            || str_contains($requiresText, 'codeigniter/framework')) {
+            $signals[] = 'codeigniter';
+            return 'codeigniter';
+        }
         return 'none';
     }
 

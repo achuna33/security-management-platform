@@ -112,6 +112,16 @@ func (s *Server) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
 }
 
+// LoadSnapshot returns maxConcurrency, activeRuns, queueDepth for heartbeat.
+func (s *Server) LoadSnapshot() (maxConcurrency, activeRuns, queueDepth int) {
+	maxConcurrency = cap(s.slots)
+	activeRuns = maxConcurrency - len(s.slots)
+	if activeRuns < 0 {
+		activeRuns = 0
+	}
+	return maxConcurrency, activeRuns, 0
+}
+
 // janitor 周期清理终态任务（GO-017）：超 TTL 或超容量时删除运行记录并留墓碑。
 func (s *Server) janitor() {
 	ticker := time.NewTicker(janitorIntervalSecs * time.Second)

@@ -43,6 +43,57 @@ final class ZipArtifactExtractorTest extends TestCase
         self::assertSame([], $leftover ?: []);
     }
 
+    public function testPharArchiveIsExtracted(): void
+    {
+        $phar = self::tempZip([
+            'ok.php' => '<?php echo "ok";',
+        ], 'phar');
+        try {
+            $dir = ZipArtifactExtractor::extractIfArchive($phar);
+            self::assertNotNull($dir);
+            try {
+                self::assertFileExists($dir . '/ok.php');
+            } finally {
+                ZipArtifactExtractor::remove($dir);
+            }
+        } finally {
+            @unlink($phar);
+        }
+    }
+
+    public function testNonArchiveFileReturnsNull(): void
+    {
+        $plain = tempnam(sys_get_temp_dir(), 'php-worker-plain-');
+        self::assertNotFalse($plain);
+        file_put_contents($plain, 'not an archive');
+        try {
+            self::assertNull(ZipArtifactExtractor::extractIfArchive($plain));
+        } finally {
+            @unlink($plain);
+        }
+    }
+
+    public function testDamagedZipLeavesNoExtractDir(): void
+    {
+        $before = glob(sys_get_temp_dir() . '/php-worker-artifact-*') ?: [];
+        $damaged = tempnam(sys_get_temp_dir(), 'php-worker-bad-') . '.zip';
+        file_put_contents($damaged, 'this is not a zip');
+        try {
+            try {
+                ZipArtifactExtractor::extractIfArchive($damaged);
+                self::fail('damaged zip should throw');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('打开失败', $e->getMessage());
+            }
+            $after = glob(sys_get_temp_dir() . '/php-worker-artifact-*') ?: [];
+            sort($before);
+            sort($after);
+            self::assertSame($before, $after);
+        } finally {
+            @unlink($damaged);
+        }
+    }
+
     public function testZipSlipEntriesAreSkippedNotExtracted(): void
     {
         $zip = self::tempZip([
@@ -65,9 +116,9 @@ final class ZipArtifactExtractorTest extends TestCase
     }
 
     /** @return array<string, string> entry name => content */
-    private static function tempZip(array $entries): string
+    private static function tempZip(array $entries, string $extension = 'zip'): string
     {
-        $path = tempnam(sys_get_temp_dir(), 'php-worker-ziptest-') . '.zip';
+        $path = tempnam(sys_get_temp_dir(), 'php-worker-ziptest-') . '.' . $extension;
         $zip = new \ZipArchive();
         if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
             throw new \RuntimeException('测试 zip 创建失败');

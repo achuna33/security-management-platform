@@ -269,6 +269,18 @@ public class AnalysisRunStore {
         return java.time.Instant.now().toString();
     }
 
+    public int snapshotActiveCount() {
+        return activeCount();
+    }
+
+    public int snapshotQueueDepth() {
+        return queueDepth();
+    }
+
+    public int snapshotMaxConcurrency() {
+        return analysisWorkerExecutor.getMaxPoolSize();
+    }
+
     private int activeCount() {
         return analysisWorkerExecutor.getActiveCount();
     }

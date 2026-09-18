@@ -21,9 +21,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"com.codeaudit/go-audit-server/internal/api"
 	"com.codeaudit/go-audit-server/internal/config"
+	"com.codeaudit/go-audit-server/internal/heartbeat"
 )
 
 func main() {
@@ -32,10 +37,29 @@ func main() {
 
 	reader := config.New(nil, os.Getenv, nil)
 	server := api.NewServer(reader)
+	hb := heartbeat.New(heartbeat.FromEnv("AI_MEM", parsePort(*addr, 8081),
+		"go-audit-server", "ai-audit-v1", nil))
+	hb.Start()
+	go func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+		<-ch
+		hb.Stop()
+		os.Exit(0)
+	}()
 
 	log.Printf("go-audit-server listening on %s (supplement callback: POST %s)",
 		*addr, "/api/ai-audit/supplement-methods")
 	if err := http.ListenAndServe(*addr, server.Handler()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func parsePort(addr string, fallback int) int {
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		if n, err := strconv.Atoi(addr[i+1:]); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }

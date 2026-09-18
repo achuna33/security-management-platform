@@ -101,6 +101,102 @@ final class PatternDetector
         return false;
     }
 
+    /**
+     * P2 Config Rule（§7.3 php-debug-enabled）：.env 开启 APP_DEBUG（Laravel/ThinkPHP 通用）。
+     * 只检项目根 `.env` 主文件（.env.example 模板与 .env.testing 独立环境不报）。
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function detectEnvDebug(string $projectPath): array
+    {
+        $envFile = rtrim(str_replace('\\', '/', $projectPath), '/') . '/.env';
+        if (!is_file($envFile)) {
+            return [];
+        }
+        $lines = @file($envFile, FILE_IGNORE_NEW_LINES);
+        if ($lines === false) {
+            return [];
+        }
+        foreach ($lines as $index => $line) {
+            if (preg_match('~^\s*APP_DEBUG\s*=\s*(true|1|on|yes)\s*(?:#.*)?$~i', $line, $m) === 1) {
+                return [
+                    PatternDetector::makeFinding(
+                        'php-debug-enabled',
+                        'DEBUG_ENABLED',
+                        '.env',
+                        $index + 1,
+                        'APP_DEBUG=' . $m[1],
+                        '.env 开启 APP_DEBUG：异常堆栈与环境变量泄露面（生产环境必须关闭）。',
+                        '生产环境 APP_DEBUG=false；调试仅限本地环境且 .env 不入库。'
+                    ),
+                ];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * M-P2 模板原样输出（Blade/Twig，§6.6）：`{!! $var !!}` 与 Twig `{{ x|raw }}`
+     * 为未转义输出 Sink（CANDIDATE——模板变量污点来自控制器传参，跨语言不可证）；
+     * `{{ $var }}` 默认转义不报。
+     *
+     * @param list<string> $templateFiles
+     * @return list<array<string, mixed>>
+     */
+    public function detectTemplateRawOutputs(array $templateFiles, string $projectPath): array
+    {
+        $findings = [];
+        foreach ($templateFiles as $file) {
+            $relative = self::templateRelativePath((string) $file, $projectPath);
+            $lines = @file((string) $file, FILE_IGNORE_NEW_LINES);
+            if ($lines === false) {
+                continue;
+            }
+            foreach ($lines as $index => $line) {
+                $isBlade = str_ends_with(strtolower(basename((string) $file)), '.blade.php');
+                if ($isBlade) {
+                    // Blade 注释 {{-- --}} 内的字面量不是输出
+                    $line = (string) preg_replace('~\{\{--.*?--\}\}~', '', $line);
+                }
+                $hit = false;
+                $exprText = '';
+                if ($isBlade) {
+                    if (preg_match('~\{!!\s*(.+?)\s*!!\}~', $line, $m) === 1) {
+                        $hit = true;
+                        $exprText = '{!! ' . $m[1] . ' !!}';
+                    }
+                } elseif (preg_match('~\{\{\s*(.+?)\s*\}\}~', $line, $m) === 1
+                    && preg_match('~\|\s*raw\b~i', $m[1]) === 1) {
+                    $hit = true;
+                    $exprText = '{{ ' . $m[1] . ' }}';
+                }
+                if (!$hit) {
+                    continue;
+                }
+                $findings[] = PatternDetector::makeFinding(
+                    'php-xss-raw-output',
+                    'XSS',
+                    $relative,
+                    $index + 1,
+                    $exprText,
+                    '模板原样输出（' . ($isBlade ? 'Blade {!! !!}' : 'Twig |raw') . '）：不经转义直出，控制器传参可控时构成 XSS。',
+                    'Blade 使用 {{ }}（默认转义）；Twig 移除 |raw 修饰或启用自动转义沙箱。'
+                );
+            }
+        }
+        return $findings;
+    }
+
+    private static function templateRelativePath(string $file, string $projectPath): string
+    {
+        $normalized = str_replace('\\', '/', $file);
+        $root = rtrim(str_replace('\\', '/', $projectPath), '/');
+        if ($root !== '' && str_starts_with($normalized, $root . '/')) {
+            return substr($normalized, strlen($root) + 1);
+        }
+        return basename($normalized);
+    }
+
     /** 硬编码密钥判定：长度 + 非占位 + 非 URL/DSN + 香农熵。 */
     public static function qualifiesAsHardcodedSecret(string $value): bool
     {
@@ -238,7 +334,7 @@ final class PatternVisitor extends NodeVisitorAbstract
         if (($short === 'md5' || $short === 'sha1') && PatternDetector::argTouchesPassword($args)) {
             $this->findings[] = PatternDetector::makeFinding(
                 'php-weak-crypto',
-                'WEAK_CRYPTO',
+                'INSECURE_ENCRYPTION',
                 $this->relative,
                 $line,
                 $exprText,
@@ -253,7 +349,7 @@ final class PatternVisitor extends NodeVisitorAbstract
             && preg_match('~(?:ecb|des|rc4|rc2|blowfish)~i', $args[1]->value->value) === 1) {
             $this->findings[] = PatternDetector::makeFinding(
                 'php-weak-crypto',
-                'WEAK_CRYPTO',
+                'INSECURE_ENCRYPTION',
                 $this->relative,
                 $line,
                 $exprText,
@@ -266,7 +362,7 @@ final class PatternVisitor extends NodeVisitorAbstract
         if ($short === 'mcrypt_encrypt' || $short === 'mcrypt_generic') {
             $this->findings[] = PatternDetector::makeFinding(
                 'php-weak-crypto',
-                'WEAK_CRYPTO',
+                'INSECURE_ENCRYPTION',
                 $this->relative,
                 $line,
                 $exprText,
@@ -309,7 +405,7 @@ final class PatternVisitor extends NodeVisitorAbstract
         }
         $this->findings[] = PatternDetector::makeFinding(
             'php-hardcoded-secret',
-            'HARDCODED_SECRET',
+            'HARDCODED_CREDENTIALS',
             $this->relative,
             $line,
             $exprText,

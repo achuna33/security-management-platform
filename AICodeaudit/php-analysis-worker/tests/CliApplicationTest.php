@@ -45,6 +45,71 @@ final class CliApplicationTest extends TestCase
         self::assertSame([], $facts['parseErrors']);
     }
 
+    public function testAcceptsDirectoryProject(): void
+    {
+        $output = sys_get_temp_dir() . '/php-facts-dir-' . uniqid('', true) . '.json';
+        try {
+            $ran = self::runAnalyzeBinary(__DIR__ . '/fixtures/vanilla/sql-injection', $output);
+            self::assertSame(0, $ran['code']);
+            self::assertStringNotContainsString(
+                'Project path does not exist or is not a directory',
+                $ran['stderr']
+            );
+            self::assertFileExists($output);
+        } finally {
+            @unlink($output);
+        }
+    }
+
+    public function testAcceptsZipArtifactAndCleansExtractDir(): void
+    {
+        $zip = self::tempArchiveFromFixture('zip');
+        $output = sys_get_temp_dir() . '/php-facts-zip-' . uniqid('', true) . '.json';
+        try {
+            $ran = self::runAnalyzeBinary($zip, $output);
+            self::assertSame(0, $ran['code']);
+            self::assertStringNotContainsString(
+                'Project path does not exist or is not a directory',
+                $ran['stderr']
+            );
+            self::assertFileExists($output);
+            $facts = json_decode((string) file_get_contents($output), true);
+            self::assertIsArray($facts);
+            self::assertNotEmpty($facts['findings'] ?? []);
+        } finally {
+            @unlink($zip);
+            @unlink($output);
+        }
+        $leftover = glob(sys_get_temp_dir() . '/php-worker-artifact-*') ?: [];
+        self::assertSame([], $leftover);
+    }
+
+    public function testAcceptsZipContainerPhar(): void
+    {
+        $phar = self::tempArchiveFromFixture('phar');
+        $output = sys_get_temp_dir() . '/php-facts-phar-' . uniqid('', true) . '.json';
+        try {
+            $ran = self::runAnalyzeBinary($phar, $output);
+            self::assertSame(0, $ran['code']);
+            self::assertStringNotContainsString(
+                'Project path does not exist or is not a directory',
+                $ran['stderr']
+            );
+        } finally {
+            @unlink($phar);
+            @unlink($output);
+        }
+    }
+
+    public function testMissingPathReturnsTwo(): void
+    {
+        $missing = sys_get_temp_dir() . '/php-worker-missing-' . uniqid('', true) . '.zip';
+        $output = sys_get_temp_dir() . '/php-facts-missing-' . uniqid('', true) . '.json';
+        $ran = self::runAnalyzeBinary($missing, $output);
+        self::assertSame(2, $ran['code']);
+        @unlink($output);
+    }
+
     /**
      * @param list<array<string, mixed>> $symbols
      */
@@ -69,5 +134,51 @@ final class CliApplicationTest extends TestCase
             }
         }
         return false;
+    }
+
+    /** @return array{code: int, stderr: string} */
+    private static function runAnalyzeBinary(string $project, string $output): array
+    {
+        $bin = dirname(__DIR__) . '/bin/php-analyze';
+        $cmd = [
+            PHP_BINARY,
+            $bin,
+            '--project',
+            $project,
+            '--output',
+            $output,
+        ];
+        $spec = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $spec, $pipes, dirname(__DIR__));
+        if (!is_resource($proc)) {
+            throw new \RuntimeException('failed to start php-analyze');
+        }
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($proc);
+        unset($stdout);
+        return ['code' => $code, 'stderr' => (string) $stderr];
+    }
+
+    private static function tempArchiveFromFixture(string $extension): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'php-cli-artifact-') . '.' . $extension;
+        $zip = new \ZipArchive();
+        if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            throw new \RuntimeException('测试归档创建失败');
+        }
+        $zip->addFromString(
+            'vul/sqli/sqli.php',
+            (string) file_get_contents(__DIR__ . '/fixtures/pikachu-mini/vul/sqli/sqli.php')
+        );
+        $zip->close();
+        return $path;
     }
 }

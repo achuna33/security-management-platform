@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "worker-v2/analysis-result.schema.json",
+  "title": "AnalysisResult",
+  "description": "worker → backend 最终结果（GET /worker/v2/analysis-runs/{id}/result）。",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["analysisRunId", "state", "engine"],
+  "properties": {
+    "analysisRunId": { "type": "string" },
+    "state": { "type": "string", "enum": ["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"] },
+    "completeness": { "type": ["string", "null"], "enum": ["COMPLETE", "PARTIAL", "FAILED", null] },
+    "engine": { "type": "string" },
+    "analyzerVersion": { "type": ["string", "null"] },
+    "analysisLevel": { "type": ["string", "null"] },
+    "modelPackVersion": { "type": ["string", "null"] },
+    "profile": { "type": ["string", "null"] },
+    "requestedEngine": { "type": ["string", "null"] },
+    "effectiveEngine": { "type": ["string", "null"] },
+    "degradedReason": { "type": ["string", "null"] },
+    "findings": { "type": ["array", "null"], "items": { "type": "object" } },
+    "metrics": { "type": ["object", "null"], "additionalProperties": true },
+    "artifacts": { "type": ["object", "null"], "additionalProperties": true },
+    "callGraph": { "type": ["object", "null"], "additionalProperties": true },
+    "warnings": { "type": ["array", "null"], "items": { "type": "object" } },
+    "legacyRuleResults": {
+      "type": ["object", "null"],
+      "additionalProperties": { "type": "array", "items": { "type": "object" } }
+    },
+    "facts": {
+      "type": ["object", "null"],
+      "description": "PHP worker-v2 facts 单体结果；与 factsShards 二选一"
+    },
+    "factsShards": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["version", "count", "path"],
+      "description": "PHP worker-v2 分片清单；facts 为 null 时存在",
+      "properties": {
+        "version": { "const": 2 },
+        "count": { "type": "integer", "minimum": 1 },
+        "path": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
