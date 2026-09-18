@@ -72,4 +72,7 @@ public interface SastRuleRepository extends JpaRepository<SastRule, Long> {
     List<SastRule> findByRuleTypeAndEnabled(String ruleType, boolean enabled);
 
     long countByRuleType(String ruleType);
+
+    @Query("select rule.ruleType, count(rule) from SastRule rule group by rule.ruleType")
+    List<Object[]> countGroupedByRuleType();
 }

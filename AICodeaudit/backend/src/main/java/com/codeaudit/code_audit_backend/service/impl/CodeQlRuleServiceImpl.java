@@ -2,7 +2,9 @@ package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.entity.CodeQlRule;
 import com.codeaudit.code_audit_backend.repository.CodeQlRuleRepository;
+import com.codeaudit.code_audit_backend.repository.VulnerabilityTypeRepository;
 import com.codeaudit.code_audit_backend.service.CodeQlRuleService;
+import com.codeaudit.code_audit_backend.service.RuleTypeNormalizer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -13,6 +15,7 @@ import java.util.List;
 public class CodeQlRuleServiceImpl implements CodeQlRuleService {
 
     private final CodeQlRuleRepository codeQlRuleRepository;
+    private final VulnerabilityTypeRepository vulnerabilityTypeRepository;
 
     @Override
     public List<CodeQlRule> getAllRules() {
@@ -33,6 +36,7 @@ public class CodeQlRuleServiceImpl implements CodeQlRuleService {
         if (rule.getCodeqlQuery() != null) {
             rule.setCodeqlQuery(rule.getCodeqlQuery().trim());
         }
+        rule.setRuleType(RuleTypeNormalizer.normalizeAndValidate(rule.getRuleType(), null, vulnerabilityTypeRepository));
         return codeQlRuleRepository.save(rule);
     }
 
@@ -50,7 +54,8 @@ public class CodeQlRuleServiceImpl implements CodeQlRuleService {
         existingRule.setRuleName(rule.getRuleName());
         existingRule.setRuleDescription(rule.getRuleDescription());
         existingRule.setSeverity(rule.getSeverity());
-        existingRule.setRuleType(rule.getRuleType());
+        existingRule.setRuleType(RuleTypeNormalizer.normalizeAndValidate(
+                rule.getRuleType(), existingRule.getRuleType(), vulnerabilityTypeRepository));
         existingRule.setCodeqlQuery(rule.getCodeqlQuery() != null ? rule.getCodeqlQuery().trim() : null);
         existingRule.setEnabled(rule.isEnabled());
         return codeQlRuleRepository.save(existingRule);
@@ -109,7 +114,7 @@ public class CodeQlRuleServiceImpl implements CodeQlRuleService {
             rule1.setRuleName("SQL注入检测");
             rule1.setRuleDescription("检测可能的SQL注入漏洞");
             rule1.setSeverity("CRITICAL");
-            rule1.setRuleType("injection");
+            rule1.setRuleType("SQL_INJECTION");
             rule1.setCodeqlQuery("import java\n\nfrom MethodAccess ma\nwhere ma.getMethod().hasName(\"createStatement\")\nselect ma, \"Potential SQL injection sink (Statement#createStatement).\"");
             rule1.setEnabled(true);
             codeQlRuleRepository.save(rule1);
@@ -118,7 +123,7 @@ public class CodeQlRuleServiceImpl implements CodeQlRuleService {
             rule2.setRuleName("XSS攻击检测");
             rule2.setRuleDescription("检测可能的跨站脚本攻击漏洞");
             rule2.setSeverity("HIGH");
-            rule2.setRuleType("xss");
+            rule2.setRuleType("XSS");
             rule2.setCodeqlQuery("import java\n\nfrom MethodAccess ma\nwhere ma.getMethod().hasName(\"write\") and ma.getMethod().getDeclaringType().hasName(\"PrintWriter\")\nselect ma, \"Potential XSS sink (PrintWriter#write).\"");
             rule2.setEnabled(true);
             codeQlRuleRepository.save(rule2);
