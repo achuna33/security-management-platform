@@ -1,21 +1,28 @@
-# Go 版 Dify 审计流程设计方案
+# Go 版自建 Agent 审计流程设计方案
 
-**文档版本**: v1.0
-**设计日期**: 2026-09-07
-**对应 Java 实现**: `AICodeaudit/backend`（Spring Boot）
-**设计原则**: 薄 Dify、厚 Backend；契约不变；逐组件对等迁移
+> **2026-09-18 状态**：Java 侧 Dify Chat/Workflow 已拆除，审计走 `NativeAgentRuntime`（直连 LLM）。
+> 目标从「替换 Dify 编排链路」改为「用 Go 实现对等 NativeAgent + Orchestrator」。
+> 本文后半仍保留历史「薄 Dify、厚 Backend」组件对照，**不再作为实现依据**。
+> Go NativeAgent 请按 [自建 Agent 体系设计开发方案](../自建Agent体系设计开发方案.md) 设计：
+> OpenAI / DashScope / Anthropic SSE、进程内补码、`ai_chat_sessions` 回放。不要再实现 Dify 客户端 / DSL 同步。
+> **与 Java 拆除 PR 并行**：本文档/设计不挡 Java PR-1～7。
+
+**文档版本**: v1.1
+**设计日期**: 2026-09-07（2026-09-18 改为 NativeAgent）
+**对应 Java 实现**: `AICodeaudit/backend`（Spring Boot）+ `NativeAgentRuntime`
+**设计原则**: 深 Runtime 内循环 + Orchestrator 外循环；契约不变；逐组件对等迁移
 
 ---
 
 ## 一、目标与范围
 
-将当前 Java（Spring Boot）实现的 Dify 审计流程，在 Go 侧设计一套**职责对等、契约兼容**的方案，使得：
+将当前 Java（Spring Boot）实现的自建 Agent 审计流程，在 Go 侧设计一套**职责对等、契约兼容**的方案，使得：
 
-1. Go 服务可以**整体替换** Java backend 中的 Dify 编排链路（工作流同步、流式调用、批量审计编排、旁路补码），也可以与 Java 服务**并存灰度**（按项目/按接口切换）。
-2. **对外契约不变**：前端 SSE 事件格式、`/api/ai-audit/*` REST 契约、Dify 侧 DSL 的回调 URL 与 audit_token 机制保持不变，Dify 工作流无需任何改动。
-3. 沿用现有 MySQL 数据模型（`projects.dify_api_key`、`env_variables`、审计日志表等），不引入新的存储依赖。
+1. Go 服务可以**整体替换** Java backend 中的 NativeAgent + HitDefectAuditOrchestrator（LLM SSE、内循环补码、批量审计编排），也可以与 Java 服务**并存灰度**（`ai.audit.orchestrator=JAVA|GO`，按项目切换）。
+2. **对外契约不变**：前端 SSE 事件格式、`/api/ai-audit/*` REST 契约保持不变。**无跨进程补码回调**；`conversationId` 写 `native:{sessionId}`。
+3. 沿用现有 MySQL 数据模型（`ai_chat_sessions`、`env_variables`、审计日志表等），不引入新的存储依赖。`projects.dify_api_key` 只停写、不 DROP。
 
-不在范围内：SAST 扫描引擎（已由 `go-analysis-worker` 承担）、前端页面、Dify 平台本身的节点逻辑。
+不在范围内：SAST 扫描引擎（已由 `go-analysis-worker` 承担）、前端页面、本地 RAG 实现（本期暂停）、Dify 平台。
 
 ---
 

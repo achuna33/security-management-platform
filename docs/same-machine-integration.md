@@ -32,12 +32,13 @@ mysql -uroot -p -e "CREATE DATABASE IF NOT EXISTS \`audit-report-system\` CHARAC
 
 ## Docker 同机部署（推荐生产/演示）
 
-Standalone 模式已**内置漏洞运营**，无需额外 compose 文件：
+Standalone 剖面（`COMPOSE_MODE=standalone`）已**内置漏洞运营**，无需额外 compose 文件：
 
 ```bash
 cd AICodeaudit
 cp .env.example .env
 ./install.sh --standalone
+# 等价：./install.sh --profile standalone
 ```
 
 安装脚本会自动：
@@ -51,9 +52,10 @@ cp .env.example .env
 
 ```bash
 cd AICodeaudit
-./install.sh
-docker compose -f docker-compose.yml -f docker-compose.vuln-ops.yml up -d --build
+./install.sh --profile full-stack
 ```
+
+等价于 `./install.sh` 后再叠加 `docker-compose.vuln-ops.yml`。
 
 ## 集成密钥（必配）
 

@@ -117,7 +117,8 @@ flowchart LR
 ```bash
 cp .env.example .env          # 生产环境请修改默认密码
 chmod +x install.sh start.sh stop.sh status.sh
-./install.sh                  # 克隆 Dify 并一键安装
+./install.sh --profile core   # 仅代码审计
+# ./install.sh                # 代码审计 + 同栈 Dify
 ./start.sh                    # 日常启动
 ```
 
@@ -129,7 +130,7 @@ chmod +x install.sh start.sh stop.sh status.sh
 | 服务 | 地址 |
 |------|------|
 | AICodeaudit | http://localhost:8081 |
-| Dify | http://localhost:80 |
+| Dify | http://localhost:80（仅 full / full-stack 剖面） |
 
 Docker 管理员：`admin`（密码见 `.env` 的 `ADMIN_INITIAL_PASSWORD` 或首次启动日志）。本地开发：`admin` / `123456`。
 

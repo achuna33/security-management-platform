@@ -34,6 +34,7 @@
             "THINKPHP",
             "SYMFONY",
             "YII",
+            "CODEIGNITER",
             "NONE"
           ]
         },
@@ -267,6 +268,17 @@
               "null"
             ],
             "description": "被调方逻辑签名；仅确定性解析（function 唯一名/static 类映射/$this 含 trait 合并）非空"
+          },
+          "alternateCallees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "M-P1 多态/动态多目标备选被调方 logicalId（首目标在 calleeLogicalId；polymorphic=true 时生效，v1.2)"
+          },
+          "polymorphic": {
+            "type": "boolean",
+            "description": "多态分发边（接口/抽象父/动态名候选）"
           }
         },
         "additionalProperties": true

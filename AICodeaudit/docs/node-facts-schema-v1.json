@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "node-facts-v1",
+  "type": "object",
+  "required": ["schemaVersion", "project", "symbols", "routes", "calls", "parseErrors", "findings"],
+  "properties": {
+    "schemaVersion": { "const": "node-facts-v1" },
+    "project": {
+      "type": "object",
+      "required": ["language"],
+      "properties": {
+        "language": { "const": "javascript" },
+        "framework": { "type": "string" }
+      }
+    },
+    "symbols": { "type": "array" },
+    "routes": { "type": "array" },
+    "calls": { "type": "array" },
+    "findings": { "type": "array" },
+    "parseErrors": { "type": "array" }
+  }
+}

@@ -1,21 +1,22 @@
-# 纯裸机安装依赖（MySQL / Neo4j / Dify）
+# 纯裸机安装依赖（MySQL / Neo4j）
 
-Native 安装**不使用 Docker**。推荐 **一条命令** 由向导自动安装并启动全部组件：
+Native 安装**不使用 Docker**，**不部署 Dify**。推荐 **一条命令** 由向导自动安装并启动：
 
 ```bash
 sudo sh install/native/install.sh   # CentOS/RHEL/Rocky
 sh install/native/install.sh        # macOS（Homebrew）
 ```
 
-向导 5 步流水线：
+向导 4 步流水线：
 
 | 步骤 | 内容 |
 |------|------|
 | 1 | JDK 8、curl、git、nginx、Python、Node/pnpm |
-| 2 | PostgreSQL、Redis、Weaviate、Dify 源码 |
-| 3 | MySQL + Neo4j（已有实例会提示凭据） |
-| 4 | `application-local.properties` |
-| 5 | 启动服务 + `check-prereqs.sh` |
+| 2 | MySQL + Neo4j（已有实例会提示凭据） |
+| 3 | `application-local.properties` |
+| 4 | 启动服务 + `check-prereqs.sh` |
+
+审计走自建 Agent：在 **设置 → AI 模型配置** 填写 Endpoint 与 API Key。
 
 **若系统已有 MySQL**（3306 已监听），向导会提示输入账号密码，验证后初始化 `aicodeaudit` 库。Neo4j 同理（7687）。
 
@@ -23,7 +24,6 @@ sh install/native/install.sh        # macOS（Homebrew）
 
 ```bash
 sh install/native/install-runtime.sh
-sh install/native/install-dify-baremetal.sh
 sh install/native/install-deps-baremetal.sh
 ```
 
