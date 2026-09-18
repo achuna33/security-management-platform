@@ -58,6 +58,8 @@ export interface VulnerabilityType {
   typeName: string;
   typeDescription?: string;
   enabled?: boolean;
+  /** 被 SAST + CodeQL 规则引用的条数 */
+  refCount?: number;
   createTime?: string;
   updateTime?: string;
 }

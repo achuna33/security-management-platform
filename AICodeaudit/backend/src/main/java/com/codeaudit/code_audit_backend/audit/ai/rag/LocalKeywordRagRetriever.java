@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.audit.ai.rag;
 
 import com.codeaudit.code_audit_backend.entity.RagKbCreateConfig;
 import com.codeaudit.code_audit_backend.repository.RagKbCreateConfigRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -21,6 +22,7 @@ public class LocalKeywordRagRetriever implements RagRetriever {
         this(indexStore, embeddingService, null);
     }
 
+    @Autowired
     public LocalKeywordRagRetriever(LocalRagIndexStore indexStore,
                                     LocalRagEmbeddingService embeddingService,
                                     RagKbCreateConfigRepository createConfigRepository) {

@@ -10,8 +10,7 @@ import com.codeaudit.code_audit_backend.analysis.rule.SastRuleSchemaValidator;
 import com.codeaudit.code_audit_backend.repository.SastRuleRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityTypeRepository;
 import com.codeaudit.code_audit_backend.service.SastRuleService;
-import com.codeaudit.code_audit_backend.util.VulnerabilityTypeCatalog;
-import com.codeaudit.code_audit_backend.entity.VulnerabilityType;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -312,27 +311,8 @@ public class SastRuleServiceImpl implements SastRuleService {
     }
 
     private String normalizeAndValidateRuleType(String ruleType, String previousType) {
-        if (!StringUtils.hasText(ruleType)) {
-            throw new IllegalArgumentException("规则类型不能为空");
-        }
-        String trimmed = ruleType.trim();
-        if (VulnerabilityTypeCatalog.isKnown(trimmed)) {
-            return VulnerabilityTypeCatalog.canonicalize(trimmed);
-        }
-        if (previousType != null && trimmed.equals(previousType)) {
-            return trimmed;
-        }
-        if (vulnerabilityTypeRepository == null || vulnerabilityTypeRepository.count() == 0) {
-            return trimmed;
-        }
-        VulnerabilityType existing = vulnerabilityTypeRepository.findByTypeNameIgnoreCase(trimmed);
-        if (existing == null) {
-            throw new IllegalArgumentException("规则类型不在漏洞类型字典中: " + trimmed);
-        }
-        if (!existing.isEnabled() && (previousType == null || !trimmed.equalsIgnoreCase(previousType))) {
-            throw new IllegalArgumentException("规则类型已禁用: " + trimmed);
-        }
-        return existing.getTypeName();
+        return com.codeaudit.code_audit_backend.service.RuleTypeNormalizer.normalizeAndValidate(
+                ruleType, previousType, vulnerabilityTypeRepository);
     }
 
     private String trimToNull(String value) {

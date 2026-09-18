@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.repository;
 
 import com.codeaudit.code_audit_backend.entity.CodeQlRule;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -51,4 +52,7 @@ public interface CodeQlRuleRepository extends JpaRepository<CodeQlRule, Long> {
     List<CodeQlRule> findByRuleTypeAndEnabled(String ruleType, boolean enabled);
 
     long countByRuleType(String ruleType);
+
+    @Query("select rule.ruleType, count(rule) from CodeQlRule rule group by rule.ruleType")
+    List<Object[]> countGroupedByRuleType();
 }
