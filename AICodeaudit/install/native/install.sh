@@ -1,5 +1,5 @@
 #!/bin/sh
-# 纯裸机一键安装：运行环境 + Dify + MySQL/Neo4j + 配置 + 启动
+# 纯裸机一键安装：运行环境 + MySQL/Neo4j + 配置 + 启动（自建 Agent，不装 Dify）
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -46,10 +46,6 @@ FAIL=0
 
 step_runtime() {
   AICODEAUDIT_WIZARD=1 sh "$INSTALL_DIR/install-runtime.sh"
-}
-
-step_dify() {
-  AICODEAUDIT_WIZARD=1 sh "$INSTALL_DIR/install-dify-baremetal.sh"
 }
 
 step_db() {
@@ -101,8 +97,8 @@ if aicodeaudit_offline_install; then
   echo ""
 fi
 
-# ── 1/5 运行环境 ──
-info "【1/5】运行环境（JDK / curl / git / nginx / Node）"
+# ── 1/4 运行环境 ──
+info "【1/4】运行环境（JDK / curl / git / nginx / Node）"
 if run_step_with_retry runtime "运行环境" step_runtime; then
   info "运行环境 OK"
 else
@@ -113,20 +109,12 @@ fi
 prompt_continue
 echo ""
 
-# ── 2/5 Dify 全栈 ──
-info "【2/5】Dify 栈（PostgreSQL / Redis / Weaviate / 源码）"
-if run_step_with_retry dify "Dify 栈" step_dify; then
-  info "Dify 组件 OK"
-else
-  FAIL=1
-  err "Dify 栈安装失败，终止（不允许跳过）"
-  exit 1
-fi
-prompt_continue
+install_status_set dify skip
+info "已跳过 Dify 栈（自建 Agent 直连模型供应商）"
 echo ""
 
-# ── 3/5 MySQL + Neo4j ──
-info "【3/5】AICodeaudit 数据库（MySQL + Neo4j）"
+# ── 2/4 MySQL + Neo4j ──
+info "【2/4】AICodeaudit 数据库（MySQL + Neo4j）"
 if run_step_with_retry db "数据库（MySQL + Neo4j）" step_db; then
   info "数据库 OK"
 else
@@ -136,8 +124,8 @@ fi
 prompt_continue
 echo ""
 
-# ── 4/5 本地配置 ──
-info "【4/5】生成本地配置"
+# ── 3/4 本地配置 ──
+info "【3/4】生成本地配置"
 if run_step_with_retry config "本地配置" step_config; then
   :
 else
@@ -147,8 +135,8 @@ fi
 prompt_continue
 echo ""
 
-# ── 5/5 启动与验证 ──
-info "【5/5】启动服务并验证"
+# ── 4/4 启动与验证 ──
+info "【4/4】启动服务并验证"
 if run_step_with_retry start "服务启动" step_start; then
   info "启动脚本完成"
 else
@@ -173,7 +161,7 @@ fi
 
 info "========== 安装完成 =========="
 info "访问: http://127.0.0.1:8081/"
-info "Dify API: http://127.0.0.1:5001"
+info "自建 Agent: 设置 → AI 模型配置（直连上游，不部署 Dify）"
 info "数据库密码汇总: $INSTALL_CREDENTIALS_FILE"
 info "状态: sh install/native/status-native.sh"
 info "停止: sh install/native/stop-native.sh"

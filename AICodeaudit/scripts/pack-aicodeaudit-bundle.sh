@@ -81,8 +81,8 @@ cp "$ROOT_DIR/config/application.properties.example" \
 cp "$ROOT_DIR/.env.example" "$STAGING/config/env.example"
 
 for f in \
-  install.sh retry-install.sh install-runtime.sh install-dify-baremetal.sh install-deps-baremetal.sh \
-  start-native.sh stop-native.sh restart.sh status-native.sh start-dify.sh uninstall.sh \
+  install.sh retry-install.sh install-runtime.sh install-deps-baremetal.sh \
+  start-native.sh stop-native.sh restart.sh status-native.sh uninstall.sh \
   prompt-common.sh os-detect.sh check-prereqs.sh paths.sh setup-local.sh; do
   cp "$ROOT_DIR/install/native/$f" "$STAGING/install/native/"
 done

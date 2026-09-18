@@ -16,8 +16,7 @@ const BusinessLineManagement = lazy(() => import('./pages/BusinessLineManagement
 const SystemOverview = lazy(() => import('./pages/SystemOverview'));
 const SystemProjects = lazy(() => import('./pages/SystemProjects'));
 const ProjectConfig = lazy(() => import('./pages/ProjectConfig'));
-const UserManagement = lazy(() => import('./pages/UserManagement'));
-const RolePermissions = lazy(() => import('./pages/RolePermissions'));
+const IdentityAccess = lazy(() => import('./pages/IdentityAccess'));
 const CodeAuditPage = lazy(() => import('./pages/CodeAuditPage'));
 const RelationGraphQuery = lazy(() => import('./pages/RelationGraphQuery'));
 const SastRules = lazy(() => import('./pages/sastRules'));
@@ -25,10 +24,7 @@ const DefectAudit = lazy(() => import('./pages/DefectAudit'));
 const CPGVisualizationPage = lazy(() => import('./pages/CPGVisualizationPage'));
 const EnvVariables = lazy(() => import('./pages/EnvVariables'));
 const ProjectVulnerabilityList = lazy(() => import('./pages/ProjectVulnerabilityList'));
-const TaskMonitor = lazy(() => import('./pages/TaskMonitor'));
-const ResourceMonitor = lazy(() => import('./pages/ResourceMonitor'));
-const HostResourceMonitor = lazy(() => import('./pages/HostResourceMonitor'));
-const ConnectionStatusMonitor = lazy(() => import('./pages/ConnectionStatusMonitor'));
+const OpsMonitor = lazy(() => import('./pages/OpsMonitor'));
 const Profile = lazy(() => import('./pages/Profile'));
 const AIAudit = lazy(() => import('./pages/AIAudit'));
 const DocsPage = lazy(() => import('./pages/DocsPage'));
@@ -37,12 +33,16 @@ const Forbidden = lazy(() => import('./pages/Forbidden'));
 
 import Login from './pages/Login';
 import LicenseActivation from './pages/LicenseActivation';
-import { hasMenu } from './utils/authz';
+import { hasAnyMenu, hasMenu } from './utils/authz';
 import Layout from './components/Layout';
 import PageLoader from './components/PageLoader';
 
 // 受保护路由组件（需要token认证）
-const ProtectedRoute: React.FC<{ children: React.ReactNode; requiredMenu?: string }> = ({ children, requiredMenu }) => {
+const ProtectedRoute: React.FC<{
+  children: React.ReactNode;
+  requiredMenu?: string;
+  requiredAnyMenu?: string[];
+}> = ({ children, requiredMenu, requiredAnyMenu }) => {
   const navigate = useNavigate();
 
   // 检查localStorage中是否有token
@@ -52,10 +52,14 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; requiredMenu?: strin
       navigate('/login');
       return;
     }
+    if (requiredAnyMenu?.length && !hasAnyMenu(requiredAnyMenu)) {
+      navigate('/403');
+      return;
+    }
     if (requiredMenu && !hasMenu(requiredMenu)) {
       navigate('/403');
     }
-  }, [navigate, requiredMenu]);
+  }, [navigate, requiredAnyMenu, requiredMenu]);
 
   return <>{children}</>;
 };
@@ -272,25 +276,17 @@ const App: React.FC = () => {
           }
         />
         <Route
-          path="/user-management"
+          path="/identity-access"
           element={
-            <ProtectedRoute requiredMenu="user_management">
+            <ProtectedRoute requiredAnyMenu={['user_management', 'rbac_management']}>
               <Layout>
-                <UserManagement />
+                <IdentityAccess />
               </Layout>
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/role-permissions"
-          element={
-            <ProtectedRoute requiredMenu="rbac_management">
-              <Layout>
-                <RolePermissions />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/user-management" element={<Navigate to="/identity-access?tab=users" replace />} />
+        <Route path="/role-permissions" element={<Navigate to="/identity-access?tab=roles" replace />} />
         <Route
           path="/system/:systemId"
           element={
@@ -384,47 +380,29 @@ const App: React.FC = () => {
           }
         />
 
-        {/* 任务监控页面 */}
+        {/* 运维监控：统一遥测工作台；旧叶子路径重定向并带上 tab */}
         <Route
-          path="/system-monitor/task-monitor"
+          path="/system-monitor"
           element={
-            <ProtectedRoute requiredMenu="system_monitor_task">
+            <ProtectedRoute
+              requiredAnyMenu={[
+                'system_monitor',
+                'system_monitor_task',
+                'system_monitor_resource',
+                'system_monitor_host',
+                'system_monitor_connection',
+              ]}
+            >
               <Layout>
-                <TaskMonitor />
+                <OpsMonitor />
               </Layout>
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/system-monitor/resource-monitor"
-          element={
-            <ProtectedRoute requiredMenu="system_monitor_resource">
-              <Layout>
-                <ResourceMonitor />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/system-monitor/host-resource"
-          element={
-            <ProtectedRoute requiredMenu="system_monitor_host">
-              <Layout>
-                <HostResourceMonitor />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/system-monitor/connection-status"
-          element={
-            <ProtectedRoute requiredMenu="system_monitor_connection">
-              <Layout>
-                <ConnectionStatusMonitor />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/system-monitor/task-monitor" element={<Navigate to="/system-monitor" replace />} />
+        <Route path="/system-monitor/resource-monitor" element={<Navigate to="/system-monitor?tab=service" replace />} />
+        <Route path="/system-monitor/host-resource" element={<Navigate to="/system-monitor?tab=host" replace />} />
+        <Route path="/system-monitor/connection-status" element={<Navigate to="/system-monitor?tab=links" replace />} />
         <Route
           path="/403"
           element={

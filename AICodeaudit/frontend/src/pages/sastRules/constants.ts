@@ -11,16 +11,14 @@ export type RuleMessageApi = ReturnType<typeof message.useMessage>[0];
 /** 未传入页面实例时的静态 message 兜底（正常路径不会走到） */
 export const RULE_MESSAGE_API_FALLBACK: RuleMessageApi = message as unknown as RuleMessageApi;
 
-/** Java 规则类型选项（rule_type 取值域） */
-export const RULE_TYPES = [
-  { value: 'injection', label: '注入攻击' },
-  { value: 'xss', label: '跨站脚本' },
-  { value: 'csrf', label: '跨站请求伪造' },
-  { value: 'auth', label: '认证漏洞' },
-  { value: 'file_upload', label: '文件上传' },
-  { value: 'command_injection', label: '命令注入' },
-  { value: 'other', label: '其他' },
-];
+/** 漏洞类型下拉展示：优先字典中文描述，否则回退类型码 */
+export const vulnerabilityTypeOptionLabel = (type: {
+  typeName: string;
+  typeDescription?: string;
+}): string => {
+  const description = (type.typeDescription || '').trim();
+  return description || type.typeName;
+};
 
 /** Go 内置检测器元数据（value 即 pattern 列保存的规则键） */
 export interface GoRuleKeyMeta {
@@ -252,35 +250,59 @@ export const PHP_RULE_VULN_TYPES: Record<string, string> = {
   'php-command-injection': 'COMMAND_INJECTION',
   'php-code-execution': 'CODE_EXECUTION',
   'php-file-inclusion': 'FILE_INCLUSION',
-  'php-unserialize-tainted': 'DESERIALIZATION',
+  'php-unserialize-tainted': 'UNSAFE_DESERIALIZATION',
   'php-xss-raw-output': 'XSS',
-  'php-path-traversal-read': 'PATH_TRAVERSAL_READ',
-  'php-path-traversal-write': 'PATH_TRAVERSAL_WRITE',
+  'php-path-traversal-read': 'PATH_TRAVERSAL',
+  'php-path-traversal-write': 'ARBITRARY_FILE_WRITE',
   'php-ssrf': 'SSRF',
   'php-xxe': 'XXE',
   'php-weak-crypto': 'INSECURE_ENCRYPTION',
   'php-hardcoded-secret': 'HARDCODED_CREDENTIALS',
+  'php-debug-enabled': 'DEBUG_ENABLED',
 };
 
-/** PHP 引擎漏洞类型码 → 中文展示名（未收录类型原样返回） */
+/** PHP 引擎漏洞类型码 → 中文展示名（与 Java SimpleAuditEngine 字典对齐；未收录类型原样返回） */
 export const PHP_VULN_TYPE_LABELS: Record<string, string> = {
-  SQL_INJECTION: 'SQL注入',
-  COMMAND_INJECTION: '命令注入',
-  CODE_EXECUTION: '代码执行',
-  FILE_INCLUSION: '文件包含',
-  DESERIALIZATION: '反序列化',
-  XSS: '跨站脚本',
-  PATH_TRAVERSAL_READ: '路径遍历-读取',
-  PATH_TRAVERSAL_WRITE: '路径遍历-写入',
-  SSRF: '服务器请求伪造',
-  XXE: 'XML外部实体',
-  INSECURE_ENCRYPTION: '不安全加密',
+  SQL_INJECTION: 'SQL注入漏洞',
+  COMMAND_INJECTION: '命令注入漏洞',
+  CODE_EXECUTION: '代码执行漏洞',
+  FILE_INCLUSION: '文件包含漏洞',
+  UNSAFE_DESERIALIZATION: '不安全反序列化漏洞',
+  DESERIALIZATION: '不安全反序列化漏洞',
+  XSS: '跨站脚本漏洞',
+  PATH_TRAVERSAL: '路径遍历漏洞',
+  PATH_TRAVERSAL_READ: '路径遍历漏洞',
+  PATH_TRAVERSAL_WRITE: '任意文件写入漏洞',
+  ARBITRARY_FILE_WRITE: '任意文件写入漏洞',
+  SSRF: '服务端请求伪造漏洞',
+  XXE: '外部实体攻击-XXE漏洞',
+  INSECURE_ENCRYPTION: '不安全的加密实现',
+  WEAK_CRYPTO: '不安全的加密实现',
   HARDCODED_CREDENTIALS: '硬编码凭证',
+  HARDCODED_SECRET: '硬编码凭证',
+  DEBUG_ENABLED: '调试模式开启风险',
 };
 
 /** PHP 规则名（ruleCode）→ 漏洞类型码；未收录返回 undefined（回退展示 TAINT/PATTERN 种类） */
 export const phpRuleVulnType = (ruleName?: string): string | undefined =>
   PHP_RULE_VULN_TYPES[String(ruleName || '')];
+
+export const JS_RULE_VULN_TYPES: Record<string, string> = {
+  'js-command-injection': 'COMMAND_INJECTION',
+  'js-code-execution': 'CODE_EXECUTION',
+  'js-path-traversal': 'PATH_TRAVERSAL',
+  'js-ssrf': 'SSRF',
+  'js-sql-injection': 'SQL_INJECTION',
+  'js-nosql-injection': 'NOSQL_INJECTION',
+  'js-template-injection': 'TEMPLATE_INJECTION',
+  'js-prototype-pollution': 'PROTOTYPE_POLLUTION',
+  'js-open-redirect': 'OPEN_REDIRECT',
+  'js-unsafe-deserialize': 'UNSAFE_DESERIALIZATION',
+  'js-pp-gadget': 'PROTOTYPE_POLLUTION',
+};
+
+export const jsRuleVulnType = (ruleName?: string): string | undefined =>
+  JS_RULE_VULN_TYPES[String(ruleName || '')];
 
 export const phpVulnTypeLabel = (type?: string): string =>
   (type && PHP_VULN_TYPE_LABELS[type]) || type || '';
@@ -313,10 +335,12 @@ export const RULE_LANGUAGE_META: Record<RuleLanguageCode, { label: string; tag: 
   java: { label: 'Java', tag: 'volcano' },
   go: { label: 'Go', tag: 'cyan' },
   php: { label: 'PHP', tag: 'purple' },
+  javascript: { label: 'JavaScript', tag: 'green' },
+  csharp: { label: 'C#', tag: 'orange' },
   codeql: { label: 'CodeQL', tag: 'geekblue' },
 };
 
-export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'codeql'];
+export const RULE_LANGUAGE_ORDER: RuleLanguageCode[] = ['java', 'go', 'php', 'javascript', 'csharp', 'codeql'];
 
 /** 判断统一规则行是否为 Go 内置检测器规则 */
 export const isBuiltinGoRow = (row: UnifiedRuleRow): boolean =>

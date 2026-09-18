@@ -21,16 +21,10 @@ check_pid() {
 
 info "── 进程 ──"
 check_pid backend
-check_pid dify-api
-check_pid dify-worker
-check_pid dify-worker-beat
-check_pid dify-plugin-daemon
-check_pid dify-sandbox
-check_pid dify-web
 
 info ""
 info "── 端口 ──"
-for spec in "3306:MySQL" "7687:Neo4j" "5432:PostgreSQL" "6379:Redis" "3128:Squid SSRF" "8080:Weaviate" "8194:Dify Sandbox" "5001:Dify API" "5002:Dify plugin-daemon" "3000:Dify Web" "8082:Backend" "8081:Frontend/nginx"; do
+for spec in "3306:MySQL" "7687:Neo4j" "8082:Backend" "8081:Frontend/nginx"; do
   port="${spec%%:*}"
   label="${spec#*:}"
   if port_open "$port"; then

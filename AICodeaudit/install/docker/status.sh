@@ -1,5 +1,5 @@
 #!/bin/sh
-# AICodeaudit + Dify 状态查看（macOS / Linux / POSIX sh）
+# AICodeaudit 状态查看（macOS / Linux / POSIX sh）；Dify 已拆除
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,7 +10,7 @@ usage() {
   cat <<'EOF'
 用法: ./status.sh 或 ./install/docker/status.sh
 
-  查看容器运行状态，并探测 AICodeaudit / Dify HTTP 是否可访问。
+  查看容器运行状态，并探测 AICodeaudit HTTP 是否可访问。
 
 一条命令（仓库根目录）:
   ./status.sh
@@ -24,7 +24,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-. "$INSTALL_DIR/dify-official.sh"
 . "$INSTALL_DIR/compose-common.sh"
 
 main() {

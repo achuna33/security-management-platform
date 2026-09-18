@@ -2,7 +2,7 @@
 # 本地开发：打包 M0 聚合模块后，启动 backend + 多语言扫描 Agent，并支持跟日志。
 #
 # 用法:
-#   ./scripts/start-scan-stack.sh                        # 一键：打包 + 启 backend + go/java + 准备 php
+#   ./scripts/start-scan-stack.sh                        # 一键：打包 + 启 backend + scan-orch + go/java + 准备 php
 #   ./scripts/start-backend-dev.sh start --all            # 同上（本脚本入口）
 #   ./scripts/start-backend-dev.sh start                 # 先 mvn install 聚合根，再启 server + go worker
 #   ./scripts/start-backend-dev.sh start --with-java      # 额外启动 java-analysis-worker，并打开后端开关
@@ -26,6 +26,11 @@
 
 set -euo pipefail
 
+# Maven/Spring Boot 会 fork JVM；固定 UTF-8，避免中文工程路径被编码成
+# "????" 后导致 fork 出来的 Java 进程找不到工作目录。
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUN_DIR="${ROOT_DIR}/.dev-run"
 PID_DIR="${RUN_DIR}/pids"
@@ -43,6 +48,8 @@ BACKEND_PORT="${BACKEND_PORT:-8082}"
 SCAN_ORCH_PORT="${SCAN_ORCH_PORT:-8090}"
 GO_WORKER_PORT="${GO_WORKER_PORT:-18085}"
 JAVA_WORKER_PORT="${JAVA_WORKER_PORT:-18083}"
+PHP_WORKER_PORT="${PHP_WORKER_PORT:-18087}"
+NEO4J_BOLT_PORT="${NEO4J_BOLT_PORT:-7687}"
 GO_ANALYSIS_WORKER_ADDR="${GO_ANALYSIS_WORKER_ADDR:-:${GO_WORKER_PORT}}"
 
 # 本次 start 会话开关（由 cmd_start 写入）
@@ -112,10 +119,20 @@ wait_port() {
   local label="$2"
   local timeout="${3:-90}"
   local i=0
+  local pf pid
   while (( i < timeout )); do
     if port_listening "$port"; then
       ok "$label 已监听 :$port"
       return 0
+    fi
+    pf="$(pid_file "$label")"
+    if [[ -f "$pf" ]]; then
+      pid="$(cat "$pf" 2>/dev/null || true)"
+      if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$pf"
+        err "$label 启动进程已退出（见 $(log_file "$label")）"
+        return 1
+      fi
     fi
     sleep 1
     ((i++)) || true
@@ -136,6 +153,29 @@ java_major_of() {
     | awk -F. '{ if ($1 == "1") print $2; else print $1 }'
 }
 
+# macOS Apple Silicon 上，Intel JDK 可以执行 java -version，但 Spring Boot
+# fork JVM 可能无法通过 exec 启动；只接受与当前 shell 架构匹配的 JVM。
+java_arch_compatible() {
+  local home="$1"
+  local host_arch=""
+  local binary_info=""
+  [[ -x "${home}/bin/java" ]] || return 1
+  command -v file >/dev/null 2>&1 || return 0
+  host_arch="$(uname -m)"
+  binary_info="$(file -b "${home}/bin/java" 2>/dev/null || true)"
+  case "$host_arch" in
+    arm64|aarch64)
+      [[ "$binary_info" == *arm64* || "$binary_info" == *universal* ]]
+      ;;
+    x86_64|amd64)
+      [[ "$binary_info" == *x86_64* || "$binary_info" == *universal* ]]
+      ;;
+    *)
+      return 0
+      ;;
+  esac
+}
+
 # 若 candidate 满足 min_major 要求则 echo 其路径并返回 0。
 # min_major<=8：必须恰好 major==8；否则 major>=min_major。
 accept_java_home() {
@@ -143,6 +183,7 @@ accept_java_home() {
   local min_major="$2"
   local major=""
   [[ -n "$candidate" && -x "${candidate}/bin/java" ]] || return 1
+  java_arch_compatible "$candidate" || return 1
   major="$(java_major_of "$candidate")"
   [[ -n "$major" ]] || return 1
   if (( min_major <= 8 )); then
@@ -309,20 +350,43 @@ free_port() {
   kill -KILL $pids 2>/dev/null || true
 }
 
+# 打包失败时输出 WARN（含日志路径与末尾摘要），供 package_* 复用。
+warn_package_failure() {
+  local label="$1"
+  local lf="$2"
+  local hint="${3:-}"
+  warn "${label}失败，详见: ${lf}"
+  if [[ -n "$hint" ]]; then
+    warn "$hint"
+  fi
+  if [[ -f "$lf" ]]; then
+    local snippet
+    snippet="$(
+      { grep -E '\[ERROR\]|error:|Error:|FAILED|BUILD FAILURE' "$lf" || true; } | tail -8
+    )"
+    if [[ -z "$snippet" ]]; then
+      snippet="$(tail -12 "$lf" 2>/dev/null || true)"
+    fi
+    if [[ -n "$snippet" ]]; then
+      printf '\033[1;33m[WARN]\033[0m 错误摘要:\n%s\n' "$snippet"
+    fi
+  fi
+}
+
 package_aggregator() {
   # M0 聚合根：backend-common / backend-scan-orch / backend-scan-orch-app / backend
   # 必须先 install 到本地仓库，否则 backend / scan-orch-app 的 spring-boot:run 会缺依赖。
-  command -v mvn >/dev/null 2>&1 || { err "未找到 mvn"; return 1; }
-  [[ -f "${ROOT_DIR}/pom.xml" ]] || { err "聚合根不存在: ${ROOT_DIR}/pom.xml"; return 1; }
+  command -v mvn >/dev/null 2>&1 || { warn "未找到 mvn，跳过聚合根打包"; return 1; }
+  [[ -f "${ROOT_DIR}/pom.xml" ]] || { warn "聚合根不存在: ${ROOT_DIR}/pom.xml，跳过打包"; return 1; }
 
   local java_home major=""
   if ! java_home="$(resolve_java_home 8 "${BACKEND_JAVA_HOME:-}")"; then
-    err "打包聚合根需要 JDK 8，请设置 BACKEND_JAVA_HOME（例: export BACKEND_JAVA_HOME=\$(jenv prefix 1.8)）"
+    warn "打包聚合根需要 JDK 8，请设置 BACKEND_JAVA_HOME（例: export BACKEND_JAVA_HOME=\$(jenv prefix 1.8)）"
     return 1
   fi
   major="$(java_major_of "$java_home")"
   if [[ "${major:-}" != "8" ]]; then
-    err "聚合根打包解析到的 JDK 是 ${major:-unknown}（${java_home}），需要 JDK 8"
+    warn "聚合根打包解析到的 JDK 是 ${major:-unknown}（${java_home}），需要 JDK 8，跳过打包"
     return 1
   fi
 
@@ -330,70 +394,82 @@ package_aggregator() {
   ensure_dirs
   info "打包 M0 聚合根（mvn -DskipTests install）→ JAVA_HOME=$java_home"
   info "打包日志: $lf"
-  (
+  if ! (
     cd "$ROOT_DIR"
     export JAVA_HOME="$java_home"
     export PATH="$JAVA_HOME/bin:$PATH"
     mvn -DskipTests install
-  ) >"$lf" 2>&1
+  ) >"$lf" 2>&1; then
+    warn_package_failure "聚合根打包" "$lf" "将尝试使用已有本地制品继续后续步骤"
+    return 1
+  fi
   ok "聚合根打包完成（backend-common / backend-scan-orch / backend-scan-orch-app / backend）"
 }
 
 package_java_worker() {
-  command -v mvn >/dev/null 2>&1 || { err "未找到 mvn"; return 1; }
-  [[ -d "$JAVA_WORKER_DIR" ]] || { err "目录不存在: $JAVA_WORKER_DIR"; return 1; }
+  command -v mvn >/dev/null 2>&1 || { warn "未找到 mvn，跳过 java-analysis-worker 打包"; return 1; }
+  [[ -d "$JAVA_WORKER_DIR" ]] || { warn "目录不存在: $JAVA_WORKER_DIR，跳过 java-analysis-worker 打包"; return 1; }
 
   local java_home
   if ! java_home="$(resolve_java_home 17 "${JAVA_WORKER_JAVA_HOME:-}")"; then
-    err "打包 java-analysis-worker 需要 JDK 17+，请设置 JAVA_WORKER_JAVA_HOME"
+    warn "打包 java-analysis-worker 需要 JDK 17+，请设置 JAVA_WORKER_JAVA_HOME，跳过打包"
     return 1
   fi
 
   local lf="${LOG_DIR}/package-java-worker.log"
   ensure_dirs
   info "打包 java-analysis-worker（mvn -DskipTests package）→ JAVA_HOME=$java_home"
-  (
+  if ! (
     cd "$JAVA_WORKER_DIR"
     export JAVA_HOME="$java_home"
     export PATH="$JAVA_HOME/bin:$PATH"
     mvn -q -DskipTests package
-  ) >"$lf" 2>&1
+  ) >"$lf" 2>&1; then
+    warn_package_failure "java-analysis-worker 打包" "$lf" "启动时将尝试 spring-boot:run 现编"
+    return 1
+  fi
   ok "java-analysis-worker 打包完成"
 }
 
 package_go_worker() {
-  command -v go >/dev/null 2>&1 || { err "未找到 go，请先安装 Go 1.22+"; return 1; }
-  [[ -d "$GO_WORKER_DIR" ]] || { err "目录不存在: $GO_WORKER_DIR"; return 1; }
+  command -v go >/dev/null 2>&1 || { warn "未找到 go，跳过 go-analysis-worker 预编译（start 时可回退 go run）"; return 1; }
+  [[ -d "$GO_WORKER_DIR" ]] || { warn "目录不存在: $GO_WORKER_DIR，跳过 go-analysis-worker 打包"; return 1; }
 
   local lf="${LOG_DIR}/package-go-worker.log"
   ensure_dirs
   mkdir -p "$(dirname "$GO_WORKER_BIN")"
   info "打包 go-analysis-worker（go build）→ $GO_WORKER_BIN"
-  (
+  if ! (
     cd "$GO_WORKER_DIR"
     go build -o "$GO_WORKER_BIN" ./cmd/worker
-  ) >"$lf" 2>&1
+  ) >"$lf" 2>&1; then
+    warn_package_failure "go-analysis-worker 打包" "$lf" "start 时将回退 go run"
+    return 1
+  fi
   ok "go-analysis-worker 打包完成"
 }
 
 package_php_worker() {
-  [[ -d "$PHP_WORKER_DIR" ]] || { err "目录不存在: $PHP_WORKER_DIR"; return 1; }
+  [[ -d "$PHP_WORKER_DIR" ]] || { warn "目录不存在: $PHP_WORKER_DIR，跳过 php-analysis-worker 准备"; return 1; }
   if ! command -v php >/dev/null 2>&1; then
     warn "未找到 php，跳过 php-analysis-worker 依赖安装（后端 PHP 扫描需本机 PHP）"
-    return 0
+    return 1
   fi
   if ! command -v composer >/dev/null 2>&1; then
     warn "未找到 composer，跳过 php-analysis-worker 依赖安装"
-    return 0
+    return 1
   fi
 
   local lf="${LOG_DIR}/package-php-worker.log"
   ensure_dirs
   info "准备 php-analysis-worker（composer install）"
-  (
+  if ! (
     cd "$PHP_WORKER_DIR"
     composer install --no-interaction --prefer-dist
-  ) >"$lf" 2>&1
+  ) >"$lf" 2>&1; then
+    warn_package_failure "php-analysis-worker 依赖安装" "$lf" "后端 PHP 扫描开关可能无法启用"
+    return 1
+  fi
   ok "php-analysis-worker 依赖已就绪"
   save_flag php_prepared 1
 }
@@ -483,7 +559,7 @@ start_java_worker() {
     cd "$JAVA_WORKER_DIR"
     export JAVA_HOME="$java_home"
     export PATH="$JAVA_HOME/bin:$PATH"
-    spawn_detached "$(pid_file java)" "$lf" -- mvn -q spring-boot:run
+    spawn_detached "$(pid_file java)" "$lf" -- mvn -q -Dmaven.test.skip=true spring-boot:run
   )
   wait_port "$JAVA_WORKER_PORT" java 120
 }
@@ -518,7 +594,7 @@ start_scan_orch() {
     cd "$SCAN_ORCH_APP_DIR"
     export JAVA_HOME="$java_home"
     export PATH="$JAVA_HOME/bin:$PATH"
-    spawn_detached "$(pid_file scan-orch)" "$lf" -- mvn -q spring-boot:run
+    spawn_detached "$(pid_file scan-orch)" "$lf" -- mvn -q -Dmaven.test.skip=true spring-boot:run
   )
   wait_port "$SCAN_ORCH_PORT" scan-orch 180
 }
@@ -529,8 +605,8 @@ start_server() {
     return 0
   fi
   if port_listening "$BACKEND_PORT"; then
-    err "端口 :$BACKEND_PORT 已被占用，无法启动 backend"
-    return 1
+    warn "端口 :$BACKEND_PORT 已在监听（可能是 IntelliJ），跳过脚本启动 backend"
+    return 0
   fi
   command -v mvn >/dev/null 2>&1 || { err "未找到 mvn"; return 1; }
   [[ -d "$BACKEND_DIR" ]] || { err "目录不存在: $BACKEND_DIR"; return 1; }
@@ -546,6 +622,11 @@ start_server() {
     return 1
   fi
 
+  if [[ -z "${SPRING_DATASOURCE_PASSWORD:-}" \
+      && ! -s "${ROOT_DIR}/config/application-local.properties" ]]; then
+    warn "未检测到本机数据库覆盖配置；请在 config/application-local.properties 设置 spring.datasource.password，或导出 SPRING_DATASOURCE_PASSWORD"
+  fi
+
   local jvm_args=()
   # 本机默认连本地 go worker
   jvm_args+=("-Danalysis.go-deep.worker.enabled=true")
@@ -559,7 +640,9 @@ start_server() {
     local php_script="${PHP_WORKER_DIR}/bin/php-analyze"
     jvm_args+=("-Danalysis.php.worker.enabled=true")
     jvm_args+=("-Danalysis.php.worker.script-path=${php_script}")
-    info "backend 将启用 php worker → $php_script"
+    jvm_args+=("-Danalysis.php.worker.http-enabled=true")
+    jvm_args+=("-Danalysis.php.worker.http-base-url=http://127.0.0.1:${PHP_WORKER_PORT}")
+    info "backend 将启用 php worker → :$PHP_WORKER_PORT / $php_script"
   fi
 
   local lf jvm_joined
@@ -570,7 +653,7 @@ start_server() {
     cd "$BACKEND_DIR"
     export JAVA_HOME="$java_home"
     export PATH="$JAVA_HOME/bin:$PATH"
-    spawn_detached "$(pid_file server)" "$lf" -- mvn -q spring-boot:run "-Dspring-boot.run.jvmArguments=$jvm_joined"
+    spawn_detached "$(pid_file server)" "$lf" -- mvn -q -Dmaven.test.skip=true spring-boot:run "-Dspring-boot.run.jvmArguments=$jvm_joined"
   )
   wait_port "$BACKEND_PORT" server 180
 }
@@ -594,13 +677,18 @@ cmd_package() {
     with_php=1
   fi
   ensure_dirs
-  package_aggregator
-  package_go_worker || warn "go worker 预编译失败，start 时将回退 go run"
+  local pkg_failed=0
+  package_aggregator || pkg_failed=1
+  package_go_worker || pkg_failed=1
   if [[ "$with_java" == "1" ]]; then
-    package_java_worker
+    package_java_worker || pkg_failed=1
   fi
   if [[ "$with_php" == "1" ]]; then
-    package_php_worker
+    package_php_worker || pkg_failed=1
+  fi
+  if [[ "$pkg_failed" -ne 0 ]]; then
+    warn "部分打包步骤失败（已用 WARN 提示），请检查 .dev-run/logs/package*.log"
+    return 1
   fi
 }
 
@@ -628,7 +716,8 @@ cmd_start() {
   if [[ "$with_all" == "1" ]]; then
     with_java=1
     with_php=1
-    info "一键全栈模式：backend + go/java agent + php worker 准备"
+    with_scan_orch=1
+    info "一键全栈模式：backend + scan-orch + go/java agent + php worker 准备"
   fi
 
   ENABLE_JAVA_WORKER_PROP="$with_java"
@@ -638,24 +727,26 @@ cmd_start() {
   save_flag enable_java "$with_java"
   save_flag enable_php "$with_php"
   info "运行目录: $RUN_DIR"
+  ensure_graph_db || warn "图数据库未就绪，Java 调用图扫描将失败"
 
   if [[ "$skip_package" == "1" ]]; then
     warn "已跳过打包（--skip-package）"
   else
-    package_aggregator
-    package_go_worker || warn "go worker 预编译失败，将回退 go run"
+    # 打包失败只 WARN，不中断启动（尽量用已有制品 / 回退路径继续）
+    package_aggregator || true
+    package_go_worker || true
     if [[ "$with_java" == "1" ]]; then
-      package_java_worker
+      package_java_worker || true
     fi
     if [[ "$with_php" == "1" ]]; then
-      package_php_worker
+      package_php_worker || true
     fi
   fi
 
   # --skip-package 时仍尽量保证 php vendor 可用
   if [[ "$with_php" == "1" && "$skip_package" == "1" ]]; then
     if [[ ! -f "${PHP_WORKER_DIR}/vendor/autoload.php" ]]; then
-      package_php_worker
+      package_php_worker || true
     else
       save_flag php_prepared 1
     fi
@@ -686,6 +777,10 @@ cmd_start() {
     start_scan_orch
   fi
 
+  if [[ "$ENABLE_PHP_WORKER_PROP" == "1" ]]; then
+    start_php_worker || true
+  fi
+
   start_server
 
   echo
@@ -702,6 +797,7 @@ cmd_stop() {
   stop_one scan-orch "$SCAN_ORCH_PORT"
   stop_one java "$JAVA_WORKER_PORT"
   stop_one go "$GO_WORKER_PORT"
+  stop_one php "$PHP_WORKER_PORT"
 }
 
 cmd_restart() {
@@ -719,17 +815,68 @@ print_svc() {
     local listen="未监听"
     port_listening "$port" && listen="监听中"
     ok "$label  running  pid=$pid  :$port ($listen)  log=$(log_file "$name")"
+  elif port_listening "$port"; then
+    warn "$label  :$port 监听中（非本脚本进程，可能是 IntelliJ）"
   else
     warn "$label  stopped  :$port  log=$(log_file "$name")"
   fi
 }
 
+print_dep() {
+  local port="$1"
+  local label="$2"
+  if port_listening "$port"; then
+    ok "$label  :$port 监听中"
+  else
+    warn "$label  :$port 未监听"
+  fi
+}
+
+ensure_graph_db() {
+  if port_listening "$NEO4J_BOLT_PORT"; then
+    ok "Neo4j 已监听 :$NEO4J_BOLT_PORT"
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    err "Neo4j :$NEO4J_BOLT_PORT 未监听，且 Docker 未运行。请打开 Docker Desktop 后执行: docker compose up -d neo4j"
+    return 2
+  fi
+  info "启动 Neo4j（docker compose up -d neo4j）..."
+  (cd "$ROOT_DIR" && docker compose up -d neo4j)
+  wait_port "$NEO4J_BOLT_PORT" neo4j 90
+}
+
+start_php_worker() {
+  if is_running php; then
+    warn "php-analysis-worker 已在运行 (pid=$(cat "$(pid_file php)"))"
+    return 0
+  fi
+  if port_listening "$PHP_WORKER_PORT"; then
+    warn "端口 :$PHP_WORKER_PORT 已被占用，跳过 php-analysis-worker"
+    return 0
+  fi
+  command -v php >/dev/null 2>&1 || { warn "未找到 php，跳过 php-analysis-worker"; return 1; }
+  local server="${PHP_WORKER_DIR}/bin/php-server"
+  [[ -f "$server" ]] || { warn "不存在 $server，跳过 php-analysis-worker"; return 1; }
+  [[ -f "${PHP_WORKER_DIR}/vendor/autoload.php" ]] || { warn "php vendor 未安装，跳过 php-analysis-worker"; return 1; }
+  local lf
+  lf="$(log_file php)"
+  info "启动 php-analysis-worker → :$PHP_WORKER_PORT"
+  (
+    cd "$PHP_WORKER_DIR"
+    spawn_detached "$(pid_file php)" "$lf" -- php -S "127.0.0.1:${PHP_WORKER_PORT}" bin/php-server
+  )
+  wait_port "$PHP_WORKER_PORT" php 30
+}
+
 cmd_status() {
   ensure_dirs
+  print_dep "$NEO4J_BOLT_PORT" "neo4j bolt                 "
   print_svc server    "$BACKEND_PORT"     "server (backend)          "
   print_svc scan-orch "$SCAN_ORCH_PORT"   "scan-orch-app             "
   print_svc go        "$GO_WORKER_PORT"   "go-analysis-worker        "
   print_svc java      "$JAVA_WORKER_PORT" "java-analysis-worker      "
+  print_svc php       "$PHP_WORKER_PORT"  "php-analysis-worker       "
 }
 
 cmd_logs() {

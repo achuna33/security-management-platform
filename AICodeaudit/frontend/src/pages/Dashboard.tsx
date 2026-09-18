@@ -320,7 +320,7 @@ const Dashboard: React.FC = () => {
                     type="link"
                     size="small"
                     style={{ fontSize: 12, padding: 0, height: 'auto', marginTop: 4 }}
-                    onClick={() => navigate('/system-monitor/task-monitor')}
+                    onClick={() => navigate('/system-monitor')}
                   >
                     前往任务监控 <RightOutlined style={{ fontSize: 10 }} />
                   </Button>

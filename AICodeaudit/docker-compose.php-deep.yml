@@ -4,9 +4,9 @@
 #   docker compose -f docker-compose.yml -f docker-compose.php-deep.yml up -d
 #
 # 行为：
-#   analysis.php.worker.http.enabled=true + base-url=http://php-analysis-worker:18087
-#   → PHP_SAST 引擎优先走 worker-v1 HTTP 主链路（analysis-runs 提交/轮询 + facts envelope）；
-#   worker 不可用/失败时按 §10.1 降级链回落内置正则检测器并标注
+#   analysis.php.worker.http-enabled=true + base-url=http://php-analysis-worker:18087
+#   → PHP_SAST 引擎优先走 worker-v2 HTTP 主链路（analysis-runs 提交/轮询 + facts envelope）；
+#   HTTP 失败且 CLI 可用时 degraded=http_to_cli；两者皆不可用时按 §10.1 回落正则
 #   PHP_SAST_COMPAT_FALLBACK（hit=false、severity≤medium、degraded=regex）。
 #
 # 制品访问模型（对齐 go-analysis-worker）：worker 以只读方式挂载 uploads_data 卷，
@@ -16,6 +16,10 @@
 # （见 docker-compose.scan-orch.yml 头注，随拆分批次六交付），其 PHP worker env
 # 翻转已写入该文件服务段（本 overlay 不重复声明该服务，避免独立叠加时产生孤儿服务）。
 # 转默认启用：TODO-021 实机验证通过后已落章（analysis.php.worker.enabled 出厂 true）。
+#
+# php-analysis-worker memory=1536m：ZipArtifactExtractor 解压帽为 1GiB，需给解压
+# + PHP 运行时留余量。旧值 512m 在接近 1GiB 解压时会 OOM-kill，finally 不跑，
+# /tmp/php-worker-artifact-* 泄漏。不降低全局 1GiB 解压帽（CLI/宿主机大包会误伤）。
 services:
   php-analysis-worker:
     build:
@@ -24,16 +28,30 @@ services:
     restart: unless-stopped
     expose:
       - "18087"
+    environment:
+      PHP_WORKER_TOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
+      PHP_WORKER_AUTH_HEADER: ${PHP_ANALYSIS_WORKER_AUTH_HEADER:-X-Worker-Token}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
     volumes:
       - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1',18087)?0:1);"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 1536m
           cpus: '1'
 
   backend:
     environment:
       ANALYSIS_PHP_WORKER_HTTPENABLED: "true"
       ANALYSIS_PHP_WORKER_HTTPBASEURL: http://php-analysis-worker:18087
+      PHP_ANALYSIS_WORKER_TOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
+      ANALYSIS_PHP_WORKER_FACTS_SHARDING: ${ANALYSIS_PHP_WORKER_FACTS_SHARDING:-true}
       ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR: "true"

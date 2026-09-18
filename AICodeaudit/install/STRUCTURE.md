@@ -55,7 +55,6 @@
 | `stop.sh` / `stop.bat` | 停止 |
 | `status.sh` / `status.bat` | 健康检查 |
 | `compose-common.sh` | 共享函数 |
-| `dify-official.sh` | 官方 Dify 克隆 / 同步 |
 
 根目录 `install.sh` 等为 **4 行转发**，便于在仓库根执行；逻辑以本目录为准。
 
@@ -65,13 +64,11 @@
 
 | 文件 | 职责 |
 |------|------|
-| **`install.sh`** | **主向导（推荐）**：运行环境 → Dify → MySQL/Neo4j → 配置 → 启动 |
+| **`install.sh`** | **主向导（推荐）**：运行环境 → MySQL/Neo4j → 配置 → 启动 |
 | `install-runtime.sh` | 仅 JDK / nginx / git / Node / Poetry |
-| `install-dify-baremetal.sh` | 仅 PostgreSQL / Redis / Weaviate / Dify 源码 |
 | `install-deps-baremetal.sh` | 仅 MySQL / Neo4j |
 | `setup-local.sh` | 生成 `application-local.properties` |
 | `start-native.sh` / `stop-native.sh` / `status-native.sh` | 服务启停与状态 |
-| `start-dify.sh` | 仅 Dify 进程 |
 | **`retry-install.sh`** | 补装失败组件（读取 `.install-status`） |
 | `check-prereqs.sh` | 只读环境检查 |
 | `lib/` `templates/` `sql/` `neo4j/` `config/` | 共享库、模板与初始化 SQL |

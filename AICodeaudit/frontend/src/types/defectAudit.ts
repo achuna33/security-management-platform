@@ -1,3 +1,15 @@
+export type EntryReachChain = {
+  entryType?: string;
+  entryLogicalId?: string;
+  sinkLogicalId?: string;
+  depth?: number;
+  nodes?: string[];
+  polymorphic?: boolean;
+  routeUri?: string;
+  routeHttpMethod?: string;
+  routeFramework?: string;
+};
+
 export type DefectAuditRecord = {
   id: number;
   projectId?: number | string;
@@ -32,6 +44,7 @@ export type DefectAuditRecord = {
   vulnNo?: string;
   aiSuggestedStatus?: string;
   diffStatus?: string;
+  entryReach?: EntryReachChain[] | null;
 };
 
 export type DefectTypeOption = {

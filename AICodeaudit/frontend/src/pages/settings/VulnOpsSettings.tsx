@@ -153,7 +153,7 @@ const VulnOpsSettingsPanel: React.FC = () => {
           showIcon
           style={{ marginBottom: 16 }}
           message="集成已配置"
-          description="可在系统列表页使用「同步到漏洞运营」功能。"
+          description="可在应用列表页使用「同步到漏洞运营」功能。"
         />
       )}
 

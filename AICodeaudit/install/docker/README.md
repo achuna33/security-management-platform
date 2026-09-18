@@ -13,7 +13,6 @@
 | `status.sh` / `status.bat` | 容器与 HTTP 探测 |
 | `stop.sh` / `stop.bat` | 停止（`--volumes` 删数据卷） |
 | `compose-common.sh` | 共享函数 |
-| `dify-official.sh` | 官方 Dify 克隆/同步 |
 
 Linux / macOS 使用 **POSIX `sh`**（`#!/bin/sh`），适用于仅提供 `sh` 的 Docker/Alpine 环境。
 

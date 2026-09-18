@@ -1150,7 +1150,7 @@ const ScaSettingsPanel: React.FC = () => {
                     <Form.Item
                       name="proxyPassword"
                       label="代理密码（可选）"
-                      extra={proxyPasswordConfigured ? '已保存密码；留空则不修改' : '首次填写后将加密保存在系统设置中'}
+                      extra={proxyPasswordConfigured ? '已保存密码；留空则不修改' : '首次填写后将加密保存在平台设置中'}
                     >
                       <Input.Password placeholder={proxyPasswordConfigured ? '留空保持原密码' : '可选'} />
                     </Form.Item>

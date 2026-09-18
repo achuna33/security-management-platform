@@ -5,42 +5,22 @@ import {
   Card,
   Col,
   Collapse,
-  Descriptions,
   Form,
   Input,
-  Modal,
   Row,
   Select,
   Space,
-  Table,
-  Tabs,
   Tag,
   Typography,
-  Upload,
   message,
 } from 'antd';
-import type { UploadFile } from 'antd/es/upload/interface';
-import {
-  ApiOutlined,
-  AppstoreAddOutlined,
-  CloudSyncOutlined,
-  EyeOutlined,
-  GithubOutlined,
-  ReloadOutlined,
-  SaveOutlined,
-  ThunderboltOutlined,
-  UploadOutlined,
-} from '@ant-design/icons';
-import { get, post, postForm, put } from '../../utils/api';
+import { ApiOutlined, ReloadOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { get, post, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 
 const { Text, Paragraph } = Typography;
 
 interface AiModelSettings {
-  difyBaseUrl: string;
-  difyApiUrl: string;
-  consoleEmail: string;
-  consolePasswordConfigured: boolean;
   provider: string;
   modelEndpoint: string;
   modelApiKeyConfigured: boolean;
@@ -55,8 +35,6 @@ interface AiModelSettings {
 }
 
 interface AiModelSettingsForm {
-  consoleEmail: string;
-  consolePassword?: string;
   provider: string;
   modelEndpoint: string;
   modelApiKey?: string;
@@ -71,36 +49,6 @@ interface AiModelSettingsForm {
 
 type ModelOption = { value: string; label: string; provider?: string };
 type ProviderOption = { provider: string; label?: string; status?: string };
-type DifyPluginItem = Record<string, any>;
-type DifyPluginTask = Record<string, any>;
-
-interface DifyPluginListResponse {
-  success?: boolean;
-  message?: string;
-  plugins?: DifyPluginItem[];
-  tasks?: DifyPluginTask[];
-  total?: number;
-}
-
-interface DifyPluginInstallResponse {
-  success?: boolean;
-  message?: string;
-  pluginUniqueIdentifier?: string;
-  install?: {
-    success?: boolean;
-    message?: string;
-    response?: Record<string, any>;
-  };
-  response?: Record<string, any>;
-}
-
-interface DifyPluginInstallForm {
-  marketplaceIdentifiers?: string;
-  githubPluginUniqueIdentifier?: string;
-  githubRepo?: string;
-  githubVersion?: string;
-  githubPackage?: string;
-}
 
 const DEFAULT_PROVIDER = 'openai_api_compatible';
 
@@ -126,64 +74,18 @@ function providerDisplayLabel(provider: string, fallback?: string): string {
   return fallback || provider;
 }
 
-function i18nText(value: any): string {
-  if (!value) return '';
-  if (typeof value === 'string') return value;
-  return value.zh_Hans || value['zh-Hans'] || value.zh_CN || value.en_US || value.en || '';
-}
-
-function pluginLabel(item: DifyPluginItem): string {
-  const declaration = item.declaration || item.manifest || {};
-  return (
-    i18nText(declaration.label || declaration.labels || item.label || item.labels) ||
-    item.name ||
-    item.plugin_id ||
-    item.pluginUniqueIdentifier ||
-    item.plugin_unique_identifier ||
-    item.unique_identifier ||
-    '-'
-  );
-}
-
-function pluginIdentifier(item: DifyPluginItem): string {
-  return item.plugin_unique_identifier || item.unique_identifier || item.identifier || item.plugin_id || '-';
-}
-
-function pluginVersion(item: DifyPluginItem): string {
-  const declaration = item.declaration || item.manifest || {};
-  return item.version || declaration.version || '-';
-}
-
-function taskId(task: DifyPluginTask): string {
-  return task.id || task.task_id || task.taskId || `${task.status || 'task'}-${task.created_at || ''}`;
-}
-
 const AiModelSettingsPanel: React.FC = () => {
   const tokens = useThemeTokens();
   const [form] = Form.useForm<AiModelSettingsForm>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [revealingPassword, setRevealingPassword] = useState(false);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [configured, setConfigured] = useState(false);
-  const [difyBaseUrl, setDifyBaseUrl] = useState('');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
-  const [passwordConfigured, setPasswordConfigured] = useState(false);
   const [llmOptions, setLlmOptions] = useState<ModelOption[]>([]);
   const [embedOptions, setEmbedOptions] = useState<ModelOption[]>([]);
   const [providerOptions, setProviderOptions] = useState<ProviderOption[]>([]);
-  const [lastSyncMessage, setLastSyncMessage] = useState<string | null>(null);
-  const [pluginForm] = Form.useForm<DifyPluginInstallForm>();
-  const [pluginsLoading, setPluginsLoading] = useState(false);
-  const [installingPlugin, setInstallingPlugin] = useState(false);
-  const [installedPlugins, setInstalledPlugins] = useState<DifyPluginItem[]>([]);
-  const [pluginTasks, setPluginTasks] = useState<DifyPluginTask[]>([]);
-  const [pluginTotal, setPluginTotal] = useState(0);
-  const [lastPluginMessage, setLastPluginMessage] = useState<string | null>(null);
-  const [localPluginFile, setLocalPluginFile] = useState<File | null>(null);
-  const [localPluginFileList, setLocalPluginFileList] = useState<UploadFile[]>([]);
 
   const provider = Form.useWatch('provider', form) || DEFAULT_PROVIDER;
   const needsCompatibleFields = useMemo(() => {
@@ -198,13 +100,11 @@ const AiModelSettingsPanel: React.FC = () => {
 
   const mergedProviderSelectOptions = useMemo(() => {
     const map = new Map<string, string>();
-    // 优先展示 Dify 实际已安装的完整 Provider ID
     providerOptions.forEach((item) => {
       if (item.provider) {
         map.set(item.provider, providerDisplayLabel(item.provider, item.label));
       }
     });
-    // 若尚未拉到已安装列表，保留短名兜底（保存时后端会自动解析）
     if (map.size === 0) {
       BUILTIN_PROVIDERS.forEach((item) => map.set(item.value, item.label));
     } else {
@@ -214,43 +114,12 @@ const AiModelSettingsPanel: React.FC = () => {
           return k === item.value || k.endsWith(`/${item.value}`) || k.includes(`/${item.value}/`);
         });
         if (!hasInstalled) {
-          map.set(item.value, `${item.label}（未检测到已安装，保存时将尝试匹配）`);
+          map.set(item.value, `${item.label}（未检测到已保存，保存时将尝试匹配）`);
         }
       });
     }
     return Array.from(map.entries()).map(([value, label]) => ({ value, label }));
   }, [providerOptions]);
-
-  const loadPluginOverview = useCallback(async (quiet = false) => {
-    setPluginsLoading(true);
-    try {
-      const [pluginResp, taskResp] = await Promise.all([
-        get<DifyPluginListResponse>('/api/system/ai-model/plugins'),
-        get<DifyPluginListResponse>('/api/system/ai-model/plugins/tasks').catch(() => ({ tasks: [] })),
-      ]);
-      if (pluginResp.success === false) {
-        setInstalledPlugins([]);
-        setPluginTasks([]);
-        setPluginTotal(0);
-        if (!quiet) {
-          message.warning(pluginResp.message || '无法读取 Dify 插件列表');
-        }
-        return;
-      }
-      setInstalledPlugins(Array.isArray(pluginResp.plugins) ? pluginResp.plugins : []);
-      setPluginTotal(Number(pluginResp.total || pluginResp.plugins?.length || 0));
-      setPluginTasks(Array.isArray(taskResp.tasks) ? taskResp.tasks : []);
-    } catch (err) {
-      setInstalledPlugins([]);
-      setPluginTasks([]);
-      setPluginTotal(0);
-      if (!quiet) {
-        message.error(err instanceof Error ? err.message : '加载 Dify 插件失败');
-      }
-    } finally {
-      setPluginsLoading(false);
-    }
-  }, []);
 
   const loadModels = useCallback(async () => {
     setModelsLoading(true);
@@ -276,12 +145,8 @@ const AiModelSettingsPanel: React.FC = () => {
     try {
       const data = await get<AiModelSettings>('/api/system/ai-model/settings');
       setConfigured(data.configured);
-      setDifyBaseUrl(data.difyBaseUrl || '');
       setApiKeyConfigured(data.modelApiKeyConfigured);
-      setPasswordConfigured(data.consolePasswordConfigured);
       form.setFieldsValue({
-        consoleEmail: data.consoleEmail || '',
-        consolePassword: undefined,
         provider: data.provider || DEFAULT_PROVIDER,
         modelEndpoint: data.modelEndpoint || '',
         modelApiKey: undefined,
@@ -294,19 +159,12 @@ const AiModelSettingsPanel: React.FC = () => {
         embeddingProvider: data.embeddingProvider || undefined,
       });
       await loadModels();
-      if (data.configured) {
-        await loadPluginOverview(true);
-      } else {
-        setInstalledPlugins([]);
-        setPluginTasks([]);
-        setPluginTotal(0);
-      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '加载 AI 模型设置失败');
     } finally {
       setLoading(false);
     }
-  }, [form, loadModels, loadPluginOverview]);
+  }, [form, loadModels]);
 
   useEffect(() => {
     void loadSettings();
@@ -317,8 +175,6 @@ const AiModelSettingsPanel: React.FC = () => {
       const values = await form.validateFields();
       setSaving(true);
       const payload = {
-        consoleEmail: values.consoleEmail?.trim(),
-        consolePassword: values.consolePassword?.trim() || undefined,
         provider: values.provider,
         modelEndpoint: values.modelEndpoint?.trim(),
         modelApiKey: values.modelApiKey?.trim() || undefined,
@@ -326,33 +182,23 @@ const AiModelSettingsPanel: React.FC = () => {
         modelType: values.modelType,
         mode: values.mode,
         llmModelRag: values.llmModelRag || '',
-        llmModelAudit: values.llmModelAudit || '',
+        llmModelAudit: values.llmModelAudit || values.customModelName?.trim() || '',
         embeddingModel: values.embeddingModel || '',
         embeddingProvider: values.embeddingProvider || '',
-        syncToDify: true,
+        syncToDify: false, // 兼容字段（后端忽略），历史 Dify 同步开关
       };
       const result = await put<{
         success?: boolean;
         settings?: AiModelSettings;
-        providerSync?: { success?: boolean; message?: string };
-        defaultModelSync?: { success?: boolean; message?: string };
         error?: string;
       }>('/api/system/ai-model/settings', payload);
 
       if (result.settings) {
         setConfigured(result.settings.configured);
         setApiKeyConfigured(result.settings.modelApiKeyConfigured);
-        setPasswordConfigured(result.settings.consolePasswordConfigured);
       }
-      form.setFieldsValue({ consolePassword: undefined, modelApiKey: undefined });
-
-      const syncMsg = result.providerSync?.message;
-      setLastSyncMessage(syncMsg || null);
-      if (result.providerSync && result.providerSync.success === false) {
-        message.warning(syncMsg || '本地已保存，但同步到 Dify 未成功');
-      } else {
-        message.success(syncMsg || 'AI 模型设置已保存并同步到 Dify');
-      }
+      form.setFieldsValue({ modelApiKey: undefined });
+      message.success('模型凭据已保存，自建 Agent 将直连上游');
       await loadModels();
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) {
@@ -384,195 +230,6 @@ const AiModelSettingsPanel: React.FC = () => {
     }
   };
 
-  const handleRevealPassword = async () => {
-    setRevealingPassword(true);
-    try {
-      const result = await get<{ configured?: boolean; password?: string }>(
-        '/api/system/ai-model/settings/console-password'
-      );
-      if (!result.configured || !result.password) {
-        message.info('尚未保存 Dify Console 密码');
-        return;
-      }
-      Modal.info({
-        title: 'Dify Console 密码',
-        content: (
-          <Input.Password
-            value={result.password}
-            readOnly
-            visibilityToggle
-            style={{ marginTop: 12 }}
-          />
-        ),
-        okText: '关闭',
-      });
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '读取密码失败');
-    } finally {
-      setRevealingPassword(false);
-    }
-  };
-
-  const handleSyncProvider = async () => {
-    setSyncing(true);
-    try {
-      const result = await post<{ success?: boolean; message?: string; attempted?: boolean }>(
-        '/api/system/ai-model/settings/sync-provider',
-        {}
-      );
-      setLastSyncMessage(result.message || null);
-      if (result.success) {
-        message.success(result.message || '已同步到 Dify');
-        await loadModels();
-      } else {
-        message.error(result.message || '同步失败');
-      }
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '同步失败');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const completePluginInstall = async (result: DifyPluginInstallResponse) => {
-    const text = result.message || result.install?.message || '插件安装请求已提交';
-    setLastPluginMessage(text);
-    if (result.success) {
-      message.success(text);
-      await loadPluginOverview(true);
-      await loadModels();
-    } else {
-      message.error(text);
-    }
-  };
-
-  const handleInstallMarketplacePlugin = async () => {
-    try {
-      const values = await pluginForm.validateFields(['marketplaceIdentifiers']);
-      const identifiers = (values.marketplaceIdentifiers || '')
-        .split(/[\s,，]+/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (identifiers.length === 0) {
-        message.warning('请填写 Marketplace 插件唯一标识');
-        return;
-      }
-      setInstallingPlugin(true);
-      const result = await post<DifyPluginInstallResponse>('/api/system/ai-model/plugins/marketplace', {
-        pluginUniqueIdentifiers: identifiers,
-      });
-      await completePluginInstall(result);
-    } catch (err) {
-      if (err && typeof err === 'object' && 'errorFields' in err) {
-        return;
-      }
-      message.error(err instanceof Error ? err.message : 'Marketplace 插件安装失败');
-    } finally {
-      setInstallingPlugin(false);
-    }
-  };
-
-  const handleInstallGithubPlugin = async () => {
-    try {
-      const values = await pluginForm.validateFields([
-        'githubPluginUniqueIdentifier',
-        'githubRepo',
-        'githubVersion',
-        'githubPackage',
-      ]);
-      setInstallingPlugin(true);
-      const result = await post<DifyPluginInstallResponse>('/api/system/ai-model/plugins/github', {
-        pluginUniqueIdentifier: values.githubPluginUniqueIdentifier?.trim(),
-        repo: values.githubRepo?.trim(),
-        version: values.githubVersion?.trim(),
-        package: values.githubPackage?.trim(),
-      });
-      await completePluginInstall(result);
-    } catch (err) {
-      if (err && typeof err === 'object' && 'errorFields' in err) {
-        return;
-      }
-      message.error(err instanceof Error ? err.message : 'GitHub 插件安装失败');
-    } finally {
-      setInstallingPlugin(false);
-    }
-  };
-
-  const handleInstallLocalPlugin = async () => {
-    if (!localPluginFile) {
-      message.warning('请选择本地插件包');
-      return;
-    }
-    setInstallingPlugin(true);
-    try {
-      const formData = new FormData();
-      formData.append('pkg', localPluginFile);
-      const result = await postForm<DifyPluginInstallResponse>('/api/system/ai-model/plugins/local', formData);
-      await completePluginInstall(result);
-      if (result.success) {
-        setLocalPluginFile(null);
-        setLocalPluginFileList([]);
-      }
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '本地插件安装失败');
-    } finally {
-      setInstallingPlugin(false);
-    }
-  };
-
-  const pluginColumns = [
-    {
-      title: '插件',
-      key: 'name',
-      render: (_: unknown, record: DifyPluginItem) => (
-        <Space direction="vertical" size={0}>
-          <Text strong>{pluginLabel(record)}</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {pluginIdentifier(record)}
-          </Text>
-        </Space>
-      ),
-    },
-    {
-      title: '版本',
-      key: 'version',
-      width: 120,
-      render: (_: unknown, record: DifyPluginItem) => pluginVersion(record),
-    },
-    {
-      title: '来源',
-      dataIndex: 'source',
-      key: 'source',
-      width: 120,
-      render: (source: string) => <Tag>{source || 'unknown'}</Tag>,
-    },
-  ];
-
-  const taskColumns = [
-    {
-      title: '任务',
-      key: 'task',
-      render: (_: unknown, record: DifyPluginTask) => (
-        <Space direction="vertical" size={0}>
-          <Text>{taskId(record) || '-'}</Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            {record.completed_plugins ?? 0}/{record.total_plugins ?? 0}
-          </Text>
-        </Space>
-      ),
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      key: 'status',
-      width: 120,
-      render: (status: string) => {
-        const color = status === 'success' ? 'success' : status === 'failed' ? 'error' : 'processing';
-        return <Tag color={color}>{status || '-'}</Tag>;
-      },
-    },
-  ];
-
   return (
     <Card
       loading={loading}
@@ -588,7 +245,7 @@ const AiModelSettingsPanel: React.FC = () => {
       }
     >
       <Paragraph type="secondary">
-        配置模型服务的 API Key 与 Endpoint，保存后写入 Dify Provider，并拉取当前可用模型供审计/RAG 选用。
+        配置模型供应商的 Endpoint 与 API Key。保存后写入本地共享凭据，自建 Agent 直连上游。
       </Paragraph>
 
       {!configured && (
@@ -596,8 +253,8 @@ const AiModelSettingsPanel: React.FC = () => {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="Dify 连接尚未就绪"
-          description="请填写 Console 账号密码后保存，再配置模型 Provider。服务地址由安装配置提供。"
+          message="自建 Agent 尚未就绪"
+          description="请填写 Provider、模型 API Endpoint、API Key，以及代码审计模型名后保存。"
         />
       )}
 
@@ -606,17 +263,9 @@ const AiModelSettingsPanel: React.FC = () => {
           type="success"
           showIcon
           style={{ marginBottom: 16 }}
-          message="Dify Console 已配置"
-          description={
-            apiKeyConfigured
-              ? '模型 API Key 已保存。可测试连接、同步到 Dify，并刷新可用模型列表。'
-              : '请填写模型 API Key 与 Endpoint，保存后将同步到 Dify。'
-          }
+          message="本地模型凭据已配置"
+          description="可测试直连。审计抽屉会使用此处的默认审计模型（可被当次选择覆盖）。"
         />
-      )}
-
-      {lastSyncMessage && (
-        <Alert type="info" showIcon style={{ marginBottom: 16 }} message={lastSyncMessage} />
       )}
 
       <Form
@@ -630,62 +279,9 @@ const AiModelSettingsPanel: React.FC = () => {
         }}
       >
         <Collapse
-          defaultActiveKey={['connection', 'provider']}
+          defaultActiveKey={['provider', 'models']}
           style={{ marginBottom: 16 }}
           items={[
-            {
-              key: 'connection',
-              label: 'Dify 连接',
-              children: (
-                <>
-                  <Descriptions
-                    size="small"
-                    bordered
-                    column={1}
-                    style={{ marginBottom: 16 }}
-                    items={[{
-                      key: 'dify-address',
-                      label: 'Dify 服务地址',
-                      children: difyBaseUrl || '未读取到安装配置',
-                    }]}
-                  />
-                  <Paragraph type="secondary" style={{ marginTop: -8 }}>
-                    服务地址由安装配置提供，当前页面不允许修改。
-                  </Paragraph>
-
-                  <Form.Item
-                    name="consoleEmail"
-                    label="Dify Console 邮箱"
-                    rules={[{ required: true, message: '请填写 Console 登录邮箱' }]}
-                  >
-                    <Input placeholder="admin@example.com" />
-                  </Form.Item>
-
-                  <Form.Item
-                    name="consolePassword"
-                    label={
-                      <Space size={8}>
-                        <span>{passwordConfigured ? 'Dify Console 密码（留空保持原值）' : 'Dify Console 密码'}</span>
-                        {passwordConfigured && (
-                          <Button
-                            type="link"
-                            size="small"
-                            icon={<EyeOutlined />}
-                            loading={revealingPassword}
-                            onClick={() => void handleRevealPassword()}
-                          >
-                            查看
-                          </Button>
-                        )}
-                      </Space>
-                    }
-                    rules={passwordConfigured ? [] : [{ required: true, message: '请填写 Console 密码' }]}
-                  >
-                    <Input.Password placeholder={passwordConfigured ? '留空则保持原值' : '请输入密码'} />
-                  </Form.Item>
-                </>
-              ),
-            },
             {
               key: 'provider',
               label: '模型 Provider',
@@ -697,7 +293,7 @@ const AiModelSettingsPanel: React.FC = () => {
                         name="provider"
                         label="Provider"
                         rules={[{ required: true, message: '请选择 Provider' }]}
-                        extra="请优先选择 Dify 已安装的完整 ID（如 langgenius/openai_api_compatible/...）。短名会在保存时自动匹配。"
+                        extra="openai_api_compatible 适用于多数网关；通义/智谱/Anthropic 请选对应项以便解析协议。"
                       >
                         <Select
                           showSearch
@@ -752,7 +348,7 @@ const AiModelSettingsPanel: React.FC = () => {
                           name="customModelName"
                           label="自定义模型名称"
                           rules={[{ required: true, message: '请填写模型名称' }]}
-                          extra="将注册到 Dify 的模型 ID，需与上游实际模型名一致"
+                          extra="上游实际模型名，将作为默认审计模型（可被审计抽屉覆盖）"
                         >
                           <Input placeholder="例如 gpt-4o / qwen-plus / deepseek-chat" />
                         </Form.Item>
@@ -782,30 +378,20 @@ const AiModelSettingsPanel: React.FC = () => {
               ),
               children: (
                 <>
-                  {(llmOptions.length === 0 && embedOptions.length === 0) && !modelsLoading && (
+                  {llmOptions.length === 0 && embedOptions.length === 0 && !modelsLoading && (
                     <Alert
                       type="info"
                       showIcon
                       style={{ marginBottom: 16 }}
-                      message="暂无可用模型"
-                      description="请先保存并同步 Provider 到 Dify，再点击「刷新模型列表」。"
+                      message="尚未填写模型名"
+                      description="可在下方直接输入代码审计模型名，或先保存自定义模型名称。"
                     />
                   )}
 
                   <Row gutter={16}>
                     <Col xs={24} md={12}>
-                      <Form.Item name="llmModelAudit" label="代码审计模型">
-                        <Select
-                          allowClear
-                          showSearch
-                          loading={modelsLoading}
-                          placeholder="从 Dify 可用模型中选择"
-                          optionFilterProp="label"
-                          options={llmOptions.map((m) => ({
-                            value: m.value,
-                            label: m.label || m.value,
-                          }))}
-                        />
+                      <Form.Item name="llmModelAudit" label="代码审计模型" extra="与上游模型 ID 一致，例如 gpt-4o-mini / glm-4.7">
+                        <Input placeholder="例如 gpt-4o-mini" />
                       </Form.Item>
                     </Col>
                     <Col xs={24} md={12}>
@@ -814,7 +400,7 @@ const AiModelSettingsPanel: React.FC = () => {
                           allowClear
                           showSearch
                           loading={modelsLoading}
-                          placeholder="从 Dify 可用模型中选择"
+                          placeholder="可选，本期 RAG 暂停"
                           optionFilterProp="label"
                           options={llmOptions.map((m) => ({
                             value: m.value,
@@ -832,7 +418,7 @@ const AiModelSettingsPanel: React.FC = () => {
                           allowClear
                           showSearch
                           loading={modelsLoading}
-                          placeholder="从 Dify 可用嵌入模型中选择"
+                          placeholder="可选，本期 RAG 暂停"
                           optionFilterProp="label"
                           options={embedOptions.map((m) => ({
                             value: m.value,
@@ -864,258 +450,23 @@ const AiModelSettingsPanel: React.FC = () => {
             loading={saving}
             onClick={() => void handleSave()}
           >
-            保存并同步到 Dify
+            保存
           </Button>
           <Button loading={testing} onClick={() => void handleTestConnection()}>
-            测试连接
-          </Button>
-          <Button
-            icon={<CloudSyncOutlined />}
-            loading={syncing}
-            onClick={() => void handleSyncProvider()}
-          >
-            仅同步 Provider
+            测试直连
           </Button>
           <Button
             icon={<ReloadOutlined />}
             loading={modelsLoading}
             onClick={() => void loadModels()}
           >
-            刷新模型列表
+            刷新已保存模型
           </Button>
           <Button onClick={() => void loadSettings()} disabled={loading || saving}>
             重新加载
           </Button>
         </Space>
       </Form>
-
-      <Collapse
-        style={{ marginTop: 16 }}
-        items={[{
-          key: 'plugins',
-          label: (
-            <Space size={8}>
-              <span>Dify 插件安装</span>
-              <Tag>{pluginTotal}</Tag>
-            </Space>
-          ),
-          children: (
-            <>
-              {lastPluginMessage && (
-                <Alert type="info" showIcon style={{ marginBottom: 16 }} message={lastPluginMessage} />
-              )}
-
-              <Form form={pluginForm} layout="vertical" disabled={loading || !configured}>
-                <Tabs
-                  items={[
-                    {
-                      key: 'marketplace',
-                      label: (
-                        <span>
-                          <AppstoreAddOutlined style={{ marginRight: 6 }} />
-                          Marketplace
-                        </span>
-                      ),
-                      children: (
-                        <Row gutter={16} align="bottom">
-                          <Col xs={24} md={18}>
-                            <Form.Item
-                              name="marketplaceIdentifiers"
-                              label="插件唯一标识"
-                              rules={[{ required: true, message: '请填写插件唯一标识' }]}
-                            >
-                              <Input.TextArea
-                                autoSize={{ minRows: 2, maxRows: 4 }}
-                                placeholder="langgenius/openai_api_compatible:0.0.16@..."
-                              />
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={6}>
-                            <Form.Item label=" ">
-                              <Button
-                                type="primary"
-                                icon={<AppstoreAddOutlined />}
-                                block
-                                loading={installingPlugin}
-                                disabled={!configured}
-                                onClick={() => void handleInstallMarketplacePlugin()}
-                              >
-                                安装插件
-                              </Button>
-                            </Form.Item>
-                          </Col>
-                        </Row>
-                      ),
-                    },
-                    {
-                      key: 'github',
-                      label: (
-                        <span>
-                          <GithubOutlined style={{ marginRight: 6 }} />
-                          GitHub
-                        </span>
-                      ),
-                      children: (
-                        <>
-                          <Row gutter={16}>
-                            <Col xs={24} md={12}>
-                              <Form.Item
-                                name="githubRepo"
-                                label="仓库"
-                                rules={[{ required: true, message: '请填写 GitHub 仓库' }]}
-                              >
-                                <Input placeholder="owner/repo" />
-                              </Form.Item>
-                            </Col>
-                            <Col xs={24} md={12}>
-                              <Form.Item
-                                name="githubVersion"
-                                label="Release 版本"
-                                rules={[{ required: true, message: '请填写 Release 版本' }]}
-                              >
-                                <Input placeholder="v0.0.1" />
-                              </Form.Item>
-                            </Col>
-                          </Row>
-                          <Row gutter={16} align="bottom">
-                            <Col xs={24} md={9}>
-                              <Form.Item
-                                name="githubPackage"
-                                label="包文件名"
-                                rules={[{ required: true, message: '请填写包文件名' }]}
-                              >
-                                <Input placeholder="plugin.difypkg" />
-                              </Form.Item>
-                            </Col>
-                            <Col xs={24} md={9}>
-                              <Form.Item
-                                name="githubPluginUniqueIdentifier"
-                                label="插件唯一标识"
-                                rules={[{ required: true, message: '请填写插件唯一标识' }]}
-                              >
-                                <Input placeholder="langgenius/plugin:0.0.1@..." />
-                              </Form.Item>
-                            </Col>
-                            <Col xs={24} md={6}>
-                              <Form.Item label=" ">
-                                <Button
-                                  type="primary"
-                                  icon={<GithubOutlined />}
-                                  block
-                                  loading={installingPlugin}
-                                  disabled={!configured}
-                                  onClick={() => void handleInstallGithubPlugin()}
-                                >
-                                  安装插件
-                                </Button>
-                              </Form.Item>
-                            </Col>
-                          </Row>
-                        </>
-                      ),
-                    },
-                    {
-                      key: 'local',
-                      label: (
-                        <span>
-                          <UploadOutlined style={{ marginRight: 6 }} />
-                          本地插件
-                        </span>
-                      ),
-                      children: (
-                        <Row gutter={16} align="bottom">
-                          <Col xs={24} md={18}>
-                            <Form.Item label="插件包">
-                              <Upload
-                                accept=".difypkg,.pkg,.zip"
-                                maxCount={1}
-                                fileList={localPluginFileList}
-                                beforeUpload={(file) => {
-                                  setLocalPluginFile(file as File);
-                                  setLocalPluginFileList([{
-                                    uid: (file as any).uid,
-                                    name: file.name,
-                                    size: file.size,
-                                    status: 'done',
-                                  }]);
-                                  return false;
-                                }}
-                                onRemove={() => {
-                                  setLocalPluginFile(null);
-                                  setLocalPluginFileList([]);
-                                  return true;
-                                }}
-                              >
-                                <Button icon={<UploadOutlined />} disabled={!configured || installingPlugin}>
-                                  选择插件包
-                                </Button>
-                              </Upload>
-                            </Form.Item>
-                          </Col>
-                          <Col xs={24} md={6}>
-                            <Form.Item label=" ">
-                              <Button
-                                type="primary"
-                                icon={<UploadOutlined />}
-                                block
-                                loading={installingPlugin}
-                                disabled={!configured || !localPluginFile}
-                                onClick={() => void handleInstallLocalPlugin()}
-                              >
-                                上传并安装
-                              </Button>
-                            </Form.Item>
-                          </Col>
-                        </Row>
-                      ),
-                    },
-                  ]}
-                />
-              </Form>
-
-              <Row gutter={16} style={{ marginTop: 8 }}>
-                <Col xs={24} lg={14}>
-                  <Space style={{ marginBottom: 8 }} wrap>
-                    <Text strong>已安装插件</Text>
-                    <Tag>{pluginTotal}</Tag>
-                    <Button
-                      size="small"
-                      icon={<ReloadOutlined />}
-                      loading={pluginsLoading}
-                      disabled={!configured}
-                      onClick={() => void loadPluginOverview()}
-                    >
-                      刷新
-                    </Button>
-                  </Space>
-                  <Table
-                    size="small"
-                    rowKey={(record, index) => `${pluginIdentifier(record)}-${index || 0}`}
-                    loading={pluginsLoading}
-                    dataSource={installedPlugins}
-                    columns={pluginColumns}
-                    pagination={installedPlugins.length > 5 ? { pageSize: 5 } : false}
-                  />
-                </Col>
-                <Col xs={24} lg={10}>
-                  <Space style={{ marginBottom: 8 }} wrap>
-                    <Text strong>安装任务</Text>
-                    <Tag>{pluginTasks.length}</Tag>
-                  </Space>
-                  <Table
-                    size="small"
-                    rowKey={(record, index) => `${taskId(record)}-${index || 0}`}
-                    loading={pluginsLoading}
-                    dataSource={pluginTasks}
-                    columns={taskColumns}
-                    pagination={pluginTasks.length > 5 ? { pageSize: 5 } : false}
-                  />
-                </Col>
-              </Row>
-            </>
-          ),
-        }]}
-      />
     </Card>
   );
 };

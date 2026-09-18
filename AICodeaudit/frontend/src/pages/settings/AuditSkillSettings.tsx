@@ -502,7 +502,7 @@ const AuditSkillSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        以 Dify 工作流为主干，技能包为可插拔能力：L1 提示词技能注入首轮审计提示词；导入技能包可携带 Python 脚本，
+        以 NativeAgent 审计图为主干，技能包为可插拔能力：L1 提示词技能注入首轮审计提示词；导入技能包可携带 Python 脚本，
         声明 pre_audit 钩子后在审计首轮自动执行，确定性结果（hints/data）一并注入提示词。
         未命中技能时审计行为与主干完全一致。示例包见 docs/skill-package-example/。
       </Paragraph>

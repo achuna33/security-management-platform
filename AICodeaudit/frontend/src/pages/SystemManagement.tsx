@@ -910,7 +910,7 @@ const SystemManagement: React.FC = () => {
 
   const batchEngineOptions = batchTemplate.language === 'go'
     ? [
-        { label: 'Go 高精度引擎', value: 'Go高精度引擎' },
+        { label: 'Go AST 引擎', value: 'Go高精度引擎' },
         { label: 'AI 技能引擎', value: 'AI技能引擎' },
         { label: 'CodeQL（兜底）', value: 'CodeQL' },
       ]
@@ -919,11 +919,21 @@ const SystemManagement: React.FC = () => {
           { label: 'PHP 内置引擎', value: 'PHP内置引擎' },
           { label: 'AI 技能引擎', value: 'AI技能引擎' },
         ]
+      : batchTemplate.language === 'javascript'
+        ? [
+            { label: 'Node 内置引擎', value: 'Node内置引擎' },
+            { label: 'AI 技能引擎', value: 'AI技能引擎' },
+          ]
+      : batchTemplate.language === 'csharp'
+        ? [
+            { label: 'C# 内置引擎', value: 'C#内置引擎' },
+            { label: 'AI 技能引擎', value: 'AI技能引擎' },
+          ]
       : [
           { label: '默认引擎', value: '内置引擎' },
           { label: 'AI 技能引擎', value: 'AI技能引擎' },
-          { label: 'CodeQL', value: 'CodeQL' },
-          { label: 'Java 高精度引擎', value: 'Java高精度引擎' },
+          { label: 'CodeQL（实验性）', value: 'CodeQL' },
+          { label: 'Java 深度引擎', value: 'Java高精度引擎' },
         ];
 
   const toggleSystemSelection = (systemId: number, checked: boolean) => {
@@ -1218,10 +1228,10 @@ const SystemManagement: React.FC = () => {
               margin: 0,
             }}
           >
-            系统列表
+            应用列表
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            按战队分类维护系统信息，支持检索、编辑与快速进入项目空间
+            按战队分类维护被审计应用，支持检索、编辑与快速进入项目空间
           </Text>
         </div>
       </div>
@@ -1246,7 +1256,7 @@ const SystemManagement: React.FC = () => {
             <span>
               同步按钮不可用。请前往{' '}
               <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => navigate('/settings?tab=vuln-ops')}>
-                系统设置 → 漏洞运营集成
+                平台设置 → 漏洞运营集成
               </Button>
               {' '}配置 API 地址，并确保漏洞运营后端已启动（默认 http://127.0.0.1:8881）。
             </span>
@@ -2097,6 +2107,10 @@ const SystemManagement: React.FC = () => {
                     ? 'Go高精度引擎'
                     : value === 'php'
                       ? 'PHP内置引擎'
+                      : value === 'javascript'
+                        ? 'Node内置引擎'
+                      : value === 'csharp'
+                        ? 'C#内置引擎'
                       : (batchTemplate.engine || '内置引擎'),
                 })}
                 options={[
@@ -2104,6 +2118,8 @@ const SystemManagement: React.FC = () => {
                   { label: 'Java 字节码', value: 'java字节码' },
                   { label: 'Go', value: 'go' },
                   { label: 'PHP', value: 'php' },
+                  { label: 'JavaScript', value: 'javascript' },
+                  { label: 'C#', value: 'csharp' },
                 ]}
               />
             </Form.Item>

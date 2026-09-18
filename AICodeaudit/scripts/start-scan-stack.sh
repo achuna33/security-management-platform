@@ -6,16 +6,15 @@
 #   2) 预编译 go-analysis-worker
 #   3) 打包 java-analysis-worker
 #   4) composer install php-analysis-worker
-#   5) 启动 go(:18085) + java(:18083) Agent，并启动 backend(:8082)，打开对应 worker 开关
+#   5) 启动 go(:18085) + java(:18083) Agent + scan-orch(:8090)，并启动 backend(:8082)，打开对应 worker 开关
 #
 # 用法:
-#   ./scripts/start-scan-stack.sh                 # 一键打包 + 全量启动
+#   ./scripts/start-scan-stack.sh                 # 一键打包 + 全量启动（backend + scan-orch + go/java/php）
 #   ./scripts/start-scan-stack.sh start           # 同上
 #   ./scripts/start-scan-stack.sh start --skip-package
-#   ./scripts/start-scan-stack.sh start --with-scan-orch
 #   ./scripts/start-scan-stack.sh package         # 仅打包（含 go/java/php）
 #   ./scripts/start-scan-stack.sh stop
-#   ./scripts/start-scan-stack.sh restart
+#   ./scripts/start-scan-stack.sh restart         # 重启：重新打包并启动全部（backend + scan-orch + go/java/php）
 #   ./scripts/start-scan-stack.sh status
 #   ./scripts/start-scan-stack.sh logs [server|go|java|scan-orch|package]
 #

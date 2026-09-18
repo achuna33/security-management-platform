@@ -2,16 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
-  Card,
-  Col,
   Progress,
-  Row,
   Select,
   Space,
   Spin,
-  Statistic,
   Table,
-  Tag,
   Typography,
 } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
@@ -64,16 +59,6 @@ const statusLabelMap: Record<string, string> = {
   timeout: '超时',
 };
 
-const statusColorMap: Record<string, string> = {
-  pending: 'default',
-  running: 'processing',
-  success: 'success',
-  completed: 'success',
-  failed: 'error',
-  cancelled: 'warning',
-  timeout: 'volcano',
-};
-
 const toDisplayStatus = (status: string) => {
   if (!status) return '未知';
   return statusLabelMap[status] || status;
@@ -84,7 +69,9 @@ const normalizeStatus = (status: string) => {
   return status;
 };
 
-const TaskMonitor: React.FC = () => {
+type Props = { embedded?: boolean };
+
+const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [metrics, setMetrics] = useState<TaskMetrics | null>(null);
@@ -131,24 +118,86 @@ const TaskMonitor: React.FC = () => {
   const fallbackFailed = tasks.filter((task) => normalizeStatus(task.status) === 'failed').length;
   const fallbackTimeout = tasks.filter((task) => normalizeStatus(task.status) === 'timeout').length;
 
+  const kpis = [
+    {
+      key: 'running',
+      label: '执行中',
+      value: metrics?.runningCount ?? fallbackRunning,
+      color: tokens.color.primary,
+    },
+    {
+      key: 'pending',
+      label: '排队中',
+      value: metrics?.pendingCount ?? fallbackPending,
+      color: tokens.color.text.primary,
+    },
+    {
+      key: 'failed',
+      label: '失败 / 超时',
+      value: (metrics?.failedCount ?? fallbackFailed) + (metrics?.timeoutCount ?? fallbackTimeout),
+      color: tokens.color.status.error,
+    },
+    {
+      key: 'queue',
+      label: '队列深度',
+      value: metrics?.runtime?.queueDepth ?? 0,
+      color: tokens.color.text.primary,
+    },
+  ];
+
   const { Title, Text } = Typography;
 
+  const statusPill = (status: string) => {
+    const normalized = normalizeStatus(status);
+    const tone =
+      normalized === 'running'
+        ? tokens.color.status.info
+        : normalized === 'failed' || normalized === 'timeout'
+          ? tokens.color.status.error
+          : normalized === 'success'
+            ? tokens.color.status.success
+            : normalized === 'cancelled'
+              ? tokens.color.status.warning
+              : tokens.color.text.tertiary;
+    return (
+      <span className="risk-pill" style={{ borderColor: `${tone}55`, color: tone }}>
+        <span className="risk-pill__dot" style={{ background: tone }} />
+        {toDisplayStatus(status)}
+      </span>
+    );
+  };
+
   return (
-    <div style={{ padding: 0 }}>
-      <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>任务监控</Title>
-        <Space>
+    <div style={{ padding: embedded ? 0 : 0 }}>
+      {!embedded && (
+        <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
+          <Title level={3} style={{ margin: 0 }}>任务监控</Title>
+        </Space>
+      )}
+
+      <div className="ops-toolbar">
+        <div className="ops-kpi-strip">
+          {kpis.map((kpi) => (
+            <div key={kpi.key} className="ops-kpi">
+              <div className="ops-kpi__label">{kpi.label}</div>
+              <div className="ops-kpi__value data-mono" style={{ color: kpi.color }}>
+                {kpi.value}
+              </div>
+            </div>
+          ))}
+        </div>
+        <Space size={8}>
           <Select
             value={statusFilter}
             onChange={setStatusFilter}
-            style={{ width: 180 }}
+            style={{ width: 148 }}
             options={statusOptions}
           />
           <Button icon={<ReloadOutlined />} onClick={() => loadData(true)}>
             刷新
           </Button>
         </Space>
-      </Space>
+      </div>
 
       {errorText && (
         <Alert
@@ -156,123 +205,102 @@ const TaskMonitor: React.FC = () => {
           showIcon
           message="部分监控数据加载失败"
           description={errorText}
-          style={{ marginBottom: 16 }}
+          style={{ marginBottom: 14 }}
         />
       )}
 
-      <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col span={6}>
-          <Card>
-            <Statistic title="执行中任务" value={metrics?.runningCount ?? fallbackRunning} valueStyle={{ color: tokens.color.primary }} />
-          </Card>
-        </Col>
-        <Col span={6}>
-          <Card>
-            <Statistic title="排队中任务" value={metrics?.pendingCount ?? fallbackPending} />
-          </Card>
-        </Col>
-        <Col span={6}>
-          <Card>
-            <Statistic title="失败/超时任务" value={(metrics?.failedCount ?? fallbackFailed) + (metrics?.timeoutCount ?? fallbackTimeout)} valueStyle={{ color: tokens.color.status.error }} />
-          </Card>
-        </Col>
-        <Col span={6}>
-          <Card>
-            <Statistic title="当前队列深度" value={metrics?.runtime?.queueDepth ?? 0} />
-          </Card>
-        </Col>
-      </Row>
-
-      <Card>
-        {loading ? (
-          <div style={{ minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Spin size="large" />
-          </div>
-        ) : (
-          <Table<TaskItem>
-            rowKey="id"
-            dataSource={filteredTasks}
-            pagination={{ pageSize: 10 }}
-            locale={{ emptyText: '暂无任务数据' }}
-            columns={[
-              {
-                title: '任务名称',
-                dataIndex: 'name',
-                key: 'name',
-                render: (value: string, record) => (
-                  <Space direction="vertical" size={0}>
-                    <Text strong>{value}</Text>
-                    <Text type="secondary">项目：{record.projectName || '-'}</Text>
-                  </Space>
-                ),
+      {loading ? (
+        <div style={{ minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Spin size="large" />
+        </div>
+      ) : (
+        <Table<TaskItem>
+          rowKey="id"
+          size="middle"
+          dataSource={filteredTasks}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
+          locale={{ emptyText: '暂无任务。发起扫描后会显示在这里。' }}
+          columns={[
+            {
+              title: '任务',
+              dataIndex: 'name',
+              key: 'name',
+              render: (value: string, record) => (
+                <div>
+                  <div style={{ fontWeight: 600, color: tokens.color.text.primary }}>{value}</div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {record.projectName || '未关联项目'}
+                  </Text>
+                </div>
+              ),
+            },
+            {
+              title: '状态',
+              dataIndex: 'status',
+              key: 'status',
+              width: 118,
+              render: (status: string) => statusPill(status),
+            },
+            {
+              title: '进度',
+              key: 'progress',
+              width: 160,
+              render: (_, record) => {
+                const progress = record.progressPercent || 0;
+                return (
+                  <Progress
+                    percent={progress}
+                    size="small"
+                    status={normalizeStatus(record.status) === 'failed' ? 'exception' : undefined}
+                  />
+                );
               },
-              {
-                title: '状态',
-                dataIndex: 'status',
-                key: 'status',
-                width: 120,
-                render: (status: string) => (
-                  <Tag color={statusColorMap[status] || 'default'}>
-                    {toDisplayStatus(status)}
-                  </Tag>
-                ),
-              },
-              {
-                title: '进度',
-                key: 'progress',
-                width: 180,
-                render: (_, record) => {
-                  const progress = record.progressPercent || 0;
-                  return (
-                    <Progress
-                      percent={progress}
-                      size="small"
-                      status={normalizeStatus(record.status) === 'failed' ? 'exception' : undefined}
-                    />
-                  );
-                },
-              },
-              {
-                title: '阶段',
-                dataIndex: 'progressStage',
-                key: 'progressStage',
-                width: 140,
-                render: (stage?: string, record?: TaskItem) => formatStageForTaskList(stage, record?.engine) || '-',
-              },
-              {
-                title: '重试',
-                dataIndex: 'retryCount',
-                key: 'retryCount',
-                width: 80,
-                render: (retryCount?: number) => retryCount || 0,
-              },
-              {
-                title: '开始时间',
-                dataIndex: 'startTime',
-                key: 'startTime',
-                width: 170,
-                render: (value?: string | null) => (value ? new Date(value).toLocaleString() : '-'),
-              },
-              {
-                title: '结束时间',
-                dataIndex: 'endTime',
-                key: 'endTime',
-                width: 170,
-                render: (value?: string | null) => (value ? new Date(value).toLocaleString() : '-'),
-              },
-              {
-                title: '错误信息',
-                dataIndex: 'errorMessage',
-                key: 'errorMessage',
-                ellipsis: true,
-                render: (errorMessage?: string) => (
-                  <Text type={errorMessage ? 'danger' : undefined}>{errorMessage || '-'}</Text>
-                ),
-              },
-            ]}
-          />
-        )}
-      </Card>
+            },
+            {
+              title: '阶段',
+              dataIndex: 'progressStage',
+              key: 'progressStage',
+              width: 130,
+              render: (stage?: string, record?: TaskItem) => (
+                <span className="data-mono" style={{ fontSize: 12 }}>
+                  {formatStageForTaskList(stage, record?.engine) || '—'}
+                </span>
+              ),
+            },
+            {
+              title: '重试',
+              dataIndex: 'retryCount',
+              key: 'retryCount',
+              width: 64,
+              render: (retryCount?: number) => (
+                <span className="data-mono">{retryCount || 0}</span>
+              ),
+            },
+            {
+              title: '开始',
+              dataIndex: 'startTime',
+              key: 'startTime',
+              width: 158,
+              render: (value?: string | null) => (
+                <span className="data-mono" style={{ fontSize: 12 }}>
+                  {value ? new Date(value).toLocaleString() : '—'}
+                </span>
+              ),
+            },
+            {
+              title: '错误',
+              dataIndex: 'errorMessage',
+              key: 'errorMessage',
+              ellipsis: true,
+              render: (errorMessage?: string) => (
+                <Text type={errorMessage ? 'danger' : undefined} style={{ fontSize: 12 }}>
+                  {errorMessage || '—'}
+                </Text>
+              ),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 };

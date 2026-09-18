@@ -444,8 +444,12 @@ const RuleEditModal: React.FC<RuleEditModalProps> = ({
                     ? [
                         ...GO_RULE_TYPES,
                         ...vulnerabilityTypes
+                          .filter((type) => type.enabled !== false)
                           .filter((type) => !GO_RULE_TYPES.some((t) => t.value === type.typeName))
-                          .map((type) => ({ value: type.typeName, label: type.typeName })),
+                          .map((type) => ({
+                            value: type.typeName,
+                            label: type.typeDescription?.trim() || type.typeName,
+                          })),
                       ].map((type) => (
                         <Option key={type.value} value={type.value}>
                           {type.label}
@@ -457,9 +461,15 @@ const RuleEditModal: React.FC<RuleEditModalProps> = ({
                         </Option>
                       ))
                   )
-                : vulnerabilityTypes.map((type) => (
+                : vulnerabilityTypes
+                    .filter(
+                      (type) =>
+                        type.enabled !== false ||
+                        (rule != null && rule.ruleType === type.typeName)
+                    )
+                    .map((type) => (
                     <Option key={type.id} value={type.typeName}>
-                      {type.typeName}
+                      {type.typeDescription?.trim() || type.typeName}
                     </Option>
                   ))}
             </Select>

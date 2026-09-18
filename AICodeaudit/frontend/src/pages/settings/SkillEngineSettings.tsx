@@ -32,7 +32,6 @@ interface EngineConfigView {
   resolvedProviderId?: string | null;
   credentialsConfigured?: boolean;
   sharedKeysPresent?: boolean;
-  difySyncStatus?: string | null;
   batchModelOverrideHint?: string | null;
   skillModeLabel?: string;
   skillProtocol: string;
@@ -87,8 +86,8 @@ interface FormValues {
 }
 
 /**
- * 技能检测引擎设置：skillMode 双模式（DIFY=现状 Dify 工作流 / SKILL=独立技能引擎直连 Provider）。
- * 默认 DIFY，未配置时审计行为不变；SKILL 模式需 endpoint+model（apiKey 按需）。
+ * 技能检测引擎设置。Dify 模式已拆除：skillMode 恒为 SKILL（自建技能引擎直连 Provider），
+ * 配置字段保留但不再作为可切换项。
  */
 const SkillEngineSettings: React.FC = () => {
   const [form] = Form.useForm<FormValues>();
@@ -238,9 +237,8 @@ const SkillEngineSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        双执行模式：<b>DIFY</b> 经 Dify 工作流调用 LLM（默认，行为不变）；
-        <b>SKILL</b> 为独立技能检测引擎——后端直连 LLM Provider（OpenAI 兼容 / DashScope / Anthropic），
-        技能流（规则/脚本/多轮补码）完全在引擎内运行，不依赖 Dify。全局 DIFY 下可用灰度名单按项目切换。
+        当前仅 <b>SKILL</b> 直连模型提供商（自建 NativeAgent）。
+        后端直连 LLM Provider（OpenAI 兼容 / DashScope / Anthropic），技能流（规则/脚本/多轮补码）在引擎内运行。
       </Paragraph>
 
       {config ? (
@@ -277,11 +275,10 @@ const SkillEngineSettings: React.FC = () => {
               name="skillMode"
               label="执行模式（skillMode）"
               rules={[{ required: true }]}
-              extra="切换为 SKILL 后，命中项目的审计不再创建/同步 Dify 工作流，补码与多轮循环由引擎驱动"
+              extra="仅 SKILL 直连 Provider；补码与多轮循环由 NativeAgent 驱动"
             >
               <Radio.Group
                 options={[
-                  { value: 'DIFY', label: 'DIFY — Dify 工作流（现状）' },
                   { value: 'SKILL', label: 'SKILL — 独立技能引擎（直连 Provider）' },
                 ]}
               />
@@ -301,17 +298,6 @@ const SkillEngineSettings: React.FC = () => {
                     { value: 'DEDICATED', label: 'DEDICATED — 本页独立配置' },
                   ]}
                 />
-              </Form.Item>
-            </Col>
-          ) : null}
-          {skillMode === 'DIFY' ? (
-            <Col span={12}>
-              <Form.Item
-                name="skillGrayProjectIdsCsv"
-                label="SKILL 灰度项目 ID（逗号分隔）"
-                extra="全局 DIFY 下，名单内项目走独立技能引擎；留空关闭灰度"
-              >
-                <Input placeholder="如 3,7" allowClear />
               </Form.Item>
             </Col>
           ) : null}
@@ -373,7 +359,7 @@ const SkillEngineSettings: React.FC = () => {
               name="skillTemperature"
               label="温度（SKILL 采样参数）"
               initialValue={0.1}
-              extra="SHARED/DEDICATED 均生效；灰度 A/B 请与 Dify 审计节点（约 0.7）对齐"
+              extra="SHARED/DEDICATED 均生效；建议保持与 AI 模型配置一致（约 0.1~0.7）"
             >
               <InputNumber min={0} max={2} step={0.1} style={{ width: '100%' }} />
             </Form.Item>
@@ -428,10 +414,7 @@ const SkillEngineSettings: React.FC = () => {
         showIcon
         style={{ marginTop: 16 }}
         message={
-          'SKILL 模式阶段一覆盖命中缺陷审计主链路；交互聊天与 RAG 知识检索仍走 DIFY。SHARED 来源：Provider 凭据在「AI 模型配置」页保存时双写本地共享键（API Key AES-GCM 加密），审计页本次所选模型优先于共享默认模型（同 Provider/端点）。'
-          + (config?.difySyncStatus === 'DIFY_SYNC_FAILED'
-            ? ' 注意：Dify 远程同步最近一次失败（本地配置与 SKILL 直连不受影响，可到 AI 模型配置页重试同步）。'
-            : '')
+          'SKILL 覆盖命中缺陷审计、聊天与报告。RAG 知识检索本期暂停。SHARED 来源：Provider 凭据在「AI 模型配置」页保存（API Key AES-GCM 加密），审计页本次所选模型优先于共享默认模型（同 Provider/端点）。'
         }
       />
     </Card>

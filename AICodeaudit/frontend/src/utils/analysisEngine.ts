@@ -1,29 +1,42 @@
 export const ENGINE_INTERNAL = '内置引擎';
 export const ENGINE_CODEQL = 'CodeQL';
+// 以下两个常量值是历史存量引擎名（旧任务行/设置里原样存储），仅作归一键使用；
+// 展示一律走 label（'Java 深度引擎' / 'Go AST 引擎'），与 capabilities 口径一致，不宣称"高精度"。
 export const ENGINE_JAVA_DEEP = 'Java高精度引擎';
 export const ENGINE_GO_DEEP = 'Go高精度引擎';
 export const ENGINE_PHP_SAST = 'PHP内置引擎';
+export const ENGINE_NODE_SAST = 'Node内置引擎';
+export const ENGINE_CSHARP_SAST = 'C#内置引擎';
 export const ENGINE_AI_MEM = 'AI技能引擎';
 
 export const LANGUAGE_JAVA_SOURCE = 'java源码';
 export const LANGUAGE_JAVA_BYTECODE = 'java字节码';
 export const LANGUAGE_GO = 'go';
 export const LANGUAGE_PHP = 'php';
+export const LANGUAGE_JAVASCRIPT = 'javascript';
+export const LANGUAGE_CSHARP = 'csharp';
 
 export const ENGINE_OPTIONS = [
   { value: ENGINE_INTERNAL, label: '默认引擎' },
   { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
-  { value: ENGINE_CODEQL, label: 'CodeQL' },
-  { value: ENGINE_JAVA_DEEP, label: 'Java 高精度引擎' },
-  { value: ENGINE_GO_DEEP, label: 'Go 高精度引擎' },
+  { value: ENGINE_CODEQL, label: 'CodeQL（实验性）' },
+  { value: ENGINE_JAVA_DEEP, label: 'Java 深度引擎' },
+  { value: ENGINE_GO_DEEP, label: 'Go AST 引擎' },
   { value: ENGINE_PHP_SAST, label: 'PHP 内置引擎' },
+  { value: ENGINE_NODE_SAST, label: 'Node 内置引擎' },
+  { value: ENGINE_CSHARP_SAST, label: 'C# 内置引擎' },
 ];
 
 export const normalizeAnalysisEngine = (engine?: string | null): string => {
   const value = (engine || '').trim().toUpperCase().replace(/-/g, '_');
   if (!value || value === 'BUILTIN' || value === '内置引擎') return 'INTERNAL';
-  if (value === 'JAVA高精度引擎' || value === 'JAVA 高精度引擎' || value === '高精度引擎') {
+  if (value === 'JAVA高精度引擎' || value === 'JAVA 高精度引擎' || value === '高精度引擎'
+    || value === 'JAVA 深度引擎' || value === 'JAVA深度引擎') {
     return 'JAVA_DEEP';
+  }
+  if (value === 'GO_DEEP' || value === 'GO高精度引擎' || value === 'GO 高精度引擎'
+    || value === 'GO AST 引擎' || value === 'GO AST引擎' || value === 'GOAST引擎') {
+    return 'GO_DEEP';
   }
   if (value === 'AI技能引擎' || value === 'AI 技能引擎' || value === 'AI审计引擎' || value === 'AI 审计引擎') {
     return 'AI_MEM';
@@ -32,21 +45,32 @@ export const normalizeAnalysisEngine = (engine?: string | null): string => {
     || value === 'PHP商业级引擎' || value === 'PHP 商业级引擎') {
     return 'PHP_SAST';
   }
+  if (value === 'NODE_SAST' || value === 'JS_SAST' || value === 'NODE内置引擎'
+    || value === 'NODE 内置引擎') {
+    return 'NODE_SAST';
+  }
+  if (value === 'CSHARP_SAST' || value === 'C#内置引擎' || value === 'C# 内置引擎') {
+    return 'CSHARP_SAST';
+  }
   return value;
 };
 
 export const analysisEngineLabel = (engine?: string | null): string => {
   switch (normalizeAnalysisEngine(engine)) {
     case 'JAVA_DEEP':
-      return 'Java 高精度引擎';
+      return 'Java 深度引擎';
     case 'GO_DEEP':
-      return 'Go 高精度引擎';
+      return 'Go AST 引擎';
     case 'PHP_SAST':
       return 'PHP 内置引擎';
+    case 'NODE_SAST':
+      return 'Node 内置引擎';
+    case 'CSHARP_SAST':
+      return 'C# 内置引擎';
     case 'AI_MEM':
       return 'AI 技能引擎';
     case 'CODEQL':
-      return 'CodeQL 引擎';
+      return 'CodeQL 引擎（实验性）';
     case 'EXTERNAL_SARIF':
       return '外部 SARIF 引擎';
     case 'HYBRID':
@@ -74,13 +98,16 @@ export const normalizeEngineLabel = (engine?: string | null): string => {
     || lower === 'java-deep'
     || raw === ENGINE_JAVA_DEEP
     || raw === 'Java 高精度引擎'
+    || raw === 'Java 深度引擎'
     || raw === '高精度引擎') {
     return ENGINE_JAVA_DEEP;
   }
   if (lower === 'go_deep'
     || lower === 'go-deep'
     || raw === ENGINE_GO_DEEP
-    || raw === 'Go 高精度引擎') {
+    || raw === 'Go 高精度引擎'
+    || raw === 'Go AST 引擎'
+    || raw === 'Go AST启发式引擎') {
     return ENGINE_GO_DEEP;
   }
   if (lower === 'php_sast'
@@ -90,6 +117,20 @@ export const normalizeEngineLabel = (engine?: string | null): string => {
     || raw === 'PHP 内置引擎'
     || raw === 'PHP 商业级引擎') {
     return ENGINE_PHP_SAST;
+  }
+  if (lower === 'node_sast'
+    || lower === 'node-sast'
+    || lower === 'js-sast'
+    || lower === 'js_sast'
+    || raw === ENGINE_NODE_SAST
+    || raw === 'Node 内置引擎') {
+    return ENGINE_NODE_SAST;
+  }
+  if (lower === 'csharp_sast'
+    || lower === 'csharp-sast'
+    || raw === ENGINE_CSHARP_SAST
+    || raw === 'C# 内置引擎') {
+    return ENGINE_CSHARP_SAST;
   }
   if (lower === 'ai_mem'
     || lower === 'ai-mem'
@@ -113,6 +154,15 @@ export const normalizeLanguage = (language?: string | null): string => {
   if (lower === 'php' || raw === 'php语言' || raw === 'php源码') {
     return LANGUAGE_PHP;
   }
+  if (lower === 'javascript' || lower === 'js' || lower === 'nodejs' || lower === 'node.js'
+    || lower === 'node' || lower === 'typescript' || lower === 'ts'
+    || raw === 'js语言' || raw === 'javascript语言' || raw === 'typescript语言') {
+    return LANGUAGE_JAVASCRIPT;
+  }
+  if (lower === 'csharp' || lower === 'cs' || lower === 'c#' || lower === '.net'
+    || lower === 'dotnet' || raw === 'csharp语言' || raw === 'c#语言') {
+    return LANGUAGE_CSHARP;
+  }
   return lower;
 };
 
@@ -122,6 +172,12 @@ export const getDefaultEngineForLanguage = (language?: string | null): string =>
   }
   if (normalizeLanguage(language) === LANGUAGE_PHP) {
     return ENGINE_PHP_SAST;
+  }
+  if (normalizeLanguage(language) === LANGUAGE_JAVASCRIPT) {
+    return ENGINE_NODE_SAST;
+  }
+  if (normalizeLanguage(language) === LANGUAGE_CSHARP) {
+    return ENGINE_CSHARP_SAST;
   }
   return ENGINE_INTERNAL;
 };
@@ -139,6 +195,12 @@ export const isEngineSupportedForLanguage = (engine: string, language?: string |
   if (lang === LANGUAGE_PHP) {
     return normalizedEngine === ENGINE_PHP_SAST;
   }
+  if (lang === LANGUAGE_JAVASCRIPT) {
+    return normalizedEngine === ENGINE_NODE_SAST;
+  }
+  if (lang === LANGUAGE_CSHARP) {
+    return normalizedEngine === ENGINE_CSHARP_SAST;
+  }
   if (!lang || lang === 'java' || lang === LANGUAGE_JAVA_SOURCE || lang === LANGUAGE_JAVA_BYTECODE) {
     return normalizedEngine === ENGINE_INTERNAL
       || normalizedEngine === ENGINE_CODEQL
@@ -150,9 +212,9 @@ export const isEngineSupportedForLanguage = (engine: string, language?: string |
 export const getEnginesByLanguage = (language?: string | null) => {
   if (normalizeLanguage(language) === LANGUAGE_GO) {
     return [
-      { value: ENGINE_GO_DEEP, label: 'Go 高精度引擎' },
+      { value: ENGINE_GO_DEEP, label: 'Go AST 引擎' },
       { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
-      { value: ENGINE_CODEQL, label: 'CodeQL' },
+      { value: ENGINE_CODEQL, label: 'CodeQL（实验性）' },
     ];
   }
   if (normalizeLanguage(language) === LANGUAGE_PHP) {
@@ -161,8 +223,23 @@ export const getEnginesByLanguage = (language?: string | null) => {
       { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
     ];
   }
+  if (normalizeLanguage(language) === LANGUAGE_JAVASCRIPT) {
+    return [
+      { value: ENGINE_NODE_SAST, label: 'Node 内置引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+    ];
+  }
+  if (normalizeLanguage(language) === LANGUAGE_CSHARP) {
+    return [
+      { value: ENGINE_CSHARP_SAST, label: 'C# 内置引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+    ];
+  }
   return ENGINE_OPTIONS.filter(
-    (item) => item.value !== ENGINE_GO_DEEP && item.value !== ENGINE_PHP_SAST,
+    (item) => item.value !== ENGINE_GO_DEEP
+      && item.value !== ENGINE_PHP_SAST
+      && item.value !== ENGINE_NODE_SAST
+      && item.value !== ENGINE_CSHARP_SAST,
   );
 };
 

@@ -77,7 +77,11 @@ const RuleTable: React.FC<RuleTableProps> = ({
       );
     }
     const known = vulnerabilityTypes.find((type) => type.typeName === raw);
-    return known ? <Tag color="blue">{known.typeName}</Tag> : <Tag>{raw}</Tag>;
+    return known ? (
+      <Tag color="blue">{known.typeDescription?.trim() || known.typeName}</Tag>
+    ) : (
+      <Tag>{raw}</Tag>
+    );
   };
 
   const renderSeverity = (severity?: string) => {

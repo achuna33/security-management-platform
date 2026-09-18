@@ -1,24 +1,25 @@
-# AI 代码审计系统 + Dify 一体化启动
+# AI 代码审计系统（核心栈；Dify 已拆除，LLM 走自建 Agent）
+#
+# 剖面（由 ./install.sh / ./start.sh 拼装，勿手拼漏文件）：
+#   core        本文件
+#   full / ai   本文件（不再叠加 Dify）
+#   standalone  docker-compose.standalone.yml（含漏洞运营）
+#   full-stack  本文件 + docker-compose.vuln-ops.yml
+# 可选 overlay（.env COMPOSE_OVERLAYS）：redis,php-deep,node-deep,csharp-deep,java-deep,codeql
 #
 # 用法：
-#   首次: ./install.sh           # 拉取 Dify、构建镜像、启动
-#   日常: ./start.sh             # 启动已安装环境
-#   状态: ./status.sh            # 查看运行与健康状态
-#   停止: ./stop.sh              # 停止容器（加 -v 删卷）
+#   首次: ./install.sh --profile core|full|standalone|full-stack
+#   日常: ./start.sh
+#   状态: ./status.sh
+#   停止: ./stop.sh（加 -v 删卷）
 #
 # 访问：
 #   - AICodeaudit : http://localhost:${APP_PORT:-8081}   管理员 admin（初始密码见 .env ADMIN_INITIAL_PASSWORD 或 backend 启动日志）
 #   - License     : http://localhost:${APP_PORT:-8081}/license  （首次须上传 .lic）
-#   - Dify        : http://localhost:80
+#   - 自建 Agent : 设置→AI 模型配置 中填写 OpenAI 兼容/DashScope/Anthropic 端点
 #
 # 说明：
 #   - MySQL 仅创建空库；表结构与 admin 用户由 backend 启动时初始化
-#   - DIFY_API_URL 写入 backend 环境变量，首次启动会同步到 env_variables 表
-#   - COMPOSE_PROFILES=postgresql,weaviate 见 .env.example
-
-include:
-  - path: ${DIFY_DOCKER_DIR}/docker-compose.yaml
-    env_file: ${DIFY_DOCKER_DIR}/.env
 
 services:
   mysql:
@@ -49,7 +50,7 @@ services:
     image: neo4j:5.26-community
     restart: unless-stopped
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-change_this_password}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-changeme}
       NEO4J_server_memory_heap_initial__size: 512m
       NEO4J_server_memory_heap_max__size: 1G
     volumes:
@@ -79,9 +80,9 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aicodeaudit}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aicodeaudit-minio-secret}
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    expose:
+      - "9000"
+      - "9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -114,6 +115,12 @@ services:
       JAVA_TOOL_OPTIONS: ${SECURITY_AGENT_REVIEWER_JAVA_OPTS:--XX:+UseSerialGC -XX:MaxRAMPercentage=60 -XX:MaxMetaspaceSize=192m -Xss512k}
     expose:
       - "18082"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/18082' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       resources:
         limits:
@@ -169,6 +176,9 @@ services:
       JAVA_ANALYSIS_WORKER_ADMIN_TOKEN: ${JAVA_DEEP_WORKER_TOKEN:-}
       JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS: ${JAVA_ANALYSIS_WORKER_MAX_CONCURRENT_RUNS:-2}
       JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY: ${JAVA_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
       # 默认 JAVA_DEEP_WORKER_ENABLED=false 时空跑；G1PeriodicGCInterval 让空闲期把堆归还 OS。
       # 保持 2g limit 不变——启用后要跑深度分析，压缩上限会造成功能回归。
       # 同上：exec 形式 ENTRYPOINT，须用 JAVA_TOOL_OPTIONS。
@@ -177,6 +187,12 @@ services:
       - "18083"
     volumes:
       - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/18083' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       resources:
         limits:
@@ -193,6 +209,9 @@ services:
       AI_AUDIT_WORKER_CORE_POOL_SIZE: ${AI_AUDIT_WORKER_CORE_POOL_SIZE:-1}
       AI_AUDIT_WORKER_MAX_POOL_SIZE: ${AI_AUDIT_WORKER_MAX_POOL_SIZE:-2}
       AI_AUDIT_WORKER_QUEUE_CAPACITY: ${AI_AUDIT_WORKER_QUEUE_CAPACITY:-16}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
       JAVA_TOOL_OPTIONS: ${AI_AUDIT_WORKER_JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70 -XX:G1PeriodicGCInterval=60000 -XX:MaxMetaspaceSize=128m}
     volumes:
       - uploads_data:/app/uploads:ro
@@ -221,10 +240,19 @@ services:
       GO_ANALYSIS_WORKER_QUEUE_CAPACITY: ${GO_ANALYSIS_WORKER_QUEUE_CAPACITY:-64}
       GO_ANALYSIS_WORKER_MAX_SOURCE_FILES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_FILES:-20000}
       GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES: ${GO_ANALYSIS_WORKER_MAX_SOURCE_BYTES:-268435456}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
     expose:
       - "18085"
     volumes:
       - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18085/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     deploy:
       resources:
         limits:
@@ -263,10 +291,6 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
       UPLOAD_FILE_PATH: /app/uploads/
       CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-docker}
-      # 同栈 Dify：经 nginx 服务访问（与后端默认 URL 格式一致）；仅 AICodeaudit 时改为你方 Dify 地址
-      DIFY_API_URL: ${DIFY_API_URL:-http://nginx/v1/chat-messages}
-      DIFY_EMAIL: ${DIFY_EMAIL:-}
-      DIFY_PASSWORD: ${DIFY_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET}
       SECURITY_AGENT_REVIEWER_ENABLED: "true"
       SECURITY_AGENT_REVIEWER_ENDPOINT: http://security-agent-reviewer:18082/api/security-agent/reviewer/review
@@ -294,6 +318,8 @@ services:
       LICENSE_ENFORCEMENT: "true"
       AICODEAUDIT_DEPLOYMENT_MODE: production
       LICENSE_BOOTSTRAP_SECRET: ${LICENSE_BOOTSTRAP_SECRET}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_REGISTRY_ENABLED: ${ENGINE_REGISTRY_ENABLED:-true}
     volumes:
       - uploads_data:/app/uploads
       - ./config:/app/config

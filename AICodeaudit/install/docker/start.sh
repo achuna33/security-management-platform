@@ -1,6 +1,5 @@
 #!/bin/sh
-# AICodeaudit + Dify 一键启动（macOS / Linux / POSIX sh）
-# 适用于已执行过 ./install.sh 的环境，不拉取 Dify、不修改 .env
+# AICodeaudit 一键启动（macOS / Linux / POSIX sh）；AI 审计为自建 Agent，不含 Dify
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +13,7 @@ usage() {
   cat <<'EOF'
 用法: ./start.sh 或 ./install/docker/start.sh [选项]
 
-  启动已安装的 AICodeaudit + Dify 容器（默认不重建镜像）。
+  启动已安装环境（剖面见 .env COMPOSE_MODE，默认不重建镜像）。
 
   --build      启动前重建 backend / frontend 镜像
   --no-wait    不等待服务就绪（适合后台快速拉起）
@@ -36,7 +35,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-. "$INSTALL_DIR/dify-official.sh"
 . "$INSTALL_DIR/compose-common.sh"
 
 main() {
@@ -51,17 +49,17 @@ main() {
 
   validate_compose_env
   ensure_jwt_secret
+  ensure_worker_tokens
   ensure_integration_sync_token
-  sync_vuln_ops_env_from_aicodeaudit
+  if has_vuln_ops; then
+    sync_vuln_ops_env_from_aicodeaudit
+  fi
   ensure_admin_initial_password
   ensure_license_bootstrap_secret
   ensure_images_when_no_build
 
   app_port="$(read_env_var APP_PORT || echo 8081)"
   check_port_available "$app_port" "AICodeaudit"
-  if ! is_standalone_mode; then
-    check_port_available 80 "Dify"
-  fi
 
   info "校验 Compose 配置 ..."
   compose config >/dev/null
@@ -75,12 +73,8 @@ main() {
   fi
 
   if [ "$NO_WAIT" -eq 0 ]; then
-    wait_dify=1
-    if is_standalone_mode; then
-      wait_dify=0
-    fi
     info "等待服务就绪..."
-    wait_for_services "$app_port" "$wait_dify"
+    wait_for_services "$app_port"
     ensure_vuln_ops_mysql_database
   else
     warn "已跳过就绪等待（--no-wait）"

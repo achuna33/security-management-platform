@@ -4,7 +4,7 @@
 # 用法:
 #   sh install/native/retry-install.sh              # 重试 .install-status 中标记为 fail 的项
 #   sh install/native/retry-install.sh runtime      # 仅重试运行环境
-#   sh install/native/retry-install.sh dify         # 仅 Dify 栈
+#   sh install/native/retry-install.sh mysql        # 仅 MySQL
 #   sh install/native/retry-install.sh mysql        # 仅 MySQL
 #   sh install/native/retry-install.sh neo4j        # 仅 Neo4j
 #   sh install/native/retry-install.sh db           # MySQL + Neo4j
@@ -30,10 +30,6 @@ retry_err() { printf '\033[1;31m[ERR ]\033[0m %s\n' "$*" >&2; }
 
 step_runtime() {
   AICODEAUDIT_WIZARD=1 sh "$INSTALL_DIR/install-runtime.sh"
-}
-
-step_dify() {
-  AICODEAUDIT_WIZARD=1 sh "$INSTALL_DIR/install-dify-baremetal.sh"
 }
 
 step_mysql() {
@@ -67,7 +63,10 @@ run_one_step() {
   _key="$1"
   case "$_key" in
     runtime) run_step_with_retry runtime "运行环境" step_runtime ;;
-    dify) run_step_with_retry dify "Dify 栈" step_dify ;;
+    dify)
+      info "Dify 栈已拆除，标记为 skip"
+      install_status_set dify skip
+      ;;
     mysql) run_step_with_retry mysql "MySQL" step_mysql ;;
     neo4j) run_step_with_retry neo4j "Neo4j" step_neo4j ;;
     db)
@@ -80,7 +79,7 @@ run_one_step() {
     check) run_step_with_retry check "环境检查" step_check ;;
     *)
       retry_err "未知组件: $_key"
-      retry_err "可选: runtime dify mysql neo4j db config start check all failed"
+      retry_err "可选: runtime mysql neo4j db config start check all failed"
       return 1
       ;;
   esac
@@ -92,7 +91,6 @@ usage() {
 
 组件:
   runtime   JDK / curl / git / nginx / Node
-  dify      PostgreSQL / Redis / Weaviate / Dify 源码
   mysql     MySQL 业务库
   neo4j     Neo4j 图数据库
   db        mysql + neo4j
@@ -125,7 +123,7 @@ fi
 
 if [ $# -eq 0 ] || [ "$TARGET" = "failed" ]; then
   _found=0
-  for _step in runtime dify db mysql neo4j config start check; do
+  for _step in runtime db mysql neo4j config start check dify; do
     if install_status_is_failed "$_step"; then
       _found=1
       info "重试: $_step"
@@ -143,7 +141,7 @@ if [ $# -eq 0 ] || [ "$TARGET" = "failed" ]; then
     exit 0
   fi
 elif [ "$TARGET" = "all" ]; then
-  for _step in runtime dify db config start check; do
+  for _step in runtime db config start check; do
     info "── $_step ──"
     run_one_step "$_step" || FAIL=1
     echo ""

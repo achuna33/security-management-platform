@@ -1,20 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
-  Card,
   Checkbox,
-  Col,
   Divider,
   Form,
   Input,
   message,
   Modal,
   Popconfirm,
-  Row,
   Select,
   Space,
   Spin,
-  Tag,
   Tooltip,
   Tree,
   Typography,
@@ -32,7 +28,6 @@ import {
 import { del, get, post, put } from '../utils/api';
 import { hasPermission } from '../utils/authz';
 import { usePageStyles } from '../hooks/usePageStyles';
-import { useBadgeStyles } from '../hooks/useBadgeStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
 const { Title, Text } = Typography;
@@ -55,21 +50,25 @@ const getErrorMessage = (error: unknown, fallback: string) =>
 const getGroup = (code: string) => {
   const prefix = code.split(':')[0] ?? 'other';
   const MAP: Record<string, string> = {
-    user: '用户管理',
-    role: '角色权限',
+    user: '用户',
+    role: '角色与授权',
     project: '项目管理',
     task: '审计任务',
     vuln: '漏洞管理',
     sast: 'SAST 规则',
-    system: '系统设置',
+    system: '平台设置',
     repo: '代码仓库',
   };
   return MAP[prefix] ?? '其他';
 };
 
-const RolePermissions: React.FC = () => {
+type RolePermissionsProps = {
+  /** 嵌入「用户与权限」统一页，不渲染独立页头 */
+  embedded?: boolean;
+};
+
+const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) => {
   const ps = usePageStyles();
-  const bs = useBadgeStyles();
   const tokens = useThemeTokens();
   const [roleForm] = Form.useForm<RoleFormValues>();
   const [roles, setRoles] = useState<RoleItem[]>([]);
@@ -287,10 +286,429 @@ const RolePermissions: React.FC = () => {
     }
   };
 
+  const roleBank = (
+    <div
+      className={embedded ? 'identity-role-bank identity-role-bank--flush' : 'identity-role-bank'}
+      style={{
+        border: embedded ? 'none' : `1px solid ${tokens.color.border.default}`,
+        borderRight: embedded ? `1px solid ${tokens.color.border.default}` : undefined,
+        borderRadius: embedded ? 0 : tokens.radius.lg,
+        background: tokens.color.bg.muted,
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: embedded ? 440 : 420,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          padding: '10px 12px',
+          borderBottom: `1px solid ${tokens.color.border.subtle}`,
+          background: tokens.color.bg.surface,
+        }}
+      >
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            letterSpacing: '0.08em',
+            color: tokens.color.text.tertiary,
+            fontFamily: 'var(--font-mono)',
+          }}
+        >
+          ROLES
+        </span>
+        {canAssign && (
+          <Button
+            type="primary"
+            size="small"
+            icon={<PlusOutlined />}
+            onClick={openCreateRole}
+            style={{ borderRadius: 6, height: 28 }}
+          >
+            新增
+          </Button>
+        )}
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
+        {roles.map((role) => {
+          const active = role.roleCode === selectedRole;
+          return (
+            <button
+              key={role.roleCode}
+              type="button"
+              onClick={() => setSelectedRole(role.roleCode)}
+              style={{
+                position: 'relative',
+                width: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 4,
+                padding: '10px 12px 10px 14px',
+                marginBottom: 2,
+                border: 'none',
+                borderRadius: tokens.radius.sm,
+                cursor: 'pointer',
+                textAlign: 'left',
+                background: active ? tokens.color.interactive.selectedBg : 'transparent',
+                transition: 'background 0.12s ease',
+              }}
+            >
+              <span
+                aria-hidden
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 8,
+                  bottom: 8,
+                  width: 2,
+                  borderRadius: 1,
+                  background: active ? tokens.color.primary : 'transparent',
+                }}
+              />
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                <span
+                  style={{
+                    flex: 1,
+                    fontSize: 13,
+                    fontWeight: active ? 600 : 500,
+                    color: active ? tokens.color.primary : tokens.color.text.primary,
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {role.roleName}
+                </span>
+                {(role.userCount ?? 0) > 0 && (
+                  <span
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 11,
+                      color: tokens.color.text.tertiary,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {role.userCount}
+                  </span>
+                )}
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 10,
+                    letterSpacing: '0.02em',
+                    color: tokens.color.text.tertiary,
+                  }}
+                >
+                  {role.roleCode}
+                </span>
+                {role.builtIn && (
+                  <span
+                    className="risk-pill"
+                    style={{
+                      color: tokens.color.primary,
+                      background: tokens.color.interactive.selectedBg,
+                      borderColor: tokens.color.interactive.selectedBorder,
+                      padding: '0 6px',
+                      fontSize: 10,
+                      lineHeight: '16px',
+                    }}
+                  >
+                    内置
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+        {roles.length === 0 && (
+          <div
+            className="scope-grid"
+            style={{
+              margin: 8,
+              padding: '36px 12px',
+              textAlign: 'center',
+              color: tokens.color.text.tertiary,
+              fontSize: 12,
+              borderRadius: tokens.radius.sm,
+            }}
+          >
+            暂无角色
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const authToolbar = (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        flexWrap: 'wrap',
+        marginBottom: 12,
+      }}
+    >
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 14, fontWeight: 600, color: tokens.color.text.primary, lineHeight: 1.3 }}>
+          {currentRole?.roleName ?? '选择角色'}
+        </div>
+        {currentRole && (
+          <div
+            style={{
+              marginTop: 2,
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11,
+              color: tokens.color.text.tertiary,
+            }}
+          >
+            {currentRole.roleCode}
+            <span style={{ margin: '0 6px', opacity: 0.4 }}>·</span>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{checkedMenus.length}</span> 菜单
+            <span style={{ margin: '0 6px', opacity: 0.4 }}>·</span>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{checkedPerms.length}</span> 权限
+          </div>
+        )}
+      </div>
+      <Space wrap size={6}>
+        <Tooltip title={!currentRole ? '请选择角色' : '修改角色名称'}>
+          <Button size="small" icon={<EditOutlined />} disabled={!canAssign || !currentRole} onClick={openEditRole}>
+            编辑
+          </Button>
+        </Tooltip>
+        <Tooltip
+          title={
+            currentRole?.builtIn
+              ? '内置角色不能删除'
+              : (currentRole?.userCount ?? 0) > 0
+                ? '该角色仍有用户使用'
+                : '删除当前自定义角色'
+          }
+        >
+          <Popconfirm
+            title="确定删除这个角色吗？"
+            description="删除后会同时移除该角色的菜单和操作授权。"
+            onConfirm={deleteCurrentRole}
+            okText="删除"
+            cancelText="取消"
+            disabled={!canDeleteCurrent}
+          >
+            <Button size="small" danger icon={<DeleteOutlined />} disabled={!canDeleteCurrent}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Tooltip>
+        <Tooltip
+          title={
+            isSuperAdmin
+              ? '超级管理员始终拥有全部权限'
+              : canAssign
+                ? currentRole?.builtIn
+                  ? `恢复 ${currentRole?.roleName ?? ''} 的默认授权`
+                  : '清空自定义角色授权'
+                : '无角色权限分配权限'
+          }
+        >
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            disabled={!canEditAuth}
+            loading={resetting}
+            onClick={resetDefaults}
+          >
+            {currentRole?.builtIn === false ? '清空' : '默认'}
+          </Button>
+        </Tooltip>
+      </Space>
+    </div>
+  );
+
+  const menuPanel = (
+    <div
+      style={{
+        border: `1px solid ${tokens.color.border.default}`,
+        borderRadius: tokens.radius.lg,
+        background: tokens.color.bg.surface,
+        overflow: 'hidden',
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '10px 14px',
+          borderBottom: `1px solid ${tokens.color.border.subtle}`,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AppstoreOutlined style={{ color: tokens.color.primary, fontSize: 13 }} />
+          <span style={{ fontWeight: 600, fontSize: 13, color: tokens.color.text.primary }}>菜单权限</span>
+        </div>
+        <Button
+          type="primary"
+          icon={<SaveOutlined />}
+          size="small"
+          disabled={!canEditAuth}
+          loading={savingMenu}
+          onClick={saveMenus}
+          style={{ borderRadius: 6 }}
+        >
+          保存
+        </Button>
+      </div>
+      <div style={{ padding: '10px 14px', minHeight: 280, maxHeight: 480, overflowY: 'auto', flex: 1 }}>
+        {treeData.length > 0 ? (
+          <Tree
+            checkable
+            disabled={!canEditAuth}
+            checkedKeys={checkedMenus}
+            treeData={treeData}
+            onCheck={(keys) => canEditAuth && setCheckedMenus(keys as string[])}
+            style={{ fontSize: 13 }}
+            defaultExpandAll
+          />
+        ) : (
+          <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '40px 0', fontSize: 13 }}>
+            暂无菜单数据
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const permPanel = (
+    <div
+      style={{
+        border: `1px solid ${tokens.color.border.default}`,
+        borderRadius: tokens.radius.lg,
+        background: tokens.color.bg.surface,
+        overflow: 'hidden',
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '10px 14px',
+          borderBottom: `1px solid ${tokens.color.border.subtle}`,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <SafetyOutlined style={{ color: tokens.color.status.success, fontSize: 13 }} />
+          <span style={{ fontWeight: 600, fontSize: 13, color: tokens.color.text.primary }}>操作权限</span>
+        </div>
+        <Button
+          type="primary"
+          icon={<SaveOutlined />}
+          size="small"
+          disabled={!canEditAuth}
+          loading={savingPerm}
+          onClick={savePerms}
+          style={{ borderRadius: 6 }}
+        >
+          保存
+        </Button>
+      </div>
+      <div style={{ padding: '10px 14px', minHeight: 280, maxHeight: 480, overflowY: 'auto', flex: 1 }}>
+        {Object.keys(permGroups).length > 0 ? (
+          Object.entries(permGroups).map(([group, items]) => (
+            <div key={group}>
+              <Divider
+                orientation="left"
+                orientationMargin={0}
+                style={{ fontSize: 11, color: tokens.color.text.tertiary, margin: '8px 0', letterSpacing: '0.04em' }}
+              >
+                {group}
+              </Divider>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                  gap: '4px 6px',
+                  marginBottom: 4,
+                }}
+              >
+                {items.map((perm) => {
+                  const checked = checkedPerms.includes(perm.permissionCode);
+                  return (
+                    <div
+                      key={perm.permissionCode}
+                      onClick={() => {
+                        if (!canEditAuth) return;
+                        setCheckedPerms((prev) =>
+                          checked
+                            ? prev.filter((c) => c !== perm.permissionCode)
+                            : [...prev, perm.permissionCode],
+                        );
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 6,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        cursor: canEditAuth ? 'pointer' : 'not-allowed',
+                        border: `1px solid ${checked ? tokens.color.interactive.selectedBorder : tokens.color.border.default}`,
+                        background: checked ? tokens.color.interactive.selectedBg : tokens.color.bg.muted,
+                        transition: 'border-color 0.12s, background 0.12s',
+                      }}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={!canEditAuth}
+                        style={{ pointerEvents: 'none', flexShrink: 0, marginTop: 2 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            fontWeight: checked ? 500 : 400,
+                            color: checked ? tokens.color.primary : tokens.color.text.secondary,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {perm.permissionName}
+                        </div>
+                        <div style={{ fontSize: 10, color: tokens.color.text.tertiary, fontFamily: 'var(--font-mono)' }}>
+                          {perm.permissionCode}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        ) : (
+          <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '40px 0', fontSize: 13 }}>
+            暂无权限数据
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div style={{ padding: 0 }}>
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+      {!embedded && (
+        <div style={{ marginBottom: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={ps.pageHeaderIcon}>
               <LockOutlined style={{ fontSize: 20, color: tokens.color.primary }} />
@@ -304,264 +722,60 @@ const RolePermissions: React.FC = () => {
               </Text>
             </div>
           </div>
-          {canAssign && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateRole}>
-              新增角色
-            </Button>
-          )}
         </div>
-      </div>
-
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <div style={bs.statChip}>
-          <span style={{ fontWeight: 600, color: tokens.color.primary }}>{roles.length}</span>
-          <span>角色数量</span>
-        </div>
-        <div style={bs.statChip}>
-          <span style={{ fontWeight: 600, color: tokens.color.primary }}>{checkedMenus.length}</span>
-          <span>已授菜单</span>
-        </div>
-        <div style={bs.statChipSuccess}>
-          <span style={{ fontWeight: 600, color: tokens.color.status.success }}>{checkedPerms.length}</span>
-          <span>已授权限</span>
-        </div>
-      </div>
-
-      <Card style={{ ...ps.card, marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 10 }}>
-          <div style={{ fontSize: 12, color: tokens.color.text.tertiary, fontWeight: 500 }}>当前角色</div>
-          <Space wrap size={8}>
-            <Tooltip title={!currentRole ? '请选择角色' : '修改角色名称'}>
-              <Button icon={<EditOutlined />} disabled={!canAssign || !currentRole} onClick={openEditRole}>
-                编辑
-              </Button>
-            </Tooltip>
-            <Tooltip
-              title={
-                currentRole?.builtIn
-                  ? '内置角色不能删除'
-                  : (currentRole?.userCount ?? 0) > 0
-                    ? '该角色仍有用户使用'
-                    : '删除当前自定义角色'
-              }
-            >
-              <Popconfirm
-                title="确定删除这个角色吗？"
-                description="删除后会同时移除该角色的菜单和操作授权。"
-                onConfirm={deleteCurrentRole}
-                okText="删除"
-                cancelText="取消"
-                disabled={!canDeleteCurrent}
-              >
-                <Button danger icon={<DeleteOutlined />} disabled={!canDeleteCurrent}>
-                  删除
-                </Button>
-              </Popconfirm>
-            </Tooltip>
-            <Tooltip
-              title={
-                isSuperAdmin
-                  ? '超级管理员始终拥有全部权限'
-                  : canAssign
-                    ? currentRole?.builtIn
-                      ? `恢复 ${currentRole?.roleName ?? ''} 的默认授权`
-                      : '清空自定义角色授权'
-                    : '无角色权限分配权限'
-              }
-            >
-              <Button
-                icon={<ReloadOutlined />}
-                disabled={!canEditAuth}
-                loading={resetting}
-                onClick={resetDefaults}
-              >
-                {currentRole?.builtIn === false ? '清空授权' : '恢复默认'}
-              </Button>
-            </Tooltip>
-          </Space>
-        </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          {roles.map((role) => {
-            const active = role.roleCode === selectedRole;
-            return (
-              <div
-                key={role.roleCode}
-                onClick={() => setSelectedRole(role.roleCode)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    setSelectedRole(role.roleCode);
-                  }
-                }}
-                role="button"
-                tabIndex={0}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '7px 12px',
-                  borderRadius: 8,
-                  cursor: 'pointer',
-                  border: active ? `1.5px solid ${tokens.color.primary}` : `1.5px solid ${tokens.color.border.subtle}`,
-                  background: active ? tokens.color.interactive.selectedBg : tokens.color.bg.surface,
-                  transition: 'border-color 0.15s, background 0.15s',
-                }}
-              >
-                <span style={{ fontWeight: active ? 600 : 400, fontSize: 13, color: active ? tokens.color.primary : tokens.color.text.primary }}>
-                  {role.roleName}
-                </span>
-                <span style={{ fontSize: 11, color: tokens.color.text.tertiary }}>{role.roleCode}</span>
-                {role.builtIn && <Tag color="blue" style={{ marginInlineEnd: 0 }}>内置</Tag>}
-                {(role.userCount ?? 0) > 0 && (
-                  <Tag style={{ marginInlineEnd: 0 }}>{role.userCount} 人</Tag>
-                )}
-              </div>
-            );
-          })}
-          {roles.length === 0 && (
-            <Text type="secondary" style={{ fontSize: 13 }}>暂无角色数据</Text>
-          )}
-        </div>
-      </Card>
+      )}
 
       <Spin spinning={baseLoading || authLoading}>
-        <Row gutter={16}>
-          <Col xs={24} lg={12} style={{ marginBottom: 16 }}>
-            <Card
-              style={ps.card}
-              styles={{ body: { padding: 0 } }}
-              title={
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <AppstoreOutlined style={{ color: tokens.color.primary }} />
-                  <span style={{ fontWeight: 600, fontSize: 14, color: tokens.color.text.primary }}>菜单权限</span>
-                </div>
-              }
-              extra={
-                <Button
-                  type="primary"
-                  icon={<SaveOutlined />}
-                  size="small"
-                  disabled={!canEditAuth}
-                  loading={savingMenu}
-                  onClick={saveMenus}
-                  style={{ borderRadius: 6 }}
-                >
-                  保存
-                </Button>
-              }
-            >
-              <div style={{ padding: '12px 16px', minHeight: 320, maxHeight: 520, overflowY: 'auto' }}>
-                {treeData.length > 0 ? (
-                  <Tree
-                    checkable
-                    disabled={!canEditAuth}
-                    checkedKeys={checkedMenus}
-                    treeData={treeData}
-                    onCheck={(keys) => canEditAuth && setCheckedMenus(keys as string[])}
-                    style={{ fontSize: 13 }}
-                    defaultExpandAll
-                  />
-                ) : (
-                  <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '40px 0', fontSize: 13 }}>
-                    暂无菜单数据
-                  </div>
-                )}
+        <div
+          className={embedded ? 'identity-role-layout identity-role-layout--flush' : 'identity-role-layout'}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(200px, 232px) minmax(0, 1fr)',
+            gap: embedded ? 0 : 14,
+            alignItems: 'stretch',
+          }}
+        >
+          {roleBank}
+          <div
+            style={{
+              minWidth: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              padding: embedded ? 16 : 0,
+            }}
+          >
+            {authToolbar}
+            {selectedRole ? (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+                  gap: 12,
+                  flex: 1,
+                }}
+              >
+                {menuPanel}
+                {permPanel}
               </div>
-            </Card>
-          </Col>
-
-          <Col xs={24} lg={12} style={{ marginBottom: 16 }}>
-            <Card
-              style={ps.card}
-              styles={{ body: { padding: 0 } }}
-              title={
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <SafetyOutlined style={{ color: tokens.color.status.success }} />
-                  <span style={{ fontWeight: 600, fontSize: 14, color: tokens.color.text.primary }}>操作权限</span>
-                </div>
-              }
-              extra={
-                <Button
-                  type="primary"
-                  icon={<SaveOutlined />}
-                  size="small"
-                  disabled={!canEditAuth}
-                  loading={savingPerm}
-                  onClick={savePerms}
-                  style={{ borderRadius: 6 }}
-                >
-                  保存
-                </Button>
-              }
-            >
-              <div style={{ padding: '12px 16px', minHeight: 320, maxHeight: 520, overflowY: 'auto' }}>
-                {Object.keys(permGroups).length > 0 ? (
-                  Object.entries(permGroups).map(([group, items]) => (
-                    <div key={group}>
-                      <Divider orientation="left" orientationMargin={0} style={{ fontSize: 12, color: tokens.color.text.tertiary, margin: '8px 0' }}>
-                        {group}
-                      </Divider>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '4px 8px', marginBottom: 4 }}>
-                        {items.map((perm) => {
-                          const checked = checkedPerms.includes(perm.permissionCode);
-                          return (
-                            <div
-                              key={perm.permissionCode}
-                              onClick={() => {
-                                if (!canEditAuth) return;
-                                setCheckedPerms((prev) =>
-                                  checked
-                                    ? prev.filter((c) => c !== perm.permissionCode)
-                                    : [...prev, perm.permissionCode],
-                                );
-                              }}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'flex-start',
-                                gap: 6,
-                                padding: '6px 8px',
-                                borderRadius: 6,
-                                cursor: canEditAuth ? 'pointer' : 'not-allowed',
-                                border: `1px solid ${checked ? tokens.color.interactive.selectedBorder : tokens.color.border.default}`,
-                                background: checked ? tokens.color.interactive.selectedBg : tokens.color.bg.muted,
-                                transition: 'border-color 0.15s, background 0.15s',
-                              }}
-                            >
-                              <Checkbox
-                                checked={checked}
-                                disabled={!canEditAuth}
-                                style={{ pointerEvents: 'none', flexShrink: 0, marginTop: 2 }}
-                              />
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{
-                                  fontSize: 12,
-                                  fontWeight: checked ? 500 : 400,
-                                  color: checked ? tokens.color.primary : tokens.color.text.secondary,
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                }}>
-                                  {perm.permissionName}
-                                </div>
-                                <div style={{ fontSize: 11, color: tokens.color.text.tertiary, fontFamily: 'monospace' }}>
-                                  {perm.permissionCode}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <div style={{ textAlign: 'center', color: tokens.color.text.tertiary, padding: '40px 0', fontSize: 13 }}>
-                    暂无权限数据
-                  </div>
-                )}
+            ) : (
+              <div
+                className="scope-grid"
+                style={{
+                  flex: 1,
+                  minHeight: 280,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: tokens.radius.sm,
+                  color: tokens.color.text.tertiary,
+                  fontSize: 13,
+                }}
+              >
+                从左侧选择角色以编辑授权
               </div>
-            </Card>
-          </Col>
-        </Row>
+            )}
+          </div>
+        </div>
       </Spin>
 
       <Modal

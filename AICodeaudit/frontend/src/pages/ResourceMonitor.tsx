@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Card, Col, Row, Spin, Statistic, Table, Tag, Typography } from 'antd';
+import { Alert, Spin, Table, Tag, Typography } from 'antd';
 import { get } from '../utils/api';
+import { useThemeTokens } from '../hooks/useThemeTokens';
 
 interface MetricsResponse {
   pendingCount?: number;
@@ -73,11 +74,14 @@ const batchStatusColor: Record<BatchScanJob['status'], string> = {
 };
 
 const formatTime = (value?: string) => {
-  if (!value) return '-';
+  if (!value) return '—';
   return value.replace('T', ' ').slice(0, 19);
 };
 
-const ResourceMonitor: React.FC = () => {
+type Props = { embedded?: boolean };
+
+const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
+  const tokens = useThemeTokens();
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
   const [batchJobs, setBatchJobs] = useState<BatchScanJob[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -98,7 +102,7 @@ const ResourceMonitor: React.FC = () => {
         }
       } catch (e) {
         if (mounted) {
-          setError(e instanceof Error ? e.message : '加载系统资源监控失败');
+          setError(e instanceof Error ? e.message : '加载服务资源数据失败');
         }
       } finally {
         if (mounted) {
@@ -129,11 +133,11 @@ const ResourceMonitor: React.FC = () => {
   const stageRows = useMemo<StageExecutorRow[]>(() => {
     const stageExecutors = metrics?.runtime?.stageExecutors || {};
     const stageNames = [
-      { key: 'call_graph', name: '调用图阶段' },
-      { key: 'sast_rule', name: 'SAST 规则阶段' },
-      { key: 'artifact_detector', name: '附加检测阶段' },
-      { key: 'component', name: '组件扫描阶段' },
-      { key: 'artifact_coordinator', name: '制品协调阶段' },
+      { key: 'call_graph', name: '调用图' },
+      { key: 'sast_rule', name: 'SAST 规则' },
+      { key: 'artifact_detector', name: '附加检测' },
+      { key: 'component', name: '组件扫描' },
+      { key: 'artifact_coordinator', name: '制品协调' },
     ];
     return stageNames.map((stage) => ({
       key: stage.key,
@@ -144,111 +148,183 @@ const ResourceMonitor: React.FC = () => {
     }));
   }, [metrics]);
 
+  const kpis = [
+    { key: 'active', label: '活跃执行', value: metrics?.runtime?.activeExecutions ?? 0 },
+    { key: 'concurrency', label: '并发上限', value: metrics?.runtime?.dynamicConcurrency ?? 0 },
+    { key: 'queue', label: '队列深度', value: metrics?.runtime?.queueDepth ?? 0 },
+    {
+      key: 'wait',
+      label: '均排队 (ms)',
+      value: metrics?.runtime?.avgQueueWaitMs ?? 0,
+    },
+    { key: 'running', label: '执行中', value: metrics?.runningCount ?? 0 },
+    {
+      key: 'bad',
+      label: '失败 / 超时',
+      value: (metrics?.failedCount ?? 0) + (metrics?.timeoutCount ?? 0),
+      danger: true,
+    },
+  ];
+
   const { Title } = Typography;
 
   return (
-    <div style={{ padding: 20 }}>
-      <Title level={3}>系统资源监控</Title>
+    <div>
+      {!embedded && <Title level={3}>服务资源</Title>}
+
       {error && (
         <Alert
           type="warning"
           showIcon
           message="监控数据加载异常"
           description={error}
-          style={{ marginBottom: 16 }}
+          style={{ marginBottom: 14 }}
         />
       )}
+
       {loading ? (
         <div style={{ minHeight: 160, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
           <Spin size="large" />
         </div>
       ) : (
         <>
-          <Row gutter={[16, 16]}>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="总任务数" value={metrics?.totalCount ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="活跃执行数" value={metrics?.runtime?.activeExecutions ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="动态并发上限" value={metrics?.runtime?.dynamicConcurrency ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="当前队列深度" value={metrics?.runtime?.queueDepth ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="平均排队时长(ms)" value={metrics?.runtime?.avgQueueWaitMs ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="执行中任务" value={metrics?.runningCount ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="排队中任务" value={metrics?.pendingCount ?? 0} /></Card></Col>
-            <Col xs={24} sm={12} lg={6}><Card><Statistic title="失败/超时任务" value={(metrics?.failedCount ?? 0) + (metrics?.timeoutCount ?? 0)} /></Card></Col>
-          </Row>
+          <div className="ops-kpi-strip" style={{ marginBottom: 16 }}>
+            {kpis.map((kpi) => (
+              <div key={kpi.key} className="ops-kpi">
+                <div className="ops-kpi__label">{kpi.label}</div>
+                <div
+                  className="ops-kpi__value data-mono"
+                  style={{
+                    color: kpi.danger ? tokens.color.status.error : tokens.color.text.primary,
+                  }}
+                >
+                  {kpi.value}
+                </div>
+              </div>
+            ))}
+          </div>
 
-          <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
-            <Col xs={24} lg={10}>
-              <Card title="扫描队列详情">
-                <Table<QueueRow>
-                  rowKey="key"
-                  size="small"
-                  pagination={false}
-                  dataSource={queueRows}
-                  columns={[
-                    { title: '队列', dataIndex: 'name', key: 'name' },
-                    { title: '深度', dataIndex: 'queueDepth', key: 'queueDepth', width: 100 },
-                  ]}
-                />
-              </Card>
-            </Col>
-            <Col xs={24} lg={14}>
-              <Card title="阶段线程池">
-                <Table<StageExecutorRow>
-                  rowKey="key"
-                  size="small"
-                  pagination={false}
-                  dataSource={stageRows}
-                  columns={[
-                    { title: '阶段', dataIndex: 'name', key: 'name' },
-                    { title: '线程数', dataIndex: 'poolSize', key: 'poolSize', width: 90 },
-                    { title: '活跃', dataIndex: 'activeCount', key: 'activeCount', width: 90 },
-                    { title: '队列', dataIndex: 'queueSize', key: 'queueSize', width: 90 },
-                  ]}
-                />
-              </Card>
-            </Col>
-          </Row>
+          <div className="ops-split">
+            <section className="ops-section">
+              <h3 className="ops-section__title">扫描队列</h3>
+              <Table<QueueRow>
+                rowKey="key"
+                size="small"
+                pagination={false}
+                dataSource={queueRows}
+                columns={[
+                  { title: '队列', dataIndex: 'name', key: 'name' },
+                  {
+                    title: '深度',
+                    dataIndex: 'queueDepth',
+                    key: 'queueDepth',
+                    width: 88,
+                    render: (v: number) => <span className="data-mono">{v}</span>,
+                  },
+                ]}
+              />
+            </section>
+            <section className="ops-section">
+              <h3 className="ops-section__title">阶段线程池</h3>
+              <Table<StageExecutorRow>
+                rowKey="key"
+                size="small"
+                pagination={false}
+                dataSource={stageRows}
+                columns={[
+                  { title: '阶段', dataIndex: 'name', key: 'name' },
+                  {
+                    title: '线程',
+                    dataIndex: 'poolSize',
+                    key: 'poolSize',
+                    width: 72,
+                    render: (v: number) => <span className="data-mono">{v}</span>,
+                  },
+                  {
+                    title: '活跃',
+                    dataIndex: 'activeCount',
+                    key: 'activeCount',
+                    width: 72,
+                    render: (v: number) => <span className="data-mono">{v}</span>,
+                  },
+                  {
+                    title: '队列',
+                    dataIndex: 'queueSize',
+                    key: 'queueSize',
+                    width: 72,
+                    render: (v: number) => <span className="data-mono">{v}</span>,
+                  },
+                ]}
+              />
+            </section>
+          </div>
 
-          <Card title="最近批量扫描作业" style={{ marginTop: 16 }}>
+          <section className="ops-section" style={{ marginTop: 16 }}>
+            <h3 className="ops-section__title">最近批量扫描</h3>
             <Table<BatchScanJob>
               rowKey="jobId"
               size="small"
-              pagination={{ pageSize: 6 }}
+              pagination={{ pageSize: 6, showSizeChanger: false }}
               dataSource={batchJobs}
               locale={{ emptyText: '暂无批量扫描作业' }}
               columns={[
-                { title: '作业 ID', dataIndex: 'jobId', key: 'jobId', width: 90 },
+                {
+                  title: 'ID',
+                  dataIndex: 'jobId',
+                  key: 'jobId',
+                  width: 72,
+                  render: (v: number) => <span className="data-mono">{v}</span>,
+                },
                 {
                   title: '状态',
                   dataIndex: 'status',
                   key: 'status',
-                  width: 110,
+                  width: 100,
                   render: (status: BatchScanJob['status']) => (
                     <Tag color={batchStatusColor[status] || 'default'}>
                       {batchStatusText[status] || status}
                     </Tag>
                   ),
                 },
-                { title: '总数', dataIndex: 'total', key: 'total', width: 80 },
-                { title: '入队', dataIndex: 'queued', key: 'queued', width: 80 },
-                { title: '复用', dataIndex: 'replayed', key: 'replayed', width: 80 },
-                { title: '跳过', dataIndex: 'skipped', key: 'skipped', width: 80 },
-                { title: '失败', dataIndex: 'failed', key: 'failed', width: 80 },
                 {
-                  title: '当前信息',
-                  key: 'message',
-                  ellipsis: true,
-                  render: (_: unknown, row) => row.currentMessage || row.errorMessage || '-',
+                  title: '总数',
+                  dataIndex: 'total',
+                  key: 'total',
+                  width: 64,
+                  render: (v: number) => <span className="data-mono">{v}</span>,
                 },
                 {
-                  title: '更新时间',
+                  title: '入队',
+                  dataIndex: 'queued',
+                  key: 'queued',
+                  width: 64,
+                  render: (v: number) => <span className="data-mono">{v}</span>,
+                },
+                {
+                  title: '失败',
+                  dataIndex: 'failed',
+                  key: 'failed',
+                  width: 64,
+                  render: (v: number) => <span className="data-mono">{v}</span>,
+                },
+                {
+                  title: '信息',
+                  key: 'message',
+                  ellipsis: true,
+                  render: (_: unknown, row) => row.currentMessage || row.errorMessage || '—',
+                },
+                {
+                  title: '更新',
                   dataIndex: 'updatedAt',
                   key: 'updatedAt',
-                  width: 170,
-                  render: formatTime,
+                  width: 158,
+                  render: (v?: string) => (
+                    <span className="data-mono" style={{ fontSize: 12 }}>{formatTime(v)}</span>
+                  ),
                 },
               ]}
             />
-          </Card>
+          </section>
         </>
       )}
     </div>

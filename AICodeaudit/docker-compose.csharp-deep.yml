@@ -1,0 +1,41 @@
+# CSHARP_SAST worker 服务叠加层
+#
+# 用法：
+#   docker compose -f docker-compose.yml -f docker-compose.csharp-deep.yml up -d
+# 或 .env：COMPOSE_OVERLAYS=csharp-deep
+#
+# 行为：analysis.csharp.worker.http-enabled=true，base-url=http://csharp-analysis-worker:18088
+# 端口 18088，勿与 node-analysis-worker(:18089) 冲突。
+
+services:
+  csharp-analysis-worker:
+    build:
+      context: ./csharp-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18088"
+    environment:
+      ASPNETCORE_URLS: http://0.0.0.0:18088
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18088/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+
+  backend:
+    environment:
+      ANALYSIS_CSHARP_WORKER_HTTPENABLED: "true"
+      ANALYSIS_CSHARP_WORKER_HTTPBASEURL: http://csharp-analysis-worker:18088
+      ANALYSIS_CSHARP_WORKER_ENABLED: "true"

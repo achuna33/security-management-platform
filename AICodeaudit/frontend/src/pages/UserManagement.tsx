@@ -72,9 +72,16 @@ const FAILURE_REASON_LABEL: Record<string, string> = {
   UNKNOWN: '未知',
 };
 
-const UserManagement: React.FC = () => {
+type UserManagementProps = {
+  /** 嵌入「用户与权限」统一页，不渲染独立页头与 Tab */
+  embedded?: boolean;
+  /** embedded 模式下展示的面板 */
+  view?: 'users' | 'login-logs';
+};
+
+const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view = 'users' }) => {
   const tokens = useThemeTokens();
-  const [activeTab, setActiveTab] = useState<string>('users');
+  const [activeTab, setActiveTab] = useState<string>(view);
   const [users, setUsers] = useState<User[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);

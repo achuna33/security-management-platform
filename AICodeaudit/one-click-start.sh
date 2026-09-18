@@ -18,10 +18,8 @@ usage() {
 
   --install-only   只安装不启动
   --start-only     只启动（假定已安装）
-  --standalone     Docker 版：仅 AICodeaudit（不启 Dify）
+  --standalone     Docker 版：代码审计 + 漏洞运营剖面
   -h, --help       显示帮助
-
-离线 Dify：若存在 third-party/dify-offline-*.tar.gz，安装时优先使用，无需访问 GitHub。
 EOF
 }
 
@@ -49,24 +47,6 @@ is_native_edition() {
 
 docker_needs_install() {
   [ ! -f "$ROOT/.env" ] && return 0
-  # 非 standalone 时需要 Dify 目录
-  if [ "$STANDALONE" -eq 0 ]; then
-    dify_dir=""
-    if [ -f "$ROOT/.env" ]; then
-      dify_dir="$(grep -E '^[[:space:]]*DIFY_DOCKER_DIR=' "$ROOT/.env" 2>/dev/null | tail -n1 \
-        | sed -E 's/^[[:space:]]*DIFY_DOCKER_DIR=//' | tr -d '\r' | sed -E 's/^["'\'']|["'\'']$//g')"
-    fi
-    if [ -z "$dify_dir" ]; then
-      dify_dir="../dify/docker"
-    fi
-    case "$dify_dir" in
-      /*) ;;
-      *) dify_dir="$ROOT/$dify_dir" ;;
-    esac
-    if [ ! -f "$dify_dir/docker-compose.yaml" ] && [ ! -f "$dify_dir/docker-compose.yml" ]; then
-      return 0
-    fi
-  fi
   return 1
 }
 

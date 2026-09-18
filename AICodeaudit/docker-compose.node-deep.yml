@@ -1,0 +1,32 @@
+# NODE_SAST worker overlay. HTTP :18089 (not 18088 — csharp-analysis-worker).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.node-deep.yml up -d
+#
+services:
+  node-analysis-worker:
+    build:
+      context: ./node-analysis-worker
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "18089"
+    environment:
+      NODE_WORKER_TOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
+      ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
+      ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
+      ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}
+    volumes:
+      - uploads_data:/app/uploads:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+          cpus: '1'
+    command: ["node", "bin/node-analyze", "--serve", "--port", "18089"]
+
+  backend:
+    environment:
+      ANALYSIS_NODE_WORKER_HTTPENABLED: "true"
+      ANALYSIS_NODE_WORKER_HTTPBASEURL: http://node-analysis-worker:18089
+      NODE_ANALYSIS_WORKER_TOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
+      ANALYSIS_NODE_WORKER_FALLBACK_TO_COMPAT: "false"

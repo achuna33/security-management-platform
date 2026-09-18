@@ -308,7 +308,7 @@ const Projects: React.FC = () => {
               <Option value="java">Java</Option>
               <Option value="javascript">JavaScript</Option>
               <Option value="python">Python</Option>
-              <Option value="c#">C#</Option>
+              <Option value="csharp">C#</Option>
               <Option value="cpp">C++</Option>
               <Option value="go">Go</Option>
               <Option value="php">PHP</Option>

@@ -4,6 +4,9 @@ export function getNodeColor(label: string): string {
   const colorMap: { [key: string]: string } = {
     Method: '#7c3aed',
     Class: '#3b82f6',
+    PhpClass: '#2563eb',
+    PhpRoute: '#dc2626',
+    PhpFile: '#059669',
     Package: '#10b981',
     Project: '#f59e0b',
     CPGNode: '#ea580c',
@@ -49,6 +52,12 @@ function isNeo4jNode(value: any): boolean {
 function getRelationshipLabel(type: string): string {
   const labelMap: Record<string, string> = {
     CALLS: '调用',
+    CONTAINS: '包含',
+    DECLARED_IN: '声明于',
+    EXTENDS: '继承',
+    IMPLEMENTS: '实现',
+    USES_TRAIT: '使用 Trait',
+    ROUTES_TO: '路由到',
     extends: '继承',
     implements: '实现',
     uses: '使用',
@@ -95,15 +104,29 @@ function pushEdge(
   const edgeId = `edge-${relationship.id}-${sourceId}-${targetId}`;
   if (edgeIds.has(edgeId)) return;
   edgeIds.add(edgeId);
-  const relationshipLabel = getRelationshipLabel(relationship.type);
+  const props = relationship.properties || {};
+  const aggregated = props.aggregated === true;
+  const primary = props.primary === true;
+  const polymorphic = props.polymorphic === true;
+  // M-R2a：聚合 > 备选(primary=false|polymorphic) > 主边；旧图无 primary 时回退 polymorphic
+  const isAltOrOverflow = aggregated || props.primary === false || (!('primary' in props) && polymorphic);
+  const targetsCount = typeof props.targetsCount === 'number' ? props.targetsCount : undefined;
+  const relationshipLabel = aggregated && targetsCount != null
+    ? `多态 ${targetsCount}`
+    : getRelationshipLabel(relationship.type);
+  const accent = isAltOrOverflow ? '#f59e0b' : '#10b981';
   graphEdges.push({
     id: edgeId,
     source: sourceId,
     target: targetId,
     label: relationshipLabel,
-    style: { stroke: '#10b981', strokeWidth: 2, strokeDasharray: '' },
+    style: {
+      stroke: accent,
+      strokeWidth: isAltOrOverflow ? 2.5 : 2,
+      strokeDasharray: isAltOrOverflow ? '6 4' : '',
+    },
     labelBgStyle: {
-      fill: '#10b981',
+      fill: accent,
       color: '#fff',
       borderRadius: '4px',
       padding: '2px 8px',
@@ -119,6 +142,11 @@ function pushEdge(
       startNodeId: relationship.startNodeId,
       endNodeId: relationship.endNodeId,
       displayLabel: relationshipLabel,
+      polymorphic,
+      primary,
+      aggregated,
+      targetsCount,
+      targetsSample: props.targetsSample,
     },
     animated: false,
   });
@@ -175,6 +203,165 @@ export type BuildGraphResult = {
   nodes: Node[];
   edges: Edge[];
 };
+
+export type PhpGraphQueryMode =
+  | 'entry-chains'
+  | 'paths'
+  | 'neighborhood'
+  | 'semantic-neighborhood';
+
+type SyntheticNode = {
+  id: string;
+  labels: string[];
+  properties: Record<string, unknown>;
+};
+
+type SyntheticRelationship = {
+  id: string;
+  type: string;
+  startNodeId: string;
+  endNodeId: string;
+  properties: Record<string, unknown>;
+};
+
+function syntheticNode(
+  id: unknown,
+  label: string,
+  properties: Record<string, unknown> = {},
+): SyntheticNode | null {
+  if (id == null || String(id).trim() === '') return null;
+  const logicalId = String(id);
+  return {
+    id: logicalId,
+    labels: [label],
+    properties: {
+      logicalId,
+      id: logicalId,
+      ...properties,
+    },
+  };
+}
+
+function syntheticRelationship(
+  id: string,
+  type: string,
+  startNodeId: string,
+  endNodeId: string,
+  properties: Record<string, unknown> = {},
+): SyntheticRelationship {
+  return {
+    id,
+    type,
+    startNodeId,
+    endNodeId,
+    properties,
+  };
+}
+
+function pathToGraphRows(path: unknown, row: any, mode: PhpGraphQueryMode): any[] {
+  if (!Array.isArray(path) || path.length === 0) return [];
+  const nodes = path
+    .map((logicalId) => syntheticNode(logicalId, 'Method', { name: logicalId }))
+    .filter((node): node is SyntheticNode => node !== null);
+  const graphRows: any[] = [];
+
+  nodes.forEach((node, index) => {
+    if (index === 0) graphRows.push({ m: node });
+    if (index >= nodes.length - 1) return;
+    const next = nodes[index + 1];
+    graphRows.push({
+      m: node,
+      r: syntheticRelationship(
+        `${mode}:calls:${node.id}:${next.id}`,
+        'CALLS',
+        node.id,
+        next.id,
+        {
+          polymorphic: row?.polymorphic === true,
+          ...(row?.primary !== undefined ? { primary: row.primary === true } : {}),
+          ...(row?.aggregated !== undefined ? { aggregated: row.aggregated === true } : {}),
+          ...(typeof row?.targetsCount === 'number' ? { targetsCount: row.targetsCount } : {}),
+          ...(row?.targetsSample != null ? { targetsSample: row.targetsSample } : {}),
+        },
+      ),
+      n: next,
+    });
+  });
+
+  if (mode === 'entry-chains' && row?.routeUri) {
+    const routeId = [
+      'route',
+      row.routeFramework || 'php',
+      row.routeHttpMethod || '*',
+      row.routeUri,
+    ].join(':');
+    const route = syntheticNode(routeId, 'PhpRoute', {
+      name: row.routeUri,
+      uri: row.routeUri,
+      httpMethod: row.routeHttpMethod,
+      framework: row.routeFramework,
+    });
+    const first = nodes[0];
+    if (route && first) {
+      graphRows.push({
+        m: route,
+        r: syntheticRelationship(
+          `${mode}:route:${route.id}:${first.id}`,
+          'ROUTES_TO',
+          route.id,
+          first.id,
+          {},
+        ),
+        n: first,
+      });
+    }
+  }
+
+  return graphRows;
+}
+
+/**
+ * 将 PHP 结构化查询的标量路径结果转换为 Neo4jRelationGraphView 可消费的
+ * 原生节点/关系行。semantic-neighborhood 本身已返回原生 Neo4j 行。
+ */
+export function buildPhpGraphResults(
+  results: any[],
+  mode: PhpGraphQueryMode,
+): any[] {
+  if (mode === 'semantic-neighborhood') return results;
+  const graphRows: any[] = [];
+  results.forEach((row) => {
+    if (mode === 'paths' || mode === 'entry-chains') {
+      graphRows.push(...pathToGraphRows(row?.path, row, mode));
+      return;
+    }
+    const rootId = row?.rootLogicalId;
+    const neighborId = row?.logicalId;
+    const root = syntheticNode(rootId, 'Method', { name: row?.rootName || rootId });
+    const neighbor = syntheticNode(neighborId, 'Method', {
+      name: row?.name || neighborId,
+      file: row?.file,
+      className: row?.className,
+    });
+    if (!root) return;
+    if (!neighbor) {
+      graphRows.push({ m: root });
+      return;
+    }
+    graphRows.push({
+      m: root,
+      r: syntheticRelationship(
+        `${mode}:calls:${root.id}:${neighbor.id}`,
+        'CALLS',
+        root.id,
+        neighbor.id,
+        { polymorphic: row?.polymorphic === true },
+      ),
+      n: neighbor,
+    });
+  });
+  return graphRows;
+}
 
 /**将 /api/neo4j/execute-query 的 results 转为 ReactFlow 节点与边 */
 export function buildGraphFromNeo4jResults(results: any[]): BuildGraphResult {

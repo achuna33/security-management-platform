@@ -33,18 +33,15 @@ type ModelConfig = {
 type Props = {
   open: boolean;
   projectId: string | number | null;
-  /** 漏洞名称，用于标题提示 */
   defectName?: string | null;
   onCancel: () => void;
-  /** 模型已保存且工作流就绪后回调（可继续发起审计） */
   onReady: (config: { llmModelAudit: string; llmModelRag: string }) => void;
 };
 
 /**
- * 单漏洞审计前模型设置：始终可选择/更换代码审计模型；
- * 若项目尚无 Dify 工作流，确认时一并创建。
+ * 单漏洞审计前模型设置：直连自建 Agent。
  */
-const DifyWorkflowSetupModal: React.FC<Props> = ({
+const AgentModelSetupModal: React.FC<Props> = ({
   open,
   projectId,
   defectName,
@@ -71,7 +68,11 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
     try {
       const [ready, cfg, models] = await Promise.all([
         get<WorkflowReadiness>(
-          `/api/ai-audit/workflow/readiness?projectId=${encodeURIComponent(String(projectId))}`
+          `/api/ai-audit/agent/readiness?projectId=${encodeURIComponent(String(projectId))}`
+        ).catch(() =>
+          get<WorkflowReadiness>(
+            `/api/ai-audit/workflow/readiness?projectId=${encodeURIComponent(String(projectId))}`
+          )
         ),
         get<ModelConfig>('/api/ai-audit/model-config').catch(() => null),
         get<ModelOption[]>('/api/ai-audit/model-config/models?type=llm').catch(() => []),
@@ -139,8 +140,6 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
         embeddingProvider: modelConfig.embeddingProvider || '',
       });
 
-      // 无论工作流是否已就绪，都带模型参数调 ensure 强制同步：
-      // 否则项目已有工作流时换模型只保存配置，Dify 端仍是旧模型
       const ensureParams = new URLSearchParams({
         projectId: String(projectId),
         llmModelAudit: modelConfig.llmModelAudit.trim(),
@@ -155,22 +154,18 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
         ensureParams.set('llmModelRagProvider', modelConfig.llmModelRagProvider.trim());
       }
       const result = await post<WorkflowReadiness>(
-        `/api/ai-audit/workflow/ensure?${ensureParams.toString()}`,
+        `/api/ai-audit/agent/ensure?${ensureParams.toString()}`,
         {}
+      ).catch(() =>
+        post<WorkflowReadiness>(`/api/ai-audit/workflow/ensure?${ensureParams.toString()}`, {})
       );
       setReadiness(result);
       const ready = Boolean(result.success || result.ready);
       if (!ready) {
-        message.error(result.message || '创建/同步工作流失败');
+        message.error(result.message || '自建 Agent 未就绪');
         return;
       }
-      message.success(
-        result.created
-          ? '已保存模型并创建项目 Dify 工作流'
-          : readiness?.ready
-            ? '已保存模型并同步到项目 Dify 工作流'
-            : '模型已保存，工作流已就绪',
-      );
+      message.success('模型已保存，自建 Agent 已就绪');
 
       onReady({
         llmModelAudit: modelConfig.llmModelAudit.trim(),
@@ -215,10 +210,10 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
           <Alert
             type="warning"
             showIcon
-            message="项目尚未创建 Dify 审计工作流"
+            message="自建 Agent 尚未配置审计模型"
             description={
               readiness?.message ||
-              '将使用下方所选模型创建项目工作流，然后开始本条漏洞审计。'
+              '请选择代码审计模型。将直连模型提供商。'
             }
           />
         ) : (
@@ -238,10 +233,10 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
             showSearch
             allowClear
             style={{ width: '100%' }}
-            placeholder="选择 Dify 可用的 LLM 模型"
+            placeholder="选择已配置的 LLM 模型"
             loading={modelsLoading || loading}
             optionFilterProp="label"
-            notFoundContent={modelsLoading ? '加载中…' : '未获取到模型，请检查 Dify 连接'}
+            notFoundContent={modelsLoading ? '加载中…' : '未获取到模型，请到 设置→AI 模型配置 填写模型名'}
             options={llmOptions}
             value={modelConfig.llmModelAudit || undefined}
             onChange={(v) => {
@@ -254,36 +249,12 @@ const DifyWorkflowSetupModal: React.FC<Props> = ({
             }}
           />
           <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>
-            写入 DIFY_LLM_MODEL_AUDIT，审计请求通过 llm_model 输入传给 Dify
+            写入本地审计模型配置，请求级 llm_model 传给自建 Agent
           </Text>
-        </div>
-
-        <div>
-          <Text strong style={{ display: 'block', marginBottom: 8 }}>
-            RAG 生成模型（可选）
-          </Text>
-          <Select
-            showSearch
-            allowClear
-            style={{ width: '100%' }}
-            placeholder="可选，与审计模型独立"
-            loading={modelsLoading || loading}
-            optionFilterProp="label"
-            options={llmOptions}
-            value={modelConfig.llmModelRag || undefined}
-            onChange={(v) => {
-              const matched = llmOptions.find((item) => item.value === v);
-              setModelConfig((p) => ({
-                ...p,
-                llmModelRag: v ?? '',
-                llmModelRagProvider: matched?.provider || '',
-              }));
-            }}
-          />
         </div>
       </Space>
     </Modal>
   );
 };
 
-export default DifyWorkflowSetupModal;
+export default AgentModelSetupModal;

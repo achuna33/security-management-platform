@@ -351,7 +351,7 @@ const SystemProjects: React.FC = () => {
             fontSize: '0.875rem',
           }}
         >
-          返回系统管理
+          返回应用管理
         </Button>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

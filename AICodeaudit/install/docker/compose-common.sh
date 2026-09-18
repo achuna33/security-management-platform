@@ -1,5 +1,5 @@
 # install / start / stop / status 共享的 Docker Compose 辅助函数
-# 使用前需设置 ROOT_DIR，并 . dify-official.sh
+# 使用前需设置 ROOT_DIR（自 2026-09 起自包含，不再依赖 dify-official.sh）
 
 info()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
@@ -20,8 +20,44 @@ compose_cmd() {
   fi
 }
 
-read_env_var() { dify_read_env "$1"; }
-set_env_var() { dify_set_env "$1" "$2"; }
+trim_spaces() {
+  printf '%s' "$1" | tr -d ' \t\r\n'
+}
+
+read_env_var() {
+  key="$1"
+  file="${ROOT_DIR}/.env"
+  if [ ! -f "$file" ]; then
+    return 1
+  fi
+  grep -E "^[[:space:]]*${key}=" "$file" 2>/dev/null | tail -n1 \
+    | sed -E "s/^[[:space:]]*${key}=//" | tr -d '\r' \
+    | sed -E 's/[[:space:]]+#.*$//' \
+    | sed -E 's/^["'\'']|["'\'']$//g'
+}
+
+set_env_var() {
+  key="$1"
+  value="$2"
+  file="${ROOT_DIR}/.env"
+  tmp="$(mktemp)"
+  if [ -f "$file" ]; then
+    grep -vE "^[[:space:]]*${key}=" "$file" >"$tmp" || true
+  fi
+  printf '%s=%s\n' "$key" "$value" >>"$tmp"
+  mv "$tmp" "$file"
+}
+
+normalize_fs_path() {
+  p="$1"
+  case "$p" in
+    /*) ;;
+    *) p="${ROOT_DIR}/${p}" ;;
+  esac
+  dir="$(cd "$(dirname "$p")" 2>/dev/null && pwd)" || dir="$(dirname "$p")"
+  base="$(basename "$p")"
+  echo "${dir}/${base}"
+}
 
 jwt_random_secret() {
   if command -v openssl >/dev/null 2>&1; then
@@ -34,7 +70,7 @@ jwt_random_secret() {
 }
 
 is_placeholder_jwt_secret() {
-  v="$(dify_trim_spaces "${1:-}")"
+  v="$(trim_spaces "${1:-}")"
   if [ -z "$v" ]; then
     return 0
   fi
@@ -65,7 +101,7 @@ admin_password_random() {
 }
 
 is_placeholder_admin_password() {
-  v="$(dify_trim_spaces "${1:-}")"
+  v="$(trim_spaces "${1:-}")"
   if [ -z "$v" ]; then
     return 0
   fi
@@ -85,28 +121,8 @@ ensure_admin_initial_password() {
   fi
 }
 
-ensure_dify_console_credentials() {
-  if is_standalone_mode; then
-    return 0
-  fi
-  dify_email="$(read_env_var DIFY_EMAIL || true)"
-  dify_pw="$(read_env_var DIFY_PASSWORD || true)"
-  dify_name="$(read_env_var DIFY_CONSOLE_NAME || true)"
-  if [ -z "$dify_email" ]; then
-    set_env_var DIFY_EMAIL "admin@aicodeaudit.local"
-    info "已生成 DIFY_EMAIL（Dify Console 首次初始化账号）"
-  fi
-  if is_placeholder_admin_password "$dify_pw"; then
-    set_env_var DIFY_PASSWORD "$(admin_password_random)"
-    info "已生成 DIFY_PASSWORD（Dify Console 首次初始化密码）"
-  fi
-  if [ -z "$dify_name" ]; then
-    set_env_var DIFY_CONSOLE_NAME "AICodeauditAdmin"
-  fi
-}
-
 is_placeholder_bootstrap_secret() {
-  v="$(dify_trim_spaces "${1:-}")"
+  v="$(trim_spaces "${1:-}")"
   if [ -z "$v" ]; then
     return 0
   fi
@@ -130,7 +146,7 @@ ensure_license_bootstrap_secret() {
 }
 
 is_placeholder_integration_token() {
-  v="$(dify_trim_spaces "${1:-}")"
+  v="$(trim_spaces "${1:-}")"
   if [ -z "$v" ]; then
     return 0
   fi
@@ -214,30 +230,94 @@ ensure_vuln_ops_mysql_database() {
     >/dev/null 2>&1 || true
 }
 
+# COMPOSE_MODE 剖面（Dify 已拆除）：
+#   core         docker-compose.yml（仅代码审计）
+#   full | ai    同 core（兼容旧剖面名）
+#   standalone | platform  docker-compose.standalone.yml（代码审计 + 漏洞运营）
+#   full-stack   core + docker-compose.vuln-ops.yml
+normalize_compose_mode() {
+  m="$(trim_spaces "${1:-}")"
+  case "$m" in
+    ""|full|ai) printf '%s' "full" ;;
+    core) printf '%s' "core" ;;
+    standalone|platform) printf '%s' "standalone" ;;
+    full-stack|full_stack|fullstack) printf '%s' "full-stack" ;;
+    *) printf '%s' "$m" ;;
+  esac
+}
+
 is_standalone_mode() {
   [ "${COMPOSE_MODE:-full}" = "standalone" ]
 }
 
+has_vuln_ops() {
+  case "${COMPOSE_MODE:-full}" in
+    standalone|full-stack) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+overlay_compose_file() {
+  name="$1"
+  case "$name" in
+    redis) printf '%s' "docker-compose.redis.yml" ;;
+    php-deep|php) printf '%s' "docker-compose.php-deep.yml" ;;
+    node-deep|node) printf '%s' "docker-compose.node-deep.yml" ;;
+    csharp-deep|csharp) printf '%s' "docker-compose.csharp-deep.yml" ;;
+    java-deep|java) printf '%s' "docker-compose.java-deep.yml" ;;
+    codeql|codeql-isolated) printf '%s' "docker-compose.codeql.yml" ;;
+    *) return 1 ;;
+  esac
+}
+
+append_compose_overlays() {
+  overlays="$(read_env_var COMPOSE_OVERLAYS || true)"
+  if [ -z "$overlays" ]; then
+    return 0
+  fi
+  overlays="$(printf '%s' "$overlays" | tr ',;' '  ')"
+  for item in $overlays; do
+    [ -z "$item" ] && continue
+    file="$(overlay_compose_file "$item" || true)"
+    if [ -z "$file" ]; then
+      error "未知 COMPOSE_OVERLAYS 项: ${item}（允许 redis,php-deep,node-deep,csharp-deep,java-deep,codeql）"
+      exit 1
+    fi
+    if [ ! -f "${ROOT_DIR}/${file}" ]; then
+      error "overlay 文件不存在: ${file}"
+      exit 1
+    fi
+    COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES} -f ${file}"
+  done
+}
+
 detect_compose_mode() {
   mode="$(read_env_var COMPOSE_MODE || echo full)"
-  if [ "${STANDALONE:-0}" -eq 1 ]; then
+  if [ -n "${INSTALL_PROFILE:-}" ]; then
+    mode="$INSTALL_PROFILE"
+  elif [ "${STANDALONE:-0}" -eq 1 ]; then
     mode=standalone
   fi
-  COMPOSE_MODE="$mode"
-  if is_standalone_mode; then
-    COMPOSE_EXTRA_FILES="-f docker-compose.standalone.yml"
-  else
-    COMPOSE_EXTRA_FILES=""
-  fi
+  COMPOSE_MODE="$(normalize_compose_mode "$mode")"
+  case "$COMPOSE_MODE" in
+    core|full|standalone|full-stack) ;;
+    *)
+      error "未知 COMPOSE_MODE=${COMPOSE_MODE}（允许 core, full, standalone, full-stack）"
+      exit 1
+      ;;
+  esac
+  case "$COMPOSE_MODE" in
+    core) COMPOSE_EXTRA_FILES="-f docker-compose.yml" ;;
+    full) COMPOSE_EXTRA_FILES="-f docker-compose.yml" ;;
+    standalone) COMPOSE_EXTRA_FILES="-f docker-compose.standalone.yml" ;;
+    full-stack) COMPOSE_EXTRA_FILES="-f docker-compose.yml -f docker-compose.vuln-ops.yml" ;;
+  esac
+  append_compose_overlays
 }
 
 compose() {
-  if [ -n "$COMPOSE_EXTRA_FILES" ]; then
-    # shellcheck disable=SC2086
-    $COMPOSE $COMPOSE_EXTRA_FILES "$@"
-  else
-    $COMPOSE "$@"
-  fi
+  # shellcheck disable=SC2086
+  $COMPOSE $COMPOSE_EXTRA_FILES "$@"
 }
 
 init_compose() {
@@ -248,13 +328,45 @@ init_compose() {
 }
 
 ensure_compose_mode_env() {
-  if [ "${STANDALONE:-0}" -eq 1 ]; then
+  if [ -n "${INSTALL_PROFILE:-}" ]; then
+    set_env_var COMPOSE_MODE "$(normalize_compose_mode "$INSTALL_PROFILE")"
+  elif [ "${STANDALONE:-0}" -eq 1 ]; then
     set_env_var COMPOSE_MODE standalone
-    if [ -z "$(read_env_var DIFY_API_URL || true)" ]; then
-      set_env_var DIFY_API_URL "http://host.docker.internal:5001/v1/chat-messages"
-    fi
-    detect_compose_mode
   fi
+  detect_compose_mode
+}
+
+is_placeholder_worker_token() {
+  v="$(trim_spaces "${1:-}")"
+  if [ -z "$v" ]; then
+    return 0
+  fi
+  case "$v" in
+    changeme|change_me*|change-me*|change_this*|test|secret|password|123456)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+ensure_named_secret() {
+  key="$1"
+  label="$2"
+  cur="$(read_env_var "$key" || true)"
+  if is_placeholder_worker_token "$cur"; then
+    set_env_var "$key" "$(jwt_random_secret)"
+    info "已生成 ${key}（${label}）"
+  fi
+}
+
+ensure_worker_tokens() {
+  ensure_named_secret JAVA_DEEP_WORKER_TOKEN "JAVA_DEEP worker 与 backend 共用"
+  ensure_named_secret GO_DEEP_WORKER_TOKEN "GO_DEEP worker 与 backend 共用"
+  ensure_named_secret PHP_ANALYSIS_WORKER_TOKEN "PHP worker HTTP"
+  ensure_named_secret NODE_ANALYSIS_WORKER_TOKEN "Node worker HTTP"
+  ensure_named_secret AI_MEM_WORKER_TOKEN "ai-audit-worker"
+  ensure_named_secret SECURITY_AGENT_REVIEWER_TOKEN "security-agent-reviewer"
+  ensure_named_secret SECURITY_AGENT_VERIFIER_TOKEN "security-agent-verifier"
 }
 
 check_docker() {
@@ -303,34 +415,12 @@ check_port_available() {
   fi
 }
 
-resolve_dify_dir_display() {
-  dir_rel="$1"
-  if [ -z "$dir_rel" ]; then
-    return 0
-  fi
-  dify_normalize_path "$dir_rel"
-}
-
 validate_compose_env() {
   if [ ! -f "${ROOT_DIR}/.env" ]; then
     error "未找到 .env，请先执行 ./install.sh"
     exit 1
   fi
   detect_compose_mode
-  if is_standalone_mode; then
-    return 0
-  fi
-  dify_dir="$(read_env_var DIFY_DOCKER_DIR || true)"
-  if [ -z "$dify_dir" ]; then
-    error ".env 未配置 DIFY_DOCKER_DIR，请先执行 ./install.sh"
-    exit 1
-  fi
-  validate_dify_docker_dir "$dify_dir" || exit 1
-  dify_abs="$(dify_normalize_path "$dify_dir")"
-  if [ ! -f "${dify_abs}/.env" ]; then
-    error "Dify .env 不存在: ${dify_abs}/.env，请先执行 ./install.sh"
-    exit 1
-  fi
 }
 
 service_image_built() {
@@ -356,7 +446,7 @@ ensure_images_when_no_build() {
       missing="${missing}${missing:+ }${svc}"
     fi
   done
-  if is_standalone_mode; then
+  if has_vuln_ops; then
     for svc in vuln-ops-backend vuln-ops-frontend; do
       if ! service_image_built "$svc"; then
         missing="${missing}${missing:+ }${svc}"
@@ -380,25 +470,15 @@ curl_http_ok() {
 
 wait_for_services() {
   app_port="${1:-8081}"
-  check_dify="${2:-1}"
   app_ok=0
-  dify_ok=0
 
   i=1
   while [ "$i" -le 60 ]; do
     if [ "$app_ok" -eq 0 ] && curl_http_ok "http://127.0.0.1:${app_port}/api/license/status"; then
       app_ok=1
       info "AICodeaudit 已就绪"
-    fi
-    if [ "$check_dify" -eq 1 ] && [ "$dify_ok" -eq 0 ] && curl_http_ok "http://127.0.0.1:80/"; then
-      dify_ok=1
-      info "Dify 已就绪"
-    fi
-    if [ "$app_ok" -eq 1 ]; then
-      if [ "$check_dify" -eq 0 ] || [ "$dify_ok" -eq 1 ]; then
-        check_worker_containers
-        return 0
-      fi
+      check_worker_containers
+      return 0
     fi
     sleep 5
     i=$((i + 1))
@@ -409,10 +489,6 @@ wait_for_services() {
     compose ps
     exit 1
   fi
-  if [ "$check_dify" -eq 1 ] && [ "$dify_ok" -eq 0 ]; then
-    warn "Dify 在 300s 内未响应（http://localhost:80），AI 审计功能可能不可用"
-    warn "请检查: docker compose logs（Dify 相关服务）"
-  fi
 }
 
 json_escape_value() {
@@ -422,7 +498,7 @@ json_escape_value() {
 # 引擎/验证 worker 容器状态检查（方案 S3/S4-4a：worker 已收敛为仅 compose 内网暴露，
 # 宿主机无法 HTTP 探活，改为检查容器运行/健康状态；仅告警不阻断——引擎侧有降级链兜底）
 check_worker_containers() {
-  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker security-agent-reviewer"
+  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker security-agent-reviewer php-analysis-worker node-analysis-worker csharp-analysis-worker"
   problems=""
   for svc in $workers; do
     cid="$(compose ps -q "$svc" 2>/dev/null || true)"
@@ -442,72 +518,10 @@ check_worker_containers() {
   fi
 }
 
-initialize_dify_console_account() {
-  if is_standalone_mode; then
-    return 0
-  fi
-  if ! command -v curl >/dev/null 2>&1; then
-    warn "缺少 curl，跳过 Dify Console 首次账号初始化"
-    return 0
-  fi
-
-  dify_email="$(read_env_var DIFY_EMAIL || true)"
-  dify_pw="$(read_env_var DIFY_PASSWORD || true)"
-  dify_name="$(read_env_var DIFY_CONSOLE_NAME || echo 'AICodeauditAdmin')"
-  if [ -z "$dify_email" ] || [ -z "$dify_pw" ]; then
-    warn ".env 未配置 DIFY_EMAIL / DIFY_PASSWORD，跳过 Dify Console 首次账号初始化"
-    return 0
-  fi
-
-  cookie="${ROOT_DIR}/.dify-setup.cookies"
-  status="$(curl -fsS -b "$cookie" -c "$cookie" --connect-timeout 5 --max-time 10 \
-    "http://127.0.0.1:80/console/api/setup" 2>/dev/null || true)"
-  if printf '%s' "$status" | grep -q '"finished"'; then
-    info "Dify Console 已初始化，跳过账号 setup"
-    return 0
-  fi
-  if ! printf '%s' "$status" | grep -q '"not_started"'; then
-    warn "无法确认 Dify setup 状态，跳过自动初始化"
-    return 0
-  fi
-
-  init_password="$(read_env_var DIFY_INIT_PASSWORD || true)"
-  if [ -z "$init_password" ]; then
-    dify_dir="$(read_env_var DIFY_DOCKER_DIR || true)"
-    if [ -n "$dify_dir" ]; then
-      dify_abs="$(dify_normalize_path "$dify_dir")"
-      if [ -f "${dify_abs}/.env" ]; then
-        init_password="$(grep -E '^[[:space:]]*INIT_PASSWORD=' "${dify_abs}/.env" 2>/dev/null | tail -n1 \
-          | sed -E 's/^[[:space:]]*INIT_PASSWORD=//' | tr -d '\r' \
-          | sed -E 's/[[:space:]]+#.*$//' | sed -E 's/^["'\'']|["'\'']$//g')"
-      fi
-    fi
-  fi
-  if [ -n "$init_password" ]; then
-    init_payload="{\"password\":\"$(json_escape_value "$init_password")\"}"
-    if ! curl -fsS -b "$cookie" -c "$cookie" --connect-timeout 5 --max-time 10 \
-      -H 'Content-Type: application/json' \
-      -d "$init_payload" "http://127.0.0.1:80/console/api/init" >/dev/null 2>&1; then
-      warn "Dify INIT_PASSWORD 校验失败，跳过 Console 自动初始化"
-      return 0
-    fi
-  fi
-
-  payload="{\"email\":\"$(json_escape_value "$dify_email")\",\"name\":\"$(json_escape_value "$dify_name")\",\"password\":\"$(json_escape_value "$dify_pw")\",\"language\":\"zh-Hans\"}"
-  code="$(curl -sS -o "${ROOT_DIR}/.dify-setup.response" -w '%{http_code}' \
-    -b "$cookie" -c "$cookie" --connect-timeout 5 --max-time 20 \
-    -H 'Content-Type: application/json' \
-    -d "$payload" "http://127.0.0.1:80/console/api/setup" 2>/dev/null || echo 000)"
-  case "$code" in
-    200|201) info "Dify Console 首次账号已初始化: $dify_email" ;;
-    400|409) warn "Dify Console 可能已初始化，跳过 setup（HTTP $code）" ;;
-    *) warn "Dify Console 自动初始化失败（HTTP $code），请查看 ${ROOT_DIR}/.dify-setup.response" ;;
-  esac
-}
 
 # 兼容旧调用
 wait_for_app() {
-  wait_for_services "$1" 1
+  wait_for_services "$1"
 }
 
 compose_service_running() {
@@ -518,7 +532,6 @@ compose_service_running() {
 print_service_status() {
   app_port="$(read_env_var APP_PORT || echo 8081)"
   app_ok=0
-  dify_ok=0
 
   echo ""
   info "========== 服务状态 =========="
@@ -565,32 +578,22 @@ print_service_status() {
     else
       echo ""
     fi
-  elif is_standalone_mode; then
+  elif has_vuln_ops; then
     echo "  vuln-ops-be : 未运行"
   fi
 
   if compose_service_running vuln-ops-frontend 2>/dev/null; then
     echo "  vuln-ops-fe : 运行中"
-  elif is_standalone_mode; then
+  elif has_vuln_ops; then
     echo "  vuln-ops-fe : 未运行"
   fi
 
-  if is_standalone_mode; then
-    echo "  Dify        : 未部署（Standalone 模式）"
-  elif command -v curl >/dev/null 2>&1 && curl_http_ok "http://127.0.0.1:80/"; then
-    echo "  Dify        : 可访问 (http://localhost:80)"
-    dify_ok=1
-  else
-    echo "  Dify        : 不可访问 (http://localhost:80)"
-  fi
+  echo "  剖面        : ${COMPOSE_MODE}"
+  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署 Dify）"
 
   echo ""
   if [ "${app_ok:-0}" -eq 1 ]; then
-    if is_standalone_mode || [ "${dify_ok:-0}" -eq 1 ]; then
-      info "整体状态: 正常"
-    else
-      warn "整体状态: AICodeaudit 可用，Dify 异常"
-    fi
+    info "整体状态: 正常"
   else
     warn "整体状态: 异常或未启动（可执行 ./start.sh）"
   fi
@@ -600,33 +603,21 @@ print_service_status() {
 print_access_summary() {
   title="${1:-完成}"
   app_port="$(read_env_var APP_PORT || echo 8081)"
-  dify_ver="$(read_env_var DIFY_VERSION || echo 1.11.4)"
-  dify_dir="$(read_env_var DIFY_DOCKER_DIR || echo "")"
-  dify_display="$(resolve_dify_dir_display "$dify_dir")"
   detect_compose_mode
   echo ""
   info "========== ${title} =========="
+  echo "  剖面        : ${COMPOSE_MODE}"
   echo "  AICodeaudit : http://localhost:${app_port}"
-  echo "  漏洞运营    : http://localhost:${app_port}/vuln-ops/dashboard （嵌入模式，SSO）"
-  echo "  License     : http://localhost:${app_port}/license  （首次须上传 .lic）"
-  if is_standalone_mode; then
-    echo "  Dify        : 未部署（Standalone；可在 .env 配置外部 DIFY_API_URL）"
-  else
-    echo "  Dify        : http://localhost:80  (官方版本 ${dify_ver})"
-    dify_email="$(read_env_var DIFY_EMAIL || true)"
-    dify_pw="$(read_env_var DIFY_PASSWORD || true)"
-    if [ -n "$dify_email" ] && [ -n "$dify_pw" ]; then
-      echo "  Dify 账号   : ${dify_email} / ${dify_pw}"
-    fi
+  if has_vuln_ops; then
+    echo "  漏洞运营    : http://localhost:${app_port}/vuln-ops/dashboard （嵌入模式，SSO）"
   fi
+  echo "  License     : http://localhost:${app_port}/license  （首次须上传 .lic）"
+  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署 Dify）"
   admin_pw="$(read_env_var ADMIN_INITIAL_PASSWORD || true)"
   if [ -n "$admin_pw" ] && ! is_placeholder_admin_password "$admin_pw"; then
     echo "  管理员账号  : admin / ${admin_pw}  （请登录后立即修改密码）"
   else
     echo "  管理员账号  : admin  （初始密码见 backend 启动日志或 .env ADMIN_INITIAL_PASSWORD）"
-  fi
-  if ! is_standalone_mode && [ -n "$dify_display" ]; then
-    echo "  Dify 目录   : ${dify_display}"
   fi
   echo ""
   echo "  常用: ./status.sh | ./stop.sh | docker compose logs -f backend"

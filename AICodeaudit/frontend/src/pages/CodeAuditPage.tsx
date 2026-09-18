@@ -152,6 +152,8 @@ interface Neo4jCallGraphMeta {
 
 interface ScanResultSummary {
   totalVulnerabilities?: number;
+  completeness?: 'COMPLETE' | 'PARTIAL' | 'FAILED';
+  warnings?: Array<{ code?: string; message?: string }>;
   componentScan?: {
     totalComponents?: number;
     totalComponentVulns?: number;
@@ -495,7 +497,16 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       cs.totalComponents != null
         ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件漏洞 ${cs.totalComponentVulns} 条` : ''}`
         : '';
-    setSuccessMessage(`扫描完成：代码漏洞 ${sastCount} 条${componentPart}`);
+    const truncated =
+      summary.completeness === 'PARTIAL'
+      || (summary.warnings || []).some(
+        (warning) => warning.code === 'TAINT_QUERY_TRUNCATED' || warning.code === 'TAINT_QUERY_TIMEOUT'
+      );
+    setSuccessMessage(
+      truncated
+        ? `扫描部分完成：代码漏洞 ${sastCount} 条${componentPart}（调用链查询被截断，未分析范围不能当作已扫干净）`
+        : `扫描完成：代码漏洞 ${sastCount} 条${componentPart}`
+    );
     setTimeout(() => setSuccessMessage(null), 5000);
 
     const defaults = await fetchScanTaskDefaults(targetProjectId);

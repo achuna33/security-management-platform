@@ -378,7 +378,8 @@ const extractCallGraphNodeInfo = (node: {
   const properties = node?.properties || {};
   // Go 深度引擎节点 className 是包路径，取源码须用完整 .go 文件路径（与 defectLocation.nodeInfo 保持一致）
   const isGoNode = properties.language === 'go' || properties.language === 'GO';
-  const className = isGoNode && typeof properties.file === 'string' && properties.file
+  const isPhpNode = properties.language === 'php' || properties.language === 'PHP';
+  const className = (isGoNode || isPhpNode) && typeof properties.file === 'string' && properties.file
     ? properties.file
     : typeof properties.className === 'string' ? properties.className : '';
   return {
@@ -432,8 +433,19 @@ const toSidebarItem = (defect: {
   location?: string;
   status?: string;
   callGraph?: string;
+  type?: string;
+  ruleType?: string;
 }): DefectSidebarItem => {
   const location = resolveDefectDisplayLocation(defect);
+  const typeCode = String(defect.ruleType || defect.type || '').trim();
+  const typeLabel = typeCode ? getVulnerabilityTypeLabel(typeCode) : '';
+  // PHP 顶层脚本无真实方法名：侧栏标题补中文类型，避免「所有」下列表只剩文件名
+  const method = (location.methodName || '').trim().toLowerCase();
+  const fileScope = !method || method === 'file-scope' || method === 'php-file-scope';
+  const displayTitle =
+    fileScope && typeLabel
+      ? `${location.displayTitle} · ${typeLabel}`
+      : location.displayTitle;
   return {
     id: defect.id,
     file: location.className,
@@ -441,7 +453,7 @@ const toSidebarItem = (defect: {
     line: location.line,
     status: defect.status || 'open',
     shortClassName: location.simpleClassName,
-    displayTitle: location.displayTitle,
+    displayTitle,
     displaySubtitle: location.displaySubtitle,
   };
 };
@@ -1764,8 +1776,6 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               <div>
                 {selectedCallGraph ? (
                   renderCallChain(selectedCallGraph)
-                ) : selectedVulnerability.callGraph ? (
-                  <Text type="secondary" style={{ fontSize: 12 }}>调用链数据解析失败</Text>
                 ) : (
                   <Text type="secondary" style={{ fontSize: 12 }}>暂无调用链数据</Text>
                 )}

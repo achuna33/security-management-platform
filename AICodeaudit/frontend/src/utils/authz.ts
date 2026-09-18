@@ -40,6 +40,12 @@ export const hasMenu = (menuKey?: string): boolean => {
   return getMenus().includes(menuKey);
 };
 
+export const hasAnyMenu = (menuKeys: string[]): boolean => {
+  if (!Array.isArray(menuKeys) || menuKeys.length === 0) return true;
+  const menus = getMenus();
+  return menuKeys.some((menuKey) => menus.includes(menuKey));
+};
+
 export const hasPermission = (permissionCode?: string): boolean => {
   if (!permissionCode) return true;
   return getPermissions().includes(permissionCode);

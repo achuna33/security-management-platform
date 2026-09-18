@@ -1,5 +1,5 @@
 #!/bin/sh
-# AICodeaudit + Dify 一键停止（macOS / Linux / POSIX sh）
+# AICodeaudit 一键停止（macOS / Linux / POSIX sh）；Dify 已拆除
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +12,7 @@ usage() {
   cat <<'EOF'
 用法: ./stop.sh 或 ./install/docker/stop.sh [选项]
 
-  停止 AICodeaudit + Dify 容器（默认保留数据卷）。
+  停止 AICodeaudit 容器（默认保留数据卷）。
 
   --volumes, -v  同时删除 mysql / neo4j / uploads 等数据卷（不可恢复）
   -h, --help     显示帮助
@@ -30,7 +30,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-. "$INSTALL_DIR/dify-official.sh"
 . "$INSTALL_DIR/compose-common.sh"
 
 main() {

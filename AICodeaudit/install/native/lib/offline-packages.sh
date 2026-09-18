@@ -939,7 +939,6 @@ offline_network_blocked() {
 # 安装前校验完全离线所需资源；失败时打印缺失项
 offline_preflight_check() {
   _fail=0
-  _ver="$(offline_read_dify_version)"
   _pkg="${AICODEAUDIT_TARGET_PKG:-$(detect_pkg 2>/dev/null || true)}"
   _arch="$(offline_machine_arch)"
 
@@ -998,93 +997,6 @@ offline_preflight_check() {
     err "  [缺] JDK 21 离线包（Neo4j 5.x 需要 Java 17/21；Neo4j 4.x 需要 Java 11）"
     _fail=1
   fi
-
-  if [ "$_fail" -ne 0 ] && [ "${AICODEAUDIT_PREFLIGHT_EXHAUSTIVE:-0}" != "1" ]; then
-    err "  [终止] 基础离线 RPM 资源不匹配，跳过 Dify 大包深度扫描。"
-    err "          如需完整缺失清单，可设置 AICODEAUDIT_PREFLIGHT_EXHAUSTIVE=1 后重试。"
-    return "$_fail"
-  fi
-
-  if dify_rootfs_bundle_complete >/dev/null 2>&1; then
-    :
-  else
-    # rootfs 不完整时优先报告缺件，避免误走高 glibc 的 dify-offline tar 导致假失败
-    _missing_rootfs=""
-    dify_rootfs_bundle_tarball api >/dev/null 2>&1 || _missing_rootfs="${_missing_rootfs} api"
-    dify_rootfs_bundle_tarball web >/dev/null 2>&1 || _missing_rootfs="${_missing_rootfs} web"
-    dify_rootfs_bundle_tarball plugin-daemon >/dev/null 2>&1 || _missing_rootfs="${_missing_rootfs} plugin-daemon"
-    _dify_tar="$(find_dify_offline_tarball "$_ver" 2>/dev/null || true)"
-    _glibc_have="$(offline_glibc_version 2>/dev/null || true)"
-    if [ -n "$_dify_tar" ]; then
-      _glibc_req="$(dify_offline_tar_glibc_required "$_dify_tar" 2>/dev/null || true)"
-      if [ -n "$_glibc_req" ] && [ -n "$_glibc_have" ] \
-        && ! offline_version_ge "$_glibc_have" "$_glibc_req"; then
-        err "  [缺] Dify rootfs 不完整（缺:${_missing_rootfs}）"
-        err "        CentOS7/glibc ${_glibc_have} 不能使用 dify-offline tar（要求 glibc ${_glibc_req}）"
-        err "        请补齐 third-party/dify-rootfs/<arch>/{api,web,plugin-daemon}.tar.gz"
-        _fail=1
-      elif ! dify_offline_tar_prebuilt >/dev/null 2>&1; then
-        err "  [缺] Dify rootfs 不完整（缺:${_missing_rootfs}），且 dify-offline 预构建包不可用"
-        _fail=1
-      elif dify_offline_tar_has_macos_metadata >/dev/null 2>&1; then
-        err "  [损坏] Dify 离线包包含 macOS AppleDouble 文件（._* / .DS_Store / __MACOSX），请重新打包"
-        _fail=1
-      fi
-    else
-      err "  [缺] Dify rootfs 不完整（缺:${_missing_rootfs}），且无 dify-offline-${_ver}.tar.gz"
-      err "        CentOS7 请使用: sh scripts/pack-dify-rootfs.sh"
-      _fail=1
-    fi
-
-    if ! find_dify_plugin_daemon_binary >/dev/null 2>&1; then
-      # plugin-daemon 可由 rootfs 提供；仅在无 rootfs 且无独立二进制时失败
-      if ! dify_rootfs_bundle_tarball plugin-daemon >/dev/null 2>&1; then
-        err "  [缺] Dify plugin-daemon 二进制或 rootfs/plugin-daemon.tar.gz"
-        _fail=1
-      fi
-    fi
-  fi
-
-  if ! find_dify_sandbox_dir >/dev/null 2>&1; then
-    err "  [缺] Dify Sandbox 0.2.12（当前架构 rootfs.tar.gz；宿主 dify-sandbox 二进制仅作兼容保留）"
-    _fail=1
-  fi
-
-  if ! find_squid_offline_rpms_dir >/dev/null 2>&1; then
-    err "  [缺] Squid SSRF Proxy 离线 RPM（squid/<arch>/*.rpm）"
-    _fail=1
-  fi
-
-  if ! find_uv_offline_binary >/dev/null 2>&1; then
-    err "  [缺] uv 当前架构离线二进制（Dify plugin-daemon 安装插件所需）"
-    _fail=1
-  fi
-
-  if ! find_weaviate_offline_binary >/dev/null 2>&1; then
-    err "  [缺] Weaviate 1.27.0 当前架构二进制（weaviate/<arch>/weaviate）"
-    _fail=1
-  fi
-
-  # CentOS7/EL7 自带 PostgreSQL 9.2，Dify 1.11+ / plugin-daemon 需要 PG≥10
-  _runtime_tag="$(detect_runtime_tag 2>/dev/null || true)"
-  case "${AICODEAUDIT_TARGET_RUNTIME_TAG:-$_runtime_tag}" in
-    el7|centos7|rhel7)
-      if ! find_postgresql_rootfs_tarball >/dev/null 2>&1; then
-        # find_postgresql_rootfs_tarball 在 postgresql-rootfs.sh；未 source 时用路径探测
-        _pg_ok=0
-        for _base in $(offline_bundle_roots); do
-          for _arch in $(offline_arch_aliases); do
-            [ -f "$_base/postgresql-rootfs/${_arch}/postgres15.tar.gz" ] && _pg_ok=1 && break
-          done
-          [ "$_pg_ok" -eq 1 ] && break
-        done
-        if [ "$_pg_ok" -ne 1 ]; then
-          err "  [缺] PostgreSQL 15 rootfs（third-party/postgresql-rootfs/<arch>/postgres15.tar.gz；EL7 必需）"
-          _fail=1
-        fi
-      fi
-      ;;
-  esac
 
   return "$_fail"
 }

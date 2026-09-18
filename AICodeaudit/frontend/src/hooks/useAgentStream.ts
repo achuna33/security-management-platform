@@ -15,7 +15,7 @@ interface UseSSEOptions {
   onError?: (error: string) => void;
 }
 
-export const useDifyStream = () => {
+export const useAgentStream = () => {
   const eventSourceRef = useRef<EventSource | null>(null);
 
   const connect = useCallback((
@@ -104,4 +104,4 @@ export const useDifyStream = () => {
   return { connect, disconnect };
 };
 
-export default useDifyStream;
+export default useAgentStream;

@@ -100,16 +100,12 @@ mkdir -p "$STAGING/backend" "$STAGING/frontend" "$STAGING/install/native/templat
 cp "$JAR" "$STAGING/backend/code-audit-backend.jar"
 cp -R "$FRONTEND_DIR/dist/." "$STAGING/frontend/"
 
-# 与既有更新包保持一致：同步可能随应用调整的裸机 Dify/安装辅助脚本。
-for file in start-dify.sh install-dify-baremetal.sh install-deps-baremetal.sh; do
+# 同步裸机安装辅助脚本（不含已拆除的 Dify 栈）。
+for file in install-deps-baremetal.sh start-native.sh stop-native.sh; do
   [ -f "$ROOT_DIR/install/native/$file" ] || continue
   cp "$ROOT_DIR/install/native/$file" "$STAGING/install/native/$file"
 done
-if [ -f "$ROOT_DIR/install/native/templates/dify-api.env.template" ]; then
-  cp "$ROOT_DIR/install/native/templates/dify-api.env.template" \
-    "$STAGING/install/native/templates/dify-api.env.template"
-fi
-for file in dify-public-host.sh dify-rootfs-runner.sh postgresql-rootfs.sh services.sh offline-packages.sh sync-credentials.sh; do
+for file in services.sh offline-packages.sh sync-credentials.sh; do
   [ -f "$ROOT_DIR/install/native/lib/$file" ] || continue
   cp "$ROOT_DIR/install/native/lib/$file" "$STAGING/install/native/lib/$file"
 done
@@ -156,18 +152,14 @@ mkdir -p "$INSTALL_ROOT/frontend"
 cp -R "$UPDATE_SRC/frontend/." "$INSTALL_ROOT/frontend/"
 
 if [ -d "$INSTALL_ROOT/install/native" ] && [ -d "$UPDATE_SRC/install/native" ]; then
-  info "同步 Dify/安装脚本补丁..."
+  info "同步安装脚本补丁..."
   mkdir -p "$INSTALL_ROOT/install/native/templates" "$INSTALL_ROOT/install/native/lib"
-  for file in start-dify.sh install-dify-baremetal.sh install-deps-baremetal.sh; do
+  for file in install-deps-baremetal.sh start-native.sh stop-native.sh; do
     [ -f "$UPDATE_SRC/install/native/$file" ] || continue
     cp -f "$UPDATE_SRC/install/native/$file" "$INSTALL_ROOT/install/native/$file"
     chmod +x "$INSTALL_ROOT/install/native/$file" 2>/dev/null || true
   done
-  if [ -f "$UPDATE_SRC/install/native/templates/dify-api.env.template" ]; then
-    cp -f "$UPDATE_SRC/install/native/templates/dify-api.env.template" \
-      "$INSTALL_ROOT/install/native/templates/dify-api.env.template"
-  fi
-  for file in dify-public-host.sh services.sh offline-packages.sh sync-credentials.sh; do
+  for file in services.sh offline-packages.sh sync-credentials.sh; do
     [ -f "$UPDATE_SRC/install/native/lib/$file" ] || continue
     cp -f "$UPDATE_SRC/install/native/lib/$file" "$INSTALL_ROOT/install/native/lib/$file"
   done

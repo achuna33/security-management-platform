@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Badge, Button, Card, Space, Spin, Table, Typography } from 'antd';
+import { Alert, Button, Spin, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
+import { useThemeTokens } from '../hooks/useThemeTokens';
 
 interface ConnectionServiceStatus {
   key?: string;
@@ -18,7 +19,10 @@ interface ConnectionStatusResponse {
   services?: ConnectionServiceStatus[];
 }
 
-const ConnectionStatusMonitor: React.FC = () => {
+type Props = { embedded?: boolean };
+
+const ConnectionStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
+  const tokens = useThemeTokens();
   const [data, setData] = useState<ConnectionStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -50,72 +54,57 @@ const ConnectionStatusMonitor: React.FC = () => {
   }, [loadData]);
 
   const { Title, Text } = Typography;
-
-  const columns = [
-    {
-      title: '服务',
-      dataIndex: 'label',
-      key: 'label',
-      width: 120,
-    },
-    {
-      title: '状态',
-      dataIndex: 'status',
-      key: 'status',
-      width: 120,
-      render: (status: ConnectionServiceStatus['status']) => (
-        status === 'ok'
-          ? <Badge status="success" text="正常" />
-          : <Badge status="error" text="异常" />
-      ),
-    },
-    {
-      title: '连接地址',
-      dataIndex: 'endpoint',
-      key: 'endpoint',
-      render: (_: string, record: ConnectionServiceStatus) => (
-        <div>
-          <div>{record.endpoint || '-'}</div>
-          {record.baseUrl && record.baseUrl !== record.endpoint && (
-            <Text type="secondary">探测地址: {record.baseUrl}</Text>
-          )}
-        </div>
-      ),
-    },
-    {
-      title: '耗时 (ms)',
-      dataIndex: 'latencyMs',
-      key: 'latencyMs',
-      width: 120,
-      render: (value?: number) => (typeof value === 'number' ? value : '-'),
-    },
-    {
-      title: '详情',
-      dataIndex: 'message',
-      key: 'message',
-    },
-  ];
-
-  const errorCount = (data?.services || []).filter((item) => item.status !== 'ok').length;
+  const services = data?.services || [];
+  const errorCount = services.filter((item) => item.status !== 'ok').length;
+  const okCount = services.length - errorCount;
 
   return (
-    <div style={{ padding: 20 }}>
-      <Space style={{ width: '100%', justifyContent: 'space-between', marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>连接状态监控</Title>
+    <div>
+      <div className="ops-toolbar" style={{ marginBottom: 14 }}>
+        <div>
+          {!embedded && <Title level={3} style={{ margin: 0 }}>连接状态</Title>}
+          {embedded && (
+            <div className="ops-kpi-strip ops-kpi-strip--compact">
+              <div className="ops-kpi">
+                <div className="ops-kpi__label">正常</div>
+                <div className="ops-kpi__value data-mono" style={{ color: tokens.color.status.success }}>
+                  {okCount}
+                </div>
+              </div>
+              <div className="ops-kpi">
+                <div className="ops-kpi__label">异常</div>
+                <div
+                  className="ops-kpi__value data-mono"
+                  style={{ color: errorCount > 0 ? tokens.color.status.error : tokens.color.text.primary }}
+                >
+                  {errorCount}
+                </div>
+              </div>
+              {data?.checkedAt && (
+                <div className="ops-kpi ops-kpi--wide">
+                  <div className="ops-kpi__label">最近检测</div>
+                  <div className="ops-kpi__meta data-mono">
+                    {new Date(data.checkedAt).toLocaleString()}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
         <Button
           icon={<ReloadOutlined />}
           loading={refreshing}
           onClick={() => loadData(true)}
         >
-          立即刷新
+          立即探测
         </Button>
-      </Space>
+      </div>
 
       {errorText && (
         <Alert
           type="warning"
           showIcon
-          style={{ marginBottom: 16 }}
+          style={{ marginBottom: 14 }}
           message="连接状态获取异常"
           description={errorText}
         />
@@ -125,33 +114,73 @@ const ConnectionStatusMonitor: React.FC = () => {
         <Alert
           type="error"
           showIcon
-          style={{ marginBottom: 16 }}
-          message={`检测到 ${errorCount} 个服务连接异常`}
-          description="请检查对应服务是否已启动，以及环境变量或数据库配置是否正确。"
+          style={{ marginBottom: 14 }}
+          message={`${errorCount} 个服务连不上`}
+          description="检查对应服务是否已启动，以及环境变量或数据库配置。"
         />
       )}
 
-      <Card>
-        {loading ? (
-          <div style={{ minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Spin size="large" />
-          </div>
-        ) : (
-          <>
-            {data?.checkedAt && (
-              <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-                最近检测时间: {new Date(data.checkedAt).toLocaleString()}
-              </Text>
-            )}
-            <Table
-              rowKey="key"
-              columns={columns}
-              dataSource={data?.services || []}
-              pagination={false}
-            />
-          </>
-        )}
-      </Card>
+      {loading ? (
+        <div style={{ minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <Spin size="large" />
+        </div>
+      ) : (
+        <div className="ops-link-grid">
+          {services.map((svc) => {
+            const ok = svc.status === 'ok';
+            const tone = ok ? tokens.color.status.success : tokens.color.status.error;
+            return (
+              <article
+                key={svc.key || svc.label}
+                className="ops-link-card"
+                style={{
+                  borderColor: ok ? tokens.color.border.default : `${tone}66`,
+                  background: ok ? tokens.color.bg.surface : `${tone}08`,
+                }}
+              >
+                <div className="ops-link-card__top">
+                  <span className="risk-pill" style={{ borderColor: `${tone}55`, color: tone }}>
+                    <span className="risk-pill__dot" style={{ background: tone }} />
+                    {ok ? '正常' : '异常'}
+                  </span>
+                  <span className="ops-link-card__latency data-mono">
+                    {typeof svc.latencyMs === 'number' ? `${svc.latencyMs} ms` : '—'}
+                  </span>
+                </div>
+                <h4 className="ops-link-card__title">{svc.label || svc.key || '未命名服务'}</h4>
+                <p className="ops-link-card__endpoint data-mono">{svc.endpoint || '—'}</p>
+                {svc.baseUrl && svc.baseUrl !== svc.endpoint && (
+                  <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+                    探测 {svc.baseUrl}
+                  </Text>
+                )}
+                {svc.message && (
+                  <p
+                    className="ops-link-card__msg"
+                    style={{ color: ok ? tokens.color.text.tertiary : tokens.color.status.error }}
+                  >
+                    {svc.message}
+                  </p>
+                )}
+              </article>
+            );
+          })}
+          {services.length === 0 && (
+            <div
+              className="scope-grid"
+              style={{
+                gridColumn: '1 / -1',
+                padding: '48px 16px',
+                textAlign: 'center',
+                border: `1px dashed ${tokens.color.border.default}`,
+                borderRadius: tokens.radius.lg,
+              }}
+            >
+              <Text type="secondary">暂无依赖服务探测结果</Text>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

@@ -8,7 +8,7 @@ export interface SastRule {
   id: number;
   ruleName: string;
   ruleDescription?: string;
-  /** java（默认，空值按 java 语义）/ go / php / all */
+  /** java（默认，空值按 java 语义）/ go / php / javascript / csharp / all */
   language?: string;
   /** critical / high / medium / low（PHP 规则种子为小写） */
   severity?: string;
@@ -127,7 +127,7 @@ export interface RulePreviewResponse {
 }
 
 /** 统一规则中心的语言维度；codeql 为虚拟语言（走独立接口 /api/codeql-rules） */
-export type RuleLanguageCode = 'java' | 'go' | 'php' | 'codeql';
+export type RuleLanguageCode = 'java' | 'go' | 'php' | 'javascript' | 'csharp' | 'codeql';
 
 /** 统一规则表格行视图模型：合并 SAST 规则与 CodeQL 规则 */
 export interface UnifiedRuleRow {

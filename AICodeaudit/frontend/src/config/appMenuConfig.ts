@@ -25,13 +25,16 @@ export type AppMenuIconKey =
   | 'ApartmentOutlined'
   | 'MonitorOutlined'
   | 'ApiOutlined'
-  | 'FileProtectOutlined';
+  | 'FileProtectOutlined'
+  | 'EnvironmentOutlined';
 
 export type AppMenuConfigItem = {
   path: string;
   menuKey: string;
   label: string;
   icon: AppMenuIconKey;
+  /** 侧栏可见性：任一 menuKey 命中即展示（用于合并后的复合入口） */
+  anyMenuKeys?: string[];
   children?: AppMenuConfigItem[];
 };
 
@@ -74,45 +77,75 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     items: [
       { path: '/repositories', menuKey: 'repositories', label: '代码仓库', icon: 'CodeOutlined' },
       { path: '/relation-graph-query', menuKey: 'relation_graph_query', label: '关系图查询', icon: 'DatabaseOutlined' },
-      { path: '/sast-rules', menuKey: 'sast_rules', label: 'SAST规则中心', icon: 'SecurityScanOutlined' },
-      { path: '/env-variables', menuKey: 'env_variables', label: '环境变量', icon: 'SettingOutlined' },
+      { path: '/sast-rules', menuKey: 'sast_rules', label: 'SAST 规则中心', icon: 'SecurityScanOutlined' },
+    ],
+  },
+  // 原「管理中心」拆为三段：谁能进 / 管哪些应用 / 平台怎么跑
+  {
+    title: '身份与权限',
+    items: [
+      {
+        path: '/identity-access',
+        menuKey: 'user_management',
+        anyMenuKeys: ['user_management', 'rbac_management'],
+        label: '用户与权限',
+        icon: 'UserOutlined',
+      },
     ],
   },
   {
-    title: '管理中心',
+    // 扁平化：分区标题已表达「应用组织」，不再套一层「应用管理」
+    title: '应用组织',
     items: [
-      { path: '/user-management', menuKey: 'user_management', label: '用户管理', icon: 'UserOutlined' },
-      { path: '/role-permissions', menuKey: 'rbac_management', label: '角色权限', icon: 'AuditOutlined' },
+      { path: '/system-management', menuKey: 'system_management_systems', label: '应用列表', icon: 'ProfileOutlined' },
+      { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '战队管理', icon: 'ApartmentOutlined' },
+    ],
+  },
+  {
+    title: '运维与配置',
+    items: [
       {
-        path: '/system-management',
-        menuKey: 'system_management',
-        label: '系统管理',
-        icon: 'SettingOutlined',
-        children: [
-          { path: '/system-management', menuKey: 'system_management_systems', label: '系统列表', icon: 'ProfileOutlined' },
-          { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '战队管理', icon: 'ApartmentOutlined' },
-        ],
-      },
-      {
+        // 侧栏扁平：一个入口进遥测工作台；子权限仍由 RBAC 勾选
         path: '/system-monitor',
         menuKey: 'system_monitor',
-        label: '系统监控',
-        icon: 'MonitorOutlined',
-        children: [
-          { path: '/system-monitor/task-monitor', menuKey: 'system_monitor_task', label: '任务监控', icon: 'AuditOutlined' },
-          { path: '/system-monitor/resource-monitor', menuKey: 'system_monitor_resource', label: '系统资源监控', icon: 'DatabaseOutlined' },
-          { path: '/system-monitor/host-resource', menuKey: 'system_monitor_host', label: '主机资源', icon: 'DashboardOutlined' },
-          { path: '/system-monitor/connection-status', menuKey: 'system_monitor_connection', label: '连接状态监控', icon: 'ApiOutlined' },
+        anyMenuKeys: [
+          'system_monitor',
+          'system_monitor_task',
+          'system_monitor_resource',
+          'system_monitor_host',
+          'system_monitor_connection',
         ],
+        label: '运维监控',
+        icon: 'MonitorOutlined',
       },
-      { path: '/settings', menuKey: 'settings', label: '系统设置', icon: 'SettingOutlined' },
+      { path: '/settings', menuKey: 'settings', label: '平台设置', icon: 'SettingOutlined' },
+      { path: '/env-variables', menuKey: 'env_variables', label: '环境变量', icon: 'EnvironmentOutlined' },
     ],
   },
 ];
 
 export const APP_MENU_CONFIG: AppMenuConfigItem[] = APP_MENU_SECTIONS.flatMap((section) => section.items);
 
-/** 所有叶子菜单 menuKey，用于校验与 RBAC 配置对齐 */
-export const ALL_APP_MENU_KEYS = APP_MENU_CONFIG.flatMap((item) =>
-  item.children ? item.children.map((c) => c.menuKey).concat(item.menuKey) : [item.menuKey]
-);
+/**
+ * 侧栏不展示、但仍参与后端 RBAC 树的父级 menuKey。
+ * system_management：历史父节点，角色仍可能勾选；侧栏已改为直接展示其子项。
+ */
+export const RBAC_PARENT_MENU_KEYS = ['system_management'] as const;
+
+/** 侧栏已合并、RBAC 仍单独勾选的 menuKey */
+export const RBAC_SIDEBAR_ONLY_MENU_KEYS = [
+  'rbac_management',
+  'system_monitor_task',
+  'system_monitor_resource',
+  'system_monitor_host',
+  'system_monitor_connection',
+] as const;
+
+/** 所有菜单 menuKey，用于校验与 RBAC 配置对齐 */
+export const ALL_APP_MENU_KEYS = [
+  ...APP_MENU_CONFIG.flatMap((item) =>
+    item.children ? item.children.map((c) => c.menuKey).concat(item.menuKey) : [item.menuKey]
+  ),
+  ...RBAC_PARENT_MENU_KEYS,
+  ...RBAC_SIDEBAR_ONLY_MENU_KEYS,
+];

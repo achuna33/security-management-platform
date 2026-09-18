@@ -64,6 +64,8 @@ function buildTableColumns(firstRow: Record<string, unknown>): any[] {
 
 export type Neo4jRelationGraphViewProps = {
   results: any[];
+  /** 图形模式使用的标准化结果；表格仍展示原始 results。 */
+  graphResults?: any[] | null;
   loading?: boolean;
   error?: string | null;
   onErrorClose?: () => void;
@@ -88,6 +90,7 @@ const Neo4jRelationGraphViewInner: React.FC<
   }
 > = ({
   results,
+  graphResults,
   loading = false,
   error = null,
   onErrorClose,
@@ -122,12 +125,13 @@ const Neo4jRelationGraphViewInner: React.FC<
       setSelectedEdge(null);
       return;
     }
-    const { nodes: nextNodes, edges: nextEdges } = buildGraphFromNeo4jResults(results);
+    const graphRows = graphResults === undefined ? results : (graphResults ?? []);
+    const { nodes: nextNodes, edges: nextEdges } = buildGraphFromNeo4jResults(graphRows);
     setNodes(nextNodes);
     setEdges(nextEdges);
     setSelectedNode(null);
     setSelectedEdge(null);
-  }, [results, setNodes, setEdges]);
+  }, [results, graphResults, setNodes, setEdges]);
 
   const handleNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
     setSelectedNode(node);

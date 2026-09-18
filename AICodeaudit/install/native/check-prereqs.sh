@@ -147,56 +147,9 @@ else
   check_warn "未找到 CodeQL CLI（可选）"
 fi
 
-if ai_enabled; then
-  info ""
-  info "── AI（Dify）──"
-  if port_open 5432; then
-    check_ok "PostgreSQL 5432"
-  else
-    check_warn "PostgreSQL 未监听 5432"
-  fi
-  if port_open 6379; then
-    check_ok "Redis 6379"
-  else
-    check_warn "Redis 未监听 6379"
-  fi
-  if port_open 3128; then
-    check_ok "Squid SSRF Proxy 3128"
-  else
-    check_fail "Squid SSRF Proxy 未监听 3128"
-  fi
-  if port_open 8080 && wait_http "http://127.0.0.1:8080/v1/.well-known/ready" 2; then
-    check_ok "Weaviate 8080"
-  else
-    check_fail "Weaviate 未就绪"
-  fi
-  if port_open 8194 && wait_http "http://127.0.0.1:8194/health" 2; then
-    check_ok "Dify Sandbox 8194"
-  else
-    check_fail "Dify Sandbox 未就绪"
-  fi
-  if port_open 5001; then
-    check_ok "Dify API 5001"
-  else
-    check_warn "Dify API 未监听 5001"
-  fi
-  if port_open 5002 && wait_http "http://127.0.0.1:5002/health/check" 2; then
-    check_ok "Dify plugin-daemon 5002"
-  else
-    check_warn "Dify plugin-daemon 未就绪（模型供应商和插件功能不可用）"
-  fi
-  if port_open 3000 && wait_http "http://127.0.0.1:3000/" 5; then
-    check_ok "Dify Web 3000"
-  else
-    check_fail "Dify Web 未就绪"
-  fi
-  if [ -f "$INSTALL_DIR/.pids/dify-worker-beat.pid" ] \
-    && kill -0 "$(cat "$INSTALL_DIR/.pids/dify-worker-beat.pid")" 2>/dev/null; then
-    check_ok "Dify Worker Beat"
-  else
-    check_fail "Dify Worker Beat 未运行"
-  fi
-fi
+info ""
+info "── AI（自建 Agent）──"
+check_ok "不检查 Dify 栈；模型凭据在设置 → AI 模型配置"
 
 if port_open 8082; then
   check_ok "AICodeaudit 后端 8082"

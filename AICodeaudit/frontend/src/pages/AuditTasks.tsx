@@ -38,6 +38,10 @@ interface ResultSummary {
     count?: number;
   }>;
   analysis?: {
+    engine?: string;
+    requestedEngine?: string;
+    effectiveEngine?: string;
+    degradedReason?: string;
     metrics?: {
       candidateFindingCount?: number;
       persistedFindingCount?: number;
@@ -55,6 +59,11 @@ interface ResultSummary {
         verdictProven?: number;
         verdictSanitized?: number;
         verdictNotReachable?: number;
+        analyzedSinkCount?: number;
+        unanalyzedSinkCount?: number;
+        analyzedPathCount?: number;
+        unanalyzedPathCount?: number;
+        truncatedResultCount?: number;
       };
     };
   };
@@ -605,19 +614,50 @@ const AuditTasks: React.FC = () => {
                           </>
                         )}
                       </Text>
+                      {task.resultSummary.analysis?.degradedReason
+                        && task.resultSummary.analysis?.effectiveEngine
+                        && task.resultSummary.analysis.effectiveEngine !== task.resultSummary.analysis.requestedEngine && (
+                        <Alert
+                          style={{ marginTop: 8 }}
+                          type="warning"
+                          showIcon
+                          message="引擎降级"
+                          description={`请求 ${task.resultSummary.analysis.requestedEngine}，实际 ${task.resultSummary.analysis.effectiveEngine}：${task.resultSummary.analysis.degradedReason}`}
+                        />
+                      )}
                       {task.resultSummary.completeness === 'PARTIAL' && (
                         <Alert
                           style={{ marginTop: 8 }}
                           type="warning"
                           showIcon
-                          message="扫描部分完成"
+                          message={
+                            (task.resultSummary.totalVulnerabilities ?? 0) === 0
+                              ? '扫描不完整，未分析完的范围不能当作零漏洞'
+                              : '扫描部分完成'
+                          }
                           description={
-                            task.resultSummary.warnings?.slice(0, 3).map((warning, index) => (
-                              <div key={`${warning.code || 'warning'}-${index}`}>
-                                {warning.message || warning.code || '未知分析告警'}
-                                {warning.count && warning.count > 1 ? `（${warning.count} 项）` : ''}
-                              </div>
-                            ))
+                            <>
+                              {(() => {
+                                const stage = task.resultSummary?.analysis?.metrics?.stageMetrics;
+                                const unreadSinks = stage?.unanalyzedSinkCount ?? 0;
+                                const unreadPaths = stage?.unanalyzedPathCount ?? 0;
+                                if (unreadSinks > 0 || unreadPaths > 0) {
+                                  return (
+                                    <div>
+                                      已分析 Sink {stage?.analyzedSinkCount ?? 0}，未分析 Sink {unreadSinks}
+                                      ；已分析路径 {stage?.analyzedPathCount ?? 0}，未分析路径 {unreadPaths}
+                                    </div>
+                                  );
+                                }
+                                return null;
+                              })()}
+                              {task.resultSummary.warnings?.slice(0, 3).map((warning, index) => (
+                                <div key={`${warning.code || 'warning'}-${index}`}>
+                                  {warning.message || warning.code || '未知分析告警'}
+                                  {warning.count && warning.count > 1 ? `（${warning.count} 项）` : ''}
+                                </div>
+                              ))}
+                            </>
                           }
                         />
                       )}

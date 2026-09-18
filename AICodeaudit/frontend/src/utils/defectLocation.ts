@@ -23,17 +23,25 @@ export type ResolvedDefectLocation = CallGraphNodeInfo & {
 
 const normalizePath = (value?: string): string => (value || '').replace(/\\/g, '/').trim();
 
+const SOURCE_EXTENSIONS = /\.(java|xml|class|php|go|py|js|jsx|ts|tsx|cs|kt|scala|rb|rs)$/i;
+
 const simpleClassName = (value?: string): string => {
   const normalized = normalizePath(value);
   if (!normalized) return '';
   const leaf = normalized.split('/').pop() || normalized;
-  const withoutExtension = leaf.replace(/\.(java|xml|class)$/i, '');
+  // 必须先剥扩展名再按 '.' 取末段，否则 uploadfunction.php → php
+  const withoutExtension = leaf.replace(SOURCE_EXTENSIONS, '');
   return withoutExtension.split('.').pop() || withoutExtension;
+};
+
+const isFileScopeMethod = (methodName?: string): boolean => {
+  const normalized = (methodName || '').trim().toLowerCase();
+  return normalized === 'file-scope' || normalized === 'php-file-scope';
 };
 
 const displayMethodName = (methodName?: string): string => {
   const normalized = (methodName || '').trim();
-  if (!normalized) return '';
+  if (!normalized || isFileScopeMethod(normalized)) return '';
   return /[()]/.test(normalized) ? normalized : `${normalized}()`;
 };
 

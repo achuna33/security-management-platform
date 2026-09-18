@@ -37,7 +37,7 @@ import PageLoader from './PageLoader';
 import { splitAssistantDialogue, summarizeDefectAuditPrompt } from '../utils/defectPanelHistory';
 
 const AIThinkingPanel = lazy(() => import('./AIThinkingPanel'));
-import { useDifyStream } from '../hooks/useDifyStream';
+import { useAgentStream } from '../hooks/useAgentStream';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { clearAuthContext, getStoredUser, hasMenu } from '../utils/authz';
 import {
@@ -141,7 +141,7 @@ interface LayoutProps {
 const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerVisible, setMobileDrawerVisible] = useState(false);
-  // AI 审计分析面板（与 Dify 聊天独立）
+  // AI 审计分析面板
   const [auditDrawerVisible, setAuditDrawerVisible] = useState(false);
   const [aiPanelVisible, setAiPanelVisible] = useState(false);
   const [streamParams, setStreamParams] = useState<{
@@ -178,7 +178,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const location = useLocation();
   const tokens = useThemeTokens();
   const { systemTitle, systemIconUrl } = useUiBranding();
-  const { connect, disconnect } = useDifyStream();
+  const { connect, disconnect } = useAgentStream();
   const menuTheme = tokens.mode === 'dark' ? 'dark' : 'light';
 
   const closeAIPanel = useCallback(() => {
@@ -662,7 +662,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             {children}
           </Content>
 
-          {/* ── AI 审计分析面板（由各页面通过 openAIAnalysis 触发，与 Dify 聊天独立）── */}
+          {/* ── AI 审计分析面板（由各页面通过 openAIAnalysis 触发）── */}
           <Drawer
             title={
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

@@ -14,10 +14,8 @@ for _file in \
   "$INSTALL_DIR/install.sh" \
   "$INSTALL_DIR/install-runtime.sh" \
   "$INSTALL_DIR/install-deps-baremetal.sh" \
-  "$INSTALL_DIR/install-dify-baremetal.sh" \
-  "$INSTALL_DIR/start-dify.sh" \
+  "$INSTALL_DIR/start-native.sh" \
   "$INSTALL_DIR/lib/services.sh" \
-  "$INSTALL_DIR/lib/dify-public-host.sh" \
   "$INSTALL_DIR/lib/offline-packages.sh" \
   "$INSTALL_DIR/lib/offline-network-guard.sh"; do
   sh -n "$_file" || bad "Shell 语法错误: $_file"
@@ -27,7 +25,7 @@ grep -q 'RELEASE_LAYOUT.*-eq 1' "$INSTALL_DIR/install.sh" \
   && grep -q 'export AICODEAUDIT_OFFLINE=1' "$INSTALL_DIR/install.sh" \
   || bad "发布包未默认启用 AICODEAUDIT_OFFLINE=1"
 
-for _file in install-runtime.sh install-deps-baremetal.sh install-dify-baremetal.sh; do
+for _file in install-runtime.sh install-deps-baremetal.sh; do
   grep -q 'offline-network-guard.sh' "$INSTALL_DIR/$_file" \
     || bad "$_file 未启用离线网络护栏"
 done
@@ -43,16 +41,6 @@ fi
 grep -q "yum --disablerepo='\\*' localinstall" "$INSTALL_DIR/lib/offline-packages.sh" \
   || bad "yum 本地 RPM 安装未禁用全部仓库"
 
-if grep -q 'pnpm start' "$INSTALL_DIR/start-dify.sh"; then
-  bad "Dify Web 启动仍依赖 pnpm"
-fi
-grep -q 'node ./server.js' "$INSTALL_DIR/start-dify.sh" \
-  || bad "Dify Web 未直接使用预构建 Node 服务"
-
-grep -q 'dify-public-host.sh' "$INSTALL_DIR/start-dify.sh" \
-  || bad "Dify 启动脚本未使用统一公网地址解析"
-grep -q 'dify-public-host.sh' "$INSTALL_DIR/install-dify-baremetal.sh" \
-  || bad "Dify 安装脚本未使用统一公网地址解析"
 grep -q '100.100.100.200/latest/meta-data' "$INSTALL_DIR/lib/offline-network-guard.sh" \
   && grep -q '169.254.169.254/latest/meta-data' "$INSTALL_DIR/lib/offline-network-guard.sh" \
   || bad "离线网络护栏未显式限制云 metadata 白名单"

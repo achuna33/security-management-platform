@@ -44,7 +44,7 @@ import PhpRuleEditModal from './PhpRuleEditModal';
 import ImportExportActions from './ImportExportActions';
 import VulnerabilityTypePanel from './VulnerabilityTypePanel';
 import RuleHelpCard from './RuleHelpCard';
-import { goRuleTypeLabel, normalizeSeverity, phpRuleTypeLabel, phpRuleVulnType, phpVulnTypeLabel } from './constants';
+import { goRuleTypeLabel, normalizeSeverity, phpRuleTypeLabel, phpRuleVulnType, phpVulnTypeLabel, vulnerabilityTypeOptionLabel } from './constants';
 
 const { Title, Text } = Typography;
 
@@ -153,7 +153,8 @@ const SastRuleCenter: React.FC = () => {
     const mapSast = (rules: SastRule[], fallback: RuleLanguageCode): UnifiedRuleRow[] =>
       rules.map((rule) => {
         const raw = String(rule.language || '').toLowerCase();
-        const language: RuleLanguageCode = raw === 'go' || raw === 'php' ? raw : fallback;
+        const language: RuleLanguageCode =
+          raw === 'go' || raw === 'php' || raw === 'javascript' || raw === 'csharp' ? raw : fallback;
         // PHP 台账 rule_type 存引擎种类（TAINT/PATTERN），映射为漏洞类型码与其它语言对齐；
         // 原始种类保留在 rule.ruleType（详情抽屉展示），编辑保存回传原始对象不受影响。
         const ruleType =
@@ -231,7 +232,7 @@ const SastRuleCenter: React.FC = () => {
       }
       const known = vulnerabilityTypes.find((type) => type.typeName === raw);
       const label = known
-        ? known.typeName
+        ? vulnerabilityTypeOptionLabel(known)
         : row.language === 'go'
           ? goRuleTypeLabel(raw)
           : row.language === 'php'

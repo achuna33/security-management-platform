@@ -253,7 +253,7 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
       }
     >
       <Paragraph type="secondary">
-        此配置由主平台加密保存，并直接同步到独立的 Spring AI Alibaba Sidecar，不经过 Dify。
+        此配置由主平台加密保存，并直接同步到独立的 Spring AI Alibaba Sidecar。
       </Paragraph>
 
       <Alert

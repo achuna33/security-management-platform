@@ -113,15 +113,8 @@ if [ "$RELEASE_LAYOUT" -eq 1 ]; then
   info "前端静态目录: $FRONTEND_DIR （由 nginx 等托管，/api 反代到 8082）"
 fi
 
-if ai_enabled; then
-  echo ""
-  doc="$DOCS_DIR/install-native-bare-metal.md"
-  if [ -f "$doc" ]; then
-    warn "已启用 AI：Dify 栈 PostgreSQL/Redis 密码仅用于 Dify 进程，后端仅需 DIFY_API_URL"
-  else
-    warn "已启用 AI：请先完成 Dify 裸机部署"
-  fi
-fi
+echo ""
+info "自建 Agent：在设置 → AI 模型配置填写 Endpoint 与 API Key，无需 Dify。"
 
 if [ "${AICODEAUDIT_WIZARD:-}" != "1" ]; then
   echo ""

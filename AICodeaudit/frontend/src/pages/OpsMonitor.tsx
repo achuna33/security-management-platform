@@ -1,0 +1,157 @@
+import React, { useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  ApiOutlined,
+  AuditOutlined,
+  ClusterOutlined,
+  DesktopOutlined,
+  RadarChartOutlined,
+} from '@ant-design/icons';
+import TaskMonitor from './TaskMonitor';
+import ResourceMonitor from './ResourceMonitor';
+import HostResourceMonitor from './HostResourceMonitor';
+import ConnectionStatusMonitor from './ConnectionStatusMonitor';
+import EngineStatusMonitor from './EngineStatusMonitor';
+import { hasMenu } from '../utils/authz';
+
+const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines'] as const;
+export type OpsTabKey = (typeof OPS_TAB_KEYS)[number];
+
+const OPS_TABS: {
+  key: OpsTabKey;
+  index: string;
+  label: string;
+  menuKey: string;
+  hint: string;
+  icon: React.ReactNode;
+}[] = [
+  { key: 'tasks', index: '01', label: '任务', menuKey: 'system_monitor_task', hint: '扫描队列', icon: <AuditOutlined /> },
+  { key: 'service', index: '02', label: '服务', menuKey: 'system_monitor_resource', hint: '并发与阶段', icon: <ClusterOutlined /> },
+  { key: 'host', index: '03', label: '主机', menuKey: 'system_monitor_host', hint: 'CPU / 内存', icon: <DesktopOutlined /> },
+  { key: 'links', index: '04', label: '连接', menuKey: 'system_monitor_connection', hint: '依赖探活', icon: <ApiOutlined /> },
+  { key: 'engines', index: '05', label: '扫描引擎', menuKey: 'system_monitor_connection', hint: '心跳存活', icon: <RadarChartOutlined /> },
+];
+
+/**
+ * 运维监控 — 遥测工作台。
+ * 侧栏一个入口；通道轨切换任务 / 服务 / 主机 / 连接 / 扫描引擎。
+ */
+const OpsMonitor: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const visibleTabs = useMemo(
+    () => OPS_TABS.filter((tab) => hasMenu(tab.menuKey) || hasMenu('system_monitor')),
+    []
+  );
+
+  const tabFromUrl = searchParams.get('tab');
+  const urlTab = OPS_TAB_KEYS.includes(tabFromUrl as OpsTabKey)
+    ? (tabFromUrl as OpsTabKey)
+    : null;
+
+  const activeTab = useMemo(() => {
+    if (urlTab && visibleTabs.some((tab) => tab.key === urlTab)) return urlTab;
+    return visibleTabs[0]?.key ?? 'tasks';
+  }, [urlTab, visibleTabs]);
+
+  if (visibleTabs.length === 0) return null;
+
+  const selectTab = (nextTab: OpsTabKey) => {
+    setSearchParams(nextTab === visibleTabs[0]?.key ? {} : { tab: nextTab }, { replace: true });
+  };
+
+  const onTabListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const keys = visibleTabs.map((tab) => tab.key);
+    const index = keys.indexOf(activeTab);
+    if (index < 0) return;
+
+    let next = index;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      next = (index + 1) % keys.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      next = (index - 1 + keys.length) % keys.length;
+    } else if (event.key === 'Home') {
+      next = 0;
+    } else if (event.key === 'End') {
+      next = keys.length - 1;
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+    const nextKey = keys[next];
+    selectTab(nextKey);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`ops-tab-${nextKey}`)?.focus();
+    });
+  };
+
+  return (
+    <div className="ops-monitor">
+      <header className="ops-monitor__head">
+        <div className="ops-monitor__title-row">
+          <span className="ops-monitor__eyebrow">TELEMETRY</span>
+          <h1 className="ops-monitor__title">运维监控</h1>
+          <span className="ops-live">
+            <span className="ops-live-dot" aria-hidden />
+            LIVE
+          </span>
+        </div>
+        <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活与扫描引擎存活</p>
+      </header>
+
+      <div className="ops-monitor__frame">
+        <div
+          role="tablist"
+          aria-label="运维监控通道"
+          className="ops-channels"
+          style={{ '--ops-channel-count': visibleTabs.length } as React.CSSProperties}
+          onKeyDown={onTabListKeyDown}
+        >
+          {visibleTabs.map((tab) => {
+            const active = tab.key === activeTab;
+            return (
+              <button
+                key={tab.key}
+                id={`ops-tab-${tab.key}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`ops-panel-${tab.key}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => selectTab(tab.key)}
+                className={active ? 'ops-channel is-active' : 'ops-channel'}
+              >
+                <span className="ops-channel__index">{tab.index}</span>
+                <span className="ops-channel__body">
+                  <span className="ops-channel__label">
+                    <span className="ops-channel__icon" aria-hidden>
+                      {tab.icon}
+                    </span>
+                    {tab.label}
+                  </span>
+                  <span className="ops-channel__hint">{tab.hint}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          id={`ops-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`ops-tab-${activeTab}`}
+          className="ops-panel scope-grid"
+        >
+          {activeTab === 'tasks' && <TaskMonitor embedded />}
+          {activeTab === 'service' && <ResourceMonitor embedded />}
+          {activeTab === 'host' && <HostResourceMonitor embedded />}
+          {activeTab === 'links' && <ConnectionStatusMonitor embedded />}
+          {activeTab === 'engines' && <EngineStatusMonitor embedded />}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default OpsMonitor;

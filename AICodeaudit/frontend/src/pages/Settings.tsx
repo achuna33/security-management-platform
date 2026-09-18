@@ -587,7 +587,7 @@ const Settings: React.FC = () => {
     openDangerConfirm({
       key: 'all-project-data',
       title: '清除所有项目审计数据',
-      description: '将清除所有审计任务、全部项目及其关联资源，包括上传文件、RAG、AI 对话、Neo4j 图和审计报告等；不会删除系统台账、仓库、凭证、用户和系统级 Dify DSL。',
+      description: '将清除所有审计任务、全部项目及其关联资源，包括上传文件、RAG、AI 对话、Neo4j 图和审计报告等；不会删除系统台账、仓库、凭证、用户。',
       confirmText: '清除所有项目审计数据',
       action: () => requestClearData('/api/clear/all'),
     });

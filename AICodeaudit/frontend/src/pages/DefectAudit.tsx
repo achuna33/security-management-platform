@@ -428,6 +428,7 @@ const DefectAudit: React.FC = () => {
           findingId: item.findingId,
           aiSuggestedStatus: item.aiSuggestedStatus,
           diffStatus: item.diffStatus,
+          entryReach: item.entryReach,
         };
       });
 

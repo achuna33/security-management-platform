@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
 import {
   AuditOutlined,
   ClearOutlined,
@@ -19,7 +19,7 @@ import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitD
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
 
-/** 过滤 Dify 工作流控制事件名（曾被误当作 answer 拼接展示） */
+/** 过滤上游流式控制事件名（历史遗留 Dify 命名，兼容旧记录） */
 const WORKFLOW_NOISE_RE = /(?:workflow_started|workflow_finished|node_started|node_finished|message_end)+/gi;
 function stripWorkflowNoise(text: string): string {
   const cleaned = text.replace(WORKFLOW_NOISE_RE, '');
@@ -499,7 +499,7 @@ const AIAudit: React.FC = () => {
   const handleClear = useCallback(() => {
     Modal.confirm({
       title: '清空会话信息？',
-      content: '清空后将删除当前会话历史，并在下次发送消息时创建新的 Dify 会话。',
+      content: '清空后将删除当前会话历史，并在下次发送消息时创建新的 Agent 会话。',
       okText: '确认清空',
       cancelText: '取消',
       onOk: () => {
@@ -629,7 +629,7 @@ const AIAudit: React.FC = () => {
           role: 'assistant',
           category: 'system',
           content: total > 0
-            ? `开始分析漏洞，共 ${total} 条（每漏洞 1 次 Dify，可并发）…`
+            ? `开始分析漏洞，共 ${total} 条（每漏洞 1 次模型调用，可并发）…`
             : '当前项目没有可分析的命中漏洞（需 hit=true 且含 call_graph）',
           timestamp: nowHHMM(),
         },
@@ -637,7 +637,7 @@ const AIAudit: React.FC = () => {
     },
     onProgress: ({ defectCurrent, defectTotal, defectId, phase }) => {
       if (phase === 'workflow_sync') {
-        const syncText = '正在创建或同步项目 Dify 工作流（无知识库时将创建精简工作流），请稍候…';
+        const syncText = '正在检查 Agent 就绪（确认审计模型可解析），请稍候…';
         setMessages((prev) => {
           const last = prev[prev.length - 1];
           if (last?.category === 'progress' && last.content.startsWith('正在创建或同步')) {
@@ -690,10 +690,10 @@ const AIAudit: React.FC = () => {
       const defectsDone = payload?.processed ?? 0;
       const skipped = payload?.skippedCount ?? 0;
       const failed = payload?.failedCount ?? 0;
-      const difyCalls = payload?.chainNodesProcessed ?? 0;
+      const llmCalls = payload?.chainNodesProcessed ?? 0;
       if (total > 0 && defectsDone > 0) {
         const extra = skipped + failed > 0 ? `，跳过 ${skipped}，失败 ${failed}` : '';
-        antdMessage.success(`漏洞分析已完成（${defectsDone}/${total} 条${extra}，Dify 调用约 ${difyCalls} 次）`);
+        antdMessage.success(`漏洞分析已完成（${defectsDone}/${total} 条${extra}，LLM 调用约 ${llmCalls} 次）`);
       } else if (total === 0) {
         antdMessage.info('当前没有可分析的命中漏洞');
       } else {
@@ -900,7 +900,7 @@ const AIAudit: React.FC = () => {
         {kbSearchMethod === 'hybrid_search' && (
           <>
             <div style={{ fontSize: 12, color: T.textSub, marginBottom: 8, lineHeight: 1.5 }}>
-              同时执行全文检索和向量检索，并应用重排序；推荐使用权重设置（与 Dify 控制台一致）。
+              同时执行全文检索和向量检索，并应用重排序；推荐使用权重设置。
             </div>
             <Radio.Group
               value={kbHybridRerankMode}
@@ -913,7 +913,7 @@ const AIAudit: React.FC = () => {
               </Radio>
               <Radio value="reranking_model">
                 <span style={{ fontWeight: 600 }}>Rerank 模型</span>
-                <span style={{ marginLeft: 6, fontSize: 11, color: T.textMuted }}>需在 Dify 模型供应商中配置</span>
+                <span style={{ marginLeft: 6, fontSize: 11, color: T.textMuted }}>需在模型供应商中配置 Rerank 模型</span>
               </Radio>
             </Radio.Group>
             {kbHybridRerankMode === 'weighted_score' && (
@@ -1006,7 +1006,7 @@ const AIAudit: React.FC = () => {
     if (!resolvedProjectId) return;
     ragEsRef.current?.close();
     setRagLoading(true);
-    const buildName = kind === 'create' ? '创建知识库' : kind === 'resume' ? '断点续建' : kind === 'upload' ? '上传到Dify' : '重建索引';
+    const buildName = kind === 'create' ? '创建知识库' : kind === 'resume' ? '断点续建' : kind === 'upload' ? '上传索引' : '重建索引';
     setMessages((prev) => [...prev,
       { id: `rag-user-${Date.now()}`, role: 'user', content: `${buildName} — ${resolvedProjectName || resolvedProjectId}`, timestamp: nowHHMM() },
       { id: `rag-kickoff-${Date.now()}`, role: 'assistant', category: 'system', content: `${buildName} 已启动，正在建立连接...`, timestamp: nowHHMM() },
@@ -1230,13 +1230,6 @@ const AIAudit: React.FC = () => {
     setRagStreamingContent((prev) => `${prev ?? ''}[恢复创建] 从第 ${resumeFrom} 轮继续\n`.slice(-9000));
     startRagBuildStream('resume');
   }, [ragBuildState.checkpointRound, startRagBuildStream]);
-  const handleUploadToDify = useCallback(() => startRagBuildStream('upload' as 'create'), [startRagBuildStream]);
-  const handleClearMdReady = useCallback(async () => {
-    if (!resolvedProjectId) return;
-    const token = localStorage.getItem('token') || '';
-    await fetch(`/api/ai-audit/rag/md-ready?projectId=${resolvedProjectId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-    await refreshRagStatus();
-  }, [resolvedProjectId, refreshRagStatus]);
   const handleRagDelete = async () => {
     if (!resolvedProjectId) return;
     setRagLoading(true);
@@ -1638,6 +1631,12 @@ const AIAudit: React.FC = () => {
                   ),
                   children: (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <Alert
+                        type="info"
+                        showIcon
+                        message="本地知识库"
+                        description="从项目制品分块建立本地索引（关键词 + 同源 embedding），不上传外部知识库。创建/重建即可检索。"
+                      />
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <div style={{ fontSize: 12, color: T.textSub, fontFamily: T.fontMono }}>RAG 状态</div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>{ragStatusBadge}</div>
@@ -1714,25 +1713,12 @@ const AIAudit: React.FC = () => {
                         </div>
                       )}
 
-                      {ragStatus?.mdReady && (
-                        <div style={{ fontSize: 11, color: T.textMuted }}>
-                          MD 已就绪 ·{' '}
-                          <span onClick={handleClearMdReady} style={{ color: T.blue, cursor: 'pointer', textDecoration: 'underline' }}>
-                            重新生成
-                          </span>
-                        </div>
-                      )}
-
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {!ragStatus?.exists && (ragStatus?.mdReady ? (
-                          <Button size="small" onClick={handleUploadToDify} loading={ragLoading} disabled={ragLoading} style={{ height: 26 }}>
-                            上传到Dify
-                          </Button>
-                        ) : (
+                        {!ragStatus?.exists && (
                           <Button size="small" onClick={handleRagCreate} disabled={!resolvedProjectId || ragLoading || kbPreviewLoading} loading={ragLoading || kbPreviewLoading} style={{ height: 26 }}>
                             创建
                           </Button>
-                        ))}
+                        )}
                         <Button size="small" onClick={handleRagRebuild} disabled={!resolvedProjectId || !ragStatus?.exists || ragLoading} loading={ragLoading} style={{ height: 26 }}>
                           重建
                         </Button>
@@ -1748,7 +1734,7 @@ const AIAudit: React.FC = () => {
                   label: <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>模型配置</span>,
                   children: (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      {noModelData && <div style={{ fontSize: 11, color: T.textMuted, fontFamily: T.fontMono }}>Dify 未返回模型数据</div>}
+                      {noModelData && <div style={{ fontSize: 11, color: T.textMuted, fontFamily: T.fontMono }}>未返回模型数据</div>}
                       {[
                         { label: 'RAG 生成', key: 'llmModelRag' },
                         { label: '代码审计', key: 'llmModelAudit' },
@@ -1761,7 +1747,7 @@ const AIAudit: React.FC = () => {
                             style={{ width: '100%' }}
                             size="small"
                             loading={modelsLoading}
-                            placeholder="使用 Dify 默认"
+                            placeholder="使用默认"
                             optionFilterProp="label"
                             notFoundContent={modelsLoading ? '加载中...' : '无数据'}
                             options={llmOptions}
@@ -2062,7 +2048,7 @@ const AIAudit: React.FC = () => {
           width={860}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontSize: 12, color: T.textMuted }}>选择并确认 Dify 知识库处理参数，随后进入知识库内容生成与上传流程。</div>
+            <div style={{ fontSize: 12, color: T.textMuted }}>选择并确认知识库处理参数，随后进入内容生成与本地索引构建流程。</div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               {[
@@ -2149,7 +2135,7 @@ const AIAudit: React.FC = () => {
                 />
                 {modelsFetched && !modelsLoading && embedOptions.length === 0 && (
                   <div style={{ marginTop: 6, fontSize: 11, color: T.textMuted, fontFamily: T.fontMono }}>
-                    Dify 未返回可用 Embedding 模型
+                    未返回可用 Embedding 模型
                   </div>
                 )}
               </div>

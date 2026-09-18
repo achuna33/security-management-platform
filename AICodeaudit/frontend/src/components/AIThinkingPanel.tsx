@@ -60,15 +60,16 @@ interface AIThinkingPanelProps {
   externalLoading?: boolean;
   currentStreamThinking?: string;
   currentStreamAnswer?: string;
-  /** 缺陷审计阶段：workflow_sync / dify / saving */
+  /** 缺陷审计阶段：workflow_sync / llm / saving */
   auditPhase?: string;
   /** 审计失败时的错误摘要，用于避免误显示「已完成」 */
   auditIssue?: string;
 }
 
 const AUDIT_PHASE_LABELS: Record<string, string> = {
-  workflow_sync: '正在同步 Dify 工作流',
-  dify: '正在调用 Dify 模型',
+  workflow_sync: '正在检查 Agent 就绪',
+  dify: '正在调用模型',
+  llm: '正在调用模型',
   saving: '正在保存审计结果',
 };
 
