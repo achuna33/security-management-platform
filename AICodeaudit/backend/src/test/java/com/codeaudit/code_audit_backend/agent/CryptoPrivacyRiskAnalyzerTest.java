@@ -122,6 +122,65 @@ class CryptoPrivacyRiskAnalyzerTest {
         assertTrue(rules.contains("SIGNATURE_INVALID_INPUT_ACCEPTED"));
     }
 
+    @Test
+    void detectsNimbusSignedJwtParseWithoutVerification() throws Exception {
+        Path artifact = tempDir.resolve("nimbus-parse.zip");
+        String source = "package demo;\n"
+                + "import com.nimbusds.jwt.SignedJWT;\n"
+                + "\n"
+                + "class NimbusTokenService {\n"
+                + "  String load(String token) throws Exception {\n"
+                + "    return SignedJWT.parse(token).getJWTClaimsSet().getSubject();\n"
+                + "  }\n"
+                + "}\n";
+        writeZip(artifact, "src/NimbusTokenService.java", source);
+
+        CryptoPrivacyRiskAnalyzer analyzer = new CryptoPrivacyRiskAnalyzer();
+        List<SecurityAgentCandidate> findings = analyzer.analyze(
+                SecurityAgentAnalysisContext.builder()
+                        .projectId(7L)
+                        .auditTaskId(9L)
+                        .artifactPath(artifact)
+                        .build());
+
+        Set<String> rules = findings.stream()
+                .map(SecurityAgentCandidate::getRuleKey)
+                .collect(Collectors.toSet());
+        assertTrue(rules.contains("TOKEN_SIGNATURE_VERIFICATION_BYPASS"));
+    }
+
+    @Test
+    void skipsNimbusDecodeCandidateWhenExplicitVerifierPresent() throws Exception {
+        Path artifact = tempDir.resolve("nimbus-verified.zip");
+        String source = "package demo;\n"
+                + "import com.nimbusds.jose.JWSVerifier;\n"
+                + "import com.nimbusds.jwt.SignedJWT;\n"
+                + "\n"
+                + "class NimbusTokenService {\n"
+                + "  String load(String token, JWSVerifier verifier) throws Exception {\n"
+                + "    SignedJWT jwt = SignedJWT.parse(token);\n"
+                + "    if (!jwt.verify(verifier)) {\n"
+                + "      return null;\n"
+                + "    }\n"
+                + "    return jwt.getJWTClaimsSet().getSubject();\n"
+                + "  }\n"
+                + "}\n";
+        writeZip(artifact, "src/NimbusTokenService.java", source);
+
+        CryptoPrivacyRiskAnalyzer analyzer = new CryptoPrivacyRiskAnalyzer();
+        List<SecurityAgentCandidate> findings = analyzer.analyze(
+                SecurityAgentAnalysisContext.builder()
+                        .projectId(7L)
+                        .auditTaskId(9L)
+                        .artifactPath(artifact)
+                        .build());
+
+        Set<String> rules = findings.stream()
+                .map(SecurityAgentCandidate::getRuleKey)
+                .collect(Collectors.toSet());
+        assertFalse(rules.contains("TOKEN_SIGNATURE_VERIFICATION_BYPASS"));
+    }
+
     private void writeZip(Path path, String entryName, String content) throws Exception {
         try (OutputStream output = Files.newOutputStream(path);
              ZipOutputStream zip = new ZipOutputStream(output)) {

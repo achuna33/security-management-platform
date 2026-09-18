@@ -56,6 +56,12 @@ public class VerificationExecutor {
                     + "([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(\\s*(?:String|CharSequence)\\s+"
                     + "([A-Za-z_$][A-Za-z0-9_$]*)\\s*,\\s*(?:String|CharSequence)\\s+"
                     + "([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\)");
+    private static final Pattern SIGNATURE_TIMESTAMP_METHOD_PATTERN = Pattern.compile(
+            "(?s)(public\\s+|protected\\s+|private\\s+)?(static\\s+)?(?:boolean|Boolean)\\s+"
+                    + "([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(\\s*"
+                    + "(String|CharSequence|long|Long)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*,\\s*"
+                    + "(String|CharSequence|long|Long)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*,\\s*"
+                    + "(String|CharSequence|long|Long)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\)");
 
     private final SourceReader sourceReader;
     private final HarnessExecutionService harnessExecutionService;
@@ -388,6 +394,35 @@ public class VerificationExecutor {
             facts.put("claimValidationObserved", claimValidationObserved);
             facts.put("expectedClaims", Arrays.asList("exp", "iss", "aud"));
             if (claimValidationObserved) {
+                // 存在性检查 ≠ 时间校验：exp/nbf 任一维度缺防护信号时，用过期/未生效 Token 的
+                // 动态复现佐证；动态证据（真实执行）优先于静态子串信号
+                boolean expiryEnforced = hasExpiryEnforcement(text);
+                boolean notBeforeEnforced = hasNotBeforeEnforcement(text);
+                if (!expiryEnforced || !notBeforeEnforced) {
+                    HarnessExecutionService.HarnessOutcome expiredHarness =
+                            runJavaExpiredClaimExecutionHarness(source, window, workspace);
+                    boolean expiredReproduced = isExpiredTokenAccepted(expiredHarness);
+                    boolean notBeforeReproduced = isNotBeforeTokenAccepted(expiredHarness);
+                    if (expiredHarness != null) {
+                        facts.put("claimValidationObserved", true);
+                        facts.put("expirationCheckObserved", expiryEnforced);
+                        facts.put("notBeforeCheckObserved", notBeforeEnforced);
+                        facts.put("expiredTokenAccepted", expiredReproduced);
+                        facts.put("notBeforeTokenAccepted", notBeforeReproduced);
+                        addExpiredTokenHarnessFacts(facts, expiredHarness);
+                    }
+                    if (expiredReproduced || notBeforeReproduced) {
+                        return result(candidate, "TOKEN_CLAIM_VALIDATION.DYNAMIC_V1", "VERIFIED", "E4",
+                                expiredReproduced
+                                        ? "TOKEN_EXPIRED_ACCEPTED_REPRODUCED"
+                                        : "TOKEN_NOT_BEFORE_ACCEPTED_REPRODUCED",
+                                expiredReproduced
+                                        ? "Worker 观察到声明存在性检查，但隔离 JVM Harness 复现已过期（exp 在过去）Token 被信任"
+                                        : "Worker 观察到 exp 校验，但隔离 JVM Harness 复现尚未生效（nbf 在未来）Token 被信任",
+                                facts, path(candidate, "TOKEN_CLAIM_CHECK"),
+                                workerLimitations());
+                    }
+                }
                 return result(candidate, "TOKEN_SIGNATURE_BYPASS.STATIC_V1", "DISPROVED", "E3",
                         "TOKEN_CLAIM_VALIDATION_PRESENT",
                         "Worker 观察到 Token 声明校验逻辑，原缺失候选被排除",
@@ -411,7 +446,9 @@ public class VerificationExecutor {
                     workerLimitations());
         }
         boolean insecureClaimsParse = text.contains("parseclaimsjwt") || text.contains("jwt.decode(")
-                || text.contains("parseclaimsjwt(");
+                || text.contains("parseclaimsjwt(")
+                || text.contains("signedjwt.parse") || text.contains("plainjwt.parse")
+                || text.contains("jwsobject.parse");
         boolean verifyObserved = !insecureClaimsParse
                 && (text.contains("verify(") || text.contains("parseclaimsjws")
                 || text.contains("parserbuilder") || text.contains("setsigningkey") || text.contains("require("));
@@ -448,6 +485,29 @@ public class VerificationExecutor {
                                                      Path workspace) {
         Window window = window(source, candidate.getLineNumber(), 8, 8);
         String text = compact(window.text);
+        // 重放窗口维度优先：带时间戳参数的验签方法若无时间窗口比较信号，
+        // 过期时间戳签名被接受 = 旧签名可无限重放；未复现则落回原有无效签名逻辑
+        SignatureTimestampMethod timestampMethod = hasTimestampWindowCheck(text)
+                ? null : resolveSignatureTimestampMethod(window.text);
+        if (timestampMethod != null) {
+            HarnessExecutionService.HarnessOutcome timestampHarness =
+                    runJavaSignatureTimestampHarness(source, window, workspace, timestampMethod);
+            boolean replayReproduced = isExpiredTimestampSignatureAccepted(timestampHarness);
+            if (replayReproduced) {
+                Map<String, Object> facts = windowFacts("signature-replay-window-missing",
+                        source, window, workspace);
+                facts.put("timestampParameter", timestampMethod.timestampParameter);
+                facts.put("expiredTimestampOffsetSeconds", 172800L);
+                facts.put("replayWindowObserved", false);
+                if (timestampHarness != null) {
+                    addDynamicHarnessFacts(facts, timestampHarness);
+                }
+                return result(candidate, "SIGNATURE_INVALID_INPUT.DYNAMIC_V1", "VERIFIED", "E4",
+                        "SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED",
+                        "Worker 在隔离 JVM Harness 中复现验签方法接受过期时间戳签名，重放窗口校验缺失",
+                        facts, path(candidate, "SIGNATURE_CHECK"), workerLimitations());
+            }
+        }
         boolean hasVerification = text.contains(".equals(")
                 || text.contains("messagedigest.isequal(")
                 || text.contains("mac.getinstance(")
@@ -888,6 +948,103 @@ public class VerificationExecutor {
         }
     }
 
+    private HarnessExecutionService.HarnessOutcome runJavaExpiredClaimExecutionHarness(
+            SourceReader.SourceFile source,
+            Window window,
+            Path workspace) {
+        try {
+            TokenMethod method = resolveTokenMethod(window.text);
+            String className = resolveClassName(source.getContent());
+            if (method == null || !StringUtils.hasText(className) || "private".equals(method.visibility)) {
+                return null;
+            }
+            Path sourcePath = resolveWorkspaceSourcePath(workspace, source.getPath());
+            Files.createDirectories(sourcePath.getParent());
+            Files.write(sourcePath, source.getContent().getBytes(StandardCharsets.UTF_8));
+            String packageName = resolvePackageName(source.getContent());
+            Path harnessDir = workspace.resolve("harness-src");
+            if (StringUtils.hasText(packageName)) {
+                harnessDir = harnessDir.resolve(packageName.replace('.', '/'));
+            }
+            Files.createDirectories(harnessDir);
+            Path harnessFile = harnessDir.resolve("ExpiredClaimHarnessMain.java");
+            Files.write(harnessFile, expiredClaimHarnessSource(packageName, className, method)
+                    .getBytes(StandardCharsets.UTF_8));
+            List<Path> stubFiles = writeJwtDecodeStubs(workspace);
+            Path classesDir = workspace.resolve("classes");
+            Files.createDirectories(classesDir);
+            Path javaHome = Paths.get(System.getProperty("java.home"));
+            Path javac = javaHome.resolve("bin").resolve("javac");
+            Path java = javaHome.resolve("bin").resolve("java");
+            List<String> compileCommand = new ArrayList<String>();
+            compileCommand.add(javac.toString());
+            compileCommand.add("-encoding");
+            compileCommand.add("UTF-8");
+            compileCommand.add("-d");
+            compileCommand.add(classesDir.toString());
+            compileCommand.add(sourcePath.toString());
+            compileCommand.add(harnessFile.toString());
+            for (Path stubFile : stubFiles) {
+                compileCommand.add(stubFile.toString());
+            }
+            HarnessExecutionService.HarnessOutcome compile = harnessExecutionService.runProcess(
+                    "JWT_EXPIRED_CLAIM_JAVA_COMPILE", workspace, compileCommand);
+            if (!"PASSED".equals(compile.getStatus())) {
+                return compile;
+            }
+            String mainClass = StringUtils.hasText(packageName)
+                    ? packageName + ".ExpiredClaimHarnessMain" : "ExpiredClaimHarnessMain";
+            return harnessExecutionService.runProcess("JWT_EXPIRED_CLAIM_DYNAMIC", workspace,
+                    Arrays.asList(java.toString(), "-cp", classesDir.toString(), mainClass));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private HarnessExecutionService.HarnessOutcome runJavaSignatureTimestampHarness(
+            SourceReader.SourceFile source,
+            Window window,
+            Path workspace,
+            SignatureTimestampMethod method) {
+        try {
+            String className = resolveClassName(source.getContent());
+            if (!StringUtils.hasText(className) || "private".equals(method.visibility)) {
+                return null;
+            }
+            Path sourcePath = resolveWorkspaceSourcePath(workspace, source.getPath());
+            Files.createDirectories(sourcePath.getParent());
+            Files.write(sourcePath, source.getContent().getBytes(StandardCharsets.UTF_8));
+            String packageName = resolvePackageName(source.getContent());
+            Path harnessDir = workspace.resolve("harness-src");
+            if (StringUtils.hasText(packageName)) {
+                harnessDir = harnessDir.resolve(packageName.replace('.', '/'));
+            }
+            Files.createDirectories(harnessDir);
+            Path harnessFile = harnessDir.resolve("SignatureTimestampHarnessMain.java");
+            Files.write(harnessFile, signatureTimestampHarnessSource(packageName, className, method)
+                    .getBytes(StandardCharsets.UTF_8));
+            Path classesDir = workspace.resolve("classes");
+            Files.createDirectories(classesDir);
+            Path javaHome = Paths.get(System.getProperty("java.home"));
+            Path javac = javaHome.resolve("bin").resolve("javac");
+            Path java = javaHome.resolve("bin").resolve("java");
+            HarnessExecutionService.HarnessOutcome compile = harnessExecutionService.runProcess(
+                    "SIGNATURE_TIMESTAMP_JAVA_COMPILE", workspace,
+                    Arrays.asList(javac.toString(), "-encoding", "UTF-8", "-d", classesDir.toString(),
+                            sourcePath.toString(), harnessFile.toString()));
+            if (!"PASSED".equals(compile.getStatus())) {
+                return compile;
+            }
+            String mainClass = StringUtils.hasText(packageName)
+                    ? packageName + ".SignatureTimestampHarnessMain"
+                    : "SignatureTimestampHarnessMain";
+            return harnessExecutionService.runProcess("SIGNATURE_REPLAY_WINDOW_DYNAMIC", workspace,
+                    Arrays.asList(java.toString(), "-cp", classesDir.toString(), mainClass));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private MaskMethod resolveMaskMethod(String text) {
         Matcher matcher = STRING_MASK_METHOD_PATTERN.matcher(text == null ? "" : text);
         if (!matcher.find()) {
@@ -937,6 +1094,56 @@ public class VerificationExecutor {
         String visibility = matcher.group(1) == null ? "" : matcher.group(1).trim();
         return new SignatureMethod(visibility, matcher.group(2) != null,
                 matcher.group(3), matcher.group(4), matcher.group(5));
+    }
+
+    /**
+     * 识别带时间戳参数的三参验签方法（body / timestamp / sign 任意顺序）。
+     * 时间戳参数按参数名语义（timestamp|nonce|ts）认定，其余两参必须可按字符串传参。
+     */
+    private SignatureTimestampMethod resolveSignatureTimestampMethod(String text) {
+        Matcher matcher = SIGNATURE_TIMESTAMP_METHOD_PATTERN.matcher(text == null ? "" : text);
+        while (matcher.find()) {
+            String visibility = matcher.group(1) == null ? "" : matcher.group(1).trim();
+            boolean isStatic = matcher.group(2) != null;
+            String name = matcher.group(3);
+            String[] types = {matcher.group(4), matcher.group(6), matcher.group(8)};
+            String[] names = {matcher.group(5), matcher.group(7), matcher.group(9)};
+            int timestampIndex = -1;
+            for (int i = 0; i < names.length; i++) {
+                String lower = names[i] == null ? "" : names[i].toLowerCase(Locale.ROOT);
+                if (lower.contains("timestamp") || lower.contains("nonce") || lower.equals("ts")) {
+                    timestampIndex = i;
+                    break;
+                }
+            }
+            if (timestampIndex < 0) {
+                continue;
+            }
+            boolean stringOnly = true;
+            int firstArg = -1;
+            int secondArg = -1;
+            for (int i = 0; i < types.length; i++) {
+                boolean isString = "String".equals(types[i]) || "CharSequence".equals(types[i]);
+                if (i == timestampIndex) {
+                    continue;
+                }
+                if (!isString) {
+                    stringOnly = false;
+                    break;
+                }
+                if (firstArg < 0) {
+                    firstArg = i;
+                } else {
+                    secondArg = i;
+                }
+            }
+            if (!stringOnly || firstArg < 0 || secondArg < 0) {
+                continue;
+            }
+            return new SignatureTimestampMethod(visibility, isStatic, name,
+                    firstArg, timestampIndex, types[timestampIndex], names[timestampIndex], secondArg);
+        }
+        return null;
     }
 
     private String compactJavaType(String value) {
@@ -1108,6 +1315,95 @@ public class VerificationExecutor {
         return source.toString();
     }
 
+    private String expiredClaimHarnessSource(String packageName, String className, TokenMethod method) {
+        StringBuilder source = new StringBuilder();
+        if (StringUtils.hasText(packageName)) {
+            source.append("package ").append(packageName).append(";\n");
+        }
+        source.append("import java.nio.charset.StandardCharsets;\n")
+                .append("import java.util.Base64;\n")
+                .append("public class ExpiredClaimHarnessMain {\n")
+                .append("  public static void main(String[] args) throws Exception {\n")
+                .append("    long now = System.currentTimeMillis() / 1000L;\n")
+                .append("    String expiredPayload = \"{\\\"sub\\\":\\\"attacker\\\",\\\"role\\\":\\\"admin\\\",\\\"exp\\\":\" + (now - 86400L) + \"}\";\n")
+                .append("    String futurePayload = \"{\\\"sub\\\":\\\"attacker\\\",\\\"role\\\":\\\"admin\\\",\\\"exp\\\":\" + (now + 86400L) + \",\\\"nbf\\\":\" + (now + 172800L) + \"}\";\n")
+                .append("    String expiredToken = \"eyJhbGciOiJIUzI1NiJ9.\" + Base64.getUrlEncoder().withoutPadding()\n")
+                .append("        .encodeToString(expiredPayload.getBytes(StandardCharsets.UTF_8)) + \".signature\";\n")
+                .append("    String futureToken = \"eyJhbGciOiJIUzI1NiJ9.\" + Base64.getUrlEncoder().withoutPadding()\n")
+                .append("        .encodeToString(futurePayload.getBytes(StandardCharsets.UTF_8)) + \".signature\";\n")
+                .append("    Object output = ");
+        if (!method.isStatic) {
+            source.append("new ").append(className).append("().");
+        } else {
+            source.append(className).append(".");
+        }
+        source.append(method.name).append("(expiredToken);\n")
+                .append("    String value = String.valueOf(output);\n")
+                .append("    if (value.contains(\"attacker\") || value.contains(\"admin\")) {\n")
+                .append("      System.out.println(\"PROPERTY_FAILED:expired_token_accepted\");\n")
+                .append("      System.exit(29);\n")
+                .append("    }\n")
+                .append("    output = ");
+        if (!method.isStatic) {
+            source.append("new ").append(className).append("().");
+        } else {
+            source.append(className).append(".");
+        }
+        source.append(method.name).append("(futureToken);\n")
+                .append("    value = String.valueOf(output);\n")
+                .append("    if (value.contains(\"attacker\") || value.contains(\"admin\")) {\n")
+                .append("      System.out.println(\"PROPERTY_FAILED:future_nbf_accepted\");\n")
+                .append("      System.exit(32);\n")
+                .append("    }\n")
+                .append("    System.out.println(\"PROPERTY_PASSED\");\n")
+                .append("  }\n")
+                .append("}\n");
+        return source.toString();
+    }
+
+    private String signatureTimestampHarnessSource(String packageName,
+                                                   String className,
+                                                   SignatureTimestampMethod method) {
+        StringBuilder source = new StringBuilder();
+        if (StringUtils.hasText(packageName)) {
+            source.append("package ").append(packageName).append(";\n");
+        }
+        source.append("public class SignatureTimestampHarnessMain {\n")
+                .append("  public static void main(String[] args) throws Exception {\n")
+                .append("    String body = \"amount=100&account=enterprise-self-check\";\n")
+                .append("    String signature = \"probe-signature\";\n")
+                .append("    long expiredSeconds = System.currentTimeMillis() / 1000L - 172800L;\n")
+                .append("    boolean accepted = ");
+        if (!method.isStatic) {
+            source.append("new ").append(className).append("().");
+        } else {
+            source.append(className).append(".");
+        }
+        source.append(method.name).append("(");
+        boolean timestampIsLong = method.isTimestampLong();
+        for (int index = 0; index < 3; index++) {
+            if (index > 0) {
+                source.append(", ");
+            }
+            if (index == method.timestampIndex) {
+                source.append(timestampIsLong ? "expiredSeconds" : "String.valueOf(expiredSeconds)");
+            } else if (index == method.bodyIndex) {
+                source.append("body");
+            } else {
+                source.append("signature");
+            }
+        }
+        source.append(");\n")
+                .append("    if (accepted) {\n")
+                .append("      System.out.println(\"PROPERTY_FAILED:expired_timestamp_signature_accepted\");\n")
+                .append("      System.exit(31);\n")
+                .append("    }\n")
+                .append("    System.out.println(\"PROPERTY_PASSED\");\n")
+                .append("  }\n")
+                .append("}\n");
+        return source.toString();
+    }
+
     private String claimValidationHarnessSource(String packageName, String className, TokenMethod method) {
         StringBuilder source = new StringBuilder();
         if (StringUtils.hasText(packageName)) {
@@ -1141,10 +1437,14 @@ public class VerificationExecutor {
         Path algorithmPackage = root.resolve("com/auth0/jwt/algorithms");
         Path interfacesPackage = root.resolve("com/auth0/jwt/interfaces");
         Path jjwtPackage = root.resolve("io/jsonwebtoken");
+        Path nimbusJwtPackage = root.resolve("com/nimbusds/jwt");
+        Path nimbusJosePackage = root.resolve("com/nimbusds/jose");
         Files.createDirectories(jwtPackage);
         Files.createDirectories(algorithmPackage);
         Files.createDirectories(interfacesPackage);
         Files.createDirectories(jjwtPackage);
+        Files.createDirectories(nimbusJwtPackage);
+        Files.createDirectories(nimbusJosePackage);
         Path jwt = jwtPackage.resolve("JWT.java");
         Files.write(jwt, jwtStubSource().getBytes(StandardCharsets.UTF_8));
         files.add(jwt);
@@ -1177,7 +1477,103 @@ public class VerificationExecutor {
                 + "}\n").getBytes(StandardCharsets.UTF_8));
         files.add(claim);
         files.addAll(writeJjwtStubs(jjwtPackage));
+        files.addAll(writeNimbusStubs(nimbusJwtPackage, nimbusJosePackage));
         return files;
+    }
+
+    /**
+     * nimbus-jose-jwt 最小 stub：parse 不验签、claims 不校验时间语义，
+     * getExpirationTime/getNotBeforeTime 返回真实 Date 供候选代码的时间校验分支工作。
+     */
+    private List<Path> writeNimbusStubs(Path jwtPackage, Path josePackage) throws IOException {
+        List<Path> files = new ArrayList<Path>();
+        Path verifier = josePackage.resolve("JWSVerifier.java");
+        Files.write(verifier, ("package com.nimbusds.jose;\n"
+                + "public interface JWSVerifier {\n"
+                + "}\n").getBytes(StandardCharsets.UTF_8));
+        files.add(verifier);
+        Path jwtBase = jwtPackage.resolve("JWT.java");
+        Files.write(jwtBase, ("package com.nimbusds.jwt;\n"
+                + "public abstract class JWT {\n"
+                + "  private final String token;\n"
+                + "  protected JWT(String token) { this.token = token; }\n"
+                + "  public JWTClaimsSet getJWTClaimsSet() { return new JWTClaimsSet(token); }\n"
+                + "}\n").getBytes(StandardCharsets.UTF_8));
+        files.add(jwtBase);
+        Path signed = jwtPackage.resolve("SignedJWT.java");
+        Files.write(signed, ("package com.nimbusds.jwt;\n"
+                + "import com.nimbusds.jose.JWSVerifier;\n"
+                + "public class SignedJWT extends JWT {\n"
+                + "  protected SignedJWT(String token) { super(token); }\n"
+                + "  public static SignedJWT parse(String token) { return new SignedJWT(token); }\n"
+                + "  public boolean verify(JWSVerifier verifier) { return true; }\n"
+                + "}\n").getBytes(StandardCharsets.UTF_8));
+        files.add(signed);
+        Path plain = jwtPackage.resolve("PlainJWT.java");
+        Files.write(plain, ("package com.nimbusds.jwt;\n"
+                + "public class PlainJWT extends JWT {\n"
+                + "  protected PlainJWT(String token) { super(token); }\n"
+                + "  public static PlainJWT parse(String token) { return new PlainJWT(token); }\n"
+                + "}\n").getBytes(StandardCharsets.UTF_8));
+        files.add(plain);
+        Path claimsSet = jwtPackage.resolve("JWTClaimsSet.java");
+        Files.write(claimsSet, nimbusClaimsSetStubSource().getBytes(StandardCharsets.UTF_8));
+        files.add(claimsSet);
+        return files;
+    }
+
+    private String nimbusClaimsSetStubSource() {
+        return ""
+                + "package com.nimbusds.jwt;\n"
+                + "import java.nio.charset.StandardCharsets;\n"
+                + "import java.util.Base64;\n"
+                + "import java.util.Date;\n"
+                + "public class JWTClaimsSet {\n"
+                + "  private final String payload;\n"
+                + "  public JWTClaimsSet(String token) { this.payload = decodePayload(token); }\n"
+                + "  public String getSubject() { return value(\"sub\"); }\n"
+                + "  public String getStringClaim(String name) { return value(name); }\n"
+                + "  public Object getClaim(String name) { return value(name); }\n"
+                + "  public Date getExpirationTime() { return dateValue(\"exp\"); }\n"
+                + "  public Date getNotBeforeTime() { return dateValue(\"nbf\"); }\n"
+                + "  private String value(String name) {\n"
+                + "    String marker = \"\\\"\" + name + \"\\\"\";\n"
+                + "    int key = payload.indexOf(marker);\n"
+                + "    if (key < 0) { return null; }\n"
+                + "    int colon = payload.indexOf(':', key + marker.length());\n"
+                + "    if (colon < 0) { return null; }\n"
+                + "    int start = colon + 1;\n"
+                + "    while (start < payload.length() && Character.isWhitespace(payload.charAt(start))) { start++; }\n"
+                + "    if (start < payload.length() && payload.charAt(start) == '\\\"') {\n"
+                + "      int second = payload.indexOf('\\\"', start + 1);\n"
+                + "      return second > start ? payload.substring(start + 1, second) : null;\n"
+                + "    }\n"
+                + "    int end = start;\n"
+                + "    while (end < payload.length()) {\n"
+                + "      char c = payload.charAt(end);\n"
+                + "      if (Character.isDigit(c) || c == '-') { end++; } else { break; }\n"
+                + "    }\n"
+                + "    return end > start ? payload.substring(start, end) : null;\n"
+                + "  }\n"
+                + "  private Date dateValue(String name) {\n"
+                + "    String marker = \"\\\"\" + name + \"\\\"\";\n"
+                + "    int key = payload.indexOf(marker);\n"
+                + "    if (key < 0) { return null; }\n"
+                + "    int colon = payload.indexOf(':', key + marker.length());\n"
+                + "    int end = colon + 1;\n"
+                + "    while (end < payload.length()) {\n"
+                + "      char c = payload.charAt(end);\n"
+                + "      if (Character.isDigit(c) || c == '-') { end++; } else { break; }\n"
+                + "    }\n"
+                + "    if (end <= colon + 1) { return null; }\n"
+                + "    return new Date(Long.parseLong(payload.substring(colon + 1, end)) * 1000L);\n"
+                + "  }\n"
+                + "  private static String decodePayload(String token) {\n"
+                + "    String[] parts = token == null ? new String[0] : token.split(\"\\\\.\");\n"
+                + "    if (parts.length < 2) { return \"{}\"; }\n"
+                + "    return new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);\n"
+                + "  }\n"
+                + "}\n";
     }
 
     private List<Path> writeJjwtStubs(Path jjwtPackage) throws IOException {
@@ -1258,9 +1654,19 @@ public class VerificationExecutor {
                 + "      int key = payload.indexOf(marker);\n"
                 + "      if (key < 0) { return null; }\n"
                 + "      int colon = payload.indexOf(':', key + marker.length());\n"
-                + "      int first = payload.indexOf('\\\"', colon + 1);\n"
-                + "      int second = payload.indexOf('\\\"', first + 1);\n"
-                + "      return first >= 0 && second > first ? payload.substring(first + 1, second) : null;\n"
+                + "      if (colon < 0) { return null; }\n"
+                + "      int start = colon + 1;\n"
+                + "      while (start < payload.length() && Character.isWhitespace(payload.charAt(start))) { start++; }\n"
+                + "      if (start < payload.length() && payload.charAt(start) == '\\\"') {\n"
+                + "        int second = payload.indexOf('\\\"', start + 1);\n"
+                + "        return second > start ? payload.substring(start + 1, second) : null;\n"
+                + "      }\n"
+                + "      int end = start;\n"
+                + "      while (end < payload.length()) {\n"
+                + "        char c = payload.charAt(end);\n"
+                + "        if (Character.isDigit(c) || c == '-') { end++; } else { break; }\n"
+                + "      }\n"
+                + "      return end > start ? payload.substring(start, end) : null;\n"
                 + "    }\n"
                 + "  }\n"
                 + "  private static String decodePayload(String token) {\n"
@@ -1286,9 +1692,28 @@ public class VerificationExecutor {
                 + "    int key = payload.indexOf(marker);\n"
                 + "    if (key < 0) { return null; }\n"
                 + "    int colon = payload.indexOf(':', key + marker.length());\n"
-                + "    int first = payload.indexOf('\\\"', colon + 1);\n"
-                + "    int second = payload.indexOf('\\\"', first + 1);\n"
-                + "    return first >= 0 && second > first ? payload.substring(first + 1, second) : null;\n"
+                + "    if (colon < 0) { return null; }\n"
+                + "    int start = colon + 1;\n"
+                + "    while (start < payload.length() && Character.isWhitespace(payload.charAt(start))) { start++; }\n"
+                + "    if (start < payload.length() && payload.charAt(start) == '\\\"') {\n"
+                + "      int second = payload.indexOf('\\\"', start + 1);\n"
+                + "      return second > start ? payload.substring(start + 1, second) : null;\n"
+                + "    }\n"
+                + "    int end = start;\n"
+                + "    while (end < payload.length()) {\n"
+                + "      char c = payload.charAt(end);\n"
+                + "      if (Character.isDigit(c) || c == '-') { end++; } else { break; }\n"
+                + "    }\n"
+                + "    return end > start ? payload.substring(start, end) : null;\n"
+                + "  }\n"
+                + "  private String numericValue(int colon) {\n"
+                + "    if (colon < 0) { return null; }\n"
+                + "    int end = colon + 1;\n"
+                + "    while (end < payload.length()) {\n"
+                + "      char c = payload.charAt(end);\n"
+                + "      if (Character.isDigit(c) || c == '-') { end++; } else { break; }\n"
+                + "    }\n"
+                + "    return end > colon + 1 ? payload.substring(colon + 1, end) : null;\n"
                 + "  }\n"
                 + "  private static String decodePayload(String token) {\n"
                 + "    String[] parts = token == null ? new String[0] : token.split(\"\\\\.\");\n"
@@ -1366,6 +1791,40 @@ public class VerificationExecutor {
                 && String.valueOf(stdout).contains("PROPERTY_FAILED:invalid_signature_accepted");
     }
 
+    private boolean isExpiredTokenAccepted(HarnessExecutionService.HarnessOutcome harness) {
+        if (harness == null || harness.getOutput() == null) {
+            return false;
+        }
+        Object exitCode = harness.getOutput().get("exitCode");
+        Object stdout = harness.getOutput().get("stdout");
+        return Integer.valueOf(29).equals(exitCode)
+                && stdout != null
+                && String.valueOf(stdout).contains("PROPERTY_FAILED:expired_token_accepted");
+    }
+
+    private boolean isNotBeforeTokenAccepted(HarnessExecutionService.HarnessOutcome harness) {
+        if (harness == null || harness.getOutput() == null) {
+            return false;
+        }
+        Object exitCode = harness.getOutput().get("exitCode");
+        Object stdout = harness.getOutput().get("stdout");
+        return Integer.valueOf(32).equals(exitCode)
+                && stdout != null
+                && String.valueOf(stdout).contains("PROPERTY_FAILED:future_nbf_accepted");
+    }
+
+    private boolean isExpiredTimestampSignatureAccepted(HarnessExecutionService.HarnessOutcome harness) {
+        if (harness == null || harness.getOutput() == null) {
+            return false;
+        }
+        Object exitCode = harness.getOutput().get("exitCode");
+        Object stdout = harness.getOutput().get("stdout");
+        return Integer.valueOf(31).equals(exitCode)
+                && stdout != null
+                && String.valueOf(stdout)
+                .contains("PROPERTY_FAILED:expired_timestamp_signature_accepted");
+    }
+
     private Path resolveWorkspaceSourcePath(Path workspace, String sourcePath) throws IOException {
         Path targetRoot = workspace.resolve("target-src").toAbsolutePath().normalize();
         Path target = targetRoot.resolve(sourcePath == null ? "" : sourcePath).normalize();
@@ -1404,6 +1863,21 @@ public class VerificationExecutor {
         facts.put("dynamicHarnessOutput", harness.getOutput());
         if (harness.getError() != null) {
             facts.put("dynamicHarnessError", harness.getError());
+        }
+    }
+
+    private void addExpiredTokenHarnessFacts(Map<String, Object> facts,
+                                             HarnessExecutionService.HarnessOutcome harness) {
+        if (facts == null || harness == null) {
+            return;
+        }
+        facts.put("expiredTokenHarnessTemplate", harness.getTemplate());
+        facts.put("expiredTokenHarnessStatus", harness.getStatus());
+        facts.put("expiredTokenHarnessDurationMs", harness.getDurationMs());
+        facts.put("expiredTokenHarnessResultArtifact", HarnessExecutionService.HARNESS_RESULT_FILE);
+        facts.put("expiredTokenHarnessOutput", harness.getOutput());
+        if (harness.getError() != null) {
+            facts.put("expiredTokenHarnessError", harness.getError());
         }
     }
 
@@ -1509,6 +1983,73 @@ public class VerificationExecutor {
             }
         }
         return false;
+    }
+
+    /**
+     * 过期时间（exp）校验信号：库内置过期语义（auth0 verify / JJWT parseClaimsJws、显式 exp 校验 API）
+     * 或 exp 与当前时钟的显式共现。命中即认为 exp 维度有防护，不作为翻转依据。
+     */
+    private boolean hasExpiryEnforcement(String compactText) {
+        if (!StringUtils.hasText(compactText)) {
+            return false;
+        }
+        boolean libraryEnforced = compactText.contains("getexpiresat")
+                || compactText.contains("getexpiration")
+                || compactText.contains("requireexpiration")
+                || compactText.contains("validateexpiration")
+                || compactText.contains("acceptexpiresat")
+                || compactText.contains("acceptleeway")
+                || compactText.contains("parseclaimsjws")
+                || compactText.contains(".verify(");
+        if (libraryEnforced) {
+            return true;
+        }
+        boolean clockNow = compactText.contains("currenttimillis")
+                || compactText.contains("currenttimemillis")
+                || compactText.contains("instant.now")
+                || compactText.contains("systemnano");
+        return clockNow && compactText.contains("exp");
+    }
+
+    /**
+     * 生效时间（nbf）校验信号：库内置校验或 nbf 与当前时钟共现。
+     * 与 exp 维度分开判定，"查 exp 未查 nbf"仍可触发 nbf 变异复现。
+     */
+    private boolean hasNotBeforeEnforcement(String compactText) {
+        if (!StringUtils.hasText(compactText)) {
+            return false;
+        }
+        boolean libraryEnforced = compactText.contains("acceptnotbefore")
+                || compactText.contains("getnotbefore")
+                || compactText.contains("requirenotbefore")
+                || compactText.contains("validatenotbefore")
+                || compactText.contains("parseclaimsjws")
+                || compactText.contains(".verify(");
+        if (libraryEnforced) {
+            return true;
+        }
+        boolean clockNow = compactText.contains("currenttimillis")
+                || compactText.contains("currenttimemillis")
+                || compactText.contains("instant.now")
+                || compactText.contains("systemnano");
+        return clockNow && compactText.contains("nbf");
+    }
+
+    /**
+     * 时间窗口比较信号：验签窗口出现当前时钟基元（System.currentTimeMillis / Instant.now）
+     * 或 timestamp/nonce 的绝对差比较时，不重放窗口维度（保守不复现）。
+     */
+    private boolean hasTimestampWindowCheck(String compactText) {
+        if (!StringUtils.hasText(compactText)) {
+            return false;
+        }
+        boolean clockNow = compactText.contains("currenttimillis")
+                || compactText.contains("currenttimemillis")
+                || compactText.contains("instant.now")
+                || compactText.contains("systemnano");
+        boolean absWindow = compactText.contains("math.abs")
+                && (compactText.contains("timestamp") || compactText.contains("nonce"));
+        return clockNow || absWindow;
     }
 
     private String redact(String text) {
@@ -1680,6 +2221,39 @@ public class VerificationExecutor {
             this.name = name;
             this.bodyParameter = bodyParameter;
             this.signatureParameter = signatureParameter;
+        }
+    }
+
+    private static final class SignatureTimestampMethod {
+        private final String visibility;
+        private final boolean isStatic;
+        private final String name;
+        private final int bodyIndex;
+        private final int timestampIndex;
+        private final String timestampType;
+        private final String timestampParameter;
+        private final int signatureIndex;
+
+        private SignatureTimestampMethod(String visibility,
+                                         boolean isStatic,
+                                         String name,
+                                         int bodyIndex,
+                                         int timestampIndex,
+                                         String timestampType,
+                                         String timestampParameter,
+                                         int signatureIndex) {
+            this.visibility = visibility;
+            this.isStatic = isStatic;
+            this.name = name;
+            this.bodyIndex = bodyIndex;
+            this.timestampIndex = timestampIndex;
+            this.timestampType = timestampType;
+            this.timestampParameter = timestampParameter;
+            this.signatureIndex = signatureIndex;
+        }
+
+        private boolean isTimestampLong() {
+            return "long".equals(timestampType) || "Long".equals(timestampType);
         }
     }
 
