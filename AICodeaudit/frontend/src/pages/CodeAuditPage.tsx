@@ -2208,11 +2208,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                 onChange={(key) => setActiveTab(Number(key))}
                 style={{ padding: '0 16px' }}
                 items={[
-                  { key: '0', label: '代码查看' },
-                  { key: '1', label: 'AST' },
-                  { key: '2', label: 'ANTLR-AST' },
-                  { key: '3', label: 'CPG' },
-                  { key: '4', label: '调用关系图' },
+                  { key: '0', label: '源码' },
+                  { key: '1', label: <span title="引擎 AST">结构树</span> },
+                  { key: '2', label: <span title="ANTLR AST 语法树">语法树</span> },
+                  { key: '3', label: <span title="代码属性图（CPG）">属性图</span> },
+                  { key: '4', label: <span title="方法调用关系图">调用链路</span> },
                 ]}
               />
 
