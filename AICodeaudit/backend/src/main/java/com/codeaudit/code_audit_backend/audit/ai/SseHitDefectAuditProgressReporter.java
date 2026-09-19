@@ -25,7 +25,7 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
     public void onStart(String sessionId, String scene) {
         this.sessionId = sessionId;
         Map<String, Object> data = new java.util.HashMap<>();
-        data.put("message", "开始获取缺陷数据");
+        data.put("message", "开始获取漏洞数据");
         data.put("sessionId", sessionId);
         data.put("scene", scene);
         send("start", data);

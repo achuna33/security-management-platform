@@ -243,7 +243,7 @@ public class AIAuditController {
             try {
                 Map<String, Object> errorData = ErrorResponses.toHttpBody(
                         ErrorCode.SERVICE_UNAVAILABLE,
-                        "系统繁忙，缺陷审计任务队列已满，请稍后重试", null);
+                        "系统繁忙，漏洞审计任务队列已满，请稍后重试", null);
                 emitter.send(SseEmitter.event().name("error").data(errorData));
             } catch (Exception ignored) {
             } finally {

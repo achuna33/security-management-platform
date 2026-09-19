@@ -168,7 +168,7 @@ public class AuditChatHistoryReplayer {
                     && maxMessages >= 3) {
                 result.add(usable.get(0));
                 result.add(AuditLlmMessage.user("（中间 " + from
-                        + " 条历史已按预算裁剪；完整调用链与缺陷事实以上方首轮为准）"));
+                        + " 条历史已按预算裁剪；完整调用链与漏洞事实以上方首轮为准）"));
                 result.addAll(usable.subList(usable.size() - (maxMessages - 2), usable.size()));
             } else {
                 result.addAll(usable.subList(from, usable.size()));

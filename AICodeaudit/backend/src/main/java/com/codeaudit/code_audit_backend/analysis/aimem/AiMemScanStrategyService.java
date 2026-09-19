@@ -44,7 +44,7 @@ public class AiMemScanStrategyService {
         view.put("notes", Arrays.asList(
                 "不构建 Neo4j 调用图，不跑默认污点三条件。",
                 "系统提示只放 skill 目录；playbook / 语言画像按工具 read 加载。",
-                "检测安全级别、AI 全量漏洞审计仅作用于默认 SAST / Dify 缺陷审计，不改变本引擎。"
+                "检测安全级别、AI 全量漏洞审计仅作用于默认 SAST / Dify 漏洞审计，不改变本引擎。"
         ));
         return view;
     }
