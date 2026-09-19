@@ -50,7 +50,7 @@ class SharedModelConfigStoreTest {
         jwtProperties.setSecret("unit-test-shared-model-config-secret-0123456789ab");
         cipher = new SecurityAgentSecretCipher(jwtProperties);
         cipher.initialize();
-        sharedStore = new SharedModelConfigStore(envRepo, cipher);
+        sharedStore = new SharedModelConfigStore(envRepo, cipher, null);
     }
 
     private void put(String key, String value) {

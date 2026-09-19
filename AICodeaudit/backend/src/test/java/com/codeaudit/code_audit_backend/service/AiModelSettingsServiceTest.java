@@ -43,7 +43,11 @@ class AiModelSettingsServiceTest {
                 org.mockito.Mockito.mock(
                         com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver.class),
                 org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.class));
+                        com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.class),
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService.class),
+                org.mockito.Mockito.mock(
+                        com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter.class));
     }
 
     @Test

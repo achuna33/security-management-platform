@@ -16,6 +16,9 @@ import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -73,6 +76,8 @@ public class AiModelSettingsService {
     private final AiModelConfigSyncStateService syncStateService;
     private final SharedModelConfigResolver sharedModelConfigResolver;
     private final SkillEngineInvoker skillEngineInvoker;
+    private final AiModelRegistryCompatService registryCompat;
+    private final AiModelRouter aiModelRouter;
 
     private volatile String cachedConsoleToken;
     private volatile long cachedConsoleTokenExpireAt;
@@ -86,17 +91,37 @@ public class AiModelSettingsService {
         dto.setDifyBaseUrl(baseUrl);
         dto.setConsoleEmail(read(KEY_DIFY_EMAIL, read("DIFY_EMAIL", "")));
         dto.setConsolePasswordConfigured(StringUtils.hasText(read(KEY_DIFY_PASSWORD, read("DIFY_PASSWORD", ""))));
-        dto.setProvider(read(KEY_MODEL_PROVIDER, DEFAULT_PROVIDER));
-        dto.setModelEndpoint(read(KEY_MODEL_ENDPOINT, ""));
-        dto.setModelApiKeyConfigured(StringUtils.hasText(read(KEY_MODEL_API_KEY, ""))
-                || StringUtils.hasText(read(SharedModelConfigStore.KEY_API_KEY_ENC, "")));
-        dto.setCustomModelName(read(KEY_CUSTOM_MODEL_NAME, ""));
-        dto.setModelType(read(KEY_MODEL_TYPE, DEFAULT_MODEL_TYPE));
-        dto.setMode(read(KEY_MODEL_MODE, DEFAULT_MODE));
-        dto.setLlmModelRag(read(KEY_LLM_RAG, ""));
-        dto.setLlmModelAudit(read(KEY_LLM_AUDIT, ""));
-        dto.setEmbeddingModel(read(KEY_EMBED_MODEL, ""));
-        dto.setEmbeddingProvider(read(KEY_EMBED_PROVIDER, ""));
+        if (registryCompat.registryActive()) {
+            // 注册表读聚合（T3）：模型四元组与模型选择来自条目 + 用途绑定
+            AiModelRouter.Resolution audit = aiModelRouter.resolveQuietly(AiPurpose.AUDIT_LLM);
+            if (audit != null) {
+                dto.setProvider(StringUtils.hasText(audit.getEntry().getProviderAlias())
+                        ? audit.getEntry().getProviderAlias() : audit.getProtocol().name());
+                dto.setModelEndpoint(audit.getEntry().getEndpoint());
+                dto.setModelApiKeyConfigured(audit.isApiKeyConfigured());
+                dto.setCustomModelName(audit.getBinding().getModelName());
+                dto.setLlmModelAudit(audit.getBinding().getModelName());
+            }
+            dto.setLlmModelRag(registryCompat.boundModelOrEnv(AiPurpose.RAG_LLM, KEY_LLM_RAG));
+            dto.setEmbeddingModel(registryCompat.boundModelOrEnv(AiPurpose.RAG_EMBEDDING, KEY_EMBED_MODEL));
+            AiModelRouter.Resolution embed = aiModelRouter.resolveQuietly(AiPurpose.RAG_EMBEDDING);
+            dto.setEmbeddingProvider(embed != null && StringUtils.hasText(embed.getEntry().getProviderAlias())
+                    ? embed.getEntry().getProviderAlias() : read(KEY_EMBED_PROVIDER, ""));
+            dto.setModelType(read(KEY_MODEL_TYPE, DEFAULT_MODEL_TYPE));
+            dto.setMode(read(KEY_MODEL_MODE, DEFAULT_MODE));
+        } else {
+            dto.setProvider(read(KEY_MODEL_PROVIDER, DEFAULT_PROVIDER));
+            dto.setModelEndpoint(read(KEY_MODEL_ENDPOINT, ""));
+            dto.setModelApiKeyConfigured(StringUtils.hasText(read(KEY_MODEL_API_KEY, ""))
+                    || StringUtils.hasText(read(SharedModelConfigStore.KEY_API_KEY_ENC, "")));
+            dto.setCustomModelName(read(KEY_CUSTOM_MODEL_NAME, ""));
+            dto.setModelType(read(KEY_MODEL_TYPE, DEFAULT_MODEL_TYPE));
+            dto.setMode(read(KEY_MODEL_MODE, DEFAULT_MODE));
+            dto.setLlmModelRag(read(KEY_LLM_RAG, ""));
+            dto.setLlmModelAudit(read(KEY_LLM_AUDIT, ""));
+            dto.setEmbeddingModel(read(KEY_EMBED_MODEL, ""));
+            dto.setEmbeddingProvider(read(KEY_EMBED_PROVIDER, ""));
+        }
         dto.setConfigured(isConfigured(dto));
         return dto;
     }
@@ -123,17 +148,40 @@ public class AiModelSettingsService {
             write(KEY_DIFY_PASSWORD, update.getConsolePassword().trim(), "Dify Console 登录密码");
             invalidateConsoleAuthCache();
         }
-        if (update.getProvider() != null) {
-            write(KEY_MODEL_PROVIDER, firstNonBlank(update.getProvider(), DEFAULT_PROVIDER), "Dify 模型 Provider");
-        }
-        if (update.getModelEndpoint() != null) {
-            write(KEY_MODEL_ENDPOINT, normalizeEndpoint(update.getModelEndpoint()), "模型服务 API Endpoint");
-        }
-        if (StringUtils.hasText(update.getModelApiKey())) {
-            write(KEY_MODEL_API_KEY, update.getModelApiKey().trim(), "模型 Provider API Key");
-        }
-        if (update.getCustomModelName() != null) {
-            write(KEY_CUSTOM_MODEL_NAME, update.getCustomModelName().trim(), "自定义模型名称");
+
+        // 写转发（T3，ADR-3）：注册表激活时模型字段转发为「更新条目 + 用途绑定」，不双写旧键
+        boolean forwarded = registryCompat.forwardProviderSettings(
+                update.getProvider(), update.getModelEndpoint(),
+                update.getModelApiKey(), update.getCustomModelName());
+        if (forwarded) {
+            registryCompat.writeModelSelection(
+                    firstNonBlank(update.getLlmModelAudit(), update.getCustomModelName()),
+                    update.getLlmModelRag(), update.getEmbeddingModel());
+        } else {
+            if (update.getProvider() != null) {
+                write(KEY_MODEL_PROVIDER, firstNonBlank(update.getProvider(), DEFAULT_PROVIDER), "Dify 模型 Provider");
+            }
+            if (update.getModelEndpoint() != null) {
+                write(KEY_MODEL_ENDPOINT, normalizeEndpoint(update.getModelEndpoint()), "模型服务 API Endpoint");
+            }
+            if (StringUtils.hasText(update.getModelApiKey())) {
+                write(KEY_MODEL_API_KEY, update.getModelApiKey().trim(), "模型 Provider API Key");
+            }
+            if (update.getCustomModelName() != null) {
+                write(KEY_CUSTOM_MODEL_NAME, update.getCustomModelName().trim(), "自定义模型名称");
+            }
+            if (update.getLlmModelRag() != null) {
+                write(KEY_LLM_RAG, update.getLlmModelRag().trim(), "RAG生成模型");
+            }
+            if (update.getLlmModelAudit() != null) {
+                write(KEY_LLM_AUDIT, update.getLlmModelAudit().trim(), "代码审计模型");
+            }
+            if (update.getEmbeddingModel() != null) {
+                write(KEY_EMBED_MODEL, update.getEmbeddingModel().trim(), "嵌入模型名称");
+            }
+            if (update.getEmbeddingProvider() != null) {
+                write(KEY_EMBED_PROVIDER, update.getEmbeddingProvider().trim(), "嵌入模型提供商");
+            }
         }
         if (update.getModelType() != null) {
             write(KEY_MODEL_TYPE, normalizeModelType(update.getModelType()), "模型类型 llm/text-embedding");
@@ -141,24 +189,14 @@ public class AiModelSettingsService {
         if (update.getMode() != null) {
             write(KEY_MODEL_MODE, firstNonBlank(update.getMode(), DEFAULT_MODE), "兼容 Provider 对话模式");
         }
-        if (update.getLlmModelRag() != null) {
-            write(KEY_LLM_RAG, update.getLlmModelRag().trim(), "RAG生成模型");
-        }
-        if (update.getLlmModelAudit() != null) {
-            write(KEY_LLM_AUDIT, update.getLlmModelAudit().trim(), "代码审计模型");
-        }
-        if (update.getEmbeddingModel() != null) {
-            write(KEY_EMBED_MODEL, update.getEmbeddingModel().trim(), "嵌入模型名称");
-        }
-        if (update.getEmbeddingProvider() != null) {
-            write(KEY_EMBED_PROVIDER, update.getEmbeddingProvider().trim(), "嵌入模型提供商");
-        }
 
-        // 双写共享中性键：SKILL 独立技能引擎复用同一份 Provider 配置（幂等，endpoint 缺失时自动跳过）
-        try {
-            sharedModelConfigStore.syncFromDifySettings();
-        } catch (Exception e) {
-            log.warn("共享模型配置双写失败（不影响 Dify 配置保存）: {}", e.getMessage());
+        // 双写共享中性键：仅注册表未激活时保留（迁移后注册表为权威，ADR-3）
+        if (!forwarded) {
+            try {
+                sharedModelConfigStore.syncFromDifySettings();
+            } catch (Exception e) {
+                log.warn("共享模型配置双写失败（不影响 Dify 配置保存）: {}", e.getMessage());
+            }
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -226,10 +264,12 @@ public class AiModelSettingsService {
 
     public Map<String, Object> testConnection() {
         Map<String, Object> result = new LinkedHashMap<>();
-        try {
-            sharedModelConfigStore.syncFromDifySettings();
-        } catch (Exception e) {
-            log.warn("测试连接前双写共享配置失败: {}", e.getMessage());
+        if (!registryCompat.shouldSkipLegacyDualWrite()) {
+            try {
+                sharedModelConfigStore.syncFromDifySettings();
+            } catch (Exception e) {
+                log.warn("测试连接前双写共享配置失败: {}", e.getMessage());
+            }
         }
         SharedModelConfig resolved = sharedModelConfigResolver.resolve(null);
         if (resolved == null || !resolved.isOk()) {
@@ -258,6 +298,8 @@ public class AiModelSettingsService {
     /**
      * 将本地保存的 Provider API Key / Endpoint 写入 Dify，并返回同步结果。
      */
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> syncProviderCredentialsToDify() {
         Map<String, Object> result = new LinkedHashMap<>();
         String apiUrl = readDifyApiUrl();
@@ -377,6 +419,8 @@ public class AiModelSettingsService {
         return result;
     }
 
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> listPlugins() {
         String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
@@ -388,6 +432,8 @@ public class AiModelSettingsService {
         return buildPluginProxyResult(baseUrl, resp, "plugins");
     }
 
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> listPluginTasks() {
         String apiUrl = readDifyApiUrl();
         String baseUrl = extractBase(apiUrl);
@@ -399,6 +445,8 @@ public class AiModelSettingsService {
         return buildPluginProxyResult(baseUrl, resp, "tasks");
     }
 
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> installMarketplacePlugins(List<String> pluginUniqueIdentifiers) {
         List<String> identifiers = sanitizePluginIdentifiers(pluginUniqueIdentifiers);
         if (identifiers.isEmpty()) {
@@ -418,6 +466,8 @@ public class AiModelSettingsService {
         return result;
     }
 
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> installGithubPlugin(Map<String, Object> request) {
         String pluginUniqueIdentifier = trimObjectString(request == null ? null : request.get("pluginUniqueIdentifier"));
         String repo = trimObjectString(request == null ? null : request.get("repo"));
@@ -444,6 +494,8 @@ public class AiModelSettingsService {
         return buildPluginProxyResult(baseUrl, resp, "install");
     }
 
+    /** @deprecated Dify 已拆除：随「模型与密钥」收敛（ADR-3）退役，仅保留兼容期调用。 */
+    @Deprecated
     public Map<String, Object> installLocalPluginPackage(MultipartFile pkg) {
         if (pkg == null || pkg.isEmpty()) {
             throw new IllegalArgumentException("请选择本地插件包");

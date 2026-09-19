@@ -55,7 +55,7 @@ class SharedModelConfigResolverTest {
     @Test
     void sharedSnapshotModelOverridesSharedDefault() {
         when(configService.get()).thenReturn(config("SHARED"));
-        when(store.readShared()).thenReturn(shared("https://h/v1", LlmProtocol.DASHSCOPE, "qwen-plus"));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.DASHSCOPE, "qwen-plus"));
         SharedModelConfig resolved = resolver.resolve("glm-4.7");
         assertTrue(resolved.isOk());
         assertEquals("glm-4.7", resolved.getModel());
@@ -65,7 +65,7 @@ class SharedModelConfigResolverTest {
     @Test
     void sharedFallsBackToDefaultThenCustomModel() {
         when(configService.get()).thenReturn(config("SHARED"));
-        when(store.readShared()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7"));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7"));
         when(store.readAuditModel()).thenReturn("glm-4.7");
         SharedModelConfig resolved = resolver.resolve(null);
         assertEquals("glm-4.7", resolved.getModel());
@@ -82,12 +82,12 @@ class SharedModelConfigResolverTest {
     void sharedMissingEndpointFailsFastWithStableErrorCode() {
         when(configService.get()).thenReturn(config("SHARED"));
         SharedModelConfig noEndpoint = shared("", LlmProtocol.OPENAI_COMPATIBLE, "m");
-        when(store.readShared()).thenReturn(noEndpoint);
+        when(store.readSharedForSkill()).thenReturn(noEndpoint);
         // readShared 层已做默认端点补齐：显式抹掉 endpoint 模拟 openai_api_compatible 无默认
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
         assertEquals(ErrorCode.SHARED_ENDPOINT_MISSING.getCode(), resolved.getErrorCode());
-        assertTrue(resolved.getMessage().contains("AI 模型配置"));
+        assertTrue(resolved.getMessage().contains("模型与密钥"));
     }
 
     @Test
@@ -95,7 +95,7 @@ class SharedModelConfigResolverTest {
         when(configService.get()).thenReturn(config("SHARED"));
         SharedModelConfig unmapped = shared("https://h/v1", null, "m");
         unmapped.setProviderId("");
-        when(store.readShared()).thenReturn(unmapped);
+        when(store.readSharedForSkill()).thenReturn(unmapped);
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
         assertEquals(ErrorCode.SHARED_PROVIDER_UNSUPPORTED.getCode(), resolved.getErrorCode());
@@ -106,7 +106,7 @@ class SharedModelConfigResolverTest {
     @Test
     void sharedMissingModelFailsFast() {
         when(configService.get()).thenReturn(config("SHARED"));
-        when(store.readShared()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, ""));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, ""));
         when(store.readAuditModel()).thenReturn("");
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
@@ -119,7 +119,7 @@ class SharedModelConfigResolverTest {
         SharedModelConfig shared = shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7");
         shared.setProviderId("zhipuai");
         shared.setProviderBinding(SharedModelConfigStore.providerBinding("zhipuai", "https://h/v1"));
-        when(store.readShared()).thenReturn(shared);
+        when(store.readSharedForSkill()).thenReturn(shared);
         // snapshot provider 归一化后 providerId 不同 → SNAPSHOT_PROVIDER_MISMATCH
         SharedModelConfig mismatch = resolver.resolve("glm-4.7", "tongyi", null);
         assertFalse(mismatch.isOk());
@@ -141,7 +141,7 @@ class SharedModelConfigResolverTest {
         SharedModelConfig shared = shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "m");
         shared.setApiKeyConfigured(true);
         shared.setApiKey(""); // ENC 存在但解密为空（密钥轮换）
-        when(store.readShared()).thenReturn(shared);
+        when(store.readSharedForSkill()).thenReturn(shared);
         SharedModelConfig resolved = resolver.resolve(null);
         assertFalse(resolved.isOk());
         assertEquals(ErrorCode.SHARED_KEY_DECRYPT_FAILED.getCode(), resolved.getErrorCode());
@@ -176,7 +176,7 @@ class SharedModelConfigResolverTest {
     @Test
     void blankSourceDefaultsToShared() {
         when(configService.get()).thenReturn(config(null));
-        when(store.readShared()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "m1"));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "m1"));
         assertTrue(resolver.resolve(null).isOk());
     }
 }

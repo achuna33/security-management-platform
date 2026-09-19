@@ -6,17 +6,16 @@ import {
   Col,
   Descriptions,
   Form,
-  Input,
   InputNumber,
   Radio,
   Row,
-  Select,
   Space,
   Tag,
   Typography,
   message,
 } from 'antd';
-import { ApiOutlined, CloudUploadOutlined, ReloadOutlined, SafetyOutlined } from '@ant-design/icons';
+import { CloudUploadOutlined, ReloadOutlined, SafetyOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { get, post, put } from '../../utils/api';
 
 const { Text, Paragraph } = Typography;
@@ -90,12 +89,12 @@ interface FormValues {
  * 配置字段保留但不再作为可切换项。
  */
 const SkillEngineSettings: React.FC = () => {
+  const navigate = useNavigate();
   const [form] = Form.useForm<FormValues>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [config, setConfig] = useState<EngineConfigView | null>(null);
-  const [models, setModels] = useState<string[]>([]);
   const [resolved, setResolved] = useState<ResolvedView | null>(null);
 
   const loadResolved = useCallback(async () => {
@@ -203,21 +202,6 @@ const SkillEngineSettings: React.FC = () => {
     }
   };
 
-  const fetchModels = async () => {
-    try {
-      const resp = await get<{ success: boolean; models?: string[]; message?: string }>(
-        '/api/ai-audit/skill-engine/models',
-      );
-      if (resp.success && resp.models?.length) {
-        setModels(resp.models);
-        message.success(`已拉取 ${resp.models.length} 个模型`);
-      } else {
-        message.warning(resp.message ?? '未获取到模型列表');
-      }
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : '拉取模型列表失败');
-    }
-  };
 
   const skillMode = Form.useWatch('skillMode', form) ?? 'DIFY';
   const modelSource = Form.useWatch('skillModelSource', form) ?? 'SHARED';
@@ -285,75 +269,31 @@ const SkillEngineSettings: React.FC = () => {
             </Form.Item>
           </Col>
           {skillMode === 'SKILL' ? (
-            <Col span={12}>
-              <Form.Item
-                name="skillModelSource"
-                label="模型配置来源"
-                rules={[{ required: true }]}
-                extra="SHARED：复用「AI 模型配置」页保存的 Provider 凭据与模型（推荐，双模式同模型）；DEDICATED：仅使用下方独立配置"
-              >
-                <Radio.Group
-                  options={[
-                    { value: 'SHARED', label: 'SHARED — 复用 AI 模型配置（推荐）' },
-                    { value: 'DEDICATED', label: 'DEDICATED — 本页独立配置' },
-                  ]}
-                />
-              </Form.Item>
+            <Col span={24}>
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="模型来源已收敛到「模型与密钥」"
+                description={
+                  <span>
+                    Provider 条目、Endpoint、API Key 与模型在 设置→模型与密钥 → 用途分配（技能检测引擎模型）中绑定；
+                    本页保留采样参数（温度 / max_tokens）与灰度项目。原有 DEDICATED 独立配置已自动迁移为绑定条目。
+                  </span>
+                }
+                action={
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => navigate('/settings?tab=ai-providers')}
+                  >
+                    前往
+                  </Button>
+                }
+              />
             </Col>
           ) : null}
-          {modelSource === 'DEDICATED' ? (
-          <>
-          <Col span={8}>
-            <Form.Item name="skillProtocol" label="直连协议" rules={[{ required: true }]}>
-              <Select
-                options={[
-                  { value: 'OPENAI_COMPATIBLE', label: 'OpenAI 兼容（GLM/Qwen/DeepSeek/vLLM…）' },
-                  { value: 'DASHSCOPE', label: 'DashScope 原生' },
-                  { value: 'ANTHROPIC', label: 'Anthropic' },
-                ]}
-              />
-            </Form.Item>
-          </Col>
-          <Col span={16}>
-            <Form.Item
-              name="skillEndpoint"
-              label="Provider 端点"
-              extra="如 https://api.openai.com/v1、https://dashscope.aliyuncs.com、https://api.anthropic.com"
-            >
-              <Input placeholder="https://host/v1" allowClear />
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item
-              name="skillModel"
-              label="模型名"
-              rules={[{ required: true, message: 'SKILL 模式必填模型' }]}
-            >
-              {models.length ? (
-                <Select showSearch allowClear options={models.map((m) => ({ value: m, label: m }))} />
-              ) : (
-                <Input placeholder="如 glm-4.7 / qwen-plus / claude-sonnet-4" allowClear />
-              )}
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item
-              name="apiKey"
-              label="API Key"
-              extra={
-                config?.apiKeyConfigured
-                  ? '已配置（保存时留空表示不修改；输入 __CLEAR__ 清除）'
-                  : '部分私有化部署可不填'
-              }
-            >
-              <Input.Password
-                placeholder={config?.apiKeyConfigured ? '已配置，留空保持不变' : 'sk-...'}
-                autoComplete="new-password"
-              />
-            </Form.Item>
-          </Col>
-          </>
-          ) : null}
+
           <Col span={6}>
             <Form.Item
               name="skillTemperature"
@@ -378,12 +318,12 @@ const SkillEngineSettings: React.FC = () => {
             message={
               resolved?.ok
                 ? `共享配置解析就绪：${resolved.providerId ?? ''} · ${resolved.protocol} · ${resolved.endpoint} · 模型 ${resolved.model}${resolved.apiKeyConfigured ? ' · 凭据已配置' : ' · 未配置凭据'}`
-                : `${resolved?.errorCode ? `[${resolved.errorCode}] ` : ''}${resolved?.message || '尚未从「AI 模型配置」解析到可用的 Provider 配置（该页保存后自动双写到本地共享键）'}`
+                : `${resolved?.errorCode ? `[${resolved.errorCode}] ` : ''}${resolved?.message || '尚尚未解析到可用的模型配置'}`
             }
             description={
               resolved?.ok
                 ? '批次选模型（审计页下拉）在同 Provider/端点下即时生效；采样参数（温度/max_tokens）取本页下方配置。'
-                : '请先到 设置→AI 模型配置 填写模型服务端点/API Key 并保存；或切换为 DEDICATED 独立配置。'
+                : '请到 设置→模型与密钥 为「技能检测引擎模型」用途绑定条目并填写模型名。'
             }
           />
         ) : null}
@@ -399,9 +339,6 @@ const SkillEngineSettings: React.FC = () => {
           <Button icon={<SafetyOutlined />} onClick={testConnection} loading={testing}>
             测试连接{modelSource === 'SHARED' ? '（按共享解析链）' : ''}
           </Button>
-          <Button icon={<ApiOutlined />} onClick={fetchModels}>
-            拉取模型列表（OpenAI 兼容）
-          </Button>
           {modelSource === 'SHARED' ? (
             <Button icon={<ReloadOutlined />} onClick={loadResolved}>
               刷新解析
@@ -414,7 +351,7 @@ const SkillEngineSettings: React.FC = () => {
         showIcon
         style={{ marginTop: 16 }}
         message={
-          'SKILL 覆盖命中漏洞审计、聊天与报告。RAG 知识检索本期暂停。SHARED 来源：Provider 凭据在「AI 模型配置」页保存（API Key AES-GCM 加密），审计页本次所选模型优先于共享默认模型（同 Provider/端点）。'
+          'SKILL 覆盖命中漏洞审计、聊天与报告。RAG 知识检索本期暂停。模型来源：Provider 凭据在「模型与密钥」注册表中加密存储（AES-GCM），技能引擎按「技能检测引擎模型」用途绑定解析；审计页本次所选模型优先于绑定默认模型（同 Provider/端点）。'
         }
       />
     </Card>

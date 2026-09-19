@@ -30,6 +30,8 @@ import ScaSettingsPanel from './settings/ScaSettings';
 import CodeStoreSettingsPanel from './settings/CodeStoreSettings';
 import SastSettingsPanel from './settings/SastSettings';
 import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
+import AiConfigOverviewPanel from './settings/AiConfigOverviewPanel';
+import AiProviderRegistryPanel from './settings/AiProviderRegistryPanel';
 import AiModelSettingsPanel from './settings/AiModelSettings';
 import AuditSkillSettingsPanel from './settings/AuditSkillSettings';
 import SkillEngineSettingsPanel from './settings/SkillEngineSettings';
@@ -54,6 +56,7 @@ import {
   SafetyCertificateOutlined,
   ScanOutlined,
   ThunderboltOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 
@@ -68,6 +71,7 @@ interface SystemLogView {
   content: string;
   resolvedFiles: string[];
   message?: string | null;
+  source?: string | null;
 }
 
 interface Credential {
@@ -114,6 +118,8 @@ const SETTINGS_TAB_KEYS = [
   'codeql',
   'sast',
   'sca',
+  'ai-providers',
+  'ai-config-overview',
   'ai-model',
   'security-agent-model',
   'audit-skills',
@@ -155,6 +161,8 @@ const SETTINGS_NAV_GROUPS: {
   {
     label: 'AI 审计',
     children: [
+      { key: 'ai-providers', label: '模型与密钥', icon: <KeyOutlined /> },
+      { key: 'ai-config-overview', label: 'AI 配置总览', icon: <UnorderedListOutlined /> },
       { key: 'ai-model', label: 'AI 模型配置', icon: <RobotOutlined /> },
       { key: 'security-agent-model', label: 'Security Agent 模型', icon: <AimOutlined /> },
       { key: 'audit-skills', label: '审计技能', icon: <ThunderboltOutlined /> },
@@ -216,6 +224,7 @@ const Settings: React.FC = () => {
   const [lineCount, setLineCount] = useState<100 | 500 | 1000 | 5000>(500);
   const [logContent, setLogContent] = useState('');
   const [resolvedLogFiles, setResolvedLogFiles] = useState<string[]>([]);
+  const [logSource, setLogSource] = useState<string | null>(null);
   const [logLoading, setLogLoading] = useState(false);
 
   const [codeqlStatus, setCodeqlStatus] = useState<CodeQlStatus | null>(null);
@@ -292,20 +301,24 @@ const Settings: React.FC = () => {
         messageApi.error(data.message || `请求失败 (${res.status})`);
         setLogContent('');
         setResolvedLogFiles([]);
+        setLogSource(data.source ?? null);
         return;
       }
       if (data.message) {
         messageApi.error(data.message);
         setLogContent('');
         setResolvedLogFiles([]);
+        setLogSource(data.source ?? null);
         return;
       }
       setLogContent(data.content ?? '');
       setResolvedLogFiles(data.resolvedFiles ?? []);
+      setLogSource(data.source ?? null);
     } catch {
       messageApi.error('加载日志失败');
       setLogContent('');
       setResolvedLogFiles([]);
+      setLogSource(null);
     } finally {
       setLogLoading(false);
     }
@@ -877,6 +890,14 @@ const Settings: React.FC = () => {
             content: <VulnOpsSettingsPanel />,
           },
           {
+            key: 'ai-providers',
+            content: <AiProviderRegistryPanel />,
+          },
+          {
+            key: 'ai-config-overview',
+            content: <AiConfigOverviewPanel />,
+          },
+          {
             key: 'ai-model',
             content: <AiModelSettingsPanel />,
           },
@@ -913,8 +934,9 @@ const Settings: React.FC = () => {
             content: (
               <Card hoverable style={{ borderRadius: '8px' }} title={<Text strong>日志查看</Text>}>
                 <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-                  按类型与日期查看服务器 <code>logs</code> 目录下的日志尾部；其中「info.log」对应实际文件{' '}
-                  <Text code>system.log</Text>。Docker 部署默认启用 JSON 结构化日志（每行一条 JSON，含{' '}
+                  按类型与日期查看日志尾部。「info.log」对应实际文件 <Text code>system.log</Text>。
+                  error / info / audit / ai 来自平台核心；scan / codeql / vulnintel 在配置了扫描编排地址时从编排服务读取，否则仍读本机。
+                  Docker 部署下平台核心默认启用 JSON 结构化日志（每行一条 JSON，含{' '}
                   <Text code>@timestamp</Text>、<Text code>level</Text>、<Text code>requestId</Text> 等字段）。
                 </Paragraph>
                 <Space wrap align="center" style={{ marginBottom: 16 }}>
@@ -963,9 +985,11 @@ const Settings: React.FC = () => {
                     刷新
                   </Button>
                 </Space>
-                {resolvedLogFiles.length > 0 && (
+                {(logSource || resolvedLogFiles.length > 0) && (
                   <Paragraph type="secondary" style={{ marginBottom: 8, fontSize: 12 }}>
-                    已读文件：{resolvedLogFiles.join(', ')}
+                    {logSource ? `来源：${logSource === 'scan-orch' ? '扫描编排' : '平台核心'}` : null}
+                    {logSource && resolvedLogFiles.length > 0 ? '　' : null}
+                    {resolvedLogFiles.length > 0 ? `已读文件：${resolvedLogFiles.join(', ')}` : null}
                   </Paragraph>
                 )}
                 <Spin spinning={logLoading}>

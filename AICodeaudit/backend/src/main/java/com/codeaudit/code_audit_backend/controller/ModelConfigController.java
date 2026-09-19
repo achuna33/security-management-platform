@@ -2,10 +2,11 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.env.Environment;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -19,7 +20,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 审计页模型名读写。列表来自本地 env_variables，不再查询 Dify。
+ * 审计页模型名读写（契约不变，T3 适配）：注册表激活时读聚合/写转发为用途绑定，
+ * 未激活时维持旧 env_variables 行为（回滚通道）。响应结构保持兼容
+ * （AIAudit.tsx / AgentModelSetupModal / VulnerabilityAiAuditDrawer 零改动）。
  */
 @RestController
 @RequestMapping("/api/ai-audit/model-config")
@@ -33,40 +36,40 @@ public class ModelConfigController {
     static final String KEY_EMBED_PROVIDER = "DIFY_EMBEDDING_PROVIDER";
 
     private final EnvVariableRepository envRepo;
-    private final Environment environment;
+    private final AiModelRegistryCompatService registryCompat;
 
     @GetMapping
     public ResponseEntity<Map<String, String>> getConfig() {
-        Map<String, String> cfg = new LinkedHashMap<>();
-        cfg.put("llmModelRag", read(KEY_LLM_RAG, ""));
-        cfg.put("llmModelAudit", read(KEY_LLM_AUDIT, ""));
-        cfg.put("embeddingModel", read(KEY_EMBED_MODEL, ""));
-        cfg.put("embeddingProvider", read(KEY_EMBED_PROVIDER, ""));
-        return ResponseEntity.ok(cfg);
+        return ResponseEntity.ok(registryCompat.readModelSelection());
     }
 
     @PutMapping
-    @org.springframework.transaction.annotation.Transactional
+    @Transactional
     public ResponseEntity<Map<String, Object>> saveConfig(@RequestBody Map<String, String> body) {
         String llmRag = body.getOrDefault("llmModelRag", "");
         String llmAudit = body.getOrDefault("llmModelAudit", "");
         String embedModel = body.getOrDefault("embeddingModel", "");
         String embedProvider = body.getOrDefault("embeddingProvider", "");
 
-        write(KEY_LLM_RAG, llmRag, "RAG生成模型");
-        write(KEY_LLM_AUDIT, llmAudit, "代码审计模型");
-        if (!llmAudit.trim().isEmpty()) {
-            write("LLM_AUDIT_MODEL", llmAudit.trim(), "审计默认模型（共享）");
+        // 写转发：注册表激活时模型选择落到用途绑定（ADR-3：不双写）
+        boolean handled = registryCompat.writeModelSelection(llmAudit, llmRag, embedModel);
+        if (!handled) {
+            write(KEY_LLM_RAG, llmRag, "RAG生成模型");
+            write(KEY_LLM_AUDIT, llmAudit, "代码审计模型");
+            if (!llmAudit.trim().isEmpty()) {
+                write("LLM_AUDIT_MODEL", llmAudit.trim(), "审计默认模型（共享）");
+            }
+            if (!llmRag.trim().isEmpty()) {
+                write("LLM_RAG_MODEL", llmRag.trim(), "RAG默认模型（共享）");
+            }
+            write(KEY_EMBED_MODEL, embedModel, "嵌入模型名称");
+            write(KEY_EMBED_PROVIDER, embedProvider, "嵌入模型提供商");
         }
-        if (!llmRag.trim().isEmpty()) {
-            write("LLM_RAG_MODEL", llmRag.trim(), "RAG默认模型（共享）");
-        }
-        write(KEY_EMBED_MODEL, embedModel, "嵌入模型名称");
-        write(KEY_EMBED_PROVIDER, embedProvider, "嵌入模型提供商");
 
         Map<String, Object> skipped = new LinkedHashMap<>();
         skipped.put("attempted", false);
-        skipped.put("reason", "Dify 已拆除，模型仅写入本地 env_variables");
+        skipped.put("reason", "Dify 已拆除，模型选择写入"
+                + (handled ? "模型注册表用途绑定" : "本地 env_variables"));
         Map<String, Object> ok = new LinkedHashMap<>();
         ok.put("success", true);
         ok.put("difySync", skipped);
@@ -81,14 +84,16 @@ public class ModelConfigController {
     }
 
     private List<Map<String, String>> configuredModels(String type) {
+        Map<String, String> cfg = registryCompat.readModelSelection();
         List<Map<String, String>> result = new ArrayList<>();
         if ("embedding".equalsIgnoreCase(type)) {
-            addModelOption(result, read(KEY_EMBED_MODEL, ""), read(KEY_EMBED_PROVIDER, ""));
+            addModelOption(result, cfg.getOrDefault("embeddingModel", ""),
+                    cfg.getOrDefault("embeddingProvider", ""));
             return result;
         }
-        addModelOption(result, read(KEY_LLM_AUDIT, ""), "");
+        addModelOption(result, cfg.getOrDefault("llmModelAudit", ""), "");
         addModelOption(result, read("LLM_AUDIT_MODEL", ""), "");
-        addModelOption(result, read(KEY_LLM_RAG, ""), "");
+        addModelOption(result, cfg.getOrDefault("llmModelRag", ""), "");
         addModelOption(result, read("LLM_RAG_MODEL", ""), "");
         return result;
     }

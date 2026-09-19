@@ -9,6 +9,8 @@ import com.codeaudit.code_audit_backend.config.EnvConfig;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -33,17 +35,18 @@ public class NativeAgentReadinessService {
     private final EnvVariableRepository envVariableRepository;
     private final Environment environment;
     private final SharedModelConfigResolver modelConfigResolver;
+    private final AiModelRegistryCompatService registryCompat;
 
     public boolean hasProjectApiKey(Long projectId) {
         return isNativeAgentReady(null);
     }
 
     public String readAuditModel() {
-        return readEnvValue(KEY_LLM_AUDIT, "");
+        return registryCompat.boundModelOrEnv(AiPurpose.AUDIT_LLM, KEY_LLM_AUDIT);
     }
 
     public String readRagModel() {
-        return readEnvValue(KEY_LLM_RAG, "");
+        return registryCompat.boundModelOrEnv(AiPurpose.RAG_LLM, KEY_LLM_RAG);
     }
 
     /**
@@ -86,7 +89,7 @@ public class NativeAgentReadinessService {
         } else {
             String detail = resolved != null && StringUtils.hasText(resolved.getMessage())
                     ? resolved.getMessage()
-                    : "请到 设置→AI 模型配置 填写端点、API Key 与审计模型";
+                    : "请到 设置→模型与密钥 绑定代码审计用途并填写条目端点、API Key";
             status.put("message", detail);
         }
         status.put("supplementInDify", false);
@@ -117,7 +120,7 @@ public class NativeAgentReadinessService {
         }
         return resolved != null && StringUtils.hasText(resolved.getMessage())
                 ? resolved.getMessage()
-                : "自建 Agent 未配置模型，请到 设置→AI 模型配置 完成端点与模型";
+                : "自建 Agent 未配置模型，请到 设置→模型与密钥 完成用途绑定";
     }
 
     public Map<String, Object> ensureReadyDetailed(Long projectId) {

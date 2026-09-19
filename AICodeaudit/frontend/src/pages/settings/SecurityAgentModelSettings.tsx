@@ -1,18 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
-  AutoComplete,
   Button,
   Card,
-  Checkbox,
   Col,
   Descriptions,
   Divider,
   Form,
-  Input,
   InputNumber,
   Row,
-  Select,
   Space,
   Switch,
   Tag,
@@ -20,13 +16,13 @@ import {
   message,
 } from 'antd';
 import {
-  ApiOutlined,
   CloudSyncOutlined,
   ReloadOutlined,
   SaveOutlined,
   SafetyCertificateOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { get, post, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 
@@ -78,11 +74,6 @@ interface SecurityAgentModelSettingsForm {
   includeEvidence: boolean;
 }
 
-interface ModelOption {
-  value: string;
-  label: string;
-}
-
 const DEFAULTS: SecurityAgentModelSettingsForm = {
   provider: 'DASHSCOPE',
   endpoint: '',
@@ -110,14 +101,14 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [modelName, setModelName] = useState('');
   const [status, setStatus] = useState<ReviewerConfigStatus | undefined>();
-  const [models, setModels] = useState<ModelOption[]>([]);
 
-  const modelEnabled = Form.useWatch('modelEnabled', form);
-  const clearApiKey = Form.useWatch('clearApiKey', form);
+  const navigate = useNavigate();
 
   const applySettings = useCallback((data: SecurityAgentModelSettings) => {
     setApiKeyConfigured(Boolean(data.apiKeyConfigured));
+    setModelName(data.modelName || '');
     setStatus(data.sidecarStatus);
     form.setFieldsValue({
       provider: data.provider || DEFAULTS.provider,
@@ -137,12 +128,10 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
-      const [settings, modelOptions] = await Promise.all([
-        get<SecurityAgentModelSettings>('/api/system/security-agent-model/settings'),
-        get<ModelOption[]>('/api/system/security-agent-model/models').catch(() => []),
-      ]);
+      const settings = await get<SecurityAgentModelSettings>(
+        '/api/system/security-agent-model/settings',
+      );
       applySettings(settings);
-      setModels(Array.isArray(modelOptions) ? modelOptions : []);
     } catch (error) {
       message.error(error instanceof Error ? error.message : '加载 Security Agent 模型设置失败');
     } finally {
@@ -299,86 +288,24 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
       />
 
       <Form form={form} layout="vertical" initialValues={DEFAULTS} disabled={loading}>
-        <Divider orientation="left" plain>
-          模型连接
-        </Divider>
-
-        <Row gutter={16}>
-          <Col xs={24} md={8}>
-            <Form.Item
-              name="provider"
-              label="Provider"
-              rules={[{ required: true, message: '请选择 Provider' }]}
-            >
-              <Select options={[{ value: 'DASHSCOPE', label: 'Alibaba Cloud DashScope' }]} />
-            </Form.Item>
-          </Col>
-          <Col xs={24} md={8}>
-            <Form.Item
-              name="modelName"
-              label="模型名称"
-              rules={[{ required: true, message: '请输入模型名称' }]}
-              extra="可从建议列表选择，也可直接输入部署中可用的模型 ID。"
-            >
-              <AutoComplete
-                options={models}
-                placeholder="qwen-plus"
-                filterOption={(input, option) =>
-                  String(option?.value || '').toLowerCase().includes(input.toLowerCase())
-                }
-              />
-            </Form.Item>
-          </Col>
-          <Col xs={24} md={8}>
-            <Form.Item
-              name="endpoint"
-              label="模型 Endpoint（可选）"
-              extra="留空使用 Spring AI Alibaba / DashScope 默认地址。"
-            >
-              <Input prefix={<ApiOutlined />} placeholder="自定义代理或私有网关地址" />
-            </Form.Item>
-          </Col>
-        </Row>
-
-        <Row gutter={16}>
-          <Col xs={24} md={12}>
-            <Form.Item
-              name="apiKey"
-              label={apiKeyConfigured ? 'DashScope API Key（留空保持原值）' : 'DashScope API Key'}
-              rules={[
-                {
-                  validator: async (_, value: string | undefined) => {
-                    if (modelEnabled && clearApiKey) {
-                      throw new Error('启用模型复核时不能清除 API Key');
-                    }
-                    if (
-                      modelEnabled &&
-                      !clearApiKey &&
-                      !apiKeyConfigured &&
-                      !value?.trim()
-                    ) {
-                      throw new Error('启用模型前必须填写 DashScope API Key');
-                    }
-                  },
-                },
-              ]}
-            >
-              <Input.Password
-                disabled={Boolean(clearApiKey)}
-                placeholder={apiKeyConfigured ? '已配置，留空则不修改' : '请输入 API Key'}
-              />
-            </Form.Item>
-          </Col>
-          <Col xs={24} md={12}>
-            <Form.Item
-              name="clearApiKey"
-              valuePropName="checked"
-              label="密钥操作"
-            >
-              <Checkbox disabled={!apiKeyConfigured}>清除已保存的 API Key</Checkbox>
-            </Form.Item>
-          </Col>
-        </Row>
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="模型连接配置已收敛到「模型与密钥」"
+          description={
+            <Space wrap>
+              <span>
+                当前生效：{apiKeyConfigured ? '密钥已配置' : '密钥未配置'}
+                {modelName ? ` · ${modelName}` : ''}。变更供应商条目、Endpoint 或 API Key
+                请到 设置→模型与密钥 → 用途分配（Security Agent 评审模型）。
+              </span>
+              <Button type="link" size="small" onClick={() => navigate('/settings?tab=ai-providers')}>
+                前往模型与密钥
+              </Button>
+            </Space>
+          }
+        />
 
         <Divider orientation="left" plain>
           复核策略

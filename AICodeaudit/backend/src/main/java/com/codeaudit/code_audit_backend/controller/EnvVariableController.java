@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * 环境变量管理 Controller
@@ -50,7 +52,8 @@ public class EnvVariableController {
             Page<EnvVariable> result = envVariableService.findAll(keyword, pageable);
 
             Map<String, Object> response = new HashMap<>();
-            response.put("content", result.getContent());
+            response.put("content", result.getContent().stream()
+                    .map(EnvVariableController::sanitize).collect(Collectors.toList()));
             response.put("totalElements", result.getTotalElements());
             response.put("totalPages", result.getTotalPages());
             response.put("currentPage", result.getNumber());
@@ -69,7 +72,8 @@ public class EnvVariableController {
     public ResponseEntity<?> listEnabled() {
         try {
             List<EnvVariable> list = envVariableService.findAllEnabled();
-            return ResponseEntity.ok(list);
+            return ResponseEntity.ok(list.stream()
+                    .map(EnvVariableController::sanitize).collect(Collectors.toList()));
         } catch (Exception e) {
             return error("查询启用变量失败", e);
         }
@@ -83,7 +87,7 @@ public class EnvVariableController {
     public ResponseEntity<?> getById(@PathVariable Long id) {
         try {
             return envVariableService.findById(id)
-                    .<ResponseEntity<?>>map(ResponseEntity::ok)
+                    .<ResponseEntity<?>>map(v -> ResponseEntity.ok(sanitize(v)))
                     .orElse(ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
                             .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, "环境变量不存在，ID: " + id, null)));
         } catch (Exception e) {
@@ -163,6 +167,28 @@ public class EnvVariableController {
             return error("切换状态失败", e);
         }
     }
+
+    /**
+     * 读取端脱敏（设计文档 §4 残留清理）：系统密钥（*_ENC 密文 / DIFY_MODEL_API_KEY 明文遗留）
+     * 不在环境变量页回显。返回副本，避免 OSIV 会话内改写受管实体导致脏写回库。
+     */
+    static EnvVariable sanitize(EnvVariable source) {
+        EnvVariable copy = new EnvVariable();
+        copy.setId(source.getId());
+        copy.setVarName(source.getVarName());
+        boolean sensitive = SENSITIVE_VAR_PATTERN.matcher(
+                source.getVarName() == null ? "" : source.getVarName()).matches();
+        copy.setVarValue(sensitive ? "【系统密钥，不予显示】" : source.getVarValue());
+        copy.setVarType(source.getVarType());
+        copy.setEnabled(source.isEnabled());
+        copy.setVarDescription(source.getVarDescription());
+        copy.setCreateTime(source.getCreateTime());
+        copy.setUpdateTime(source.getUpdateTime());
+        return copy;
+    }
+
+    private static final Pattern SENSITIVE_VAR_PATTERN =
+            Pattern.compile("(?i).*(API_KEY_ENC|DIFY_MODEL_API_KEY).*");
 
     private ResponseEntity<Map<String, Object>> error(String msg, Exception e) {
         String message = msg + (e.getMessage() != null ? ": " + e.getMessage() : "");

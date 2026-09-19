@@ -33,12 +33,17 @@ class SecurityAgentModelSettingsServiceTest {
     private SecurityAgentSecretCipher secretCipher;
     @Mock
     private SecurityAgentReviewerConfigClient sidecarClient;
+    @Mock
+    private com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter aiModelRouter;
+    @Mock
+    private com.codeaudit.code_audit_backend.service.aiprovider.AiProviderRegistryService registryService;
 
     private SecurityAgentModelSettingsService service;
 
     @BeforeEach
     void setUp() {
-        service = new SecurityAgentModelSettingsService(repository, secretCipher, sidecarClient);
+        service = new SecurityAgentModelSettingsService(repository, secretCipher, sidecarClient,
+                aiModelRouter, registryService);
     }
 
     @Test

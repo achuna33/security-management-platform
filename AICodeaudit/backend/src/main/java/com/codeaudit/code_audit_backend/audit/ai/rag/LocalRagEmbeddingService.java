@@ -5,6 +5,8 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -26,11 +28,14 @@ public class LocalRagEmbeddingService {
 
     private final SharedModelConfigResolver modelConfigResolver;
     private final EnvVariableRepository envVariableRepository;
+    private final AiModelRouter aiModelRouter;
 
     public LocalRagEmbeddingService(SharedModelConfigResolver modelConfigResolver,
-                                    EnvVariableRepository envVariableRepository) {
+                                    EnvVariableRepository envVariableRepository,
+                                    AiModelRouter aiModelRouter) {
         this.modelConfigResolver = modelConfigResolver;
         this.envVariableRepository = envVariableRepository;
+        this.aiModelRouter = aiModelRouter;
     }
 
     public String preferredSource() {
@@ -43,6 +48,12 @@ public class LocalRagEmbeddingService {
     }
 
     public String embeddingModelName() {
+        // 用途绑定优先（T3）：RAG_EMBEDDING 绑定的模型名，其次旧 env 键，最后回退共享审计模型/默认值
+        AiModelRouter.Resolution bound = aiModelRouter != null
+                ? aiModelRouter.resolveQuietly(AiPurpose.RAG_EMBEDDING) : null;
+        if (bound != null && StringUtils.hasText(bound.getBinding().getModelName())) {
+            return bound.getBinding().getModelName().trim();
+        }
         String named = readEnv("DIFY_EMBEDDING_MODEL");
         if (StringUtils.hasText(named)) {
             return named.trim();

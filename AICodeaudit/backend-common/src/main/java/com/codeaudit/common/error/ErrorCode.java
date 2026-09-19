@@ -57,6 +57,15 @@ public enum ErrorCode {
     DEDICATED_CONFIG_INCOMPLETE(400, false, "独立技能引擎配置不完整"),
     AUDIT_CONTEXT_INCOMPLETE(400, false, "审计上下文不完整，请使用 FULL_ONCE 重建"),
 
+    // ---- AI PROVIDER REGISTRY（模型注册表 + 用途绑定，一处配置多处指派）----
+    AI_PURPOSE_BINDING_MISSING(400, false, "用途未绑定模型条目"),
+    AI_PROVIDER_ENTRY_MISSING(400, false, "绑定的模型条目不存在或已删除"),
+    AI_PROVIDER_ENTRY_DISABLED(400, false, "绑定的模型条目已停用"),
+    AI_PROVIDER_PROTOCOL_UNSUPPORTED(422, false, "该用途不支持所选条目的协议"),
+    AI_PROVIDER_KEY_DECRYPT_FAILED(400, false, "模型凭据已失效，请重新保存 API Key"),
+    AI_PROVIDER_ENTRY_NAME_DUPLICATED(409, false, "条目名称已存在"),
+    AI_PROVIDER_ENTRY_IN_USE(409, false, "条目仍被用途绑定引用，请先解除绑定"),
+
     // ---- SKILL · LLM 传输（wire 字节级保持 AbstractSseLlmClient 既有短码）----
     LLM_QUOTA_EXHAUSTED(502, false, "模型供应商额度或余额不足", "QUOTA_EXHAUSTED"),
     LLM_STREAM_ERROR(502, false, "模型流式响应中断", "STREAM_ERROR"),

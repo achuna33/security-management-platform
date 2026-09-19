@@ -3,6 +3,8 @@ package com.codeaudit.code_audit_backend.audit.ai.engine;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.security.SecurityAgentSecretCipher;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -13,11 +15,11 @@ import java.security.MessageDigest;
 import java.util.Locale;
 
 /**
- * 共享模型配置存储（中性键）：AI 模型配置页保存时双写，SKILL 引擎读取；
- * 存量环境由启动迁移任务幂等补齐。API Key 只存 AES-GCM 密文，SKILL 运行时永不读取 Dify 明文键。
+ * 共享模型配置存储：读路径注册表优先（T3 适配，开发设计方案-AI模型配置收敛 §3.4），
+ * 无绑定/未迁移时回退旧中性键（版本回滚通道）。
  * <p>
- * 中性键：LLM_PROVIDER_ID / LLM_PROVIDER_ALIAS / LLM_PROVIDER_PROTOCOL / LLM_PROVIDER_ENDPOINT /
- * LLM_PROVIDER_API_KEY_ENC / LLM_AUDIT_MODEL / LLM_RAG_MODEL。
+ * 旧中性键：LLM_PROVIDER_ID / LLM_PROVIDER_ALIAS / LLM_PROVIDER_PROTOCOL / LLM_PROVIDER_ENDPOINT /
+ * LLM_PROVIDER_API_KEY_ENC / LLM_AUDIT_MODEL / LLM_RAG_MODEL；迁移后由注册表条目+用途绑定承载。
  * <p>
  * Provider 匹配（§6 定稿）：trim/lower 后按精确短名、完整插件 ID、末段（providerTail）、
  * 路径包含匹配；输出 providerId + protocol + 协议默认 endpoint；tongyi/dashscope 按 §6.2 endpoint 分流。
@@ -51,6 +53,7 @@ public class SharedModelConfigStore {
 
     private final EnvVariableRepository envRepo;
     private final SecurityAgentSecretCipher secretCipher;
+    private final AiModelRouter aiModelRouter;
 
     /** Provider 匹配结果（§6 定稿输出）。 */
     public static final class ProviderMatch {
@@ -200,8 +203,53 @@ public class SharedModelConfigStore {
         envRepo.save(ev);
     }
 
-    /** 读取共享配置（含密文解密；endpoint/protocol 兜底再走 §6.1/§6.2 补齐）。 */
+    /** 读取共享配置（注册表 AUDIT_LLM 绑定优先；无绑定回退旧中性键——回滚通道）。 */
     public SharedModelConfig readShared() {
+        SharedModelConfig fromRegistry = readFromRegistry(AiPurpose.AUDIT_LLM);
+        if (fromRegistry != null) {
+            return fromRegistry;
+        }
+        return readSharedLegacy();
+    }
+
+    /** 技能引擎 SHARED 读路径：SKILL_ENGINE 显式绑定优先 → AUDIT_LLM → 旧中性键。 */
+    public SharedModelConfig readSharedForSkill() {
+        SharedModelConfig fromRegistry = readFromRegistry(AiPurpose.SKILL_ENGINE);
+        if (fromRegistry == null) {
+            fromRegistry = readFromRegistry(AiPurpose.AUDIT_LLM);
+        }
+        if (fromRegistry != null) {
+            return fromRegistry;
+        }
+        return readSharedLegacy();
+    }
+
+    /** 注册表路径：绑定可解析时映射为共享视图；不可解析（未迁移/未绑定）返回 null 走旧键。 */
+    private SharedModelConfig readFromRegistry(AiPurpose purpose) {
+        if (aiModelRouter == null) {
+            return null;
+        }
+        AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(purpose);
+        if (resolution == null) {
+            return null;
+        }
+        SharedModelConfig view = new SharedModelConfig();
+        view.setSource(SharedModelConfig.SOURCE_SHARED);
+        view.setProviderId(AiModelRouter.providerIdOf(resolution.getEntry()));
+        view.setProviderAlias(resolution.getEntry().getProviderAlias() != null
+                ? resolution.getEntry().getProviderAlias() : "");
+        view.setProtocol(resolution.getProtocol());
+        view.setEndpoint(resolution.getEntry().getEndpoint());
+        view.setApiKeyConfigured(resolution.isApiKeyConfigured());
+        view.setApiKey(resolution.getApiKey() != null ? resolution.getApiKey() : "");
+        view.setModel(resolution.getBinding().getModelName());
+        view.setModelNameSource(SharedModelConfig.MODEL_SOURCE_LLM_AUDIT_MODEL);
+        view.setProviderBinding(AiModelRouter.providerBindingOf(resolution.getEntry()));
+        return view;
+    }
+
+    /** 旧中性键读路径（迁移前/回滚期；含密文解密与 §6.1/§6.2 补齐）。 */
+    private SharedModelConfig readSharedLegacy() {
         SharedModelConfig view = new SharedModelConfig();
         view.setSource(SharedModelConfig.SOURCE_SHARED);
         view.setProviderAlias(read(KEY_ALIAS, "").trim());
@@ -245,10 +293,20 @@ public class SharedModelConfigStore {
     }
 
     public String readAuditModel() {
+        if (aiModelRouter != null) {
+            String bound = aiModelRouter.resolveQuietly(AiPurpose.AUDIT_LLM) != null
+                    ? aiModelRouter.resolveQuietly(AiPurpose.AUDIT_LLM).getBinding().getModelName() : null;
+            if (StringUtils.hasText(bound)) {
+                return bound.trim();
+            }
+        }
         return read(KEY_AUDIT_MODEL, "").trim();
     }
 
     public boolean sharedKeysPresent() {
+        if (aiModelRouter != null && aiModelRouter.resolveQuietly(AiPurpose.AUDIT_LLM) != null) {
+            return true;
+        }
         return StringUtils.hasText(read(KEY_PROVIDER_ID, ""))
                 || StringUtils.hasText(read(KEY_ENDPOINT, ""))
                 || StringUtils.hasText(read(KEY_API_KEY_ENC, ""))

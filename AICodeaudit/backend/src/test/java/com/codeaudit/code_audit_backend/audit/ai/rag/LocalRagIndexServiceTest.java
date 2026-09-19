@@ -45,7 +45,7 @@ class LocalRagIndexServiceTest {
 
         LocalRagIndexStore store = new LocalRagIndexStore();
         ReflectionTestUtils.setField(store, "uploadFilePath", tempDir.toString());
-        LocalRagEmbeddingService embeddings = new LocalRagEmbeddingService(null, null);
+        LocalRagEmbeddingService embeddings = new LocalRagEmbeddingService(null, null, null);
         LocalRagIndexService service = new LocalRagIndexService(store, configs, embeddings);
         ReflectionTestUtils.setField(service, "uploadFilePath", tempDir.toString());
 
