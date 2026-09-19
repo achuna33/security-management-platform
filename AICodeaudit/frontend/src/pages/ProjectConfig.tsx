@@ -1324,7 +1324,7 @@ const ProjectConfig: React.FC = () => {
                   扫描组件漏洞
                 </Checkbox>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  SDK/JAR 源码搜索仅用于代码查看和跳转定义，不参与漏洞检测；开启组件漏洞扫描后，组件依赖代码才会进入 Neo4j 调用图和漏洞分析。
+                  SDK/JAR 源码搜索仅用于源码查看和跳转定义，不参与漏洞检测；开启组件漏洞扫描后，组件依赖代码才会进入 Neo4j 调用图和漏洞分析。
                 </Text>
               </div>
             </div>

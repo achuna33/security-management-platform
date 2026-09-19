@@ -194,7 +194,7 @@ public class SastRuleController {
                 log.warn("Auto audit aborted: project config missing, projectId={}", projectId);
                 return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
                         .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST,
-                                "自动化审计失败: 项目配置不存在，请先完成项目配置", null));
+                                "发起扫描失败: 项目配置不存在，请先完成项目配置", null));
             }
 
             String resolvedEngine = resolveConfiguredEngine(projectConfig);
@@ -205,7 +205,7 @@ public class SastRuleController {
             if (async && !wait) {
                 Map<String, Object> response = new HashMap<>();
                 response.put("success", true);
-                response.put("message", "自动化审计任务已创建");
+                response.put("message", "发起扫描任务已创建");
                 response.put("taskId", taskDto.getId());
                 response.put("status", taskDto.getStatus());
                 response.put("engine", resolvedEngine);
@@ -225,7 +225,7 @@ public class SastRuleController {
                 Map<String, Object> details = new java.util.LinkedHashMap<>();
             details.put("taskId", finished.getId());
             details.put("engine", resolvedEngine);
-            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "自动化审计失败: "
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "发起扫描失败: "
                         + (finished.getErrorMessage() != null ? finished.getErrorMessage() : finished.getStatus()), details));
             }
 
@@ -235,7 +235,7 @@ public class SastRuleController {
 
             Map<String, Object> response = new HashMap<>();
             response.put("success", true);
-            response.put("message", "自动化审计已完成");
+            response.put("message", "发起扫描已完成");
             response.put("result", result);
             response.put("engine", resolvedEngine);
             response.put("taskId", finished.getId());
@@ -259,7 +259,7 @@ public class SastRuleController {
             );
             Map<String, Object> details = new java.util.LinkedHashMap<>();
             details.put("diagnosisCode", diagnosis.getCode().name());
-            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "自动化审计失败: " + e.getMessage(), details));
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "发起扫描失败: " + e.getMessage(), details));
         }
     }
 
