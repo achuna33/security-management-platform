@@ -443,7 +443,7 @@ const SystemProjects: React.FC = () => {
           <div style={{ width: 1, height: 28, background: tokens.color.border.subtle }} />
           <div>
             <Text style={{ fontSize: '0.7rem', color: tokens.color.text.tertiary, display: 'block', marginBottom: 2 }}>
-              战队名称
+              业务线名称
             </Text>
             <Tag
               style={{

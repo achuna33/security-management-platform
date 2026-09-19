@@ -98,7 +98,7 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     title: '应用组织',
     items: [
       { path: '/system-management', menuKey: 'system_management_systems', label: '应用列表', icon: 'ProfileOutlined' },
-      { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '战队管理', icon: 'ApartmentOutlined' },
+      { path: '/system-management/business-lines', menuKey: 'business_line_management', label: '业务线管理', icon: 'ApartmentOutlined' },
     ],
   },
   {

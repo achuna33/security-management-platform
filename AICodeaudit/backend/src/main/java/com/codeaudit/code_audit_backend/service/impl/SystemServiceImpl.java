@@ -128,7 +128,7 @@ public class SystemServiceImpl implements SystemService {
 
     @Override
     public byte[] buildImportTemplate() throws IOException {
-        String[] headers = {"系统名称", "子系统名称", "系统负责人", "战队名称", "源码仓库地址", "测试信息", "是否面向互联网"};
+        String[] headers = {"系统名称", "子系统名称", "系统负责人", "业务线名称", "源码仓库地址", "测试信息", "是否面向互联网"};
 
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet("系统导入");
@@ -145,7 +145,7 @@ public class SystemServiceImpl implements SystemService {
                     {"系统名称", "是", "系统全称，建议唯一", "核心交易系统"},
                     {"子系统名称", "是", "子系统名称或缩写", "核心交易"},
                     {"系统负责人", "否", "负责人姓名，可留空", "张三"},
-                    {"战队名称", "是", "不存在时将自动创建战队", "核心战队"},
+                    {"业务线名称", "是", "不存在时将自动创建业务线", "核心业务线"},
                     {"源码仓库地址", "否", "Git 仓库地址，可留空", "https://git.example.com/core-trade.git"},
                     {"测试信息", "否", "测试环境或测试说明，可留空", "测试环境: https://test.example.com"},
                     {"是否面向互联网", "是", "必须填写「是」或「否」", "否"},
@@ -153,7 +153,7 @@ public class SystemServiceImpl implements SystemService {
                     {"使用说明", "", "", ""},
                     {"1", "第 1 行必须是表头（系统名称/子系统名称/…），请勿改列名或列顺序", "", ""},
                     {"2", "从第 2 行起填写真实数据，每行一条系统", "", ""},
-                    {"3", "战队名称若不存在会自动创建，也可事先在「战队管理」中维护", "", ""},
+                    {"3", "业务线名称若不存在会自动创建，也可事先在「业务线管理」中维护", "", ""},
                     {"4", "系统负责人、源码仓库地址、测试信息可留空，其余字段均必填", "", ""},
                     {"5", "仅读取第一个工作表「系统导入」", "", ""},
             };
@@ -214,7 +214,7 @@ public class SystemServiceImpl implements SystemService {
                     String internetFacingText = legacyColumnOrder ? cellText(row.getCell(5)) : cellText(row.getCell(6));
 
                     if (isBlank(teamName)) {
-                        throw new IllegalArgumentException("战队名称不能为空");
+                        throw new IllegalArgumentException("业务线名称不能为空");
                     }
                     if (isBlank(systemName)) {
                         throw new IllegalArgumentException("系统名称不能为空");
@@ -285,7 +285,7 @@ public class SystemServiceImpl implements SystemService {
             throw new IllegalArgumentException("子系统名称不能为空");
         }
         if (system.getBusinessLineId() == null) {
-            throw new IllegalArgumentException("请选择战队名称");
+            throw new IllegalArgumentException("请选择业务线名称");
         }
         if (system.getSystemOwner() == null) {
             system.setSystemOwner("");
@@ -294,10 +294,12 @@ public class SystemServiceImpl implements SystemService {
 
     private static boolean isHeaderRow(Row row) {
         String col0 = cellText(row.getCell(0));
+        // 「战队名称」为历史导出文件的表头字样（数据格式标记），非展示文案，保留兼容
         return "战队名称".equals(col0) || "系统名称".equals(col0);
     }
 
     private static boolean isLegacyHeaderRow(Row row) {
+        // 「战队名称」在首列 = 旧列序格式标记（识别历史 Excel），保留以兼容旧文件导入
         String col0 = cellText(row == null ? null : row.getCell(0));
         return "战队名称".equals(col0);
     }
@@ -328,12 +330,12 @@ public class SystemServiceImpl implements SystemService {
     private void resolveBusinessLine(System system) {
         Long businessLineId = system.getBusinessLineId();
         if (businessLineId == null) {
-            throw new IllegalArgumentException("请选择战队名称");
+            throw new IllegalArgumentException("请选择业务线名称");
         }
         BusinessLine businessLine = businessLineRepository.findById(businessLineId)
-                .orElseThrow(() -> new IllegalArgumentException("战队不存在，ID: " + businessLineId));
+                .orElseThrow(() -> new IllegalArgumentException("业务线不存在，ID: " + businessLineId));
         if (Boolean.FALSE.equals(businessLine.getEnabled())) {
-            throw new IllegalArgumentException("所选战队已停用");
+            throw new IllegalArgumentException("所选业务线已停用");
         }
         system.setBusinessLineEntity(businessLine);
     }

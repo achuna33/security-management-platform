@@ -540,7 +540,7 @@ const SystemManagement: React.FC = () => {
       return;
     }
     if (formData.businessLineId === '') {
-      message.error('请选择战队名称');
+      message.error('请选择业务线名称');
       return;
     }
     if (formData.internetFacing !== true && formData.internetFacing !== false) {
@@ -965,7 +965,7 @@ const SystemManagement: React.FC = () => {
   const groupedByTeam = useMemo(() => {
     const map = new Map<string, System[]>();
     pagedSystems.forEach((system) => {
-      const team = system.businessLine?.trim() || '未分配战队';
+      const team = system.businessLine?.trim() || '未分配业务线';
       const list = map.get(team) || [];
       list.push(system);
       map.set(team, list);
@@ -1231,7 +1231,7 @@ const SystemManagement: React.FC = () => {
             应用列表
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            按战队分类维护被审计应用，支持检索、编辑与快速进入项目空间
+            按业务线分类维护被审计应用，支持检索、编辑与快速进入项目空间
           </Text>
         </div>
       </div>
@@ -1444,14 +1444,14 @@ const SystemManagement: React.FC = () => {
           value={searchParams.keyword}
           onChange={(event) => setSearchParams((prev) => ({ ...prev, keyword: event.target.value }))}
           allowClear
-          placeholder="搜索系统、子系统、负责人、战队、仓库"
+          placeholder="搜索系统、子系统、负责人、业务线、仓库"
           style={{ borderRadius: tokens.radius.sm }}
         />
         <Select
           value={searchParams.businessLineId === '' ? undefined : searchParams.businessLineId}
           onChange={(value) => setSearchParams((prev) => ({ ...prev, businessLineId: value ?? '' }))}
           allowClear
-          placeholder="全部战队"
+          placeholder="全部业务线"
           style={{ width: '100%' }}
         >
           {businessLines.map((line) => (
@@ -1492,7 +1492,7 @@ const SystemManagement: React.FC = () => {
         </Button>
       </div>
 
-      {/* 系统列表（按战队分组；表头公用，避免多战队重复） */}
+      {/* 系统列表（按业务线分组；表头公用，避免多业务线重复） */}
       <Card style={ps.card} styles={{ body: { padding: loading || filteredSystems.length === 0 ? 24 : '8px 16px 16px' } }}>
         <style>{`
           .system-list-header-only .ant-table-tbody { display: none; }
@@ -1553,7 +1553,7 @@ const SystemManagement: React.FC = () => {
                       pagination={false}
                       size="small"
                       scroll={{ x: 1000 }}
-                      locale={{ emptyText: '该战队暂无系统' }}
+                      locale={{ emptyText: '该业务线暂无系统' }}
                     />
                   ),
                 }))}
@@ -1678,7 +1678,7 @@ const SystemManagement: React.FC = () => {
           <Form.Item
             label={
               <span style={fieldLabelStyle}>
-                战队名称
+                业务线名称
                 <span style={{ color: tokens.color.status.error, marginLeft: 2 }}>*</span>
               </span>
             }
@@ -1690,10 +1690,10 @@ const SystemManagement: React.FC = () => {
               onChange={(value) =>
                 setFormData((prev) => ({ ...prev, businessLineId: value ?? '' }))
               }
-              placeholder="请选择战队名称"
+              placeholder="请选择业务线名称"
               allowClear
               style={{ width: '100%' }}
-              notFoundContent={selectableBusinessLines.length === 0 ? '暂无可用战队，请先在「战队管理」中添加' : undefined}
+              notFoundContent={selectableBusinessLines.length === 0 ? '暂无可用业务线，请先在「业务线管理」中添加' : undefined}
             >
               {selectableBusinessLines.map((line) => (
                 <Option key={line.id} value={line.id}>
@@ -1844,7 +1844,7 @@ const SystemManagement: React.FC = () => {
               name="keyword"
               value={searchParams.keyword}
               onChange={handleSearchChange}
-              placeholder="系统、子系统、负责人、战队、仓库"
+              placeholder="系统、子系统、负责人、业务线、仓库"
               style={{ borderRadius: tokens.radius.sm }}
             />
           </Form.Item>
@@ -1885,7 +1885,7 @@ const SystemManagement: React.FC = () => {
             />
           </Form.Item>
           <Form.Item
-            label={<span style={fieldLabelStyle}>战队名称</span>}
+            label={<span style={fieldLabelStyle}>业务线名称</span>}
             style={{ marginBottom: 0 }}
           >
             <Select
@@ -1893,7 +1893,7 @@ const SystemManagement: React.FC = () => {
               onChange={(value) =>
                 setSearchParams((prev) => ({ ...prev, businessLineId: value ?? '' }))
               }
-              placeholder="全部战队"
+              placeholder="全部业务线"
               allowClear
               style={{ width: '100%' }}
             >
@@ -2486,7 +2486,7 @@ const SystemManagement: React.FC = () => {
             <li>系统名称（必填）</li>
             <li>子系统名称（必填）</li>
             <li>系统负责人（选填，可留空）</li>
-            <li>战队名称（必填；不存在时自动创建）</li>
+            <li>业务线名称（必填；不存在时自动创建）</li>
             <li>源码仓库地址（选填）</li>
             <li>测试信息（选填，可留空）</li>
             <li>是否面向互联网（必填，填写「是」或「否」）</li>

@@ -18,7 +18,7 @@ import { del, get, post, put } from '../utils/api';
 
 const { Title } = Typography;
 const { TextArea } = Input;
-const BL = '战队';
+const BL = '业务线';
 
 interface BusinessLine {
   id: number;

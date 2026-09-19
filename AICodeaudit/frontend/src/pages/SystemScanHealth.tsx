@@ -449,7 +449,7 @@ const SystemScanHealth: React.FC = () => {
         <Input
           allowClear
           prefix={<SearchOutlined />}
-          placeholder="搜索系统、负责人、战队、仓库"
+          placeholder="搜索系统、负责人、业务线、仓库"
           value={filters.keyword}
           onChange={(event) => patchFilters({ keyword: event.target.value })}
           style={{ width: 260 }}

@@ -317,7 +317,7 @@ const SystemOverview: React.FC = () => {
           {system && (
             <Space size="large" wrap>
               <Text type="secondary">负责人：{system.systemOwner || '-'}</Text>
-              <Text type="secondary">战队名称：{system.businessLine || '-'}</Text>
+              <Text type="secondary">业务线名称：{system.businessLine || '-'}</Text>
               <Text type="secondary">
                 源码仓库：
                 {system.repositoryUrl ? (
@@ -763,7 +763,7 @@ const SystemOverview: React.FC = () => {
                         <Descriptions.Item label="子系统名称">
                           {system?.systemShortName || '-'}
                         </Descriptions.Item>
-                        <Descriptions.Item label="战队名称">{system?.businessLine || '-'}</Descriptions.Item>
+                        <Descriptions.Item label="业务线名称">{system?.businessLine || '-'}</Descriptions.Item>
                         <Descriptions.Item label="系统负责人">{system?.systemOwner || '-'}</Descriptions.Item>
                         <Descriptions.Item label="源码仓库地址" span={2}>
                           {system?.repositoryUrl ? (

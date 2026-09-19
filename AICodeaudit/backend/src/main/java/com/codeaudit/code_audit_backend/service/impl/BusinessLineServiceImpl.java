@@ -14,7 +14,7 @@ import java.util.List;
 public class BusinessLineServiceImpl implements BusinessLineService {
 
     private static final String TYPE_BUSINESS_LINE = "business_line";
-    private static final String LABEL = "战队";
+    private static final String LABEL = "业务线";
 
     @Autowired
     private BusinessLineRepository businessLineRepository;
