@@ -1137,7 +1137,7 @@ const ProjectConfig: React.FC = () => {
                 />
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   {isAiMemEngine
-                    ? '可信度阈值只影响默认引擎扫描之后的 Agent 缺陷审计，不会改变 AI 技能引擎本身的 Pi Agent 策略。'
+                    ? '可信度阈值只影响默认引擎扫描之后的 Agent 漏洞审计，不会改变 AI 技能引擎本身的 Pi Agent 策略。'
                     : '取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；手动勾选与 SCA 组件漏洞不受此阈值限制。'}
                 </Text>
               </div>

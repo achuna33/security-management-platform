@@ -1319,7 +1319,7 @@ const AIAudit: React.FC = () => {
       case 'stream_chat':
         return '流式聊天';
       case 'defect_audit':
-        return '缺陷审计';
+        return '漏洞审计';
       case 'all':
       default:
         return '全部场景';
@@ -1559,7 +1559,7 @@ const AIAudit: React.FC = () => {
                       <MetaRow t={T} label="项目" value={resolvedProjectName || resolvedProjectId} />
                       <MetaRow t={T} label="用户" value={systemInfo?.username || systemInfo?.userId} />
                       {conversationId ? <MetaRow t={T} label="会话" value={`${conversationId.slice(0, 10)}...`} mono /> : null}
-                      <MetaRow t={T} label="来源" value={state?.from === 'defect-audit' ? '缺陷审计' : '直接进入'} />
+                      <MetaRow t={T} label="来源" value={state?.from === 'defect-audit' ? '漏洞审计' : '直接进入'} />
                     </div>
                   ) : selectorCollapsed ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1792,7 +1792,7 @@ const AIAudit: React.FC = () => {
                           options={[
                             { value: 'audit_chat', label: '主聊天' },
                             { value: 'stream_chat', label: '流式聊天' },
-                            { value: 'defect_audit', label: '缺陷审计' },
+                            { value: 'defect_audit', label: '漏洞审计' },
                             { value: 'all', label: '全部场景' },
                           ]}
                         />
@@ -1843,7 +1843,7 @@ const AIAudit: React.FC = () => {
               </div>
               <div className="audit-topbar-subtext">
                 {hasIncomingProjectId
-                  ? `从缺陷审计进入 · 用户 ${systemInfo?.username || systemInfo?.userId || '—'} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
+                  ? `从漏洞审计进入 · 用户 ${systemInfo?.username || systemInfo?.userId || '—'} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
                   : '选择项目后开始审计，或直接进入对话模式。'}
               </div>
             </div>

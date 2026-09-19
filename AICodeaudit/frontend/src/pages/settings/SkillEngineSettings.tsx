@@ -414,7 +414,7 @@ const SkillEngineSettings: React.FC = () => {
         showIcon
         style={{ marginTop: 16 }}
         message={
-          'SKILL 覆盖命中缺陷审计、聊天与报告。RAG 知识检索本期暂停。SHARED 来源：Provider 凭据在「AI 模型配置」页保存（API Key AES-GCM 加密），审计页本次所选模型优先于共享默认模型（同 Provider/端点）。'
+          'SKILL 覆盖命中漏洞审计、聊天与报告。RAG 知识检索本期暂停。SHARED 来源：Provider 凭据在「AI 模型配置」页保存（API Key AES-GCM 加密），审计页本次所选模型优先于共享默认模型（同 Provider/端点）。'
         }
       />
     </Card>

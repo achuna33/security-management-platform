@@ -18,7 +18,7 @@ export type VulnOpsNavItem = {
 
 /** 主系统侧栏菜单项 → 子系统路由 */
 export const VULN_OPS_NAV_ITEMS: VulnOpsNavItem[] = [
-  { key: 'dashboard', label: '运营看板', path: '/dashboard' },
+  { key: 'dashboard', label: '看板', path: '/dashboard' },
   { key: 'vulnerabilities', label: '漏洞台账', path: '/vulnerabilities' },
   { key: 'my-vulnerabilities', label: '我的漏洞', path: '/vulnerabilities/my' },
   { key: 'approvals', label: '审批管理', path: '/vulnerability-approvals' },

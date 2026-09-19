@@ -90,7 +90,7 @@ const DefectAuditLoading: React.FC<{ tokens: ReturnType<typeof useThemeTokens> }
         <Spin size="large" />
         <div>
           <div style={{ fontSize: 16, fontWeight: 600, color: tokens.color.text.primary }}>
-            正在加载缺陷审计数据
+            正在加载漏洞审计数据
           </div>
           <div style={{ marginTop: 4, fontSize: 13, color: tokens.color.text.tertiary }}>
             正在等待后端返回扫描结果，请稍候...
@@ -376,7 +376,7 @@ const DefectAudit: React.FC = () => {
       );
 
       if (!response.ok) {
-        throw new Error('获取缺陷数据失败');
+        throw new Error('获取漏洞数据失败');
       }
 
       const data = await response.json() as {
@@ -858,14 +858,14 @@ const DefectAudit: React.FC = () => {
       )
     },
     {
-      title: '缺陷类型',
+      title: '漏洞类型',
       dataIndex: 'type',
       key: 'type',
       width: 120,
         render: (type: string) => {
         const displayType = formatVulnerabilityType(type, { includeCategory: true });
-        const highRiskTypes = ['注入攻击', '注入漏洞 / SQL注入', '跨站脚本', '认证缺陷', 'XML外部实体', '不安全的反序列化'];
-        const mediumRiskTypes = ['敏感数据暴露', '访问控制缺陷', '安全配置错误', '使用含有已知漏洞的组件'];
+        const highRiskTypes = ['注入攻击', '注入漏洞 / SQL注入', '跨站脚本', '认证漏洞', 'XML外部实体', '不安全的反序列化'];
+        const mediumRiskTypes = ['敏感数据暴露', '访问控制漏洞', '安全配置错误', '使用含有已知漏洞的组件'];
 
         let color = 'blue';
         if (highRiskTypes.includes(displayType) || highRiskTypes.includes(type)) color = 'red';
@@ -893,7 +893,7 @@ const DefectAudit: React.FC = () => {
       )
     },
     {
-      title: '缺陷标题',
+      title: '漏洞标题',
       dataIndex: 'title',
       key: 'title',
       ellipsis: true,
@@ -1018,7 +1018,7 @@ const DefectAudit: React.FC = () => {
             </div>
             <div>
               <Title level={4} style={{ fontWeight: 600, margin: 0, color: tokens.color.text.primary, lineHeight: 1.4 }}>
-                缺陷审计
+                漏洞审计
               </Title>
               <Space size={6} wrap>
                 <Text type="secondary" style={{ fontSize: 12 }}>代码安全扫描与漏洞分析</Text>
@@ -1050,12 +1050,12 @@ const DefectAudit: React.FC = () => {
         items={[
           {
             key: 'code',
-            label: <span><UploadOutlined style={{ marginRight: 6 }} />代码审计</span>,
+            label: <span><UploadOutlined style={{ marginRight: 6 }} />代码扫描</span>,
             children: <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} />,
           },
           {
             key: 'defect',
-            label: <span><AuditOutlined style={{ marginRight: 6 }} />缺陷审计</span>,
+            label: <span><AuditOutlined style={{ marginRight: 6 }} />漏洞审计</span>,
             children: !hasLoadedDefects ? (
               <DefectAuditLoading tokens={tokens} />
             ) : (
@@ -1096,12 +1096,12 @@ const DefectAudit: React.FC = () => {
           },
           {
             key: 'component-vulns',
-            label: <span><SafetyOutlined style={{ marginRight: 6 }} />组件漏洞</span>,
+            label: <span><SafetyOutlined style={{ marginRight: 6 }} />组件风险</span>,
             children: <ProjectComponentVulnList taskId={scanScope.taskId} engine={scanScope.engine} />,
           },
           {
             key: 'project-vulns',
-            label: <span><UploadOutlined style={{ marginRight: 6 }} />项目漏洞列表</span>,
+            label: <span><UploadOutlined style={{ marginRight: 6 }} />漏洞列表</span>,
             children: (
               <ProjectVulnerabilityList
                 taskId={scanScope.taskId}
@@ -1112,7 +1112,7 @@ const DefectAudit: React.FC = () => {
           },
           {
             key: 'ops-board',
-            label: <span><DashboardOutlined style={{ marginRight: 6 }} />运营看板</span>,
+            label: <span><DashboardOutlined style={{ marginRight: 6 }} />漏洞运营</span>,
             children: <ProjectFindingsBoard taskId={scanScope.taskId} engine={scanScope.engine} />,
           },
         ]}

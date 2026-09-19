@@ -538,7 +538,7 @@ const AuditSkillSettings: React.FC = () => {
         />
         <Input
           style={{ width: 190 }}
-          placeholder="试算缺陷类型，如 SCA"
+          placeholder="试算漏洞类型，如 SCA"
           value={defectType}
           onChange={(event) => setDefectType(event.target.value)}
           onPressEnter={loadSkills}
@@ -584,7 +584,7 @@ const AuditSkillSettings: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 12 }}
-          message="「命中」表示按当前试算语言/缺陷类型该技能会被注入审计；开关仅对所选项目生效，改动下一次审计即时生效。"
+          message="「命中」表示按当前试算语言/漏洞类型该技能会被注入审计；开关仅对所选项目生效，改动下一次审计即时生效。"
         />
       ) : (
         <Alert
@@ -635,7 +635,7 @@ const AuditSkillSettings: React.FC = () => {
               <Descriptions.Item label="适用语言" span={2}>
                 {detailSkill.triggersLanguages?.length ? detailSkill.triggersLanguages.join('、') : '全部'}
               </Descriptions.Item>
-              <Descriptions.Item label="缺陷类型" span={2}>
+              <Descriptions.Item label="漏洞类型" span={2}>
                 {detailSkill.triggersDefectTypes?.length ? detailSkill.triggersDefectTypes.join('、') : '全部'}
               </Descriptions.Item>
               <Descriptions.Item label="适用引擎" span={2}>
@@ -736,7 +736,7 @@ const AuditSkillSettings: React.FC = () => {
         width={720}
       >
         <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-          按当前试算条件（语言 {language || '-'} / 缺陷类型 {defectType.trim() || '-'}
+          按当前试算条件（语言 {language || '-'} / 漏洞类型 {defectType.trim() || '-'}
           {projectId ? ` / 项目 ${projectId}` : ''}）解析，下一次审计将注入以下内容；不落库、不触发审计。
         </Paragraph>
         {previewLoading ? (
@@ -773,7 +773,7 @@ const AuditSkillSettings: React.FC = () => {
           {' '}
           <Text code>{'{"status":"success","hints":[...],"data":{...}}'}</Text>。
           {runScript?.script.preAudit
-            ? ' 该脚本为 pre_audit 钩子：审计首轮会自动以真实缺陷上下文执行。'
+            ? ' 该脚本为 pre_audit 钩子：审计首轮会自动以真实漏洞上下文执行。'
             : ''}
         </Paragraph>
         <Input.TextArea

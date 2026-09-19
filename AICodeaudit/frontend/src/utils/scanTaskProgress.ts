@@ -143,7 +143,7 @@ export function formatScanButtonLabel(
   engineKind: ScanEngineKind
 ): string {
   if (!scanning) {
-    return '自动化审计';
+    return '发起扫描';
   }
   if (engineKind === 'ai-mem') {
     return step === 1 ? '[1/2] 准备中…' : '[2/2] AI 技能审计中…';

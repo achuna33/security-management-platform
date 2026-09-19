@@ -20,7 +20,7 @@ interface LoginProps {
 const capabilities = [
   { no: '01', title: 'SAST 规则扫描', desc: 'CPG 驱动的多语言静态分析' },
   { no: '02', title: '跨函数污点追踪', desc: 'Source → Sink 传播链定位' },
-  { no: '03', title: 'AI 缺陷研判', desc: '命中缺陷自动送入 AI 复核' },
+  { no: '03', title: 'AI 漏洞研判', desc: '命中漏洞自动送入 AI 复核' },
   { no: '04', title: '调用图可视化', desc: 'Neo4j 全局方法关系图谱' },
 ];
 

@@ -586,7 +586,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
   if (!projectId) {
     return (
       <Card>
-        <Empty description="缺少项目 ID，请从项目详情或缺陷审计页进入" />
+        <Empty description="缺少项目 ID，请从项目详情或漏洞审计页进入" />
       </Card>
     );
   }

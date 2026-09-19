@@ -495,7 +495,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     const cs = summary.componentScan || {};
     const componentPart =
       cs.totalComponents != null
-        ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件漏洞 ${cs.totalComponentVulns} 条` : ''}`
+        ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件风险 ${cs.totalComponentVulns} 条` : ''}`
         : '';
     const truncated =
       summary.completeness === 'PARTIAL'
@@ -571,7 +571,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       } catch (err) {
         if (seq !== scanPollSeqRef.current) return;
         const msg = formatScanErrorMessage(
-          err instanceof Error ? err.message : '自动化审计失败',
+          err instanceof Error ? err.message : '发起扫描失败',
           engineKind
         );
         setScanFailure(msg);
@@ -1820,7 +1820,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         const confirmOverride = window.confirm(
           engineKind === 'ai-mem'
             ? '该项目已存在审计结果，是否重新全量审计？\n\n系统将删除同一项目的旧漏洞快照后，重新执行 AI 技能审计（不构建调用图、不执行 SAST 规则）。'
-            : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件漏洞快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
+            : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件风险快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
         );
         if (!confirmOverride) {
           return;
@@ -1857,7 +1857,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       await trackScanTaskUntilDone(task.id, projectId, engineKind);
     } catch (err) {
       const msg = formatScanErrorMessage(
-        err instanceof Error ? err.message : '自动化审计失败',
+        err instanceof Error ? err.message : '发起扫描失败',
         scanEngineKind
       );
       setScanFailure(msg);
@@ -1886,7 +1886,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     <div style={{ padding: 24, maxWidth: '100%' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <Title level={2} style={{ margin: 0 }}>
-          代码审计
+          代码扫描
         </Title>
         <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
           <Segmented<ScanMode>
@@ -2493,7 +2493,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                             type="secondary"
                             style={{ display: 'block', marginBottom: 8, fontSize: 12 }}
                           >
-                            Go 暂不支持完整 CPG，此处降级展示该文件的 Neo4j 一跳调用子图；完整污点链见缺陷审计。
+                            Go 暂不支持完整 CPG，此处降级展示该文件的 Neo4j 一跳调用子图；完整污点链见漏洞审计。
                           </Text>
                           <div style={{ flex: 1, minHeight: 260, overflow: 'hidden' }}>
                             <Neo4jRelationGraphView

@@ -744,7 +744,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       setPendingAutoClose(pendingRes || []);
     } catch (error) {
       console.error(error);
-      message.error('加载运营看板数据失败');
+      message.error('加载漏洞运营数据失败');
     } finally {
       setLoading(false);
     }
@@ -1105,7 +1105,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               </div>
               <div>
                 <Title level={5} style={{ margin: 0 }}>
-                  漏洞运营看板
+                  漏洞运营
                 </Title>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   本次扫描检出 {opsMetrics?.detection?.totalFindings ?? '-'} 条

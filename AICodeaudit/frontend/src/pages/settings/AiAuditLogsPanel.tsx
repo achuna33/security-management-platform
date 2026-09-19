@@ -213,7 +213,7 @@ const AiAuditLogsPanel: React.FC = () => {
     <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 审计日志</Text>}>
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
         记录单漏洞/批量 AI 审计、Pi Agent / 技能引擎扫描、聊天、Agent 就绪与模型测试等结构化事件；同时写入服务器{' '}
-        <Text code>ai.log</Text>。自动化审计的 GLM 余额/协议错误会出现在{' '}
+        <Text code>ai.log</Text>。AI 审计的 GLM 余额/协议错误会出现在{' '}
         <Text code>PI_AGENT_TURN</Text> / <Text code>PI_AGENT_SCAN</Text>。原始文件也可在「系统日志」中选择 ai.log 查看。
       </Paragraph>
 

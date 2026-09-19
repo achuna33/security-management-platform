@@ -1472,7 +1472,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           style={cardStyle}
           styles={{ header: s.cardHeader, body: { padding: '16px 20px' } }}
           title={
-            <SectionTitle tokens={tokens}>缺陷审计视图</SectionTitle>
+            <SectionTitle tokens={tokens}>漏洞审计视图</SectionTitle>
           }
         >
           {/* 筛选条件 */}
@@ -1646,7 +1646,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 letterSpacing: 0.3,
               }}
             >
-              缺陷类型
+              漏洞类型
             </Text>
             <div className="defect-audit-type-scroll">
             <Collapse
@@ -1769,7 +1769,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               className="defect-audit-section-heading"
               style={{ borderBottom: `1px solid ${tokens.color.border.divider}`, padding: '12px 16px' }}
             >
-              <SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>缺陷细节分析</SectionTitle>
+              <SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>漏洞细节分析</SectionTitle>
             </div>
             <div className="defect-audit-call-chain-body" style={{ padding: 16 }}>
             {selectedVulnerability ? (
@@ -1781,7 +1781,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                 )}
               </div>
             ) : (
-              <Text type="secondary" style={{ fontSize: 12 }}>请选择一个漏洞查看缺陷细节分析</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>请选择一个漏洞查看漏洞细节分析</Text>
             )}
             </div>
           </section>
@@ -1816,7 +1816,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     <div style={{ fontSize: 12, color: tokens.color.text.tertiary, marginTop: 5 }}>
                       {activeFilterCount > 0
                         ? `筛选结果（共 ${totalDefects}）`
-                        : '代码缺陷（SAST）'}
+                        : '代码漏洞（SAST）'}
                     </div>
                   </div>
                 </Col>
@@ -1849,7 +1849,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 24 }}>
                 本次扫描合计检出 {totalDefects + (props.componentSummary?.totalComponentVulns ?? 0)} 条
                 （SAST {totalDefects} + SCA {props.componentSummary?.totalComponentVulns ?? 0}），
-                与运营看板「本次扫描检出」一致；运营看板「台账」含历史已关闭记录。
+                与漏洞运营「本次扫描检出」一致；漏洞运营「台账」含历史已关闭记录。
               </Text>
 
               {auditMetrics.auditStatus && (
@@ -2326,7 +2326,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       className="defect-audit-table-card"
       style={cardStyle}
       styles={{ header: s.cardHeader, body: { padding: '0 0 4px 0' } }}
-      title={<SectionTitle tokens={tokens} accentColor={tokens.color.accent.success}>缺陷列表</SectionTitle>}
+      title={<SectionTitle tokens={tokens} accentColor={tokens.color.accent.success}>漏洞列表</SectionTitle>}
       extra={<Text type="secondary" style={{ fontSize: 12 }}>共 {filteredDefects.length} 个</Text>}
     >
       <Table
