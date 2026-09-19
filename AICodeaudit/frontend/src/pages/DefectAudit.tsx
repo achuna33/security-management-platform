@@ -148,7 +148,7 @@ const DefectAudit: React.FC = () => {
     totalComponents?: number;
     totalComponentVulns?: number;
   }>({ totalComponents: 0, totalComponentVulns: 0 });
-  const [scanScope, setScanScope] = useState<{ taskId?: number; engine?: string }>({});
+  const [scanScope, setScanScope] = useState<{ taskId?: number; engine?: string; scanFinishedAt?: string | null }>({});
   const [selectedVulnerability, setSelectedVulnerability] = useState<DefectAuditRecord | null>(null);
   const [defectTypeCollapseKeys, setDefectTypeCollapseKeys] = useState<string[]>([]);
   const [autoExpandedDefectTypes, setAutoExpandedDefectTypes] = useState(false);
@@ -382,6 +382,7 @@ const DefectAudit: React.FC = () => {
       const data = await response.json() as {
         taskId?: number;
         engine?: string;
+        scanFinishedAt?: string | null;
         total?: number;
         byType?: Record<string, number>;
         defects?: DefectAuditRecord[];
@@ -390,6 +391,7 @@ const DefectAudit: React.FC = () => {
       setScanScope({
         taskId: typeof data.taskId === 'number' ? data.taskId : undefined,
         engine: typeof data.engine === 'string' ? data.engine : requestedEngine || undefined,
+        scanFinishedAt: typeof data.scanFinishedAt === 'string' ? data.scanFinishedAt : null,
       });
       setAutoExpandedDefectTypes(false);
       const formattedDefects: DefectAuditRecord[] = (data.defects ?? []).map((item) => {
@@ -1025,6 +1027,11 @@ const DefectAudit: React.FC = () => {
                 <Tag color="processing" style={{ margin: 0 }}>
                   {analysisEngineLabel(scanScope.engine)}
                 </Tag>
+                {scanScope.scanFinishedAt && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    扫描于 {scanScope.scanFinishedAt.replace('T', ' ').slice(0, 16)}
+                  </Text>
+                )}
                 {scanScope.taskId && (
                   <Text type="secondary" style={{ fontSize: 12 }}>任务 #{scanScope.taskId}</Text>
                 )}

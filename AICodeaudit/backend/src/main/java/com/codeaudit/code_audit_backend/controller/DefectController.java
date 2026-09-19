@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.codeaudit.code_audit_backend.component.ComponentScanQueryService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +27,7 @@ public class DefectController {
     private final VulnerabilityService vulnerabilityService;
     private final ComponentScanQueryService componentScanQueryService;
     private final ProjectConfigService projectConfigService;
+    private final AuditTaskRepository auditTaskRepository;
 
     @GetMapping
     public ResponseEntity<Map<String, Object>> getDefects(@RequestParam(required = false) Long projectId,
@@ -108,6 +110,11 @@ public class DefectController {
         response.put("taskId", resolvedTaskId);
         response.put("engine", resolvedEngine);
         response.put("projectEngine", resolvedEngine);
+        response.put("scanFinishedAt", resolvedTaskId != null
+                ? auditTaskRepository.findById(resolvedTaskId)
+                        .map(t -> t.getEndTime() != null ? t.getEndTime().toString() : null)
+                        .orElse(null)
+                : null);
 
         logger.info("Returning defect data for projectId: {}", projectId);
         return ResponseEntity.ok(response);
