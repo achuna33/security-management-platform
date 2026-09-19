@@ -9,6 +9,7 @@ import {
   Dropdown,
   Input,
   Progress,
+  Switch,
   Tabs,
   Tree,
   Typography,
@@ -189,6 +190,12 @@ function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolea
   return tokens.color.text.tertiary;
 }
 
+/** IDE/编辑器配置目录与文件：审计文件树默认隐藏（对齐 .gitignore 语境），开关可恢复显示 */
+const IDE_CONFIG_NODE_NAMES = new Set([
+  '.idea', '.vscode', '.git', '.settings',
+  '.classpath', '.project', '.iml', 'Thumbs.db',
+]);
+
 /** 代码审计页左侧可选中并在「代码查看」中预览的文本/源码扩展名 */
 function isTextPreviewFile(path: string): boolean {
   const normalizedPath = path.toLowerCase();
@@ -344,6 +351,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   // 受控选中节点（只允许文件节点被选中，目录节点点击只展开/折叠）
   const [treeSelectedKeys, setTreeSelectedKeys] = useState<string[]>([]);
   const [treeSearchKeyword, setTreeSearchKeyword] = useState('');
+  const [showIdeConfigFiles, setShowIdeConfigFiles] = useState(false);
   const [breadcrumbPath, setBreadcrumbPath] = useState<string | null>(null);
   const fileLoadSeqRef = useRef(0);
   const fileSelectDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -402,10 +410,20 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     [projectId, fileUuid]
   );
 
+  // IDE/编辑器配置目录默认隐藏（.idea 等），开关恢复显示（UX 整改 T2）
+  const visibleJarStructure = useMemo(() => {
+    if (showIdeConfigFiles) return jarStructure;
+    const filter = (nodes: any[]): any[] =>
+      nodes
+        .filter((node) => !IDE_CONFIG_NODE_NAMES.has(String(node?.name || '')))
+        .map((node) => (node.children ? { ...node, children: filter(node.children) } : node));
+    return filter(jarStructure);
+  }, [jarStructure, showIdeConfigFiles]);
+
   const filteredJarStructure = useMemo(() => {
-    if (!treeSearchKeyword.trim()) return jarStructure;
-    return filterJarNodesByKeyword(jarStructure as JarTreeNode[], treeSearchKeyword);
-  }, [jarStructure, treeSearchKeyword]);
+    if (!treeSearchKeyword.trim()) return visibleJarStructure;
+    return filterJarNodesByKeyword(visibleJarStructure as JarTreeNode[], treeSearchKeyword);
+  }, [visibleJarStructure, treeSearchKeyword]);
   
   // 监听URL参数变化，更新projectId
   useEffect(() => {
@@ -1447,14 +1465,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     return () => clearTimeout(timer);
   }, [highlightLine, fileContent]);
 
-  // treeData 始终保留完整已加载结构；搜索只过滤展示，避免无匹配时清空导致搜索框消失
+  // treeData 保留当前开关口径下的完整结构；搜索只过滤展示，避免无匹配时清空导致搜索框消失
   useEffect(() => {
-    if (!jarStructure.length) {
+    if (!visibleJarStructure.length) {
       setTreeData([]);
       return;
     }
-    setTreeData(buildTreeData(jarStructure));
-  }, [jarStructure]);
+    setTreeData(buildTreeData(visibleJarStructure));
+  }, [visibleJarStructure]);
 
   useEffect(() => {
     if (!treeSearchKeyword.trim() || !filteredJarStructure.length) return;
@@ -2087,6 +2105,14 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
                   onChange={(e) => setTreeSearchKeyword(e.target.value)}
                   style={{ borderRadius: 6 }}
                 />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
+                  <Switch
+                    size="small"
+                    checked={showIdeConfigFiles}
+                    onChange={setShowIdeConfigFiles}
+                  />
+                  <Text type="secondary" style={{ fontSize: 11 }}>显示 IDE 配置文件</Text>
+                </div>
               </div>
             )}
 
