@@ -1025,7 +1025,9 @@ const DefectAudit: React.FC = () => {
                 <Tag color="processing" style={{ margin: 0 }}>
                   {analysisEngineLabel(scanScope.engine)}
                 </Tag>
-                {scanScope.taskId && <Tag style={{ margin: 0 }}>任务 #{scanScope.taskId}</Tag>}
+                {scanScope.taskId && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>任务 #{scanScope.taskId}</Text>
+                )}
               </Space>
             </div>
           </div>
