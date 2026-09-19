@@ -196,6 +196,28 @@ const IDE_CONFIG_NODE_NAMES = new Set([
   '.classpath', '.project', '.iml', 'Thumbs.db',
 ]);
 
+/** 按漏洞文件路径在树中定位节点：先精确/后缀匹配，再回退同名文件（空状态默认定位，UX 整改 T3） */
+function findNodeByFileSuffix(nodes: any[], filePath: string): any | null {
+  const normalized = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized) return null;
+  const baseName = normalized.slice(normalized.lastIndexOf('/') + 1);
+  let bySuffix: any | null = null;
+  let byName: any | null = null;
+  const visit = (node: any) => {
+    const path = String(node?.path || node?.key || '');
+    if (path) {
+      if (path === normalized || path.endsWith('/' + normalized)) {
+        bySuffix = node;
+      } else if (!byName && String(node?.name || '') === baseName) {
+        byName = node;
+      }
+    }
+    (node?.children || []).forEach(visit);
+  };
+  nodes.forEach(visit);
+  return bySuffix || byName;
+}
+
 /** 代码审计页左侧可选中并在「代码查看」中预览的文本/源码扩展名 */
 function isTextPreviewFile(path: string): boolean {
   const normalizedPath = path.toLowerCase();
@@ -352,6 +374,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   const [treeSelectedKeys, setTreeSelectedKeys] = useState<string[]>([]);
   const [treeSearchKeyword, setTreeSearchKeyword] = useState('');
   const [showIdeConfigFiles, setShowIdeConfigFiles] = useState(false);
+  const [autoLocateFile, setAutoLocateFile] = useState<string | null>(null);
+  const autoLocateDoneRef = useRef(false);
   const [breadcrumbPath, setBreadcrumbPath] = useState<string | null>(null);
   const fileLoadSeqRef = useRef(0);
   const fileSelectDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -419,6 +443,50 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         .map((node) => (node.children ? { ...node, children: filter(node.children) } : node));
     return filter(jarStructure);
   }, [jarStructure, showIdeConfigFiles]);
+
+  // 空状态引导：拉取当前项目最高严重度漏洞，树加载后默认定位其所在文件（UX 整改 T3；仅选中不跳转，一次为限）
+  useEffect(() => {
+    autoLocateDoneRef.current = false;
+    setAutoLocateFile(null);
+    if (projectId == null) return;
+    let cancelled = false;
+    void get<{ defects?: Array<{ file?: string | null; severity?: string | null }> }>(
+      `/api/defects?projectId=${projectId}`
+    )
+      .then((data) => {
+        if (cancelled) return;
+        const rank: Record<string, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+        const top = (data?.defects ?? [])
+          .filter((d) => typeof d.file === 'string' && d.file.trim() !== '')
+          .sort(
+            (a, b) =>
+              (rank[String(b.severity || '').toUpperCase()] ?? 0) -
+              (rank[String(a.severity || '').toUpperCase()] ?? 0)
+          )[0];
+        if (top?.file) setAutoLocateFile(top.file);
+      })
+      .catch(() => {
+        // 拉取失败则保持手动选择，不阻塞主流程
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  useEffect(() => {
+    if (autoLocateDoneRef.current || !autoLocateFile || !jarStructure.length) return;
+    if (treeSelectedKeys.length > 0 || breadcrumbPath) return;
+    const target = findNodeByFileSuffix(jarStructureRef.current, autoLocateFile);
+    autoLocateDoneRef.current = true;
+    if (!target) return;
+    const targetPath = String(target.path || target.key || '');
+    if (!targetPath) return;
+    const ancestors = collectAncestorKeys(targetPath);
+    setExpandedKeys((prev) => Array.from(new Set([...prev, ...ancestors])));
+    setTreeSelectedKeys([targetPath]);
+    setBreadcrumbPath(targetPath);
+    scheduleFileSelect(targetPath);
+  }, [autoLocateFile, jarStructure]);
 
   const filteredJarStructure = useMemo(() => {
     if (!treeSearchKeyword.trim()) return visibleJarStructure;
