@@ -615,7 +615,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 >
                   <DocsIcon size={16} />
                   {!isMobile && (
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Docs</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>文档</span>
                   )}
                 </Button>
               </Tooltip>
