@@ -77,8 +77,8 @@ public final class PermissionBundles {
                             ActionPermissions.VULNERABILITIES_SUBMIT_FIX)),
             new BundleDefinition(
                     VULN_VIEW_TEAM,
-                    "战队漏洞查看",
-                    "查看漏洞管理列表（数据范围仍由能力基线与战队授权决定）",
+                    "业务线漏洞查看",
+                    "查看漏洞管理列表（数据范围仍由能力基线与业务线授权决定）",
                     "vulnerability",
                     codes(
                             "vulnerabilities",

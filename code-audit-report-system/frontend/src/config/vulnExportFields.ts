@@ -19,7 +19,7 @@ export const VULN_EXPORT_FIELD_METAS: VulnExportFieldMeta[] = [
   { key: 'vulnNo', title: '漏洞编号', required: true },
   { key: 'name', title: '漏洞名称', required: true },
   { key: 'systemName', title: '系统名称' },
-  { key: 'teamName', title: '所属战队' },
+  { key: 'teamName', title: '所属业务线' },
   { key: 'assetIp', title: '资产IP' },
   { key: 'assetPort', title: '端口' },
   { key: 'assetType', title: '资产类型' },

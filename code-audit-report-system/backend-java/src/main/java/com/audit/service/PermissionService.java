@@ -120,7 +120,7 @@ public class PermissionService {
             new Permission(null, "资产管理", "systems", "", null, 5, "Domain"),
             new Permission(null, "应用系统列表", "systems-list", "/systems", "systems", 1, "Domain"),
             new Permission(null, "主机资产", "host-assets-list", "/assets/hosts", "systems", 2, "Database"),
-            new Permission(null, "战队管理", "business-lines", "/systems/business-lines", "systems", 3, "Business"),
+            new Permission(null, "业务线管理", "business-lines", "/systems/business-lines", "systems", 3, "Business"),
             new Permission(null, "新建系统/子系统", "systems-create", "", "systems-list", 10, "Add"),
             new Permission(null, "编辑系统/子系统", "systems-edit", "", "systems-list", 11, "Edit"),
             new Permission(null, "删除系统/子系统", "systems-delete", "", "systems-list", 12, "Delete"),

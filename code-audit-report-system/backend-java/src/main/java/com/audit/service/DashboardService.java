@@ -516,7 +516,7 @@ public class DashboardService {
             return "子系统";
         }
         if ("businessLine".equals(dimension)) {
-            return "战队";
+            return "业务线";
         }
         if ("owner".equals(dimension)) {
             return "负责人";

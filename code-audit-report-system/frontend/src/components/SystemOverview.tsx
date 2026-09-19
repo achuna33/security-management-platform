@@ -22,7 +22,7 @@ import { formatVulnerabilityType } from '../utils/vulnerabilityTypeDisplay';
 
 const { Title, Text } = Typography;
 
-const BL = '战队';
+const BL = '业务线';
 
 const STATUS_COLORS = ['#ff4d4f', '#fa8c16', '#1890ff', '#52c41a', '#8c8c8c'];
 const SEVERITY_COLORS: Record<string, string> = {

@@ -183,7 +183,7 @@ const Dashboard: React.FC = () => {
   const dimensionOptions = [
     { value: 'system', label: '系统' },
     { value: 'subsystem', label: '子系统' },
-    { value: 'businessLine', label: '战队' },
+    { value: 'businessLine', label: '业务线' },
     { value: 'owner', label: '负责人' },
     { value: 'type', label: '漏洞类型' },
     { value: 'severity', label: '严重等级' },

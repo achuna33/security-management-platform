@@ -93,7 +93,7 @@ export const menuGroups: MenuGroup[] = [
             permission: 'host-assets-list',
           },
           {
-            text: '战队管理',
+            text: '业务线管理',
             icon: 'Business',
             path: '/systems/business-lines',
             permission: 'business-lines',

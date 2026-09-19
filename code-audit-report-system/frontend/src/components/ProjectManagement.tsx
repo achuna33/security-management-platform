@@ -207,7 +207,7 @@ const ProjectManagement: React.FC = () => {
         value: system.id,
         label: [
           system.systemAbbreviation || system.systemName,
-          system.businessLine ? `战队：${system.businessLine}` : '',
+          system.businessLine ? `业务线：${system.businessLine}` : '',
           system.systemOwner ? `负责人：${system.systemOwner}` : '',
         ].filter(Boolean).join(' / '),
       }));
@@ -611,13 +611,13 @@ const ProjectManagement: React.FC = () => {
           <Col flex="auto">
             <Title level={2} style={{ margin: 0 }}>项目管理</Title>
             <Text type="secondary">
-              按系统、子系统、战队与负责人组织项目数据，统一查看漏洞、版本和交付状态。
+              按系统、子系统、业务线与负责人组织项目数据，统一查看漏洞、版本和交付状态。
             </Text>
           </Col>
           <Col>
             <Space size={12}>
               <Input
-                placeholder="按系统/子系统/战队/负责人搜索"
+                placeholder="按系统/子系统/业务线/负责人搜索"
                 prefix={<SearchOutlined />}
                 value={systemNameSearch}
                 onChange={(e) => setSystemNameSearch(e.target.value)}
@@ -758,7 +758,7 @@ const ProjectManagement: React.FC = () => {
               <Descriptions size="small" column={2} colon={false}>
                 <Descriptions.Item label="系统名称">{selectedSystemName || '-'}</Descriptions.Item>
                 <Descriptions.Item label="子系统">{selectedSubsystem.systemAbbreviation || '-'}</Descriptions.Item>
-                <Descriptions.Item label="战队">{selectedSubsystem.businessLine || '未分配'}</Descriptions.Item>
+                <Descriptions.Item label="业务线">{selectedSubsystem.businessLine || '未分配'}</Descriptions.Item>
                 <Descriptions.Item label="系统负责人">{selectedSubsystem.systemOwner || '未设置'}</Descriptions.Item>
               </Descriptions>
             </div>

@@ -226,7 +226,7 @@ const HostAssetManagement: React.FC = () => {
       render: (value: string) => (value ? <Tag color="blue">{value}</Tag> : '-'),
     },
     { title: '中心名称', dataIndex: 'centerName', key: 'centerName', width: 140, ellipsis: true },
-    { title: '战队名称', dataIndex: 'teamName', key: 'teamName', width: 180, ellipsis: true },
+    { title: '业务线名称', dataIndex: 'teamName', key: 'teamName', width: 180, ellipsis: true },
     { title: '系统名称', dataIndex: 'systemName', key: 'systemName', width: 160, ellipsis: true },
     { title: '子系统名称', dataIndex: 'subSystemName', key: 'subSystemName', width: 160, ellipsis: true },
     { title: '系统编号', dataIndex: 'systemNumber', key: 'systemNumber', width: 130 },
@@ -243,7 +243,7 @@ const HostAssetManagement: React.FC = () => {
   const containerColumns = [
     { title: '环境', dataIndex: 'env', key: 'env', width: 80, render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '-') },
     { title: '中心', dataIndex: 'centerName', key: 'centerName', width: 120, ellipsis: true },
-    { title: '战队', dataIndex: 'teamName', key: 'teamName', width: 140, ellipsis: true },
+    { title: '业务线', dataIndex: 'teamName', key: 'teamName', width: 140, ellipsis: true },
     { title: '系统', dataIndex: 'systemName', key: 'systemName', width: 160, ellipsis: true },
     { title: '子系统', dataIndex: 'subSystemName', key: 'subSystemName', width: 140, ellipsis: true },
     { title: '命名空间', dataIndex: 'namespaceName', key: 'namespaceName', width: 110, ellipsis: true },
@@ -306,7 +306,7 @@ const HostAssetManagement: React.FC = () => {
                   <Form.Item name="mainIp"><Input placeholder="主机 IP" allowClear /></Form.Item>
                   <Form.Item name="env"><Input placeholder="环境" allowClear /></Form.Item>
                   <Form.Item name="centerName"><Input placeholder="中心名称" allowClear /></Form.Item>
-                  <Form.Item name="teamName"><Input placeholder="战队名称" allowClear /></Form.Item>
+                  <Form.Item name="teamName"><Input placeholder="业务线名称" allowClear /></Form.Item>
                   <Form.Item name="systemName"><Input placeholder="系统名称" allowClear /></Form.Item>
                   <Form.Item name="subSystemName"><Input placeholder="子系统名称" allowClear /></Form.Item>
                   <Form.Item name="systemNumber"><Input placeholder="系统编号" allowClear /></Form.Item>

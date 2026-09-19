@@ -29,7 +29,7 @@ public class SystemOverviewExportService {
             rowIdx = writeRow(sheet, rowIdx, "系统名称", system != null ? system.getSystemName() : "");
             rowIdx = writeRow(sheet, rowIdx, "子系统名称", system != null ? system.getSystemAbbreviation() : "");
             rowIdx = writeRow(sheet, rowIdx, "系统负责人", system != null ? system.getSystemOwner() : "");
-            rowIdx = writeRow(sheet, rowIdx, "战队名称", system != null ? system.getBusinessLine() : "");
+            rowIdx = writeRow(sheet, rowIdx, "业务线名称", system != null ? system.getBusinessLine() : "");
             if (system != null && system.getRepositoryUrl() != null) {
                 rowIdx = writeRow(sheet, rowIdx, "源码仓库地址", system.getRepositoryUrl());
             }

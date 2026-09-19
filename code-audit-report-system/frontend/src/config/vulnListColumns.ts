@@ -19,7 +19,7 @@ export const VULN_LIST_COLUMN_METAS: VulnListColumnMeta[] = [
   { key: 'vulnNo', title: '漏洞编号', required: true },
   { key: 'name', title: '漏洞名称', required: true },
   { key: 'systemName', title: '所属系统' },
-  { key: 'teamName', title: '战队' },
+  { key: 'teamName', title: '业务线' },
   { key: 'assetIp', title: '资产 IP' },
   { key: 'assetPort', title: '端口' },
   { key: 'assetType', title: '资产类型' },

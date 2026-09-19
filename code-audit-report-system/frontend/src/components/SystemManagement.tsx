@@ -33,7 +33,7 @@ import {
 import { systemApi, userApi, businessLineApi } from '../services/api';
 import { useActionPermissions } from '../hooks/useActionPermissions';
 
-const BL = '战队';
+const BL = '业务线';
 const { Text } = Typography;
 
 // 定义用户数据类型
@@ -442,7 +442,7 @@ const SystemManagement: React.FC = () => {
     pushSystemsToSast(mode);
   };
 
-  // 表格列定义（按战队分组后，「战队」列由表头分组展示）
+  // 表格列定义（按业务线分组后，「业务线」列由表头分组展示）
   const columns = [
     {
       title: '系统名称',
@@ -538,7 +538,7 @@ const SystemManagement: React.FC = () => {
   const groupedByTeam = useMemo(() => {
     const map = new Map();
     filteredSystems.forEach((system) => {
-      const team = (system.businessLine || '').trim() || '未分配战队';
+      const team = (system.businessLine || '').trim() || '未分配业务线';
       const list = map.get(team) || [];
       list.push(system);
       map.set(team, list);
@@ -565,7 +565,7 @@ const SystemManagement: React.FC = () => {
             <div>
               <h1 style={{ margin: 0, fontSize: 22 }}>应用系统管理</h1>
               <Text type="secondary" style={{ fontSize: 13 }}>
-                按战队分类维护系统信息，支持检索、导入与多系统对比
+                按业务线分类维护系统信息，支持检索、导入与多系统对比
               </Text>
             </div>
             <Space wrap>
@@ -672,7 +672,7 @@ const SystemManagement: React.FC = () => {
               ) : (
                 <div style={{ overflowX: 'auto' }}>
                   <div style={{ marginBottom: 8, color: '#64748b', fontSize: 12 }}>
-                    共 {filteredSystems.length} 条系统 · {groupedByTeam.length} 个战队
+                    共 {filteredSystems.length} 条系统 · {groupedByTeam.length} 个业务线
                   </div>
                   <Table
                     className="system-list-header-only"
@@ -708,7 +708,7 @@ const SystemManagement: React.FC = () => {
                           size="small"
                           scroll={{ x: 1400 }}
                           rowSelection={rowSelection}
-                          locale={{ emptyText: '该战队暂无系统' }}
+                          locale={{ emptyText: '该业务线暂无系统' }}
                         />
                       ),
                     }))}

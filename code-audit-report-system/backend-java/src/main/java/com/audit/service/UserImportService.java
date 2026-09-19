@@ -26,12 +26,13 @@ public class UserImportService {
     private static final int MAX_IMPORT_ROWS = 500;
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+$");
 
-    /** 模板表头与代码审计 / 系统信息对齐；导入时仍兼容旧列名「业务线」等 */
-    private static final String[] HEADERS = {"用户名", "工号", "邮箱", "密码", "角色", "战队"};
-    private static final String[] EXAMPLE_ROW = {"zhangsan", "A0001", "zhangsan@example.com", "123456", "developer", "核心战队"};
+    /** 模板表头与代码审计 / 系统信息对齐（业务线）；导入时仍兼容旧列名「战队」等 */
+    private static final String[] HEADERS = {"用户名", "工号", "邮箱", "密码", "角色", "业务线"};
+    private static final String[] EXAMPLE_ROW = {"zhangsan", "A0001", "zhangsan@example.com", "123456", "developer", "核心业务线"};
     private static final String[] EMPLOYEE_NO_HEADER_ALIASES = {
             "工号", "员工工号", "员工编号", "工牌号", "employeeNo", "employee_no", "employeeNumber"
     };
+    /** 历史模板列名兼容（旧模板列头为「战队」系），勿删 */
     private static final String[] TEAM_HEADER_ALIASES = {
             "战队", "战队名称", "归属战队", "业务线", "业务线（部门）", "归属业务线", "businessLines", "teams"
     };
@@ -89,7 +90,7 @@ public class UserImportService {
                     {"邮箱", "否", "可为空；填写后须为有效邮箱格式，且不可与已有用户重复"},
                     {"密码", "是", "至少 6 位字符"},
                     {"角色", "是", "角色编码（含自定义角色）或内置中文名；仅超级管理员可导入超级管理员账号"},
-                    {"战队", "否", "多条战队用英文逗号、中文逗号或分号分隔，不存在时将自动创建并启用；兼容旧列名「业务线」"},
+                    {"业务线", "否", "多条业务线用英文逗号、中文逗号或分号分隔，不存在时将自动创建并启用；兼容旧列名「战队」"},
             };
             for (int r = 0; r < guide.length; r++) {
                 Row row = guideSheet.createRow(r);

@@ -387,7 +387,7 @@ public class SystemService {
 
     public byte[] buildImportTemplate() throws IOException {
         // Keep the original columns stable and append the account column for old template compatibility.
-        String[] headers = {"系统名称", "子系统名称", "系统负责人", "战队名称", "源码仓库地址", "测试信息", "是否面向互联网", "系统负责人账号"};
+        String[] headers = {"系统名称", "子系统名称", "系统负责人", "业务线名称", "源码仓库地址", "测试信息", "是否面向互联网", "系统负责人账号"};
 
         try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet("系统导入");
@@ -403,7 +403,7 @@ public class SystemService {
                     {"系统名称", "是", "系统全称；同一系统可填写多行维护多个子系统", "核心交易系统"},
                     {"子系统名称", "是", "子系统名称或缩写；系统名称 + 子系统名称共同定位一条记录", "核心交易"},
                     {"系统负责人", "否", "兼容历史负责人姓名，可留空；优先填写系统负责人账号", "张三"},
-                    {"战队名称", "是", "不存在时将自动创建战队（兼容旧列名「归属业务线」）", "核心战队"},
+                    {"业务线名称", "是", "不存在时将自动创建业务线（兼容旧列名「战队名称」「归属业务线」）", "核心业务线"},
                     {"源码仓库地址", "否", "代码仓库地址，可留空", "https://git.example.com/core-trade"},
                     {"测试信息", "否", "测试环境或测试说明，可留空", "测试环境：test.example.com"},
                     {"是否面向互联网", "是", "必须填写「是」或「否」", "否"},
@@ -412,7 +412,7 @@ public class SystemService {
                     {"使用说明", "", "", ""},
                     {"1", "第 1 行必须是表头，请勿改列顺序", "", ""},
                     {"2", "从第 2 行起填写真实数据，每行一条子系统记录", "", ""},
-                    {"3", "战队名称若不存在会自动创建", "", ""},
+                    {"3", "业务线名称若不存在会自动创建", "", ""},
                     {"4", "系统负责人、系统负责人账号、源码仓库地址、测试信息可留空，其余字段均必填", "", ""},
                     {"5", "新增导入：系统名称 + 子系统名称已存在时跳过；同系统不同子系统会新增", "", ""},
                     {"6", "覆盖导入：系统名称 + 子系统名称已存在时覆盖更新；不存在时新增", "", ""},
@@ -560,7 +560,7 @@ public class SystemService {
                         continue;
                     }
                     
-                    // 战队名称（必填；不存在则自动创建；兼容旧列「归属业务线」）
+                    // 业务线名称（必填；不存在则自动创建；兼容旧列「战队名称」「归属业务线」）
                     Cell businessLineCell = row.getCell(3);
                     if (businessLineCell == null || !StringUtils.hasText(getCellString(businessLineCell))) {
                         logger.warn("Skipping row {}: team name is required", i + 1);
@@ -682,7 +682,7 @@ public class SystemService {
             throw new IllegalArgumentException("子系统名称不能为空");
         }
         if (!StringUtils.hasText(system.getBusinessLine()) && system.getBusinessLineId() == null) {
-            throw new IllegalArgumentException("战队名称不能为空");
+            throw new IllegalArgumentException("业务线名称不能为空");
         }
         if (system.getInternetFacing() == null) {
             throw new IllegalArgumentException("请选择是否面向互联网");

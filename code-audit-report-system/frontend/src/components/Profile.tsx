@@ -105,7 +105,7 @@ const Profile: React.FC = () => {
 
     return (
       <Space size={[4, 4]} wrap>
-        {user.allBusinessLineAccess && <Tag color="gold">全部战队权限</Tag>}
+        {user.allBusinessLineAccess && <Tag color="gold">全部业务线权限</Tag>}
         {allowedBusinessLines.map((line) => (
           <Tag key={line} color="blue">
             {line}
@@ -128,7 +128,7 @@ const Profile: React.FC = () => {
           <Descriptions.Item label="角色">
             <Tag color="geekblue">{roleLabel}</Tag>
           </Descriptions.Item>
-          <Descriptions.Item label="可访问战队" span={2}>
+          <Descriptions.Item label="可访问业务线" span={2}>
             {renderBusinessLines()}
           </Descriptions.Item>
         </Descriptions>
