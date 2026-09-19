@@ -362,9 +362,11 @@ function detectCodeLanguage(path: string): string {
 type CodeAuditPageProps = {
   /** 扫描任务到达终态（成功/失败/超时/取消）后回调，父级可借此刷新扫描范围等派生状态 */
   onScanTaskSettled?: () => void;
+  /** 嵌入漏洞审计页时切换到漏洞审计 Tab；独立路由下回退为页面跳转（UX 整改 #10：主 CTA 服务于结果处理） */
+  onViewAuditResult?: () => void;
 };
 
-const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
+const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onViewAuditResult }) => {
   const tokens = useThemeTokens();
   // 获取URL参数
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2007,16 +2009,23 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
               首次扫描将使用全量模式
             </Text>
           ) : null}
+          {/* 扫描发起降级为次要动作，主 CTA 让位给结果处理（UX 整改 #10） */}
           <Button
-            type="primary"
             onClick={handleStartAutoAudit}
             disabled={!uploadedFile || isScanning || loading || !projectId}
+          >
+            {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
+          </Button>
+          <Button
+            type="primary"
+            onClick={() => (onViewAuditResult ? onViewAuditResult() : fetchAuditResults())}
+            disabled={isFirstScan || !projectId}
             style={{
               backgroundColor: tokens.color.status.success,
               borderColor: tokens.color.status.success,
             }}
           >
-            {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
+            查看漏洞审计
           </Button>
         </div>
       </div>

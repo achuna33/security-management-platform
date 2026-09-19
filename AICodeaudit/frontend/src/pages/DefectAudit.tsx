@@ -3,6 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Tabs,
   Button,
+  Breadcrumb,
+  Dropdown,
   Typography,
   Space,
   Tag,
@@ -18,7 +20,7 @@ import {
   InfoCircleOutlined,
   DashboardOutlined,
   UploadOutlined,
-  ArrowLeftOutlined,
+  DownOutlined,
   FileProtectOutlined,
   RobotOutlined,
   EyeOutlined,
@@ -65,7 +67,7 @@ import DefectAuditContent from './DefectAuditContent';
 import ProjectVulnerabilityList from './ProjectVulnerabilityList';
 import ProjectComponentVulnList from './ProjectComponentVulnList';
 import ProjectFindingsBoard from './ProjectFindingsBoard';
-import { analysisEngineLabel } from '../utils/analysisEngine';
+import { analysisEngineLabel, ENGINE_OPTIONS } from '../utils/analysisEngine';
 import type { DefectAuditRecord, DefectTypeOption, SastRuleType } from '../types/defectAudit';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
 
@@ -984,26 +986,31 @@ const DefectAudit: React.FC = () => {
     }));
   };
 
-  const handleBack = () => {
-    if (window.history.length > 1) {
-      navigate(-1);
-    } else {
-      navigate('/system-management');
-    }
-  };
-
   return (
     <div style={{ padding: '24px' }}>
       {/* 页头 */}
       <div style={{ marginBottom: 20 }}>
-        <Button
-          type="text"
-          icon={<ArrowLeftOutlined />}
-          onClick={handleBack}
-          style={{ color: tokens.color.text.tertiary, paddingLeft: 0, marginBottom: 10 }}
-        >
-          返回
-        </Button>
+        {/* 位置感用面包屑提供，替代语义不明的「返回」（UX 整改 #11） */}
+        <Breadcrumb
+          style={{ marginBottom: 10, fontSize: 12 }}
+          items={[
+            {
+              title: (
+                <a
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/system-management');
+                  }}
+                >
+                  应用系统
+                </a>
+              ),
+            },
+            {
+              title: <span>漏洞审计{scanScope.taskId ? ` · 任务 #${scanScope.taskId}` : ''}</span>,
+            },
+          ]}
+        />
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
@@ -1024,9 +1031,32 @@ const DefectAudit: React.FC = () => {
               </Title>
               <Space size={6} wrap>
                 <Text type="secondary" style={{ fontSize: 12 }}>代码安全扫描与漏洞分析</Text>
-                <Tag color="processing" style={{ margin: 0 }}>
-                  {analysisEngineLabel(scanScope.engine)}
-                </Tag>
+                {/* 引擎标签可点选切换：改写 engine 查询参数后按新引擎重新解析任务（UX 整改 #15） */}
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: ENGINE_OPTIONS.map((option) => ({ key: option.value, label: option.label })),
+                    selectable: true,
+                    selectedKeys: [
+                      ENGINE_OPTIONS.find(
+                        (option) =>
+                          option.value === scanScope.engine ||
+                          option.label === analysisEngineLabel(scanScope.engine)
+                      )?.value ?? '',
+                    ],
+                    onClick: ({ key }) => {
+                      const next = new URLSearchParams(searchParams);
+                      next.set('engine', key);
+                      // 切引擎后旧 taskId 不再适用，交由后端按引擎解析最新成功任务
+                      next.delete('taskId');
+                      setSearchParams(next);
+                    },
+                  }}
+                >
+                  <Tag color="processing" style={{ margin: 0, cursor: 'pointer' }}>
+                    {analysisEngineLabel(scanScope.engine)} <DownOutlined style={{ fontSize: 10 }} />
+                  </Tag>
+                </Dropdown>
                 {scanScope.scanFinishedAt && (
                   <Text type="secondary" style={{ fontSize: 12 }}>
                     扫描于 {scanScope.scanFinishedAt.replace('T', ' ').slice(0, 16)}
@@ -1060,7 +1090,7 @@ const DefectAudit: React.FC = () => {
           {
             key: 'code',
             label: <span><UploadOutlined style={{ marginRight: 6 }} />代码扫描</span>,
-            children: <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} />,
+            children: <CodeAuditPage onScanTaskSettled={handleScanTaskSettled} onViewAuditResult={() => setMainTab('defect')} />,
           },
           {
             key: 'defect',
