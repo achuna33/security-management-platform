@@ -196,14 +196,22 @@ const IDE_CONFIG_NODE_NAMES = new Set([
   '.classpath', '.project', '.iml', 'Thumbs.db',
 ]);
 
+/** 树节点的最小结构视图：仅声明遍历所需字段，避免 any 扩散 */
+interface LooseTreeNode {
+  name?: unknown;
+  path?: unknown;
+  key?: unknown;
+  children?: LooseTreeNode[];
+}
+
 /** 按漏洞文件路径在树中定位节点：先精确/后缀匹配，再回退同名文件（空状态默认定位，UX 整改 T3） */
-function findNodeByFileSuffix(nodes: any[], filePath: string): any | null {
+function findNodeByFileSuffix(nodes: LooseTreeNode[], filePath: string): LooseTreeNode | null {
   const normalized = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
   if (!normalized) return null;
   const baseName = normalized.slice(normalized.lastIndexOf('/') + 1);
-  let bySuffix: any | null = null;
-  let byName: any | null = null;
-  const visit = (node: any) => {
+  let bySuffix: LooseTreeNode | null = null;
+  let byName: LooseTreeNode | null = null;
+  const visit = (node: LooseTreeNode) => {
     const path = String(node?.path || node?.key || '');
     if (path) {
       if (path === normalized || path.endsWith('/' + normalized)) {
@@ -435,9 +443,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   );
 
   // IDE/编辑器配置目录默认隐藏（.idea 等），开关恢复显示（UX 整改 T2）
-  const visibleJarStructure = useMemo(() => {
+  const visibleJarStructure = useMemo<LooseTreeNode[]>(() => {
     if (showIdeConfigFiles) return jarStructure;
-    const filter = (nodes: any[]): any[] =>
+    const filter = (nodes: LooseTreeNode[]): LooseTreeNode[] =>
       nodes
         .filter((node) => !IDE_CONFIG_NODE_NAMES.has(String(node?.name || '')))
         .map((node) => (node.children ? { ...node, children: filter(node.children) } : node));
@@ -486,6 +494,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
     setTreeSelectedKeys([targetPath]);
     setBreadcrumbPath(targetPath);
     scheduleFileSelect(targetPath);
+    // 选中态与 breadcrumb 仅作一次性的用户已选守卫读取；doneRef 保证整体只生效一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoLocateFile, jarStructure]);
 
   const filteredJarStructure = useMemo(() => {
