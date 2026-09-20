@@ -122,7 +122,7 @@ class PhpStaticAnalysisEngineTest {
         assertEquals("php-sql-injection-raw-query", finding.getRuleCode());
         assertEquals(com.codeaudit.code_audit_backend.analysis.FindingVerdict.PROVEN,
                 finding.getProofStatus());
-        assertEquals(0.92D, finding.getConfidenceScore(), 0.0001D);
+        assertEquals(1.0D, finding.getConfidenceScore(), 0.0001D);
         assertEquals(2, finding.getEvidence().size());
         // legacy 分组：按 ruleCode 分组的位置键（非合成规则 ID）
         assertEquals(1, result.getLegacyRuleResults().size());
@@ -312,7 +312,7 @@ class PhpStaticAnalysisEngineTest {
         finding.put("type", "SSRF");
         finding.put("severity", "high");
         finding.put("verdict", "PROVEN");
-        finding.put("confidence", 0.92);
+        finding.put("confidence", 1.0);
         finding.put("file", "app/Http/Callback.php");
         finding.put("line", 8);
         finding.put("trace", new java.util.ArrayList<Map<String, Object>>());

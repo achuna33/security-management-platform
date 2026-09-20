@@ -127,6 +127,24 @@ class HitDefectAuditOrchestratorCandidateTest {
     }
 
     @Test
+    void workerEmittedScaleMatchesDefaultAiAuditGate() {
+        VulnerabilityDTO provenTraced = vulnerability(21L, true, "injection");
+        provenTraced.setConfidenceScore(1.0D);
+        provenTraced.setProofStatus("PROVEN");
+        VulnerabilityDTO candidate = vulnerability(22L, null, "injection");
+        candidate.setConfidenceScore(0.45D);
+        candidate.setProofStatus("CANDIDATE");
+        VulnerabilityDTO sanitized = vulnerability(23L, false, "injection");
+        sanitized.setConfidenceScore(0.40D);
+        sanitized.setProofStatus("SANITIZED");
+
+        List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
+                Arrays.asList(provenTraced, candidate, sanitized),
+                Collections.emptySet(), 0.5D, false, false);
+        assertEquals(Collections.singletonList(21L), ids(selected));
+    }
+
+    @Test
     void incompleteEvidenceCannotPersistANegativeConclusion() {
         CallChainAuditContext incomplete = CallChainAuditContext.builder()
                 .auditEvidence(AuditEvidenceContext.unavailable("INCONCLUSIVE", "CALL_TARGET_UNRESOLVED"))

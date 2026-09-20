@@ -165,7 +165,7 @@ M0 目标：C# 项目能被正确路由、worker 能被调用、findings 能入�
 | CodeQL taint packs | 对照与规则覆盖率清单，不是 `CSHARP_SAST` 实现 |
 | ASP.NET source/sink | YAML + `ProjectInventory` 框架探测；AI 方言 `csharp-logical-v1` 给 `AI_MEM` 复核 |
 | 增量 / MSBuild | M0 **不**在 worker 内跑 `dotnet build`（无还原、无写权限）。清单指纹 `.csproj/.sln/.cs`。M2 可选「本机已还原的编译」旁路，flag 默认关 |
-| 五档 triage | 沿用 PHP 校准：PROVEN≈0.92 / CANDIDATE≈0.45 / SANITIZED≈0.38 / NOT_REACHABLE≈0.30 / INCONCLUSIVE≈0.20 |
+| 五档 triage | `confidence-scale-v1.json`：贯通 PROVEN=1.0 / CANDIDATE=0.45 / SANITIZED 与 NOT_REACHABLE=0.40 / INCONCLUSIVE=0.30 |
 
 ---
 

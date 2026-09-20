@@ -79,7 +79,7 @@ class PhpFindingPersistenceServiceTest {
                 .type("XSS")
                 .severity("low")
                 .proofStatus(verdict)
-                .confidenceScore(0.38D)
+                .confidenceScore(0.40D)
                 .file("app/views/x.php")
                 .line(4)
                 .evidence(Collections.emptyList());

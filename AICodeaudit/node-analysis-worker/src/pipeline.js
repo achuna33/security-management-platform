@@ -8,10 +8,10 @@ const { matchGadgets } = require('./gadgets');
 const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts']);
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const PROVEN = 0.92;
+const PROVEN = 1.0;
 const CANDIDATE = 0.45;
-const SANITIZED = 0.38;
-const INCONCLUSIVE = 0.20;
+const SANITIZED = 0.4;
+const INCONCLUSIVE = 0.3;
 
 function loadTypescript() {
   try {

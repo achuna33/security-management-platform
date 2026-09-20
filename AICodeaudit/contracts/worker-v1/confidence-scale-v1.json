@@ -1,0 +1,22 @@
+{
+  "id": "scan-engine-confidence-scale-v1",
+  "source": "TaintConfidencePolicy.staticVerdictConfidence + traced pin/cap",
+  "staticVerdict": {
+    "PROVEN": 0.95,
+    "CANDIDATE": 0.45,
+    "INCONCLUSIVE": 0.3,
+    "SANITIZED": 0.4,
+    "NOT_REACHABLE": 0.4,
+    "null": 0.5
+  },
+  "traced": {
+    "PROVEN": 1.0,
+    "CANDIDATE_CAP": 0.9,
+    "NEGATIVE_CAP": 0.4
+  },
+  "notes": [
+    "Workers without the chain formula use staticVerdict for no-flow findings and traced.PROVEN when source→sink is proven.",
+    "Pattern / sink-hit-without-flow is always CANDIDATE 0.45.",
+    "Do not emit CANDIDATE≥0.9 or SANITIZED>0.4."
+  ]
+}

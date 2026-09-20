@@ -7,6 +7,7 @@ backend 与分析 worker（go-analysis-worker :18085 / java-analysis-worker :180
 
 ## 目录
 
+- `confidence-scale-v1.json`：各语言 worker 共用的 verdict→confidence 静态映射与贯通钉死/否定封顶（TODO-033）。
 - `schema/`：四个 DTO 的 JSON Schema（草案性质，字段以 fixtures 为准绳）+ `error.schema.json`（统一失败体，TODO-017）+ `ast-dump-*.schema.json` + `capabilities-response.schema.json`（Inspect SPI）。
 - `fixtures/`：golden 文件（由 backend Jackson 序列化生成，含 null 字段——null 也属于契约面，worker 必须容忍）。
   - `analysis-request.{minimal,full}.json`：backend → worker 的提交载荷；

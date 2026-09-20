@@ -99,7 +99,8 @@
 
 #### 1.3.8 协作约定
 
-- 任务台账：仓库根 `TODO.md`；提交格式 `feat(TODO-xxx)` / `docs(TODO-xxx)`，完成后回填台账（参照 d9427b3）。
+- 任务台账：仓库根 `TODO.md`；提交格式 `feat(TODO-xxx)` / `docs(TODO-xxx)`。
+- **待办完成即更新台账（强制）**：验收通过后必须在同一次提交（或紧随其后的提交）中回写根目录 `TODO.md`（改状态、写完成内容与验证结果、追加「提交记录」）。只合代码不回写台账视为未完成（参照 d9427b3）。
 - 文档优先级：上位设计 `php-sast-sota-neo4j-design.md` > 本方案 §1.4 / §10.1 > 本方案其余章节。verdict/置信度以 `go-deep-taint-tracking-v2-design.md` 为准。缺陷页调用链与 zip 解包以 `php-sast-contextual-call-chain-design.md` 为准。
 - 当前分支 `feature/microservice-m0` 上有大量未提交的拆分改动：PHP 开发提交应与拆分提交分离，避免混包评审。
 
@@ -664,7 +665,7 @@ fix: "使用参数绑定或 Query Builder 安全 API。"
 | NOT_REACHABLE | Sink 不在入口可达链路（真否定，只落证据） | LOW/INFO |
 | INCONCLUSIVE | 证据不足（超时/深度截断/解析失败），封顶不报 HIGH | LOW |
 
-置信度数值遵循 `go-deep-taint-tracking-v2-design.md` 层间一致规则：贯通且源可信钉死 1.0；sink 命中但非 PROVEN 封顶 0.9；全部链否定封顶 0.4。禁止「CANDIDATE·100%」「NOT_REACHABLE·90%」这类档位与分数矛盾。PHP worker 实际口径：PROVEN=0.92、**CANDIDATE=0.45（P2 模式规则与代码执行「Sink 命中即报」的静态兜底，对齐 go-deep 直接模式，2026-09-12 起 worker 产出）**、SANITIZED=0.38、NOT_REACHABLE=0.30；CANDIDATE severity=medium（无值流不报 HIGH，§10.1 红线天然满足）。
+置信度数值遵循 `contracts/worker-v1/confidence-scale-v1.json` 与 `go-deep-taint-tracking-v2-design.md` 层间一致规则：贯通且源可信钉死 1.0；sink 命中但非 PROVEN 封顶 0.9；全部链否定封顶 0.4。禁止「CANDIDATE·100%」「NOT_REACHABLE·90%」这类档位与分数矛盾。PHP worker 口径：贯通 **PROVEN=1.0**、**CANDIDATE=0.45（P2 模式规则与代码执行「Sink 命中即报」的静态兜底）**、SANITIZED=0.40、NOT_REACHABLE=0.40；CANDIDATE severity=medium（无值流不报 HIGH，§10.1 红线天然满足）。
 
 ### 8.2 降误报策略
 
@@ -949,9 +950,9 @@ scripts/ci/php-sast-gate.sh --full   # 追加 scan-orch 模块全量回归
 
 退出码非 0 即门禁失败。worker 侧校准集 `tests/TaintConfidenceCalibrationTest.php`
 （php-taint-confidence-calibration/v1）逐 case 断言 verdict+score：
-PROVEN=0.92（同函数贯通/跨 2 方法/返回值传播/动态下标保守）、SANITIZED=0.38（intval 数字上下文）、
-NOT_REACHABLE=0.30（私有不可达）、安全形态 0 finding（PDO 绑定/白名单守卫），
-并锁定层间一致（任何 verdict ≤0.92、非 PROVEN 封顶 0.4、跨方法链 trace source→param→sink）。
+PROVEN=1.0（同函数贯通/跨 2 方法/返回值传播/动态下标保守）、SANITIZED=0.40（intval 数字上下文）、
+NOT_REACHABLE=0.40（私有不可达）、安全形态 0 finding（PDO 绑定/白名单守卫），
+并锁定层间一致（贯通 PROVEN 钉死 1.0、非 PROVEN 否定档封顶 0.4、跨方法链 trace source→param→sink）。
 
 验收门槛（V2 统一口径，消除 V1 版「fixtures 0 误报」与「误报率 <= 35%」的矛盾）：
 

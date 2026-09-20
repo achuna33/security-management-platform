@@ -347,7 +347,7 @@ php-analysis-worker/
 {
   "ruleCode": "php-sql-injection-raw-query",
   "proofStatus": "PROVEN",
-  "confidenceScore": 0.92,
+  "confidenceScore": 1.0,
   "language": "php",
   "file": "app/Services/UserService.php",
   "line": 41,

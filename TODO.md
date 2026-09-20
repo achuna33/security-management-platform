@@ -30,6 +30,18 @@
 
 ## 进行中
 
+### TODO-032 [~] C# 源码路径去掉双污点引擎
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029/030 混提）
+- 目标：`.cs` 只跑 CompilationTaintEngine；行级 TaintEngine 仅 IL 反编译。
+- 验收标准：
+  - [x] 源码管线不再 `new TaintEngine(...).Analyze(inventory, facts)`
+  - [x] ConcatSql 源码扫描仍可 PROVEN
+  - [x] 无数据流的行级噪声不出 CANDIDATE
+  - [x] Dnlib 反编译仍构造 TaintEngine
+- 进度：代码已落地。dotnet test 6 通过；`CsharpWorkerVerdictCapSourceTest` 通过。
+- 下一步：独立 commit
+
 ### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -73,6 +85,14 @@
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-033 [x] 扫描引擎置信度标准统一
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～032 混提）
+- 目标：各语言 worker 对同一 verdict 使用 Java/Go `TaintConfidencePolicy` 口径（轨迹 PROVEN=1.0，静态 PROVEN=0.95，CANDIDATE=0.45，否定封顶 0.4）。
+- 完成内容：共享契约 `confidence-scale-v1.json`；C#/Java Deep/PHP/Node 赋分对齐；设计文档旧数字回写；AI 审计默认阈值 0.5 闸门测试。
+- 验证：PHP 校准 30 + Facts 65；Node pipeline；C# worker 6；JDK8 `TaintConfidencePolicyTest`、`HitDefectAuditOrchestratorCandidateTest`。未做浏览器实机、未回刷历史行。
+- 残留：ThinkPHP CVE 赋分 1.0 随 TODO-031 文件提交；`PhpStaticAnalysisEngineTest` mock 签名失败与本切片无关。
 
 ### TODO-031 [x] 扫描引擎专项能力增强（S2 Java 默认引擎）
 - 负责人：本轮开发
@@ -153,6 +173,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
+| 2026-09-20 | 待提交 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |
 | 2026-09-20 | fa9a139 | TODO-031 | S2：假 PROVEN 封顶、鉴定入口不污兄弟 String、JPA/Security 包 1.3.0、字段别名 CANDIDATE、TaintQueryResumeCursor | JDK8 scan-orch Surefire 46 通过 | — |
 | 2026-09-20 | 待提交 | TODO-030 | S1 Inspect：SPI 文档、全语言 supportedTabs、归档 .java CPG 失败体、C#/Node frameworkModels=false | JDK8 LanguageInspect 7 + EngineInspect 5 + Csharp/Node capabilities 通过；未做浏览器 | 独立 commit；浏览器点验；S2 另开 |
 | 2026-09-20 | 待提交 | TODO-030 | 按问题台账重写 `development-goals.md` §4（ENG-3a～14、CQL-5）与排期；问题台账已入库 | 文档对照：ENG-1/3 不再标未开始；S1=Inspect | 确认 S1 后门禁再改业务代码 |

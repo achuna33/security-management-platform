@@ -318,7 +318,7 @@ public sealed class CompilationTaintEngine
             var line = syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             var logicalId = LogicalId(syntax);
             var verdict = sanitized ? "SANITIZED" : "PROVEN";
-            var confidence = sanitized ? 0.7 : 0.92;
+            var confidence = sanitized ? ConfidenceScale.Negative : ConfidenceScale.ProvenTraced;
             var sanitizers = sanitized
                 ? new List<string> { "SqlParameter" }
                 : new List<string>();

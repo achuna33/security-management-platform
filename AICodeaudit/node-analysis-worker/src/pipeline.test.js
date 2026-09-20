@@ -31,6 +31,7 @@ function testDirectBasenameStillSanitized() {
   const cmd = v['js-command-injection'] || [];
   assert.ok(cmd.length >= 1, 'sanitizer fixture should keep a finding');
   assert.ok(cmd.every((f) => f.verdict === 'SANITIZED'), 'basename should stay SANITIZED');
+  assert.ok(cmd.every((f) => f.confidence <= 0.4), 'SANITIZED must use negative cap');
 }
 
 function testLocalSanitizerWrapperSanitizesCommandInjection() {
@@ -54,6 +55,7 @@ function testUnsanitizedWrapperStillProven() {
   const cmd = v['js-command-injection'] || [];
   const proven = cmd.filter((f) => f.verdict === 'PROVEN');
   assert.ok(proven.length >= 1, 'runRaw(req.query.q) must stay PROVEN, got: ' + JSON.stringify(cmd));
+  assert.ok(proven.every((f) => f.confidence === 1.0), 'PROVEN traced pin is 1.0');
 }
 
 function testEncodeURIComponentSanitizesOpenRedirect() {

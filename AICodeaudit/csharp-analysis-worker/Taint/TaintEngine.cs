@@ -61,8 +61,8 @@ public static class SpecLoader
 }
 
 /// <summary>
-/// L2 worklist / IFDS-style taint: tracks tainted locals within a method and
-/// across simple same-file call edges when argument names match sinks.
+/// Line-level YAML taint for IL decompile text only. Caps at CANDIDATE.
+/// Source .cs analysis uses <see cref="CompilationTaintEngine"/>.
 /// </summary>
 public sealed class TaintEngine
 {
@@ -172,18 +172,18 @@ public sealed class TaintEngine
                     if (effectiveSanitizers.Count > 0)
                     {
                         verdict = "SANITIZED";
-                        confidence = 0.7;
+                        confidence = ConfidenceScale.Negative;
                     }
                     else if (usesTaint && sourceHits.Count > 0)
                     {
                         // M0: line-level YAML is not IFDS. Cap at CANDIDATE until Compilation/IOperation.
                         verdict = "CANDIDATE";
-                        confidence = 0.85;
+                        confidence = ConfidenceScale.Candidate;
                     }
                     else if (sourceHits.Count > 0)
                     {
                         verdict = "CANDIDATE";
-                        confidence = 0.6;
+                        confidence = ConfidenceScale.Candidate;
                     }
                     else
                     {

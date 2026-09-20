@@ -99,7 +99,7 @@ public sealed class ClassicAspAnalyzer
                     }
                     var src = taintedLines.LastOrDefault();
                     facts.AddAspFinding(FindingBuilder.Create(
-                        "asp-xss", "XSS", "medium", "CANDIDATE", 0.6,
+                        "asp-xss", "XSS", "medium", "CANDIDATE", ConfidenceScale.Candidate,
                         relative, lineNo,
                         "Classic ASP Response.Write may reflect Request data",
                         "asp",

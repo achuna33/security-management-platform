@@ -13,8 +13,8 @@ use PHPUnit\Framework\TestCase;
  * 对齐 docs/go-deep-taint-tracking-v2-design.md §5.1 的逐 case 断言纪律：
  * 每个 case 断言 verdict 与 score（精确值），层间一致约束
  * （贯通钉死 / sink 命中非 PROVEN 封顶 / 否定封顶 0.4）由 case 组合覆盖。
- * 数值口径：PROVEN=0.92 / CANDIDATE=0.45（§7.3 模式与 Sink 命中静态兜底，对齐 go-deep v2 直接模式）
- * / SANITIZED=0.38 / NOT_REACHABLE=0.30。
+ * 数值口径：PROVEN 贯通钉死 1.0 / CANDIDATE=0.45（§7.3 模式与 Sink 命中静态兜底）
+ * / SANITIZED=0.40 / NOT_REACHABLE=0.40（对齐 Java TaintConfidencePolicy）。
  */
 final class TaintConfidenceCalibrationTest extends TestCase
 {
@@ -27,39 +27,39 @@ final class TaintConfidenceCalibrationTest extends TestCase
     {
         return [
             ['web 源 → 同函数 Sink（贯通）', 'vanilla/sql-injection',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['web 源 → 跨 2 方法（Controller→Repository）→ Sink', 'laravel-demo',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['返回值传播（被调内部 Source → 调用方 Sink）', 'vanilla/return-propagation',
-                'php-xss-raw-output', 'PROVEN', 0.92],
+                'php-xss-raw-output', 'PROVEN', 1.0],
             ['数组动态下标写入保守不漏报', 'vanilla/array-index',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['整数化 Sanitizer（intval，SQL 数字上下文）', 'vanilla/false-positive',
-                'php-sql-injection-raw-query', 'SANITIZED', 0.38],
+                'php-sql-injection-raw-query', 'SANITIZED', 0.40],
             ['路径敏感：私有无调用方方法 Sink', 'laravel-demo',
-                'php-sql-injection-raw-query', 'NOT_REACHABLE', 0.30],
+                'php-sql-injection-raw-query', 'NOT_REACHABLE', 0.40],
             ['SSRF（@file_get_contents 可控 URL，scheme 证据判别）', 'vanilla/ssrf',
-                'php-ssrf', 'PROVEN', 0.92],
+                'php-ssrf', 'PROVEN', 1.0],
             ['XXE（@simplexml_load_string 可控 XML）', 'vanilla/xxe',
-                'php-xxe', 'PROVEN', 0.92],
+                'php-xxe', 'PROVEN', 1.0],
             ['P2 模式规则（弱加密/硬编码密钥，无污点声明）', 'vanilla/pattern',
                 'php-weak-crypto', 'CANDIDATE', 0.45],
             ['代码执行 Sink 命中无污点（§7.3 命中即报）', 'vanilla/code-exec-sinkhit',
                 'php-code-execution', 'CANDIDATE', 0.45],
             ['闭包 use 捕获即传播（§6.5.1）', 'vanilla/closure',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['接口多态并集传播（M-P1）', 'vanilla/poly',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['$$name 可变变量降级（§6.5.1）', 'vanilla/poly',
                 'php-xss-raw-output', 'CANDIDATE', 0.45],
             ['Symfony bag → Doctrine createQuery（M-P2）', 'vanilla/symfony',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['Yii request Source → createCommand（M-P2）', 'vanilla/yii',
-                'php-sql-injection-raw-query', 'PROVEN', 0.92],
+                'php-sql-injection-raw-query', 'PROVEN', 1.0],
             ['模板原样输出 CANDIDATE（M-P2 Blade/Twig）', 'vanilla/template',
                 'php-xss-raw-output', 'CANDIDATE', 0.45],
             ['Q2 静态属性跨方法槽（store→flush）', 'vanilla/precision',
-                'php-path-traversal-write', 'PROVEN', 0.92],
+                'php-path-traversal-write', 'PROVEN', 1.0],
             ['PDO 参数绑定（安全 API 替代）', 'vanilla/false-positive',
                 null, 'NONE', null],
             ['in_array 严格白名单守卫（! 取反形态）', 'vanilla/false-positive',
@@ -91,7 +91,7 @@ final class TaintConfidenceCalibrationTest extends TestCase
         foreach ($matches as $finding) {
             self::assertSameWithDelta($expectedScore, (float) $finding['confidence'],
                 0.0001, "{$caseName}: score 未校准");
-            self::assertLessThanOrEqual(0.92, (float) $finding['confidence'],
+            self::assertLessThanOrEqual(1.0, (float) $finding['confidence'],
                 "{$caseName}: 任何 verdict 的 score 不得超过 PROVEN 钉死值");
             // 否定档（无值流、被净化、不可达）封顶 0.4；CANDIDATE 为正向档按 go-deep 契约 0.45
             if (!in_array($expectedVerdict, ['PROVEN', 'CANDIDATE'], true)) {

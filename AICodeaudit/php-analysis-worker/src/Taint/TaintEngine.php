@@ -322,7 +322,7 @@ final class TaintEngine
      * 入口集：文件顶层作用域 + 路由 action 解析 + 控制器公开方法（框架项目）；
      * vanilla 项目（framework NONE 等）保守取全部公开方法。
      * 沿已解析调用边 BFS 得可达闭包；Sink 所在方法不可达时 PROVEN → NOT_REACHABLE
-     * 证据行（severity low、confidence 封顶 0.30；Java 侧闸门保证不落漏洞行）。
+     * 证据行（severity low、confidence 封顶 ConfidenceScale::NEGATIVE；Java 侧闸门保证不落漏洞行）。
      *
      * @param list<array<string, mixed>> $findings
      * @param array{routes?: list<array<string, mixed>>, calls?: list<array<string, mixed>>, framework?: string} $context
@@ -464,7 +464,7 @@ final class TaintEngine
             }
             $finding['verdict'] = 'NOT_REACHABLE';
             $finding['severity'] = 'low';
-            $finding['confidence'] = 0.30;
+            $finding['confidence'] = ConfidenceScale::NEGATIVE;
             $finding['message'] = 'Sink 命中且污点可证，但所在方法不在入口（路由/控制器公开方法/文件顶层）'
                 . '可达链路上，仅保留证据行。';
         }
@@ -1573,7 +1573,7 @@ final class TaintEngine
             $state['findings'][] = $this->finding(
                 $this->rule('php-code-execution', 'CODE_EXECUTION', 'critical'),
                 'CANDIDATE',
-                0.45,
+                ConfidenceScale::CANDIDATE,
                 $state,
                 $node->getStartLine(),
                 $argExpr,
@@ -1926,21 +1926,21 @@ final class TaintEngine
         if ($active) {
             if (!empty($result['dynamic'])) {
                 // §6.5.1 可变变量（$$name）路径：污点可证但目标动态，降级 CANDIDATE 不入 PROVEN/HIGH
-                $state['findings'][] = $this->finding($rule, 'CANDIDATE', 0.45, $state, $line, $argExpr, $origin, $sanitizers);
+                $state['findings'][] = $this->finding($rule, 'CANDIDATE', ConfidenceScale::CANDIDATE, $state, $line, $argExpr, $origin, $sanitizers);
                 return;
             }
-            $state['findings'][] = $this->finding($rule, 'PROVEN', 0.92, $state, $line, $argExpr, $origin, $sanitizers);
+            $state['findings'][] = $this->finding($rule, 'PROVEN', ConfidenceScale::PROVEN_TRACED, $state, $line, $argExpr, $origin, $sanitizers);
             return;
         }
         if (($rule['sinkHit'] ?? false) === true) {
             // §7.3：代码执行类「Sink 命中即报，污点命中升高置信度」——无值流证明列为候选；
             // CANDIDATE 为正向档（severity=medium），不违反 §10.1「无值流不报 HIGH/PROVEN」红线
-            $state['findings'][] = $this->finding($rule, 'CANDIDATE', 0.45, $state, $line, $argExpr, $origin, $sanitizers);
+            $state['findings'][] = $this->finding($rule, 'CANDIDATE', ConfidenceScale::CANDIDATE, $state, $line, $argExpr, $origin, $sanitizers);
             return;
         }
         if ($result['sanitized'] !== [] && in_array($sinkKind, $result['sanitized'], true)
             && $this->hasSourceStep($origin)) {
-            $state['findings'][] = $this->finding($rule, 'SANITIZED', 0.38, $state, $line, $argExpr, $origin, $sanitizers);
+            $state['findings'][] = $this->finding($rule, 'SANITIZED', ConfidenceScale::NEGATIVE, $state, $line, $argExpr, $origin, $sanitizers);
         }
     }
 

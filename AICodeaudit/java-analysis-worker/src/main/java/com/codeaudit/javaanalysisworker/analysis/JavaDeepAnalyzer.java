@@ -586,8 +586,7 @@ public class JavaDeepAnalyzer {
                         ? (assessment.targetSetComplete && assessment.controlFlowComplete
                         ? "PROVEN" : "INCONCLUSIVE") : "CANDIDATE";
                 row.put("proofStatus", proofStatus);
-                row.put("confidenceScore", "PROVEN".equals(proofStatus) ? 0.82d
-                        : "INCONCLUSIVE".equals(proofStatus) ? 0.30d : 0.45d);
+                row.put("confidenceScore", staticVerdictConfidence(proofStatus));
                 row.put("taintedVariables", assessment.taintedVariables);
                 row.put("dataFlowEvidence", assessment.evidence);
                 row.put("semanticMethodCount", semanticIndex.methods.size());
@@ -793,7 +792,7 @@ public class JavaDeepAnalyzer {
         row.put("matchKind", "method_summary_sink");
         row.put("sourceContext", assessment.sourceContext);
         row.put("proofStatus", "PROVEN");
-        row.put("confidenceScore", 0.86d);
+        row.put("confidenceScore", staticVerdictConfidence("PROVEN"));
         row.put("taintedVariables", assessment.taintedVariables);
         row.put("dataFlowEvidence", assessment.evidence);
         row.put("semanticMethodCount", index.methods.size());
@@ -6584,6 +6583,20 @@ public class JavaDeepAnalyzer {
 
     private String defaultText(String value, String fallback) {
         return StringUtils.hasText(value) ? value : fallback;
+    }
+
+    /** contracts/worker-v1/confidence-scale-v1.json staticVerdict (no chain formula). */
+    private static double staticVerdictConfidence(String proofStatus) {
+        if ("PROVEN".equals(proofStatus)) {
+            return 0.95d;
+        }
+        if ("INCONCLUSIVE".equals(proofStatus)) {
+            return 0.30d;
+        }
+        if ("SANITIZED".equals(proofStatus) || "NOT_REACHABLE".equals(proofStatus)) {
+            return 0.40d;
+        }
+        return 0.45d;
     }
 
     private boolean booleanOption(RuleSpec rule, String key) {

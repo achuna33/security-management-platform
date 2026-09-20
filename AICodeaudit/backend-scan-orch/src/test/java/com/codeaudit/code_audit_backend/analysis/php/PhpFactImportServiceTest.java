@@ -120,7 +120,7 @@ class PhpFactImportServiceTest {
         finding.put("type", "SQL_INJECTION");
         finding.put("severity", "high");
         finding.put("verdict", "PROVEN");
-        finding.put("confidence", 0.92);
+        finding.put("confidence", 1.0);
         finding.put("file", "app/Repositories/UserRepository.php");
         finding.put("line", 16);
         finding.put("logicalId", "php:app/Repositories/UserRepository.php#findRaw");

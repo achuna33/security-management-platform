@@ -90,7 +90,7 @@ internal static class SyntaxProvenFlow
             facts.AddFinding(FindingBuilder.Create(
                 sink.RuleCode, sink.Type, sink.Severity,
                 sanitized ? "SANITIZED" : "PROVEN",
-                sanitized ? 0.7 : 0.9,
+                sanitized ? ConfidenceScale.Negative : ConfidenceScale.ProvenTraced,
                 relative, line,
                 sanitized
                     ? $"Parameterized use of sink '{sink.RuleCode}'"

@@ -107,7 +107,7 @@ HTTP 端口：**Node worker 使用 `:18089`**，不占用 `:18088`。仓库已�
    **启示**：LLM agent 适合确认而非发现。对接现有 `AI_MEM`（`js-logical-v1`），**不是** worker 热路径。
 
 5. **Learning to Triage Vulnerability Reports from Program Analysis: An Empirical Study in Node.js** — Ni et al., 2025. http://arxiv.org/abs/2510.20739  
-   **启示**：程序分析报告噪音大，需要分级与分诊，而不是把每条规则命中当漏洞。**五级 verdict 与钉死置信度来自本仓库已校准的 PHP/Go 契约**（`TaintConfidenceCalibrationTest.php`：PROVEN=0.92 / CANDIDATE=0.45 / SANITIZED=0.38 / NOT_REACHABLE=0.30；否定档封顶 0.4），不是该论文的数值。本引擎沿用该契约；INCONCLUSIVE 取 **0.20**（低于否定档封顶，供校准测试钉死）。Ni 2025 只支撑「需要 triage」，不支撑具体分数。
+   **启示**：程序分析报告噪音大，需要分级与分诊，而不是把每条规则命中当漏洞。**五级 verdict 与钉死置信度来自 `contracts/worker-v1/confidence-scale-v1.json`**（贯通 PROVEN=1.0 / 静态 PROVEN=0.95 / CANDIDATE=0.45 / SANITIZED 与 NOT_REACHABLE=0.40 / INCONCLUSIVE=0.30；否定档封顶 0.4），不是该论文的数值。Ni 2025 只支撑「需要 triage」，不支撑具体分数。
 
 6. **On the Threat of npm Vulnerable Dependencies in Node.js Applications** — Alfadel et al., 2020. http://arxiv.org/abs/2009.09019  
    **启示**：SCA **独立阶段**，不阻塞 SAST M0；不在 worker 内跑 `npm audit`。
@@ -429,7 +429,7 @@ app.get('/run', function (req, res) {
 2. `req.query.q` → kind `cmd|generic`（query 成员）。
 3. `'ls ' + …` → 结果继承 `cmd`。
 4. `exec(cmd, cb)` sink `js-command-injection`，arg0 污点。
-5. 过程内无 sanitizer → **PROVEN / 0.92 / critical**。
+5. 过程内无 sanitizer → **PROVEN / 1.0 / critical**。
 6. `stdout` 不反向污染 `cmd`。`cb` 并入同过程但不构成第二条 command finding。
 
 `spawn('/bin/ls', [req.query.q], {shell:false})` → **不报**（数组 + 默认/显式 `shell:false`）。`{shell:true}` → PROVEN。
@@ -485,15 +485,15 @@ Kind **不是** PHP `TaintEngine::KINDS` 的同构扩展。PHP 为 `sql|xss|cmd|
 
 `NodeFindingPersistenceService` **不得**复制 `PhpFindingPersistenceService.isSqlInjectionFinding` 的 `ruleCode.contains("sql") && contains("injection")`（`js-nosql-injection` 会被当成 SQL，从而 CANDIDATE 不落库）。判定仅：`type ∈ {SQL_INJECTION, SQLI}` 或 `ruleCode` **等于** `js-sql-injection`。`js-nosql-injection` 的 CANDIDATE **落漏洞行**。
 
-**Verdict / 置信度**（PHP/Go 校准契约，非论文数值）
+**Verdict / 置信度**（`confidence-scale-v1.json`，非论文数值）
 
 | verdict | score | 落漏洞行 |
 |---|---|---|
-| PROVEN | 0.92 | 是；SQL **仅** PROVEN |
+| PROVEN | 1.0（贯通钉死） | 是；SQL **仅** PROVEN |
 | CANDIDATE | 0.45 | 是（SQL 除外） |
-| SANITIZED | 0.38 | 否 |
-| NOT_REACHABLE | 0.30 | 否 |
-| INCONCLUSIVE | **0.20** | 否 |
+| SANITIZED | 0.40 | 否 |
+| NOT_REACHABLE | 0.40 | 否 |
+| INCONCLUSIVE | 0.30 | 否 |
 
 否定档（SANITIZED/NOT_REACHABLE/INCONCLUSIVE）score 不得超过 0.4。PP 污染点完整链 = **CANDIDATE**，不得 PROVEN。
 

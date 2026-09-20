@@ -1,5 +1,6 @@
 using AICodeaudit.CsharpAnalysisWorker.Facts;
 using AICodeaudit.CsharpAnalysisWorker.Inventory;
+using AICodeaudit.CsharpAnalysisWorker.Taint;
 using System.Text.RegularExpressions;
 
 namespace AICodeaudit.CsharpAnalysisWorker.Aspx;
@@ -116,7 +117,7 @@ public sealed class AspxAnalyzer
                 {
                     var line = LineOf(text, m.Index);
                     facts.AddFinding(FindingBuilder.Create(
-                        "csharp-xss", "XSS", "medium", "CANDIDATE", 0.65,
+                        "csharp-xss", "XSS", "medium", "CANDIDATE", ConfidenceScale.Candidate,
                         relative, line,
                         $"ASPX expression may reflect untrusted data: {Truncate(expr, 80)}",
                         "aspx",
@@ -138,7 +139,7 @@ public sealed class AspxAnalyzer
                     && !IsEncoded(code))
                 {
                     facts.AddFinding(FindingBuilder.Create(
-                        "csharp-xss", "XSS", "medium", "CANDIDATE", 0.8,
+                        "csharp-xss", "XSS", "medium", "CANDIDATE", ConfidenceScale.Candidate,
                         relative, line,
                         "ASPX inline Response.Write with Request data",
                         "aspx",
@@ -154,7 +155,7 @@ public sealed class AspxAnalyzer
                     && (code.Contains("Request", StringComparison.OrdinalIgnoreCase) || code.Contains("+")))
                 {
                     facts.AddFinding(FindingBuilder.Create(
-                        "csharp-sql-injection", "SQL_INJECTION", "high", "CANDIDATE", 0.7,
+                        "csharp-sql-injection", "SQL_INJECTION", "high", "CANDIDATE", ConfidenceScale.Candidate,
                         relative, line,
                         "ASPX inline SQL sink may concatenate Request data",
                         "aspx",

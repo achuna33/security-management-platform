@@ -163,7 +163,7 @@ public sealed class IlValueFlow
             facts.AddFinding(FindingBuilder.Create(
                 sink.RuleCode, sink.Type, sink.Severity,
                 proven ? "PROVEN" : "CANDIDATE",
-                proven ? 0.88 : 0.55,
+                proven ? ConfidenceScale.ProvenTraced : ConfidenceScale.Candidate,
                 relative, Math.Max(line, 1),
                 (proven ? "IL value-flow to sink '" : "IL stack taint may reach sink '") + full + "'",
                 "il",
