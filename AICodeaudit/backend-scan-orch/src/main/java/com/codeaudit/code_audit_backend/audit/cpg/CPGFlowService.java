@@ -32,6 +32,11 @@ public class CPGFlowService {
                 : frameworkModelPackService.sourceEntriesWithMarkers();
     }
 
+    /** 单方法污点与链首 assumed 判定共用同一份框架包 source 条目。 */
+    public java.util.List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> sourceEntriesWithMarkers() {
+        return frameworkSourceEntries();
+    }
+
     /**
      * 基于数据流构建Graph关系图并保存到Neo4j（无跨函数上下文）
      */

@@ -5,6 +5,7 @@
 
 **相关文档**
 
+- [扫描引擎专项能力增强：问题台账（2026-09-20）](scan-engine-capability-enhancement-issues.md)（引擎能力声明 / Inspect / 各语言开放残留；可执行入口 `TODO-030`）
 - [开发计划（能力差距与分阶段路线）](development-plan.md)
 - [CI 集成开发计划](../plan/ci-integration-plan.md)（`plan/`）
 - [代码审计全流程](code-audit-full-flow.md)
@@ -15,13 +16,15 @@
 
 **文档维护**：完成功能后在对应条目标记状态；大项完成后更新「整体进度」小节。
 
+**待办完成即更新台账（强制）**：任务达到验收标准后，必须同步更新仓库根目录 `TODO.md`：改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。详见仓库根 `CONTRIBUTING.md`。
+
 ---
 
 ## 整体进度
 
 | 阶段 | 主题 | 状态 |
 |------|------|------|
-| P0 | 体验与可信度 | 进行中（缺陷审计目录树 UX 已完成） |
+| P0 | 体验与可信度 | 进行中（缺陷审计目录树 UX 已完成；Java 默认引擎 P0 可信度已交付；Inspect/能力诚实度见 TODO-030） |
 | P1 | 平台价值（治理与编排） | 未开始 |
 | P2 | 生态与规模化 | 未开始 |
 
@@ -90,27 +93,68 @@
 
 ## 四、静态分析引擎：可信度与可运维
 
-### 4.1 内置引擎（Neo4j + 调用图）
+**背景**：2026-09-20 对照代码，各语言已能路由并产出 finding。Java 默认引擎 P0（规则隔离、完整性状态、Finding 判定、v1 基线）已由 TODO-020～026 交付。当前专项缺口见 [扫描引擎专项能力增强：问题台账](scan-engine-capability-enhancement-issues.md)，可执行入口 **TODO-030**。明细编号（E/J/L/O）以问题台账为准，本文只保留目标级 ID。
 
-| ID | 目标 | 交付物 | 优先级 | 状态 |
-|----|------|--------|--------|------|
-| ENG-1 | 提升 AST 调用图准确度 | 对齐 Class/字节码图；或关键路径优先高精度图 | P0 | 未开始 |
-| ENG-2 | 调用链置信度标注 | 传给 Dify 的 `call_graph` 带来源与置信度字段 | P1 | 未开始 |
-| ENG-3 | 污点跟踪与 void sink 等已知问题修复 | 按 [taint-tracking-algorithm-analysis.md](taint-tracking-algorithm-analysis.md) 逐项关闭 | P0 | 未开始 |
+实现顺序（与问题台账一致，一次只认领一切片）：
 
-### 4.2 CodeQL
+```text
+S1 Inspect 契约与能力位 → S2 Java 默认引擎正确性残留 → S3 单语言加深 / CodeQL 治理
+```
 
-| ID | 目标 | 交付物 | 优先级 | 状态 |
-|----|------|--------|--------|------|
-| CQL-1 | 临时目录清理闭环 | `CodeQlEngine` 扫描后可靠删除工作目录 | P1 | 未开始 |
-| CQL-2 | 异步任务队列 | CodeQL 脱离 HTTP 同步链路，接入统一任务状态机 | P1 | 未开始 |
-| CQL-3 | 项目级并发与资源闸门 | 与现有任务幂等/互斥策略对齐 | P1 | 未开始 |
-| CQL-4 | 引擎配置严格校验 | 减少 silent fallback，错误配置明确 4xx + 提示 | P2 | 未开始 |
+禁止宣称未实现的高精度；降级、截断、worker 不可用必须对用户可见。
+
+### 4.1 Java 默认引擎（INTERNAL / INTERNAL_FAST）
+
+| ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
+|----|------|--------|--------|------|------|
+| ENG-1 | 调用图可用且可诊断 | AST 默认调用图、混合制品补边、增量影响面；高精度 points-to 图不在已交付范围 | P0 | **部分完成**（基线已交付；无 SSA/points-to） | J-01 |
+| ENG-2 | 调用链置信度标注 | 传给 Dify 的 `call_graph` 带来源与置信度字段 | P1 | 未开始 | — |
+| ENG-3 | 污点结论可信 | 全参回退不得 PROVEN、sanitizer 行序、截断可见、生命周期有界缓存已交付；剩余：CFG 支配/别名、非 Web 假定源、断点续扫、框架扩包 | P0 | **部分完成** | J-01～J-05、O-03、O-04 |
+| ENG-3a | 补齐 V2 污点语义 | 字段/集合别名不得假 PROVEN；无完整 SSA/CFG | P0 | **部分完成**（TODO-031） | J-01 |
+| ENG-3b | 已识别非 Web 入口可 PROVEN | 包命中与 WebFlux/JPA/Security 不得 ASSUMED；假定源继续不得 PROVEN | P0 | **已完成**（TODO-031） | J-02 |
+| ENG-3c | 截断后续扫 | `TaintQueryResumeCursor`；PARTIAL + 未分析数量 | P1 | **部分完成**（TODO-031） | J-03 |
+| ENG-3d | 框架模型扩包 | WebFlux + JPA/Hibernate + Spring Security（包 1.3.0） | P1 | **已完成**（TODO-031） | J-04 |
+
+参考：[default-engine-hardening-todo.md](default-engine-hardening-todo.md)（P0 已勾完；P1-03/04 残留与上表对应）。
+
+### 4.2 Inspect 与能力诚实度（TODO-030 S1，当前最高优先）
+
+| ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
+|----|------|--------|--------|------|------|
+| ENG-4 | Inspect SPI 契约落地 | 非空 `language-analysis-inspect-spi-design.md`；语言 × Tab × 降级语义；与 `LanguageInspectServiceTest` 对齐 | P0 | **已完成**（TODO-030 S1） | E-01 |
+| ENG-5 | 前端 Tab 以 Server `supportedTabs` 为准 | `CodeAuditPage` 对 java/go/php/js/csharp 均消费 inspect；兜底不得宽于声明 | P0 | **已完成**（TODO-030 S1；浏览器实机未跑） | E-02、E-03 |
+| ENG-6 | Java 交互分析路径诚实 | 归档内 `.java` 明确失败/不拉 CPG；JVM 门面标注 `source=server-jvm-facade` | P0 | **部分完成**（归档诚实已做；迁 worker 未做） | E-04、E-05 |
+| ENG-7 | 缺 inspect 的语言关掉 Tab | Go 无语法树/CPG、JS/C# 无 worker inspect 时 Tab=false + 原因 | P0 | **已完成**（TODO-030 S1） | E-06 |
+| ENG-8 | `capabilities()` 不过宣称 | C#/Node `frameworkModels=false`（无模型包健康检查） | P0 | **已完成**（TODO-030 S1；PHP/CodeQL 静态 true 未改） | E-07 |
+
+### 4.3 多语言 worker（TODO-030 S3）
+
+| ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
+|----|------|--------|--------|------|------|
+| ENG-9 | JAVA_DEEP 能力与 worker 一致 | 无 points-to/增量/混合制品不得宣称；降级不得显示 JAVA_DEEP 成功 | P1 | **部分完成**（fieldSensitive 对齐已交付） | L-JAVA-DEEP |
+| ENG-10 | GO_DEEP 保持 AST_HEURISTIC 诚实 | detector 回退带 `degradedReason`；SSA 另立切片 | P1 | 进行中（级别已声明） | L-GO |
+| ENG-11 | PHP 生产认证 | 增量 vs 全量 graph-diff 脚本；10 万行查询 p95；HTTP 为独立部署默认或文档写明出厂 CLI | P1 | 未开始（内核已落地） | L-PHP |
+| ENG-12 | NODE 过程间 sanitizer 诚实 | 不宣称 Express 中间件跨函数改 `req`；缺 inspect 则关 Tab | P1 | **部分完成**（M0 路由已接入） | L-NODE |
+| ENG-13 | C# 去掉双污点引擎 | 源码路径不得 `CompilationTaintEngine` 与行级 `TaintEngine` 双跑重复 PROVEN | P0 | 未开始（编排已接入） | L-CSHARP |
+| ENG-14 | 语言 worker HTTP 与出厂叙事一致 | overlay 开/关/回滚文档；出厂值不再暗示「分布式主路径已开」 | P1 | 未开始（php/node/csharp/java-deep HTTP 出厂关） | O-01 |
+
+### 4.4 CodeQL
+
+| ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
+|----|------|--------|--------|------|------|
+| CQL-1 | 临时目录清理闭环 | `CodeQlEngine` 扫描后可靠删除工作目录 | P1 | 未开始 | L-CODEQL |
+| CQL-2 | 异步任务队列 | CodeQL 脱离 HTTP 同步链路，接入统一任务状态机 | P1 | 未开始 | L-CODEQL |
+| CQL-3 | 项目级并发与资源闸门 | 与现有任务幂等/互斥策略对齐 | P1 | 未开始 | L-CODEQL |
+| CQL-4 | 引擎配置严格校验 | 减少 silent fallback，错误配置明确 4xx + 提示 | P2 | 未开始 | L-CODEQL |
+| CQL-5 | 产品口径诚实 | capabilities 仅 java/go 且 `callGraph=false`；UI 不得当 PHP/JS/C# 默认引擎；或完成清理/队列后再提升口径 | P2 | 未开始 | L-CODEQL |
 
 **验收标准**
 
-- CodeQL 连续压测无临时目录堆积；大项目扫描不阻塞 Web 请求线程。
-- hit-defects 使用的调用链在样本集上误连率可量化下降。
+- S1：代码审计页 Tab 与 `supportedTabs` 一致；缺能力为 false + 原因；无 200 空成功冒充已分析。
+- S2：Java 默认引擎变更有 fixture；假定源不得 PROVEN；截断/续扫数量对用户可见。
+- S3：单语言切片不扩大范围；C# 无双引擎重复 finding。
+- CodeQL：连续压测无临时目录堆积；大项目扫描不阻塞 Web 请求线程——在 CQL-1/2 完成前不得宣传已满足。
+- hit-defects 使用的调用链误连率下降——依赖 ENG-1 残留与 ENG-2，未完成前不作为本专项关门条件。
 
 ---
 
@@ -158,32 +202,34 @@
 | PLAT-4 | docker-compose 可移植化 | Dify `include` 路径改为相对路径或环境变量；更新 [docker.md](docker.md) | P1 | 未开始 |
 | PLAT-5 | CodeQL docker.sock 安全与配额 | 文档化风险；生产建议隔离执行环境 | P2 | 未开始 |
 | PLAT-6 | 重型组件部署 profile | MySQL + Neo4j + Dify + CodeQL 分 profile 或拆分部署指南 | P2 | 未开始 |
-| PLAT-7 | 引擎插件 SPI | 统一内置/CodeQL/第三方引擎接口与健康检查 | P2 | 未开始 |
-| PLAT-8 | 多语言扩展路线图 | Java 外语言接入策略文档 + 首期语言选型 | P2 | 未开始 |
+| PLAT-7 | 引擎插件 SPI | `StaticAnalysisEngine` + capabilities/submit/collect；健康检查与 Inspect 对齐 | P2 | **部分完成**（接缝已有；Inspect/能力位诚实度走 ENG-4～ENG-8） |
+| PLAT-8 | 多语言扩展 | Go/PHP/JS/C# 引擎码已接入编排；深化与认证见 §4.3，不按「尚无首期语言」重做 | P2 | **部分完成** |
 
 ---
 
 ## 八、推荐排期（约 4–8 周）
 
-### 第 1–2 周（P0：体验 + 可信度）
+### 第 1–2 周（P0：体验 + 引擎诚实度）
 
-1. UX-1 ~ UX-2：缺陷审计目录树  
-2. RAG-1 ~ RAG-3：证据片段、输出模板、质量门禁  
-3. ENG-1 / ENG-3：调用图与污点关键问题  
+1. UX-1 ~ UX-4：缺陷审计目录树（**已完成**，勿重开）  
+2. ENG-4 ~ ENG-8：Inspect 契约与能力位（TODO-030 S1，引擎专项第一刀）  
+3. RAG-1 ~ RAG-3：证据片段、输出模板、质量门禁（与引擎切片并行、不同负责人）  
 4. AI-3：前端会话传参对齐  
 
-### 第 3–4 周（P1：平台价值）
+### 第 3–4 周（P0 引擎正确性 + P1 平台价值）
 
-5. GOV-1 ~ GOV-2：版本 diff + 误报最小闭环  
-6. FLOW-2：一键审计编排  
-7. RAG-9：MD 报告产品化  
-8. CQL-1 ~ CQL-2：CodeQL 清理与异步化  
+5. ENG-3a / ENG-3b：Java 污点语义与非 Web 入口（TODO-030 S2）  
+6. ENG-13：C# 双引擎去重（可与 S2 并行，勿与 TODO-029 混提交）  
+7. GOV-1 ~ GOV-2：版本 diff + 误报最小闭环  
+8. FLOW-2：一键审计编排  
 
 ### 第 5–8 周（P1 延续 + P2 铺路）
 
-9. GOV-3 ~ GOV-4、FLOW-1/3/4  
-10. PLAT-4、GOV-5 ~ GOV-6（CI/Webhook）  
-11. PLAT-1 ~ PLAT-3（RBAC 与可观测）  
+9. ENG-3c / ENG-3d、ENG-11 PHP 认证、ENG-14 worker HTTP 叙事  
+10. CQL-1 ~ CQL-2 与 CQL-5（先诚实口径，再清理/异步）  
+11. GOV-3 ~ GOV-4、FLOW-1/3/4、RAG-9  
+12. PLAT-4、GOV-5 ~ GOV-6（CI/Webhook）  
+13. PLAT-1 ~ PLAT-3（RBAC 与可观测）  
 
 ---
 
@@ -212,4 +258,6 @@
 
 | 日期 | 说明 |
 |------|------|
+| 2026-09-20 | TODO-030 S1：ENG-4/5/7/8 已完成；ENG-6 部分完成（归档 .java 诚实，未迁 worker） |
+| 2026-09-20 | §4 按问题台账重写：ENG-1/3 改为部分完成；新增 ENG-3a～3d、ENG-4～14、CQL-5；排期第一刀改为 Inspect；PLAT-7/8 改为部分完成 |
 | 2026-05-19 | 初版：由系统定位优化分析整理为开发目标文档 |

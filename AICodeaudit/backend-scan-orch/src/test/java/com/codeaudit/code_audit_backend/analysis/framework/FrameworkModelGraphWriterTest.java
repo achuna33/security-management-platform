@@ -23,7 +23,7 @@ class FrameworkModelGraphWriterTest {
         Map<String, Object> params = FrameworkModelGraphWriter.edgeParams(7L, pack, sink);
         assertEquals(7L, params.get("projectId"));
         assertEquals("java-framework-models", params.get("modelId"));
-        assertEquals("1.1.0", params.get("modelVersion"));
+        assertEquals("1.3.0", params.get("modelVersion"));
         assertTrue(String.valueOf(params.get("reason")).startsWith("framework-model:"));
         assertEquals("exec", FrameworkModelGraphWriter.signatureNeedle(
                 "java.lang.Runtime.exec(Ljava/lang/String;)Ljava/lang/Process;"));

@@ -55,6 +55,45 @@ class SourceClassifierTest {
     }
 
     @Test
+    void authenticationPrincipalParamIsWebRequest() {
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null,
+                Collections.singletonList(param("user",
+                        "org.springframework.security.core.Authentication")),
+                null, false));
+    }
+
+    @Test
+    void jpaPostLoadPackMarkerIsNotAssumedKind() {
+        com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry jpa =
+                new com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry();
+        jpa.setKind("source");
+        jpa.setSourceKind("WEB_REQUEST");
+        jpa.setMarkers(java.util.Collections.singletonList("@PostLoad"));
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null, Collections.singletonList(param("entity", "User")),
+                "@PostLoad\nvoid hydrate(User entity) {}", false,
+                java.util.Collections.singletonList(jpa)));
+        assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(
+                null, Collections.singletonList(param("entity", "User")),
+                "void hydrate(User entity) {}", true));
+    }
+
+    @Test
+    void webFluxExchangeParamIsWebRequest() {
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null,
+                Collections.singletonList(param("exchange",
+                        "org.springframework.web.server.ServerWebExchange")),
+                null, false));
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, SourceClassifier.classify(
+                null,
+                Collections.singletonList(param("request",
+                        "org.springframework.http.server.reactive.ServerHttpRequest")),
+                null, false));
+    }
+
+    @Test
     void fallbackTiers() {
         // 全参回退
         assertEquals(SourceClassifier.SourceKind.ASSUMED_ALL_PARAMS, SourceClassifier.classify(

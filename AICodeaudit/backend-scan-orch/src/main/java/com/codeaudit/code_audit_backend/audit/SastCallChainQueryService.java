@@ -51,11 +51,18 @@ public class SastCallChainQueryService {
     public SastCallChainQueryResult queryCallChainsDetailed(int projectId,
                                                             String sinkPatternRegex,
                                                             Integer callChainLimitOverride) {
+        return queryCallChainsDetailed(projectId, sinkPatternRegex, callChainLimitOverride, null);
+    }
+
+    public SastCallChainQueryResult queryCallChainsDetailed(int projectId,
+                                                            String sinkPatternRegex,
+                                                            Integer callChainLimitOverride,
+                                                            TaintQueryResumeCursor resumeFrom) {
         long start = System.currentTimeMillis();
         SastCallChainQueryResult result;
         int limit = resolveEffectiveCallChainLimit(sastScanProperties.getCallChainLimit(), callChainLimitOverride);
         if (sastScanProperties.isVariableLengthPathEnabled()) {
-            result = queryVariableLengthPaths(projectId, sinkPatternRegex, limit);
+            result = queryVariableLengthPaths(projectId, sinkPatternRegex, limit, resumeFrom);
         } else {
             List<Map<String, Object>> rows = queryIterativeExpansion(projectId, sinkPatternRegex, limit);
             result = new SastCallChainQueryResult(
@@ -68,7 +75,7 @@ public class SastCallChainQueryService {
                     Math.max(1, sastScanProperties.getCallChainMaxDepth()),
                     limit);
         }
-        log.info("[SAST][Neo4j] 调用链查询 projectId={} mode={} pattern={} limit={} initialLimit={} overrideLimit={} chains={} truncated={} elapsedMs={}",
+        log.info("[SAST][Neo4j] 调用链查询 projectId={} mode={} pattern={} limit={} initialLimit={} overrideLimit={} chains={} truncated={} resumeSkip={} elapsedMs={}",
                 projectId,
                 sastScanProperties.isVariableLengthPathEnabled() ? "variable-length" : "iterative",
                 sinkPatternRegex,
@@ -77,6 +84,7 @@ public class SastCallChainQueryService {
                 callChainLimitOverride,
                 result.getRows().size(),
                 result.isTruncated(),
+                resumeFrom == null ? 0 : resumeFrom.getSinkSkip(),
                 System.currentTimeMillis() - start);
         return result;
     }
@@ -212,7 +220,8 @@ public class SastCallChainQueryService {
 
     private SastCallChainQueryResult queryVariableLengthPaths(int projectId,
                                                               String sinkPatternRegex,
-                                                              int limit) {
+                                                              int limit,
+                                                              TaintQueryResumeCursor resumeFrom) {
         int maxDepth = Math.max(1, sastScanProperties.getCallChainMaxDepth());
         int initialLimit = Math.max(1, limit);
         int autoExpandMaxLimit = resolveAutoExpandMaxLimit(
@@ -229,7 +238,7 @@ public class SastCallChainQueryService {
             while (true) {
                 queryResult = queryVariableLengthPathsOnce(
                         session, projectId, sinkPatternRegex, effectiveLimit, maxDepth, sinkCount,
-                        txConfig, queryDeadline);
+                        txConfig, queryDeadline, TaintQueryResumeCursor.fromNullable(resumeFrom).getSinkSkip());
                 if (!queryResult.isTruncated() || queryResult.getLimit() >= autoExpandMaxLimit) {
                     break;
                 }
@@ -282,10 +291,11 @@ public class SastCallChainQueryService {
                                                                   int maxDepth,
                                                                   long sinkCount,
                                                                   TransactionConfig txConfig,
-                                                                  long queryDeadlineMillis) {
+                                                                  long queryDeadlineMillis,
+                                                                  int initialSinkSkip) {
         int effectiveLimit = Math.max(1, limit);
         int sinkPageSize = resolveSinkScanLimit(effectiveLimit);
-        int sinkSkip = 0;
+        int sinkSkip = Math.max(0, initialSinkSkip);
         int scannedSinks = 0;
         List<Map<String, Object>> mergedRaw = new ArrayList<Map<String, Object>>();
         boolean pathLimitHit = false;
@@ -329,9 +339,10 @@ public class SastCallChainQueryService {
             }
         }
 
-        boolean truncated = isSinkScanLimited(sinkCount, scannedSinks) || pathLimitHit || timeoutHit;
+        boolean truncated = isSinkScanLimited(sinkCount, initialSinkSkip + scannedSinks)
+                || pathLimitHit || timeoutHit;
         List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(mergedRaw);
-        return new SastCallChainQueryResult(
+        SastCallChainQueryResult page = new SastCallChainQueryResult(
                 deduped,
                 truncated,
                 sinkCount,
@@ -342,6 +353,9 @@ public class SastCallChainQueryService {
                 sinkPageSize,
                 scannedSinks,
                 timeoutHit);
+        TaintQueryResumeCursor next = TaintQueryResumeCursor.fromNullable(
+                new TaintQueryResumeCursor(initialSinkSkip)).afterScanning(scannedSinks, truncated);
+        return page.withResumeCursor(next);
     }
 
     /** 查询级时间预算（含自动扩容重查与全部 Sink 分页），与单事务超时共用同一配置口径。 */

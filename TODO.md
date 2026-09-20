@@ -6,18 +6,81 @@
 3. 每次提交前更新状态、完成内容、验证结果和下一步。
 4. 代码、测试和文档达到验收标准后再标记完成。
 5. 状态：`[ ]` 待办，`[~]` 进行中，`[x]` 已完成，`[!]` 阻塞。
+6. **待办完成即更新本文件（强制）**：验收通过后必须在同一次提交（或紧随其后的提交）中回写本台账——改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。
 
-来源：Java 引擎剩余缺口开发方案（S1–S7）。S3 已落地，其余未开发项如下。设计细节见会话方案，勿把本文件写成设计文档。
+来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。  
+2026-09-19 对照代码与 `AICodeaudit/更新日志.md` 核实：TODO-020～028 均已落地。设计细节见各方案文档，勿把本文件写成设计文档。  
+2026-09-20：扫描引擎专项能力增强问题台账已入库，实现未认领，见 TODO-030。
+
+## 核实摘要（2026-09-19）
+
+| 编号 | 台账状态 | 核实结论 |
+| ---- | -------- | -------- |
+| TODO-028 | [x] | 代码在：nbf E4 + nimbus stub/analyzer。残留仍开放（nonce/窗口边界/java-jwt 旧 API/多语言样本）。 |
+| TODO-027 | [x] | 2026-09-19 回归：verifier 40、主平台 agent 相关 17 通过。nbf 已由 TODO-028 覆盖。联调健康检查未跑。 |
+| TODO-026 | [x] | `fieldSensitive=true` 在 `JavaDeepStaticAnalysisEngine`。展示文案残留已于 2026-09-18 收口。无 SSA/points-to 仍开放。 |
+| TODO-025 | [x] | `InternalFastBenchmarkGate` 仍在。未接完整 OWASP Benchmark zip。 |
+| TODO-024 | [x] | 增量五条验收测试类仍在。`removedCount` 未单独落库。 |
+| TODO-023 | [x] | 2026-09-19 回归：scan-orch 21 + InternalFast 6 + V2 多跳 3。原残留（读包、写 Neo4j）已于 2026-09-18 落地。 |
+| TODO-022 | [x] | `TaintEvidenceVerdictPolicy` 与相关测试仍在。无完整 CFG 支配。 |
+| TODO-021 | [x] | 生命周期缓存/取消登记仍在。断点续扫、全链路 Neo4j 中断仍开放。 |
+| TODO-020 | [x] | 截断可见仍在。超时独立码 `TAINT_QUERY_TIMEOUT` 已于 2026-09-18 落地；断点续扫仍开放。 |
+
+未列入本文件、但工作区另有进行中的工作（审计 UX 术语整改已提交；AI 配置总览/模型注册表未提交）不在本次核实范围内，需另立编号后再认领。
 
 ## 进行中
 
-（无）
+### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 目标：按 `AICodeaudit/docs/php-thinkphp-framework-cve-gadget-design.md` 落地 PR1——调度器签名检测器默认关闭。
+- 验收标准：
+  - [x] `ThinkPhpCveDetector` 对脆弱切片出 CANDIDATE/medium/0.45；已打补丁 0 条；无 composer 仍报；双核取内嵌脆弱树
+  - [x] 嵌套 `tp5-lab/` 经 `AnalysisPipeline` 检出；flag 默认 false 不冒泡
+  - [x] `ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED` 由 `AnalysisPipeline::frameworkCveEnabled()` 读取；Java CLI 写入子进程 env
+  - [x] PR2 `php-debug-enabled` 识别 ThinkPHP `app_debug`（`.env` 优先去重；不得升 RCE）
+  - [x] PR3 规则种子 `php-thinkphp-invokefunction-rce` medium/PATTERN/`FRAMEWORK_RCE`；catalog 展示名；出厂 flag true；黄金样例第 14 条
+  - [x] PR4 Packagist `topthink/framework` CVE-2018-20062 `[5.0.0, 5.0.23]` 情报种子；mergeTask 双命中不镜像 SCA 缺陷；AI 桥接跳过
+  - [x] SAST 阶段即落缺陷：签名改为 PROVEN/high（CVE-2018-20062 文案），默认「已证明」列表可见；种子 medium→high 回填
+- 进度：PR1–PR4 代码已落地。
+- 下一步：无（本切口完成）
+
+### TODO-030 [~] 扫描引擎专项能力增强（S1 Inspect）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（工作区已有 inspect WIP；**独立提交，不与 TODO-029 日志迁移混 commit**）
+- 目标：ENG-4～ENG-8 — Inspect 契约与能力位诚实；不实现 Java 归档 CPG、不补 Go/JS/C# worker inspect 端点。
+- 验收标准：
+  - [x] `language-analysis-inspect-spi-design.md` 非空，矩阵覆盖 java/go/php/js/csharp
+  - [x] `CodeAuditPage` 对所有语言优先 `supportedTabs`；兜底不得宽于 Server
+  - [x] PHP 兜底与 worker 可达性一致，不再写「AST 未开放」而与四端点矛盾
+  - [x] 归档 zip 内 `.java`：不请求 CPG 成功图；空态说明仅 .class / 单文件 .java
+  - [x] JS/C# 缺 inspect 时 ast/antlr/cpg/goToDefinition=false；Go 无语法树/CPG
+  - [x] C#/Node `frameworkModels` 不得静态 true（无健康检查则 false）
+  - [x] `LanguageInspectServiceTest` 覆盖 java/go/php/js/csharp；`EngineInspectServiceTest` 钉死归档 .java CPG 失败体
+- 进度：S1 代码已落地。JDK8 Surefire：LanguageInspect 7、EngineInspect 5、Csharp+Node capabilities 通过。**未做浏览器实机**。Java 迁 worker（E-04 残留）不在本切片。
+- 下一步：浏览器点验代码审计 Tab；独立 commit 勿与 TODO-029 混提
+
+### TODO-029 [~] 分布式部署后平台设置系统日志迁移
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（按要求不新开分支）
+- 目标：设置→系统日志在独立 scan-orch 下可读 scan/codeql/vulnintel；内嵌模式行为不变。
+- 进度：common 尾读取 + orch 文件日志与 `/internal/logs` + backend 按类型转发 + 设置页来源提示。
+- 验证：JDK8 `FileLogTailReaderTest` 6、`InternalLogTokenFilterTest` 4、`ScanOrchLogServiceTest` 1、`SystemLogServiceImplTest` 7、`ScanOrchLogClientTest` 3 通过。未做浏览器实机。
+- 下一步：独立 orch 切流后配 `SCAN_ORCH_BASE_URL` + `SCAN_ORCH_INTERNAL_TOKEN`；编排进程尚未接管扫描执行时 scan.log 仍可能为空。
 
 ## 待办
 
-（无）
+S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-031 [x] 扫描引擎专项能力增强（S2 Java 默认引擎）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（**独立 commit，不与 TODO-029/030 混提**）
+- 目标：S2 合同：无假 PROVEN（ASSUMED/不完整/非支配 sanitizer/字段别名）；JPA+Security 入包；截断 resume cursor 且 PARTIAL。
+- 完成内容：链首 assumed 读包；WebFlux/JPA/Security 入口；字段别名 CANDIDATE；`TaintQueryResumeCursor`；包 1.3.0。
+- 验证：JDK8 scan-orch Surefire 43 通过（verdict/alias/resume/pack/classifier/initializer）。
+- 残留：完整 SSA/CFG；Neo4j 实机续扫联调；OWASP 全量（O-04）。
 
 ### TODO-028 [x] Security Agent 阶段 5.3 收尾：未来 nbf 变异 + nimbus-jose-jwt 库适配
 - 负责人：本轮开发
@@ -31,14 +94,16 @@
 - 目标：补齐文档 §25 第一项「签名时间戳/重放窗口」动态复现；不得改变既有模板行为。
 - 完成内容：`TOKEN_CLAIM_VALIDATION_MISSING` 新增过期 Token 维度——窗口仅有声明存在性检查而缺过期时间校验信号（无 `verify(`/`parseClaimsJws`/时钟+exp）时跑 `JWT_EXPIRED_CLAIM_DYNAMIC`（payload 含 `exp=now-86400`），复现则由 DISPROVED 翻转为 E4 `TOKEN_EXPIRED_ACCEPTED_REPRODUCED`；`SIGNATURE_INVALID_INPUT_ACCEPTED` 新增重放窗口维度——识别带时间戳参数（timestamp/nonce/ts）的三参验签方法，无 `System.currentTimeMillis`/`Math.abs` 窗口比较信号时跑 `SIGNATURE_REPLAY_WINDOW_DYNAMIC`（过期 172800s 时间戳签名被接受 → E4 `SIGNATURE_REPLAY_WINDOW_MISSING_REPRODUCED`），未复现落回原无效签名逻辑。主平台 reasonCode 透传，无契约变更。
 - 验证：`security-agent-verifier` 全量 37 测试通过（含新增 4 例：过期 Token 翻转复现、过期校验存在保持 DISPROVED、重放窗口复现、窗口比较守门回落）。
-- 残留：未来 nbf / 重放窗口边界 / nonce 一次性变异、更多 JWT 库适配、Crypto/Mask 多语言样本、Worker↔主平台联调与健康检查待后续工作包。
+- 回归核实（2026-09-19，只跑测试不改代码）：verifier 全量 40 通过（`VerificationExecutorTest` 18，含 TODO-027 四例仍绿；总数较原 37 多出 TODO-028 的 nbf/nimbus）。主平台 JDK 8：`TokenSignatureStaticVerifierTest` 5、`CryptoPrivacyRiskAnalyzerTest` 5、`CryptoPrivacyStaticVerifierTest` 5、`SecurityAgentVerifyWorkerClientTest` 2，合计 17 通过。未做 Worker 实机 `/status` 探活。
+- 残留：未来 nbf 已由 TODO-028 覆盖；重放窗口边界 / nonce 一次性变异、更多 JWT 库适配、Crypto/Mask 多语言样本、Worker↔主平台联调与健康检查待后续工作包。
 
 ### TODO-026 [x] JAVA_DEEP 能力对齐（S7）
 - 负责人：本轮开发
 - 目标：capabilities 与 Worker 一致；降级不得显示成 JAVA_DEEP 成功。
 - 完成内容：`fieldSensitive=true`，points-to/bytecode/mixed/incremental 保持 false；compat fallback 已是 effectiveEngine=INTERNAL；任务列表展示 requested≠effective 的降级条。
 - 验证：`JavaDeepStaticAnalysisEngineTest` 4 通过。
-- 残留：未改「Java 高精度引擎」营销文案；无 SSA/points-to。
+- 核实（2026-09-19）：`JavaDeepStaticAnalysisEngine` 仍声明 `fieldSensitive=true`。展示文案残留已于 2026-09-18 收口——`analysisEngine.ts` 展示 label 为「Java 深度引擎」「Go AST 引擎」，`Java高精度引擎` 仅作历史归一键。
+- 残留：无 SSA/points-to。
 
 ### TODO-025 [x] 外部基准分账（S6 / DEFAULT-P2-03）
 - 负责人：本轮开发
@@ -47,14 +112,13 @@
 - 验证：`InternalFastBenchmarkGateTest` 通过。
 - 残留：未接入完整 OWASP Benchmark zip；PATH 子集用 Runtime.exec 代理用户可控路径。
 
-
-
 ### TODO-023 [x] 版本化框架模型包（S4 / DEFAULT-P2-01）
 - 负责人：本轮开发
 - 目标：Java 首包 + 健康检查后才宣称 frameworkModels；合成 CALLS 带模型身份。
-- 完成内容：`java-framework-models-v1.json`（Spring MVC / Kafka·Rabbit / MyBatis `${}` / ObjectInputStream）；`JavaFrameworkModelPackService` 健康检查；`CPGEdge.createSyntheticCallsEdge` 写入 modelId/version/confidence/reason；默认引擎 capabilities 跟随包健康状态。
+- 完成内容：`java-framework-models-v1.json`（Spring MVC / Kafka·Rabbit / MyBatis `${}` / ObjectInputStream）；`JavaFrameworkModelPackService` 健康检查；`CPGEdge.createSyntheticCallsEdge` 写入 modelId/version/confidence/reason；默认引擎 capabilities 跟随包健康状态。后续收口：`FrameworkModelEntry.sourceKind` + 包 v1.1.0 超集标记；`SourceClassifier` 优先读包、内置兜底；`FrameworkModelGraphWriter.persist` 在调用图构建后 MERGE 合成 CALLS。
 - 验证：`JavaFrameworkModelPackServiceTest`、`InternalFastStaticAnalysisEngineTest` 通过。
-- 残留：合成边尚未批量写入 Neo4j 全图；SourceClassifier 仍用内置标记，未改为读包。
+- 回归核实（2026-09-19，只跑测试不改代码）：scan-orch 21 通过——`JavaFrameworkModelPackServiceTest` 5、`SourceClassifierTest` 5、`V2TaintSourceInitializerTest` 9、`FrameworkModelGraphWriterTest` 2。backend JDK 8：`InternalFastStaticAnalysisEngineTest` 6、`TaintTrackingV2MultiHopTest` 3。未做 Neo4j 实机全图写入。
+- 残留：原列两条（合成 CALLS 写 Neo4j、SourceClassifier 读包）已落地。DEFAULT-P2-01 未覆盖的 JPA/Hibernate、WebFlux、Spring Security 扩包不在本项。
 
 ### TODO-024 [x] 增量扫描 5 条验收自动化（S5 / TODO-004）
 - 负责人：本轮开发
@@ -73,21 +137,28 @@
 ### TODO-020 [x] 默认引擎截断可见（S2 / DEFAULT-P1-04）
 - 负责人：本轮开发
 - 目标：Sink/路径超限时 PARTIAL，展示已分析/未分析数量，禁止「扫完、0 洞」伪装。
-- 完成内容：Sink 按 logicalId `SKIP/LIMIT` 分页直到预算耗尽或扫完；warning `TAINT_QUERY_TRUNCATED`；stageMetrics 含 analyzed/unanalyzed sink 与 path；任务列表/扫描完成提示/漏洞列表展示截断。
+- 完成内容：Sink 按 logicalId `SKIP/LIMIT` 分页直到预算耗尽或扫完；warning `TAINT_QUERY_TRUNCATED`；stageMetrics 含 analyzed/unanalyzed sink 与 path；任务列表/扫描完成提示/漏洞列表展示截断。后续收口：查询级时间预算耗尽走独立码 `TAINT_QUERY_TIMEOUT`（与数量/深度上限截断分流），前端横幅同时识别两码。
 - 验证：`SastRuleExecutionResultCoverageTest`、`SastCallChainQueryServiceTest`（18）通过。
-- 残留：断点续扫、超时单独 warning 码（现有 `SAST_RULE_QUERY_TIMEOUT` 仍走 PARTIAL）。
+- 核实（2026-09-19）：`SastRuleNeo4jEngine` / 前端 `CodeAuditPage`、`ProjectVulnerabilityList` 已识别 `TAINT_QUERY_TIMEOUT`。
+- 残留：断点续扫。
 
 ### TODO-021 [x] 默认引擎任务生命周期（S3 / DEFAULT-P1-06）
 - 负责人：本轮开发
 - 目标：`completedResults` TTL+容量；取消传到 SAST 检查点；取消后不 complete、不覆盖 CANCELLED/TIMEOUT。
 - 完成内容：`AnalysisResultRetentionCache`、`AnalysisCancellationRegistry`、`EngineCancelProgressReporter`；`InternalFastStaticAnalysisEngine` collect 回落 `analysis_runs`；规则/污点/落库前 `checkCancelled`。
 - 验证：`AnalysisResultRetentionCacheTest`、`EngineCancelProgressReporterTest`、`InternalFastStaticAnalysisEngineTest`（含取消不 complete、collect 回落）通过。
-- 残留：断点续扫、全链路每个 Neo4j 调用的中断（属 TODO-020/后续）；JAVA_DEEP 进程内缓存不在本项。
+- 残留：断点续扫、全链路每个 Neo4j 调用的中断；JAVA_DEEP 进程内缓存不在本项。
 
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
+| 2026-09-20 | fa9a139 | TODO-031 | S2：假 PROVEN 封顶、鉴定入口不污兄弟 String、JPA/Security 包 1.3.0、字段别名 CANDIDATE、TaintQueryResumeCursor | JDK8 scan-orch Surefire 46 通过 | — |
+| 2026-09-20 | 待提交 | TODO-030 | S1 Inspect：SPI 文档、全语言 supportedTabs、归档 .java CPG 失败体、C#/Node frameworkModels=false | JDK8 LanguageInspect 7 + EngineInspect 5 + Csharp/Node capabilities 通过；未做浏览器 | 独立 commit；浏览器点验；S2 另开 |
+| 2026-09-20 | 待提交 | TODO-030 | 按问题台账重写 `development-goals.md` §4（ENG-3a～14、CQL-5）与排期；问题台账已入库 | 文档对照：ENG-1/3 不再标未开始；S1=Inspect | 确认 S1 后门禁再改业务代码 |
+| 2026-09-19 | 待提交 | 台账核实 | 对照代码/更新日志核实 TODO-020～028；已落地残留回写；开发规范补「完成即更新台账」 | 见核实摘要；TODO-023/027 当日回归仍绿 | 开放残留另立编号后再做 |
+| 2026-09-19 | 无代码变更 | TODO-023 | 回归核实：框架模型包 + SourceClassifier 读包 + 合成 CALLS 写图 | scan-orch 21 + backend InternalFast 6 + V2 多跳 3 通过 | DEFAULT-P2-01 扩包（JPA/WebFlux/Security）另立 |
+| 2026-09-19 | 无代码变更 | TODO-027 | 回归核实：exp 过期 Token 与签名重放窗口 E4 Harness | verifier 40 通过；主平台 agent 相关 17 通过 | 残留仍开放：窗口边界/nonce、联调健康检查 |
 | 2026-09-17 | 待提交 | TODO-021 | S3 生命周期：有界缓存、取消登记、SAST 检查点 | 上述 Surefire 通过 | 未开发项已入 TODO-020/022–026 |
 | 2026-09-17 | 待提交 | TODO-020 | S2 截断可见：分页查询、TAINT_QUERY_TRUNCATED、前端提示 | SastCallChainQueryServiceTest 18 通过；SastRuleExecutionResultCoverageTest 通过 | 下一刀 TODO-022 |
 | 2026-09-17 | 待提交 | TODO-022 | S1 污点语义：sanitizer 支配、全参 CANDIDATE、多调用点降信 | SingleMethodTaintAnalyzerTest 14 + V2 多跳 3 通过 | 下一刀 TODO-023 或 TODO-024 |

@@ -70,6 +70,38 @@ public final class SourceClassifier {
     }
 
     /**
+     * Parameters that are themselves the untrusted object (request, principal, upload).
+     * Annotation-only WEB_REQUEST (e.g. {@code @PostLoad} / {@code @AuthenticationPrincipal})
+     * must not treat sibling {@code String} args as proven sources.
+     */
+    public static boolean isProvenSourceParameterType(String type) {
+        if (isHttpRequestParameterType(type)) {
+            return true;
+        }
+        if (type == null || type.isEmpty()) {
+            return false;
+        }
+        String base = type.split("<")[0].trim();
+        for (String candidate : FILE_UPLOAD_TYPES) {
+            if (base.equals(candidate) || base.endsWith("." + candidate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Listener-style entries (MQ/RPC/scheduled/deserialization) may taint every
+     * parameter. WEB/FILE entries may only taint {@link #isProvenSourceParameterType}.
+     */
+    public static boolean allowsAllParameterTaint(SourceKind kind) {
+        return kind == SourceKind.RPC
+                || kind == SourceKind.MQ
+                || kind == SourceKind.SCHEDULED
+                || kind == SourceKind.DESERIALIZATION;
+    }
+
+    /**
      * 链首入口分类。
      *
      * @param webSources   Web 源收集结果（非空即有 Web 输入）
@@ -177,7 +209,13 @@ public final class SourceClassifier {
         }
         String base = type.split("<")[0].trim();
         return base.contains("HttpServletRequest") || base.contains("ServletRequest")
-                || base.contains("WebRequest");
+                || base.contains("WebRequest")
+                || base.contains("ServerWebExchange")
+                || base.contains("ServerHttpRequest")
+                || base.endsWith("Authentication")
+                || base.endsWith("AuthenticationPrincipal")
+                || base.contains(".Authentication")
+                || base.contains("AuthenticationPrincipal");
     }
 
     private static boolean containsAny(String text, String[] markers) {

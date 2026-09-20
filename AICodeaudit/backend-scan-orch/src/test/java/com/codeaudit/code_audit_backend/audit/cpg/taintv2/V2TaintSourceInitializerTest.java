@@ -181,6 +181,161 @@ class V2TaintSourceInitializerTest {
         assertFalse(result.isNameMatchedOnlyBinding(), "索引与名称一致时不应标记弱绑定");
     }
 
+    @Test
+    void chainEntry_packOnlyMarkerIsNotAssumed() {
+        com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry packOnly =
+                new com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry();
+        packOnly.setKind("source");
+        packOnly.setSourceKind("MQ");
+        packOnly.setMarkers(java.util.Collections.singletonList("@ServiceActivator"));
+
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo payload = param("payload", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("onMessage");
+
+        V2TaintSourceInitializer.InitialSourceResult withoutPack =
+                V2TaintSourceInitializer.applyInitialSources(
+                        new LinkedHashMap<String, String>(),
+                        java.util.Collections.singletonList(payload),
+                        method,
+                        "@ServiceActivator(inputChannel=\"ch\")\npublic void onMessage(String payload) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true);
+        assertTrue(withoutPack.isAssumedSource(), "无包时仅 @ServiceActivator 必须 ASSUMED");
+
+        V2TaintSourceInitializer.InitialSourceResult withPack =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.singletonList(payload),
+                        method,
+                        "@ServiceActivator(inputChannel=\"ch\")\npublic void onMessage(String payload) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true,
+                        java.util.Collections.singletonList(packOnly));
+        assertFalse(withPack.isAssumedSource(), "仅包内标记的入口不得走 ASSUMED");
+        assertEquals(SourceClassifier.SourceKind.MQ, withPack.getSourceKind());
+        assertTrue(map.containsKey("payload"));
+    }
+
+    @Test
+    void chainEntry_jpaPostLoadPackIsNotAssumed() {
+        com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry jpa =
+                new com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry();
+        jpa.setKind("source");
+        jpa.setSourceKind("WEB_REQUEST");
+        jpa.setMarkers(java.util.Collections.singletonList("@PostLoad"));
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo entity = param("entity", "User");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("hydrate");
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.singletonList(entity),
+                        method,
+                        "@PostLoad void hydrate(User entity) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true,
+                        java.util.Collections.singletonList(jpa));
+        assertTrue(result.isAssumedSource(),
+                "annotation-only @PostLoad without a request-typed param stays ASSUMED");
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, result.getSourceKind());
+    }
+
+    @Test
+    void chainEntry_authenticationDoesNotTaintSiblingString() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo user = param("user",
+                "org.springframework.security.core.Authentication");
+        CodeParser.ParameterInfo extra = param("command", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("run");
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Arrays.asList(user, extra),
+                        method,
+                        "void run(Authentication user, String command) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true);
+        assertFalse(result.isAssumedSource());
+        assertTrue(map.containsKey("user"));
+        assertFalse(map.containsKey("command"), "sibling String must not be a proven source");
+    }
+
+    @Test
+    void chainEntry_postLoadAnnotationDoesNotProveSiblingString() {
+        com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry jpa =
+                new com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry();
+        jpa.setKind("source");
+        jpa.setSourceKind("WEB_REQUEST");
+        jpa.setMarkers(java.util.Collections.singletonList("@PostLoad"));
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo entity = param("entity", "User");
+        CodeParser.ParameterInfo extra = param("command", "String");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("hydrate");
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Arrays.asList(entity, extra),
+                        method,
+                        "@PostLoad void hydrate(User entity, String command) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true,
+                        java.util.Collections.singletonList(jpa));
+        assertTrue(result.isAssumedSource(), "annotation-only WEB_REQUEST must stay ASSUMED");
+        assertTrue(map.containsKey("command"));
+    }
+
+    @Test
+    void chainEntry_securityAuthenticationIsNotAssumed() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo user = param("user",
+                "org.springframework.security.core.Authentication");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("current");
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.singletonList(user),
+                        method,
+                        "void current(Authentication user) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true);
+        assertFalse(result.isAssumedSource());
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, result.getSourceKind());
+    }
+
+    @Test
+    void chainEntry_webFluxExchangeIsNotAssumed() {
+        Map<String, String> map = new LinkedHashMap<String, String>();
+        CodeParser.ParameterInfo exchange = param("exchange",
+                "org.springframework.web.server.ServerWebExchange");
+        CodeParser.MethodInfo method = new CodeParser.MethodInfo();
+        method.setName("handle");
+
+        V2TaintSourceInitializer.InitialSourceResult result =
+                V2TaintSourceInitializer.applyInitialSources(
+                        map,
+                        java.util.Collections.singletonList(exchange),
+                        method,
+                        "public void handle(ServerWebExchange exchange) { }",
+                        null,
+                        CrossHopTaintState.empty(),
+                        true);
+        assertFalse(result.isAssumedSource(), "WebFlux ServerWebExchange 入口不得 ASSUMED");
+        assertEquals(SourceClassifier.SourceKind.WEB_REQUEST, result.getSourceKind());
+        assertTrue(map.containsKey("exchange"));
+    }
+
     private static CodeParser.ParameterInfo param(String name, String type) {
         CodeParser.ParameterInfo p = new CodeParser.ParameterInfo();
         p.setName(name);

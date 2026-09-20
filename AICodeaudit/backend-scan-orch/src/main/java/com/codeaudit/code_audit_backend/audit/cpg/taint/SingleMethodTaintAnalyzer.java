@@ -26,6 +26,14 @@ public final class SingleMethodTaintAnalyzer {
                                  String fullCode,
                                  String methodEntry,
                                  TaintSinkSpec sinkSpec) {
+        return analyze(parseResult, fullCode, methodEntry, sinkSpec, null);
+    }
+
+    public static Result analyze(CodeParser.ParseResult parseResult,
+                                 String fullCode,
+                                 String methodEntry,
+                                 TaintSinkSpec sinkSpec,
+                                 List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
         if (parseResult == null || sinkSpec == null || !sinkSpec.hasSinkPattern()) {
             return Result.inconclusive("缺少单方法 Sink 规则或方法解析结果");
         }
@@ -43,26 +51,27 @@ public final class SingleMethodTaintAnalyzer {
         boolean assumedSource = false;
         if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
             for (CodeParser.ParameterInfo parameter : method.getParameters()) {
-                if (isRequestType(parameter.getType())) {
+                if (SourceClassifier.isProvenSourceParameterType(parameter.getType())) {
                     tainted.put(parameter.getName(), parameter.getType());
                 }
             }
         }
         if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
             SourceClassifier.SourceKind identified = SourceClassifier.classify(
-                    webSources, method.getParameters(), fullCode, false);
+                    webSources, method.getParameters(), fullCode, false, frameworkSourceEntries);
             for (CodeParser.ParameterInfo parameter : method.getParameters()) {
                 tainted.put(parameter.getName(), parameter.getType());
             }
-            assumedSource = !SourceClassifier.isIdentifiedUntrustedEntry(identified);
+            assumedSource = !SourceClassifier.allowsAllParameterTaint(identified);
         }
         if (tainted.isEmpty()) {
-            return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false);
+            return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false,
+                    frameworkSourceEntries);
         }
         // 入口层（2026-09-05 整改）：单方法链与多跳链首同口径做 taxonomy 分类，
         // 供置信度多档基础分使用（此前单方法链恒走两档回退，同一入口两种分数）
         final String entryKind = SourceClassifier.classify(
-                webSources, method.getParameters(), fullCode, assumedSource).name();
+                webSources, method.getParameters(), fullCode, assumedSource, frameworkSourceEntries).name();
 
         List<CodeParser.DataFlowRelation> relations = fullCode != null
                 ? parser.analyzeDataFlow(method, fullCode)
@@ -130,6 +139,10 @@ public final class SingleMethodTaintAnalyzer {
                 if (!sourceTainted) {
                     continue;
                 }
+                if (TaintAliasUncertainty.isUncertainAlias(source)
+                        || TaintAliasUncertainty.isUncertainAlias(target)) {
+                    incomplete = true;
+                }
                 if (targetIsMethod) {
                     changed |= taintedMethods.add(target);
                 } else {
@@ -189,10 +202,11 @@ public final class SingleMethodTaintAnalyzer {
                                         CodeParser.MethodInfo method,
                                         String fullCode,
                                         Map<String, String> webSources,
-                                        boolean assumedSource) {
+                                        boolean assumedSource,
+                                        List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
         return withEntryKind(result, SourceClassifier.classify(
                 webSources, method != null ? method.getParameters() : null,
-                fullCode, assumedSource).name());
+                fullCode, assumedSource, frameworkSourceEntries).name());
     }
 
     /** 把入口 taxonomy 分类附到结果上（供引擎写入链轨迹，多档基础分用）。 */
@@ -217,14 +231,6 @@ public final class SingleMethodTaintAnalyzer {
             }
         }
         return null;
-    }
-
-    private static boolean isRequestType(String type) {
-        if (type == null) {
-            return false;
-        }
-        String value = type.toLowerCase();
-        return value.contains("request") || value.contains("webinput");
     }
 
     private static boolean isTainted(String value,

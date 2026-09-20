@@ -17,7 +17,7 @@ class JavaFrameworkModelPackServiceTest {
         assertTrue(service.enabledAndHealthy(), service.healthCheck().getReason());
         FrameworkModelPack pack = service.getPack();
         assertEquals("java-framework-models", pack.getModelId());
-        assertEquals("1.1.0", pack.getVersion());
+        assertEquals("1.3.0", pack.getVersion());
         assertEquals("java", pack.getLanguage());
         assertTrue(pack.hasKind("source"));
         assertTrue(pack.hasKind("sink"));
@@ -44,7 +44,7 @@ class JavaFrameworkModelPackServiceTest {
         assertTrue(edge.isSynthetic());
         assertEquals(CPGEdge.EdgeType.CALLS, edge.getType());
         assertEquals("java-framework-models", edge.getModelId());
-        assertEquals("1.1.0", edge.getModelVersion());
+        assertEquals("1.3.0", edge.getModelVersion());
         assertEquals(Double.valueOf(0.7d), edge.getConfidence());
         assertTrue(edge.getReason().startsWith("framework-model:"));
     }
@@ -64,6 +64,21 @@ class JavaFrameworkModelPackServiceTest {
         org.junit.jupiter.api.Assertions.assertTrue(kinds.contains("RPC"));
         org.junit.jupiter.api.Assertions.assertTrue(kinds.contains("SCHEDULED"));
         org.junit.jupiter.api.Assertions.assertTrue(kinds.contains("DESERIALIZATION"));
+        org.junit.jupiter.api.Assertions.assertTrue(kinds.contains("WEB_REQUEST"));
+        java.util.Set<String> ids = new java.util.HashSet<String>();
+        java.util.Set<String> entryKinds = new java.util.HashSet<String>();
+        for (FrameworkModelEntry entry : service.getPack().getEntries()) {
+            ids.add(entry.getId());
+            entryKinds.add(entry.getKind());
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(ids.contains("jpa-post-load"));
+        org.junit.jupiter.api.Assertions.assertTrue(ids.contains("jpa-entity-manager-native-query"));
+        org.junit.jupiter.api.Assertions.assertTrue(ids.contains("hibernate-session-sql-query"));
+        org.junit.jupiter.api.Assertions.assertTrue(ids.contains("spring-security-authentication-principal"));
+        org.junit.jupiter.api.Assertions.assertTrue(ids.contains("spring-security-html-escape"));
+        org.junit.jupiter.api.Assertions.assertTrue(entryKinds.contains("source"));
+        org.junit.jupiter.api.Assertions.assertTrue(entryKinds.contains("sink"));
+        org.junit.jupiter.api.Assertions.assertTrue(entryKinds.contains("sanitizer"));
     }
 
     @Test

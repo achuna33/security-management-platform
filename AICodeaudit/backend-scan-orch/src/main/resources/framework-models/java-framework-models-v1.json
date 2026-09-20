@@ -1,6 +1,6 @@
 {
   "modelId": "java-framework-models",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "language": "java",
   "entries": [
     {
@@ -116,6 +116,20 @@
       "argIndex": 0
     },
     {
+      "id": "webflux-server-web-exchange",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.springframework.web.server.ServerWebExchange",
+      "markers": ["ServerWebExchange", "org.springframework.web.server.ServerWebExchange"]
+    },
+    {
+      "id": "webflux-server-http-request",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.springframework.http.server.reactive.ServerHttpRequest",
+      "markers": ["ServerHttpRequest", "org.springframework.http.server.reactive.ServerHttpRequest"]
+    },
+    {
       "id": "servlet-get-parameter",
       "kind": "propagator",
       "signature": "javax.servlet.http.HttpServletRequest.getParameter(Ljava/lang/String;)Ljava/lang/String;",
@@ -126,6 +140,40 @@
       "id": "html-utils-escape",
       "kind": "sanitizer",
       "signature": "org.springframework.web.util.HtmlUtils.htmlEscape(Ljava/lang/String;)Ljava/lang/String;"
+    },
+    {
+      "id": "jpa-post-load",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "javax.persistence.PostLoad",
+      "markers": ["@PostLoad", "javax.persistence.PostLoad", "jakarta.persistence.PostLoad"]
+    },
+    {
+      "id": "spring-security-authentication-principal",
+      "kind": "source",
+      "sourceKind": "WEB_REQUEST",
+      "signature": "org.springframework.security.core.annotation.AuthenticationPrincipal",
+      "markers": ["@AuthenticationPrincipal", "AuthenticationPrincipal"]
+    },
+    {
+      "id": "jpa-entity-manager-native-query",
+      "kind": "sink",
+      "signature": "javax.persistence.EntityManager.createNativeQuery(Ljava/lang/String;)Ljavax/persistence/Query;",
+      "markers": ["createNativeQuery", "createQuery"],
+      "argIndex": 0
+    },
+    {
+      "id": "hibernate-session-sql-query",
+      "kind": "sink",
+      "signature": "org.hibernate.Session.createSQLQuery(Ljava/lang/String;)Lorg/hibernate/Query;",
+      "markers": ["createSQLQuery", "createNativeQuery"],
+      "argIndex": 0
+    },
+    {
+      "id": "spring-security-html-escape",
+      "kind": "sanitizer",
+      "signature": "org.springframework.security.web.util.HtmlUtils.htmlEscape(Ljava/lang/String;)Ljava/lang/String;",
+      "markers": ["HtmlUtils.htmlEscape"]
     }
   ]
 }

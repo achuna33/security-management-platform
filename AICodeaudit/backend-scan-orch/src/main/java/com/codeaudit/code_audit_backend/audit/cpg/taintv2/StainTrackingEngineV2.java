@@ -456,7 +456,8 @@ public class StainTrackingEngineV2 {
                 }
                 SingleMethodTaintAnalyzer.Result local = SingleMethodTaintAnalyzer.analyze(
                         classSource.parseResult, classSource.fullCode, entryName,
-                        work.sinkSpec.forCandidate(entryName));
+                        work.sinkSpec.forCandidate(entryName),
+                        cpgFlowService.sourceEntriesWithMarkers());
                 // H3 修复：超时后主线程可能正在序列化 resultRow（普通 HashMap），残余任务不得再写
                 if (timeoutFlag == null || !timeoutFlag.get()) {
                     work.resultRow.put("localTaintVerdict", local.getVerdict().name());

@@ -18,18 +18,6 @@ public final class V2TaintSourceInitializer {
 
     private static final Logger log = LoggerFactory.getLogger(V2TaintSourceInitializer.class);
 
-    private static final Set<String> HTTP_REQUEST_PARAM_TYPES = new HashSet<String>();
-
-    static {
-        HTTP_REQUEST_PARAM_TYPES.add("HttpServletRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("ServletRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("WebRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("NativeWebRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("javax.servlet.http.HttpServletRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("jakarta.servlet.http.HttpServletRequest");
-        HTTP_REQUEST_PARAM_TYPES.add("org.springframework.web.context.request.WebRequest");
-    }
-
     private V2TaintSourceInitializer() {
     }
 
@@ -72,7 +60,8 @@ public final class V2TaintSourceInitializer {
 
         if (chainEntryHop) {
             boolean assumed = applyChainEntrySources(
-                    pollutionSourceMap, paramList, webSources, method, fullCode);
+                    pollutionSourceMap, paramList, webSources, method, fullCode,
+                    frameworkSourceEntries);
             // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用
             SourceClassifier.SourceKind sourceKind = SourceClassifier.classify(
                     webSources, paramList, fullCode, assumed, frameworkSourceEntries);
@@ -192,14 +181,16 @@ public final class V2TaintSourceInitializer {
             List<CodeParser.ParameterInfo> paramList,
             Map<String, String> webSources,
             CodeParser.MethodInfo method,
-            String fullCode) {
+            String fullCode,
+            List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
 
         for (Map.Entry<String, String> web : webSources.entrySet()) {
             pollutionSourceMap.put(web.getKey(), web.getValue());
         }
         for (int i = 0; i < paramList.size(); i++) {
             CodeParser.ParameterInfo p = paramList.get(i);
-            if (isHttpRequestParameterType(p.getType()) || webSources.containsKey(p.getName())) {
+            if (SourceClassifier.isProvenSourceParameterType(p.getType())
+                    || webSources.containsKey(p.getName())) {
                 pollutionSourceMap.put(p.getName(), p.getType());
             }
         }
@@ -207,8 +198,8 @@ public final class V2TaintSourceInitializer {
             return false;
         }
         SourceClassifier.SourceKind kind = SourceClassifier.classify(
-                webSources, paramList, fullCode, false);
-        if (SourceClassifier.isIdentifiedUntrustedEntry(kind) && !paramList.isEmpty()) {
+                webSources, paramList, fullCode, false, frameworkSourceEntries);
+        if (SourceClassifier.allowsAllParameterTaint(kind) && !paramList.isEmpty()) {
             String methodLabel = method != null ? method.getName() : "?";
             log.debug("V2 链首识别到非 Web 入口 {}，按入口参数标污且允许权威判定 method={}",
                     kind, methodLabel);
@@ -243,21 +234,5 @@ public final class V2TaintSourceInitializer {
             merged.addAll(crossHopState.getTaintedArgVarNames().keySet());
         }
         return merged.isEmpty() ? null : merged;
-    }
-
-    private static boolean isHttpRequestParameterType(String type) {
-        if (type == null || type.isEmpty()) {
-            return false;
-        }
-        String base = type.split("<")[0].trim();
-        if (HTTP_REQUEST_PARAM_TYPES.contains(base)) {
-            return true;
-        }
-        for (String known : HTTP_REQUEST_PARAM_TYPES) {
-            if (base.endsWith("." + known) || base.equals(known)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

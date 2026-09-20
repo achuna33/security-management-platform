@@ -20,6 +20,7 @@ public final class SastCallChainQueryResult {
     private final int analyzedPathCount;
     private final int unanalyzedPathCount;
     private final boolean timeoutTruncated;
+    private final TaintQueryResumeCursor resumeCursor;
 
     public SastCallChainQueryResult(List<Map<String, Object>> rows,
                                     boolean truncated,
@@ -73,6 +74,46 @@ public final class SastCallChainQueryResult {
         this.unanalyzedPathCount = truncated
                 ? Math.max(0, this.rawPathCount - this.returnedPathCount)
                 : 0;
+        this.resumeCursor = truncated
+                ? new TaintQueryResumeCursor(this.analyzedSinkCount)
+                : null;
+    }
+
+    public SastCallChainQueryResult withResumeCursor(TaintQueryResumeCursor cursor) {
+        return new SastCallChainQueryResult(
+                rows, truncated, matchingSinkCount, rawPathCount, returnedPathCount,
+                limit, maxDepth, sinkScanLimit, analyzedSinkCount, timeoutTruncated, cursor);
+    }
+
+    private SastCallChainQueryResult(List<Map<String, Object>> rows,
+                                     boolean truncated,
+                                     long matchingSinkCount,
+                                     int rawPathCount,
+                                     int returnedPathCount,
+                                     int limit,
+                                     int maxDepth,
+                                     int sinkScanLimit,
+                                     int analyzedSinkCount,
+                                     boolean timeoutTruncated,
+                                     TaintQueryResumeCursor resumeCursor) {
+        this.rows = rows == null
+                ? Collections.<Map<String, Object>>emptyList()
+                : Collections.unmodifiableList(new ArrayList<Map<String, Object>>(rows));
+        this.truncated = truncated;
+        this.timeoutTruncated = timeoutTruncated;
+        this.matchingSinkCount = matchingSinkCount;
+        this.rawPathCount = Math.max(0, rawPathCount);
+        this.returnedPathCount = Math.max(0, returnedPathCount);
+        this.limit = Math.max(1, limit);
+        this.maxDepth = Math.max(1, maxDepth);
+        this.sinkScanLimit = Math.max(1, sinkScanLimit);
+        this.analyzedSinkCount = Math.max(0, analyzedSinkCount);
+        this.unanalyzedSinkCount = unanalyzedCount(matchingSinkCount, this.analyzedSinkCount);
+        this.analyzedPathCount = this.returnedPathCount;
+        this.unanalyzedPathCount = truncated
+                ? Math.max(0, this.rawPathCount - this.returnedPathCount)
+                : 0;
+        this.resumeCursor = resumeCursor;
     }
 
     static int inferAnalyzedSinks(boolean truncated, long matchingSinkCount, int sinkScanLimit) {
@@ -150,5 +191,13 @@ public final class SastCallChainQueryResult {
     /** true = 截断由查询级时间预算耗尽导致（TAINT_QUERY_TIMEOUT），false = 数量/深度上限（TAINT_QUERY_TRUNCATED）。 */
     public boolean isTimeoutTruncated() {
         return timeoutTruncated;
+    }
+
+    /**
+     * Next sink-page skip when truncated; {@code null} when the query finished.
+     * Empty rows plus a resume cursor is PARTIAL, never a complete zero-risk scan.
+     */
+    public TaintQueryResumeCursor getResumeCursor() {
+        return resumeCursor;
     }
 }
