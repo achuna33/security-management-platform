@@ -150,17 +150,22 @@
 | 项 | 说明 |
 |---|---|
 | 候选规模启发式 | ✅ 2026-09-18 已实现：候选 ≤10 → 深度 14，其余 → 12（Java `resolveRequestedMaxCallDepth` + Worker `ABSOLUTE_MAX_CALL_DEPTH=14`，双侧测试覆盖） |
-| `__invoke` 边角 | 对象当函数调用的解析/污点仍弱 |
-| Reflection / `call_user_func_array` | 缺测 fixture 待补齐 |
-| Neo4j 读侧深度 | **仍 1..8**，不随污点加深（防大图爆炸） |
+| 显式深度解钳 | ✅ 2026-09-21 T-01（TODO-055）：无图候选时显式 `--max-call-depth` 亦可至 14（此前钳回 8 静默失效） |
+| 条件升档 | ✅ 2026-09-21 T-01：`depthEscalation` 开关（CLI `--depth-escalation` / HTTP body / Java `analysis.php.worker.depth-escalation`，默认关、php-deep overlay 开）——Phase B 触帽丢弃前沿非空时加深 +4 重跑（8→12→14） |
+| entryReach 三值 | ✅ 2026-09-21 T-01：finding 增 `entryReachStatus ∈ {reachable, truncated, isolated}`；truncated 用无帽反向 BFS 取回真实链，消灭「PROVEN 落库但 entryReach=[]」 |
+| `__invoke` 边角 | ✅ 2026-09-21 T-02（TODO-056）：`$obj($tainted)` 接收者类型已知时解析 `__invoke`（fixture `closure/invoke-object.php`） |
+| Reflection / `call_user_func_array` | ✅ 2026-09-21 T-03（TODO-057）：字面量目标合成真实调用（`reflection-invoke` / `call-user-func-array-literal` fixture PROVEN）；动态目标（名称受污点控制）CANDIDATE + `dynamicDispatch` 分诊元数据 |
+| Neo4j 读侧深度 | **仍 1..8**（防大图爆炸，刻意不变）；T-07 已补 `hopsCap`/`truncated` 诚实回显（三端点 meta + 前端钳制提示） |
 | Yii URL / CI3 路由 | **本轮不关闭**，登记为框架 backlog（§4） |
 
 **验收 checklist**：
 
-- [ ] 候选收窄场景污点深度可达 12；无候选仍 8
-- [ ] Neo4j 查询帽回归测试仍为 1..8
-- [ ] `$fn` 字面量 fixture 贯通；非字面量 CANDIDATE
-- [ ] Reflection / `call_user_func_array` 缺测补齐且门禁绿
+- [x] 候选收窄场景污点深度可达 12；无候选仍 8（`MaxCallDepthAndDynamicFnTest`）
+- [x] 显式请求 12（无候选）生效；缺省仍 8（T-01 解钳回归）
+- [x] 升档开启时 9 跳 PROVEN 检出；关闭时与现状一致（`testDepthEscalationReachesDeepSinkWithoutExplicitDepth` / `testDefaultCapStillMissesDeepSink`）
+- [x] `$fn` 字面量 fixture 贯通；非字面量 CANDIDATE
+- [x] Reflection / `call_user_func_array` fixture 补齐且门禁绿（`vanilla/dynamic-fn/`）
+- [x] Neo4j 查询帽回归测试仍为 1..8（`PhpGraphQueryServiceTest` 16 用例绿）
 
 ---
 
@@ -173,9 +178,12 @@
 | **Yii URL rules** | 未全覆盖 | 非常规入口可能漏识别 → `NOT_REACHABLE` 或空 `entryReach` |
 | **CI3 路由配置** | `Routes.php` 解析有限 | 靠控制器入口兜底，配置驱动路由可能漏 |
 | **Symfony annotation** | 优先 `#[Route]` attribute | 注释路由兼容有限 |
-| **`__invoke` 边角** | 入图已有，污点/调用解析仍弱 | 闭包/可调用对象场景精度不足 |
-| **二阶动态** | `$fn` 字面量第一刀已完成 | 反射、`call_user_func_array`、非字面量动态仍弱 |
-| **深度帽截断** | `entryReachForSink` 受 `maxCallDepth` 约束 | 可出现 **PROVEN 落库但 `entryReach=[]`**（无帽 BFS 仍可达） |
+| **`__invoke` 边角** | ✅ T-02 已收口（2026-09-21）：`$obj($tainted)` 解析 `__invoke` 目标 | — |
+| **二阶动态** | ✅ T-03 已收口（2026-09-21）：数组对/`'Cls::m'` 存变量/Reflection 字面量合成；`$$var`、`$fn` 不可解析、Reflection 动态维持 CANDIDATE（+`dynamicDispatch` 元数据分诊） | 剩余：`use function` 导入短名、非字面量反射参数 |
+| **闭包形参** | ✅ T-02 已收口（2026-09-21）：closureOf 注册表 + pseudo-callee 合成 + HOF 表（array_map 等 6 族）+ 属性闭包跨方法 | 剩余：数组字面量内嵌闭包（`['k'=>fn]` 整组赋值形态）不经槽位绑定 |
+| **深度帽截断** | ✅ T-01 已收口（2026-09-21）：解钳 + 条件升档 + `entryReachStatus` 三值 | 关升档时 9 跳仍漏检（性能保守，默认关） |
+| **净化包装误报** | ✅ T-05 已收口（2026-09-21）：参数档位返回摘要（`return intval($x)` 包装判净、透传保真） | 交叉参数敏感（`pick($a,$b)` 只看 $b）仍保守透传 |
+| **Source 遮蔽粒度** | ✅ T-04 已收口（2026-09-21）：按调用文件命名空间判定（同 ns 遮蔽、跨 ns 不遮蔽、全局定义仍全项目遮蔽） | — |
 | **合成评测集 ≠ 真实召回** | 210 样例 `--strict PASS` | 100% 表征已建模形态，**不等同真实项目召回率** |
 
 ---
@@ -217,7 +225,7 @@
 
 **可选小补丁（非阻塞）**：
 
-- Worker `entryReachTruncated: true` 与 `mapperCallerGraph.truncated` 映射——Worker 侧已写标记，前端截断展示可继续增强
+- Worker `entryReachTruncated: true` 与 `mapperCallerGraph.truncated` 映射——Worker 侧已写标记，前端截断展示可继续增强（T-01 起另有 `entryReachStatus` 三值可消费）
 
 ### 6.2 其他 UI / 能力位
 

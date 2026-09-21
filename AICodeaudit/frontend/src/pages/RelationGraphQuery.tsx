@@ -282,6 +282,11 @@ const RelationGraphQuery: React.FC = () => {
       if (phpGraphMode === 'graph-diff' || phpGraphMode === 'graph-stats') {
         setDisplayMode('table');
       }
+      // T-07 诚实回显：请求跳数被钳制到服务端帽时提示（入口链可能在更深处）
+      const meta = data.meta;
+      if (meta && meta.truncated === true && typeof meta.hopsCap === 'number') {
+        messageApi.warning(`请求跳数已超出服务端上限，已按 ${meta.hopsCap} 跳执行——入口链可能存在于更深处`);
+      }
       messageApi.success(`PHP 图查询成功，返回 ${nextResults.length} 条结果`);
     } catch (err: any) {
       const errorMessage = err.message || 'PHP 图请求失败';

@@ -93,7 +93,8 @@
             "type": "string"
           },
           "namespace": {
-            "type": "string"
+            "type": "string",
+            "description": "符号所在顶层命名空间（空串=全局）；T-04 起 Worker 按调用文件命名空间判定框架 Source 遮蔽"
           },
           "className": {
             "type": "string"
@@ -357,6 +358,24 @@
               "type": "string"
             },
             "description": "链上 Sanitizer 函数名（SANITIZED=生效名单；PROVEN=已遇到但未覆盖该 Sink 档的未生效名单），v1.1 新增"
+          },
+          "dynamicDispatch": {
+            "type": "string",
+            "enum": [
+              "variable-variable",
+              "callable-var",
+              "reflection-dynamic"
+            ],
+            "description": "T-03 二阶动态分诊元数据：$$var / $fn 不可解析 / Reflection 动态目标的 CANDIDATE 归因（仅降级档出现），v1.2 新增"
+          },
+          "entryReachStatus": {
+            "type": "string",
+            "enum": [
+              "reachable",
+              "truncated",
+              "isolated"
+            ],
+            "description": "T-01 入口链三值状态：reachable=capped BFS 命中；truncated=超深度帽但无帽可达（链非空）；isolated=不可达（同 NOT_REACHABLE 判据），仅 PROVEN 降级前携带，v1.2 新增"
           },
           "trace": {
             "type": "array",
