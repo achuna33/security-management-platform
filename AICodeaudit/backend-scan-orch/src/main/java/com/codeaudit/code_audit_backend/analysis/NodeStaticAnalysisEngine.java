@@ -74,7 +74,8 @@ public class NodeStaticAnalysisEngine implements StaticAnalysisEngine {
                 .callGraph(worker)
                 .flowSensitive(worker)
                 .incremental(true)
-                .frameworkModels(true)
+                // 无版本化框架模型包健康检查，不得静态宣称（对齐 INTERNAL_FAST / TODO-030 ENG-8）
+                .frameworkModels(false)
                 .evidencePath(worker)
                 .cancellation(workerClient.remoteAvailable())
                 .legacyNeo4jTaint(false)

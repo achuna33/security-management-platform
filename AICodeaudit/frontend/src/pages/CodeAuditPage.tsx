@@ -42,6 +42,7 @@ import {
 } from '../utils/jarTreeUx';
 import { get, post } from '../utils/api';
 import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
+import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
 import { sha256HexFromFile } from '../utils/fileContentHash';
 import {
@@ -149,6 +150,10 @@ interface Neo4jCallGraphMeta {
   queryMode?: string;
   fallback?: boolean;
   hasGoGraph?: boolean;
+  /** engine：php-analysis-worker 按需单文件调用图（Neo4j 图未命中时的兜底） */
+  source?: string;
+  dotText?: string;
+  truncated?: boolean;
 }
 
 interface ScanResultSummary {
@@ -260,6 +265,36 @@ function isPhpSourceFile(path: string): boolean {
   return path.toLowerCase().endsWith('.php');
 }
 
+function isJavaSourceFile(path: string): boolean {
+  return path.toLowerCase().endsWith('.java');
+}
+
+function isClassEntry(path: string): boolean {
+  return path.toLowerCase().endsWith('.class');
+}
+
+function isJsSourceFile(path: string): boolean {
+  const p = path.toLowerCase();
+  return (
+    p.endsWith('.js') ||
+    p.endsWith('.mjs') ||
+    p.endsWith('.cjs') ||
+    p.endsWith('.ts') ||
+    p.endsWith('.mts') ||
+    p.endsWith('.cts')
+  );
+}
+
+function isCsharpSourceFile(path: string): boolean {
+  const p = path.toLowerCase();
+  return p.endsWith('.cs') || p.endsWith('.cshtml') || p.endsWith('.aspx');
+}
+
+/** 属性图端点实际能出图的条目：.class / .php（归档 .java 不行） */
+function fileAllowsCpg(path: string): boolean {
+  return isClassEntry(path) || isPhpSourceFile(path);
+}
+
 /** Go 调用图排除面（与 go-analysis-worker 默认排除规则对齐）：测试 / vendor / testdata */
 function isExcludedGoEntry(path: string): boolean {
   const normalized = path.toLowerCase().replace(/\\/g, '/');
@@ -295,19 +330,18 @@ interface GoDefinitionResponse {
   candidates?: { name?: string; receiverType?: string | null; file?: string; packageName?: string | null }[];
 }
 
-/** 按扩展名推导 Tab 能力（无 Server capabilities 时的兜底；长期由 Inspect SPI 取代） */
+/** 按扩展名推导 Tab 能力（无 Server capabilities 时的兜底；不得宽于 Inspect SPI 矩阵） */
 function fallbackSupportedTabs(path: string): Required<InspectSupportedTabs> {
-  if (path.toLowerCase().endsWith('.class')) {
+  if (isClassEntry(path)) {
     return { code: true, ast: true, antlr: true, cpg: true, callGraph: true, goToDefinition: true };
   }
-  if (path.toLowerCase().endsWith('.java')) {
+  if (isJavaSourceFile(path)) {
     return { code: true, ast: true, antlr: false, cpg: false, callGraph: true, goToDefinition: true };
   }
-  if (path.toLowerCase().endsWith('.go')) {
-    return { code: true, ast: true, antlr: false, cpg: false, callGraph: true, goToDefinition: true };
+  if (isGoSourceFile(path)) {
+    return { code: true, ast: false, antlr: false, cpg: false, callGraph: true, goToDefinition: false };
   }
-  if (path.toLowerCase().endsWith('.php')) {
-    // PHP：调用图 by-file 已落 Neo4j；AST/跳转定义等交互能力暂未开放
+  if (isPhpSourceFile(path) || isJsSourceFile(path) || isCsharpSourceFile(path)) {
     return { code: true, ast: false, antlr: false, cpg: false, callGraph: true, goToDefinition: false };
   }
   return { code: true, ast: false, antlr: false, cpg: false, callGraph: false, goToDefinition: false };
@@ -317,20 +351,22 @@ function resolveSupportedTabs(
   path: string,
   inspect: InspectCapabilitiesResponse | null
 ): Required<InspectSupportedTabs> {
-  const fallback = fallbackSupportedTabs(path);
-  // Go / PHP 优先用 Server 聚合能力（含 worker 可达性）；其它语言暂用扩展名兜底
-  if ((isGoSourceFile(path) || isPhpSourceFile(path)) && inspect?.supportedTabs) {
+  if (inspect?.supportedTabs) {
     const tabs = inspect.supportedTabs;
     return {
       code: tabs.code !== false,
       ast: !!tabs.ast,
       antlr: !!tabs.antlr,
-      cpg: !!tabs.cpg,
+      cpg: !!tabs.cpg && fileAllowsCpg(path),
       callGraph: !!tabs.callGraph,
-      goToDefinition: tabs.goToDefinition !== false,
+      goToDefinition: !!tabs.goToDefinition,
     };
   }
-  return fallback;
+  const fallback = fallbackSupportedTabs(path);
+  return {
+    ...fallback,
+    cpg: fallback.cpg && fileAllowsCpg(path),
+  };
 }
 
 function detectCodeLanguage(path: string): string {
@@ -419,6 +455,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [scanFailure, setScanFailure] = useState<string | null>(null);
+  /** 最近一次发起/恢复的扫描任务 id：失败态「查看 worker 日志」入口指向它 */
+  const [lastTrackedTaskId, setLastTrackedTaskId] = useState<number | null>(null);
+  const [workerLogOpen, setWorkerLogOpen] = useState<boolean>(false);
   const [projectId, setProjectId] = useState<number | null>(null);
   /** Inspect SPI：Server 聚合的 Tab 能力（Go 等语言优先；失败时回退扩展名兜底） */
   const [inspectCapabilities, setInspectCapabilities] = useState<InspectCapabilitiesResponse | null>(null);
@@ -618,6 +657,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const trackScanTaskUntilDone = useCallback(
     async (taskId: number, targetProjectId: number, engineKind: ScanEngineKind, restored = false) => {
       const seq = ++scanPollSeqRef.current;
+      setLastTrackedTaskId(taskId);
       setScanEngineKind(engineKind);
       setIsScanning(true);
       setScanStep(1);
@@ -827,7 +867,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
     try {
       // 构建请求URL，加入projectId参数
-      let url = `/api/files/jar-structure?filename=${encodeURIComponent(filename)}`
+      let url = `/api/code-inspect/structure?filename=${encodeURIComponent(filename)}`
       
       const data = await get(url) as any[];
       // 添加路径信息
@@ -1080,11 +1120,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           fetches.push(fetchAntlrAstContent(selectedPath, quiet));
         }
         if (isClassFile(selectedPath)) {
-          // 字节码调用图 DOT 仍仅 .class；CPG 受能力位约束
+          // 字节码调用图 DOT 仍仅 .class
           fetches.push(fetchMethodCallGraph(selectedPath, quiet));
-          if (tabs.cpg) {
-            fetches.push(fetchCpgGraph(selectedPath, quiet));
-          }
+        }
+        if (tabs.cpg) {
+          fetches.push(fetchCpgGraph(selectedPath, quiet));
         }
         if (tabs.callGraph) {
           fetches.push(fetchMethodCallGraphNeo4j(selectedPath, quiet));
@@ -1102,15 +1142,13 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           setAntlrAstContent('');
           setSelectedAntlrAstFile(null);
         }
-        if (!isClassFile(selectedPath) || !tabs.cpg) {
-          if (!isClassFile(selectedPath)) {
-            setMethodCallGraph('');
-            setSelectedMethodCallGraphFile(null);
-          }
-          if (!tabs.cpg) {
-            setCpgGraph(null);
-            setSelectedCpgFile(null);
-          }
+        if (!isClassFile(selectedPath)) {
+          setMethodCallGraph('');
+          setSelectedMethodCallGraphFile(null);
+        }
+        if (!tabs.cpg) {
+          setCpgGraph(null);
+          setSelectedCpgFile(null);
         }
         if (!tabs.callGraph) {
           clearNeo4jCallPanel();
@@ -1309,7 +1347,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           params.set('methodName', methodName);
         }
         const data = (await get(
-          `/api/files/jar-file-content?${params.toString()}`
+          `/api/code-inspect/file-content?${params.toString()}`
         )) as FileContentResponse;
 
         const entryName = data.filename;
@@ -1363,7 +1401,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             if (tabs.antlr) fetches.push(fetchAntlrAstContent(entryName, quiet));
             if (isClassFile(entryName)) {
               fetches.push(fetchMethodCallGraph(entryName, quiet));
-              if (tabs.cpg) fetches.push(fetchCpgGraph(entryName, quiet));
+            }
+            if (tabs.cpg) {
+              fetches.push(fetchCpgGraph(entryName, quiet));
             }
             if (tabs.callGraph) fetches.push(fetchMethodCallGraphNeo4j(entryName, quiet));
             if (fetches.length > 0) {
@@ -1590,7 +1630,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
     try {
       const data = await get(
-        `/api/files/jar-file-content?filename=${encodeURIComponent(
+        `/api/code-inspect/file-content?filename=${encodeURIComponent(
           uploadedFile.filename
         )}&entryName=${encodeURIComponent(entryName)}`
       ) as FileContentResponse;
@@ -1620,7 +1660,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
     try {
       const data = await get(
-        `/api/files/jar-file-ast?filename=${encodeURIComponent(
+        `/api/code-inspect/ast?filename=${encodeURIComponent(
           uploadedFile.filename
         )}&entryName=${encodeURIComponent(entryName)}`
       ) as FileContentResponse;
@@ -1650,7 +1690,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
     try {
       const data = await get(
-        `/api/files/jar-file-antlr-ast?filename=${encodeURIComponent(
+        `/api/code-inspect/syntax-tree?filename=${encodeURIComponent(
           uploadedFile.filename
         )}&entryName=${encodeURIComponent(entryName)}`
       ) as FileContentResponse;
@@ -1669,7 +1709,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
   };
 
-  // 获取方法调用关系图（仅 .class 条目；jar-file-method-call-graph 读取字节码）
+  // 获取字节码方法调用关系图 DOT（仅 .class 条目；实现仍在 Server JVM 门面，遗留端点）
   const fetchMethodCallGraph = async (entryName: string, options?: FetchQuietOptions) => {
     if (!uploadedFile) {
       return;
@@ -1713,27 +1753,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
 
     try {
-      const formData = new FormData();
-      formData.append('projectId', projectId.toString());
-      formData.append('filePath', uploadedFile.filePath);
-      formData.append('entryName', entryName);
-      
-      const response = await fetch(
-        `/api/cpg/parse/project-file`,
-        {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
-          },
-          body: formData
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error('获取CPG关系图失败');
-      }
-
-      const data = await response.json();
+      // Server 转发引擎（php→inspect.cpg）或 JVM 门面（java）；响应体与旧 /api/cpg/parse 同构
+      const data = (await get(
+        `/api/code-inspect/cpg?filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}${projectId ? `&projectId=${projectId}` : ''}`
+      )) as { success?: boolean; message?: string; cpgGraph?: unknown; nodeCount?: number; edgeCount?: number };
       setCpgGraph(data);
       setSelectedCpgFile(entryName);
     } catch (err) {
@@ -1755,9 +1780,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     setNeo4jCallGraphLoading(false);
   };
 
-  /** 按文件（Go）或类名（Java，服务端 BOOT-INF 归一）查询 Neo4j Method/CALLS 一跳；全部走后端参数化 by-file API */
+  /** 调用链路 Tab：跨文件读引擎扫描落库的 Neo4j Method/CALLS；PHP 未落图时 Server 降级为引擎按需单文件图 */
   const fetchMethodCallGraphNeo4j = async (entryName: string, options?: FetchQuietOptions) => {
-    if (!projectId) {
+    if (!projectId || !uploadedFile) {
       clearNeo4jCallPanel();
       return;
     }
@@ -1768,9 +1793,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     try {
       const language = isGoSourceFile(entryName) ? 'go' : isPhpSourceFile(entryName) ? 'php' : 'java';
       const data = (await get(
-        `/api/neo4j/call-graph/by-file?projectId=${projectId}&entryName=${encodeURIComponent(
-          entryName
-        )}&language=${language}`
+        `/api/code-inspect/call-graph?projectId=${projectId}&filename=${encodeURIComponent(
+          uploadedFile.filename
+        )}&entryName=${encodeURIComponent(entryName)}&language=${language}`
       )) as {
         status?: string;
         results?: any[];
@@ -2064,6 +2089,16 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                   }
                 >
                   查看 AI 调用日志
+                </Button>
+              )}
+              {(scanFailure || error) && lastTrackedTaskId != null && (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0, height: 'auto', marginTop: 8 }}
+                  onClick={() => setWorkerLogOpen(true)}
+                >
+                  查看 worker 日志与阶段时间线（任务 #{lastTrackedTaskId}）
                 </Button>
               )}
             </div>
@@ -2442,8 +2477,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                           trigger={['contextMenu']}
                           // 跳转定义：Java 走符号启发式；Go 需 Inspect 能力位 goToDefinition（Worker symbol.at 可达）
                           disabled={
-                            selectedFile &&
-                            isGoSourceFile(selectedFile) &&
+                            !selectedFile ||
                             resolveSupportedTabs(selectedFile, inspectCapabilities).goToDefinition === false
                           }
                           menu={{
@@ -2532,15 +2566,22 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                         <Text type="secondary">正在加载 AST 语法树...</Text>
                       )
                     ) : selectedFile &&
-                      isGoSourceFile(selectedFile) &&
                       !resolveSupportedTabs(selectedFile, inspectCapabilities).ast ? (
                       <Text type="secondary">
-                        {inspectCapabilities?.workerReachable === false
-                          ? 'Go AST 需要 go-analysis-worker（ast.dump）可用；当前 Worker 不可达。'
-                          : '当前项目未声明 AST 能力（Inspect SPI）。请确认语言为 Go 且已配置 GO_DEEP Worker。'}
+                        {isGoSourceFile(selectedFile)
+                          ? inspectCapabilities?.workerReachable === false
+                            ? 'Go AST 需要 go-analysis-worker（ast.dump）可用；当前 Worker 不可达。'
+                            : '当前项目未声明 AST 能力（Inspect SPI）。请确认语言为 Go 且已配置 GO_DEEP Worker。'
+                          : isPhpSourceFile(selectedFile)
+                            ? inspectCapabilities?.workerReachable === false
+                              ? 'PHP 结构树需要 php-analysis-worker（inspect.ast）可用；当前 Worker 不可达。'
+                              : '当前项目未声明 PHP AST 能力（Inspect SPI）。请确认 php-analysis-worker 已启用。'
+                            : isJsSourceFile(selectedFile) || isCsharpSourceFile(selectedFile)
+                              ? '当前语言未提供结构树检视（无 worker inspect 端点）。'
+                              : '当前文件未声明 AST 能力。'}
                       </Text>
                     ) : (
-                      <Text type="secondary">请从左侧选择一个 .go / .java / .class 文件</Text>
+                      <Text type="secondary">请从左侧选择一个 .php / .go / .java / .class 文件</Text>
                     )}
                   </>
                 )}
@@ -2571,6 +2612,9 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                       )
                     ) : selectedFile && isGoSourceFile(selectedFile) ? (
                       <Text type="secondary">Go 文件请使用「AST」页签（go/ast dump）</Text>
+                    ) : selectedFile &&
+                      (isJsSourceFile(selectedFile) || isCsharpSourceFile(selectedFile)) ? (
+                      <Text type="secondary">当前语言未提供语法树检视。</Text>
                     ) : (
                       <Text type="secondary">请从左侧选择一个文件</Text>
                     )}
@@ -2590,8 +2634,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                     }}
                   >
                     {!selectedCpgFile ? (
-                      selectedFile && isGoSourceFile(selectedFile) ? (
-                        <div
+                      selectedFile && isGoSourceFile(selectedFile) ? (                        <div
                           style={{
                             display: 'flex',
                             flexDirection: 'column',
@@ -2628,8 +2671,15 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                             />
                           </div>
                         </div>
+                      ) : selectedFile && isJavaSourceFile(selectedFile) ? (
+                        <Text type="secondary">
+                          归档内 .java 不支持属性图；请选择 .class，或上传单文件 .java。
+                        </Text>
+                      ) : selectedFile &&
+                        (isJsSourceFile(selectedFile) || isCsharpSourceFile(selectedFile)) ? (
+                        <Text type="secondary">当前语言未提供属性图检视。</Text>
                       ) : (
-                        <Text type="secondary">请从左侧选择一个 .class 文件</Text>
+                        <Text type="secondary">请从左侧选择一个 .php / .class 文件</Text>
                       )
                     ) : cpgGraph ? (
                       <>
@@ -2749,12 +2799,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                     }}
                   >
                     <Title level={5} style={{ marginTop: 0 }}>
-                      Neo4j 方法调用（:Method / :CALLS）
+                      方法调用链路（:Method / :CALLS）
                     </Title>
                     <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
                       {selectedFile && isGoSourceFile(selectedFile)
                         ? '选中 .go 后按文件路径查询；需已完成 GO_DEEP 扫描（Worker 正常执行，非降级）。'
-                        : '在左侧选中 JAR 中的 .class 或 .java 后按类名查询；需 URL 带 projectId。'}
+                        : '在左侧选中文件后查询：go / php 按文件路径，java（.class / .java）按类名；需 URL 带 projectId。'}
                     </Text>
                     {!projectId && (
                       <Alert
@@ -2816,6 +2866,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             </Card>
           </div>
         </div>
+        <WorkerLogDrawer
+          taskId={lastTrackedTaskId}
+          open={workerLogOpen && lastTrackedTaskId != null}
+          onClose={() => setWorkerLogOpen(false)}
+        />
     </div>
   );
 };

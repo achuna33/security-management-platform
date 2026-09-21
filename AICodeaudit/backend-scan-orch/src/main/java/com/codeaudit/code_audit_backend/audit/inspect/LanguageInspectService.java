@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.audit.inspect;
 
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
+import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerCapabilitiesResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
@@ -28,9 +29,15 @@ public class LanguageInspectService {
     public static final String CAP_SYMBOL_AT = "symbol.at";
     public static final String CAP_ANALYSIS_RUNS = "analysis.runs";
     public static final String CAP_CALLGRAPH_FILE_READ = "callgraph.file.read";
+    /** PHP 引擎 inspect.*（worker-v2）：结构树/语法树/属性图/调用链路同步检视。 */
+    public static final String CAP_INSPECT_AST = "inspect.ast";
+    public static final String CAP_INSPECT_SYNTAX_TREE = "inspect.syntax_tree";
+    public static final String CAP_INSPECT_CALL_GRAPH = "inspect.call_graph";
+    public static final String CAP_INSPECT_CPG = "inspect.cpg";
 
     private final ProjectConfigService projectConfigService;
     private final GoDeepWorkerClient goDeepWorkerClient;
+    private final PhpAnalysisWorkerClient phpAnalysisWorkerClient;
 
     public Map<String, Object> resolve(Long projectId, String languageHint) {
         String language = LanguageCodes.normalize(languageHint);
@@ -67,19 +74,24 @@ public class LanguageInspectService {
                 if (StringUtils.hasText(workerCaps.getLanguage())) {
                     workerLanguage = workerCaps.getLanguage();
                 }
-                if (workerCaps.getCapabilities() != null) {
-                    for (WorkerCapabilitiesResponse.Capability capability : workerCaps.getCapabilities()) {
-                        if (capability != null && StringUtils.hasText(capability.getId())) {
-                            capabilities.add(capability.getId());
-                        }
-                    }
-                }
+                mergeCapabilities(capabilities, workerCaps);
             }
             // Server 侧图读：Go 项目已支持 by-file（不依赖 Worker 可达）
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isPhp(language)) {
-            // PHP（M2 起）：调用图已按文件落 Neo4j（php-analysis-worker facts），
-            // 支持 by-file 图读；AST/跳转定义等 Worker 交互能力暂未开放
+            // PHP 引擎 inspect.*（worker-v2）：结构树/语法树/属性图同步检视 +
+            // 按需单文件调用图（Neo4j 图未命中时的兜底）；调用图 by-file 图读始终可用
+            WorkerCapabilitiesResponse workerCaps = phpAnalysisWorkerClient.capabilities();
+            if (workerCaps != null) {
+                workerReachable = true;
+                if (StringUtils.hasText(workerCaps.getEngine())) {
+                    workerEngine = workerCaps.getEngine();
+                }
+                if (StringUtils.hasText(workerCaps.getLanguage())) {
+                    workerLanguage = workerCaps.getLanguage();
+                }
+                mergeCapabilities(capabilities, workerCaps);
+            }
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isJavaScript(language)) {
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
@@ -92,12 +104,21 @@ public class LanguageInspectService {
             // 不宣称 ast.dump（Worker 能力）；前端用 jar-file-ast 的 Java 分支
         }
 
+        boolean php = LanguageCodes.isPhp(language);
         boolean ast = LanguageCodes.isGo(language)
                 ? (workerReachable && capabilities.contains(CAP_AST_DUMP))
+                : php
+                ? (workerReachable && capabilities.contains(CAP_INSPECT_AST))
                 : LanguageCodes.isJavaFamily(language);
         boolean callGraph = capabilities.contains(CAP_CALLGRAPH_FILE_READ);
-        boolean antlr = LanguageCodes.isJavaFamily(language);
-        boolean cpg = LanguageCodes.isJavaFamily(language);
+        // 语法树（前端字段名沿用 antlr）：Java 走 JVM 门面；PHP 走引擎 inspect.syntax_tree
+        boolean antlr = php
+                ? (workerReachable && capabilities.contains(CAP_INSPECT_SYNTAX_TREE))
+                : LanguageCodes.isJavaFamily(language);
+        // 属性图（CPG）：Java 走 JVM 门面；PHP 走引擎 inspect.cpg
+        boolean cpg = php
+                ? (workerReachable && capabilities.contains(CAP_INSPECT_CPG))
+                : LanguageCodes.isJavaFamily(language);
         // 跳转到定义：Java 走既有 javaSymbolNavigate；Go 需 Worker symbol.at + Server 图消歧
         boolean goToDefinition = LanguageCodes.isGo(language)
                 ? (workerReachable && capabilities.contains(CAP_SYMBOL_AT))
@@ -119,5 +140,16 @@ public class LanguageInspectService {
         body.put("capabilities", capabilityList);
         body.put("supportedTabs", supportedTabs);
         return body;
+    }
+
+    private static void mergeCapabilities(Set<String> sink, WorkerCapabilitiesResponse workerCaps) {
+        if (workerCaps.getCapabilities() == null) {
+            return;
+        }
+        for (WorkerCapabilitiesResponse.Capability capability : workerCaps.getCapabilities()) {
+            if (capability != null && StringUtils.hasText(capability.getId())) {
+                sink.add(capability.getId());
+            }
+        }
     }
 }

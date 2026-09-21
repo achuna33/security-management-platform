@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.inspect;
 
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
+import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerCapabilitiesResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
@@ -27,6 +28,9 @@ class LanguageInspectServiceTest {
 
     @Mock
     private GoDeepWorkerClient goDeepWorkerClient;
+
+    @Mock
+    private PhpAnalysisWorkerClient phpAnalysisWorkerClient;
 
     @InjectMocks
     private LanguageInspectService languageInspectService;
@@ -90,7 +94,7 @@ class LanguageInspectServiceTest {
 
     @Test
     void phpExposesCallGraphByFileOnly() {
-        // PHP（M2）：调用图按文件落 Neo4j → callGraph tab；AST/ANTLR/CPG/跳转定义不开放
+        // PHP worker 不可达：仅 Neo4j by-file 调用图；AST/语法树/CPG 需引擎 inspect.*
         Map<String, Object> body = languageInspectService.resolve(null, "php");
         assertFalse((Boolean) body.get("workerReachable"));
         @SuppressWarnings("unchecked")
@@ -105,6 +109,39 @@ class LanguageInspectServiceTest {
         List<String> caps = (List<String>) body.get("capabilities");
         assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
         assertEquals("php", body.get("language"));
+    }
+
+    @Test
+    void phpWithWorkerInspectCapsExposesAllFourTabs() {
+        // PHP 引擎 inspect.*（worker-v2）：结构树/语法树/属性图 + 调用链路全开
+        WorkerCapabilitiesResponse worker = new WorkerCapabilitiesResponse();
+        worker.setEngine("PHP_SAST");
+        worker.setLanguage("php");
+        WorkerCapabilitiesResponse.Capability ast = new WorkerCapabilitiesResponse.Capability();
+        ast.setId(LanguageInspectService.CAP_INSPECT_AST);
+        WorkerCapabilitiesResponse.Capability syntaxTree = new WorkerCapabilitiesResponse.Capability();
+        syntaxTree.setId(LanguageInspectService.CAP_INSPECT_SYNTAX_TREE);
+        WorkerCapabilitiesResponse.Capability callGraph = new WorkerCapabilitiesResponse.Capability();
+        callGraph.setId(LanguageInspectService.CAP_INSPECT_CALL_GRAPH);
+        WorkerCapabilitiesResponse.Capability cpg = new WorkerCapabilitiesResponse.Capability();
+        cpg.setId(LanguageInspectService.CAP_INSPECT_CPG);
+        worker.setCapabilities(java.util.Arrays.asList(ast, syntaxTree, callGraph, cpg));
+        when(phpAnalysisWorkerClient.capabilities()).thenReturn(worker);
+
+        Map<String, Object> body = languageInspectService.resolve(null, "php");
+        assertEquals(true, body.get("workerReachable"));
+        assertEquals("PHP_SAST", body.get("engine"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tabs = (Map<String, Object>) body.get("supportedTabs");
+        assertEquals(true, tabs.get("ast"));
+        assertEquals(true, tabs.get("antlr"));
+        assertEquals(true, tabs.get("cpg"));
+        assertEquals(true, tabs.get("callGraph"));
+        assertEquals(false, tabs.get("goToDefinition"));
+        @SuppressWarnings("unchecked")
+        List<String> caps = (List<String>) body.get("capabilities");
+        assertTrue(caps.contains(LanguageInspectService.CAP_INSPECT_AST));
+        assertTrue(caps.contains(LanguageInspectService.CAP_INSPECT_CPG));
     }
 
     @Test
@@ -123,5 +160,23 @@ class LanguageInspectServiceTest {
         List<String> caps = (List<String>) body.get("capabilities");
         assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
         assertEquals("csharp", body.get("language"));
+    }
+
+    @Test
+    void javascriptExposesCallGraphByFileOnly() {
+        Map<String, Object> body = languageInspectService.resolve(null, "javascript");
+        assertFalse((Boolean) body.get("workerReachable"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tabs = (Map<String, Object>) body.get("supportedTabs");
+        assertEquals(true, tabs.get("code"));
+        assertEquals(false, tabs.get("ast"));
+        assertEquals(false, tabs.get("antlr"));
+        assertEquals(false, tabs.get("cpg"));
+        assertEquals(true, tabs.get("callGraph"));
+        assertEquals(false, tabs.get("goToDefinition"));
+        @SuppressWarnings("unchecked")
+        List<String> caps = (List<String>) body.get("capabilities");
+        assertTrue(caps.contains(LanguageInspectService.CAP_CALLGRAPH_FILE_READ));
+        assertEquals("javascript", body.get("language"));
     }
 }
