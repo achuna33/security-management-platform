@@ -52,6 +52,30 @@ class PhpGraphSnapshotServiceTest {
     }
 
     @Test
+    void identicalSnapshotsInDifferentOrderHaveEmptyNormalizedDiff() throws Exception {
+        Neo4jService neo4j = mock(Neo4jService.class);
+        PhpGraphSnapshotRepository repository = mock(PhpGraphSnapshotRepository.class);
+        ObjectMapper mapper = new ObjectMapper();
+        String full = "{\"nodes\":["
+                + "{\"key\":\"Method:php:a.php#A::run\",\"name\":\"run\"},"
+                + "{\"key\":\"Method:php:b.php#B::sink\",\"name\":\"sink\"}],"
+                + "\"edges\":[{\"key\":\"CALLS:php:a.php#A::run->php:b.php#B::sink\",\"type\":\"CALLS\"}]}";
+        String shuffled = "{\"nodes\":["
+                + "{\"key\":\"Method:php:b.php#B::sink\",\"name\":\"sink\"},"
+                + "{\"key\":\"Method:php:a.php#A::run\",\"name\":\"run\"}],"
+                + "\"edges\":[{\"key\":\"CALLS:php:a.php#A::run->php:b.php#B::sink\",\"type\":\"CALLS\"}]}";
+        when(repository.findByProjectIdAndBuildId(7L, "full")).thenReturn(Optional.of(snapshot(1L, "full", full)));
+        when(repository.findByProjectIdAndBuildId(7L, "incr")).thenReturn(Optional.of(snapshot(2L, "incr", shuffled)));
+
+        PhpGraphSnapshotService service = new PhpGraphSnapshotService(neo4j, repository, mapper);
+        Map<String, Object> diff = service.diff(7L, "full", "incr");
+        Map<?, ?> summary = (Map<?, ?>) diff.get("summary");
+        assertEquals(0, summary.get("totalChanges"), "full vs incremental same graph must be empty after key normalize");
+        assertEquals(0, summary.get("nodesAdded"));
+        assertEquals(0, summary.get("edgesAdded"));
+    }
+
+    @Test
     void captureReadsAllPhpGraphLayersAndPersistsCanonicalSnapshot() throws Exception {
         Neo4jService neo4j = mock(Neo4jService.class);
         PhpGraphSnapshotRepository repository = mock(PhpGraphSnapshotRepository.class);

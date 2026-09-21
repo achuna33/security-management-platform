@@ -100,18 +100,6 @@
 - 残留：CQL-2 异步队列、CQL-3 并发闸门、CQL-4 配置 4xx 未做。
 - 下一步：独立 commit
 
-### TODO-035 [~] PHP M-R1 图等价与查询 SLA 脚本
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～034 混提）
-- 目标：入库 `php-neo4j-graph-equiv.sh` / `php-neo4j-query-perf.sh`；规范化 diff 单测绿。
-- 验收标准：
-  - [x] 相同图乱序 `totalChanges=0`（`PhpGraphSnapshotServiceTest`）
-  - [x] equiv 脚本默认可复现（JDK8 单测）；无 live 环境不假装压测
-  - [x] query-perf 四端点 p95 脚本入库，未配 URL 时 SKIP
-- 进度：脚本 + 单测已落地。JDK8 `PhpGraphSnapshotServiceTest` 通过。
-- 残留：10 万行写入 Neo4j 的 p95 数字、Laravel 抽查未做。
-- 下一步：独立 commit
-
 ### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -155,6 +143,10 @@
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-035 [x] PHP M-R1 图等价与查询 SLA 脚本
+- 完成内容：php-neo4j-graph-equiv / query-perf 脚本；乱序图 totalChanges=0 单测。
+- 验证：JDK8 PhpGraphSnapshotServiceTest。
 
 ### TODO-032 [x] C# 源码路径去掉双污点引擎
 - 完成内容：源码只跑 CompilationTaintEngine；行级仅 IL。

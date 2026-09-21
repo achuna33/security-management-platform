@@ -43,6 +43,10 @@ if [[ "$FULL" == "1" ]]; then
   echo "== PHP SAST GATE [extra] 独立评测集指标报告（INFO，不阻断）=="
   "$ROOT/scripts/ci/php-sast-eval-report.sh" \
     || echo "php-sast-eval-report 产出失败（不阻断门禁，详见 eval/php-sast/reports/）"
+
+  echo "== PHP SAST GATE [extra] M-R1 图等价（单元；live Neo4j 需环境变量）=="
+  "$ROOT/scripts/ci/php-neo4j-graph-equiv.sh" \
+    || fail "php-neo4j-graph-equiv 失败"
 fi
 
 echo "PHP_SAST_GATE=PASS"
