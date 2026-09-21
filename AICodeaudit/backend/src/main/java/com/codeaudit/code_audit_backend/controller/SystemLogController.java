@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.dto.SystemLogViewDTO;
+import com.codeaudit.code_audit_backend.service.ScanOrchLogClient;
 import com.codeaudit.code_audit_backend.service.SystemLogService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -41,6 +42,9 @@ public class SystemLogController {
         if (dto.getMessage() != null) {
             if ("不支持的日志类型".equals(dto.getMessage())) {
                 return ResponseEntity.badRequest().body(dto);
+            }
+            if (dto.getMessage().startsWith(ScanOrchLogClient.UNREACHABLE_PREFIX)) {
+                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(dto);
             }
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(dto);
         }

@@ -8,6 +8,8 @@ public class SystemLogViewDTO {
     private String content;
     private List<String> resolvedFiles;
     private String message;
+    /** platform | scan-orch */
+    private String source;
 
     public SystemLogViewDTO() {
         this.content = "";
@@ -49,5 +51,13 @@ public class SystemLogViewDTO {
 
     public void setMessage(String message) {
         this.message = message;
+    }
+
+    public String getSource() {
+        return source;
+    }
+
+    public void setSource(String source) {
+        this.source = source;
     }
 }
