@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Card, Typography, Table, Select, Button, Space, Tag, message, Modal, Spin, Input, Form, Popconfirm, Tooltip, Dropdown } from 'antd';
-import { FilterOutlined, SearchOutlined, ExclamationCircleOutlined, InfoCircleOutlined, PlusOutlined, DeleteOutlined, ReloadOutlined, FileProtectOutlined, MoreOutlined, CheckOutlined } from '@ant-design/icons';
+import { FilterOutlined, SearchOutlined, PlusOutlined, DeleteOutlined, ReloadOutlined, FileProtectOutlined, MoreOutlined, CheckOutlined } from '@ant-design/icons';
 import { del, get, post, put } from '../utils/api';
 import { getAiConclusionTagPropsFromRecord } from '../hooks/useHitDefectsAudit';
 import { usePageStyles } from '../hooks/usePageStyles';
@@ -9,6 +9,7 @@ import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
 import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -207,7 +208,7 @@ const Vulnerabilities: React.FC = () => {
   // 更新漏洞状态
   const updateVulnerabilityStatus = async (id: number, status: string) => {
     try {
-      const updatedVulnerability = await put(`/api/vulnerabilities/${id}/status`, { status });
+      const updatedVulnerability = await put<VulnerabilityDTO>(`/api/vulnerabilities/${id}/status`, { status });
       // 更新本地状态
       setVulnerabilities(prev =>
         prev.map(vuln =>
@@ -225,7 +226,7 @@ const Vulnerabilities: React.FC = () => {
   const viewSourceCode = async (sourceLink: string) => {
     setIsLoadingSourceCode(true);
     try {
-      const data = await get(`/api/files/source-code?sourceLink=${encodeURIComponent(sourceLink)}`);
+      const data = await get<{ sourceCode: string; fileName: string; lineNumber: number }>(`/api/files/source-code?sourceLink=${encodeURIComponent(sourceLink)}`);
       setSourceCode(data.sourceCode);
       setSourceCodeFileName(data.fileName);
       setSourceCodeLineNumber(data.lineNumber);
@@ -610,17 +611,12 @@ const Vulnerabilities: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
-        <div>
-          <Title level={2} style={{ ...ps.pageTitle, marginBottom: 4 }}>
-            扫描漏洞
-          </Title>
-          <Text type="secondary" style={{ fontSize: 13 }}>
-            SAST / SCA 扫描检出的原始漏洞记录；确认分诊后请前往「漏洞运营」台账跟踪修复闭环。
-          </Text>
-        </div>
-        <Space size="small">
+    <div className="workbench-page vulnerabilities-workbench">
+      <WorkbenchPageHeader
+        eyebrow="VULNERABILITY FINDINGS"
+        title="漏洞结果"
+        description="聚焦风险，定位源码，跟踪每一项漏洞的处理进展。"
+        actions={<Space size="small">
           <Button icon={<PlusOutlined />} onClick={() => setIsCreateModalVisible(true)}>
             添加漏洞
           </Button>
@@ -636,14 +632,15 @@ const Vulnerabilities: React.FC = () => {
               漏洞运营台账
             </Button>
           )}
-        </Space>
-      </div>
+        </Space>}
+      />
 
       {/* 漏洞统计（真实结果集即时统计） */}
-      <Card style={{ ...ps.card, marginBottom: 16 }} styles={{ body: { padding: '14px 24px' } }}>
+      <Card className="workbench-risk-overview" style={{ ...ps.card, marginBottom: 24 }} styles={{ body: { padding: '22px 24px' } }}>
+        <div className="workbench-risk-caption">当前筛选结果</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 16 }}>
           {[
-            { label: '总数', value: vulnerabilities.length, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
+            { label: '漏洞总数', value: vulnerabilities.length, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
             { label: '高危', value: vulnerabilities.filter(v => v.severity === 'high').length, color: tokens.color.risk.high.fg, filter: { severity: 'high' } as Partial<FilterState> },
             { label: '中危', value: vulnerabilities.filter(v => v.severity === 'medium').length, color: tokens.color.risk.medium.fg, filter: { severity: 'medium' } as Partial<FilterState> },
             { label: '低危', value: vulnerabilities.filter(v => v.severity === 'low').length, color: tokens.color.risk.low.fg, filter: { severity: 'low' } as Partial<FilterState> },
@@ -664,7 +661,7 @@ const Vulnerabilities: React.FC = () => {
               <Text style={{ display: 'block', fontSize: 12, color: tokens.color.text.secondary, marginBottom: 2 }}>
                 {item.label}
               </Text>
-              <span className="data-mono" style={{ fontSize: 22, fontWeight: 700, color: item.color, lineHeight: 1.2 }}>
+              <span className="data-mono" style={{ fontSize: 30, fontWeight: 600, color: item.color, lineHeight: 1.2 }}>
                 {item.value.toLocaleString()}
               </span>
             </button>
@@ -673,7 +670,7 @@ const Vulnerabilities: React.FC = () => {
       </Card>
 
       {/* 筛选条件卡片 */}
-      <Card style={{ ...ps.card, marginBottom: 16 }} styles={{ body: { padding: 16 } }}>
+      <Card className="workbench-findings-filters" style={{ ...ps.card, marginBottom: 20 }} styles={{ body: { padding: 20 } }}>
         <Space direction="vertical" size={10} style={{ width: '100%' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
             <Input
@@ -784,16 +781,16 @@ const Vulnerabilities: React.FC = () => {
       </Card>
 
       {/* 漏洞列表表格 */}
-      <Card style={{ ...ps.card, flex: 1, overflow: 'auto' }} styles={{ body: { padding: 16 } }}>
+      <Card className="workbench-table-card" style={{ ...ps.card, flex: 1, overflow: 'auto' }} styles={{ body: { padding: 20 } }}>
         {isLoading ? (
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 300 }}>
             <Spin tip="加载中" />
           </div>
         ) : vulnerabilities.length === 0 ? (
-          <div className="scope-grid" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: 300, gap: 8, borderRadius: 6 }}>
+          <div className="workbench-findings-empty" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', height: 300, gap: 8, borderRadius: 6 }}>
             <SearchOutlined style={{ fontSize: 26, color: tokens.color.text.tertiary }} />
             <Text type="secondary">暂无漏洞数据</Text>
-            <Text type="secondary" style={{ fontSize: 12 }}>调整筛选条件，或从「代码仓库」发起一次扫描</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>调整筛选条件，或在项目工作台上传代码后发起扫描</Text>
           </div>
         ) : (
           <Table
@@ -842,7 +839,7 @@ const Vulnerabilities: React.FC = () => {
                         <Title level={5} style={{ fontWeight: 600, marginBottom: '8px' }}>
                           AI审查结论
                         </Title>
-                        <Text type="info">{record.aiAuditConclusion}</Text>
+                        <Text style={{ color: tokens.color.status.info }}>{record.aiAuditConclusion}</Text>
                       </div>
                     )}
 

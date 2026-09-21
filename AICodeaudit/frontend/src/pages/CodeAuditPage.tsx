@@ -15,6 +15,8 @@ import {
   message,
 } from 'antd';
 import CodeBlock from '../components/CodeBlock';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import '../themes/scanWorkspace.css';
 import {
   FileOutlined,
   FolderOutlined,
@@ -1834,12 +1836,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
   };
 
   return (
-    <div style={{ padding: 24, maxWidth: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <Title level={2} style={{ margin: 0 }}>
-          代码审计
-        </Title>
-        <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+    <div className="workbench-page scan-workspace-page">
+      <WorkbenchPageHeader
+        eyebrow="CODE SCANNING"
+        title="代码上传扫描"
+        description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看漏洞结果。"
+        actions={<div className="scan-header-actions">
           <Segmented<ScanMode>
             value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
             onChange={handleScanModeChange}
@@ -1873,8 +1875,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
           >
             {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
           </Button>
-        </div>
-      </div>
+        </div>}
+      />
 
       {(scanFailure || error || successMessage) && (
         <Alert
@@ -1919,8 +1921,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       )}
 
       {isScanning && (
-        <div style={{ marginBottom: 24 }}>
-          <Text type="secondary" style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
+        <div className="scan-active-progress">
+          <Text strong style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
             {formatScanFlowCaption(scanStep, scanEngineKind)}
           </Text>
           <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
@@ -1941,15 +1943,18 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
       )}
 
       {!fileUuid && (
-        <Card style={{ marginBottom: 24 }}>
-          <Title level={5}>上传文件</Title>
+        <Card className="scan-upload-card" style={{ marginBottom: 24 }}>
+          <div className="scan-section-heading"><span className="scan-step-number">01</span><div><h2>上传项目代码</h2><p>支持 JAR、WAR 制品，上传成功后才能开始审计。</p></div></div>
+          <div className="scan-file-picker">
+            <label htmlFor="scan-source-file">选择要审计的代码文件</label>
           <input
+            id="scan-source-file"
             type="file"
             accept=".jar"
             onChange={(e) => setFile(e.target.files && e.target.files.length > 0 ? e.target.files[0] : null)}
-            style={{ marginBottom: 16, width: '100%' }}
           />
-          <div style={{ display: 'flex', gap: 16 }}>
+          </div>
+          <div className="scan-upload-actions">
             <Button
               type="primary"
               onClick={handleUpload}
@@ -1979,11 +1984,10 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
         </Card>
       )}
 
-        <div style={{ display: 'flex', gap: 24, height: 'calc(100vh - 300px)', overflow: 'hidden' }}>
+        <div className="scan-source-heading"><h2>源码工作区</h2><Text type="secondary">浏览文件、分析结果与方法调用关系</Text></div>
+        <div className="scan-source-workspace">
           {/* 左侧：目录结构 */}
-          <div style={{
-            flex: 1,
-            minWidth: '300px',
+          <div className="scan-source-tree" style={{
             height: '100%',
             display: 'flex',
             flexDirection: 'column',
@@ -2141,7 +2145,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled }) => {
             </div>
           </div>
 
-          <div style={{ flex: 2, minWidth: 400, display: 'flex', flexDirection: 'column', height: '100%' }}>
+          <div className="scan-source-editor">
             <Card
               style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}
               styles={{

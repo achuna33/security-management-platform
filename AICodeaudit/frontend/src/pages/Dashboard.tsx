@@ -32,8 +32,9 @@ import {
 } from 'recharts';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 
 interface DashboardStats {
   totalProjects: number;
@@ -149,20 +150,20 @@ const Dashboard: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-        <Title level={2} style={{ ...ps.pageTitle, marginBottom: 0 }}>
-          仪表盘
-        </Title>
-        <Space size="small">
+    <div className="workbench-page dashboard-workbench">
+      <WorkbenchPageHeader
+        eyebrow="SECURITY OVERVIEW"
+        title="安全审计总览"
+        description="查看项目、扫描任务与漏洞风险的实时概况。"
+        actions={<Space size="small">
           <Button icon={<ReloadOutlined />} onClick={loadStats} loading={loading}>
             刷新
           </Button>
           <Button type="primary" icon={<WarningOutlined />} onClick={() => navigate('/vulnerabilities?severity=high')}>
             查看高危漏洞
           </Button>
-        </Space>
-      </div>
+        </Space>}
+      />
 
       {error && (
         <Alert

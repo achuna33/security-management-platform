@@ -1,8 +1,8 @@
 import type { SkinDefinition } from '../types';
 
 /**
- * 经典浅色 —— 「钢青工作台」
- * 低饱和钢青主色 + 冷灰白底 + 降饱和信号色，精密仪器气质；
+ * 经典浅色 —— 审计工作台
+ * 蓝色操作强调 + 中性灰白层次 + 清晰状态色；
  * 品牌/按钮/选中态全部纯色，不使用渐变。
  */
 export const defaultLightSkin: SkinDefinition = {
@@ -13,26 +13,26 @@ export const defaultLightSkin: SkinDefinition = {
   tokens: {
     mode: 'light',
     color: {
-      primary: '#15507E',
-      primaryHover: '#1B6398',
-      secondary: '#446A8A',
+      primary: '#2563EB',
+      primaryHover: '#1D4ED8',
+      secondary: '#64748B',
       bg: {
-        page: '#F4F6F8',
+        page: '#F7F8FA',
         surface: '#FFFFFF',
         elevated: '#FFFFFF',
         overlay: 'rgba(15, 23, 32, 0.45)',
-        muted: '#F7F9FB',
+        muted: '#F8FAFC',
       },
       text: {
-        primary: '#1D2530',
-        secondary: '#556074',
-        tertiary: '#8B94A5',
+        primary: '#172033',
+        secondary: '#647084',
+        tertiary: '#7C8798',
         inverse: '#FFFFFF',
       },
       border: {
-        default: '#E4E9EF',
-        subtle: '#EDF1F5',
-        divider: '#E4E9EF',
+        default: '#E5E9F0',
+        subtle: '#EDF0F4',
+        divider: '#E5E9F0',
       },
       status: {
         error: '#C2413B',
@@ -50,17 +50,17 @@ export const defaultLightSkin: SkinDefinition = {
         success: '#37976A',
       },
       interactive: {
-        selectedBg: '#EAF1F7',
-        selectedBorder: '#C5D9E8',
-        hoverBg: '#F2F6F9',
+        selectedBg: '#EDF3FF',
+        selectedBorder: '#D7E4FF',
+        hoverBg: '#F5F8FF',
       },
     },
     effect: {
       glassBlur: 'blur(8px)',
       shadowSm: '0 1px 2px rgba(16, 24, 40, 0.05)',
       shadowMd: '0 4px 12px rgba(16, 24, 40, 0.08)',
-      gradientPrimary: '#15507E',
-      gradientBg: '#F4F6F8',
+      gradientPrimary: '#2563EB',
+      gradientBg: '#F7F8FA',
       gradientAccent: 'none',
     },
     code: {
@@ -68,21 +68,21 @@ export const defaultLightSkin: SkinDefinition = {
       bg: '#FAFBFC',
       lineHighlight: {
         primary: { bg: 'rgba(255, 200, 0, 0.22)', border: '#D9930D', inset: '#D9930D' },
-        secondary: { bg: 'rgba(21, 80, 126, 0.12)', border: '#15507E', inset: '#15507E' },
+        secondary: { bg: 'rgba(37, 99, 235, 0.12)', border: '#2563EB', inset: '#2563EB' },
       },
     },
     graph: {
       nodeBg: '#FFFFFF',
-      edgeColor: '#15507E',
-      bg: '#F4F6F8',
-      border: '#E4E9EF',
-      panelBg: '#F7F9FB',
+      edgeColor: '#2563EB',
+      bg: '#F7F8FA',
+      border: '#E5E9F0',
+      panelBg: '#F8FAFC',
       gridColor: '#E9EEF3',
     },
     radius: {
-      sm: 6,
-      md: 8,
-      lg: 10,
+      sm: 8,
+      md: 10,
+      lg: 14,
     },
   },
 };

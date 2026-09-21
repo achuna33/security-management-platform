@@ -11,7 +11,13 @@
 
 ## 进行中
 
-（无）
+### TODO-029 [~] security-agent-verify-harness 前端工作台视觉重构
+- 负责人：本轮开发
+- 分支：`audit-ux-terminology-remediation`
+- 目标：沿用 `cnvd挖掘机` 的工作台视觉语言，统一登录、导航、项目、扫描、漏洞、设置和仪表盘页面；保留现有路由、扫描引擎和业务接口。
+- 验收标准：工作台布局在桌面和移动宽度下可用；页面继续使用原有 API 与权限；前端构建通过；不引入 CNVD 专属业务功能。
+- 当前进展：已完成主题、侧栏、顶栏、页头、项目/扫描/漏洞/设置/登录页面视觉迁移。
+- 下一步：完成构建与变更范围检查后提交并推送。
 
 ## 待办
 
@@ -95,3 +101,4 @@
 | 2026-09-17 | 待提交 | TODO-023 | Java 框架模型首包 + 合成 CALLS 属性 + capabilities 跟随健康检查 | PackService + InternalFast 测例通过 | 下一刀 TODO-025 或 TODO-026 |
 | 2026-09-17 | 待提交 | TODO-026 | JAVA_DEEP fieldSensitive 对齐 + 任务列表降级条 | JavaDeepStaticAnalysisEngineTest 4 通过 | — |
 | 2026-09-17 | 待提交 | TODO-025 | INTERNAL_FAST 分账 8 样例 P/R 门禁 | InternalFastBenchmarkGateTest 通过 | 方案 S1–S7 均已有交付 |
+| 2026-09-21 | 待提交 | TODO-029 | CNVD 工作台视觉迁移：主题、导航、登录、项目、扫描、漏洞、设置和仪表盘布局 | `npm run build`、`git diff --check`、3 个 Node 行为测试通过；全量 lint 保留基线错误 | 提交并推送 `audit-ux-terminology-remediation` |

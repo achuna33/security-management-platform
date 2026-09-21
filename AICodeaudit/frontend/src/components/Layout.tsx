@@ -17,7 +17,6 @@ import {
   CodeOutlined,
   SettingOutlined,
   LogoutOutlined,
-  BellOutlined,
   MenuOutlined,
   UserOutlined,
   DatabaseOutlined,
@@ -30,6 +29,9 @@ import {
   ApiOutlined,
   BlockOutlined,
   FileProtectOutlined,
+  EnvironmentOutlined,
+  RightOutlined,
+  DownOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import type { PanelMessage } from './AIThinkingPanel.types';
@@ -48,7 +50,6 @@ import {
 } from '../config/appMenuConfig';
 import DocsIcon from './DocsIcon';
 import SkinSwitcher from './SkinSwitcher';
-import TechBackground from './TechBackground';
 import { AiPanelContext, type AiPanelStreamParams } from '../contexts/AiPanelContext';
 import { useUiBranding } from '../contexts/UiBrandingContext';
 import { VulnIntelSyncProvider } from '../contexts/VulnIntelSyncContext';
@@ -72,6 +73,7 @@ const MENU_ICON_MAP: Record<AppMenuIconKey, React.ReactNode> = {
   MonitorOutlined: <MonitorOutlined />,
   ApiOutlined: <ApiOutlined />,
   FileProtectOutlined: <FileProtectOutlined />,
+  EnvironmentOutlined: <EnvironmentOutlined />,
 };
 
 type SidebarMenuItem = {
@@ -490,13 +492,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   return (
     <VulnIntelSyncProvider>
       <AiPanelContext.Provider value={aiPanelContextValue}>
-      <TechBackground />
       <AntLayout className="audit-app-shell" style={{ minHeight: '100vh', background: 'transparent' }}>
 
         {/* ── 移动端菜单触发按钮 ── */}
         {isMobile && (
           <Button
             type="text"
+            aria-label="打开导航菜单"
             icon={<MenuOutlined />}
             onClick={() => setMobileDrawerVisible(true)}
             style={{ position: 'fixed', top: 10, left: 10, zIndex: 1000, color: tokens.color.text.primary, fontSize: '20px' }}
@@ -544,7 +546,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             collapsible
             collapsed={collapsed}
             onCollapse={setCollapsed}
-            width={240}
+            width={232}
             className="audit-sidebar"
             style={{
               display: 'flex',
@@ -553,17 +555,16 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
               borderRight: `1px solid ${tokens.color.border.subtle}`,
             }}
           >
-            <div className="audit-sidebar__header">
-              {collapsed ? (
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <Avatar src={systemIconUrl} size={30} />
-                </div>
-              ) : (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Avatar src={systemIconUrl} size={30} />
-                  <Text strong style={{ color: tokens.color.text.primary, fontSize: 14 }}>{systemTitle}</Text>
-                </div>
-              )}
+            <div className="audit-sidebar__header" style={collapsed ? { justifyContent: 'center', padding: 0 } : undefined}>
+              <div className="workbench-brand">
+                <Avatar src={systemIconUrl} shape="square" size={38} />
+                {!collapsed && (
+                  <div>
+                    <span className="workbench-brand__name">{systemTitle}</span>
+                    <span className="workbench-brand__caption">SECURITY WORKSPACE</span>
+                  </div>
+                )}
+              </div>
             </div>
             <Menu
             theme={menuTheme}
@@ -576,7 +577,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             onClick={handleMenuClick}
             inlineCollapsed={collapsed}
           />
-            <button type="button" className="audit-sidebar__logout" onClick={handleLogout}>
+            {!collapsed && (
+              <div className="workbench-sidebar-note">
+                <strong><FileProtectOutlined /> 让审计过程可追溯</strong>
+                <p>集中查看代码、漏洞和扫描执行进度。</p>
+              </div>
+            )}
+            <button aria-label="退出登录" type="button" className="audit-sidebar__logout" onClick={handleLogout}>
               <LogoutOutlined />
               {!collapsed && <span>退出登录</span>}
             </button>
@@ -586,15 +593,15 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         <AntLayout style={{ background: 'transparent' }}>
           {/* ── 顶部导航 ── */}
           <Header className="audit-header">
-            {/* 品牌由侧栏承载；移动端侧栏隐藏时在顶栏显示 */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-              {isMobile && (
-                <>
-                  <Avatar src={systemIconUrl} size={28} />
-                  <Text strong style={{ color: tokens.color.text.primary, fontSize: 14 }}>
-                    {systemTitle}
-                  </Text>
-                </>
+              {isMobile ? (
+                <Text strong style={{ fontSize: 13 }}>{systemTitle}</Text>
+              ) : (
+                <div className="workbench-breadcrumb">
+                  <span>安全审计</span>
+                  <RightOutlined style={{ fontSize: 9 }} />
+                  <strong>{APP_MENU_CONFIG.find((item) => item.menuKey === menuSelectedKey)?.label || '工作台'}</strong>
+                </div>
               )}
             </div>
             <Space size="middle" style={{ color: tokens.color.text.primary }}>
@@ -615,12 +622,11 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 >
                   <DocsIcon size={16} />
                   {!isMobile && (
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Docs</span>
+                    <span style={{ fontSize: 12, fontWeight: 500 }}>使用文档</span>
                   )}
                 </Button>
               </Tooltip>
               <SkinSwitcher />
-              <Button type="text" icon={<BellOutlined />} style={{ color: tokens.color.text.secondary, fontSize: '18px' }} />
               <Dropdown
                 trigger={['click']}
                 menu={{
@@ -646,12 +652,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                   },
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-                  <Avatar style={{ background: tokens.color.primary }}>
+                <button type="button" className="workbench-account" aria-label="账户菜单">
+                  <Avatar size={30} style={{ background: tokens.color.interactive.selectedBg, color: tokens.color.primary }}>
                     <UserOutlined />
                   </Avatar>
-                  <Text style={{ color: tokens.color.text.primary }}>{getStoredUser().username || '用户'}</Text>
-                </div>
+                  <span className="workbench-account__name">{getStoredUser().username || '用户'}</span>
+                  <DownOutlined style={{ fontSize: 9 }} />
+                </button>
               </Dropdown>
             </Space>
           </Header>

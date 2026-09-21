@@ -56,9 +56,10 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
 const { useMessage } = message;
-const { Title, Text, Paragraph } = Typography;
+const { Text, Paragraph } = Typography;
 
 type CredentialKind = 'PASSWORD' | 'KEY';
 
@@ -594,14 +595,24 @@ const Settings: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: 0 }}>
+    <div className="workbench-page settings-workbench">
       {messageHolder}
-      <Title level={2} style={{ fontWeight: 700, marginBottom: '24px' }}>
-        系统设置
-      </Title>
+      <WorkbenchPageHeader eyebrow="WORKSPACE SETTINGS" title="扫描设置" description="管理扫描引擎、模型连接与工作台偏好。" />
 
-      <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '16px', alignItems: 'flex-start' }}>
-        <Card style={{ width: 224, flexShrink: 0 }} styles={{ body: { padding: '8px 0' } }}>
+      <div className="workbench-settings-mobile-nav">
+        <Select
+          aria-label="选择设置分类"
+          value={activeTab}
+          style={{ width: '100%' }}
+          options={SETTINGS_NAV_GROUPS.map((group) => ({ label: group.label, options: group.children.map((item) => ({ value: item.key, label: item.label })) }))}
+          onChange={(nextTab: SettingsTabKey) => {
+            setActiveTab(nextTab);
+            setSearchParams(nextTab === DEFAULT_SETTINGS_TAB ? {} : { tab: nextTab }, { replace: true });
+          }}
+        />
+      </div>
+      <div className="workbench-settings-layout">
+        <Card className="workbench-settings-nav" styles={{ body: { padding: '8px 0' } }}>
           <Menu
             mode="inline"
             selectedKeys={[activeTab]}
@@ -615,7 +626,7 @@ const Settings: React.FC = () => {
             items={SETTINGS_NAV_MENU_ITEMS}
           />
         </Card>
-        <div style={{ flex: 1, minWidth: 480 }}>
+        <div className="workbench-settings-content">
           {([
             {
               key: 'neo4j',
