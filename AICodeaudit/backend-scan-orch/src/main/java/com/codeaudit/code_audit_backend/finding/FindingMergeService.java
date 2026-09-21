@@ -7,6 +7,7 @@ import com.codeaudit.code_audit_backend.model.ProjectFinding;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.integration.vulnops.VulnOpsFindingSyncStatus;
+import com.codeaudit.code_audit_backend.vulnintel.ThinkPhpFrameworkCveIntel;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.Locale;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -90,7 +92,13 @@ public class FindingMergeService {
         }
 
         List<ComponentVulnerability> scaRows = componentVulnerabilityRepository.findByAuditTaskId(auditTaskId);
+        boolean signaturePresent = ThinkPhpFrameworkCveIntel.hasSignature(sastRows);
+        annotateSignatureWithCve(sastRows, scaRows);
         for (ComponentVulnerability row : scaRows) {
+            if (signaturePresent && ThinkPhpFrameworkCveIntel.matchesComponentVuln(row)) {
+                annotateCorrelatedScaRow(row);
+                continue;
+            }
             String fp = fingerprintService.scaFingerprint(projectId, row);
             String title = FindingScaTitleHelper.buildTitle(row);
             ProjectFinding existing = projectFindingRepository
@@ -181,7 +189,13 @@ public class FindingMergeService {
         }
 
         List<ComponentVulnerability> scaRows = componentVulnerabilityRepository.findByAuditTaskId(latestTaskId);
+        boolean signaturePresent = ThinkPhpFrameworkCveIntel.hasSignature(sastRows);
+        annotateSignatureWithCve(sastRows, scaRows);
         for (ComponentVulnerability row : scaRows) {
+            if (signaturePresent && ThinkPhpFrameworkCveIntel.matchesComponentVuln(row)) {
+                annotateCorrelatedScaRow(row);
+                continue;
+            }
             String fp = fingerprintService.scaFingerprint(projectId, row);
             String title = FindingScaTitleHelper.buildTitle(row);
             ProjectFinding existing = projectFindingRepository
@@ -504,6 +518,44 @@ public class FindingMergeService {
             return completeness.isScaComplete();
         }
         return false;
+    }
+
+    private void annotateSignatureWithCve(List<Vulnerability> sastRows, List<ComponentVulnerability> scaRows) {
+        if (!ThinkPhpFrameworkCveIntel.hasSignature(sastRows)) {
+            return;
+        }
+        boolean scaCve = false;
+        for (ComponentVulnerability row : scaRows) {
+            if (ThinkPhpFrameworkCveIntel.matchesComponentVuln(row)) {
+                scaCve = true;
+                break;
+            }
+        }
+        if (!scaCve) {
+            return;
+        }
+        String marker = "关联 " + ThinkPhpFrameworkCveIntel.CVE_ID;
+        for (Vulnerability row : sastRows) {
+            if (row == null || !ThinkPhpFrameworkCveIntel.isSignatureSlink(row.getSlink())) {
+                continue;
+            }
+            String desc = row.getDescription() == null ? "" : row.getDescription();
+            if (desc.toUpperCase(Locale.ROOT).contains(ThinkPhpFrameworkCveIntel.CVE_ID)) {
+                continue;
+            }
+            row.setDescription(desc.isEmpty() ? marker + "。" : desc + " " + marker + "。");
+            vulnerabilityRepository.save(row);
+        }
+    }
+
+    private void annotateCorrelatedScaRow(ComponentVulnerability row) {
+        String summary = row.getSummary() == null ? "" : row.getSummary();
+        if (!summary.contains(ThinkPhpFrameworkCveIntel.CORRELATED_NOTE)) {
+            row.setSummary(summary.isEmpty()
+                    ? ThinkPhpFrameworkCveIntel.CORRELATED_NOTE
+                    : summary + " " + ThinkPhpFrameworkCveIntel.CORRELATED_NOTE);
+        }
+        componentVulnerabilityRepository.save(row);
     }
 
     private static class MergeOutcome {

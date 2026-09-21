@@ -7,6 +7,7 @@ namespace AICodeaudit\PhpAnalysisWorker;
 use AICodeaudit\PhpAnalysisWorker\Artifact\ZipArtifactExtractor;
 use AICodeaudit\PhpAnalysisWorker\Ast\AstFactExtractor;
 use AICodeaudit\PhpAnalysisWorker\Framework\ProjectDetector;
+use AICodeaudit\PhpAnalysisWorker\Framework\ThinkPhpCveDetector;
 use AICodeaudit\PhpAnalysisWorker\Pattern\PatternDetector;
 use AICodeaudit\PhpAnalysisWorker\Scan\PathScanner;
 use AICodeaudit\PhpAnalysisWorker\Schema\FactsDocument;
@@ -95,6 +96,11 @@ final class AnalysisPipeline
             throw new \InvalidArgumentException("project path does not exist or is not a directory: {$projectPath}");
         }
         $projectPath = $real;
+
+        $hint = strtolower(trim($frameworkHint));
+        if ($hint === '' || $hint === 'auto' || $hint === 'thinkphp') {
+            $projectPath = ProjectDetector::resolveThinkPhpRoot($projectPath);
+        }
 
         $scanner = new PathScanner();
         $files = $scanner->collectPhpFiles($projectPath);
@@ -313,12 +319,20 @@ final class AnalysisPipeline
             $facts->addFinding($finding);
         }
 
-        // P2 Config Rule（§7.3：php-debug-enabled）——.env APP_DEBUG 检测
+        // P2 Config Rule（§7.3：php-debug-enabled）——.env APP_DEBUG 与 ThinkPHP app_debug
         //（增量瘦身时此两类 Config/Template 发现需保留输出——在产出点登记）
         $configTemplateFindings = [];
         foreach ($patternDetector->detectEnvDebug($projectPath) as $finding) {
             $facts->addFinding($finding);
             $configTemplateFindings[] = $finding;
+        }
+
+        $framework = strtoupper((string) ($projectInfo['framework'] ?? 'NONE'));
+        if ($framework === 'THINKPHP' && self::frameworkCveEnabled()) {
+            $resolvedRoot = (string) ($projectInfo['root'] ?? $projectPath);
+            foreach ((new ThinkPhpCveDetector())->detect($resolvedRoot) as $finding) {
+                $facts->addFinding($finding);
+            }
         }
 
         // M-P2 模板原样输出（Blade {!! !!} / Twig |raw，§6.6）——文本检测极廉价，保持全量
@@ -465,6 +479,15 @@ final class AnalysisPipeline
     private static function rowsAdded(array $before, array $after): array
     {
         return count($after) > count($before) ? array_slice($after, count($before)) : [];
+    }
+
+    public static function frameworkCveEnabled(): bool
+    {
+        $raw = getenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED');
+        if ($raw === false || $raw === '') {
+            return false;
+        }
+        return in_array(strtolower(trim((string) $raw)), ['1', 'true', 'yes', 'on'], true);
     }
 
     private static function buildParser(): \PhpParser\Parser

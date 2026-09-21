@@ -13,6 +13,7 @@
     "php-xxe": {"fixture": "vanilla/xxe", "file": "simplexml.php", "expectVerdict": "PROVEN"},
     "php-weak-crypto": {"fixture": "vanilla/pattern", "file": "weak-crypto.php", "expectVerdict": "CANDIDATE"},
     "php-hardcoded-secret": {"fixture": "vanilla/pattern", "file": "hardcoded-secret.php", "expectVerdict": "CANDIDATE"},
-    "php-debug-enabled": {"fixture": "vanilla/config/debug-on", "file": ".env", "expectVerdict": "CANDIDATE"}
+    "php-debug-enabled": {"fixture": "vanilla/config/debug-on", "file": ".env", "expectVerdict": "CANDIDATE"},
+    "php-thinkphp-invokefunction-rce": {"fixture": "thinkphp-cve-2018-20062/vulnerable", "file": "thinkphp/library/think/App.php", "expectVerdict": "PROVEN"}
   }
 }

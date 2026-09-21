@@ -12,15 +12,16 @@ final class ProjectDetector
      */
     public function detect(string $projectPath, array $phpFiles, string $requestedFramework = 'auto'): array
     {
+        $resolvedRoot = self::resolveThinkPhpRoot($projectPath);
         $signals = [];
-        $composer = $this->readComposer($projectPath);
+        $composer = $this->readComposer($resolvedRoot);
         if ($composer !== null) {
             $signals[] = 'composer.json';
         }
 
         $framework = strtolower(trim($requestedFramework));
         if ($framework === '' || $framework === 'auto') {
-            $framework = $this->detectFramework($projectPath, $composer, $signals);
+            $framework = $this->detectFramework($resolvedRoot, $composer, $signals);
         }
 
         return [
@@ -32,13 +33,64 @@ final class ProjectDetector
                 'psr4' => $this->extractPsr4($composer),
             ],
             'signals' => $signals,
+            'root' => $resolvedRoot,
         ];
     }
 
     /**
-     * @return array<string, mixed>|null
+     * 一层嵌套 ThinkPHP 根。外层已是 TP 根则原样返回；否则看直接子目录。
      */
-    private function readComposer(string $projectPath): ?array
+    public static function resolveThinkPhpRoot(string $projectPath): string
+    {
+        $real = realpath($projectPath);
+        if ($real === false || !is_dir($real)) {
+            return $projectPath;
+        }
+        if (self::looksLikeThinkPhpRoot($real)) {
+            return $real;
+        }
+        $hits = [];
+        $entries = @scandir($real);
+        if (!is_array($entries)) {
+            return $real;
+        }
+        foreach ($entries as $name) {
+            if ($name === '.' || $name === '..' || str_starts_with($name, '.')) {
+                continue;
+            }
+            $child = $real . DIRECTORY_SEPARATOR . $name;
+            if (!is_dir($child)) {
+                continue;
+            }
+            if (self::isNestedThinkPhpRoot($child)) {
+                $hits[] = $child;
+            }
+        }
+        sort($hits);
+        return $hits[0] ?? $real;
+    }
+
+    public static function looksLikeThinkPhpRoot(string $dir): bool
+    {
+        $composer = self::readComposerFile($dir);
+        $requiresText = self::composerRequireText($composer);
+        return is_file($dir . '/think')
+            || is_dir($dir . '/application')
+            || str_contains($requiresText, 'topthink/framework')
+            || str_contains($requiresText, 'topthink/think');
+    }
+
+    public static function isNestedThinkPhpRoot(string $dir): bool
+    {
+        $hasAppOrThink = is_file($dir . '/think') || is_dir($dir . '/application');
+        $composer = self::readComposerFile($dir);
+        $hasCore = is_dir($dir . '/thinkphp')
+            || str_contains(self::composerRequireText($composer), 'topthink/framework');
+        return $hasAppOrThink && $hasCore;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function readComposerFile(string $projectPath): ?array
     {
         $path = $projectPath . DIRECTORY_SEPARATOR . 'composer.json';
         if (!is_file($path)) {
@@ -50,6 +102,28 @@ final class ProjectDetector
         }
         $json = json_decode($raw, true);
         return is_array($json) ? $json : null;
+    }
+
+    /** @param array<string, mixed>|null $composer */
+    private static function composerRequireText(?array $composer): string
+    {
+        $requires = [];
+        if ($composer !== null) {
+            foreach (['require', 'require-dev'] as $section) {
+                if (isset($composer[$section]) && is_array($composer[$section])) {
+                    $requires = array_merge($requires, array_keys($composer[$section]));
+                }
+            }
+        }
+        return strtolower(implode("\n", $requires));
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function readComposer(string $projectPath): ?array
+    {
+        return self::readComposerFile($projectPath);
     }
 
     /**

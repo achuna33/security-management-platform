@@ -32,6 +32,13 @@ public class PhpWorkerProperties {
     /** M-P3③：worker-v2 facts 分片输出协商（大项目按文件组分片，客户端逐片合并）。 */
     private boolean factsSharding = true;
 
+    /**
+     * ThinkPHP 调度器 gadget 签名（CVE-2018-20062 形态）。
+     * 属性类字段默认 false；application 出厂 {@code true}。须写入 PHP 子进程 env
+     * {@code ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED}。
+     */
+    private boolean frameworkCveEnabled = false;
+
     /** worker-v2 base URL，如 http://php-analysis-worker:18087。 */
     private String httpBaseUrl = "";
 

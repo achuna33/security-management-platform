@@ -63,6 +63,7 @@ class PhpSastRuleConfigMigrationTest {
         expected.put("php-weak-crypto", "INSECURE_ENCRYPTION");
         expected.put("php-hardcoded-secret", "HARDCODED_CREDENTIALS");
         expected.put("php-debug-enabled", "DEBUG_ENABLED");
+        expected.put("php-thinkphp-invokefunction-rce", "FRAMEWORK_RCE");
         for (String[] rule : PhpSastRuleConfigMigration.PHP_RULES) {
             String want = expected.get(rule[0]);
             assertTrue(want != null, "缺少映射断言的规则: " + rule[0]);

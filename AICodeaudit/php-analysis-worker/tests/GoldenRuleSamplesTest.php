@@ -9,7 +9,7 @@ use AICodeaudit\PhpAnalysisWorker\Rule\RulePack;
 use PHPUnit\Framework\TestCase;
 
 /**
- * 黄金样例（三期 M-Q0）：13 条内置规则每条必须有正例命中——
+ * 黄金样例（三期 M-Q0）：14 条内置规则每条必须有正例命中——
  * 规则包导入强校验与 eval-runner --rule 共用同一清单（tests/golden-rules.json）。
  */
 final class GoldenRuleSamplesTest extends TestCase
@@ -28,6 +28,7 @@ final class GoldenRuleSamplesTest extends TestCase
             'php-file-inclusion', 'php-unserialize-tainted', 'php-xss-raw-output',
             'php-path-traversal-read', 'php-path-traversal-write', 'php-ssrf', 'php-xxe',
             'php-weak-crypto', 'php-hardcoded-secret', 'php-debug-enabled',
+            'php-thinkphp-invokefunction-rce',
         ];
         self::assertSame([], array_values(array_diff($builtin, array_keys($rules))), '内置规则必须 100% 有黄金样例');
 
@@ -91,8 +92,18 @@ final class GoldenRuleSamplesTest extends TestCase
     private static function findingsOf(string $fixture, string $file, string $ruleCode): array
     {
         if (!isset(self::$factsCache[$fixture])) {
-            self::$factsCache[$fixture] = (new AnalysisPipeline())
-                ->run(__DIR__ . '/fixtures/' . $fixture, 'auto');
+            $prev = getenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED');
+            putenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED=true');
+            try {
+                self::$factsCache[$fixture] = (new AnalysisPipeline())
+                    ->run(__DIR__ . '/fixtures/' . $fixture, 'auto');
+            } finally {
+                if ($prev === false) {
+                    putenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED');
+                } else {
+                    putenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED=' . $prev);
+                }
+            }
         }
         return array_values(array_filter(self::$factsCache[$fixture]['findings'] ?? [], static fn(array $f): bool =>
             ($f['ruleCode'] ?? '') === $ruleCode && ($f['file'] ?? '') === $file));

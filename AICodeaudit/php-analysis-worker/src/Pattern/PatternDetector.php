@@ -6,8 +6,10 @@ namespace AICodeaudit\PhpAnalysisWorker\Pattern;
 
 use PhpParser\Node;
 use AICodeaudit\PhpAnalysisWorker\Ast\CallArgs;
+use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
+use PhpParser\ParserFactory;
 use PhpParser\PrettyPrinter\Standard;
 
 /**
@@ -102,37 +104,161 @@ final class PatternDetector
     }
 
     /**
-     * P2 Config Rule（§7.3 php-debug-enabled）：.env 开启 APP_DEBUG（Laravel/ThinkPHP 通用）。
-     * 只检项目根 `.env` 主文件（.env.example 模板与 .env.testing 独立环境不报）。
+     * P2 Config Rule（§7.3 php-debug-enabled）：根 `.env` APP_DEBUG，以及 ThinkPHP
+     * `application/config.php` / `config/app.php` 的 `app_debug => true`。
+     * `.env.example` / `.env.testing` 不报。`.env` 与 config 同时开启只报一条（优先 `.env`）。
      *
      * @return list<array<string, mixed>>
      */
     public function detectEnvDebug(string $projectPath): array
     {
-        $envFile = rtrim(str_replace('\\', '/', $projectPath), '/') . '/.env';
+        $root = rtrim(str_replace('\\', '/', $projectPath), '/');
+        $envHit = $this->detectDotEnvDebug($root);
+        $configHit = $this->detectThinkPhpAppDebug($root);
+        if ($envHit !== null && $configHit !== null) {
+            $envHit['message'] .= ' 同时 ' . $configHit['file'] . ' 开启 app_debug。';
+            return [$envHit];
+        }
+        if ($envHit !== null) {
+            return [$envHit];
+        }
+        if ($configHit !== null) {
+            return [$configHit];
+        }
+        return [];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function detectDotEnvDebug(string $root): ?array
+    {
+        $envFile = $root . '/.env';
         if (!is_file($envFile)) {
-            return [];
+            return null;
         }
         $lines = @file($envFile, FILE_IGNORE_NEW_LINES);
         if ($lines === false) {
-            return [];
+            return null;
         }
         foreach ($lines as $index => $line) {
             if (preg_match('~^\s*APP_DEBUG\s*=\s*(true|1|on|yes)\s*(?:#.*)?$~i', $line, $m) === 1) {
-                return [
-                    PatternDetector::makeFinding(
-                        'php-debug-enabled',
-                        'DEBUG_ENABLED',
-                        '.env',
-                        $index + 1,
-                        'APP_DEBUG=' . $m[1],
-                        '.env 开启 APP_DEBUG：异常堆栈与环境变量泄露面（生产环境必须关闭）。',
-                        '生产环境 APP_DEBUG=false；调试仅限本地环境且 .env 不入库。'
-                    ),
-                ];
+                return PatternDetector::makeFinding(
+                    'php-debug-enabled',
+                    'DEBUG_ENABLED',
+                    '.env',
+                    $index + 1,
+                    'APP_DEBUG=' . $m[1],
+                    '.env 开启 APP_DEBUG：异常堆栈与环境变量泄露面（生产环境必须关闭）。',
+                    '生产环境 APP_DEBUG=false；调试仅限本地环境且 .env 不入库。'
+                );
             }
         }
-        return [];
+        return null;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function detectThinkPhpAppDebug(string $root): ?array
+    {
+        foreach (['application/config.php', 'config/app.php'] as $rel) {
+            $path = $root . '/' . $rel;
+            if (!is_file($path)) {
+                continue;
+            }
+            $hit = $this->thinkPhpAppDebugInFile($path, $rel);
+            if ($hit !== null) {
+                return $hit;
+            }
+        }
+        return null;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function thinkPhpAppDebugInFile(string $path, string $relative): ?array
+    {
+        $code = @file_get_contents($path);
+        if (!is_string($code) || $code === '') {
+            return null;
+        }
+        $fromAst = $this->thinkPhpAppDebugFromAst($code);
+        if ($fromAst !== null) {
+            if ($fromAst['enabled'] === false) {
+                return null;
+            }
+            return PatternDetector::makeFinding(
+                'php-debug-enabled',
+                'DEBUG_ENABLED',
+                $relative,
+                $fromAst['line'],
+                "app_debug=>true",
+                $relative . ' 开启 app_debug：异常堆栈与环境变量泄露面（生产环境必须关闭）。不得将本规则升格为 RCE。',
+                '生产环境 app_debug => false；调试仅限本地。'
+            );
+        }
+        if (preg_match('~[\'"]app_debug[\'"]\s*=>\s*(true|1)\b~i', $code, $m) !== 1) {
+            return null;
+        }
+        $line = 1;
+        foreach (preg_split("/\r\n|\n|\r/", $code) ?: [] as $i => $text) {
+            if (preg_match('~[\'"]app_debug[\'"]\s*=>\s*(true|1)\b~i', $text) === 1) {
+                $line = $i + 1;
+                break;
+            }
+        }
+        return PatternDetector::makeFinding(
+            'php-debug-enabled',
+            'DEBUG_ENABLED',
+            $relative,
+            $line,
+            'app_debug=>' . $m[1],
+            $relative . ' 开启 app_debug：异常堆栈与环境变量泄露面（生产环境必须关闭）。不得将本规则升格为 RCE。',
+            '生产环境 app_debug => false；调试仅限本地。'
+        );
+    }
+
+    /**
+     * @return array{enabled: bool, line: int}|null  null = 未解析或无键
+     */
+    private function thinkPhpAppDebugFromAst(string $code): ?array
+    {
+        try {
+            $factory = new ParserFactory();
+            $parser = method_exists($factory, 'createForNewestSupportedVersion')
+                ? $factory->createForNewestSupportedVersion()
+                : $factory->create(ParserFactory::PREFER_PHP7);
+            $stmts = $parser->parse($code);
+        } catch (\Throwable) {
+            return null;
+        }
+        if (!is_array($stmts)) {
+            return null;
+        }
+        $finder = new NodeFinder();
+        foreach ($finder->findInstanceOf($stmts, Node\Expr\ArrayItem::class) as $item) {
+            if (!$item instanceof Node\Expr\ArrayItem || $item->key === null) {
+                continue;
+            }
+            $key = null;
+            if ($item->key instanceof Node\Scalar\String_) {
+                $key = strtolower($item->key->value);
+            }
+            if ($key !== 'app_debug') {
+                continue;
+            }
+            $line = max(1, (int) $item->getStartLine());
+            return ['enabled' => $this->isTruthyDebugValue($item->value), 'line' => $line];
+        }
+        return null;
+    }
+
+    private function isTruthyDebugValue(Node $expr): bool
+    {
+        if ($expr instanceof Node\Expr\ConstFetch) {
+            $name = strtolower($expr->name->toString());
+            return $name === 'true';
+        }
+        if ($expr instanceof Node\Scalar\LNumber) {
+            return $expr->value === 1;
+        }
+        return false;
     }
 
     /**
@@ -258,7 +384,7 @@ final class PatternDetector
             'type' => $type,
             'severity' => 'medium',
             'verdict' => 'CANDIDATE',
-            'confidence' => 0.45,
+            'confidence' => \AICodeaudit\PhpAnalysisWorker\Taint\ConfidenceScale::CANDIDATE,
             'file' => $relative,
             'line' => $line,
             'logicalId' => $logicalId,

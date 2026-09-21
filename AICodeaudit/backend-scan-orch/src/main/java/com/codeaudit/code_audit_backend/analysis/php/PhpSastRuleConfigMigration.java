@@ -57,7 +57,9 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
             new String[]{"php-weak-crypto", "medium", "PATTERN", "INSECURE_ENCRYPTION", "md5/sha1 弱哈希|ECB 模式|硬编码密钥因子"},
             new String[]{"php-hardcoded-secret", "medium", "PATTERN", "HARDCODED_CREDENTIALS", "硬编码密钥/凭证 + 熵检测"},
             new String[]{"php-debug-enabled", "medium", "PATTERN", "DEBUG_ENABLED",
-                    ".env APP_DEBUG=true（Laravel/ThinkPHP 生产泄露面）"});
+                    ".env APP_DEBUG=true（Laravel/ThinkPHP 生产泄露面）"},
+            new String[]{"php-thinkphp-invokefunction-rce", "high", "PATTERN", "FRAMEWORK_RCE",
+                    "CVE-2018-20062 ThinkPHP 5.x invokefunction 未授权 RCE（SAST 调度器 gadget）"});
 
     private final DataSource dataSource;
 
@@ -75,7 +77,9 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
             }
             int inserted = seedRules(conn);
             int backfilled = backfillVulnTypes(conn);
-            log.info("[PHP_SAST] 规则种子完成 新增={} ruleType回填={} 总量={}", inserted, backfilled, PHP_RULES.size());
+            int severityFixed = backfillThinkPhpRceSeverity(conn);
+            log.info("[PHP_SAST] 规则种子完成 新增={} ruleType回填={} invokefunction级别回填={} 总量={}",
+                    inserted, backfilled, severityFixed, PHP_RULES.size());
         } catch (Exception e) {
             log.warn("PHP sast_rules 种子迁移失败（不阻断启动）: {}", e.getMessage());
         }
@@ -140,6 +144,19 @@ public class PhpSastRuleConfigMigration implements ApplicationRunner {
             log.warn("[PHP_SAST] rule_type 漏洞类型回填失败: {}", e.getMessage());
         }
         return updated;
+    }
+
+    /** PR3 曾以 medium 入库；SAST 阶段要作为高危缺陷展示，把该条从 medium 升到 high。人工改过的其它级别不覆盖。 */
+    private int backfillThinkPhpRceSeverity(Connection conn) {
+        String sql = "UPDATE sast_rules SET severity = 'high', update_time = CURRENT_TIMESTAMP "
+                + "WHERE rule_name = 'php-thinkphp-invokefunction-rce' AND language = 'php' "
+                + "AND LOWER(severity) = 'medium'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            return ps.executeUpdate();
+        } catch (SQLException e) {
+            log.warn("[PHP_SAST] invokefunction 级别回填失败: {}", e.getMessage());
+            return 0;
+        }
     }
 
     private List<String> existingRuleNames(Connection conn) throws SQLException {

@@ -1,0 +1,12 @@
+{
+  "sampleId": "tp5-invokefunction-gadget-0001",
+  "countsTowardMetrics": false,
+  "framework": "thinkphp",
+  "category": "code-execution",
+  "entryFiles": [
+    "thinkphp/library/think/App.php",
+    "thinkphp/library/think/Loader.php"
+  ],
+  "expectedFindings": [],
+  "notes": "ThinkPHP 5.0.23 调度器 gadget（CVE-2018-20062 形态）。期望 worker 在 ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED=true 时产出 CANDIDATE php-thinkphp-invokefunction-rce；不计入 P0 污点召回。回归以 php-analysis-worker/tests/fixtures/thinkphp-cve-2018-20062 为准。"
+}
