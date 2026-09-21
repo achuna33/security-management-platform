@@ -21,7 +21,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -92,7 +91,7 @@ public class CodeQlEngine {
         List<CodeQlRule> enabledRules = loadEnabledCodeQlRules(projectId, pid, scanReporter, codeqlLanguage);
 
         // 1) 解压上传包到临时目录：用于 docker 挂载 + callGraph 映射用源码
-        Path workDir = Files.createTempDirectory("codeql-work-");
+        Path workDir = CodeQlWorkDirs.create();
         Path srcDir = workDir.resolve("src");
         Path resultsDir = workDir.resolve("results");
         Path queriesDir = resultsDir.resolve("queries");
@@ -211,21 +210,11 @@ public class CodeQlEngine {
             throw new IOException("CodeQL scan failed: " + e.getMessage(), e);
         } finally {
             codeQlRunner.clearFallbackState();
-            try {
-                if (Files.exists(workDir)) {
-                    Files.walk(workDir)
-                            .sorted(Comparator.reverseOrder())
-                            .forEach(p -> {
-                                try {
-                                    Files.deleteIfExists(p);
-                                } catch (IOException ex) {
-                                    log.warn("[CodeQL][{}] failed to delete temp file: {}", projectId, p);
-                                }
-                            });
-                    log.info("[CodeQL][{}] workDir cleaned up: {}", projectId, workDir);
-                }
-            } catch (Exception ignore) {
-                log.warn("[CodeQL][{}] workDir cleanup failed: {}", projectId, workDir);
+            if (CodeQlWorkDirs.deleteQuietly(workDir)) {
+                log.info("[CodeQL][{}] workDir cleaned up: {}", projectId, workDir);
+            } else {
+                log.warn("[CodeQL][{}] workDir cleanup incomplete, scheduled deleteOnExit: {}",
+                        projectId, workDir);
             }
         }
     }
