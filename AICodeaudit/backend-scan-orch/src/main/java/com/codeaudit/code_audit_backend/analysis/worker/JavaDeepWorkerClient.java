@@ -25,6 +25,9 @@ public class JavaDeepWorkerClient {
     private static final String RUNS_PATH = "/worker/v1/analysis-runs";
     private static final String PREVIEW_PATH = "/worker/v1/rule-preview";
     private static final String CAPABILITIES_PATH = "/worker/v1/capabilities";
+    private static final String INSPECT_AST_PATH = "/worker/v1/inspect/ast";
+    private static final String INSPECT_SYNTAX_TREE_PATH = "/worker/v1/inspect/syntax-tree";
+    private static final String INSPECT_CPG_PATH = "/worker/v1/inspect/cpg";
 
     private final JavaDeepWorkerProperties properties;
     private final WorkerLogStore workerLogStore;
@@ -154,6 +157,69 @@ public class JavaDeepWorkerClient {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** E-04：单文件 .java 结构树。worker 不可达由调用方降级到 JVM 门面。 */
+    public WorkerInspectResponses.AstResponse inspectAst(String entryName, String sourceText) {
+        return inspectAst(entryName, sourceText, null);
+    }
+
+    public WorkerInspectResponses.AstResponse inspectAst(String entryName, String sourceText, String classBytesBase64) {
+        return postInspect(INSPECT_AST_PATH, entryName, sourceText, classBytesBase64);
+    }
+
+    /** E-04 第二刀：单文件 .java 具体语法树。 */
+    public WorkerInspectResponses.AstResponse inspectSyntaxTree(String entryName, String sourceText) {
+        return postInspect(INSPECT_SYNTAX_TREE_PATH, entryName, sourceText);
+    }
+
+    public WorkerInspectResponses.CpgResponse inspectCpg(String entryName, String sourceText) {
+        return inspectCpg(entryName, sourceText, null);
+    }
+
+    public WorkerInspectResponses.CpgResponse inspectCpg(String entryName, String sourceText, String classBytesBase64) {
+        assertRemoteConfigured();
+        java.util.Map<String, Object> body = new java.util.LinkedHashMap<String, Object>();
+        body.put("entryName", entryName);
+        body.put("sourceText", sourceText);
+        if (classBytesBase64 != null) {
+            body.put("classBytesBase64", classBytesBase64);
+        }
+        ResponseEntity<WorkerInspectResponses.CpgResponse> response = restTemplate().exchange(
+                properties.normalizedEndpoint() + INSPECT_CPG_PATH,
+                HttpMethod.POST,
+                new HttpEntity<java.util.Map<String, Object>>(body, headers()),
+                WorkerInspectResponses.CpgResponse.class);
+        WorkerInspectResponses.CpgResponse cpg = response.getBody();
+        if (cpg == null) {
+            throw new IllegalStateException("JAVA_DEEP Worker 未返回 inspect CPG");
+        }
+        return cpg;
+    }
+
+    private WorkerInspectResponses.AstResponse postInspect(String path, String entryName, String sourceText) {
+        return postInspect(path, entryName, sourceText, null);
+    }
+
+    private WorkerInspectResponses.AstResponse postInspect(String path, String entryName, String sourceText,
+                                                           String classBytesBase64) {
+        assertRemoteConfigured();
+        java.util.Map<String, Object> body = new java.util.LinkedHashMap<String, Object>();
+        body.put("entryName", entryName);
+        body.put("sourceText", sourceText);
+        if (classBytesBase64 != null) {
+            body.put("classBytesBase64", classBytesBase64);
+        }
+        ResponseEntity<WorkerInspectResponses.AstResponse> response = restTemplate().exchange(
+                properties.normalizedEndpoint() + path,
+                HttpMethod.POST,
+                new HttpEntity<java.util.Map<String, Object>>(body, headers()),
+                WorkerInspectResponses.AstResponse.class);
+        WorkerInspectResponses.AstResponse ast = response.getBody();
+        if (ast == null) {
+            throw new IllegalStateException("JAVA_DEEP Worker 未返回 inspect " + path);
+        }
+        return ast;
     }
 
     public void cancel(String analysisRunId) {

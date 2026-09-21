@@ -30,13 +30,22 @@
 
 ## 进行中
 
-工作区仍有未独立编号的接线：`application.properties` 日志/CVE 开关、worker HTTP 客户端、前端 SAST 规则页等。已完成编号项已提交。
+工作区仍有未独立编号接线。E-04 TODO-045～049 已提交。
 
 ## 待办
 
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-049 [x] E-04：.class 结构树走 worker ASM
+### TODO-048 [x] E-04：.class 属性图走 worker ASM
+### TODO-047 [x] E-04：Java worker 单文件 inspect CPG
+### TODO-046 [x] E-04 第二刀：Java worker 单文件 inspect 语法树
+### TODO-045 [x] E-04 第一刀：Java worker 单文件 inspect AST
+- 完成内容：`.java` AST/语法树/CPG 与 `.class` AST/CPG 优先 java-analysis-worker；失败回落 server-jvm-facade。
+- 验证：JDK21 JavaInspectAstServiceTest + JavaInspectCpgServiceTest；JDK8 EngineInspectServiceTest。
+
 
 ### TODO-044 [x] O-03 取消后停止 Neo4j 访问 + JAVA_DEEP 缓存有界
 - 验证：Neo4jCancellationGuardTest。提交 6f5c4c5。
@@ -174,6 +183,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
+| 2026-09-21 | 待提交 | TODO-045～049 | Java inspect 迁 worker（.java 三 Tab + .class AST/CPG） | EngineInspectServiceTest + worker inspect 测试 | — |
 | 2026-09-21 | b70b109 | TODO-030 | Inspect 契约与能力位诚实 | LanguageInspect + EngineInspect | — |
 | 2026-09-21 | 434ef8b | TODO-029 | scan-orch 系统日志与 worker 日志通道 | FileLogTailReader 等 | — |
 | 2026-09-21 | 6f5c4c5 | TODO-044 | O-03 Neo4j 取消探针 + JAVA_DEEP TTL 缓存 | Neo4jCancellationGuardTest | — |

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.inspect;
 
+import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerInspectResponses;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGParseResult;
@@ -40,9 +41,9 @@ import java.util.jar.JarFile;
  *       Server 读归档后内联下发，worker 不触碰制品路径，保持无状态）；</li>
  *   <li><b>go</b>   → ast 复用既有 go-analysis-worker ast-dump（经
  *       {@link FileUploadController#getJarFileAST} 的 .go 分支）；</li>
- *   <li><b>java 家族</b> → 过渡期仍走 Server 进程内 JVM 门面（ASM/JavaParser/CFR，
- *       见 {@code FileUploadController} 既有实现），后续随引擎化批次迁入
- *       java-analysis-worker；</li>
+ *   <li><b>java 家族</b> → 单文件 {@code .java} AST 优先 java-analysis-worker
+ *       {@code POST /worker/v1/inspect/ast}；不可达回落 JVM 门面
+ *       （{@code source=server-jvm-facade}）。语法树/CPG 仍走门面（E-04 后续刀）；</li>
  *   <li><b>调用链路</b> → 跨文件链路读引擎扫描落库的 Neo4j Method/CALLS 图
  *       （查询口径与 Neo4jController by-file 一致）；PHP 在图未落库/未命中时
  *       降级为引擎按需单文件调用图（engine-on-demand）。</li>
@@ -65,6 +66,7 @@ public class EngineInspectService {
 
     private final FileUploadController fileUploadController;
     private final PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private final JavaDeepWorkerClient javaDeepWorkerClient;
     private final UploadPathHealingService uploadPathHealingService;
     private final CPGParserEngine cpgParserEngine;
     private final ProjectGraphMutationGuard projectGraphMutationGuard;
@@ -77,7 +79,15 @@ public class EngineInspectService {
             return phpTextInspect(filename, entryName, "ast", "PHP AST",
                     (entry, source) -> phpAnalysisWorkerClient.inspectAst(entry, source).getAstText());
         }
-        // go（worker ast-dump）与 java 家族（JVM 门面）复用既有实现
+        if (javaDeepWorkerClient != null && javaDeepWorkerClient.remoteAvailable()) {
+            if (isJavaSourceEntry(entryName)) {
+                return javaWorkerAst(filename, entryName);
+            }
+            if (isClassEntry(entryName)) {
+                return javaWorkerAstClass(filename, entryName);
+            }
+        }
+        // go ast-dump；java worker 不可用 → JVM 门面
         return withSource(fileUploadController.getJarFileAST(filename, entryName),
                 isGoEntry(entryName) ? SOURCE_ENGINE : SOURCE_JVM_FACADE);
     }
@@ -89,7 +99,11 @@ public class EngineInspectService {
             return phpTextInspect(filename, entryName, "syntax-tree", "PHP 具体语法树",
                     (entry, source) -> phpAnalysisWorkerClient.inspectSyntaxTree(entry, source).getAstText());
         }
-        // java 家族过渡期沿用 Server 内 ANTLR 风格生成（go 无此 Tab）
+        if (isJavaSourceEntry(entryName)
+                && javaDeepWorkerClient != null
+                && javaDeepWorkerClient.remoteAvailable()) {
+            return javaWorkerSyntaxTree(filename, entryName);
+        }
         return withSource(fileUploadController.getJarFileAntlrAST(filename, entryName), SOURCE_JVM_FACADE);
     }
 
@@ -145,8 +159,21 @@ public class EngineInspectService {
         }
     }
 
-    /** Java 家族：JVM 门面（CPGParserEngine），过渡期与旧 /api/cpg/parse/project-file 同口径。 */
+    /** Java 家族：.java 优先 worker inspect/cpg；失败或 .class 走 JVM 门面。 */
     private ResponseEntity<?> javaCpg(Long projectId, String filename, String entryName) {
+        if (javaDeepWorkerClient != null && javaDeepWorkerClient.remoteAvailable()) {
+            if (isJavaSourceEntry(entryName)) {
+                ResponseEntity<?> worker = javaWorkerCpg(filename, entryName);
+                if (worker != null) {
+                    return worker;
+                }
+            } else if (isClassEntry(entryName)) {
+                ResponseEntity<?> worker = javaWorkerCpgClass(filename, entryName);
+                if (worker != null) {
+                    return worker;
+                }
+            }
+        }
         try {
             Path uploadPath = uploadPathHealingService.resolve(filename);
             if (!Files.exists(uploadPath)) {
@@ -404,6 +431,154 @@ public class EngineInspectService {
             return count instanceof Number && ((Number) count).longValue() > 0;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    private ResponseEntity<?> javaWorkerAst(String filename, String entryName) {
+        EntrySource source = readEntryText(filename, entryName);
+        if (source.errorResponse != null) {
+            return source.errorResponse;
+        }
+        try {
+            WorkerInspectResponses.AstResponse ast = javaDeepWorkerClient.inspectAst(entryName, source.text);
+            Map<String, Object> response = new LinkedHashMap<String, Object>();
+            response.put("filename", entryName);
+            response.put("size", source.text.getBytes(StandardCharsets.UTF_8).length);
+            response.put("content", ast.getAstText());
+            response.put("source", SOURCE_ENGINE);
+            response.put("engine", "JAVA_DEEP");
+            response.put("parseError", Boolean.valueOf(ast.isParseError()));
+            return ResponseEntity.ok(response);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/ast] java worker 不可达，回落 JVM 门面 entry={} reason={}",
+                    entryName, workerFailure.getMessage());
+            return withSource(fileUploadController.getJarFileAST(filename, entryName), SOURCE_JVM_FACADE);
+        }
+    }
+
+    private ResponseEntity<?> javaWorkerAstClass(String filename, String entryName) {
+        Path uploadPath;
+        try {
+            uploadPath = uploadPathHealingService.resolve(filename);
+        } catch (IOException e) {
+            return withSource(fileUploadController.getJarFileAST(filename, entryName), SOURCE_JVM_FACADE);
+        }
+        EntryBytes bytes = readEntryBytes(uploadPath, entryName);
+        if (bytes.errorResponse != null) {
+            return bytes.errorResponse;
+        }
+        if (bytes.bytes.length > MAX_INSPECT_SOURCE_BYTES) {
+            return ResponseEntity.ok(oversizeBody(entryName));
+        }
+        try {
+            String encoded = java.util.Base64.getEncoder().encodeToString(bytes.bytes);
+            WorkerInspectResponses.AstResponse ast = javaDeepWorkerClient.inspectAst(entryName, null, encoded);
+            Map<String, Object> response = new LinkedHashMap<String, Object>();
+            response.put("filename", entryName);
+            response.put("size", Integer.valueOf(bytes.bytes.length));
+            response.put("content", ast.getAstText());
+            response.put("source", SOURCE_ENGINE);
+            response.put("engine", "JAVA_DEEP");
+            response.put("parseError", Boolean.valueOf(ast.isParseError()));
+            return ResponseEntity.ok(response);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/ast] java worker class 不可达，回落 JVM 门面 entry={} reason={}",
+                    entryName, workerFailure.getMessage());
+            return withSource(fileUploadController.getJarFileAST(filename, entryName), SOURCE_JVM_FACADE);
+        }
+    }
+
+    private ResponseEntity<?> javaWorkerSyntaxTree(String filename, String entryName) {
+        EntrySource source = readEntryText(filename, entryName);
+        if (source.errorResponse != null) {
+            return source.errorResponse;
+        }
+        try {
+            WorkerInspectResponses.AstResponse ast = javaDeepWorkerClient.inspectSyntaxTree(entryName, source.text);
+            Map<String, Object> response = new LinkedHashMap<String, Object>();
+            response.put("filename", entryName);
+            response.put("size", source.text.getBytes(StandardCharsets.UTF_8).length);
+            response.put("content", ast.getAstText());
+            response.put("source", SOURCE_ENGINE);
+            response.put("engine", "JAVA_DEEP");
+            response.put("parseError", Boolean.valueOf(ast.isParseError()));
+            return ResponseEntity.ok(response);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/syntax-tree] java worker 不可达，回落 JVM 门面 entry={} reason={}",
+                    entryName, workerFailure.getMessage());
+            return withSource(fileUploadController.getJarFileAntlrAST(filename, entryName), SOURCE_JVM_FACADE);
+        }
+    }
+
+    private ResponseEntity<?> javaWorkerCpg(String filename, String entryName) {
+        EntrySource source = readEntryText(filename, entryName);
+        if (source.errorResponse != null) {
+            return source.errorResponse;
+        }
+        try {
+            WorkerInspectResponses.CpgResponse cpg = javaDeepWorkerClient.inspectCpg(entryName, source.text);
+            if (cpg.isParseError()) {
+                return ResponseEntity.ok(cpgBody(
+                        CPGParseResult.createFailure(cpg.getAstText()), SOURCE_ENGINE));
+            }
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("success", true);
+            body.put("message", "java-analysis-worker 单文件 CPG 构建成功");
+            Map<String, Object> graph = new LinkedHashMap<String, Object>();
+            graph.put("nodes", cpg.getNodes());
+            graph.put("edges", cpg.getEdges());
+            body.put("cpgGraph", graph);
+            body.put("nodeCount", cpg.getNodeCount());
+            body.put("edgeCount", cpg.getEdgeCount());
+            body.put("truncated", Boolean.TRUE.equals(cpg.getTruncated()));
+            body.put("source", SOURCE_ENGINE);
+            body.put("engine", "JAVA_DEEP");
+            return ResponseEntity.ok(body);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/cpg] java worker 不可达，回落 JVM 门面 entry={} reason={}",
+                    entryName, workerFailure.getMessage());
+            return null;
+        }
+    }
+
+    private ResponseEntity<?> javaWorkerCpgClass(String filename, String entryName) {
+        Path uploadPath;
+        try {
+            uploadPath = uploadPathHealingService.resolve(filename);
+        } catch (IOException e) {
+            return null;
+        }
+        EntryBytes bytes = readEntryBytes(uploadPath, entryName);
+        if (bytes.errorResponse != null) {
+            return bytes.errorResponse;
+        }
+        if (bytes.bytes.length > MAX_INSPECT_SOURCE_BYTES) {
+            return ResponseEntity.ok(oversizeBody(entryName));
+        }
+        try {
+            String encoded = java.util.Base64.getEncoder().encodeToString(bytes.bytes);
+            WorkerInspectResponses.CpgResponse cpg = javaDeepWorkerClient.inspectCpg(entryName, null, encoded);
+            if (cpg.isParseError()) {
+                return ResponseEntity.ok(cpgBody(
+                        CPGParseResult.createFailure(cpg.getAstText()), SOURCE_ENGINE));
+            }
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("success", true);
+            body.put("message", "java-analysis-worker class CPG 构建成功");
+            Map<String, Object> graph = new LinkedHashMap<String, Object>();
+            graph.put("nodes", cpg.getNodes());
+            graph.put("edges", cpg.getEdges());
+            body.put("cpgGraph", graph);
+            body.put("nodeCount", cpg.getNodeCount());
+            body.put("edgeCount", cpg.getEdgeCount());
+            body.put("truncated", Boolean.TRUE.equals(cpg.getTruncated()));
+            body.put("source", SOURCE_ENGINE);
+            body.put("engine", "JAVA_DEEP");
+            return ResponseEntity.ok(body);
+        } catch (Exception workerFailure) {
+            log.warn("[code-inspect/cpg] java worker class 不可达，回落 JVM 门面 entry={} reason={}",
+                    entryName, workerFailure.getMessage());
+            return null;
         }
     }
 

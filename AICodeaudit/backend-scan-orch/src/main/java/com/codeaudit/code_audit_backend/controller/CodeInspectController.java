@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>职责边界：Server 读归档 + 按语言路由转发，语言分析能力在分析引擎
  * （php-analysis-worker inspect.* / go-analysis-worker ast-dump）上实现；
- * java 家族过渡期沿用 Server 内 JVM 门面（见 {@link EngineInspectService}）。
+ * java 单文件 .java AST/语法树/CPG 与 .class CPG 优先 java-analysis-worker inspect；worker 不可达回落门面。
  * 旧 {@code /api/files/jar-*}、{@code /api/cpg/parse/project-file}、
  * {@code /api/neo4j/call-graph/by-file} 端点保留不动（存量调用方平滑迁移）。</p>
  *

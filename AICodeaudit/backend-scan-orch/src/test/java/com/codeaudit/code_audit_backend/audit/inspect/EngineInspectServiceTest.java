@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.inspect;
 
+import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerInspectResponses;
 import com.codeaudit.code_audit_backend.audit.cpg.CPGParserEngine;
@@ -43,6 +44,7 @@ class EngineInspectServiceTest {
 
     private FileUploadController fileUploadController;
     private PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private JavaDeepWorkerClient javaDeepWorkerClient;
     private UploadPathHealingService uploadPathHealingService;
     private CPGParserEngine cpgParserEngine;
     private ProjectGraphMutationGuard graphGuard;
@@ -56,12 +58,14 @@ class EngineInspectServiceTest {
     void setUp() {
         fileUploadController = mock(FileUploadController.class);
         phpAnalysisWorkerClient = mock(PhpAnalysisWorkerClient.class);
+        javaDeepWorkerClient = mock(JavaDeepWorkerClient.class);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(false);
         uploadPathHealingService = mock(UploadPathHealingService.class);
         cpgParserEngine = mock(CPGParserEngine.class);
         neo4jService = mock(Neo4jService.class);
         graphGuard = new ProjectGraphMutationGuard(mock(AuditTaskRepository.class));
         service = new EngineInspectService(fileUploadController, phpAnalysisWorkerClient,
-                uploadPathHealingService, cpgParserEngine, graphGuard, neo4jService);
+                javaDeepWorkerClient, uploadPathHealingService, cpgParserEngine, graphGuard, neo4jService);
     }
 
     private Path zipWithPhpEntry() throws Exception {
@@ -172,6 +176,142 @@ class EngineInspectServiceTest {
         String content = (String) body.get("content");
         assertTrue(content.contains("php-analysis-worker"));
         assertEquals(Boolean.TRUE, body.get("engineUnavailable"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void javaSourceAstUsesWorkerWhenAvailable() throws Exception {
+        Path zip = tempDir.resolve("java-src.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("src/Demo.java"));
+            zos.write("class Demo { void hello() {} }".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        when(uploadPathHealingService.resolve("java-src.zip")).thenReturn(zip);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
+        ast.setAstText("CompilationUnit\n  class Demo\n    method hello()");
+        ast.setParseError(false);
+        when(javaDeepWorkerClient.inspectAst(eq("src/Demo.java"), anyString())).thenReturn(ast);
+
+        ResponseEntity<?> response = service.ast("java-src.zip", "src/Demo.java");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals("engine", body.get("source"));
+        assertEquals("JAVA_DEEP", body.get("engine"));
+        assertTrue(String.valueOf(body.get("content")).contains("class Demo"));
+        assertEquals(Boolean.FALSE, body.get("parseError"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void javaSourceSyntaxTreeUsesWorkerWhenAvailable() throws Exception {
+        Path zip = tempDir.resolve("java-syntax.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("src/Demo.java"));
+            zos.write("class Demo {}".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        when(uploadPathHealingService.resolve("java-syntax.zip")).thenReturn(zip);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
+        ast.setAstText("CompilationUnit\n  ClassOrInterfaceDeclaration");
+        ast.setParseError(false);
+        when(javaDeepWorkerClient.inspectSyntaxTree(eq("src/Demo.java"), anyString())).thenReturn(ast);
+
+        ResponseEntity<?> response = service.syntaxTree("java-syntax.zip", "src/Demo.java");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals("engine", body.get("source"));
+        assertEquals("JAVA_DEEP", body.get("engine"));
+        assertTrue(String.valueOf(body.get("content")).contains("CompilationUnit"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void javaSourceCpgUsesWorkerWhenAvailable() throws Exception {
+        Path zip = tempDir.resolve("java-cpg.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("src/Demo.java"));
+            zos.write("class Demo { void hello() {} }".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        when(uploadPathHealingService.resolve("java-cpg.zip")).thenReturn(zip);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        WorkerInspectResponses.CpgResponse cpg = new WorkerInspectResponses.CpgResponse();
+        cpg.setParseError(false);
+        cpg.setNodeCount(2);
+        cpg.setEdgeCount(1);
+        WorkerInspectResponses.CpgNode file = new WorkerInspectResponses.CpgNode();
+        file.setId("file:src/Demo.java");
+        file.setType("File");
+        file.setName("src/Demo.java");
+        cpg.getNodes().add(file);
+        when(javaDeepWorkerClient.inspectCpg(eq("src/Demo.java"), anyString())).thenReturn(cpg);
+
+        ResponseEntity<?> response = service.cpg(null, "java-cpg.zip", "src/Demo.java");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals("engine", body.get("source"));
+        assertEquals("JAVA_DEEP", body.get("engine"));
+        assertEquals(Boolean.TRUE, body.get("success"));
+        assertEquals(2, body.get("nodeCount"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void javaClassCpgUsesWorkerWhenAvailable() throws Exception {
+        Path zip = tempDir.resolve("java-class.zip");
+        byte[] fakeClass = new byte[] {(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE, 0, 0, 0, 1};
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("com/example/Demo.class"));
+            zos.write(fakeClass);
+            zos.closeEntry();
+        }
+        when(uploadPathHealingService.resolve("java-class.zip")).thenReturn(zip);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        WorkerInspectResponses.CpgResponse cpg = new WorkerInspectResponses.CpgResponse();
+        cpg.setParseError(false);
+        cpg.setNodeCount(1);
+        cpg.setEdgeCount(0);
+        when(javaDeepWorkerClient.inspectCpg(eq("com/example/Demo.class"), eq(null), anyString())).thenReturn(cpg);
+
+        ResponseEntity<?> response = service.cpg(null, "java-class.zip", "com/example/Demo.class");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals("engine", body.get("source"));
+        assertEquals("JAVA_DEEP", body.get("engine"));
+        assertEquals(Boolean.TRUE, body.get("success"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void javaClassAstUsesWorkerWhenAvailable() throws Exception {
+        Path zip = tempDir.resolve("java-ast-class.zip");
+        byte[] fakeClass = new byte[] {(byte) 0xCA, (byte) 0xFE, (byte) 0xBA, (byte) 0xBE};
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+            zos.putNextEntry(new ZipEntry("com/example/Demo.class"));
+            zos.write(fakeClass);
+            zos.closeEntry();
+        }
+        when(uploadPathHealingService.resolve("java-ast-class.zip")).thenReturn(zip);
+        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
+        ast.setAstText("ClassFile\n  class Demo\n    method hello()V");
+        ast.setParseError(false);
+        when(javaDeepWorkerClient.inspectAst(eq("com/example/Demo.class"), eq(null), anyString())).thenReturn(ast);
+
+        ResponseEntity<?> response = service.ast("java-ast-class.zip", "com/example/Demo.class");
+
+        assertEquals(200, response.getStatusCodeValue());
+        Map<String, Object> body = (Map<String, Object>) response.getBody();
+        assertEquals("engine", body.get("source"));
+        assertEquals("JAVA_DEEP", body.get("engine"));
+        assertTrue(String.valueOf(body.get("content")).contains("class Demo"));
     }
 
     @Test
