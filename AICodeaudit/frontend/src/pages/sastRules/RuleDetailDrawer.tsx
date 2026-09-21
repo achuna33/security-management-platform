@@ -12,8 +12,10 @@ import {
   RULE_LANGUAGE_META,
   formatRuleTime,
   goRuleTypeLabel,
+  isEngineSeedLanguage,
   phpRuleTypeLabel,
   phpVulnTypeLabel,
+  seedEngineSourceLabel,
   severityMeta,
 } from './constants';
 
@@ -46,8 +48,8 @@ const RuleDetailDrawer: React.FC<RuleDetailDrawerProps> = ({ open, row, onClose,
         ? GO_RULE_KEYS.some((item) => item.value === sastRule?.pattern)
           ? 'Go 内置检测器'
           : 'Go 自定义污点规则'
-        : row.language === 'php'
-          ? 'PHP_SAST 引擎种子'
+        : isEngineSeedLanguage(row.language)
+          ? seedEngineSourceLabel(row.language)
           : 'Java 规则（默认引擎 / JavaDeep）';
 
   const ruleTypeText =
@@ -55,7 +57,7 @@ const RuleDetailDrawer: React.FC<RuleDetailDrawerProps> = ({ open, row, onClose,
       ? '未设置'
       : row.language === 'go'
         ? goRuleTypeLabel(row.ruleType)
-        : row.language === 'php'
+        : isEngineSeedLanguage(row.language)
           ? phpVulnTypeLabel(row.ruleType) || phpRuleTypeLabel(String(row.ruleType).toUpperCase())
           : row.ruleType;
 
@@ -130,7 +132,7 @@ const RuleDetailDrawer: React.FC<RuleDetailDrawerProps> = ({ open, row, onClose,
               onClose();
             }}
           >
-            {row.language === 'php' ? '维护规则' : '编辑并试跑'}
+            {isEngineSeedLanguage(row.language) ? '维护规则' : '编辑并试跑'}
           </Button>
           <Button onClick={onClose}>关闭</Button>
         </Space>

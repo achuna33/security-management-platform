@@ -19,8 +19,10 @@ import {
   PlayCircleOutlined,
   RobotOutlined,
   ReloadOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import { get, post } from '../utils/api';
+import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import {
   formatStageForTaskList,
   formatTaskStatusLabel,
@@ -122,6 +124,7 @@ const AuditTasks: React.FC = () => {
   const [agentRunsByTaskId, setAgentRunsByTaskId] = useState<Record<number, SecurityAgentRun>>({});
   const [isLoadingTasks, setIsLoadingTasks] = useState<boolean>(false);
   const [agentActionTaskId, setAgentActionTaskId] = useState<number | null>(null);
+  const [workerLogTaskId, setWorkerLogTaskId] = useState<number | null>(null);
   const pollTimerRef = useRef<number | null>(null);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -540,6 +543,13 @@ const AuditTasks: React.FC = () => {
                       />
                     </div>
                   )}
+                  <Tooltip title="查看 worker 日志与阶段时间线">
+                    <Button
+                      type="text"
+                      icon={<FileTextOutlined />}
+                      onClick={() => setWorkerLogTaskId(task.id)}
+                    />
+                  </Tooltip>
                   {canRunAgent && (
                     <Space style={{ marginTop: 8 }}>
                       <Button
@@ -671,6 +681,11 @@ const AuditTasks: React.FC = () => {
           />
         )}
       </Card>
+      <WorkerLogDrawer
+        taskId={workerLogTaskId}
+        open={workerLogTaskId != null}
+        onClose={() => setWorkerLogTaskId(null)}
+      />
     </div>
   );
 };

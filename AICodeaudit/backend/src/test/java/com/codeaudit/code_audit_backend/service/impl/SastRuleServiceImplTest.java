@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.csharp.CsharpSastRuleConfigMigration;
+import com.codeaudit.code_audit_backend.analysis.node.NodeSastRuleConfigMigration;
 import com.codeaudit.code_audit_backend.analysis.rule.DefaultSastRuleCatalog;
 import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleFieldValidator;
 import com.codeaudit.code_audit_backend.analysis.rule.JavaDeepRuleFieldValidator;
@@ -359,5 +361,60 @@ class SastRuleServiceImplTest {
                         && "client\\.Do\\s*\\(".equals(rule.getMethodSinkPattern())
                         && "validateOutboundURL\\s*\\(".equals(rule.getSanitizerPattern())
                         && !rule.isEnabled()));
+    }
+
+    @Test
+    void initializeDefaultJavascriptRulesInsertsNodeSeedsAndSkipsExisting() {
+        SastRule existing = new SastRule();
+        existing.setRuleName("js-ssrf");
+        existing.setLanguage("javascript");
+        existing.setEnabled(false);
+
+        List<SastRule> savedRules = new ArrayList<SastRule>();
+        SastRuleRepository repository = mock(SastRuleRepository.class);
+        when(repository.findByRuleName(any(String.class))).thenAnswer(invocation -> {
+            String name = invocation.getArgument(0);
+            return "js-ssrf".equals(name) ? existing : null;
+        });
+        when(repository.save(any(SastRule.class))).thenAnswer(invocation -> {
+            SastRule saved = invocation.getArgument(0);
+            savedRules.add(saved);
+            return saved;
+        });
+
+        SastRuleServiceImpl service = new SastRuleServiceImpl();
+        ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
+
+        assertTrue(service.initializeDefaultJavascriptRules());
+        assertEquals(NodeSastRuleConfigMigration.NODE_RULES.size() - 1, savedRules.size());
+        for (SastRule rule : savedRules) {
+            assertEquals("javascript", rule.getLanguage());
+            assertTrue(rule.isEnabled());
+            assertEquals(rule.getPattern(), rule.getRuleDescription());
+        }
+        verify(repository, never()).save(existing);
+    }
+
+    @Test
+    void initializeDefaultCsharpRulesInsertsCsharpSeeds() {
+        List<SastRule> savedRules = new ArrayList<SastRule>();
+        SastRuleRepository repository = mock(SastRuleRepository.class);
+        when(repository.findByRuleName(any(String.class))).thenReturn(null);
+        when(repository.save(any(SastRule.class))).thenAnswer(invocation -> {
+            SastRule saved = invocation.getArgument(0);
+            savedRules.add(saved);
+            return saved;
+        });
+
+        SastRuleServiceImpl service = new SastRuleServiceImpl();
+        ReflectionTestUtils.setField(service, "sastRuleRepository", repository);
+
+        assertTrue(service.initializeDefaultCsharpRules());
+        assertEquals(CsharpSastRuleConfigMigration.CSHARP_RULES.size(), savedRules.size());
+        assertTrue(savedRules.stream().anyMatch(rule ->
+                "csharp-sql-injection".equals(rule.getRuleName())
+                        && "csharp".equals(rule.getLanguage())
+                        && "SQL_INJECTION".equals(rule.getRuleType())));
+        assertTrue(savedRules.stream().anyMatch(rule -> "asp-xss".equals(rule.getRuleName())));
     }
 }

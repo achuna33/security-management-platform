@@ -29,6 +29,8 @@ public class AnalysisRunStore {
     private final Map<String, AnalysisStatus> statuses = new ConcurrentHashMap<String, AnalysisStatus>();
     private final Map<String, Future<?>> futures = new ConcurrentHashMap<String, Future<?>>();
     private final Map<String, AtomicBoolean> cancellationFlags = new ConcurrentHashMap<String, AtomicBoolean>();
+    /** worker 日志通道：每 run 环形缓冲（与 status 同生命周期，单 run 有界）。 */
+    private final Map<String, RunLogBuffer> runLogs = new ConcurrentHashMap<String, RunLogBuffer>();
     private final JavaDeepAnalyzer javaDeepAnalyzer;
     private final ThreadPoolTaskExecutor analysisWorkerExecutor;
 
@@ -36,6 +38,15 @@ public class AnalysisRunStore {
                             @Qualifier("analysisWorkerExecutor") ThreadPoolTaskExecutor analysisWorkerExecutor) {
         this.javaDeepAnalyzer = javaDeepAnalyzer;
         this.analysisWorkerExecutor = analysisWorkerExecutor;
+    }
+
+    public void appendLog(String analysisRunId, String line) {
+        runLogs.computeIfAbsent(analysisRunId, key -> new RunLogBuffer()).append(line);
+    }
+
+    /** @return 日志缓冲（run 不存在返回 null）。 */
+    public RunLogBuffer runLog(String analysisRunId) {
+        return runLogs.get(analysisRunId);
     }
 
     public AnalysisHandle submit(AnalysisRequest request) {
@@ -59,6 +70,8 @@ public class AnalysisRunStore {
                 .activeCount(activeCount())
                 .build();
         statuses.put(analysisRunId, status);
+        appendLog(analysisRunId, "运行已受理 制品=" + request.getArtifactPath()
+                + " 规则数=" + enabledRuleCount + " 队列深度=" + queueDepth());
         try {
             request.setAnalysisRunId(analysisRunId);
             Future<?> future = analysisWorkerExecutor.submit(new Runnable() {
@@ -100,6 +113,7 @@ public class AnalysisRunStore {
         }
         String submittedAt = current != null ? current.getSubmittedAt() : now();
         String startedAt = now();
+        appendLog(analysisRunId, "开始分析");
         statuses.put(analysisRunId, AnalysisStatus.builder()
                 .analysisRunId(analysisRunId)
                 .engine(request.getEngine())
@@ -143,9 +157,12 @@ public class AnalysisRunStore {
                     .queueDepth(queueDepth())
                     .activeCount(activeCount())
                     .build());
+            appendLog(analysisRunId, "分析完成");
         } catch (AnalysisCancelledException e) {
+            appendLog(analysisRunId, "分析已取消");
             markCancelled(request, statuses.get(analysisRunId));
         } catch (Exception e) {
+            appendLog(analysisRunId, "分析失败：" + e.getMessage());
             AnalysisStatus latest = statuses.get(analysisRunId);
             statuses.put(analysisRunId, AnalysisStatus.builder()
                     .analysisRunId(analysisRunId)
@@ -190,6 +207,7 @@ public class AnalysisRunStore {
     }
 
     public void cancel(String analysisRunId) {
+        appendLog(analysisRunId, "收到取消请求");
         AtomicBoolean cancellationFlag = cancellationFlags.get(analysisRunId);
         if (cancellationFlag != null) {
             cancellationFlag.set(true);

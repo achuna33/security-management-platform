@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore;
 import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
 import com.codeaudit.code_audit_backend.scan.ScanArtifactIngestService;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanRuntimeMetrics;
@@ -27,6 +28,8 @@ class AuditTaskIncrementalMetricsControllerTest {
     private ScanArtifactIngestService scanArtifactIngestService;
     @Mock
     private IncrementalScanRuntimeMetrics incrementalScanRuntimeMetrics;
+    @Mock
+    private WorkerLogStore workerLogStore;
 
     @Test
     void getTaskMetricsIncludesIncrementalRuntimeSnapshot() {
@@ -38,7 +41,8 @@ class AuditTaskIncrementalMetricsControllerTest {
                 auditTaskService,
                 auditTaskProcessor,
                 scanArtifactIngestService,
-                incrementalScanRuntimeMetrics);
+                incrementalScanRuntimeMetrics,
+                workerLogStore);
 
         ResponseEntity<Map<String, Object>> response = controller.getTaskMetrics();
 

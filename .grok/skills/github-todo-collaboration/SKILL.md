@@ -28,7 +28,7 @@ Create `TODO.md` at the repository root unless the repository already has an est
 ## 使用规则
 1. 开始任务前认领任务并填写负责人、分支和验收标准。
 2. 每项任务使用唯一编号，例如 `TODO-001`。
-3. 每次提交前更新状态、完成内容、验证结果和下一步。
+3. 每次提交前更新状态、完成内容、验证结果和下一步。**待办完成即更新台账（强制）**：验收通过后必须在同一次提交中回写 `TODO.md`；只合代码不回写视为未完成。
 4. 代码、测试和文档达到验收标准后再标记完成。
 
 ## 进行中
@@ -71,7 +71,7 @@ Before each commit, update `TODO.md` with the current status and append a row to
 | YYYY-MM-DD | 待提交 | TODO-012 | 简述修改 | 命令及结果 | 后续工作 |
 ```
 
-Do not mark a task `[x]` merely because its code is committed. Record tests, docs, migration status, and known limitations first. Mark `[!]` when progress is blocked and state the exact external dependency or decision needed.
+Do not mark a task `[x]` merely because its code is committed. Record tests, docs, migration status, and known limitations first. Mark `[!]` when progress is blocked and state the exact external dependency or decision needed. Shipping code without updating `TODO.md` means the task is not done.
 
 ### 5. Synchronize and Open a PR
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace AICodeaudit\PhpAnalysisWorker\Server;
 
 use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
+use AICodeaudit\PhpAnalysisWorker\Inspect\InspectService;
 
 /**
  * worker-v2 HTTP 路由（对齐 contracts/worker-v2/api.md）：
@@ -14,6 +15,9 @@ use AICodeaudit\PhpAnalysisWorker\AnalysisPipeline;
  *   GET  /worker/v2/analysis-runs/{id}        轮询状态（AnalysisStatus 形态）
  *   GET  /worker/v2/analysis-runs/{id}/result 取终态结果（facts envelope）
  *   POST /worker/v2/analysis-runs/{id}/cancel 幂等取消
+ *   POST /worker/v2/inspect/{ast|syntax-tree|call-graph|cpg}
+ *                                              代码审计页交互检视（同步；Server 读归档后
+ *                                              内联下发 entryName+sourceText，worker 不触碰制品路径）
  *
  * 分析在提交请求内同步执行后落 RunStore，终态即时可见；错误统一走
  * worker-v2 error 契约（WorkerError::body）。纯函数式 handle() 便于单测。
@@ -22,6 +26,11 @@ final class ServerRouter
 {
     private const RUNS_PREFIX = '/worker/v2/analysis-runs';
     private const CAPABILITIES_PATH = '/worker/v2/capabilities';
+    private const INSPECT_PREFIX = '/worker/v2/inspect/';
+    private const INSPECT_AST = '/worker/v2/inspect/ast';
+    private const INSPECT_SYNTAX_TREE = '/worker/v2/inspect/syntax-tree';
+    private const INSPECT_CALL_GRAPH = '/worker/v2/inspect/call-graph';
+    private const INSPECT_CPG = '/worker/v2/inspect/cpg';
 
     public function __construct(
         private AnalysisPipeline $pipeline = new AnalysisPipeline(),
@@ -29,6 +38,7 @@ final class ServerRouter
         private ?string $workerToken = null,
         private string $authHeaderName = 'X-Worker-Token',
         private ?string $runnerPath = null,
+        private InspectService $inspect = new InspectService(),
     ) {
     }
 
@@ -77,6 +87,14 @@ final class ServerRouter
             return [200, $this->capabilities()];
         }
 
+        if (str_starts_with($path, self::INSPECT_PREFIX)) {
+            if ($method !== 'POST') {
+                return [405, WorkerError::body(WorkerError::METHOD_NOT_ALLOWED,
+                    'inspect 端点仅支持 POST，当前 ' . $method)];
+            }
+            return $this->inspect($path, $body);
+        }
+
         if (str_starts_with($path, self::RUNS_PREFIX)) {
             $rest = substr($path, strlen(self::RUNS_PREFIX));
             if ($rest === '' || $rest === '/') {
@@ -113,6 +131,14 @@ final class ServerRouter
                 }
                 return $this->cancel($runId);
             }
+            // worker 日志通道（fail-closed：PHP_WORKER_TOKEN 未配置时一律 401）
+            if (count($segments) === 2 && $segments[1] === 'logs') {
+                if ($method !== 'GET') {
+                    return [405, WorkerError::body(WorkerError::METHOD_NOT_ALLOWED,
+                        'logs 仅支持 GET，当前 ' . $method)];
+                }
+                return $this->logs($runId);
+            }
             // M-P3③：GET /analysis-runs/{id}/shards/{index}（分片取回，v2 客户端逐片合并）
             if (count($segments) === 3 && $segments[1] === 'shards' && $method === 'GET') {
                 return $this->shard($runId, $segments[2]);
@@ -135,8 +161,50 @@ final class ServerRouter
                 // M-P3③ facts v2：大项目分片输出（POST analyzerOptions.factsSharding.enabled 协商）
                 ['id' => 'analysis.runs.shards', 'method' => 'GET',
                     'path' => self::RUNS_PREFIX . '/{id}/shards/{index}', 'sync' => true],
+                // 代码审计页交互检视（Server 读归档内联下发源码，同步返回）
+                ['id' => 'inspect.ast', 'method' => 'POST', 'path' => self::INSPECT_AST, 'sync' => true],
+                ['id' => 'inspect.syntax_tree', 'method' => 'POST', 'path' => self::INSPECT_SYNTAX_TREE, 'sync' => true],
+                ['id' => 'inspect.call_graph', 'method' => 'POST', 'path' => self::INSPECT_CALL_GRAPH, 'sync' => true],
+                ['id' => 'inspect.cpg', 'method' => 'POST', 'path' => self::INSPECT_CPG, 'sync' => true],
             ],
         ];
+    }
+
+    /**
+     * inspect.* 同步检视：body {entryName, sourceText}，响应带 parseError=false/truncated；
+     * 源码语法错误 200 + parseError=true 带内返回（对齐 go ast-dump 契约语义）。
+     *
+     * @param array<string, mixed>|null $body
+     * @return array{0: int, 1: array<string, mixed>}
+     */
+    private function inspect(string $path, ?array $body): array
+    {
+        if ($body === null) {
+            return [400, WorkerError::body(WorkerError::VALIDATION_FAILED,
+                '请求体必须为 JSON 对象')];
+        }
+        $entryName = isset($body['entryName']) && is_string($body['entryName']) && $body['entryName'] !== ''
+            ? $body['entryName'] : 'source.php';
+        if (!isset($body['sourceText']) || !is_string($body['sourceText'])) {
+            return [400, WorkerError::body(WorkerError::VALIDATION_FAILED,
+                'sourceText 必填（string）')];
+        }
+        if (strlen($body['sourceText']) > InspectService::MAX_SOURCE_BYTES) {
+            return [400, WorkerError::body(WorkerError::VALIDATION_FAILED,
+                'sourceText 超过 512 KiB 上限（inspect.* 同步端点）')];
+        }
+
+        $result = match ($path) {
+            self::INSPECT_AST => $this->inspect->astDump($entryName, $body['sourceText']),
+            self::INSPECT_SYNTAX_TREE => $this->inspect->syntaxTree($entryName, $body['sourceText']),
+            self::INSPECT_CALL_GRAPH => $this->inspect->callGraph($entryName, $body['sourceText']),
+            self::INSPECT_CPG => $this->inspect->cpg($entryName, $body['sourceText']),
+            default => null,
+        };
+        if ($result === null) {
+            return [404, WorkerError::body(WorkerError::NOT_FOUND, '未知 inspect 路径: ' . $path)];
+        }
+        return [200, $result];
     }
 
     /**
@@ -226,8 +294,13 @@ final class ServerRouter
             return [409, WorkerError::body(WorkerError::CONFLICT,
                 'analysisRunId 已存在: ' . $runId)];
         }
+        $this->store->appendLog($runId, '运行已受理 制品=' . $artifactPath
+            . ' 框架=' . $frameworkHint
+            . ' 变更文件=' . (is_array($changedFiles) ? count($changedFiles) : 0)
+            . ' 候选方法=' . (is_array($candidateSinkMethods) ? count($candidateSinkMethods) : 0));
         if (!$this->spawn($runId)) {
             $this->store->fail($runId, '无法启动 PHP analysis worker 子进程');
+            $this->store->appendLog($runId, '子进程启动失败：无法启动 PHP 分析子进程');
         }
         $run = $this->store->read($runId) ?? [];
         $state = (string) ($run['state'] ?? 'FAILED');
@@ -326,12 +399,39 @@ final class ServerRouter
         }
         if (($run['state'] ?? '') === 'RUNNING') {
             $this->store->cancel($runId);
+            $this->store->appendLog($runId, '收到取消请求');
         }
         $run = $this->store->read($runId) ?? $run;
         return [200, [
             'analysisRunId' => $runId,
             'engine' => (string) ($run['engine'] ?? 'PHP_SAST'),
             'state' => (string) ($run['state'] ?? 'CANCELLED'),
+        ]];
+    }
+
+    /**
+     * worker 日志通道读取：{runId}.log 尾部行（子进程 stdout/stderr + 生命周期行）。
+     * fail-closed：token 未配置时 401（区别于存量端点空 token 放行的兼容行为）。
+     */
+    private function logs(string $runId): array
+    {
+        if ($this->workerToken === null || trim($this->workerToken) === '') {
+            return [401, WorkerError::body(WorkerError::UNAUTHORIZED,
+                'PHP_WORKER_TOKEN 未配置，logs 端点拒绝服务')];
+        }
+        $run = $this->store->read($runId);
+        if ($run === null) {
+            return [404, WorkerError::body(WorkerError::NOT_FOUND, 'analysisRun 不存在: ' . $runId)];
+        }
+        [$lines, $exists] = $this->store->tailLog($runId, 5000);
+        $content = '# 引擎=PHP_SAST 来源=worker 状态=' . ($run['state'] ?? 'UNKNOWN')
+            . ' 行数=' . count($lines) . "\n" . implode("\n", $lines) . ($lines !== [] ? "\n" : '');
+        return [200, [
+            'analysisRunId' => $runId,
+            'engine' => 'PHP_SAST',
+            'state' => (string) ($run['state'] ?? 'UNKNOWN'),
+            'content' => $exists ? $content : '',
+            'lineCount' => count($lines),
         ]];
     }
 
@@ -366,12 +466,12 @@ final class ServerRouter
             '--run-id',
             $runId,
         ];
-        $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
         $pipes = [];
         $escaped = array_map('escapeshellarg', $command);
         $output = [];
         $code = 0;
-        @exec(implode(' ', $escaped) . ' > ' . escapeshellarg($null)
+        // worker 日志通道：子进程 stdout/stderr 重定向到每 run 日志文件（不再丢进 /dev/null）
+        @exec(implode(' ', $escaped) . ' >> ' . escapeshellarg($this->store->logPath($runId))
             . ' 2>&1 & echo $!', $output, $code);
         if ($code !== 0 || $output === []) {
             return false;

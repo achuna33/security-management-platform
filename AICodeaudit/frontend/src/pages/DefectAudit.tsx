@@ -292,7 +292,7 @@ const DefectAudit: React.FC = () => {
       }
       const token = localStorage.getItem('token');
       const response = await fetch(
-        `/api/files/jar-file-content?${params.toString()}`,
+        `/api/code-inspect/file-content?${params.toString()}`,
         token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
       );
       if (!response.ok) {

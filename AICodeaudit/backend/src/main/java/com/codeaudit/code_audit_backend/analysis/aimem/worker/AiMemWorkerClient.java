@@ -61,8 +61,12 @@ public class AiMemWorkerClient {
 
     private volatile RestTemplate restTemplate;
 
-    public AiMemWorkerClient(AiMemEngineProperties properties) {
+    private final com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore workerLogStore;
+
+    public AiMemWorkerClient(AiMemEngineProperties properties,
+                             com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore workerLogStore) {
         this.properties = properties;
+        this.workerLogStore = workerLogStore;
     }
 
     /** 启用即必填（对齐 verifier 侧 S3-4）：token 缺失直接启动失败，禁止无鉴权互通。 */
@@ -101,14 +105,16 @@ public class AiMemWorkerClient {
             throw new IOException("ai-audit worker 返回的 analysisRunId 与请求不一致: " + runId);
         }
         try {
-            return awaitResult(runId, runContext);
+            return awaitResult(runId, runContext, request);
         } catch (AiMemRunAbortedException aborted) {
+            pullAndSaveWorkerLogs(request, runId);
             cancelQuietly(runId);
             throw aborted;
         }
     }
 
-    private String awaitResult(String runId, AiMemRunContext runContext) throws IOException {
+    private String awaitResult(String runId, AiMemRunContext runContext,
+                                 AnalysisRequest request) throws IOException {
         long deadline = System.currentTimeMillis() + properties.getRunTimeoutSeconds() * 1000L;
         long interval = Math.max(200, pollIntervalMs);
         while (true) {
@@ -117,6 +123,7 @@ public class AiMemWorkerClient {
                     HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunStatus.class);
             String state = status != null ? status.getState() : null;
             if ("COMPLETED".equalsIgnoreCase(state)) {
+                pullAndSaveWorkerLogs(request, runId);
                 AiAuditRunResult result = exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/result",
                         HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunResult.class);
                 if (result == null || result.getPayload() == null) {
@@ -126,11 +133,13 @@ public class AiMemWorkerClient {
             }
             if ("FAILED".equalsIgnoreCase(state) || "TIMEOUT".equalsIgnoreCase(state)
                     || "CANCELLED".equalsIgnoreCase(state)) {
+                pullAndSaveWorkerLogs(request, runId);
                 String message = status != null && StringUtils.hasText(status.getMessage())
                         ? status.getMessage() : state;
                 throw new IOException("ai-audit worker run 终态=" + state + ": " + trim(message));
             }
             if (System.currentTimeMillis() > deadline) {
+                pullAndSaveWorkerLogs(request, runId);
                 throw new IOException("ai-audit worker 等待终态超时: " + runId);
             }
             try {
@@ -139,6 +148,25 @@ public class AiMemWorkerClient {
                 Thread.currentThread().interrupt();
                 throw new IOException("ai-audit worker 等待被中断: " + runId, interrupted);
             }
+        }
+    }
+
+    /**
+     * HTTP 通道日志拉取（ADR-5）：终态/中止/超时尽力拉一次 worker 日志尾部，经
+     * WorkerLogStore 落盘（脱敏单点）。拉取失败不影响任务结果。
+     */
+    private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
+        try {
+            String text = exchange(
+                    endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/logs?tail=5000",
+                    HttpMethod.GET, new HttpEntity<Void>(headers()), String.class);
+            if (text != null && !text.trim().isEmpty()) {
+                workerLogStore.saveHttpPull(com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.OWNER_TASK,
+                        com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.taskLogId(request),
+                        "AI_MEM", "http", text, false);
+            }
+        } catch (Exception error) {
+            log.debug("拉取 ai-audit worker 日志失败 runId={} reason={}", runId, error.getMessage());
         }
     }
 

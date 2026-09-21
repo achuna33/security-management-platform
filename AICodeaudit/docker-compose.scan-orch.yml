@@ -67,10 +67,24 @@ services:
       PHP_ANALYSIS_WORKER_TOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-}
       ANALYSIS_PHP_WORKER_FACTS_SHARDING: ${ANALYSIS_PHP_WORKER_FACTS_SHARDING:-true}
       ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR: ${ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR:-true}
+      ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED: ${ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED:-true}
       JWT_SECRET: ${JWT_SECRET}
+      LOGGING_FILE_PATH: /app/logs
+      SCAN_ORCH_INTERNAL_TOKEN: ${SCAN_ORCH_INTERNAL_TOKEN:-}
     volumes:
       - uploads_data:/app/uploads
+      - scan_orch_logs:/app/logs
     ports:
       - "18087:8082" # 观测入口（actuator/prometheus）；对外流量一律经网关
     deploy:
       replicas: 1 # 2 副本 + 租约回收验证（杀副本任务不丢）为 M1 验收项，届时调 2
+
+  # 切流后平台设置「系统日志」的 scan/codeql/vulnintel 转发到本服务 /internal/logs。
+  # /internal/ 不得挂到 nginx 公网 location。
+  backend:
+    environment:
+      SCAN_ORCH_BASE_URL: http://scan-orchestrator:8082
+      SCAN_ORCH_INTERNAL_TOKEN: ${SCAN_ORCH_INTERNAL_TOKEN:-}
+
+volumes:
+  scan_orch_logs:

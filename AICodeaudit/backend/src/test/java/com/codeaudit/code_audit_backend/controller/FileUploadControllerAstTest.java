@@ -205,7 +205,8 @@ class FileUploadControllerAstTest {
     @Test
     void getJarFileAst_goEntryForwardsToWorkerAndPassesDumpThrough(@TempDir Path tempDir) throws Exception {
         StringBuilder requested = new StringBuilder();
-        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties(),
+                com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.forDirectory("target/test-worker-logs")) {
             @Override
             public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
                     String entryName, String sourceText) {
@@ -241,7 +242,8 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileAst_goParseErrorTextPassesThrough(@TempDir Path tempDir) throws Exception {
-        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties(),
+                com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.forDirectory("target/test-worker-logs")) {
             @Override
             public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
                     String entryName, String sourceText) {
@@ -268,7 +270,8 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileAst_workerFailureReturnsReadableTextWithoutErrorStatus(@TempDir Path tempDir) throws Exception {
-        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties(),
+                com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.forDirectory("target/test-worker-logs")) {
             @Override
             public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
                     String entryName, String sourceText) {
@@ -292,7 +295,8 @@ class FileUploadControllerAstTest {
     @Test
     void getJarFileAst_goEntryOverSizeSkipsDump(@TempDir Path tempDir) throws Exception {
         StringBuilder calls = new StringBuilder();
-        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties()) {
+        GoDeepWorkerClient workerClient = new GoDeepWorkerClient(new GoDeepWorkerProperties(),
+                com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.forDirectory("target/test-worker-logs")) {
             @Override
             public com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse astDump(
                     String entryName, String sourceText) {

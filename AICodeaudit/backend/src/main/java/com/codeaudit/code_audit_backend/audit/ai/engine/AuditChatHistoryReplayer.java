@@ -157,7 +157,10 @@ public class AuditChatHistoryReplayer {
                     continue;
                 }
                 if (AuditLlmMessage.ROLE_USER.equalsIgnoreCase(role)) {
-                    usable.add(AuditLlmMessage.user(cap(content)));
+                    // §4.2：首条 user 消息是调用链载体，回放必须逐字保留——
+                    // inspectContextChain 以落库原文全文相等校验，cap() 会截断载体导致每次审计快速失败
+                    boolean isCarrier = usable.isEmpty();
+                    usable.add(AuditLlmMessage.user(isCarrier ? content : cap(content)));
                 } else if (AuditLlmMessage.ROLE_ASSISTANT.equalsIgnoreCase(role)) {
                     usable.add(AuditLlmMessage.assistant(cap(content)));
                 }

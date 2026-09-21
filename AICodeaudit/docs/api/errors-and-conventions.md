@@ -317,7 +317,7 @@ M1 正在把 scan-orchestrator 拆为独立进程（nginx `/api/scan/` 切流）
 
 1. **ArchUnit 规则**：`..controller..` 包禁止手写失败响应体（new Map + `put("success", ...)` 模式）；禁止 catch 后将 `ex.getMessage()` 拼入响应/落库 message。
 2. **失败体 golden fixtures + 对拍测试**：仿 `AiAuditV1ContractConformanceTest` 模式，在 contracts 下沉淀 error-body schema + 正反 fixtures（负向探针验证可拦截非法 `errorCode`、缺 `success`、message 带敏感串等漂移）。
-3. **错误码新增流程入 CI/台账**：先枚举 → 同步本码表 → 再引用；可加一致性检查（枚举常量数 == 码表行数），新码走 TODO.md 台账登记。
+3. **错误码新增流程入 CI/台账**：先枚举 → 同步本码表 → 再引用；可加一致性检查（枚举常量数 == 码表行数），新码走 TODO.md 台账登记。**待办完成即更新台账（强制）**：验收通过后必须回写仓库根目录 `TODO.md`（改状态、写验证结果、追加提交记录）；只合代码不回写视为未完成。
 
 ---
 

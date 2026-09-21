@@ -19,9 +19,9 @@ const SAST_RULES_BASE = '/api/sast-rules';
 const CODEQL_RULES_BASE = '/api/codeql-rules';
 
 /** 后端 findForManagementByLanguage 一次只能查一种语言，统一视图按语言并行拉取 */
-export type SastRuleLanguage = 'java' | 'go' | 'php';
+export type SastRuleLanguage = 'java' | 'go' | 'php' | 'javascript' | 'csharp';
 
-// ---------------- SAST 规则（java / go / php） ----------------
+// ---------------- SAST 规则（java / go / php / javascript / csharp） ----------------
 
 export const fetchSastRules = (language: SastRuleLanguage): Promise<SastRule[]> =>
   get<SastRule[]>(`${SAST_RULES_BASE}?language=${language}`);
@@ -42,6 +42,12 @@ export const initializeDefaultJavaRules = (): Promise<ApiResponse<null>> =>
 
 export const initializeDefaultGoRules = (): Promise<ApiResponse<null>> =>
   post<ApiResponse<null>>(`${SAST_RULES_BASE}/initialize-go`, {});
+
+export const initializeDefaultJavascriptRules = (): Promise<ApiResponse<null>> =>
+  post<ApiResponse<null>>(`${SAST_RULES_BASE}/initialize-javascript`, {});
+
+export const initializeDefaultCsharpRules = (): Promise<ApiResponse<null>> =>
+  post<ApiResponse<null>>(`${SAST_RULES_BASE}/initialize-csharp`, {});
 
 /** 导出规则 JSON 并触发浏览器下载，成功返回 true */
 export const exportSastRulesToFile = async (): Promise<boolean> => {

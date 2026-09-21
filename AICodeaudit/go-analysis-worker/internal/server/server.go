@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +43,9 @@ const (
 	maxAstDumpBodyBytes = astdump.MaxSourceBytes*2 + 64*1024
 	// symbol-at 与 ast-dump 同为单文件同步解析：共用并发闸，请求体仅多 offset 字段余量。
 	maxSymbolAtBodyBytes = symbolnav.MaxSourceBytes*2 + 8*1024
+	// worker 日志通道：每 run 环形缓冲上限（行数 + 字节，丢头保尾）。
+	runLogMaxLines = 2000
+	runLogMaxBytes = 256 * 1024
 )
 
 type Server struct {
@@ -69,6 +75,10 @@ type run struct {
 	submitted time.Time
 	started   time.Time
 	completed time.Time
+	// worker 日志通道：环形缓冲（行数+字节双上限，丢头保尾）
+	logs         []string
+	logBytes     int
+	logTruncated bool
 }
 
 func New(engine analyzer.Analyzer) *Server {
@@ -335,7 +345,50 @@ func (s *Server) handleRun(writer http.ResponseWriter, request *http.Request) {
 		s.cancel(writer, runID)
 		return
 	}
+	// worker 日志通道（fail-closed：GO_ANALYSIS_WORKER_ADMIN_TOKEN 未配置时一律 401）
+	if len(parts) == 2 && parts[1] == "logs" && request.Method == http.MethodGet {
+		s.logs(writer, request, runID)
+		return
+	}
 	methodNotAllowed(writer)
+}
+
+func (s *Server) logs(writer http.ResponseWriter, request *http.Request, runID string) {
+	if s.token == "" {
+		writeError(writer, errCodeUnauthorized,
+			"GO_ANALYSIS_WORKER_ADMIN_TOKEN 未配置，logs 端点拒绝服务")
+		return
+	}
+	tail := 500
+	if raw := request.URL.Query().Get("tail"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			tail = parsed
+		}
+	}
+	if tail < 1 {
+		tail = 1
+	}
+	if tail > 5000 {
+		tail = 5000
+	}
+	lines, truncated, found := s.logTail(runID, tail)
+	if !found {
+		writeError(writer, errCodeNotFound, "analysis run not found")
+		return
+	}
+	state := "UNKNOWN"
+	s.mu.RLock()
+	if current := s.runs[runID]; current != nil {
+		state = string(current.status.State)
+	}
+	s.mu.RUnlock()
+	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writer.WriteHeader(http.StatusOK)
+	fmt.Fprintf(writer, "# 引擎=GO_DEEP 来源=worker 状态=%s 已截断=%t 行数=%d\n",
+		state, truncated, len(lines))
+	for _, line := range lines {
+		fmt.Fprintln(writer, line)
+	}
 }
 
 // handleAstDump 处理 POST /worker/v1/ast-dump：同步导出单文件 go/ast 文本。
@@ -453,6 +506,8 @@ func (s *Server) submit(request model.AnalysisRequest) (model.AnalysisHandle, er
 	}
 	s.runs[request.AnalysisRunID] = current
 	s.mu.Unlock()
+	s.appendLog(request.AnalysisRunID, "运行已受理 制品="+request.ArtifactPath+
+		" 内联制品="+strconv.FormatBool(hasInlineArtifacts(request.AnalyzerOptions)))
 	go s.execute(ctx, request.AnalysisRunID)
 	return model.AnalysisHandle{
 		AnalysisRunID: request.AnalysisRunID, Engine: request.Engine, State: model.StateQueued,
@@ -478,6 +533,7 @@ func (s *Server) execute(ctx context.Context, runID string) {
 		"worker analyzing Go source", current.submitted, current.started, time.Time{})
 	request := current.request
 	s.mu.Unlock()
+	s.appendLog(runID, "开始分析")
 
 	result, err := s.analyzer.Analyze(ctx, request)
 	s.mu.Lock()
@@ -490,6 +546,7 @@ func (s *Server) execute(ctx context.Context, runID string) {
 	if err != nil {
 		current.status = statusFor(request, model.StateFailed, 100, "FAILED", err.Error(),
 			current.submitted, current.started, current.completed)
+		appendLogLocked(current, "分析失败："+err.Error())
 		return
 	}
 	current.result = result
@@ -498,6 +555,7 @@ func (s *Server) execute(ctx context.Context, runID string) {
 	current.status.Completeness = result.Completeness
 	current.status.Metrics = &result.Metrics
 	current.status.Warnings = result.Warnings
+	appendLogLocked(current, "分析完成 完整度="+result.Completeness)
 	current.status.EffectiveEngine = defaultString(result.EffectiveEngine, request.Engine)
 	current.status.Engine = current.status.EffectiveEngine
 }
@@ -566,7 +624,50 @@ func (s *Server) cancel(writer http.ResponseWriter, runID string) {
 }
 
 func (s *Server) authorized(request *http.Request) bool {
-	return s.token == "" || request.Header.Get(authHeaderName) == s.token
+	if s.token == "" {
+		return true
+	}
+	provided := request.Header.Get(authHeaderName)
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.token)) == 1
+}
+
+// appendLog 追加一行 run 日志（时间戳前缀；超限丢头部保尾部）。
+func (s *Server) appendLog(runID, line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if current := s.runs[runID]; current != nil {
+		appendLogLocked(current, line)
+	}
+}
+
+// appendLogLocked 在已持有 s.mu 时追加（execute 终态段落内直接调用，避免重入死锁）。
+func appendLogLocked(current *run, line string) {
+	stamped := "[" + time.Now().UTC().Format("15:04:05.000") + "] " + line
+	current.logs = append(current.logs, stamped)
+	current.logBytes += len(stamped)
+	for (len(current.logs) > runLogMaxLines || current.logBytes > runLogMaxBytes) && len(current.logs) > 1 {
+		current.logBytes -= len(current.logs[0])
+		current.logs = current.logs[1:]
+		current.logTruncated = true
+	}
+}
+
+// logTail 返回 run 日志尾部行（找不到 run 返回 found=false）。
+func (s *Server) logTail(runID string, maxLines int) (lines []string, truncated, found bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	current := s.runs[runID]
+	if current == nil {
+		return nil, false, false
+	}
+	take := maxLines
+	if take > len(current.logs) {
+		take = len(current.logs)
+	}
+	if take < 0 {
+		take = 0
+	}
+	return append([]string(nil), current.logs[len(current.logs)-take:]...), current.logTruncated, true
 }
 
 func (s *Server) pendingCountLocked() int {

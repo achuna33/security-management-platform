@@ -53,6 +53,7 @@ try {
     }
     $rulePack = isset($request['rulePack']) && is_string($request['rulePack'])
         ? $request['rulePack'] : null;
+    fwrite(STDOUT, '[run] 开始分析 制品=' . $artifactPath . ' 框架=' . $framework . "\n");
     $facts = (new AnalysisPipeline())->run(
         $artifactPath,
         $framework,
@@ -73,8 +74,10 @@ try {
     } else {
         $store->complete($runId, $facts);
     }
+    fwrite(STDOUT, '[run] 分析完成 facts键数=' . count($facts) . "\n");
 } catch (\Throwable $e) {
     $store->fail($runId, $e->getMessage());
+    fwrite(STDERR, '[run] 分析失败：' . $e->getMessage() . "\n");
 }
 
 exit(0);

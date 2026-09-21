@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.vulnintel;
 
+import com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore;
+import com.codeaudit.common.log.BoundedProcessLogCapture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +22,7 @@ public class VulnIntelWorkerProcessSpawner {
 
     private final VulnIntelSyncRunRepository syncRunRepository;
     private final VulnIntelProxyRuntimeConfig proxyRuntimeConfig;
+    private final WorkerLogStore workerLogStore;
 
     @Value("${vuln.intel.sync.worker-enabled:true}")
     private boolean workerEnabled;
@@ -51,20 +54,19 @@ public class VulnIntelWorkerProcessSpawner {
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.directory(new File(System.getProperty("user.dir")));
             builder.redirectErrorStream(true);
-            File logDir = new File("logs");
-            if (!logDir.exists() && !logDir.mkdirs()) {
-                log.warn("Failed to create logs directory for vuln intel worker");
-            }
-            File logFile = new File(logDir, "vuln-intel-worker-" + runId + ".log");
-            builder.redirectOutput(logFile);
             Process process = builder.start();
+            // worker 日志统一通道：有界捕获到 logs/worker/vulnintel-<runId>.log（脱敏+随 run 清理），
+            // 取代旧 logs/vuln-intel-worker-<runId>.log 散点直写（无上限无清理）
+            BoundedProcessLogCapture capture = workerLogStore
+                    .newCapture(process.getInputStream(), WorkerLogStore.OWNER_VULNINTEL, String.valueOf(runId))
+                    .start();
             long pid = processPid(process);
             syncRunRepository.findById(runId).ifPresent(run -> {
                 run.setWorkerPid(pid > 0 ? pid : null);
                 syncRunRepository.save(run);
             });
             log.info("Spawned vuln intel worker runId={} pid={} jar={} log={}",
-                    runId, pid, jarPath, logFile.getAbsolutePath());
+                    runId, pid, jarPath, capture.file().toAbsolutePath());
         } catch (Exception ex) {
             throw new IllegalStateException("启动 Worker 子进程失败: " + ex.getMessage(), ex);
         }

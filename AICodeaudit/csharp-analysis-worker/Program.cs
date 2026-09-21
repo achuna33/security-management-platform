@@ -47,6 +47,25 @@ builder.Services.AddHostedService<EngineHeartbeatService>();
 var app = builder.Build();
 var store = new RunStore();
 var pipeline = new AnalysisPipeline();
+// 鉴权收口（enforce-when-configured）：CSHARP_WORKER_TOKEN 配置后 /worker/v1/** 全端点
+// 强制校验（常量时间）；未配置保持放行（开发兼容）并打印告警。/logs 端点自身恒为 fail-closed。
+if (string.IsNullOrEmpty(WorkerAuth.ConfiguredToken()))
+{
+    Console.Error.WriteLine("[CSHARP_WORKER] CSHARP_WORKER_TOKEN 未配置：/worker/v1/** 端点无鉴权（仅建议内网/开发环境）；/logs 端点将拒绝服务");
+}
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/worker/v1")
+        && !string.IsNullOrEmpty(WorkerAuth.ConfiguredToken())
+        && !WorkerAuth.IsAuthorized(context.Request))
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync("{\"success\":false,\"errorCode\":\"UNAUTHORIZED\",\"message\":\"worker token 未配置或不匹配\"}");
+        return;
+    }
+    await next();
+});
 WorkerEndpoints.Map(app, store, pipeline);
 app.Run();
 

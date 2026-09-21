@@ -259,6 +259,7 @@ export const PHP_RULE_VULN_TYPES: Record<string, string> = {
   'php-weak-crypto': 'INSECURE_ENCRYPTION',
   'php-hardcoded-secret': 'HARDCODED_CREDENTIALS',
   'php-debug-enabled': 'DEBUG_ENABLED',
+  'php-thinkphp-invokefunction-rce': 'FRAMEWORK_RCE',
 };
 
 /** PHP 引擎漏洞类型码 → 中文展示名（与 Java SimpleAuditEngine 字典对齐；未收录类型原样返回） */
@@ -281,6 +282,12 @@ export const PHP_VULN_TYPE_LABELS: Record<string, string> = {
   HARDCODED_CREDENTIALS: '硬编码凭证',
   HARDCODED_SECRET: '硬编码凭证',
   DEBUG_ENABLED: '调试模式开启风险',
+  FRAMEWORK_RCE: 'ThinkPHP任意类调用 / invokefunction',
+  LDAP_INJECTION: 'LDAP注入',
+  NOSQL_INJECTION: 'NoSQL注入',
+  PROTOTYPE_POLLUTION: '原型链污染',
+  OPEN_REDIRECT: '开放重定向',
+  TEMPLATE_INJECTION: '模板注入',
 };
 
 /** PHP 规则名（ruleCode）→ 漏洞类型码；未收录返回 undefined（回退展示 TAINT/PATTERN 种类） */
@@ -306,6 +313,49 @@ export const jsRuleVulnType = (ruleName?: string): string | undefined =>
 
 export const phpVulnTypeLabel = (type?: string): string =>
   (type && PHP_VULN_TYPE_LABELS[type]) || type || '';
+
+export const CSHARP_RULE_VULN_TYPES: Record<string, string> = {
+  'csharp-sql-injection': 'SQL_INJECTION',
+  'csharp-xss': 'XSS',
+  'csharp-path-traversal': 'PATH_TRAVERSAL',
+  'csharp-insecure-deserialization': 'UNSAFE_DESERIALIZATION',
+  'csharp-command-injection': 'COMMAND_INJECTION',
+  'asp-sql-injection': 'SQL_INJECTION',
+  'asp-xss': 'XSS',
+  'csharp-ssrf': 'SSRF',
+  'csharp-xxe': 'XXE',
+  'csharp-ldap-injection': 'LDAP_INJECTION',
+};
+
+export const csharpRuleVulnType = (ruleName?: string): string | undefined =>
+  CSHARP_RULE_VULN_TYPES[String(ruleName || '')];
+
+/** PHP / Node / C# 引擎种子：前端只维护启停、级别、描述 */
+export const isEngineSeedLanguage = (language?: string): boolean =>
+  language === 'php' || language === 'javascript' || language === 'csharp';
+
+export const seedRuleVulnType = (language: string, ruleName?: string): string | undefined => {
+  if (language === 'php') {
+    return phpRuleVulnType(ruleName);
+  }
+  if (language === 'javascript') {
+    return jsRuleVulnType(ruleName);
+  }
+  if (language === 'csharp') {
+    return csharpRuleVulnType(ruleName);
+  }
+  return undefined;
+};
+
+export const seedEngineSourceLabel = (language: string): string => {
+  if (language === 'javascript') {
+    return 'NODE_SAST 引擎种子';
+  }
+  if (language === 'csharp') {
+    return 'CSHARP_SAST 引擎种子';
+  }
+  return 'PHP_SAST 引擎种子';
+};
 
 /** 严重级别选项（存储可能大小写不一，比较前先归一化） */
 export const SEVERITY_LEVELS = [

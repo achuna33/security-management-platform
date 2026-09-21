@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.entity.SastRule;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
+import com.codeaudit.code_audit_backend.analysis.csharp.CsharpSastRuleConfigMigration;
+import com.codeaudit.code_audit_backend.analysis.node.NodeSastRuleConfigMigration;
 import com.codeaudit.code_audit_backend.analysis.rule.DefaultSastRuleCatalog;
 import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleCatalog;
 import com.codeaudit.code_audit_backend.analysis.rule.GoDeepRuleFieldValidator;
@@ -265,6 +267,49 @@ public class SastRuleServiceImpl implements SastRuleService {
             return true;
         } catch (Exception e) {
             log.error("默认Go SAST规则初始化失败", e);
+            return false;
+        }
+    }
+
+    @Override
+    public boolean initializeDefaultJavascriptRules() {
+        return initializeEngineSeedRules("javascript", NodeSastRuleConfigMigration.NODE_RULES);
+    }
+
+    @Override
+    public boolean initializeDefaultCsharpRules() {
+        return initializeEngineSeedRules("csharp", CsharpSastRuleConfigMigration.CSHARP_RULES);
+    }
+
+    /**
+     * 按 rule_name 幂等插入引擎种子；已存在的行不覆盖（保留启停与描述）。
+     */
+    private boolean initializeEngineSeedRules(String language, java.util.List<String[]> seeds) {
+        try {
+            int inserted = 0;
+            for (String[] seed : seeds) {
+                if (seed == null || seed.length < 5) {
+                    continue;
+                }
+                if (sastRuleRepository.findByRuleName(seed[0]) != null) {
+                    continue;
+                }
+                SastRule rule = new SastRule();
+                rule.setRuleName(seed[0]);
+                rule.setRuleDescription(seed[4]);
+                rule.setLanguage(language);
+                rule.setSeverity(seed[1]);
+                rule.setRuleType(seed[3]);
+                rule.setPattern(seed[4]);
+                rule.setEnabled(true);
+                sastRuleSchemaValidator.prepareForWrite(rule);
+                sastRuleRepository.save(rule);
+                inserted++;
+            }
+            log.info("默认{} SAST规则初始化完成 新增={} 总量={}", language, inserted, seeds.size());
+            return true;
+        } catch (Exception e) {
+            log.error("默认{} SAST规则初始化失败", language, e);
             return false;
         }
     }

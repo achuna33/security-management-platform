@@ -108,4 +108,16 @@ public interface SastRuleService {
      * @return 初始化结果
      */
     boolean initializeDefaultGoRules();
+
+    /**
+     * 初始化默认 JavaScript / NODE_SAST 规则种子
+     * @return 初始化结果
+     */
+    boolean initializeDefaultJavascriptRules();
+
+    /**
+     * 初始化默认 C# / CSHARP_SAST 规则种子
+     * @return 初始化结果
+     */
+    boolean initializeDefaultCsharpRules();
 }

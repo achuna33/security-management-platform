@@ -306,6 +306,49 @@ final class TaintEngineFactsTest extends TestCase
         self::assertSame([], $offHits);
     }
 
+    public function testThinkPhpAppDebugCandidateNotRce(): void
+    {
+        $facts = self::factsFor('thinkphp-cve-2018-20062/debug-only');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertCount(1, $hits);
+        self::assertSame('CANDIDATE', $hits[0]['verdict']);
+        self::assertSame('medium', $hits[0]['severity']);
+        self::assertSame(0.45, $hits[0]['confidence']);
+        self::assertSame('DEBUG_ENABLED', $hits[0]['type']);
+        self::assertSame('application/config.php', $hits[0]['file']);
+        self::assertNotSame('FRAMEWORK_RCE', $hits[0]['type']);
+        self::assertNotSame('high', $hits[0]['severity']);
+        self::assertNotSame('critical', $hits[0]['severity']);
+        $rce = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-thinkphp-invokefunction-rce'));
+        self::assertSame([], $rce);
+    }
+
+    public function testThinkPhpAppDebugFalseNotReported(): void
+    {
+        $facts = self::factsFor('thinkphp-cve-2018-20062/debug-off-config');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertSame([], $hits);
+    }
+
+    public function testThinkPhpEnvAndAppDebugDedupPreferEnv(): void
+    {
+        $facts = self::factsFor('thinkphp-cve-2018-20062/debug-and-env');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertCount(1, $hits);
+        self::assertSame('.env', $hits[0]['file']);
+        self::assertStringContainsString('application/config.php', $hits[0]['message']);
+    }
+
+    public function testThinkPhpConfigAppPhpDebug(): void
+    {
+        $facts = self::factsFor('thinkphp-cve-2018-20062/debug-app-php');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === 'php-debug-enabled'));
+        self::assertCount(1, $hits);
+        self::assertSame('config/app.php', $hits[0]['file']);
+        self::assertSame('CANDIDATE', $hits[0]['verdict']);
+        self::assertSame('medium', $hits[0]['severity']);
+    }
+
     public function testVanillaPolyInterfaceUnionProvenBothImpls(): void
     {
         // M-P1 多态并集：形参类型为接口 → 全部实现 may 传播（两实现各有 Sink 均命中）

@@ -104,7 +104,7 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                         + remoteHandle.getAnalysisRunId());
             }
             AnalysisResult result = normalizeRemoteResult(
-                    workerClient.collectBlocking(remoteHandle.getAnalysisRunId()), request);
+                    workerClient.collectBlocking(remoteHandle.getAnalysisRunId(), request), request);
             callGraphPersistenceService.persist(
                     request.getProjectId(), request.getAnalysisRunId(), result.getCallGraph());
             int persistedCount = findingPersistenceService.persist(request, result);

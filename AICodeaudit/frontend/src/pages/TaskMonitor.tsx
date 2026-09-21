@@ -9,8 +9,9 @@ import {
   Table,
   Typography,
 } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined, FileTextOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
+import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { formatStageForTaskList } from '../utils/scanTaskProgress';
 
@@ -78,6 +79,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string>('');
+  const [workerLogTaskId, setWorkerLogTaskId] = useState<number | null>(null);
 
   const loadData = useCallback(async (showLoading: boolean = false) => {
     try {
@@ -298,9 +300,27 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
                 </Text>
               ),
             },
+            {
+              title: '日志',
+              key: 'workerLogs',
+              width: 72,
+              render: (_, record) => (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<FileTextOutlined />}
+                  onClick={() => setWorkerLogTaskId(record.id)}
+                />
+              ),
+            },
           ]}
         />
       )}
+      <WorkerLogDrawer
+        taskId={workerLogTaskId}
+        open={workerLogTaskId != null}
+        onClose={() => setWorkerLogTaskId(null)}
+      />
     </div>
   );
 };

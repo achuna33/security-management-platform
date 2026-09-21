@@ -27,9 +27,11 @@ class CsharpAnalysisWorkerClientTest {
         CsharpWorkerProperties properties = new CsharpWorkerProperties();
         properties.setCommand("dotnet");
         properties.setScriptPath("/opt/worker/CsharpAnalysisWorker.csproj");
-        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper());
+        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(),
+                WorkerLogStore.forDirectory(tempDir.resolve("csharp-worker-logs-test").toString()));
         List<String> command = client.buildCliCommand(tempDir, tempDir.resolve("out.json"), null);
-        assertEquals("dotnet", command.get(0));
+        // CsharpDotnetLocator 会把 "dotnet" 解析为本机绝对路径（如 ~/.dotnet/dotnet），断言须环境无关
+        assertTrue(command.get(0).endsWith("dotnet"));
         assertEquals("run", command.get(1));
         assertEquals("--project", command.get(2));
         assertTrue(command.contains("analyze"));
@@ -41,7 +43,8 @@ class CsharpAnalysisWorkerClientTest {
         CsharpWorkerProperties properties = new CsharpWorkerProperties();
         properties.setCommand("dotnet");
         properties.setScriptPath("/opt/worker/CsharpAnalysisWorker.dll");
-        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper());
+        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(),
+                WorkerLogStore.forDirectory(tempDir.resolve("csharp-worker-logs-test").toString()));
         List<String> command = client.buildCliCommand(tempDir, tempDir.resolve("out.json"), null);
         assertEquals("/opt/worker/CsharpAnalysisWorker.dll", command.get(1));
         assertEquals("analyze", command.get(2));
@@ -52,7 +55,8 @@ class CsharpAnalysisWorkerClientTest {
         CsharpWorkerProperties properties = new CsharpWorkerProperties();
         properties.setCommand("dotnet");
         properties.setScriptPath("/opt/worker/CsharpAnalysisWorker.dll");
-        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper());
+        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(),
+                WorkerLogStore.forDirectory(tempDir.resolve("csharp-worker-logs-test").toString()));
         AnalysisRequest request = AnalysisRequest.builder()
                 .ruleCodes(Collections.singletonList("csharp-xss"))
                 .build();

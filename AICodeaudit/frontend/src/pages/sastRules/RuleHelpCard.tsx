@@ -63,6 +63,34 @@ const RuleHelpCard: React.FC = () => {
             ),
           },
           {
+            key: 'javascript',
+            label: 'JavaScript 规则维护说明',
+            children: (
+              <ul style={{ margin: 0, paddingLeft: 20 }}>
+                <li><b>启停</b>：停用后复扫不再产出该规则的 findings。</li>
+                <li><b>严重级别</b>：复扫时以规则台账级别覆盖引擎默认级别。</li>
+                <li>
+                  <b>规则来源</b>：NODE_SAST 引擎种子（js-command-injection 等 11 条），也可通过「初始化默认 → 默认
+                  JavaScript 规则」补齐；Sink 摘要对应 worker 规格，暂不支持在前端改写正则。
+                </li>
+              </ul>
+            ),
+          },
+          {
+            key: 'csharp',
+            label: 'C# 规则维护说明',
+            children: (
+              <ul style={{ margin: 0, paddingLeft: 20 }}>
+                <li><b>启停</b>：停用后复扫不再产出该规则的 findings。</li>
+                <li><b>严重级别</b>：复扫时以规则台账级别覆盖引擎默认级别。</li>
+                <li>
+                  <b>规则来源</b>：CSHARP_SAST 引擎种子（csharp-sql-injection 等 10 条，含 Classic ASP），也可通过「初始化默认
+                  → 默认 C# 规则」补齐；Sink 摘要对应 worker YAML，暂不支持在前端改写正则。
+                </li>
+              </ul>
+            ),
+          },
+          {
             key: 'codeql',
             label: 'CodeQL 规则说明',
             children: (

@@ -209,7 +209,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                 facts = workerClient.analyze(artifactPath,
                         detection.getFramework() != null ? detection.getFramework().name() : null,
                         request.getChangedFiles(), candidateSinkMethods,
-                        request.getMaxCallDepth());
+                        request.getMaxCallDepth(), request);
             } else {
                 facts = workerClient.analyzeRemote(request);
             }

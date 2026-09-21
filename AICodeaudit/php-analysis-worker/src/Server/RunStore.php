@@ -184,6 +184,42 @@ final class RunStore
         return $this->dir;
     }
 
+    /** worker 日志通道：每 run 一个日志文件（spawn 子进程 stdout/stderr 重定向于此）。 */
+    public function logPath(string $runId): string
+    {
+        if (!self::isValidRunId($runId)) {
+            throw new \InvalidArgumentException('invalid runId');
+        }
+        return $this->dir . '/' . $runId . '.log';
+    }
+
+    public function appendLog(string $runId, string $line): void
+    {
+        if (!self::isValidRunId($runId)) {
+            return;
+        }
+        $stamped = '[' . date('H:i:s.v') . '] ' . $line;
+        @file_put_contents($this->logPath($runId), $stamped . "\n", FILE_APPEND | LOCK_EX);
+    }
+
+    /** @return array{0: list<string>, 1: bool} [尾部行, 文件是否存在] */
+    public function tailLog(string $runId, int $maxLines): array
+    {
+        if (!self::isValidRunId($runId)) {
+            return [[], false];
+        }
+        $file = $this->logPath($runId);
+        if (!is_file($file)) {
+            return [[], false];
+        }
+        $all = file($file, FILE_IGNORE_NEW_LINES);
+        if ($all === false) {
+            return [[], false];
+        }
+        $take = max(1, min($maxLines, count($all)));
+        return [array_values(array_slice($all, -$take)), true];
+    }
+
     /** @return array<string, mixed>|null */
     public function read(string $runId): ?array
     {
@@ -213,6 +249,11 @@ final class RunStore
             }
         }
         foreach (glob($this->dir . '/*.cancel') ?: [] as $file) {
+            if ($now - (int) filemtime($file) > $ttlSeconds) {
+                @unlink($file);
+            }
+        }
+        foreach (glob($this->dir . '/*.log') ?: [] as $file) {
             if ($now - (int) filemtime($file) > $ttlSeconds) {
                 @unlink($file);
             }

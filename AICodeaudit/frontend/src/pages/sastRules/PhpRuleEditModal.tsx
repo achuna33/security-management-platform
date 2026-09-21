@@ -1,12 +1,12 @@
 /**
- * PHP 规则轻量维护弹窗：PHP_SAST 引擎规则由种子初始化，前端仅支持
+ * 引擎种子规则轻量维护弹窗：PHP / JavaScript / C# 规则由种子初始化，前端仅支持
  * 严重级别（小写，复扫时覆盖引擎默认）与描述调整，不支持改写正则。
  */
 import React, { useEffect, useState } from 'react';
 import { Form, Input, Modal, Select } from 'antd';
 import { updateSastRule } from '../../services/sastRuleService';
 import type { SastRule } from '../../types/sastRule';
-import { PHP_SEVERITY_OPTIONS } from './constants';
+import { PHP_SEVERITY_OPTIONS, RULE_LANGUAGE_META } from './constants';
 import type { RuleMessageApi } from './constants';
 
 const { TextArea } = Input;
@@ -14,6 +14,7 @@ const { TextArea } = Input;
 interface PhpRuleEditModalProps {
   open: boolean;
   rule: SastRule | null;
+  language?: 'php' | 'javascript' | 'csharp';
   messageApi: RuleMessageApi;
   onCancel: () => void;
   onSaved: () => void;
@@ -22,6 +23,7 @@ interface PhpRuleEditModalProps {
 const PhpRuleEditModal: React.FC<PhpRuleEditModalProps> = ({
   open,
   rule,
+  language = 'php',
   messageApi,
   onCancel,
   onSaved,
@@ -48,10 +50,11 @@ const PhpRuleEditModal: React.FC<PhpRuleEditModalProps> = ({
         severity,
         ruleDescription: description,
       });
-      messageApi.success('PHP 规则已更新（复扫生效）');
+      const label = RULE_LANGUAGE_META[language].label;
+      messageApi.success(`${label} 规则已更新（复扫生效）`);
       onSaved();
     } catch {
-      messageApi.error('PHP 规则更新失败');
+      messageApi.error('规则更新失败');
     } finally {
       setSaving(false);
     }

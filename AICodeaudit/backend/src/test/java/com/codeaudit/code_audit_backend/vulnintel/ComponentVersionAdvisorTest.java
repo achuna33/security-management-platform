@@ -39,6 +39,15 @@ class ComponentVersionAdvisorTest {
     }
 
     @Test
+    void isVersionAffected_thinkPhpCve201820062Range() {
+        List<String> affected = ThinkPhpFrameworkCveIntel.affectedVersionLabels();
+        assertTrue(ComponentVersionAdvisor.isVersionAffected("5.0.0", affected));
+        assertTrue(ComponentVersionAdvisor.isVersionAffected("5.0.23", affected));
+        assertFalse(ComponentVersionAdvisor.isVersionAffected("5.0.24", affected));
+        assertFalse(ComponentVersionAdvisor.isVersionAffected("5.1.0", affected));
+    }
+
+    @Test
     void assessCurrentVersionSafety_usesSafeVersionWhenPresent() {
         assertEquals(Boolean.TRUE, ComponentVersionAdvisor.assessCurrentVersionSafety(
                 "2.17.2", "2.17.1", Collections.<List<String>>emptyList()));

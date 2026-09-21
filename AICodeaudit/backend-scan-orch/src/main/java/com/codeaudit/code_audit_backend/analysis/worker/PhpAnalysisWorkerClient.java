@@ -48,13 +48,23 @@ public class PhpAnalysisWorkerClient {
 
     private static final String RUNS_PATH = "/worker/v2/analysis-runs";
     private static final String CAPABILITIES_PATH = "/worker/v2/capabilities";
+    private static final String INSPECT_AST_PATH = "/worker/v2/inspect/ast";
+    private static final String INSPECT_SYNTAX_TREE_PATH = "/worker/v2/inspect/syntax-tree";
+    private static final String INSPECT_CALL_GRAPH_PATH = "/worker/v2/inspect/call-graph";
+    private static final String INSPECT_CPG_PATH = "/worker/v2/inspect/cpg";
     private static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
 
     private static final long CAPABILITIES_CACHE_TTL_MS = 60_000L;
 
+    /** inspect.* 同步检视短超时：交互式点击场景，与 analysis-runs 的长轮询配置解耦。 */
+    private static final int INSPECT_CONNECT_TIMEOUT_MS = 2000;
+    private static final int INSPECT_READ_TIMEOUT_MS = 20000;
+
     private final PhpWorkerProperties properties;
     private final ObjectMapper objectMapper;
+    private final WorkerLogStore workerLogStore;
     private volatile RestTemplate remoteRestTemplate;
+    private volatile RestTemplate inspectRestTemplate;
     private final Object capabilitiesCacheLock = new Object();
     private volatile WorkerCapabilitiesResponse cachedCapabilities;
     private volatile long cachedCapabilitiesAtMs;
@@ -104,6 +114,15 @@ public class PhpAnalysisWorkerClient {
                                        List<String> changedFiles,
                                        List<String> candidateSinkMethods,
                                        Integer maxCallDepth) throws IOException {
+        return analyze(projectDirectory, framework, changedFiles, candidateSinkMethods, maxCallDepth, null);
+    }
+
+    /** CLI 本地形态（带任务上下文：worker 日志按 taskId 归档，ADR-3）。 */
+    public Map<String, Object> analyze(Path projectDirectory, String framework,
+                                       List<String> changedFiles,
+                                       List<String> candidateSinkMethods,
+                                       Integer maxCallDepth,
+                                       AnalysisRequest request) throws IOException {
         if (!localAvailable()) {
             throw new IllegalStateException("PHP Worker is not enabled or scriptPath is empty");
         }
@@ -139,39 +158,40 @@ public class PhpAnalysisWorkerClient {
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);
+        builder.environment().put(
+                "ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED",
+                properties.isFrameworkCveEnabled() ? "true" : "false");
         Process process = builder.start();
         // §14.8：输出与等待并发——先 waitFor 再读会在输出超过管道缓冲时把子进程写阻塞成伪超时；
-        // 排水线程按上限截断并持续丢弃剩余字节，保证子进程可正常退出
-        ProcessOutputCapture capture = new ProcessOutputCapture(process.getInputStream(), MAX_ERROR_BODY_BYTES);
-        Thread drainThread = new Thread(capture, "php-worker-output-drain");
-        drainThread.setDaemon(true);
-        drainThread.start();
+        // 统一走 BoundedProcessLogCapture：排水 + 有界落盘 logs/worker/task-<taskId>.log（脱敏单点）
+        com.codeaudit.common.log.BoundedProcessLogCapture capture = workerLogStore
+                .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request))
+                .start();
         boolean completed;
         try {
             completed = process.waitFor(Math.max(1, properties.getTimeoutSeconds()), TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             process.destroyForcibly();
+            capture.awaitDrain(2000);
             throw new IOException("PHP Worker interrupted", e);
         }
-        joinQuietly(drainThread, 2000L);
-        String logs = capture.body();
         if (!completed) {
             process.destroyForcibly();
-            throw new IOException("PHP Worker timed out after " + properties.getTimeoutSeconds() + "s"
-                    + capture.truncationNote());
+        }
+        capture.awaitDrain(2000);
+        if (capture.isFileDegraded()) {
+            log.warn("[PHP_WORKER] 日志文件降级 taskId={}：仅保留异常消息尾部", WorkerLogStore.taskLogId(request));
+        }
+        String logs = capture.tail();
+        if (!completed) {
+            throw new IOException("PHP Worker timed out after " + properties.getTimeoutSeconds() + "s; worker tail:\n"
+                    + logs + capture.truncationNote());
         }
         if (process.exitValue() != 0) {
             throw new IOException("PHP Worker failed with exitCode=" + process.exitValue() + ": " + logs
                     + capture.truncationNote());
-        }
-        if (capture.isTruncated()) {
-            // §14.8：超限截断必须落盘诊断，保留完整现场
-            Path diagnostic = capture.dumpDiagnostic();
-            if (diagnostic != null) {
-                log.warn("[PHP_WORKER] 输出超过 {} 字节被截断（总量 {} 字节），已落盘: {}",
-                        MAX_ERROR_BODY_BYTES, capture.totalBytes(), diagnostic);
-            }
         }
         if (!Files.exists(output)) {
             throw new IOException("PHP Worker did not create facts output: " + output);
@@ -186,7 +206,64 @@ public class PhpAnalysisWorkerClient {
         }
     }
 
-    // ---------------------------------------------------------------- worker-v2 HTTP 形态
+    // ---------------------------------------------------------------- worker-v2 inspect.*（同步检视）
+
+    /** 结构树 Tab：php-parser AST 概览树。源码语法错误以 200 + parseError 带内返回。 */
+    public WorkerInspectResponses.AstResponse inspectAst(String entryName, String sourceText) {
+        return postInspect(INSPECT_AST_PATH, entryName, sourceText, WorkerInspectResponses.AstResponse.class);
+    }
+
+    /** 语法树 Tab：带属性名/标量叶的具体语法树。 */
+    public WorkerInspectResponses.AstResponse inspectSyntaxTree(String entryName, String sourceText) {
+        return postInspect(INSPECT_SYNTAX_TREE_PATH, entryName, sourceText, WorkerInspectResponses.AstResponse.class);
+    }
+
+    /** 调用链路 Tab：单文件调用图（nodes/edges/DOT）。 */
+    public WorkerInspectResponses.CallGraphResponse inspectCallGraph(String entryName, String sourceText) {
+        return postInspect(INSPECT_CALL_GRAPH_PATH, entryName, sourceText, WorkerInspectResponses.CallGraphResponse.class);
+    }
+
+    /** 属性图 Tab：单文件代码属性图（nodes/edges）。 */
+    public WorkerInspectResponses.CpgResponse inspectCpg(String entryName, String sourceText) {
+        return postInspect(INSPECT_CPG_PATH, entryName, sourceText, WorkerInspectResponses.CpgResponse.class);
+    }
+
+    private <T> T postInspect(String path, String entryName, String sourceText, Class<T> type) {
+        assertRemoteConfigured();
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("entryName", entryName);
+        body.put("sourceText", sourceText);
+        ResponseEntity<T> response = inspectRestTemplate().exchange(
+                properties.normalizedEndpoint() + path,
+                HttpMethod.POST,
+                new HttpEntity<Map<String, Object>>(body, headers()),
+                type);
+        T result = response.getBody();
+        if (result == null) {
+            throw new IllegalStateException("PHP Worker inspect 未返回结果: " + path);
+        }
+        return result;
+    }
+
+    /** inspect.* 专用短超时 client（连接 2s / 读 20s）。 */
+    private RestTemplate inspectRestTemplate() {
+        RestTemplate current = inspectRestTemplate;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (inspectRestTemplate == null) {
+                SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+                factory.setConnectTimeout(INSPECT_CONNECT_TIMEOUT_MS);
+                factory.setReadTimeout(INSPECT_READ_TIMEOUT_MS);
+                RestTemplate template = new RestTemplate(factory);
+                template.getMessageConverters().add(0,
+                        new StringHttpMessageConverter(StandardCharsets.UTF_8));
+                inspectRestTemplate = template;
+            }
+            return inspectRestTemplate;
+        }
+    }
 
     /** 能力协商；未启用或不可达返回 null（对齐 GoDeepWorkerClient.capabilities 语义）。 */
     public WorkerCapabilitiesResponse capabilities() {
@@ -236,9 +313,11 @@ public class PhpAnalysisWorkerClient {
             state = awaitTerminal(runId);
         }
         if (!"COMPLETED".equals(state)) {
+            pullAndSaveWorkerLogs(request, runId);
             throw new IllegalStateException("PHP Worker 分析失败 state=" + state
                     + " runId=" + runId);
         }
+        pullAndSaveWorkerLogs(request, runId);
         Map<String, Object> envelope = collectRemote(runId);
         Object facts = envelope.get("facts");
         if (facts instanceof Map) {
@@ -266,9 +345,32 @@ public class PhpAnalysisWorkerClient {
         throw new IllegalStateException("PHP Worker 结果缺少 facts envelope: " + runId);
     }
 
+    /**
+     * HTTP 通道日志拉取（ADR-5）：终态尽力拉一次 {runId}.log 尾部，经 WorkerLogStore
+     * 落盘（脱敏单点）。拉取失败不影响任务结果。响应为 JSON {content,...}。
+     */
+    private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
+        try {
+            ResponseEntity<Map<String, Object>> logsResp = remoteRestTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/logs?tail=5000",
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    new ParameterizedTypeReference<Map<String, Object>>() {
+                    });
+            Map<String, Object> body = logsResp.getBody();
+            Object content = body == null ? null : body.get("content");
+            if (content instanceof String && !((String) content).trim().isEmpty()) {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "PHP_SAST", "http",
+                        (String) content, false);
+            }
+        } catch (Exception ex) {
+            log.debug("[PHP_WORKER] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
+        }
+    }
+
     /** GET /worker/v2/analysis-runs/{id}/shards/{index}（worker-v2 分片端点）。 */
-    private Map<String, Object> fetchShard(String runId, int index) {
-        ResponseEntity<Map<String, Object>> response = remoteRestTemplate().exchange(
+    private Map<String, Object> fetchShard(String runId, int index) {        ResponseEntity<Map<String, Object>> response = remoteRestTemplate().exchange(
                 properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/shards/" + index,
                 HttpMethod.GET,
                 new HttpEntity<Void>(null, headers()),

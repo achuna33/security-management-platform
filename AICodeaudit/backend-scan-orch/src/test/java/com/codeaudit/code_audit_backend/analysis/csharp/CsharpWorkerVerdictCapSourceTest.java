@@ -34,6 +34,19 @@ class CsharpWorkerVerdictCapSourceTest {
     }
 
     @Test
+    void sourcePipelineDoesNotRunLineTaintEngine() throws Exception {
+        Path pipeline = workerRoot().resolve("Pipeline/AnalysisPipeline.cs");
+        String src = new String(Files.readAllBytes(pipeline), StandardCharsets.UTF_8);
+        assertTrue(src.contains("new CompilationTaintEngine(spec).Analyze"));
+        assertFalse(src.contains("new TaintEngine(spec).Analyze(inventory, facts)"),
+                "source path must not dual-run line-level TaintEngine");
+        Path dnlib = workerRoot().resolve("Il/DnlibAnalyzer.cs");
+        String il = new String(Files.readAllBytes(dnlib), StandardCharsets.UTF_8);
+        assertTrue(il.contains("new TaintEngine(_spec)"),
+                "IL decompile compat must keep TaintEngine");
+    }
+
+    @Test
     void compilationTaintEngineEmitsProvenViaIOperation() throws Exception {
         Path file = workerRoot().resolve("Taint/CompilationTaintEngine.cs");
         assertTrue(Files.isRegularFile(file));

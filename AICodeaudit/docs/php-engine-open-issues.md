@@ -35,7 +35,7 @@
 
 | 台账 | 里程碑 | 状态 | 摘要 |
 |---|---|---|---|
-| TODO-042 | M-R1 图等价性与查询性能认证 | **待开发** | 全量 vs 增量等价 CI；10 万行查询 p95 SLA |
+| TODO-042 | M-R1 图等价性与查询性能认证 | **部分完成**（根台账 TODO-035） | 规范化 diff 单测 + CI 脚本入库；10 万行 p95 需 live Neo4j |
 | TODO-043 | M-R2a 多态边 `primary`/`targetsCount`/溢出聚合 | **已完成** | 2026-09-16 代码落地 |
 | TODO-044 | M-R2b AI `phpGraphNeighborhood` | **基本已完成** | 代码已落地；真实项目联调待补 |
 | TODO-045 | M-R2c HTTP 探活/降级/flags 对齐 | **部分完成** | 探活缓存与降级已有；全局 HTTP 默认仍关 |
@@ -53,8 +53,8 @@
 
 | 交付物 | 说明 | 当前状态 |
 |---|---|---|
-| `scripts/ci/php-neo4j-graph-equiv.sh` | 增量 vs 全量规范化 graph-diff 为空 | ❌ 未入库 |
-| `scripts/ci/php-neo4j-query-perf.sh`（或扩展 `php-sast-perf-baseline.sh`） | 四端点 p95 报告 | ❌ 未入库 |
+| `scripts/ci/php-neo4j-graph-equiv.sh` | 增量 vs 全量规范化 graph-diff 为空 | ✅ 入库；默认跑 `PhpGraphSnapshotServiceTest`；live 需 `PHP_GRAPH_*` |
+| `scripts/ci/php-neo4j-query-perf.sh`（或扩展 `php-sast-perf-baseline.sh`） | 四端点 p95 报告 | ✅ 入库；无 `PHP_GRAPH_BASE_URL` 时 SKIP，不宣称 10 万行 SLA |
 | 真实 Laravel 抽查清单 | `entry-chains` 与 Worker `entryReach` 交叉验证 | ⚠️ 未环境化验收 |
 
 **锁定 SLA**：
@@ -68,8 +68,8 @@
 
 **验收 checklist**：
 
-- [ ] 规范化 graph-diff 为空，脚本可复现
-- [ ] 10 万行查询 p95 < 500ms，数字回写文档
+- [x] 规范化 graph-diff 为空，脚本可复现（乱序同图 `totalChanges=0`）
+- [ ] 10 万行查询 p95 < 500ms，数字回写文档（脚本已入库，待 live Neo4j）
 - [ ] vendor 路径下 0 个业务 Method 节点；finding 无 HIGH 来自 vendor
 - [ ] 真实 Laravel 抽查至少完成一次并记录结果
 
@@ -186,7 +186,7 @@
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
-| **M-Q1** | SCA 联动收口（Composer 依赖与 SAST 联动） | ❌ |
+| **M-Q1** | SCA 联动收口（Composer 依赖与 SAST 联动） | ❌（窄切口已落地：ThinkPHP CVE-2018-20062 情报 + mergeTask 与签名去重；完整 M-Q1 仍开放） |
 | **M-Q2** | 路径敏感、闭包 byref、静态属性槽等精度深化 | ✅ TODO-032 已收口 |
 | **M-Q3** | 规则市场 UI / 运营面板 | ❌ |
 | **M-Q4** | 规模化：50 万行、常驻引擎、并发解析、全局增量耗时 **<30%** | ❌ |

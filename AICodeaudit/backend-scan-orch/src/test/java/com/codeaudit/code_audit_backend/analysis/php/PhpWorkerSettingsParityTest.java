@@ -26,7 +26,8 @@ class PhpWorkerSettingsParityTest {
             "analysis.php.worker.script-path",
             "analysis.php.worker.http-enabled",
             "analysis.php.worker.facts-sharding",
-            "analysis.php.worker.http-base-url"
+            "analysis.php.worker.http-base-url",
+            "analysis.php.worker.framework-cve-enabled"
     );
 
     @Test
@@ -47,6 +48,10 @@ class PhpWorkerSettingsParityTest {
                 "backend HTTP worker 全局默认应关闭");
         assertFalse(defaultTrue(orch.get("analysis.php.worker.http-enabled")),
                 "scan-orch-app HTTP worker 全局默认应关闭");
+        assertTrue(defaultTrue(backend.get("analysis.php.worker.framework-cve-enabled")),
+                "backend ThinkPHP 调度器签名出厂应启用");
+        assertTrue(defaultTrue(orch.get("analysis.php.worker.framework-cve-enabled")),
+                "scan-orch-app ThinkPHP 调度器签名出厂应启用");
         assertEquals(
                 defaultTrue(backend.get("analysis.php.worker.enabled")),
                 defaultTrue(orch.get("analysis.php.worker.enabled")));

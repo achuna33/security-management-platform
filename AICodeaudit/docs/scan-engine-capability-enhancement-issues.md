@@ -81,16 +81,16 @@
 | J-02 | P0 | 正确性 | 未识别入口仍假定源，不能 PROVEN | S2 | 已关闭 TODO-031（包命中/WebFlux/JPA/Security 不再 ASSUMED） |
 | J-03 | P1 | 规模 | 截断可见已做，断点续扫没有 | S2 | 部分：`TaintQueryResumeCursor` + PARTIAL 未分析计数 |
 | J-04 | P1 | 召回 | 框架模型无 JPA / WebFlux / Spring Security | S2 | 已关闭 TODO-031（包 1.3.0） |
-| J-05 | P1 | 诚实度 | 附加检测器语言范围 ≠ 主引擎污点 | S2 | 开放 |
+| J-05 | P1 | 诚实度 | 附加检测器语言范围 ≠ 主引擎污点 | S2 | 已关闭 TODO-042 |
 | L-JAVA-DEEP | P1 | 深度 | 无 points-to/增量/字节码混合；worker 默认关 | S3 | 开放 |
-| L-GO | P1 | 深度 | AST 启发式；无增量/框架模型；可回退正则 detector | S3 | 开放 |
+| L-GO | P1 | 深度 | AST 启发式；无增量/框架模型；可回退正则 detector | S3 | 已关闭诚实度（TODO-040）；SSA/go/types 仍非本切片 |
 | L-PHP | P1 | 认证 | M-R1 图等价/性能脚本未入库；HTTP 默认关 | S3 | 开放 |
 | L-NODE | P1 | 深度 | 中间件跨函数 `req`、gadget、inspect 未做 | S3 | 开放 |
-| L-CSHARP | P0 | 正确性 | `CompilationTaintEngine` 与行级 `TaintEngine` 双跑 | S3 | 开放 |
-| L-CODEQL | P2 | 运维 | 只声明 java/go；无平台调用图；清理/队列未做 | S3 | 开放 |
+| L-CSHARP | P0 | 正确性 | `CompilationTaintEngine` 与行级 `TaintEngine` 双跑 | S3 | 已关闭 TODO-032（源码只留编译器；行级仅 IL；同 sink 去重） |
+| L-CODEQL | P2 | 运维 | 只声明 java/go；无平台调用图；清理/队列未做 | S3 | 部分：TODO-036～039（清理/异步/互斥/配置校验）；队列压测与实验性口径仍开放 |
 | O-01 | P1 | 部署 | 语言 worker HTTP 出厂全关 | S3 | 开放 |
-| O-02 | P2 | 债务 | Inspect 与 Neo4jController 复制 Cypher | S1 | 开放（本切片未做） |
-| O-03 | P1 | 生命周期 | 取消未覆盖每条 Neo4j 调用；JAVA_DEEP 缓存不在项内 | S2 | 开放 |
+| O-02 | P2 | 债务 | Inspect 与 Neo4jController 复制 Cypher | S1 | 已关闭 TODO-043 |
+| O-03 | P1 | 生命周期 | 取消未覆盖每条 Neo4j 调用；JAVA_DEEP 缓存不在项内 | S2 | 部分：TODO-044 探针+Deep TTL；断点续扫仍开放 |
 | O-04 | P2 | 质量 | 外部基准未接 OWASP Benchmark / Juliet 全量 | S2 | 开放 |
 
 ---
@@ -190,7 +190,7 @@
 ### J-05 附加检测器范围 ≠ 主引擎
 
 - **证据**：hardening P1-05 边界：JS/TS/Python 执行范围 = 已注册附加检测器，不代表 Neo4j/V2 主引擎支持这些语言。
-- **关闭条件**：任务结果/UI 区分「轻量文本检测」与「调用图污点」；禁止用附加检测器零命中宣传「该语言 SAST 已完成」。
+- **关闭条件**：任务结果/UI 区分「轻量文本检测」与「调用图污点」；禁止用附加检测器零命中宣传「该语言 SAST 已完成」。TODO-042：`ARTIFACT_DETECTOR_LIGHTWEIGHT` / `NOT_MAIN_ENGINE_TAINT`；Python/JS 在 INTERNAL 上零命中 → PARTIAL。
 
 ---
 
@@ -208,13 +208,13 @@
 - `incremental=false`，`frameworkModels=false`。
 - Worker 不可用且允许时回退 Go detector（行级正则，与 V2 污点不互通）。
 - Inspect 仅 ast-dump + 可选 symbol.at。
-- **关闭条件**：未升级 SSA 前保持 AST_HEURISTIC；detector 回退必须 `degradedReason` 可见。
+- **关闭条件**：未升级 SSA 前保持 AST_HEURISTIC；detector 回退必须 `degradedReason` 可见。TODO-040 单测已钉死。
 
 ### L-PHP
 
 - 内核与 CALLS 边（含 M-R2a 多态元数据）代码已落地；详见 `php-engine-open-issues.md`。
 - **本专项只跟踪会变成「假完成」的项**：
-  - M-R1：`scripts/ci/php-neo4j-graph-equiv.sh`、10 万行查询 p95 脚本未入库。
+  - M-R1：脚本已入库（TODO-035）；10 万行 p95 与 Laravel 抽查仍待 live Neo4j。
   - 出厂 `analysis.php.worker.http-enabled=false`。
   - 无 points-to / field-sensitive。
 - **关闭条件**：M-R1 脚本可复现且数字回写 PHP 问题清单；HTTP 作为独立部署默认路径或文档明确「出厂 CLI」。
@@ -222,22 +222,26 @@
 ### L-NODE
 
 - 引擎码 `NODE_SAST`、JS 默认路由已存在（设计文档「无引擎码」已过期，勿再用）。
-- 仍开放（`node-sast-m1-plus-execution-plan.md` 与代码交叉）：Express 中间件跨函数修改 `req`；原型污染 gadget 确认层；无 inspect 端点。
+- 仍开放（`node-sast-m1-plus-execution-plan.md` 与代码交叉）：原型污染 gadget 确认层（动态）；无 inspect 端点。Express 中间件 `req.prop` 跨函数已由 TODO-034 覆盖。
 - 出厂 `analysis.node.worker.http-enabled=false`。
 - **关闭条件**：能力位不宣称未做的过程间 sanitizer；缺 inspect 则 Tab 关闭。
 
 ### L-CSHARP
 
 - 引擎码 `CSHARP_SAST` 与 `CsharpStaticAnalysisEngine` 已存在（设计文档「无引擎码」已过期）。
-- **双引擎并行（当前代码）**：`csharp-analysis-worker/Pipeline/AnalysisPipeline.cs` 在源码模式下依次调用 `CompilationTaintEngine.Analyze` 与 `TaintEngine.Analyze`；IL 反编译路径仍构造旧 `TaintEngine`。
-- 无 inspect 端点；出厂 HTTP 关闭。
-- **关闭条件**：同一 sink 不得因双引擎重复 PROVEN；行级引擎降为 compat 或删除；`frameworkModels` 与 YAML 规格健康检查挂钩。
+- **源码路径（TODO-032）**：只跑 `CompilationTaintEngine`；行级 `TaintEngine` 仅 IL 反编译 `OptionalDecompiler`。`DedupFindings` 按 ruleCode|file|line 留最高档。
+- 无 inspect 端点；出厂 HTTP 关闭；`frameworkModels=false`（无版本化框架包，TODO-030 ENG-8）。
+- **关闭条件**：同一 sink 不得因双引擎重复 PROVEN — 源码已不再双跑；行级仅 IL；`frameworkModels` 保持 false 直至有版本化包。
 
 ### L-CODEQL
 
-- `CodeQlStaticAnalysisEngine.capabilities()`：语言 `java, go`；`callGraph=false`（不写平台 Neo4j Method/CALLS）。
-- `development-goals.md` CQL-1～4（临时目录、异步队列、并发闸门、配置校验）状态仍为未开始。
-- **关闭条件**：要么产品标明实验性且 UI 不可当默认引擎，要么完成清理/队列/闸门并有压测证据。
+- `CodeQlStaticAnalysisEngine.capabilities()`：语言 `java, go`；`callGraph=false`；TODO-036 起 `pointsTo/frameworkModels=false`。
+- CQL-1：`CodeQlWorkDirs` 关闭 `Files.walk` 并删除嵌套 workDir。
+- CQL-2：submit 入 `SAST_RULE` 线程池，query=RUNNING，collect 等待。
+- CQL-3：同 projectId 互斥；`requiresSastPermit=true`。
+- CQL-4：`CODEQL_CONFIG_INVALID`（mode/cli/语言）；`autoFallback.enabled` 默认 false。
+- UI 已标「实验性」，且不是 PHP/JS/C# 默认引擎。
+- **关闭条件**：要么保持实验性口径，要么完成异步队列/并发闸门并有压测证据。
 
 ---
 
@@ -247,18 +251,18 @@
 
 - **证据**（`backend/src/main/resources/application.properties` 及 scan-orch 对应键）：`analysis.java-deep.worker.enabled=false`；`analysis.php/node/csharp.worker.http-enabled=false`。
 - **后果**：专项能力在单机 CLI 或降级路径上演示，不在「分布式扫描」主路径上。
-- **关闭条件**：独立部署 overlay 文档写明开/关/回滚；出厂值与「生产默认」叙事一致。
+- **关闭条件**：独立部署 overlay 文档写明开/关/回滚；出厂值与「生产默认」叙事一致。TODO-041：`docs/worker-http-factory-defaults.md` + 出厂键单测。
 
 ### O-02 Inspect Cypher 双份
 
 - **证据**：`EngineInspectService` 注释：`FILE_CALL_GRAPH_BY_FILE_CYPHER` 等与 `Neo4jController.callGraphByFile` 同口径并存，待 java 引擎化收口。
-- **关闭条件**：单一查询实现；另一处改为委托。
+- **关闭条件**：单一查询实现；另一处改为委托。TODO-043：`CallGraphByFileQueries`；Inspect 与 `Neo4jController` 委托。
 
 ### O-03 取消与缓存残留
 
 - TODO-021 已做：`completedResults` TTL、取消登记、SAST 检查点。
 - 残留：断点续扫；全链路每个 Neo4j 调用的中断；JAVA_DEEP 进程内缓存不在该项。
-- **关闭条件**：取消后约定时间内停止写库；Deep 缓存有界或声明「不在默认引擎生命周期范围」。
+- **关闭条件**：取消后约定时间内停止写库；Deep 缓存有界或声明「不在默认引擎生命周期范围」。TODO-044：`Neo4jCancellationGuard` + JAVA_DEEP `AnalysisResultRetentionCache`。断点续扫归 J-03。
 
 ### O-04 外部基准偏窄
 

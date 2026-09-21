@@ -3,11 +3,15 @@ package com.codeaudit.code_audit_backend.service.impl;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
 import com.codeaudit.code_audit_backend.model.AuditTask;
+import com.codeaudit.code_audit_backend.model.AuditTaskStageEvent;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
+import com.codeaudit.code_audit_backend.repository.AuditTaskListProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
+import com.codeaudit.code_audit_backend.repository.AuditTaskStageEventRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.scan.ScanPipelineService;
+import com.codeaudit.code_audit_backend.scan.StageOrdinals;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -37,6 +41,7 @@ import java.util.stream.Collectors;
 public class AuditTaskServiceImpl implements AuditTaskService {
 
     private final AuditTaskRepository auditTaskRepository;
+    private final AuditTaskStageEventRepository stageEventRepository;
     private final VulnerabilityRepository vulnerabilityRepository;
     private final ProjectService projectService;
     private final ObjectMapper objectMapper;
@@ -48,23 +53,26 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     private final ScanTaskWebhookNotifier scanTaskWebhookNotifier;
 
     @Override
+    @Transactional(readOnly = true)
     public List<AuditTaskDTO> getAllAuditTasks() {
-        return auditTaskRepository.findAll().stream()
-                .map(this::convertToDTO)
+        return auditTaskRepository.findAllListRows().stream()
+                .map(this::convertListRowToDTO)
                 .collect(Collectors.toList());
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<AuditTaskDTO> getAuditTasksByProjectId(Long projectId) {
-        return auditTaskRepository.findByProjectId(projectId).stream()
-                .map(this::convertToDTO)
+        return auditTaskRepository.findListRowsByProjectId(projectId).stream()
+                .map(this::convertListRowToDTO)
                 .collect(Collectors.toList());
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<AuditTaskDTO> getAuditTasksByProjectIdAndRevision(Long projectId, String revision) {
-        return auditTaskRepository.findByProjectIdAndRevisionOrderByIdDesc(projectId, revision).stream()
-                .map(this::convertToDTO)
+        return auditTaskRepository.findListRowsByProjectIdAndRevision(projectId, revision).stream()
+                .map(this::convertListRowToDTO)
                 .collect(Collectors.toList());
     }
 
@@ -133,6 +141,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     @Override
     public void deleteAuditTask(Long id) {
         vulnerabilityRepository.deleteByAuditTaskId(id);
+        stageEventRepository.deleteByAuditTaskId(id);
         AuditTask task = getAuditTaskEntityById(id);
         auditTaskRepository.delete(task);
     }
@@ -141,6 +150,8 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     public void deleteAllAuditTasks() {
         // 先删除所有漏洞（因为它们依赖于审计任务）
         vulnerabilityRepository.deleteAll();
+        // 阶段事件随任务清理，不留孤儿
+        stageEventRepository.deleteAll();
         // 然后删除所有审计任务
         auditTaskRepository.deleteAll();
     }
@@ -164,6 +175,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setProgressPercent(5);
         task.setProgressStage("INITIALIZING");
         AuditTask updatedTask = auditTaskRepository.save(task);
+        recordStageEvent(id, "INITIALIZING", 5, null, true);
         return convertToDTO(updatedTask);
     }
 
@@ -178,6 +190,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setErrorMessage(null);
         task.setErrorCode(null);
         AuditTask updatedTask = auditTaskRepository.save(task);
+        recordStageEvent(id, "COMPLETED", 100, null, true);
         notifyTaskCompleted(updatedTask.getId());
         return convertToDTO(updatedTask);
     }
@@ -213,6 +226,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
             task.setResultSummary("{\"error\":\"Task failed\",\"errorCode\":\"" + wire + "\"}");
         }
         AuditTask updatedTask = auditTaskRepository.save(task);
+        recordStageEvent(id, "FAILED", null, safeMessage, true);
         notifyTaskFailed(updatedTask.getId(), "failed");
         return convertToDTO(updatedTask);
     }
@@ -228,6 +242,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         }
         AuditTask saved = auditTaskRepository.save(task);
         if (saved.getStatus() == AuditTask.TaskStatus.cancelled) {
+            recordStageEvent(id, "CANCELLED", null, null, true);
             notifyTaskFailed(saved.getId(), "cancelled");
         }
         return convertToDTO(saved);
@@ -252,6 +267,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setStartTime(null);
         task.setEndTime(null);
         AuditTask saved = auditTaskRepository.save(task);
+        recordStageEvent(id, "RETRY_SCHEDULED", 0, null, true);
         auditTaskProcessor.processAuditTask(saved.getId());
         return convertToDTO(saved);
     }
@@ -270,6 +286,19 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         progress.put("maxRetries", task.getMaxRetries());
         progress.put("errorMessage", task.getErrorMessage());
         progress.put("errorCode", task.getErrorCode());
+        progress.put("stageEvents", stageEventRepository.findByAuditTaskIdOrderByIdAsc(id).stream()
+                .map(event -> {
+                    Map<String, Object> item = new HashMap<>();
+                    item.put("stage", event.getStage());
+                    item.put("ordinal", event.getStageOrdinal());
+                    item.put("percent", event.getPercent());
+                    item.put("detail", event.getDetail());
+                    item.put("startedAt", event.getStartedAt());
+                    item.put("endedAt", event.getEndedAt());
+                    item.put("terminal", event.isTerminal());
+                    return item;
+                })
+                .collect(Collectors.toList()));
         return progress;
     }
 
@@ -293,9 +322,69 @@ public class AuditTaskServiceImpl implements AuditTaskService {
 
     @Transactional
     public void updateTaskProgress(Long id, int progressPercent, String stage, String detail) {
-        int updated = auditTaskRepository.updateProgressById(id, progressPercent, stage, detail);
+        int updated = auditTaskRepository.updateProgressById(id, progressPercent, stage, detail,
+                java.util.EnumSet.of(AuditTask.TaskStatus.pending, AuditTask.TaskStatus.running));
         if (updated == 0) {
-            throw new RuntimeException("Audit task not found with id: " + id);
+            if (!auditTaskRepository.existsById(id)) {
+                throw new RuntimeException("Audit task not found with id: " + id);
+            }
+            // 终态守卫：超时/取消/失败后迟到的进度写直接丢弃，不回写终态（不变量：终态后 progress_* 三列不变）
+            log.debug("丢弃迟到的进度更新 taskId={} stage={}: 任务已终态", id, stage);
+            return;
+        }
+        recordStageEvent(id, stage, progressPercent, detail, false);
+    }
+
+    /**
+     * 记录阶段事件（任务时间线）。任何失败只记日志，不影响主流程。
+     *
+     * 单调规则：单次尝试内阶段序号只前进（乱序丢弃）；终态事件总是允许；
+     * 终态后的非终态写仅当 allowNewAttempt（startAuditTask/retry）时开启新尝试。
+     */
+    private void recordStageEvent(Long taskId, String stage, Integer percent, String detail, boolean allowNewAttempt) {
+        try {
+            AuditTaskStageEvent latest = stageEventRepository
+                    .findTopByAuditTaskIdOrderByIdDesc(taskId).orElse(null);
+            boolean terminal = StageOrdinals.isTerminal(stage);
+            int ordinal = StageOrdinals.ordinalOf(stage);
+            String safeDetail = detail == null ? "" : detail;
+            if (safeDetail.length() > 512) {
+                safeDetail = safeDetail.substring(0, 512);
+            }
+            LocalDateTime now = LocalDateTime.now();
+            if (latest != null && latest.getStage().equals(stage)) {
+                // 同阶段推进：仅刷新结束时间/进度/说明，行不重开
+                latest.setEndedAt(now);
+                if (percent != null) {
+                    latest.setPercent(percent);
+                }
+                latest.setDetail(safeDetail);
+                stageEventRepository.save(latest);
+                return;
+            }
+            if (latest != null && !terminal) {
+                if (latest.isTerminal()) {
+                    if (!allowNewAttempt) {
+                        return;
+                    }
+                } else if (ordinal >= 0 && latest.getStageOrdinal() >= 0
+                        && ordinal < latest.getStageOrdinal()) {
+                    // 单调守卫：并发阶段交错回退（如组件扫描后 SAST 回写）丢弃
+                    return;
+                }
+            }
+            AuditTaskStageEvent event = new AuditTaskStageEvent();
+            event.setAuditTaskId(taskId);
+            event.setStage(stage);
+            event.setStageOrdinal(ordinal >= 0 ? ordinal : (latest != null ? latest.getStageOrdinal() : 0));
+            event.setPercent(percent);
+            event.setDetail(safeDetail);
+            event.setStartedAt(now);
+            event.setEndedAt(now);
+            event.setTerminal(terminal);
+            stageEventRepository.save(event);
+        } catch (Exception ex) {
+            log.warn("记录阶段事件失败 taskId={} stage={}: {}", taskId, stage, ex.getMessage());
         }
     }
 
@@ -330,6 +419,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
             task.setResultSummary("{\"error\":\"timeout\",\"errorCode\":\"SCAN_ENGINE_FAILED\"}");
         }
         auditTaskRepository.save(task);
+        recordStageEvent(id, "TIMEOUT", null, safeMessage, true);
         notifyTaskFailed(id, "timeout");
     }
 
@@ -347,6 +437,46 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         } catch (Exception ex) {
             log.warn("Webhook notify failed taskId={}: {}", taskId, ex.getMessage());
         }
+    }
+
+    private AuditTaskDTO convertListRowToDTO(AuditTaskListProjection row) {
+        AuditTaskDTO dto = new AuditTaskDTO();
+        dto.setId(row.getId());
+        dto.setProjectId(row.getProjectId());
+        dto.setProjectName(row.getProjectName());
+        dto.setName(row.getName());
+        dto.setStartTime(row.getStartTime());
+        dto.setEndTime(row.getEndTime());
+        if (row.getStatus() != null) {
+            dto.setStatus(row.getStatus().name());
+        }
+        if (row.getScanType() != null) {
+            dto.setScanType(row.getScanType().name());
+        }
+        dto.setFilePath(row.getFilePath());
+        dto.setRevision(row.getRevision());
+        dto.setBranchName(row.getBranchName());
+        dto.setParentRevision(row.getParentRevision());
+        dto.setParentTaskId(row.getParentTaskId());
+        dto.setEngine(row.getEngine());
+        dto.setIdempotencyKey(row.getIdempotencyKey());
+        dto.setProgressPercent(row.getProgressPercent());
+        dto.setProgressStage(row.getProgressStage());
+        dto.setProgressDetail(row.getProgressDetail());
+        dto.setRetryCount(row.getRetryCount());
+        dto.setMaxRetries(row.getMaxRetries());
+        dto.setTimeoutSeconds(row.getTimeoutSeconds());
+        dto.setCancelRequested(row.getCancelRequested());
+        dto.setErrorMessage(row.getErrorMessage());
+        dto.setErrorCode(row.getErrorCode());
+        dto.setFileUuid(row.getFileUuid());
+        dto.setArtifactSha256(row.getArtifactSha256());
+        dto.setArtifactSize(row.getArtifactSize());
+        dto.setOverwriteScan(row.getOverwriteScan());
+        dto.setSkipCallGraph(row.getSkipCallGraph());
+        dto.setTriggerSource(row.getTriggerSource());
+        dto.setScopeFingerprint(row.getScopeFingerprint());
+        return dto;
     }
 
     private AuditTaskDTO convertToDTO(AuditTask task) {

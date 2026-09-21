@@ -187,6 +187,10 @@ docker compose up -d --build
 
 ## 开发指南
 
+### 待办完成即更新台账（强制）
+
+任务达到验收标准后，必须在同一次提交（或紧随其后的提交）中更新仓库根目录 `TODO.md`：改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。详见仓库根 [`CONTRIBUTING.md`](../../CONTRIBUTING.md)。
+
 ### 代码规范
 
 - 遵循Spring Boot代码规范
@@ -195,14 +199,14 @@ docker compose up -d --build
 
 ### 测试
 
-- 单元测试：`mvn test`
+- 单元测试：`mvn test`（须 JDK 8：`JAVA_HOME=$(/usr/libexec/java_home -v 1.8)`）
 - 集成测试：`mvn verify`
 
 ### 贡献
 
-1. Fork项目
+1. 在根目录 `TODO.md` 认领或新建编号
 2. 创建特性分支
-3. 提交代码
+3. 提交代码并回写台账
 4. 发起Pull Request
 
 ## 问题排查

@@ -1,6 +1,6 @@
 /**
  * SAST 规则中心（统一规则工作台）：
- * 一个页面完成 Java / Go / PHP / CodeQL 全部检测规则的查询、启停、调优、
+ * 一个页面完成 Java / Go / PHP / JavaScript / C# / CodeQL 全部检测规则的查询、启停、调优、
  * 验证（试跑）与导入导出，外加漏洞类型字典管理。
  * 页面壳负责数据加载、筛选编排与各子组件组装。
  */
@@ -22,8 +22,10 @@ import {
   fetchSastRules,
   fetchVulnerabilityTypes,
   initializeDefaultCodeQlRules,
+  initializeDefaultCsharpRules,
   initializeDefaultGoRules,
   initializeDefaultJavaRules,
+  initializeDefaultJavascriptRules,
   updateCodeQlRuleStatus,
   updateSastRuleStatus,
 } from '../../services/sastRuleService';
@@ -44,7 +46,15 @@ import PhpRuleEditModal from './PhpRuleEditModal';
 import ImportExportActions from './ImportExportActions';
 import VulnerabilityTypePanel from './VulnerabilityTypePanel';
 import RuleHelpCard from './RuleHelpCard';
-import { goRuleTypeLabel, normalizeSeverity, phpRuleTypeLabel, phpRuleVulnType, phpVulnTypeLabel, vulnerabilityTypeOptionLabel } from './constants';
+import {
+  goRuleTypeLabel,
+  isEngineSeedLanguage,
+  normalizeSeverity,
+  phpRuleTypeLabel,
+  phpVulnTypeLabel,
+  seedRuleVulnType,
+  vulnerabilityTypeOptionLabel,
+} from './constants';
 
 const { Title, Text } = Typography;
 
@@ -81,6 +91,8 @@ const SastRuleCenter: React.FC = () => {
   const [javaRules, setJavaRules] = useState<SastRule[]>([]);
   const [goRules, setGoRules] = useState<SastRule[]>([]);
   const [phpRules, setPhpRules] = useState<SastRule[]>([]);
+  const [javascriptRules, setJavascriptRules] = useState<SastRule[]>([]);
+  const [csharpRules, setCsharpRules] = useState<SastRule[]>([]);
   const [codeQlRules, setCodeQlRules] = useState<CodeQlRule[]>([]);
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<VulnerabilityType[]>([]);
   const [loading, setLoading] = useState(false);
@@ -89,19 +101,22 @@ const SastRuleCenter: React.FC = () => {
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailRow, setDetailRow] = useState<UnifiedRuleRow | null>(null);
   const [editState, setEditState] = useState<EditModalState>(INITIAL_EDIT_STATE);
-  const [phpEdit, setPhpEdit] = useState<{ open: boolean; rule: SastRule | null }>({
+  const [phpEdit, setPhpEdit] = useState<{ open: boolean; rule: SastRule | null; language: 'php' | 'javascript' | 'csharp' }>({
     open: false,
     rule: null,
+    language: 'php',
   });
 
-  /** 后端一次只能按单语言查询，统一视图并行拉取三语言 SAST 规则 + CodeQL 规则 */
+  /** 后端一次只能按单语言查询，统一视图并行拉取各语言 SAST 规则 + CodeQL 规则 */
   const loadRules = async () => {
     setLoading(true);
     try {
-      const [javaResult, goResult, phpResult, codeQlResult] = await Promise.allSettled([
+      const [javaResult, goResult, phpResult, jsResult, csharpResult, codeQlResult] = await Promise.allSettled([
         fetchSastRules('java'),
         fetchSastRules('go'),
         fetchSastRules('php'),
+        fetchSastRules('javascript'),
+        fetchSastRules('csharp'),
         fetchCodeQlRules(),
       ]);
       if (javaResult.status === 'fulfilled' && Array.isArray(javaResult.value)) {
@@ -113,6 +128,12 @@ const SastRuleCenter: React.FC = () => {
       if (phpResult.status === 'fulfilled' && Array.isArray(phpResult.value)) {
         setPhpRules(phpResult.value);
       }
+      if (jsResult.status === 'fulfilled' && Array.isArray(jsResult.value)) {
+        setJavascriptRules(jsResult.value);
+      }
+      if (csharpResult.status === 'fulfilled' && Array.isArray(csharpResult.value)) {
+        setCsharpRules(csharpResult.value);
+      }
       if (codeQlResult.status === 'fulfilled' && Array.isArray(codeQlResult.value)) {
         setCodeQlRules(codeQlResult.value);
       }
@@ -120,6 +141,8 @@ const SastRuleCenter: React.FC = () => {
         javaResult.status === 'rejected' ||
         goResult.status === 'rejected' ||
         phpResult.status === 'rejected' ||
+        jsResult.status === 'rejected' ||
+        csharpResult.status === 'rejected' ||
         codeQlResult.status === 'rejected'
       ) {
         messageApi.error('部分规则列表加载失败');
@@ -148,7 +171,7 @@ const SastRuleCenter: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 统一规则行：SAST 三语言（空 language 按 java 语义归组）+ CodeQL 虚拟语言 */
+  /** 统一规则行：SAST 各语言（空 language 按 java 语义归组）+ CodeQL 虚拟语言 */
   const allRows = useMemo<UnifiedRuleRow[]>(() => {
     const mapSast = (rules: SastRule[], fallback: RuleLanguageCode): UnifiedRuleRow[] =>
       rules.map((rule) => {
@@ -157,8 +180,7 @@ const SastRuleCenter: React.FC = () => {
           raw === 'go' || raw === 'php' || raw === 'javascript' || raw === 'csharp' ? raw : fallback;
         // PHP 台账 rule_type 存引擎种类（TAINT/PATTERN），映射为漏洞类型码与其它语言对齐；
         // 原始种类保留在 rule.ruleType（详情抽屉展示），编辑保存回传原始对象不受影响。
-        const ruleType =
-          language === 'php' ? phpRuleVulnType(rule.ruleName) ?? rule.ruleType : rule.ruleType;
+        const ruleType = seedRuleVulnType(language, rule.ruleName) ?? rule.ruleType;
         return {
           key: `sast-${rule.id}`,
           kind: 'sast',
@@ -190,9 +212,11 @@ const SastRuleCenter: React.FC = () => {
       ...mapSast(javaRules, 'java'),
       ...mapSast(goRules, 'go'),
       ...mapSast(phpRules, 'php'),
+      ...mapSast(javascriptRules, 'javascript'),
+      ...mapSast(csharpRules, 'csharp'),
       ...codeQlRows,
     ];
-  }, [javaRules, goRules, phpRules, codeQlRules]);
+  }, [javaRules, goRules, phpRules, javascriptRules, csharpRules, codeQlRules]);
 
   const filteredRows = useMemo<UnifiedRuleRow[]>(() => {
     const keyword = filters.keyword.trim().toLowerCase();
@@ -235,7 +259,7 @@ const SastRuleCenter: React.FC = () => {
         ? vulnerabilityTypeOptionLabel(known)
         : row.language === 'go'
           ? goRuleTypeLabel(raw)
-          : row.language === 'php'
+          : isEngineSeedLanguage(row.language)
             ? phpVulnTypeLabel(raw) || phpRuleTypeLabel(String(raw).toUpperCase())
             : raw;
       seen.set(raw, { value: raw, label });
@@ -324,7 +348,7 @@ const SastRuleCenter: React.FC = () => {
 
   // ---------------- 初始化默认 ----------------
 
-  const handleInitialize = async (target: 'java' | 'go' | 'codeql') => {
+  const handleInitialize = async (target: 'java' | 'go' | 'javascript' | 'csharp' | 'codeql') => {
     try {
       setLoading(true);
       const data =
@@ -332,10 +356,20 @@ const SastRuleCenter: React.FC = () => {
           ? await initializeDefaultJavaRules()
           : target === 'go'
             ? await initializeDefaultGoRules()
-            : await initializeDefaultCodeQlRules();
+            : target === 'javascript'
+              ? await initializeDefaultJavascriptRules()
+              : target === 'csharp'
+                ? await initializeDefaultCsharpRules()
+                : await initializeDefaultCodeQlRules();
       if (data.success) {
-        const label = target === 'java' ? '默认规则' : target === 'go' ? '默认Go规则' : '默认CodeQL规则';
-        messageApi.success(`${label}初始化成功`);
+        const labels: Record<typeof target, string> = {
+          java: '默认规则',
+          go: '默认Go规则',
+          javascript: '默认 JavaScript 规则',
+          csharp: '默认 C# 规则',
+          codeql: '默认CodeQL规则',
+        };
+        messageApi.success(`${labels[target]}初始化成功`);
         await loadRules();
       } else {
         messageApi.error('初始化失败');
@@ -358,8 +392,12 @@ const SastRuleCenter: React.FC = () => {
   };
 
   const handleEditRow = (row: UnifiedRuleRow) => {
-    if (row.language === 'php') {
-      setPhpEdit({ open: true, rule: row.rule as SastRule });
+    if (isEngineSeedLanguage(row.language)) {
+      setPhpEdit({
+        open: true,
+        rule: row.rule as SastRule,
+        language: row.language as 'php' | 'javascript' | 'csharp',
+      });
       return;
     }
     if (row.kind === 'codeql') {
@@ -419,9 +457,11 @@ const SastRuleCenter: React.FC = () => {
           items: [
             { key: 'java', label: '默认 Java 规则（27 条）' },
             { key: 'go', label: '默认 Go 规则（20 条）' },
+            { key: 'javascript', label: '默认 JavaScript 规则（11 条）' },
+            { key: 'csharp', label: '默认 C# 规则（10 条）' },
             { key: 'codeql', label: '默认 CodeQL 规则' },
           ],
-          onClick: ({ key }) => handleInitialize(key as 'java' | 'go' | 'codeql'),
+          onClick: ({ key }) => handleInitialize(key as 'java' | 'go' | 'javascript' | 'csharp' | 'codeql'),
         }}
       >
         <Button icon={<ThunderboltOutlined />}>
@@ -465,7 +505,7 @@ const SastRuleCenter: React.FC = () => {
             SAST 规则中心
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            统一管理 Java / Go / PHP / CodeQL 检测规则与漏洞类型字典
+            统一管理 Java / Go / PHP / JavaScript / C# / CodeQL 检测规则与漏洞类型字典
           </Text>
         </div>
         <span style={{ flex: 1 }} />
@@ -542,6 +582,7 @@ const SastRuleCenter: React.FC = () => {
       <PhpRuleEditModal
         open={phpEdit.open}
         rule={phpEdit.rule}
+        language={phpEdit.language}
         messageApi={messageApi}
         onCancel={() => setPhpEdit((prev) => ({ ...prev, open: false }))}
         onSaved={() => {

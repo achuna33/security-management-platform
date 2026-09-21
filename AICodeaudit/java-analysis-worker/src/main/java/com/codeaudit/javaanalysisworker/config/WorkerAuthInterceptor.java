@@ -22,7 +22,10 @@ public class WorkerAuthInterceptor implements HandlerInterceptor {
             return true;
         }
         String token = request.getHeader("X-Worker-Token");
-        if (adminToken.equals(token)) {
+        // 常量时间比较，避免逐字节比较的时序泄露
+        byte[] provided = token == null ? new byte[0] : token.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] expected = adminToken.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (java.security.MessageDigest.isEqual(provided, expected)) {
             return true;
         }
         WorkerErrorResponses.write(response, WorkerErrorCode.UNAUTHORIZED, "unauthorized");

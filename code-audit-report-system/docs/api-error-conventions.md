@@ -3,6 +3,8 @@
 > 生效：2026-09-10。本子系统（`backend-java`，JDK8 / Spring Boot 2.7）为独立 Maven 工程，
 > 无法依赖主平台 `AICodeaudit/backend-common`；错误协议以**适配层**方式对齐主平台
 > [`docs/api/errors-and-conventions.md`](../../AICodeaudit/docs/api/errors-and-conventions.md)。
+>
+> **待办完成即更新台账（强制）**：相关任务验收通过后必须回写仓库根目录 `TODO.md`；只合代码不回写视为未完成。见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
 
 ## 统一失败体
 

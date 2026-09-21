@@ -1,7 +1,7 @@
 /**
- * 统一规则表格：Java / Go / PHP / CodeQL 四语言规则平铺展示。
+ * 统一规则表格：Java / Go / PHP / JavaScript / C# / CodeQL 规则平铺展示。
  * 支持行内启停、行选择批量启停、按语言/严重级别/更新时间排序；
- * PHP 规则编辑走轻量维护（由父级 onEdit 分发）。
+ * PHP / JavaScript / C# 种子规则编辑走轻量维护（由父级 onEdit 分发）。
  */
 import React, { useState } from 'react';
 import { Button, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
@@ -14,6 +14,7 @@ import {
   RULE_LANGUAGE_ORDER,
   formatRuleTime,
   goRuleTypeLabel,
+  isEngineSeedLanguage,
   normalizeSeverity,
   phpRuleTypeLabel,
   phpVulnTypeLabel,
@@ -67,7 +68,7 @@ const RuleTable: React.FC<RuleTableProps> = ({
     if (row.language === 'go') {
       return <Tag color="blue">{goRuleTypeLabel(raw)}</Tag>;
     }
-    if (row.language === 'php') {
+    if (isEngineSeedLanguage(row.language)) {
       // 台账已按 ruleCode 映射为漏洞类型码；未收录的旧数据回退展示引擎种类
       const vulnLabel = phpVulnTypeLabel(raw);
       return vulnLabel ? (
@@ -175,7 +176,7 @@ const RuleTable: React.FC<RuleTableProps> = ({
         </Space>
       );
     }
-    if (row.language === 'php') {
+    if (isEngineSeedLanguage(row.language)) {
       return (
         <Tooltip title={rule.pattern}>
           <Text code ellipsis style={{ maxWidth: 240, display: 'inline-block' }}>
@@ -272,7 +273,7 @@ const RuleTable: React.FC<RuleTableProps> = ({
           <Tooltip title="详情">
             <Button icon={<EyeOutlined />} size="small" onClick={() => onDetail(row)} />
           </Tooltip>
-          <Tooltip title={row.language === 'php' ? '维护（严重级别/描述）' : '编辑'}>
+          <Tooltip title={isEngineSeedLanguage(row.language) ? '维护（严重级别/描述）' : '编辑'}>
             <Button type="primary" icon={<EditOutlined />} size="small" onClick={() => onEdit(row)} />
           </Tooltip>
           <Popconfirm

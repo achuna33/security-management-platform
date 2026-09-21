@@ -126,6 +126,10 @@ java -jar target/vulnerability-management-platform-1.0.0.jar
 
 ## 开发指南
 
+### 待办完成即更新台账（强制）
+
+任务达到验收标准后，必须同步更新仓库根目录 `TODO.md`：改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
+
 ### 代码规范
 
 - 遵循Java编码规范

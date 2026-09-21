@@ -13,6 +13,29 @@ import java.util.Optional;
 
 @Repository
 public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
+
+    String LIST_SELECT = "select t.id as id, t.project.id as projectId, t.project.name as projectName, "
+            + "t.name as name, t.startTime as startTime, t.endTime as endTime, t.status as status, "
+            + "t.scanType as scanType, t.filePath as filePath, t.revision as revision, "
+            + "t.branchName as branchName, t.parentRevision as parentRevision, t.parentTaskId as parentTaskId, "
+            + "t.engine as engine, t.idempotencyKey as idempotencyKey, t.progressPercent as progressPercent, "
+            + "t.progressStage as progressStage, t.progressDetail as progressDetail, t.retryCount as retryCount, "
+            + "t.maxRetries as maxRetries, t.timeoutSeconds as timeoutSeconds, t.cancelRequested as cancelRequested, "
+            + "t.errorMessage as errorMessage, t.errorCode as errorCode, t.fileUuid as fileUuid, "
+            + "t.artifactSha256 as artifactSha256, t.artifactSize as artifactSize, t.overwriteScan as overwriteScan, "
+            + "t.skipCallGraph as skipCallGraph, t.triggerSource as triggerSource, t.scopeFingerprint as scopeFingerprint "
+            + "from AuditTask t";
+
+    @Query(LIST_SELECT)
+    List<AuditTaskListProjection> findAllListRows();
+
+    @Query(LIST_SELECT + " where t.project.id = :projectId")
+    List<AuditTaskListProjection> findListRowsByProjectId(@Param("projectId") Long projectId);
+
+    @Query(LIST_SELECT + " where t.project.id = :projectId and t.revision = :revision order by t.id desc")
+    List<AuditTaskListProjection> findListRowsByProjectIdAndRevision(
+            @Param("projectId") Long projectId, @Param("revision") String revision);
+
     List<AuditTask> findByProjectId(Long projectId);
 
     List<AuditTask> findByProjectIdIn(List<Long> projectIds);
@@ -51,13 +74,19 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     @Query("select t.cancelRequested from AuditTask t where t.id = :id")
     Boolean findCancelRequestedById(@Param("id") Long id);
 
+    /**
+     * 终态守卫：仅 pending/running 允许进度写入。
+     * 返回 0 行可能意味着"任务不存在"或"已终态（迟到写应丢弃）"，由调用方区分。
+     */
     @Modifying
     @Transactional
-    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage, t.progressDetail = :detail where t.id = :id")
+    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage, t.progressDetail = :detail "
+            + "where t.id = :id and t.status in :activeStatuses")
     int updateProgressById(@Param("id") Long id,
                            @Param("progressPercent") int progressPercent,
                            @Param("stage") String stage,
-                           @Param("detail") String detail);
+                           @Param("detail") String detail,
+                           @Param("activeStatuses") java.util.Collection<AuditTask.TaskStatus> activeStatuses);
 
     java.util.Optional<AuditTask> findTopByProjectIdAndRevisionAndStatusOrderByIdDesc(
             Long projectId,

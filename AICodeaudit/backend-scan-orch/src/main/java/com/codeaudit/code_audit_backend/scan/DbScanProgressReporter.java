@@ -12,6 +12,8 @@ public class DbScanProgressReporter implements ScanProgressReporter {
     private Integer lastProgressPercent;
     private String lastStage;
     private String lastDetail;
+    /** 单调守卫：单次尝试内阶段序号只前进（终态阶段序号最大，天然放行）。 */
+    private Integer lastStageOrdinal;
 
     public DbScanProgressReporter(Long taskId, AuditTaskServiceImpl auditTaskServiceImpl) {
         this.taskId = taskId;
@@ -21,6 +23,12 @@ public class DbScanProgressReporter implements ScanProgressReporter {
     @Override
     public synchronized void update(int progressPercent, ScanStage stage, String detailMessage) {
         String stageName = stage.name();
+        int ordinal = stage.ordinal();
+        // 并发阶段交错（组件扫描线程与 SAST 主线程共用同一 reporter）时，
+        // 低序号阶段的回退写直接丢弃，防止进度从 81% 跳回 40%
+        if (lastStageOrdinal != null && ordinal < lastStageOrdinal) {
+            return;
+        }
         String detail = detailMessage == null ? "" : detailMessage;
         if (lastProgressPercent != null
                 && lastProgressPercent == progressPercent
@@ -32,6 +40,7 @@ public class DbScanProgressReporter implements ScanProgressReporter {
         lastProgressPercent = progressPercent;
         lastStage = stageName;
         lastDetail = detail;
+        lastStageOrdinal = ordinal;
     }
 
     @Override

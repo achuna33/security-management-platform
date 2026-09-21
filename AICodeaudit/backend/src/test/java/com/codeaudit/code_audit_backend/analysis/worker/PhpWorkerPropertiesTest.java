@@ -12,6 +12,7 @@ class PhpWorkerPropertiesTest {
         PhpWorkerProperties properties = new PhpWorkerProperties();
 
         assertFalse(properties.localAvailable());
+        assertFalse(properties.isFrameworkCveEnabled());
     }
 
     @Test

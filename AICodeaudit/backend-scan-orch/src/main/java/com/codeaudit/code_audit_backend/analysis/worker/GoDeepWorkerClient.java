@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisState;
 import com.codeaudit.code_audit_backend.analysis.AnalysisStatus;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -18,6 +19,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 
 import java.util.Collections;
 
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class GoDeepWorkerClient {
@@ -27,6 +29,7 @@ public class GoDeepWorkerClient {
     private static final String SYMBOL_AT_PATH = "/worker/v1/symbol-at";
     private static final String CAPABILITIES_PATH = "/worker/v1/capabilities";
     private final GoDeepWorkerProperties properties;
+    private final WorkerLogStore workerLogStore;
     private volatile RestTemplate restTemplate;
     /** ast-dump 专用 client：同步轻量调用，超时与 analysis-runs 的长轮询配置解耦。 */
     private volatile RestTemplate astDumpRestTemplate;
@@ -62,24 +65,53 @@ public class GoDeepWorkerClient {
     }
 
     public AnalysisResult collectBlocking(String analysisRunId) {
+        return collectBlocking(analysisRunId, null);
+    }
+
+    /** 带任务上下文的重载：终态/超时尽力拉取 worker 日志（ADR-5）。 */
+    public AnalysisResult collectBlocking(String analysisRunId, AnalysisRequest request) {
         long deadline = System.currentTimeMillis()
                 + Math.max(1, properties.getPollTimeoutSeconds()) * 1000L;
         while (System.currentTimeMillis() <= deadline) {
             AnalysisStatus status = query(analysisRunId);
             AnalysisState state = status != null ? status.getState() : null;
             if (state == AnalysisState.COMPLETED) {
+                pullAndSaveWorkerLogs(request, analysisRunId);
                 return collect(analysisRunId);
             }
             if (state == AnalysisState.FAILED
                     || state == AnalysisState.CANCELLED
                     || state == AnalysisState.TIMEOUT) {
+                pullAndSaveWorkerLogs(request, analysisRunId);
                 String message = status != null && StringUtils.hasText(status.getMessage())
                         ? status.getMessage() : "GO_DEEP Worker 分析失败: " + state;
                 throw new IllegalStateException(message);
             }
             sleepQuietly(Math.max(100, properties.getPollIntervalMillis()));
         }
+        pullAndSaveWorkerLogs(request, analysisRunId);
         throw new IllegalStateException("GO_DEEP Worker 等待超时: " + analysisRunId);
+    }
+
+    /**
+     * HTTP 通道日志拉取：终态/超时尽力拉一次 worker 环形缓冲尾部，经 WorkerLogStore
+     * 落盘（脱敏单点）。拉取失败不影响任务结果。
+     */
+    private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
+        try {
+            ResponseEntity<String> logsResp = restTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/logs?tail=5000",
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    String.class);
+            String text = logsResp.getBody();
+            if (text != null && !text.trim().isEmpty()) {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "GO_DEEP", "http", text, false);
+            }
+        } catch (Exception ex) {
+            log.debug("[GO_DEEP] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
+        }
     }
 
     public AnalysisResult collect(String analysisRunId) {
@@ -102,7 +134,7 @@ public class GoDeepWorkerClient {
      */
     public AnalysisResult preview(AnalysisRequest request) {
         AnalysisHandle handle = submit(request);
-        return collectBlocking(handle.getAnalysisRunId());
+        return collectBlocking(handle.getAnalysisRunId(), request);
     }
 
     /**

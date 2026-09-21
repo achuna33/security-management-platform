@@ -30,6 +30,9 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
  */
 class PhpAnalysisWorkerClientTest {
 
+    @org.junit.jupiter.api.io.TempDir
+    java.nio.file.Path tempDir;
+
     private PhpWorkerProperties properties;
     private PhpAnalysisWorkerClient client;
     private RestTemplate restTemplate;
@@ -40,7 +43,8 @@ class PhpAnalysisWorkerClientTest {
         properties = new PhpWorkerProperties();
         properties.setHttpEnabled(true);
         properties.setHttpBaseUrl("http://php-worker:18087/");
-        client = new PhpAnalysisWorkerClient(properties, new ObjectMapper());
+        client = new PhpAnalysisWorkerClient(properties, new ObjectMapper(),
+                WorkerLogStore.forDirectory(tempDir.resolve("php-worker-logs-test").toString()));
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
         client.setRemoteRestTemplateForTesting(restTemplate);
@@ -101,6 +105,11 @@ class PhpAnalysisWorkerClientTest {
                 .andExpect(jsonPath("$.artifactPath").exists())
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
+        // worker 日志通道：终态先拉 logs（内容经编排侧落盘）
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-77/logs?tail=5000"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"content\":\"[run] ok\\n\","
+                        + "\"lineCount\":1}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-77/result"))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-77\",\"engine\":\"PHP_SAST\","
@@ -121,6 +130,10 @@ class PhpAnalysisWorkerClientTest {
         server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-88"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"state\":\"COMPLETED\","
                         + "\"progressPercent\":100}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-88/logs?tail=5000"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"content\":\"\","
+                        + "\"lineCount\":0}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-88/result"))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-88\",\"state\":\"COMPLETED\","
                         + "\"facts\":{\"schemaVersion\":\"php-facts-v1\",\"findings\":[]}}",
@@ -137,6 +150,11 @@ class PhpAnalysisWorkerClientTest {
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-99\",\"engine\":\"PHP_SAST\","
                         + "\"state\":\"FAILED\",\"degradedReason\":\"project dir missing\"}",
                         MediaType.APPLICATION_JSON));
+        // 失败终态同样尽力拉取 logs
+        server.expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs/run-99/logs?tail=5000"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"analysisRunId\":\"run-99\",\"content\":\"[run] failed\\n\","
+                        + "\"lineCount\":1}", MediaType.APPLICATION_JSON));
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
                 () -> client.analyzeRemote(request()));
@@ -270,7 +288,8 @@ class PhpAnalysisWorkerClientTest {
             org.junit.jupiter.api.Assertions.assertFalse(PhpAnalysisWorkerClient.isAcceptableCliArtifact(txt));
             properties.setEnabled(true);
             properties.setScriptPath("/opt/php-analyze");
-            PhpAnalysisWorkerClient local = new PhpAnalysisWorkerClient(properties, new ObjectMapper());
+            PhpAnalysisWorkerClient local = new PhpAnalysisWorkerClient(properties, new ObjectMapper(),
+                WorkerLogStore.forDirectory(tempDir.resolve("php-worker-logs-test").toString()));
             IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
                     () -> local.analyze(txt, "auto", null, null, null));
             org.junit.jupiter.api.Assertions.assertTrue(

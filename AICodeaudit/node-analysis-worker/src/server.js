@@ -1,15 +1,49 @@
 'use strict';
 
 const http = require('http');
+const crypto = require('crypto');
 const { analyzeProject } = require('./pipeline');
 
 const runs = new Map();
+const runLogs = new Map();
 const MAX_CONCURRENT = 2;
 const QUEUE_CAP = 64;
+const MAX_LOG_LINES = 2000;
+const MAX_LOG_BYTES = 256 * 1024;
 let active = 0;
 const queue = [];
 
+function effectiveToken(cliToken) {
+  return cliToken || process.env.NODE_WORKER_TOKEN || '';
+}
+
+/** 常量时间比较（长度差异通过哈希归一，不提前泄露长度信息）。 */
+function tokenEquals(provided, expected) {
+  const a = crypto.createHash('sha256').update(String(provided || '')).digest();
+  const b = crypto.createHash('sha256').update(String(expected || '')).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function appendLog(runId, line) {
+  let ring = runLogs.get(runId);
+  if (!ring) {
+    ring = { lines: [], bytes: 0, truncated: false };
+    runLogs.set(runId, ring);
+  }
+  const stamped = '[' + new Date().toISOString().slice(11, 23) + '] ' + line;
+  ring.lines.push(stamped);
+  ring.bytes += Buffer.byteLength(stamped);
+  while ((ring.lines.length > MAX_LOG_LINES || ring.bytes > MAX_LOG_BYTES) && ring.lines.length > 1) {
+    ring.bytes -= Buffer.byteLength(ring.lines.shift());
+    ring.truncated = true;
+  }
+}
+
 function startServer(port, token) {
+  const authToken = effectiveToken(token);
+  if (!authToken) {
+    process.stderr.write('[NODE_WORKER] NODE_WORKER_TOKEN 未配置：所有端点无鉴权（仅建议内网/开发环境）；/logs 端点将拒绝服务\n');
+  }
   const { createHeartbeat } = require('./heartbeat');
   const heartbeat = createHeartbeat({
     serverUrl: process.env.ENGINE_HEARTBEAT_SERVER_URL || '',
@@ -25,15 +59,13 @@ function startServer(port, token) {
   process.on('SIGTERM', stopHeartbeat);
   process.on('SIGINT', stopHeartbeat);
   const server = http.createServer((req, res) => {
-    if (token) {
-      const got = req.headers['x-worker-token'];
-      if (got !== token) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ errorCode: 'UNAUTHORIZED' }));
-        return;
-      }
+    const parsed = new URL(req.url, 'http://localhost');
+    if (authToken && !tokenEquals(req.headers['x-worker-token'], authToken)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ errorCode: 'UNAUTHORIZED' }));
+      return;
     }
-    const url = req.url.split('?')[0];
+    const url = parsed.pathname;
     if (req.method === 'GET' && url === '/healthz') {
       json(res, 200, { status: 'ok', engine: 'NODE_SAST' });
       return;
@@ -63,6 +95,7 @@ function startServer(port, token) {
         }
         const run = { id: id, state: 'QUEUED', engine: 'NODE_SAST' };
         runs.set(id, run);
+        appendLog(id, '运行已受理 制品=' + (body.artifactPath || body.projectPath || '') + ' 队列=' + queue.length);
         enqueue(() => execute(run, body));
         json(res, 202, { analysisRunId: id, state: 'QUEUED', engine: 'NODE_SAST' });
       }).catch((e) => json(res, 400, { errorCode: 'VALIDATION_FAILED', message: String(e) }));
@@ -91,7 +124,29 @@ function startServer(port, token) {
     if (c && req.method === 'POST') {
       const run = runs.get(sanitizeRunId(c[1]));
       if (run && run.state === 'RUNNING') run.state = 'CANCELLED';
+      appendLog(sanitizeRunId(c[1]), '收到取消请求 状态=' + (run ? run.state : 'UNKNOWN'));
       json(res, 200, { analysisRunId: c[1], state: run ? run.state : 'CANCELLED' });
+      return;
+    }
+    // worker 日志通道（fail-closed：无 token 配置时该端点一律 401）
+    const lg = url.match(/^\/worker\/v1\/analysis-runs\/([^/]+)\/logs$/);
+    if (lg && req.method === 'GET') {
+      if (!authToken) {
+        json(res, 401, { errorCode: 'UNAUTHORIZED', message: 'NODE_WORKER_TOKEN 未配置，logs 端点拒绝服务' });
+        return;
+      }
+      const run = runs.get(sanitizeRunId(lg[1]));
+      if (!run) {
+        json(res, 404, { errorCode: 'NOT_FOUND' });
+        return;
+      }
+      const tail = Math.min(Math.max(parseInt(parsed.searchParams.get('tail') || '500', 10) || 500, 1), 5000);
+      const ring = runLogs.get(run.id) || { lines: [], truncated: false };
+      const lines = ring.lines.slice(-tail);
+      const header = '# 引擎=NODE_SAST 来源=worker 状态=' + run.state
+        + ' 已截断=' + ring.truncated + ' 行数=' + lines.length;
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(header + '\n' + lines.join('\n') + (lines.length ? '\n' : ''));
       return;
     }
     json(res, 404, { errorCode: 'NOT_FOUND' });
@@ -122,6 +177,7 @@ function pump() {
 
 function execute(run, body) {
   run.state = 'RUNNING';
+  appendLog(run.id, '开始分析 制品=' + (body.artifactPath || body.projectPath || ''));
   try {
     const artifact = body.artifactPath || body.projectPath;
     const pack = body.rulePack || {};
@@ -140,6 +196,7 @@ function execute(run, body) {
       engine: 'NODE_SAST',
       facts: facts,
     };
+    appendLog(run.id, '分析完成 facts键数=' + Object.keys(facts || {}).length);
   } catch (e) {
     run.state = 'FAILED';
     run.result = {
@@ -148,6 +205,7 @@ function execute(run, body) {
       engine: 'NODE_SAST',
       warnings: [{ message: String(e && e.message ? e.message : e) }],
     };
+    appendLog(run.id, '分析失败：' + String(e && e.message ? e.message : e));
   }
 }
 

@@ -23,6 +23,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
@@ -179,6 +180,45 @@ class FindingMergeServiceTest {
         assertEquals(0, result.getLinked());
         assertFalse(result.getRegressed() > 0);
         verify(componentVulnerabilityRepository).save(any(ComponentVulnerability.class));
+    }
+
+    @Test
+    void mergeTask_skipsScaMirrorWhenThinkPhpSignaturePresent() {
+        Project project = project(PROJECT_ID);
+        when(projectService.getProjectEntityById(PROJECT_ID)).thenReturn(project);
+
+        Vulnerability signature = sastVuln(13L, "thinkphp/library/think/App.php", "311",
+                "FRAMEWORK_RCE", "php-thinkphp-invokefunction-rce");
+        when(vulnerabilityRepository.findByAuditTaskId(TASK_ID))
+                .thenReturn(Collections.singletonList(signature));
+
+        ComponentVulnerability sca = scaVuln(21L, "Packagist", "topthink/framework", "CVE-2018-20062");
+        when(componentVulnerabilityRepository.findByAuditTaskId(TASK_ID))
+                .thenReturn(Collections.singletonList(sca));
+
+        when(projectFindingRepository.findByProject_IdAndFingerprint(eq(PROJECT_ID), any()))
+                .thenReturn(Optional.empty());
+        when(projectFindingRepository.save(any(ProjectFinding.class))).thenAnswer(inv -> {
+            ProjectFinding saved = inv.getArgument(0);
+            if (saved.getId() == null) {
+                saved.setId(610L);
+            }
+            return saved;
+        });
+        when(vulnerabilityRepository.save(any(Vulnerability.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(componentVulnerabilityRepository.save(any(ComponentVulnerability.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        FindingMergeResult result = findingMergeService.mergeTask(PROJECT_ID, TASK_ID);
+
+        assertEquals(1, result.getCreated());
+        ArgumentCaptor<ProjectFinding> findingCaptor = ArgumentCaptor.forClass(ProjectFinding.class);
+        verify(projectFindingRepository).save(findingCaptor.capture());
+        assertEquals("sast", findingCaptor.getValue().getKind());
+        ArgumentCaptor<ComponentVulnerability> scaCaptor = ArgumentCaptor.forClass(ComponentVulnerability.class);
+        verify(componentVulnerabilityRepository).save(scaCaptor.capture());
+        assertTrue(scaCaptor.getValue().getSummary().contains("correlatedRule=php-thinkphp-invokefunction-rce"));
+        assertEquals(null, scaCaptor.getValue().getFindingId());
     }
 
     @Test

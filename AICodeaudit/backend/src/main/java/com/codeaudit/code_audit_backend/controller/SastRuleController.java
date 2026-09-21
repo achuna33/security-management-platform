@@ -454,6 +454,30 @@ public class SastRuleController {
         }
     }
 
+    @PostMapping("/initialize-javascript")
+    public ResponseEntity<Map<String, Object>> initializeDefaultJavascriptRules() {
+        try {
+            boolean success = sastRuleService.initializeDefaultJavascriptRules();
+            Map<String, Object> response = new HashMap<String, Object>();
+            response.put("success", success);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
+        }
+    }
+
+    @PostMapping("/initialize-csharp")
+    public ResponseEntity<Map<String, Object>> initializeDefaultCsharpRules() {
+        try {
+            boolean success = sastRuleService.initializeDefaultCsharpRules();
+            Map<String, Object> response = new HashMap<String, Object>();
+            response.put("success", success);
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
+        }
+    }
+
     /**
      * 导出SAST规则
      * @return 导出的规则数据

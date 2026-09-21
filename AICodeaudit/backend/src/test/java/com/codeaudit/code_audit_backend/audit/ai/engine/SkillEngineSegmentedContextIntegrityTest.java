@@ -149,6 +149,39 @@ class SkillEngineSegmentedContextIntegrityTest {
     }
 
     @Test
+    void oversizedFullOnceCarrierReplaysVerbatimSoChainStaysIntact() {
+        // 线上缺陷回归：FULL_ONCE 载体（实测 ~12.7k 字符）远超单条回放上限（默认 6000），
+        // 曾被 cap() 截断后 inspectContextChain 误判 CALL_CHAIN_CARRIER_TRUNCATED，
+        // 导致所有漏洞 AI 审计在调用模型前快速失败（AUDIT_CONTEXT_INCOMPLETE）
+        char[] carrierPad = new char[5000];
+        java.util.Arrays.fill(carrierPad, '帧');
+        String carrier = "FULL_ONCE 完整调用链：main->a->b->sink（12 帧）\n" + new String(carrierPad);
+        assertTrue(carrier.length() > 4000);
+        char[] answerPad = new char[4500];
+        java.util.Arrays.fill(answerPad, '答');
+        persistRound("user", "prompt", carrier, "FULL_ONCE", 1);
+        persistRound("assistant", "response", "首轮结论：" + new String(answerPad), null, null);
+        persistRound("user", "prompt", "补码：com.x.Filter#check", "SEGMENTED", 2);
+
+        // ① 载体超限不再被判 CALL_CHAIN_CARRIER_TRUNCATED
+        AuditChatHistoryReplayer.ContextChainReport report = replayer.inspectContextChain(1L);
+        assertTrue(report.isIntact(), report.getReason());
+
+        // ② 载体逐字回放（不截断）；非载体消息仍受单条上限约束
+        List<AuditLlmMessage> replayed = replayer.replayHistory(1L);
+        assertEquals(3, replayed.size());
+        assertEquals(carrier, replayed.get(0).getContent());
+        assertTrue(replayed.get(1).getContent().endsWith("...(历史截断)"));
+        assertEquals("补码：com.x.Filter#check", replayed.get(2).getContent());
+
+        // ③ Invoker 不再以 AUDIT_CONTEXT_INCOMPLETE 快速失败（继续走到直连，失败应为网络/配置类）
+        SkillEngineInvoker.EngineStreamOutcome outcome =
+                invoker.stream(1L, "继续补码", "glm-4.7", null, null, null);
+        assertNotNull(outcome.getErrorCode());
+        assertFalse(ErrorCode.AUDIT_CONTEXT_INCOMPLETE.getCode().equals(outcome.getErrorCode()));
+    }
+
+    @Test
     void versionRegressionFailsFastWithContextIncomplete() {
         persistRound("user", "prompt", "FULL_ONCE 完整调用链", "FULL_ONCE", 1);
         persistRound("assistant", "response", "ok", null, null);

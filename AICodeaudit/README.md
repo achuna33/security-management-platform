@@ -21,6 +21,8 @@ AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → Dify RAG �
 
 推荐流程：项目配置 → **代码审计**（内置 SAST）→ **AI 审计**（RAG）→ **缺陷审计**（AI 判定）。详见 [代码审计全流程](docs/code-audit-full-flow.md)。
 
+**开发协作**：任务台账为仓库根目录 `TODO.md`。**待办完成即更新台账（强制）**——验收通过后必须回写状态、验证结果和「提交记录」；只合代码不回写视为未完成。详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
+
 ---
 
 ## 核心能力

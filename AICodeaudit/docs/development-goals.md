@@ -142,11 +142,11 @@ S1 Inspect 契约与能力位 → S2 Java 默认引擎正确性残留 → S3 单
 
 | ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
 |----|------|--------|--------|------|------|
-| CQL-1 | 临时目录清理闭环 | `CodeQlEngine` 扫描后可靠删除工作目录 | P1 | 未开始 | L-CODEQL |
-| CQL-2 | 异步任务队列 | CodeQL 脱离 HTTP 同步链路，接入统一任务状态机 | P1 | 未开始 | L-CODEQL |
-| CQL-3 | 项目级并发与资源闸门 | 与现有任务幂等/互斥策略对齐 | P1 | 未开始 | L-CODEQL |
-| CQL-4 | 引擎配置严格校验 | 减少 silent fallback，错误配置明确 4xx + 提示 | P2 | 未开始 | L-CODEQL |
-| CQL-5 | 产品口径诚实 | capabilities 仅 java/go 且 `callGraph=false`；UI 不得当 PHP/JS/C# 默认引擎；或完成清理/队列后再提升口径 | P2 | 未开始 | L-CODEQL |
+| CQL-1 | 临时目录清理闭环 | `CodeQlEngine` 扫描后可靠删除工作目录 | P1 | 部分完成（TODO-036：`CodeQlWorkDirs` 关闭 walk） | L-CODEQL |
+| CQL-2 | 异步任务队列 | CodeQL 脱离 HTTP 同步链路，接入统一任务状态机 | P1 | 部分完成（TODO-037：submit→SAST_RULE 池，collect 等待） | L-CODEQL |
+| CQL-3 | 项目级并发与资源闸门 | 与现有任务幂等/互斥策略对齐 | P1 | 部分完成（TODO-038：同项目互斥 + requiresSastPermit） | L-CODEQL |
+| CQL-4 | 引擎配置严格校验 | 减少 silent fallback，错误配置明确 4xx + 提示 | P2 | 部分完成（TODO-039：mode/cli 校验 + 默认关闭 autoFallback） | L-CODEQL |
+| CQL-5 | 产品口径诚实 | capabilities 仅 java/go 且 `callGraph=false`；UI 不得当 PHP/JS/C# 默认引擎；或完成清理/队列后再提升口径 | P2 | 部分完成（TODO-036：capabilities 诚实；UI 本就非 PHP/JS/C# 默认） | L-CODEQL |
 
 **验收标准**
 

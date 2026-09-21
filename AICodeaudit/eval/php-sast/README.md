@@ -63,6 +63,13 @@ eval/php-sast/
 - 每个类别同时包含：贯通（PROVEN 应报）、净化后安全（safe 不应报）、
   净化错档（应报，如 htmlspecialchars 用于 SQL）三形态。
 
+## 框架 gadget 样例（不计口径）
+
+`datasets/tp5-invokefunction-gadget-0001/` 是 ThinkPHP 5.0.23 调度器签名样例（CVE-2018-20062 形态）：
+`countsTowardMetrics: false`，不计入 P0 召回 / HIGH 误报。Worker 回归见
+`php-analysis-worker/tests/fixtures/thinkphp-cve-2018-20062/`。SCA 版本匹配走本地情报
+`Packagist` / `topthink/framework` / `CVE-2018-20062`，区间 `[5.0.0, 5.0.23]`。
+
 ## 测量命令
 
 ```bash

@@ -37,6 +37,7 @@ public class NodeAnalysisWorkerClient {
 
     private final NodeWorkerProperties properties;
     private final ObjectMapper objectMapper;
+    private final WorkerLogStore workerLogStore;
     private volatile RestTemplate remoteRestTemplate;
 
     public boolean localAvailable() {
@@ -83,26 +84,35 @@ public class NodeAnalysisWorkerClient {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
         Process process = pb.start();
-        ByteArrayOutputStream sink = new ByteArrayOutputStream();
-        try (InputStream in = process.getInputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                sink.write(buf, 0, n);
-            }
-        }
+        // 输出捕获与等待并发（排水防伪超时），有界落盘到 logs/worker/task-<taskId>.log
+        com.codeaudit.common.log.BoundedProcessLogCapture capture = workerLogStore
+                .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request))
+                .start();
+        boolean completed;
         try {
-            if (!process.waitFor(Math.max(1, properties.getTimeoutSeconds()), TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new IOException("NODE worker timed out");
-            }
+            completed = process.waitFor(Math.max(1, properties.getTimeoutSeconds()), TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            capture.awaitDrain(2000);
             throw new IOException("NODE worker interrupted", e);
+        }
+        if (!completed) {
+            process.destroyForcibly();
+        }
+        capture.awaitDrain(2000);
+        if (capture.isFileDegraded()) {
+            log.warn("[NODE_WORKER] 日志文件降级 taskId={}：仅保留异常消息尾部", WorkerLogStore.taskLogId(request));
+        }
+        String tail = capture.tail();
+        if (!completed) {
+            throw new IOException("NODE worker timed out after " + properties.getTimeoutSeconds()
+                    + "s; worker tail:\n" + tail + capture.truncationNote());
         }
         int code = process.exitValue();
         if (code != 0) {
-            throw new IOException("NODE worker exit " + code + ": " + sink.toString(StandardCharsets.UTF_8.name()));
+            throw new IOException("NODE worker exit " + code + ": " + tail + capture.truncationNote());
         }
         byte[] json = Files.readAllBytes(output);
         Files.deleteIfExists(output);
@@ -151,6 +161,7 @@ public class NodeAnalysisWorkerClient {
             Map<String, Object> status = statusResp.getBody();
             String state = status == null ? null : String.valueOf(status.get("state"));
             if ("COMPLETED".equals(state)) {
+                pullAndSaveWorkerLogs(request, runId);
                 ResponseEntity<Map<String, Object>> resultResp = remoteRestTemplate().exchange(
                         properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/result",
                         HttpMethod.GET,
@@ -159,6 +170,7 @@ public class NodeAnalysisWorkerClient {
                 return resultResp.getBody();
             }
             if ("FAILED".equals(state) || "CANCELLED".equals(state) || "TIMEOUT".equals(state)) {
+                pullAndSaveWorkerLogs(request, runId);
                 throw new IOException("NODE worker " + state);
             }
             try {
@@ -168,7 +180,29 @@ public class NodeAnalysisWorkerClient {
                 throw new IOException("poll interrupted", e);
             }
         }
+        pullAndSaveWorkerLogs(request, runId);
         throw new IOException("NODE worker poll timeout");
+    }
+
+    /**
+     * HTTP 通道日志拉取（ADR-5）：终态/超时尽力拉一次 worker 环形缓冲尾部，
+     * 经 WorkerLogStore 落盘（脱敏单点）。拉取失败不影响任务结果。
+     */
+    private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
+        try {
+            ResponseEntity<String> logsResp = remoteRestTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH + "/" + runId + "/logs?tail=5000",
+                    HttpMethod.GET,
+                    new HttpEntity<Void>(null, headers()),
+                    String.class);
+            String text = logsResp.getBody();
+            if (text != null && !text.trim().isEmpty()) {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "NODE_SAST", "http", text, false);
+            }
+        } catch (Exception ex) {
+            log.debug("[NODE_WORKER] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
+        }
     }
 
     static String sanitizeRunId(String raw) {

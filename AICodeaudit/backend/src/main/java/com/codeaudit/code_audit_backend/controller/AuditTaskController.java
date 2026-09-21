@@ -1,7 +1,9 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
+import com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
+import com.codeaudit.code_audit_backend.dto.WorkerLogViewDTO;
 import com.codeaudit.code_audit_backend.scan.ScanArtifactIngestService;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanRuntimeMetrics;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import java.io.IOException;
 import java.util.List;
@@ -27,6 +30,7 @@ public class AuditTaskController {
     private final AuditTaskProcessor auditTaskProcessor;
     private final ScanArtifactIngestService scanArtifactIngestService;
     private final IncrementalScanRuntimeMetrics incrementalScanRuntimeMetrics;
+    private final WorkerLogStore workerLogStore;
 
     @GetMapping
     public ResponseEntity<List<AuditTaskDTO>> getAllAuditTasks(
@@ -52,6 +56,26 @@ public class AuditTaskController {
     @GetMapping("/{id:[0-9]+}/progress")
     public ResponseEntity<Map<String, Object>> getTaskProgress(@PathVariable Long id) {
         return ResponseEntity.ok(auditTaskService.getTaskProgress(id));
+    }
+
+    /**
+     * 任务维度 worker 日志（通道契约读取端）。权限与任务查看一致（/api/audit-tasks/**
+     * 认证即达），敏感内容读取写一行操作审计（安全设计 B1/读审计）。
+     */
+    @GetMapping("/{id:[0-9]+}/worker-logs")
+    public ResponseEntity<WorkerLogViewDTO> getWorkerLogs(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "500") Integer tail) {
+        auditTaskService.getAuditTaskEntityById(id);
+        Optional<WorkerLogStore.WorkerLogView> view =
+                workerLogStore.read(WorkerLogStore.OWNER_TASK, String.valueOf(id), tail);
+        WorkerLogViewDTO dto = view
+                .map(v -> WorkerLogViewDTO.ok(id, v.getContent(), v.isTruncated(), v.getLineCount()))
+                .orElseGet(() -> WorkerLogViewDTO.unavailable(id,
+                        "该任务无 worker 日志：引擎可能未接入日志通道，或已按保留期清理"));
+        LogUtils.logAudit("AUDIT_TASK_WORKER_LOG_VIEW",
+                "taskId=" + id + " available=" + dto.isAvailable() + " truncated=" + dto.isTruncated());
+        return ResponseEntity.ok(dto);
     }
 
     @GetMapping("/metrics")
