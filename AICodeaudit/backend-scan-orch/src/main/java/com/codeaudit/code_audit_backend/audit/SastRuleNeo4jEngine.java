@@ -69,6 +69,7 @@ public class SastRuleNeo4jEngine {
     private final ScanStageExecutorService scanStageExecutorService;
     private final SastRuleSchemaValidator sastRuleSchemaValidator;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+    private final TaintResumeStore taintResumeStore;
 
     public boolean checkVulnerabilitiesByProjectId(Long projectId) {
         return vulnerabilityService.existsByProjectId(projectId)
@@ -505,14 +506,17 @@ public class SastRuleNeo4jEngine {
         return summary;
     }
 
-    private SastCallChainQueryResult executeRuleQuery(SastRule rule, int projectId) {
+    SastCallChainQueryResult executeRuleQuery(SastRule rule, int projectId) {
         if (rule == null) {
             return new SastCallChainQueryResult(
                     Collections.<Map<String, Object>>emptyList(), false, 0L, 0, 0, 1, 1, 1);
         }
         String sinkPattern = sastRuleSchemaValidator.resolveMethodSinkPattern(rule);
-        return sastCallChainQueryService.queryCallChainsDetailed(
-                projectId, sinkPattern, rule.getCallChainLimit());
+        TaintQueryResumeCursor resumeFrom = taintResumeStore.load(projectId, sinkPattern);
+        SastCallChainQueryResult result = sastCallChainQueryService.queryCallChainsDetailed(
+                projectId, sinkPattern, rule.getCallChainLimit(), resumeFrom);
+        taintResumeStore.save(projectId, sinkPattern, result == null ? null : result.getResumeCursor());
+        return result;
     }
 
     private static boolean isSqlInjectionRule(SastRule rule) {
@@ -635,6 +639,9 @@ public class SastRuleNeo4jEngine {
             details.put("analyzedPathCount", result.getAnalyzedPathCount());
             details.put("unanalyzedPathCount", result.getUnanalyzedPathCount());
             details.put("timeoutTruncated", result.isTimeoutTruncated());
+            if (result.getResumeCursor() != null) {
+                details.put("resumeSinkSkip", result.getResumeCursor().getSinkSkip());
+            }
             int unread = result.getUnanalyzedSinkCount() + result.getUnanalyzedPathCount();
             addWarning(AnalysisWarning.builder()
                     .code(truncationWarningCode(result))
