@@ -82,8 +82,13 @@ public class AiAuditRunStore {
         return runLogs.get(runId);
     }
 
-    public AiAuditRunHandle submit(AiAuditRunRequest request) {
+    public synchronized AiAuditRunHandle submit(AiAuditRunRequest request) {
         String runId = request.analysisRunId();
+        if (statuses.containsKey(runId)) {
+            throw new com.codeaudit.aiauditworker.common.WorkerHttpException(
+                    com.codeaudit.aiauditworker.common.WorkerErrorCode.CONFLICT,
+                    "ai-audit run already exists: " + runId);
+        }
         AtomicBoolean cancellation = new AtomicBoolean(false);
         cancellationFlags.put(runId, cancellation);
         statuses.put(runId, status(runId, "QUEUED", 0, "QUEUED", "queued", now(), null, null));
@@ -111,42 +116,70 @@ public class AiAuditRunStore {
         return results.get(runId);
     }
 
-    public void cancel(String runId) {
+    public synchronized void cancel(String runId) {
         appendLog(runId, "收到取消请求");
-        AtomicBoolean cancellation = cancellationFlags.get(runId);
-        if (cancellation != null) {
-            cancellation.set(true);
+        AtomicBoolean cancellation = cancellationFlags.remove(runId);
+        if (cancellation == null) {
+            return;
         }
-        Future<?> future = futures.get(runId);
+        cancellation.set(true);
+        AiAuditRunStatus current = statuses.get(runId);
+        publishResult(runId, current, new AiAuditRunResult(runId, "CANCELLED", null,
+                "", null, false, 0, AiAuditRunResult.ANALYZER_VERSION));
+        Future<?> future = futures.remove(runId);
         if (future != null) {
             future.cancel(true);
+            // FutureTask.cancel does not remove a queued task from the executor.
+            // Release its bounded queue slot without waiting for a running CLI.
+            if (future instanceof Runnable) {
+                executor.getThreadPoolExecutor().remove((Runnable) future);
+            }
         }
     }
 
     private void runCli(String runId, AiAuditRunRequest request, AtomicBoolean cancellation) {
-        AiAuditRunStatus current = statuses.get(runId);
-        String submittedAt = current != null ? current.submittedAt() : now();
-        statuses.put(runId, status(runId, "RUNNING", 20, "CLI", "cli executing",
-                submittedAt, now(), null));
+        synchronized (this) {
+            if (cancellationFlags.get(runId) != cancellation) {
+                return;
+            }
+            AiAuditRunStatus current = statuses.get(runId);
+            statuses.put(runId, status(runId, "RUNNING", 20, "CLI", "cli executing",
+                    current.submittedAt(), now(), null));
+        }
         appendLog(runId, "CLI 开始执行");
         AiAuditRunResult result;
-        if (cancellation.get()) {
-            result = new AiAuditRunResult(runId, "CANCELLED", null, "", null, false, 0,
-                    AiAuditRunResult.ANALYZER_VERSION);
-        } else {
+        try {
+            if (cancellation.get()) {
+                return;
+            }
             result = cliExecutor.execute(request);
+        } catch (RuntimeException failure) {
+            log.warn("ai-audit run failed runId={}", runId, failure);
+            result = new AiAuditRunResult(runId, "FAILED", null, "cli execution failed", null, false, 0,
+                    AiAuditRunResult.ANALYZER_VERSION);
         }
+        synchronized (this) {
+            // Cancellation has already published a terminal result. The same ID
+            // may even have been evicted/reused while the old CLI was stopping.
+            if (cancellationFlags.get(runId) != cancellation) {
+                return;
+            }
+            publishResult(runId, statuses.get(runId), result);
+            futures.remove(runId);
+            cancellationFlags.remove(runId);
+        }
+    }
+
+    private void publishResult(String runId, AiAuditRunStatus current, AiAuditRunResult result) {
         results.put(runId, result);
         statuses.put(runId, status(runId, result.state(), 100, result.state(),
                 result.state().equals("COMPLETED") ? "cli completed" : safeMessage(result),
-                submittedAt, current != null ? current.startedAt() : now(), now()));
+                current.submittedAt(), current.startedAt(), now()));
         appendLog(runId, "CLI " + stateInChinese(result.state())
                 + (result.timedOut() ? "（超时）" : "")
                 + (result.stdout() != null && !result.stdout().isEmpty()
                         ? " 输出尾部：" + truncateForLog(result.stdout(), 2000) : ""));
         terminalAt.put(runId, System.currentTimeMillis());
-        futures.remove(runId);
-        cancellationFlags.remove(runId);
     }
 
     private static String stateInChinese(String state) {
@@ -179,7 +212,7 @@ public class AiAuditRunStore {
         return result.stdout() != null && !result.stdout().isEmpty() ? result.stdout() : result.state();
     }
 
-    void evictExpired() {
+    synchronized void evictExpired() {
         try {
             long now = System.currentTimeMillis();
             for (Map.Entry<String, Long> entry : terminalAt.entrySet()) {

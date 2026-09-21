@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Card,
   Typography,
@@ -13,6 +14,7 @@ import {
   Tooltip,
   Alert,
   message,
+  Empty,
 } from 'antd';
 import {
   UploadOutlined,
@@ -23,6 +25,8 @@ import {
 } from '@ant-design/icons';
 import { get, post } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import '../themes/scanWorkspace.css';
 import {
   formatStageForTaskList,
   formatTaskStatusLabel,
@@ -114,6 +118,7 @@ interface SecurityAgentRun {
 }
 
 const AuditTasks: React.FC = () => {
+  const navigate = useNavigate();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [taskName, setTaskName] = useState<string>('');
   const [scanType, setScanType] = useState<string>('full');
@@ -292,7 +297,7 @@ const AuditTasks: React.FC = () => {
         )
       );
 
-      const updatedTask = await post<AuditTask>(`/api/audit-tasks/${taskId}/execute`);
+      const updatedTask = await post<AuditTask>(`/api/audit-tasks/${taskId}/execute`, {});
       setAuditTasks((prev) =>
         prev.map((task) => (task.id === taskId ? updatedTask : task))
       );
@@ -357,19 +362,28 @@ const AuditTasks: React.FC = () => {
     ].join('；');
   };
 
-  const { Title, Text } = Typography;
+  const { Text } = Typography;
   const { Option } = Select;
 
   return (
-    <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-      <Title level={2} style={{ fontWeight: 700, marginBottom: '32px' }}>
-        审计任务
-      </Title>
+    <div className="workbench-page scan-history-page">
+      <WorkbenchPageHeader
+        eyebrow="SCAN HISTORY"
+        title="扫描任务"
+        description="跟踪扫描进度，查看失败原因，并从任务进入漏洞结果与 Agent 复核。"
+        actions={<Button type="primary" icon={<UploadOutlined />} onClick={() => navigate('/projects')}>上传代码扫描</Button>}
+      />
+      <div className="scan-history-overview">
+        <div><span>全部任务</span><strong>{isLoadingTasks ? '—' : auditTasks.length}</strong><small>已创建的扫描</small></div>
+        <div><span>正在处理</span><strong>{isLoadingTasks ? '—' : auditTasks.filter((task) => task.status === 'running' || task.status === 'pending').length}</strong><small>排队与执行中</small></div>
+        <div><span>执行成功</span><strong>{isLoadingTasks ? '—' : auditTasks.filter((task) => task.status === 'success').length}</strong><small>可查看对应结果</small></div>
+      </div>
 
-      <Card hoverable style={{ marginBottom: '24px', borderRadius: '8px' }}>
-        <Title level={4} style={{ fontWeight: 600, marginBottom: '16px' }}>
-          上传新审计任务
-        </Title>
+      <Card className="scan-history-card scan-upload-card" style={{ marginBottom: '24px' }}>
+        <div className="scan-section-heading">
+          <span className="scan-step-number">01</span>
+          <div><h2>上传新审计任务</h2><p>选择 JAR 制品后，填写任务信息并启动扫描。</p></div>
+        </div>
 
         <Space direction="vertical" style={{ width: '100%', marginBottom: '16px' }}>
           <Space wrap size="middle">
@@ -436,19 +450,15 @@ const AuditTasks: React.FC = () => {
         </Space>
       </Card>
 
-      <Card hoverable style={{ flex: 1, borderRadius: '8px', overflow: 'auto' }}>
-        <Title level={4} style={{ fontWeight: 600, marginBottom: '16px' }}>
-          审计任务列表
-        </Title>
+      <Card className="scan-history-card" style={{ flex: 1, overflow: 'auto' }}>
+        <div className="scan-history-heading"><h2>任务记录</h2><Text type="secondary">运行中的扫描会自动更新进度</Text></div>
 
         {isLoadingTasks ? (
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: 200 }}>
             <Spin size="large" />
           </div>
         ) : auditTasks.length === 0 ? (
-          <Text type="secondary" style={{ display: 'block', textAlign: 'center', padding: '40px 0' }}>
-            暂无审计任务
-          </Text>
+          <Empty className="scan-history-empty" description={<><strong>还没有扫描任务</strong><p>上传项目代码并启动审计后，可以在这里跟踪进度和查看结果。</p></>} />
         ) : (
           <List
             dataSource={auditTasks}
@@ -460,16 +470,13 @@ const AuditTasks: React.FC = () => {
                 return (
               <List.Item
                 key={task.id}
-                style={{
-                  marginBottom: '8px',
-                  borderRadius: '4px',
-                  background: 'rgba(255, 255, 255, 0.02)',
-                }}
+                className={`scan-task-row scan-task-row--${task.status}`}
+                style={{ marginBottom: 8 }}
               >
                 <List.Item.Meta
-                  title={task.name}
+                  title={<div className="scan-task-title"><div><span className="scan-task-id">#{task.id}</span><strong>{task.name}</strong></div><Tag color={task.status === 'success' ? 'success' : task.status === 'running' ? 'processing' : task.status === 'pending' ? 'default' : 'error'}>{formatTaskStatusLabel(task.status)}</Tag></div>}
                   description={
-                    <div>
+                    <div className="scan-task-metadata">
                       <div>
                         <Text type="secondary">项目: {task.projectName}</Text>
                       </div>
@@ -508,7 +515,7 @@ const AuditTasks: React.FC = () => {
                           <Text type="danger">{task.errorMessage}</Text>
                         </div>
                       )}
-                      <div style={{ marginTop: 6 }}>
+                      <div className="scan-task-agent">
                         <Space size={6} wrap>
                           <Text type="secondary">Security Agent:</Text>
                           <Tooltip title={agentRunTooltip(agentRun)}>
@@ -526,7 +533,11 @@ const AuditTasks: React.FC = () => {
                     </div>
                   }
                 />
-                <div>
+                <div className="scan-task-details">
+                  <div className="scan-task-actions">
+                  {task.projectId && (
+                    <Button onClick={() => navigate(`/defect-audit?projectId=${task.projectId}&taskId=${task.id}`)}>查看漏洞</Button>
+                  )}
                   {task.status === 'pending' && (
                     <Button
                       type="text"
@@ -535,7 +546,7 @@ const AuditTasks: React.FC = () => {
                     />
                   )}
                   {task.status === 'running' && (
-                    <div style={{ minWidth: 120 }}>
+                    <div className="scan-task-progress">
                       <Progress
                         percent={task.progressPercent ?? 0}
                         size="small"
@@ -550,6 +561,7 @@ const AuditTasks: React.FC = () => {
                       onClick={() => setWorkerLogTaskId(task.id)}
                     />
                   </Tooltip>
+                  </div>
                   {canRunAgent && (
                     <Space style={{ marginTop: 8 }}>
                       <Button
@@ -575,7 +587,7 @@ const AuditTasks: React.FC = () => {
                     </Space>
                   )}
                   {task.resultSummary && task.status === 'success' && (
-                    <div
+                    <div className="scan-task-summary"
                       style={{
                         marginTop: '8px',
                         padding: '8px',

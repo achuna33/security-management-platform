@@ -93,10 +93,27 @@ public class RedisStreamEventBus {
                 redisTemplate.opsForStream().add(stream, toRecord(bootstrap));
             }
             redisTemplate.opsForStream().createGroup(stream, ReadOffset.from("0"), properties.getConsumerGroup());
-        } catch (Exception ex) {
-            // BUSYGROUP 等已存在场景：吞掉即可
-            log.debug("consumer group ensure skipped for {}: {}", stream, ex.getMessage());
+        } catch (RuntimeException ex) {
+            if (!hasRedisError(ex, "BUSYGROUP")) {
+                throw ex;
+            }
+            log.debug("consumer group already exists for {}", stream);
         }
+    }
+
+    /** Spring wraps Redis command errors; inspect the cause chain for the exact error code. */
+    static boolean isMissingConsumerGroup(Throwable failure) {
+        return hasRedisError(failure, "NOGROUP");
+    }
+
+    private static boolean hasRedisError(Throwable failure, String code) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && (message.equals(code) || message.startsWith(code + " "))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

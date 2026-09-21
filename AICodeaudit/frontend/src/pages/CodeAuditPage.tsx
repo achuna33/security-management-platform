@@ -16,6 +16,8 @@ import {
   message,
 } from 'antd';
 import CodeBlock from '../components/CodeBlock';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import '../themes/scanWorkspace.css';
 import {
   FileOutlined,
   FolderOutlined,
@@ -45,6 +47,7 @@ import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
 import { sha256HexFromFile } from '../utils/fileContentHash';
+import { detectCodeLanguage, isTextPreviewFile } from '../utils/codePreview';
 import {
   createScanTask,
   fetchScanTaskDefaults,
@@ -231,30 +234,6 @@ function findNodeByFileSuffix(nodes: LooseTreeNode[], filePath: string): LooseTr
   return bySuffix || byName;
 }
 
-/** 代码审计页左侧可选中并在「代码查看」中预览的文本/源码扩展名 */
-function isTextPreviewFile(path: string): boolean {
-  const normalizedPath = path.toLowerCase();
-  const baseName = normalizedPath.includes('/')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
-    : normalizedPath;
-  return (
-    normalizedPath.endsWith('.class') ||
-    normalizedPath.endsWith('.java') ||
-    normalizedPath.endsWith('.go') ||
-    normalizedPath.endsWith('.php') ||
-    normalizedPath.endsWith('.tmpl') ||
-    normalizedPath.endsWith('.xml') ||
-    normalizedPath.endsWith('.properties') ||
-    normalizedPath.endsWith('.yml') ||
-    normalizedPath.endsWith('.yaml') ||
-    normalizedPath.endsWith('.json') ||
-    normalizedPath.endsWith('.txt') ||
-    normalizedPath.endsWith('.md') ||
-    baseName === 'go.mod' ||
-    baseName === 'go.sum'
-  );
-}
-
 /** Go 源文件：参与 AST（go/ast dump）与按文件路径的调用图查询；`.tmpl` 等仅做代码查看 */
 function isGoSourceFile(path: string): boolean {
   return path.toLowerCase().endsWith('.go');
@@ -371,32 +350,6 @@ function resolveSupportedTabs(
     ...fallback,
     cpg: fallback.cpg && fileAllowsCpg(path, inspect),
   };
-}
-
-function detectCodeLanguage(path: string): string {
-  const normalizedPath = path.toLowerCase();
-  const baseName = normalizedPath.includes('/')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
-    : normalizedPath;
-  if (baseName === 'go.mod' || baseName === 'go.sum') return 'go';
-  const ext = normalizedPath.includes('.')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('.') + 1)
-    : '';
-  const map: Record<string, string> = {
-    java: 'java',
-    php: 'php',
-    class: 'java',
-    go: 'go',
-    tmpl: 'go',
-    xml: 'xml',
-    properties: 'properties',
-    yml: 'yaml',
-    yaml: 'yaml',
-    json: 'json',
-    md: 'markdown',
-    txt: 'plaintext',
-  };
-  return map[ext] ?? 'plaintext';
 }
 
 type CodeAuditPageProps = {
@@ -2010,12 +1963,12 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   };
 
   return (
-    <div style={{ padding: 24, maxWidth: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <Title level={2} style={{ margin: 0 }}>
-          代码扫描
-        </Title>
-        <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+    <div className="workbench-page scan-workspace-page">
+      <WorkbenchPageHeader
+        eyebrow="CODE SCANNING"
+        title="代码上传扫描"
+        description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看漏洞结果。"
+        actions={<div className="scan-header-actions">
           <Segmented<ScanMode>
             value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
             onChange={handleScanModeChange}
@@ -2056,8 +2009,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           >
             查看漏洞审计
           </Button>
-        </div>
-      </div>
+        </div>}
+      />
 
       {(scanFailure || error || successMessage) && (
         <Alert
@@ -2112,8 +2065,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       )}
 
       {isScanning && (
-        <div style={{ marginBottom: 24 }}>
-          <Text type="secondary" style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
+        <div className="scan-active-progress">
+          <Text strong style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
             {formatScanFlowCaption(scanStep, scanEngineKind)}
           </Text>
           <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
@@ -2134,15 +2087,18 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       )}
 
       {!fileUuid && (
-        <Card style={{ marginBottom: 24 }}>
-          <Title level={5}>上传文件</Title>
+        <Card className="scan-upload-card" style={{ marginBottom: 24 }}>
+          <div className="scan-section-heading"><span className="scan-step-number">01</span><div><h2>上传项目代码</h2><p>支持 JAR、WAR 制品，上传成功后才能开始审计。</p></div></div>
+          <div className="scan-file-picker">
+            <label htmlFor="scan-source-file">选择要审计的代码文件</label>
           <input
+            id="scan-source-file"
             type="file"
             accept=".jar"
             onChange={(e) => setFile(e.target.files && e.target.files.length > 0 ? e.target.files[0] : null)}
-            style={{ marginBottom: 16, width: '100%' }}
           />
-          <div style={{ display: 'flex', gap: 16 }}>
+          </div>
+          <div className="scan-upload-actions">
             <Button
               type="primary"
               onClick={handleUpload}
@@ -2172,11 +2128,10 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         </Card>
       )}
 
-        <div style={{ display: 'flex', gap: 24, height: 'calc(100vh - 300px)', overflow: 'hidden' }}>
+        <div className="scan-source-heading"><h2>源码工作区</h2><Text type="secondary">浏览文件、分析结果与方法调用关系</Text></div>
+        <div className="scan-source-workspace">
           {/* 左侧：目录结构 */}
-          <div style={{
-            flex: 1,
-            minWidth: '300px',
+          <div className="scan-source-tree" style={{
             height: '100%',
             display: 'flex',
             flexDirection: 'column',
@@ -2342,7 +2297,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             </div>
           </div>
 
-          <div style={{ flex: 2, minWidth: 400, display: 'flex', flexDirection: 'column', height: '100%' }}>
+          <div className="scan-source-editor">
             <Card
               style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}
               styles={{

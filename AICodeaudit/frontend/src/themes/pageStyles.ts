@@ -38,7 +38,7 @@ export function getPageStyles(tokens: ThemeTokens): PageStyles {
       marginTop: 0,
       marginBottom: 16,
       color: color.text.primary,
-      fontSize: 17,
+      fontSize: 26,
       letterSpacing: 0,
     },
     card: {

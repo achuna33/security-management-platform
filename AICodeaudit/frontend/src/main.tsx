@@ -5,6 +5,7 @@ import App from './App';
 import './utils/axiosAuth';
 import { installFetchLicenseGuard } from './utils/licenseGuard';
 import './themes/global.css';
+import './themes/workbench.css';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { UiBrandingProvider } from './contexts/UiBrandingContext';
 import AppThemeProviders from './components/AppThemeProviders';

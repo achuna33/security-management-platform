@@ -20,7 +20,6 @@ import {
   ArrowLeftOutlined,
   DownloadOutlined,
   ReloadOutlined,
-  SettingOutlined,
 } from '@ant-design/icons';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { get, post } from '../utils/api';
@@ -42,8 +41,9 @@ import {
 import AiMemScanStrategyPanel from '../components/AiMemScanStrategyPanel';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 
 // 项目接口定义
 interface Project {
@@ -864,53 +864,13 @@ const ProjectConfig: React.FC = () => {
             : 'Security Agent 智能复核尚未就绪，请检查模型配置与 Sidecar 状态。';
 
   return (
-    <div
-      style={{
-        padding: 24,
-        maxWidth: '100%',
-        minHeight: '100vh',
-        background: tokens.color.bg.page,
-      }}
-    >
-      {/* 页头 */}
-      <div style={{ marginBottom: 24 }}>
-        <Button
-          type="text"
-          icon={<ArrowLeftOutlined />}
-          onClick={handleBack}
-          style={{
-            color: tokens.color.text.tertiary,
-            paddingLeft: 0,
-            marginBottom: 10,
-            fontSize: '0.875rem',
-          }}
-        >
-          返回项目列表
-        </Button>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={ps.pageHeaderIcon}>
-            <SettingOutlined style={{ fontSize: 20, color: tokens.color.primary }} />
-          </div>
-          <div>
-            <Title
-              level={4}
-              style={{
-                fontWeight: 600,
-                color: tokens.color.text.primary,
-                lineHeight: 1.4,
-                fontSize: '1.125rem',
-                margin: 0,
-              }}
-            >
-              {project ? `${project.name} - 配置信息` : '项目配置'}
-            </Title>
-            <Text style={{ color: tokens.color.text.secondary, fontSize: '0.75rem' }}>
-              配置扫描参数与代码接入方式
-            </Text>
-          </div>
-        </div>
-      </div>
+    <div className="workbench-page project-config-workbench">
+      <WorkbenchPageHeader
+        eyebrow="PROJECT CONFIGURATION"
+        title={project ? `${project.name} · 扫描配置` : '项目配置'}
+        description="配置代码接入方式、扫描引擎和审计策略。"
+        actions={<Button type="text" icon={<ArrowLeftOutlined />} onClick={handleBack}>返回项目列表</Button>}
+      />
 
       {/* 错误提示 */}
       {error && (

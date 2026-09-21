@@ -85,6 +85,9 @@ public class SharedModelConfigStore {
             case "openai-compatible":
             case "openai_compatible":
                 return new ProviderMatch("openai_api_compatible", LlmProtocol.OPENAI_COMPATIBLE, null);
+            case "deepseek":
+            case "moonshot":
+                return new ProviderMatch(tail, LlmProtocol.OPENAI_COMPATIBLE, null);
             case "zhipuai":
             case "zhipu":
             case "glm":

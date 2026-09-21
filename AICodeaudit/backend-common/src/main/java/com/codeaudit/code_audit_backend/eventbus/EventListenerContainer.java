@@ -91,7 +91,6 @@ public class EventListenerContainer implements SmartLifecycle {
         });
         for (EventSubscription subscription : subscriptions) {
             String consumerName = resolveConsumerName(subscription.getStream());
-            eventBus.ensureConsumerGroup(subscription.getStream());
             executor.submit(() -> consumeLoop(eventBus, subscription, consumerName));
         }
         log.info("event listener container started: {} subscription(s), group={}",
@@ -104,7 +103,19 @@ public class EventListenerContainer implements SmartLifecycle {
         Map<String, EventConsumerHandler> handlers =
                 Collections.singletonMap(stream, subscription.getHandler());
         long lastRecoveryAt = System.currentTimeMillis();
+        boolean groupReady = false;
         while (running) {
+            if (!groupReady) {
+                try {
+                    eventBus.ensureConsumerGroup(stream);
+                    groupReady = true;
+                } catch (Exception ex) {
+                    log.warn("consumer group initialization failed (retry after {}ms): stream={} err={}",
+                            ERROR_BACKOFF_MILLIS, stream, ex.getMessage());
+                    sleep(ERROR_BACKOFF_MILLIS);
+                    continue;
+                }
+            }
             // 租约回收：到节奏后扫描 pending 并接管空闲超租约的消息重试
             long now = System.currentTimeMillis();
             if (now - lastRecoveryAt >= properties.getLeaseRecoveryIntervalMillis()) {
@@ -119,12 +130,20 @@ public class EventListenerContainer implements SmartLifecycle {
                 } catch (Exception ex) {
                     log.warn("lease recovery failed (retry next cycle): stream={} err={}",
                             stream, ex.getMessage());
+                    if (RedisStreamEventBus.isMissingConsumerGroup(ex)) {
+                        groupReady = false;
+                        sleep(ERROR_BACKOFF_MILLIS);
+                        continue;
+                    }
                 }
             }
             List<RedisStreamEventBus.ReceivedEvent> batch;
             try {
                 batch = eventBus.pollWithIds(stream, consumerName);
             } catch (Exception ex) {
+                if (RedisStreamEventBus.isMissingConsumerGroup(ex)) {
+                    groupReady = false;
+                }
                 log.warn("event poll failed (retry after {}ms): stream={} err={}",
                         ERROR_BACKOFF_MILLIS, stream, ex.getMessage());
                 sleep(ERROR_BACKOFF_MILLIS);

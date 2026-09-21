@@ -5,13 +5,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Collections;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -132,5 +139,96 @@ class ProjectGraphMutationGuardTest {
         } finally {
             first.close();
         }
+    }
+
+    @Test
+    void handedOffLockRemainsExclusiveUntilWaiterReleasesIt() throws Exception {
+        ProjectGraphMutationGuard guard = new ProjectGraphMutationGuard(auditTaskRepository);
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        ExecutorService probe = Executors.newSingleThreadExecutor();
+        ProjectGraphMutationGuard.Lease first = guard.acquireProject(7L);
+        Thread waiter = new Thread(() -> {
+            try (ProjectGraphMutationGuard.Lease ignored = guard.acquireProject(7L, 5000L)) {
+                acquired.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+            } catch (Throwable error) {
+                failure.set(error);
+            }
+        });
+        try {
+            waiter.start();
+            awaitTimedWait(waiter);
+            first.close();
+            assertTrue(acquired.await(5, TimeUnit.SECONDS));
+            probe.submit(() -> assertThrows(IllegalStateException.class,
+                    () -> guard.acquireProject(7L))).get(5, TimeUnit.SECONDS);
+        } finally {
+            first.close();
+            release.countDown();
+            waiter.join(5000L);
+            probe.shutdownNow();
+        }
+        assertNull(failure.get());
+        assertNoRetainedLocks(guard);
+    }
+
+    @Test
+    void nestedLeaseKeepsProjectExclusiveUntilOuterLeaseCloses() throws Exception {
+        ProjectGraphMutationGuard guard = new ProjectGraphMutationGuard(auditTaskRepository);
+        ExecutorService probe = Executors.newSingleThreadExecutor();
+        try (ProjectGraphMutationGuard.Lease outer = guard.acquireProject(7L)) {
+            try (ProjectGraphMutationGuard.Lease inner = guard.acquireProject(7L)) {
+                // Reentrant users are separate leases on the same lock.
+            }
+            probe.submit(() -> assertThrows(IllegalStateException.class,
+                    () -> guard.acquireProject(7L))).get(5, TimeUnit.SECONDS);
+        } finally {
+            probe.shutdownNow();
+        }
+        assertNoRetainedLocks(guard);
+    }
+
+    @Test
+    void interruptedWaiterReleasesItsRegistrationAndGlobalLease() throws Exception {
+        ProjectGraphMutationGuard guard = new ProjectGraphMutationGuard(auditTaskRepository);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            try {
+                assertThrows(InterruptedException.class, () -> guard.acquireProject(7L, 5000L));
+                assertTrue(Thread.currentThread().isInterrupted());
+            } catch (Throwable error) {
+                failure.set(error);
+            }
+        });
+        try (ProjectGraphMutationGuard.Lease first = guard.acquireProject(7L)) {
+            waiter.start();
+            awaitTimedWait(waiter);
+            waiter.interrupt();
+            waiter.join(5000L);
+            assertEquals(Thread.State.TERMINATED, waiter.getState());
+        } finally {
+            waiter.interrupt();
+            waiter.join(5000L);
+        }
+        assertNull(failure.get());
+        assertNoRetainedLocks(guard);
+        when(auditTaskRepository.findByStatusIn(anyList())).thenReturn(Collections.emptyList());
+        try (ProjectGraphMutationGuard.Lease ignored = guard.acquireAll()) {
+            // An interrupted project waiter must not block subsequent global cleanup.
+        }
+    }
+
+    private static void awaitTimedWait(Thread thread) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) {
+            Thread.sleep(5L);
+        }
+        assertEquals(Thread.State.TIMED_WAITING, thread.getState());
+    }
+
+    private static void assertNoRetainedLocks(ProjectGraphMutationGuard guard) {
+        assertTrue(((Map<?, ?>) ReflectionTestUtils.getField(guard, "projectLocks")).isEmpty());
     }
 }

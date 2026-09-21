@@ -1,14 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { Card, Typography, Table, Button, Modal, Form, Input, Select, message, Space } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined } from '@ant-design/icons';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Alert, Card, Typography, Table, Button, Modal, Form, Input, Select, message, Space, Dropdown, Empty, Segmented, Tooltip } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, BugOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import type { TableColumnsType } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { get, post, put, del } from '../utils/api';
 import { usePageStyles } from '../hooks/usePageStyles';
-import { useBadgeStyles } from '../hooks/useBadgeStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
-import { getLangBadgeStyle } from '../themes/langStyles';
+import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 interface Project {
@@ -24,20 +24,26 @@ interface Project {
 const Projects: React.FC = () => {
   const navigate = useNavigate();
   const ps = usePageStyles();
-  const bs = useBadgeStyles();
   const tokens = useThemeTokens();
   const [projects, setProjects] = useState<Project[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isModalVisible, setIsModalVisible] = useState<boolean>(false);
   const [form] = Form.useForm();
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [languageFilter, setLanguageFilter] = useState<string>();
+  const [loadError, setLoadError] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
 
   const fetchProjects = async () => {
     setIsLoading(true);
+    setLoadError(false);
     try {
-      const data = await get('/api/projects');
+      const data = await get<Project[]>('/api/projects');
       setProjects(data);
     } catch (error) {
+      setLoadError(true);
       message.error('获取项目列表失败');
       console.error('Error fetching projects:', error);
     } finally {
@@ -87,6 +93,7 @@ const Projects: React.FC = () => {
   };
 
   const handleDelete = async (id: number) => {
+    setDeletingId(id);
     try {
       await del(`/api/projects/${id}`);
       message.success('项目删除成功');
@@ -94,180 +101,146 @@ const Projects: React.FC = () => {
     } catch (error) {
       message.error('项目删除失败');
       console.error('Error:', error);
+    } finally {
+      setDeletingId(null);
     }
   };
 
   const activeCount = projects.filter((p) => p.status === 'active').length;
+  const languages = useMemo(() => [...new Set(projects.map((project) => project.language).filter(Boolean))], [projects]);
+  const languageNames: Record<string, string> = { java: 'Java', javascript: 'JavaScript', typescript: 'TypeScript', python: 'Python', csharp: 'C#', cpp: 'C++', go: 'Go', php: 'PHP' };
+  const filteredProjects = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return projects.filter((project) =>
+      (statusFilter === 'all' || project.status === statusFilter)
+      && (!languageFilter || project.language === languageFilter)
+      && `${project.name} ${project.description || ''}`.toLowerCase().includes(normalized),
+    );
+  }, [languageFilter, projects, query, statusFilter]);
 
-  const columns = [
+  const columns: TableColumnsType<Project> = [
     {
-      title: '项目名称',
+      title: '项目',
       dataIndex: 'name',
       key: 'name',
-      render: (text: string, record: Project) => (
-        <span style={ps.link} onClick={() => navigate(`/projects/${record.id}`)}>
-          {text}
-        </span>
+      width: 320,
+      render: (name: string, project: Project) => (
+        <div className="workbench-project-name">
+          <span className="workbench-project-icon"><CodeOutlined /></span>
+          <div>
+            <button className="workbench-project-link" onClick={() => navigate(`/projects/${project.id}`)}>{name}</button>
+            <span className="workbench-project-description" title={project.description}>{project.description || '暂无项目描述'}</span>
+          </div>
+        </div>
       ),
     },
     {
-      title: '描述',
-      dataIndex: 'description',
-      key: 'description',
-      ellipsis: true,
-      render: (text: string) => (
-        <Text style={{ fontSize: 12, color: tokens.color.text.secondary }} ellipsis={{ tooltip: text }}>
-          {text || '—'}
-        </Text>
-      ),
-    },
-    {
-      title: '语言',
+      title: '主要语言',
       dataIndex: 'language',
-      key: 'language',
-      width: 110,
-      render: (language: string) => {
-        const style = getLangBadgeStyle(tokens, language);
-        return (
-          <span
-            style={{
-              fontSize: 11,
-              padding: '2px 8px',
-              borderRadius: 4,
-              fontWeight: 500,
-              ...style,
-            }}
-          >
-            {language || '—'}
-          </span>
-        );
-      },
+      width: 140,
+      render: (language: string) => <span className="workbench-language"><i />{languageNames[language] || language || '未设置'}</span>,
     },
     {
-      title: '状态',
+      title: '项目状态',
       dataIndex: 'status',
-      key: 'status',
-      width: 90,
-      render: (status: string) => (
-        <span
-          style={{
-            fontSize: 11,
-            padding: '2px 8px',
-            borderRadius: 4,
-            fontWeight: 500,
-            ...(status === 'active' ? ps.activeStatusTag : ps.inactiveStatusTag),
-          }}
-        >
-          {status === 'active' ? '活跃' : '非活跃'}
-        </span>
-      ),
+      width: 120,
+      render: (status: string) => <span className={`workbench-status ${status === 'active' ? 'is-active' : ''}`}>{status === 'active' ? '活跃' : '未启用'}</span>,
     },
     {
-      title: '创建时间',
-      dataIndex: 'createTime',
-      key: 'createTime',
-      width: 160,
-      render: (time: string) => (
-        <Text style={{ fontSize: 12, color: tokens.color.text.tertiary }}>
-          {time ? new Date(time).toLocaleString('zh-CN', { hour12: false }) : '—'}
+      title: '最近更新',
+      dataIndex: 'updateTime',
+      width: 180,
+      render: (time: string, project: Project) => (
+        <Text style={{ fontSize: 12, color: tokens.color.text.secondary }}>
+          {time || project.createTime ? new Date(time || project.createTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}
         </Text>
       ),
     },
     {
       title: '操作',
       key: 'action',
-      width: 130,
-      render: (_: any, record: Project) => (
-        <Space size={6}>
-          <Button
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => showModal(record)}
-            style={{ fontSize: 11, height: 26, padding: '0 8px', borderRadius: 6 }}
+      width: 250,
+      render: (_, project: Project) => (
+        <Space size={8}>
+          <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(`/file-upload?projectId=${project.id}`)} disabled={deletingId === project.id}>上传扫描</Button>
+          <Tooltip title="查看漏洞结果"><Button type="text" size="small" aria-label={`查看 ${project.name} 的漏洞结果`} icon={<BugOutlined />} onClick={() => navigate(`/projects/${project.id}/vulnerabilities`)} /></Tooltip>
+          <Dropdown
+            trigger={['click']}
+            disabled={deletingId === project.id}
+            menu={{
+              items: [
+                { key: 'edit', label: '编辑项目', icon: <EditOutlined /> },
+                { type: 'divider' },
+                { key: 'delete', label: '删除项目', icon: <DeleteOutlined />, danger: true },
+              ],
+              onClick: ({ key }) => key === 'edit' ? showModal(project) : handleDelete(project.id),
+            }}
           >
-            编辑
-          </Button>
-          <Button
-            size="small"
-            danger
-            icon={<DeleteOutlined />}
-            onClick={() => handleDelete(record.id)}
-            style={{ fontSize: 11, height: 26, padding: '0 8px', borderRadius: 6 }}
-          >
-            删除
-          </Button>
+            <Button type="text" size="small" icon={<MoreOutlined />} aria-label={`${project.name} 更多操作`} />
+          </Dropdown>
         </Space>
       ),
     },
   ];
 
   return (
-    <div style={{ padding: '24px' }}>
-      {/* 页头 */}
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={ps.pageHeaderIcon}>
-              <AppstoreOutlined style={{ fontSize: 20, color: tokens.color.primary }} />
-            </div>
-            <div>
-              <Title level={4} style={{ fontWeight: 600, margin: 0, color: tokens.color.text.primary, lineHeight: 1.4 }}>
-                项目管理
-              </Title>
-              <Text type="secondary" style={{ fontSize: 12 }}>
-                管理所有项目的基础信息与状态
-              </Text>
-            </div>
+    <div className="workbench-page projects-workbench">
+      <WorkbenchPageHeader
+        eyebrow="SECURITY WORKSPACE"
+        title="项目工作台"
+        description="从一份代码开始，让每一次安全审计有迹可循。"
+        actions={<Button type="primary" icon={<PlusOutlined />} onClick={() => showModal()}>新建项目</Button>}
+      />
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          title="项目加载失败"
+          description="请刷新重试，当前统计可能不是最新数据。"
+          style={{ marginBottom: 20 }}
+          action={<Button onClick={fetchProjects}>重试</Button>}
+        />
+      )}
+      <section className="workbench-overview" aria-label="项目概览">
+        {[
+          { label: '全部项目', value: projects.length, unit: '个项目', icon: <AppstoreOutlined />, kind: '' },
+          { label: '活跃项目', value: activeCount, unit: '个项目', icon: <CheckCircleOutlined />, kind: 'is-success' },
+          { label: '项目语言', value: languages.length, unit: '种语言', icon: <CodeOutlined />, kind: '' },
+        ].map((metric) => (
+          <div className="workbench-metric" key={metric.label}>
+            <div><div className="workbench-metric__label">{metric.label}</div><div className="workbench-metric__value"><strong>{isLoading ? '—' : metric.value}</strong><span>{metric.unit}</span></div></div>
+            <span className={`workbench-metric__icon ${metric.kind}`}>{metric.icon}</span>
           </div>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => showModal()}
-            style={{ borderRadius: 8, height: 36, padding: '0 16px' }}
-          >
-            新建项目
-          </Button>
+        ))}
+      </section>
+      <section className="workbench-workflow" aria-label="审计流程">
+        <div className="workbench-workflow__intro"><strong>代码到结论，完整追踪</strong><p>上传源码，选择引擎，查看漏洞与扫描进度。</p></div>
+        <div className="workbench-workflow__steps">
+          <div className="workbench-workflow__step"><span>01</span>上传代码</div><ArrowRightOutlined className="workbench-workflow__arrow" />
+          <div className="workbench-workflow__step"><span>02</span>执行扫描</div><ArrowRightOutlined className="workbench-workflow__arrow" />
+          <div className="workbench-workflow__step"><span>03</span>审阅结果</div>
         </div>
-      </div>
-
-      {/* 统计条 */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            padding: '5px 14px',
-            borderRadius: 20,
-            background: tokens.color.bg.muted,
-            border: `1px solid ${tokens.color.border.default}`,
-            fontSize: 12,
-            color: tokens.color.text.secondary,
-          }}
-        >
-          <span style={{ fontWeight: 600, color: tokens.color.primary }}>{projects.length}</span>
-          <span>个项目</span>
+      </section>
+      <Card className="workbench-table-card" style={ps.card} styles={{ body: { padding: 0 } }}>
+        <div className="workbench-table-heading"><h2>我的项目 <span>{projects.length}</span></h2><Tooltip title="刷新项目"><Button type="text" aria-label="刷新项目" loading={isLoading} icon={<ReloadOutlined />} onClick={fetchProjects} /></Tooltip></div>
+        <div className="workbench-table-tools">
+          <Segmented value={statusFilter} onChange={(value) => setStatusFilter(String(value))} options={[{ label: '全部项目', value: 'all' }, { label: '活跃', value: 'active' }, { label: '未启用', value: 'inactive' }]} />
+          <div className="workbench-table-search">
+            <Input aria-label="搜索项目" prefix={<SearchOutlined style={{ color: tokens.color.text.tertiary }} />} placeholder="搜索项目名称或描述…" allowClear value={query} onChange={(event) => setQuery(event.target.value)} />
+            <Select aria-label="筛选项目语言" allowClear placeholder="全部语言" value={languageFilter} onChange={setLanguageFilter} options={languages.map((language) => ({ value: language, label: languageNames[language] || language }))} />
+          </div>
         </div>
-        <div style={bs.statChipSuccess}>
-          <span style={{ fontWeight: 600, color: tokens.color.status.success }}>{activeCount}</span>
-          <span>个活跃</span>
-        </div>
-      </div>
-
-      {/* 项目表格 */}
-      <Card
-        style={ps.card}
-        styles={{ body: { padding: 0 } }}
-      >
         <Table
           columns={columns}
-          dataSource={projects}
+          dataSource={filteredProjects}
           rowKey="id"
           loading={isLoading}
-          pagination={{ pageSize: 10, size: 'small' }}
-          size="small"
+          scroll={{ x: 950 }}
+          pagination={{ pageSize: 10, size: 'small', showSizeChanger: false, showTotal: (total) => `共 ${total} 个项目` }}
+          locale={{ emptyText: <div className="workbench-empty"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={projects.length ? '没有匹配的项目' : '还没有扫描项目'} />{projects.length ? <Button onClick={() => { setQuery(''); setLanguageFilter(undefined); setStatusFilter('all'); }}>清除筛选</Button> : <Button type="primary" icon={<PlusOutlined />} onClick={() => showModal()}>创建第一个项目</Button>}</div> }}
         />
       </Card>
+      <div className="workbench-bottom-note"><SafetyCertificateOutlined /> 上传代码后方可启动扫描，执行进度和结果可随时回看。</div>
 
       {/* 创建/编辑项目模态框 */}
       <Modal

@@ -52,6 +52,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-029-UX [x] 前端工作台视觉重构（协作者 audit-ux-terminology-remediation）
+- 负责人：协作者
+- 分支：`origin/audit-ux-terminology-remediation`（6544f99～c5b2dc4）
+- 目标：沿用 CNVD 工作台视觉语言，统一登录、导航、项目、扫描、漏洞、设置和仪表盘页面；保留现有路由、扫描引擎和业务接口。
+- 完成内容：主题、侧栏、顶栏、页头、项目/扫描/漏洞/设置/登录页面视觉迁移；review-only bug fixes（AiAuditRunStore 并发、ProjectGraphMutationGuard、AiMemWorkerClient 中止）。
+- 验证：`npm run build` 通过；analysisEngine、callGraphPaths、codePreview 行为测试通过。
+- 合入：2026-09-21 合并至 `feat/audit-ux-terminology-remediation`，与本地 worker 日志/阶段时间线等功能保留并存。
+
 ### TODO-059 [x] T-05 参数档位返回摘要（净化包装判净）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -329,3 +337,4 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 | 2026-09-17 | 待提交 | TODO-023 | Java 框架模型首包 + 合成 CALLS 属性 + capabilities 跟随健康检查 | PackService + InternalFast 测例通过 | 下一刀 TODO-025 或 TODO-026 |
 | 2026-09-17 | 待提交 | TODO-026 | JAVA_DEEP fieldSensitive 对齐 + 任务列表降级条 | JavaDeepStaticAnalysisEngineTest 4 通过 | — |
 | 2026-09-17 | 待提交 | TODO-025 | INTERNAL_FAST 分账 8 样例 P/R 门禁 | InternalFastBenchmarkGateTest 通过 | 方案 S1–S7 均已有交付 |
+| 2026-09-21 | 6544f99 / 77c417e | TODO-029 | CNVD 工作台视觉迁移：主题、导航、登录、项目、扫描、漏洞、设置和仪表盘布局 | `npm run build`、`git diff --check`、3 个 Node 行为测试通过；全量 lint 保留基线错误 | 已推送，待创建 PR |
