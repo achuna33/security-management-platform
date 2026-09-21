@@ -30,16 +30,88 @@
 
 ## 进行中
 
+### TODO-039 [~] CodeQL CQL-4 配置严格校验
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～038 混提）
+- 目标：非法 `codeql.runner.mode` / local 缺 CLI 抛 `CODEQL_CONFIG_INVALID`（400）；关闭默认可静默 docker→local。
+- 验收标准：
+  - [x] mode 仅 docker/local
+  - [x] local 且 cli.path 不存在则失败
+  - [x] CodeQL 提交 php 语言失败
+  - [x] `autoFallback.enabled` 默认 false
+- 进度：JDK8 `CodeQlRunnerConfigTest` + `CodeQlStaticAnalysisEngineTest` 通过。
+- 下一步：独立 commit
+
+### TODO-038 [~] CodeQL CQL-3 项目级互斥 + SAST 资源许可
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～037 混提）
+- 目标：同一 projectId 同时只跑一条 CodeQL；`requiresSastPermit=true` 走流水线 SAST 许可。
+- 验收标准：
+  - [x] capabilities `requiresSastPermit=true`
+  - [x] 同项目第二条 FAILED，degradedReason 含「已有 CodeQL」
+  - [x] 第一条仍能 COMPLETED
+- 进度：JDK8 `CodeQlStaticAnalysisEngineTest` 通过。
+- 残留：CQL-4 配置 4xx。
+- 下一步：独立 commit
+
+### TODO-037 [~] CodeQL CQL-2 submit 异步接入阶段线程池
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～036 混提）
+- 目标：`CodeQlStaticAnalysisEngine.submit` 立即 RUNNING；分析在 `ScanStageExecutorService.SAST_RULE` 执行；`collect` 等待终态。
+- 验收标准：
+  - [x] submit 返回 RUNNING，query 在执行中为 RUNNING
+  - [x] collect 等到 COMPLETED
+  - [x] 既有 capabilities 诚实测试仍绿
+- 进度：JDK8 `CodeQlStaticAnalysisEngineTest` 通过。
+- 残留：CQL-3 项目级并发闸门、CQL-4 配置 4xx。
+- 下一步：独立 commit
+
+### TODO-036 [~] CodeQL CQL-1 工作目录清理 + CQL-5 能力位诚实
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～035 混提）
+- 目标：S3 L-CODEQL — 关闭 Files.walk 泄漏；capabilities 不宣称 pointsTo/frameworkModels/callGraph。
+- 验收标准：
+  - [x] `CodeQlWorkDirs.deleteQuietly` 删除嵌套 workDir
+  - [x] `CodeQlEngine` finally 走该清理
+  - [x] capabilities 仅 java/go、`callGraph=false`、`frameworkModels=false`、`pointsTo=false`
+- 进度：JDK8 `CodeQlWorkDirsTest` + `CodeQlStaticAnalysisEngineTest` 通过。
+- 残留：CQL-2 异步队列、CQL-3 并发闸门、CQL-4 配置 4xx 未做。
+- 下一步：独立 commit
+
+### TODO-035 [~] PHP M-R1 图等价与查询 SLA 脚本
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～034 混提）
+- 目标：入库 `php-neo4j-graph-equiv.sh` / `php-neo4j-query-perf.sh`；规范化 diff 单测绿。
+- 验收标准：
+  - [x] 相同图乱序 `totalChanges=0`（`PhpGraphSnapshotServiceTest`）
+  - [x] equiv 脚本默认可复现（JDK8 单测）；无 live 环境不假装压测
+  - [x] query-perf 四端点 p95 脚本入库，未配 URL 时 SKIP
+- 进度：脚本 + 单测已落地。JDK8 `PhpGraphSnapshotServiceTest` 通过。
+- 残留：10 万行写入 Neo4j 的 p95 数字、Laravel 抽查未做。
+- 下一步：独立 commit
+
+### TODO-034 [~] Node 中间件跨函数 req 属性污点
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～033 混提）
+- 目标：Express 中间件对 `req.prop = …` 的赋值传到后续 handler；净化赋值不得再当 PROVEN。
+- 验收标准：
+  - [x] `req.cmd = req.query.q` 后 `exec(req.cmd)` → PROVEN 1.0
+  - [x] `req.file = path.basename(req.query.p)` 后 `readFileSync(req.file)` → SANITIZED ≤0.4
+  - [x] 既有 sanitizer-wrapper 回归仍绿
+- 进度：`pipeline.js` 属性表 + fixture `middleware-req`。`node src/pipeline.test.js` 通过。
+- 下一步：独立 commit
+
 ### TODO-032 [~] C# 源码路径去掉双污点引擎
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029/030 混提）
 - 目标：`.cs` 只跑 CompilationTaintEngine；行级 TaintEngine 仅 IL 反编译。
 - 验收标准：
   - [x] 源码管线不再 `new TaintEngine(...).Analyze(inventory, facts)`
-  - [x] ConcatSql 源码扫描仍可 PROVEN
+  - [x] ConcatSql 源码扫描仍可 PROVEN（confidence=1.0），同 sink 不重复
   - [x] 无数据流的行级噪声不出 CANDIDATE
+  - [x] 参数化 SQL 源码路径不得 PROVEN
   - [x] Dnlib 反编译仍构造 TaintEngine
-- 进度：代码已落地。dotnet test 6 通过；`CsharpWorkerVerdictCapSourceTest` 通过。
+- 进度：代码已落地。dotnet test 7 通过（含 SourcePathCompilationTaintTests）；`CsharpWorkerVerdictCapSourceTest` 通过。
 - 下一步：独立 commit
 
 ### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
@@ -85,6 +157,14 @@
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-041 [x] O-01 语言 worker HTTP 出厂关闭与 overlay 回滚
+- 完成内容：scan-orch-app 补齐 java-deep/go-deep 出厂键；`worker-http-factory-defaults.md`；HTTP 出厂 false 单测；node/csharp overlay 头注开/关/回滚。
+- 验证：JDK8 `WorkerHttpFactoryDefaultsTest` + `PhpWorkerSettingsParityTest`。
+
+### TODO-040 [x] Go L-GO 能力位诚实与 detector 降级可见
+- 完成内容：`AST_HEURISTIC` 钉死；detector 回退 `degradedReason` + `GO_DEEP_COMPAT_FALLBACK`。未实现 SSA。
+- 验证：JDK8 `GoDeepStaticAnalysisEngineTest`。
 
 ### TODO-033 [x] 扫描引擎置信度标准统一
 - 负责人：本轮开发
@@ -173,7 +253,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-20 | 待提交 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |
+| 2026-09-21 | 待提交 | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
+| 2026-09-21 | 待提交 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
+| 2026-09-20 | f1ef936 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |
 | 2026-09-20 | fa9a139 | TODO-031 | S2：假 PROVEN 封顶、鉴定入口不污兄弟 String、JPA/Security 包 1.3.0、字段别名 CANDIDATE、TaintQueryResumeCursor | JDK8 scan-orch Surefire 46 通过 | — |
 | 2026-09-20 | 待提交 | TODO-030 | S1 Inspect：SPI 文档、全语言 supportedTabs、归档 .java CPG 失败体、C#/Node frameworkModels=false | JDK8 LanguageInspect 7 + EngineInspect 5 + Csharp/Node capabilities 通过；未做浏览器 | 独立 commit；浏览器点验；S2 另开 |
 | 2026-09-20 | 待提交 | TODO-030 | 按问题台账重写 `development-goals.md` §4（ENG-3a～14、CQL-5）与排期；问题台账已入库 | 文档对照：ENG-1/3 不再标未开始；S1=Inspect | 确认 S1 后门禁再改业务代码 |
