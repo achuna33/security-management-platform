@@ -152,7 +152,25 @@ public class ScanPipelineWorker {
     private ScanPipelineResult runLocked(ScanExecutionContext ctx) throws Exception {
         licenseGuard.requireValid();
         ScanProgressReporter reporter = ctx.getProgressReporter();
+        Neo4jCancellationGuard.bind(new Neo4jCancellationGuard.Probe() {
+            @Override
+            public boolean isCancelled() {
+                try {
+                    reporter.checkCancelled();
+                    return false;
+                } catch (ScanCancelledException cancelled) {
+                    return true;
+                }
+            }
+        });
+        try {
+            return runLockedBound(ctx, reporter);
+        } finally {
+            Neo4jCancellationGuard.unbind();
+        }
+    }
 
+    private ScanPipelineResult runLockedBound(ScanExecutionContext ctx, ScanProgressReporter reporter) throws Exception {
         reporter.update(2, ScanStage.PREPARE, "校验项目配置...");
         reporter.checkCancelled();
 
@@ -332,10 +350,34 @@ public class ScanPipelineWorker {
                         executionCtx, artifactPath, incrementalPlan, analysisResult.getAnalysisRunId());
                 pipelineWarnings.addAll(detectorResult.warnings);
                 mergeArtifactDetectorMetrics(analysisResult, detectorResult);
+                ArtifactDetectorCoverageMerge.Decision coverage = ArtifactDetectorCoverageMerge.merge(
+                        analysisResult.getCompleteness(),
+                        executionCtx.getEngine(),
+                        executionCtx.getLanguage(),
+                        detectorResult.candidateCount,
+                        hasBlockingPipelineWarning(pipelineWarnings));
+                coverage.applyTo(analysisResult);
+                if (!coverage.isSastCompleteForMerge()) {
+                    for (AnalysisWarning warning : coverage.getWarnings()) {
+                        if (ArtifactDetectorCoverageMerge.NOT_MAIN_ENGINE_TAINT.equals(warning.getCode())) {
+                            pipelineWarnings.add(warning);
+                        }
+                    }
+                }
+                Map<String, Object> stageMetrics = analysisResult.getMetrics().getStageMetrics();
+                if (stageMetrics != null) {
+                    stageMetrics.put("artifactDetectorCoverage", "LIGHTWEIGHT_TEXT");
+                    stageMetrics.put("mainEngineTaintCovered", Boolean.valueOf(
+                            !ArtifactDetectorCoverageMerge.languageLacksMainEngineTaint(
+                                    executionCtx.getEngine(), executionCtx.getLanguage())));
+                }
+                sastResultComplete = coverage.isSastCompleteForMerge()
+                        && !hasBlockingPipelineWarning(pipelineWarnings);
+            } else {
+                sastResultComplete = analysisResult.getCompleteness() != AnalysisCompleteness.PARTIAL
+                        && analysisResult.getCompleteness() != AnalysisCompleteness.FAILED
+                        && pipelineWarnings.isEmpty();
             }
-            sastResultComplete = analysisResult.getCompleteness() != AnalysisCompleteness.PARTIAL
-                    && analysisResult.getCompleteness() != AnalysisCompleteness.FAILED
-                    && pipelineWarnings.isEmpty();
             if (incrementalPlan.isIncremental()) {
                 reporter.update(80, analysisStage, "合并增量基线结果...");
                 long mergeStart = System.currentTimeMillis();
@@ -819,6 +861,26 @@ public class ScanPipelineWorker {
         }
     }
 
+    static boolean hasBlockingPipelineWarning(List<AnalysisWarning> warnings) {
+        if (warnings == null || warnings.isEmpty()) {
+            return false;
+        }
+        for (AnalysisWarning warning : warnings) {
+            if (warning == null) {
+                continue;
+            }
+            if (ArtifactDetectorCoverageMerge.LIGHTWEIGHT.equals(warning.getCode())) {
+                continue;
+            }
+            String severity = warning.getSeverity();
+            if ("INFO".equalsIgnoreCase(severity)) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
     private void mergeArtifactDetectorMetrics(AnalysisResult analysisResult,
                                               ArtifactDetectorStageResult detectorResult) {
         if (analysisResult == null || detectorResult == null) {
@@ -877,7 +939,7 @@ public class ScanPipelineWorker {
         long detectorElapsed = System.currentTimeMillis() - detectorStart;
         if (count <= 0) {
             if (reporter != null) {
-                reporter.update(80, ScanStage.SAST_SCAN, "附加安全规则扫描完成");
+                reporter.update(80, ScanStage.SAST_SCAN, "附加检测器（轻量文本）完成，非调用图污点");
             }
             log.info("[ScanPipeline] Artifact detector completed without findings projectId={} taskId={} elapsedMs={}",
                     ctx.getProjectId(), ctx.getTaskId(), detectorElapsed);

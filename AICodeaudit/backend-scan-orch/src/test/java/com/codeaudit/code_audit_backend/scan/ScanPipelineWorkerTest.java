@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.scan;
 
+import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -13,6 +14,22 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ScanPipelineWorkerTest {
+
+    @Test
+    void lightweightDetectorWarningIsNotBlocking() {
+        AnalysisWarning info = AnalysisWarning.builder()
+                .code(ArtifactDetectorCoverageMerge.LIGHTWEIGHT)
+                .severity("INFO")
+                .message("附加检测器为轻量文本检测，不是调用图污点主引擎")
+                .build();
+        assertFalse(ScanPipelineWorker.hasBlockingPipelineWarning(Collections.singletonList(info)));
+        AnalysisWarning taint = AnalysisWarning.builder()
+                .code(ArtifactDetectorCoverageMerge.NOT_MAIN_ENGINE_TAINT)
+                .severity("WARNING")
+                .message("零命中不能当作该语言 SAST/污点分析已完成")
+                .build();
+        assertTrue(ScanPipelineWorker.hasBlockingPipelineWarning(Collections.singletonList(taint)));
+    }
 
     @Test
     void phpSastEngineSkipsJavaCallGraph() {
