@@ -30,8 +30,8 @@ public class ProjectGraphMutationGuard {
 
     private final AuditTaskRepository auditTaskRepository;
     private final ReentrantReadWriteLock allProjectsLock = new ReentrantReadWriteLock();
-    private final ConcurrentMap<Long, ReentrantLock> projectLocks =
-            new ConcurrentHashMap<Long, ReentrantLock>();
+    private final ConcurrentMap<Long, ProjectLock> projectLocks =
+            new ConcurrentHashMap<Long, ProjectLock>();
 
     public Lease acquireProject(Long projectId) {
         if (projectId == null) {
@@ -42,9 +42,9 @@ public class ProjectGraphMutationGuard {
             throw new IllegalStateException("Neo4j 全库清理正在进行，请稍后重试");
         }
 
-        ReentrantLock projectLock = projectLocks.computeIfAbsent(projectId,
-                ignored -> new ReentrantLock());
-        if (!projectLock.tryLock()) {
+        ProjectLock projectLock = retainProjectLock(projectId);
+        if (!projectLock.lock.tryLock()) {
+            releaseProjectLock(projectLocks, projectId, projectLock);
             allProjectsLock.readLock().unlock();
             throw new IllegalStateException("项目 " + projectId + " 的 Neo4j 图正在变更，请稍后重试");
         }
@@ -68,18 +68,22 @@ public class ProjectGraphMutationGuard {
             throw new IllegalStateException("Neo4j 全库清理正在进行，等待超时，请稍后重试");
         }
 
-        ReentrantLock projectLock = projectLocks.computeIfAbsent(projectId,
-                ignored -> new ReentrantLock());
+        ProjectLock projectLock = retainProjectLock(projectId);
+        boolean acquired = false;
         try {
-            if (!projectLock.tryLock(waitMillis, TimeUnit.MILLISECONDS)) {
-                allProjectsLock.readLock().unlock();
+            acquired = projectLock.lock.tryLock(waitMillis, TimeUnit.MILLISECONDS);
+            if (!acquired) {
                 throw new IllegalStateException("项目 " + projectId + " 的 Neo4j 图正在变更，等待 "
                         + waitMillis + "ms 后仍未释放，请稍后重试");
             }
         } catch (InterruptedException interrupted) {
-            allProjectsLock.readLock().unlock();
             Thread.currentThread().interrupt();
             throw interrupted;
+        } finally {
+            if (!acquired) {
+                releaseProjectLock(projectLocks, projectId, projectLock);
+                allProjectsLock.readLock().unlock();
+            }
         }
         return new Lease(allProjectsLock.readLock(), projectLock, projectId, projectLocks);
     }
@@ -111,17 +115,42 @@ public class ProjectGraphMutationGuard {
         }
     }
 
+    private ProjectLock retainProjectLock(Long projectId) {
+        return projectLocks.compute(projectId, (ignored, current) -> {
+            ProjectLock retained = current != null ? current : new ProjectLock();
+            retained.references++;
+            return retained;
+        });
+    }
+
+    private static void releaseProjectLock(ConcurrentMap<Long, ProjectLock> locks,
+                                           Long projectId, ProjectLock released) {
+        locks.compute(projectId, (ignored, current) -> {
+            // Retain/release run under the same per-key map operation. Waiting and
+            // reentrant acquisitions keep the lock registered until their release.
+            if (current != released) {
+                throw new IllegalStateException("Project lock registration changed: " + projectId);
+            }
+            return --current.references == 0 ? null : current;
+        });
+    }
+
+    private static final class ProjectLock {
+        private final ReentrantLock lock = new ReentrantLock();
+        private int references;
+    }
+
     public static final class Lease implements AutoCloseable {
         private final java.util.concurrent.locks.Lock globalLock;
-        private final ReentrantLock projectLock;
+        private final ProjectLock projectLock;
         private final Long projectId;
-        private final ConcurrentMap<Long, ReentrantLock> projectLocks;
+        private final ConcurrentMap<Long, ProjectLock> projectLocks;
         private boolean closed;
 
         private Lease(java.util.concurrent.locks.Lock globalLock,
-                      ReentrantLock projectLock,
+                      ProjectLock projectLock,
                       Long projectId,
-                      ConcurrentMap<Long, ReentrantLock> projectLocks) {
+                      ConcurrentMap<Long, ProjectLock> projectLocks) {
             this.globalLock = globalLock;
             this.projectLock = projectLock;
             this.projectId = projectId;
@@ -139,9 +168,9 @@ public class ProjectGraphMutationGuard {
             }
             closed = true;
             if (projectLock != null) {
-                projectLock.unlock();
+                projectLock.lock.unlock();
                 if (projectId != null && projectLocks != null) {
-                    projectLocks.remove(projectId, projectLock);
+                    releaseProjectLock(projectLocks, projectId, projectLock);
                 }
             }
             if (globalLock != null) {

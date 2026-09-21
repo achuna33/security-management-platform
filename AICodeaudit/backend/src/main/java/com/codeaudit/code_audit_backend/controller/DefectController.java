@@ -85,6 +85,9 @@ public class DefectController {
             defect.put("pathCompleted", vulnerability.getPathCompleted());
             defect.put("pathSinkConfirmed", vulnerability.getPathSinkConfirmed());
             defect.put("pathChains", vulnerability.getPathChains());
+            defect.put("engine", vulnerability.getEngine());
+            defect.put("degradationReason", vulnerability.getDegradationReason());
+            defect.put("entryReach", vulnerability.getEntryReach());
             return defect;
         }).collect(Collectors.toList());
 

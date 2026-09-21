@@ -43,6 +43,7 @@ import { get, post } from '../utils/api';
 import Neo4jRelationGraphView from '../components/Neo4jRelationGraphView';
 import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
 import { sha256HexFromFile } from '../utils/fileContentHash';
+import { detectCodeLanguage, isTextPreviewFile } from '../utils/codePreview';
 import {
   createScanTask,
   fetchScanTaskDefaults,
@@ -189,30 +190,6 @@ function getTreeFileIconColor(tokens: ThemeTokens, key: string, isFolder: boolea
   return tokens.color.text.tertiary;
 }
 
-/** 代码审计页左侧可选中并在「代码查看」中预览的文本/源码扩展名 */
-function isTextPreviewFile(path: string): boolean {
-  const normalizedPath = path.toLowerCase();
-  const baseName = normalizedPath.includes('/')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
-    : normalizedPath;
-  return (
-    normalizedPath.endsWith('.class') ||
-    normalizedPath.endsWith('.java') ||
-    normalizedPath.endsWith('.go') ||
-    normalizedPath.endsWith('.php') ||
-    normalizedPath.endsWith('.tmpl') ||
-    normalizedPath.endsWith('.xml') ||
-    normalizedPath.endsWith('.properties') ||
-    normalizedPath.endsWith('.yml') ||
-    normalizedPath.endsWith('.yaml') ||
-    normalizedPath.endsWith('.json') ||
-    normalizedPath.endsWith('.txt') ||
-    normalizedPath.endsWith('.md') ||
-    baseName === 'go.mod' ||
-    baseName === 'go.sum'
-  );
-}
-
 /** Go 源文件：参与 AST（go/ast dump）与按文件路径的调用图查询；`.tmpl` 等仅做代码查看 */
 function isGoSourceFile(path: string): boolean {
   return path.toLowerCase().endsWith('.go');
@@ -294,32 +271,6 @@ function resolveSupportedTabs(
     };
   }
   return fallback;
-}
-
-function detectCodeLanguage(path: string): string {
-  const normalizedPath = path.toLowerCase();
-  const baseName = normalizedPath.includes('/')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('/') + 1)
-    : normalizedPath;
-  if (baseName === 'go.mod' || baseName === 'go.sum') return 'go';
-  const ext = normalizedPath.includes('.')
-    ? normalizedPath.slice(normalizedPath.lastIndexOf('.') + 1)
-    : '';
-  const map: Record<string, string> = {
-    java: 'java',
-    php: 'php',
-    class: 'java',
-    go: 'go',
-    tmpl: 'go',
-    xml: 'xml',
-    properties: 'properties',
-    yml: 'yaml',
-    yaml: 'yaml',
-    json: 'json',
-    md: 'markdown',
-    txt: 'plaintext',
-  };
-  return map[ext] ?? 'plaintext';
 }
 
 type CodeAuditPageProps = {

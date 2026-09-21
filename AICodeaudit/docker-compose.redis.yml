@@ -20,7 +20,7 @@ services:
       # 事件总线灰度开关（默认 false；overlay 内开启）
       AUDIT_EVENTBUS_ENABLED: "true"
       # M1 第一步：扫描任务受理即双写 evt.scan.requested（旁路观测，见 ScanRequestedDualPublisher）
-      AUDIT_EVENTBUS_SCAN_DUAL_PUBLISH: "true"
+      AUDIT_EVENTBUS_SCAN_REQUESTED_DUAL_PUBLISH: "true"
       # M1 事件链生产侧：扫描成功终态双写 evt.scan.completed（见 ScanCompletedDualPublisher）
       AUDIT_EVENTBUS_SCAN_COMPLETED_DUAL_PUBLISH: "true"
       # M3 生产侧对拍：台账确认为 confirmed 即双写 evt.finding.confirmed（见 FindingConfirmedDualPublisher）

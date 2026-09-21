@@ -4,6 +4,8 @@ COPY pom.xml .
 COPY backend-common backend-common
 COPY backend-scan-orch backend-scan-orch
 COPY backend-scan-orch-app backend-scan-orch-app
+# Maven reads every module POM before applying -pl, even for unselected modules.
+COPY backend/pom.xml backend/pom.xml
 RUN mvn -q -pl backend-scan-orch-app -am -DskipTests package
 
 FROM eclipse-temurin:8-jre

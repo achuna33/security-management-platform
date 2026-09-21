@@ -10,9 +10,12 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -24,7 +27,10 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 
 import com.codeaudit.common.event.AuditEvents;
 import com.codeaudit.common.event.EventEnvelope;
@@ -132,6 +138,99 @@ class EventListenerContainerTest {
     }
 
     private final CountDownLatch ackLatch = new CountDownLatch(1);
+
+    @Test
+    void shouldRetryGroupCreationAfterRedisIsUnavailableAtStartup() throws Exception {
+        when(eventBusProvider.getIfAvailable()).thenReturn(eventBus);
+        when(subscriptionProvider.stream()).thenReturn(Stream.of(subscription()));
+        doThrow(new RedisConnectionFailureException("Redis unavailable"))
+                .doNothing().when(eventBus).ensureConsumerGroup(STREAM);
+        when(eventBus.pollWithIds(eq(STREAM), anyString()))
+                .thenReturn(Collections.singletonList(receivedEvent("4-1")))
+                .thenReturn(Collections.emptyList());
+        when(eventBus.dispatch(any(EventEnvelope.class), anyMap())).thenReturn(true);
+        doAnswer(inv -> {
+            ackLatch.countDown();
+            return null;
+        }).when(eventBus).acknowledge(STREAM, "4-1");
+
+        try {
+            container.start();
+            assertTrue(ackLatch.await(5, TimeUnit.SECONDS), "Redis 恢复后应自动建组并消费");
+        } finally {
+            container.stop();
+        }
+
+        InOrder order = inOrder(eventBus);
+        order.verify(eventBus, times(2)).ensureConsumerGroup(STREAM);
+        order.verify(eventBus).pollWithIds(eq(STREAM), anyString());
+        verify(eventBus).acknowledge(STREAM, "4-1");
+        assertEquals(1, container.getDispatchedTotal());
+    }
+
+    @Test
+    void shouldRecreateGroupWhenPollingReportsMissingGroup() throws Exception {
+        when(eventBusProvider.getIfAvailable()).thenReturn(eventBus);
+        when(subscriptionProvider.stream()).thenReturn(Stream.of(subscription()));
+        when(eventBus.pollWithIds(eq(STREAM), anyString()))
+                .thenReturn(Collections.singletonList(receivedEvent("5-1")))
+                .thenThrow(missingGroup())
+                .thenReturn(Collections.singletonList(receivedEvent("5-2")))
+                .thenReturn(Collections.emptyList());
+        when(eventBus.dispatch(any(EventEnvelope.class), anyMap())).thenReturn(true);
+        doAnswer(inv -> {
+            ackLatch.countDown();
+            return null;
+        }).when(eventBus).acknowledge(STREAM, "5-2");
+
+        try {
+            container.start();
+            assertTrue(ackLatch.await(5, TimeUnit.SECONDS), "运行期间组丢失后应重建并恢复 ACK");
+        } finally {
+            container.stop();
+        }
+
+        verify(eventBus, times(2)).ensureConsumerGroup(STREAM);
+        verify(eventBus).acknowledge(STREAM, "5-1");
+        verify(eventBus).acknowledge(STREAM, "5-2");
+        assertEquals(2, container.getDispatchedTotal());
+    }
+
+    @Test
+    void shouldRecreateGroupWhenLeaseRecoveryReportsMissingGroup() throws Exception {
+        properties.setLeaseRecoveryIntervalMillis(0L);
+        when(eventBusProvider.getIfAvailable()).thenReturn(eventBus);
+        when(subscriptionProvider.stream()).thenReturn(Stream.of(subscription()));
+        when(eventBus.claimIdle(eq(STREAM), anyString(), anyLong(), anyInt()))
+                .thenThrow(missingGroup()).thenReturn(Collections.emptyList());
+        when(eventBus.pollWithIds(eq(STREAM), anyString()))
+                .thenReturn(Collections.singletonList(receivedEvent("6-1")))
+                .thenReturn(Collections.emptyList());
+        when(eventBus.dispatch(any(EventEnvelope.class), anyMap())).thenReturn(true);
+        doAnswer(inv -> {
+            ackLatch.countDown();
+            return null;
+        }).when(eventBus).acknowledge(STREAM, "6-1");
+
+        try {
+            container.start();
+            assertTrue(ackLatch.await(5, TimeUnit.SECONDS), "租约回收发现组丢失后也应重建消费组");
+        } finally {
+            container.stop();
+        }
+
+        InOrder order = inOrder(eventBus);
+        order.verify(eventBus).ensureConsumerGroup(STREAM);
+        order.verify(eventBus).claimIdle(eq(STREAM), anyString(), anyLong(), anyInt());
+        order.verify(eventBus).ensureConsumerGroup(STREAM);
+        order.verify(eventBus).pollWithIds(eq(STREAM), anyString());
+        verify(eventBus).acknowledge(STREAM, "6-1");
+    }
+
+    private RedisSystemException missingGroup() {
+        return new RedisSystemException("Error in execution",
+                new IllegalStateException("NOGROUP No such key or consumer group"));
+    }
 
     @Test
     void shouldNotAcknowledgeWhenDispatchFails() throws Exception {

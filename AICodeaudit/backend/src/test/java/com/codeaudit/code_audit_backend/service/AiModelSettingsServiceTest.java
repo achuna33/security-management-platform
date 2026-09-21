@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
@@ -9,12 +10,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.util.Optional;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -82,6 +86,17 @@ class AiModelSettingsServiceTest {
 
         assertTrue(settings.isConfigured());
         assertTrue(settings.isModelApiKeyConfigured());
+    }
+
+    @Test
+    @MockitoSettings(strictness = Strictness.LENIENT)
+    void everyAdvertisedProviderHasASupportedRuntimeProtocol() {
+        for (Map<String, Object> provider : service.listProviders()) {
+            String providerId = String.valueOf(provider.get("provider"));
+            SharedModelConfigStore.ProviderMatch match = SharedModelConfigStore.matchProvider(providerId);
+            assertNotNull(match, "Advertised provider has no runtime mapping: " + providerId);
+            assertNotNull(match.protocol, "Advertised provider has no runtime protocol: " + providerId);
+        }
     }
 
     @Test

@@ -70,6 +70,13 @@ class SharedModelConfigStoreTest {
     void providerMappingTable() {
         assertEquals(LlmProtocol.OPENAI_COMPATIBLE,
                 SharedModelConfigStore.matchProvider("openai_api_compatible").protocol);
+        assertEquals(LlmProtocol.OPENAI_COMPATIBLE,
+                SharedModelConfigStore.matchProvider("deepseek").protocol);
+        assertEquals("deepseek", SharedModelConfigStore.matchProvider("deepseek").providerId);
+        assertEquals(LlmProtocol.OPENAI_COMPATIBLE,
+                SharedModelConfigStore.matchProvider("langgenius/moonshot/moonshot").protocol);
+        assertEquals("moonshot",
+                SharedModelConfigStore.matchProvider("langgenius/moonshot/moonshot").providerId);
         // 完整插件 ID（末段匹配）
         SharedModelConfigStore.ProviderMatch zhipu =
                 SharedModelConfigStore.matchProvider("langgenius/zhipuai/zhipuai");

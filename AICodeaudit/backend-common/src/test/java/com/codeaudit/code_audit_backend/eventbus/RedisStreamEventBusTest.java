@@ -1,8 +1,10 @@
 package com.codeaudit.code_audit_backend.eventbus;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -22,8 +24,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
 import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.ReadOffset;
 import org.springframework.data.redis.core.StreamOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -63,6 +70,41 @@ class RedisStreamEventBusTest {
     @AfterEach
     void clearMdc() {
         MDC.remove(MdcConstants.REQUEST_ID);
+    }
+
+    @Test
+    void ensureConsumerGroupShouldIgnoreOnlyAnExistingGroup() {
+        when(redisTemplate.hasKey(AuditEvents.SCAN_REQUESTED)).thenReturn(true);
+        when(streamOperations.createGroup(eq(AuditEvents.SCAN_REQUESTED), any(ReadOffset.class),
+                eq(properties.getConsumerGroup())))
+                .thenThrow(new RedisSystemException("Error in execution",
+                        new IllegalStateException("BUSYGROUP Consumer Group name already exists")));
+
+        assertDoesNotThrow(() -> eventBus.ensureConsumerGroup(AuditEvents.SCAN_REQUESTED));
+    }
+
+    @Test
+    void ensureConsumerGroupShouldPropagateConnectionFailure() {
+        RedisConnectionFailureException failure = new RedisConnectionFailureException("Redis unavailable");
+        when(redisTemplate.hasKey(AuditEvents.SCAN_REQUESTED)).thenThrow(failure);
+
+        assertSame(failure, assertThrows(RedisConnectionFailureException.class,
+                () -> eventBus.ensureConsumerGroup(AuditEvents.SCAN_REQUESTED)));
+        verify(streamOperations, never()).createGroup(anyString(), any(ReadOffset.class), anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NOPERM no permissions to run XGROUP", "WRONGTYPE wrong key type",
+            "ERR unexpected failure mentioning BUSYGROUP"})
+    void ensureConsumerGroupShouldPropagateOtherCommandErrors(String message) {
+        when(redisTemplate.hasKey(AuditEvents.SCAN_REQUESTED)).thenReturn(true);
+        RedisSystemException failure = new RedisSystemException("Error in execution",
+                new IllegalStateException(message));
+        when(streamOperations.createGroup(eq(AuditEvents.SCAN_REQUESTED), any(ReadOffset.class),
+                eq(properties.getConsumerGroup()))).thenThrow(failure);
+
+        assertSame(failure, assertThrows(RedisSystemException.class,
+                () -> eventBus.ensureConsumerGroup(AuditEvents.SCAN_REQUESTED)));
     }
 
     @Test

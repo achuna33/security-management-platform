@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.aimem.AiMemEngineProperties;
 import com.codeaudit.code_audit_backend.analysis.aimem.AiMemRunAbortedException;
 import com.codeaudit.code_audit_backend.analysis.aimem.AiMemRunContext;
+import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -23,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * ai-audit-worker 客户端（方案 S4-4a）：CLI 执行下发 + 轮询 + 取结果 + 取消。
@@ -85,6 +87,7 @@ public class AiMemWorkerClient {
     /** 远程执行 CLI 并阻塞至终态；返回 CLI 原始产物（findings JSON）。 */
     public String executeCliRemotely(AnalysisRequest request, Path artifactPath,
                                      String playbookContent, AiMemRunContext runContext) throws IOException {
+        checkAbort(runContext);
         String runId = request.getAnalysisRunId();
         AiAuditRunRequest body = AiAuditRunRequest.builder()
                 .analysisRunId(runId)
@@ -105,20 +108,28 @@ public class AiMemWorkerClient {
         } catch (AiMemRunAbortedException aborted) {
             cancelQuietly(runId);
             throw aborted;
+        } catch (IOException failure) {
+            // A failed poll may otherwise fall back to local execution while the
+            // accepted remote run is still consuming resources.
+            cancelQuietly(runId);
+            checkAbort(runContext);
+            throw failure;
         }
     }
 
     private String awaitResult(String runId, AiMemRunContext runContext) throws IOException {
-        long deadline = System.currentTimeMillis() + properties.getRunTimeoutSeconds() * 1000L;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(properties.getRunTimeoutSeconds());
         long interval = Math.max(200, pollIntervalMs);
         while (true) {
-            runContext.checkAbort();
+            checkAwaitAbort(runContext, deadline, runId);
             AiAuditRunStatus status = exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId,
                     HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunStatus.class);
+            checkAwaitAbort(runContext, deadline, runId);
             String state = status != null ? status.getState() : null;
             if ("COMPLETED".equalsIgnoreCase(state)) {
                 AiAuditRunResult result = exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/result",
                         HttpMethod.GET, new HttpEntity<Void>(headers()), AiAuditRunResult.class);
+                checkAwaitAbort(runContext, deadline, runId);
                 if (result == null || result.getPayload() == null) {
                     throw new IOException("ai-audit worker 未返回 CLI 产物: " + runId);
                 }
@@ -130,24 +141,45 @@ public class AiMemWorkerClient {
                         ? status.getMessage() : state;
                 throw new IOException("ai-audit worker run 终态=" + state + ": " + trim(message));
             }
-            if (System.currentTimeMillis() > deadline) {
-                throw new IOException("ai-audit worker 等待终态超时: " + runId);
-            }
             try {
-                Thread.sleep(interval);
+                TimeUnit.NANOSECONDS.sleep(Math.min(TimeUnit.MILLISECONDS.toNanos(interval),
+                        Math.max(0L, deadline - System.nanoTime())));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                throw new IOException("ai-audit worker 等待被中断: " + runId, interrupted);
+                checkAbort(runContext);
             }
         }
     }
 
+    private static void checkAbort(AiMemRunContext runContext) {
+        runContext.checkAbort();
+        if (Thread.currentThread().isInterrupted()) {
+            throw new AiMemRunAbortedException(ErrorCode.AI_MEM_CANCELLED,
+                    "ai-audit worker 等待被中断");
+        }
+    }
+
+    private static void checkAwaitAbort(AiMemRunContext runContext, long deadline, String runId) {
+        checkAbort(runContext);
+        if (System.nanoTime() >= deadline) {
+            throw new AiMemRunAbortedException(ErrorCode.AI_MEM_RUN_TIMEOUT,
+                    "ai-audit worker 等待终态超时: " + runId);
+        }
+    }
+
     private void cancelQuietly(String runId) {
+        // HTTP implementations may reject I/O on an interrupted thread. Restore
+        // the caller's cancellation signal after the best-effort cleanup request.
+        boolean interrupted = Thread.interrupted();
         try {
             exchange(endpointUrl() + "/worker/v1/ai-audit/runs/" + runId + "/cancel",
                     HttpMethod.POST, new HttpEntity<Void>(headers()), String.class);
         } catch (Exception error) {
             log.debug("取消 ai-audit worker run 失败 runId={} reason={}", runId, error.getMessage());
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
