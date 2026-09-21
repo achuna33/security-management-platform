@@ -52,6 +52,70 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-059 [x] T-05 参数档位返回摘要（净化包装判净）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：480ff01（2026-09-21，TODO-055~059 同批）
+- 方案：`AICodeaudit/docs/php-sast-taint-precision-enhancement-design.md` §5.5 + §11 实施差异
+- 目标：`return intval($x)` 类净化包装的调用点判净（此前实参透传误报）；`return $x` 透传保真。
+- 验收标准：
+  - [x] `vanilla/return-propagation/mask-isolation.php`：intval 包装链不报、透传链 PROVEN
+  - [x] 既有 return-propagation 三 fixture 回归（internal_source_return/chained_return/arg_taint_return）
+  - [x] 210 样例 --strict PASS（无漏报回退）
+- 验证：worker 162 tests 全绿；递归环保守回退透传（paramReturnsInProgress 守卫）。
+
+### TODO-058 [x] T-04 Source 遮蔽按调用文件命名空间判定
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：480ff01（2026-09-21，TODO-055~059 同批）
+- 方案：同上 §5.4
+- 目标：框架 Source（request/input/param）的遮蔽从项目级改为按调用文件命名空间（PHP 解析序：同 ns → 全局），消灭 helper 同名函数整片误杀。
+- 验收标准：
+  - [x] `param-shadow.php`（App ns）同命名空间遮蔽维持不报
+  - [x] `param-shadow-cross.php`（Web ns）跨命名空间不遮蔽 → PROVEN
+  - [x] thinkphp-param.php 框架 Source 回归
+  - [x] schema `symbols[].namespace` 消费注记（字段本已存在）
+- 验证：`SymbolIndex.resolveFunctionTargetFor` + `fileNamespace` 映射；eval 210 --strict PASS。
+
+### TODO-057 [x] T-03 二阶动态第二刀（M-R3 残余收口）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：480ff01（2026-09-21，TODO-055~059 同批）
+- 方案：同上 §5.3
+- 目标：call_user_func(_array) 变量 spec（`$pair=['Q','run']`、`$n='Cls::m'`）与 Reflection 字面量目标合成真实调用；动态目标（名称受污点控制）CANDIDATE + `dynamicDispatch` 分诊元数据。
+- 验收标准：
+  - [x] `dynamic-fn/` 四 fixture：数组对 PROVEN、reflection-invoke PROVEN、reflection-dynamic CANDIDATE（元数据）、variable-variable CANDIDATE（元数据）
+  - [x] schema 声明 `dynamicDispatch` 枚举（v1.2 加性）
+  - [x] `MaxCallDepthAndDynamicFnTest` 扩容 4 用例
+- 验证：worker 162 tests 全绿。
+
+### TODO-056 [x] T-02 闭包形参污点绑定（+HOF+__invoke+属性闭包）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：480ff01（2026-09-21，TODO-055~059 同批）
+- 方案：同上 §5.2 + §11 增补（`$this->cb($x)` MethodCall 同形回退）
+- 目标：闭包形参不再恒判干净——`$f = function..{}; $f($tainted)` 经 pseudo-callee 合成复用 Phase B（trace 含 param 步）；array_map 等 6 族 HOF 内联绑定；`$obj($tainted)` 解析 `__invoke`；构造器存 `$this->cb` 他法调（引擎级类属性闭包表）。
+- 验收标准：
+  - [x] `closure/{param-bind,array-map,invoke-object,prop-stored}.php` 四 fixture PROVEN（invoke-object 无 CANDIDATE 残留）
+  - [x] `closure/{param-clean,no-capture-blind}.php` registry-miss 守卫回归（不产出）
+  - [x] 闭包 finding logicalId 落宿主方法（图候选过滤/入口可达性同口径）
+  - [x] 校准样本集 +2 例（绑定 PROVEN=1.0 / $$var CANDIDATE=0.45）
+- 验证：worker 162 tests 全绿。
+
+### TODO-055 [x] T-01 深度一致性闭环（解钳+条件升档+entryReachStatus+T-07 读侧回显）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：480ff01（2026-09-21，TODO-055~059 同批）
+- 方案：同上 §5.1
+- 目标：① 显式 `--max-call-depth` 无图候选也可至 14（解钳）；② `depthEscalation` 条件升档（触帽前沿计数 +4 重跑，8→12→14，默认关、php-deep overlay 开）；③ finding 增 `entryReachStatus ∈ {reachable,truncated,isolated}`，truncated 用无帽反向 BFS 取回真实链，消灭「PROVEN 落库但 entryReach=[]」；④ T-07 Neo4j 三端点 meta 增 hopsCap/truncated + 前端钳制提示（读侧帽维持 8）。
+- 验收标准：
+  - [x] 默认无请求仍 8；显式 12（无候选）收口 hop9
+  - [x] 升档开启时 hop9 PROVEN；关闭时与现状一致
+  - [x] `vanilla/entry-status/`：9 跳入口链 truncated+链非空；无调用方 sink isolated（NOT_REACHABLE）
+  - [x] CLI/HTTP/Java/部署四层透传（--depth-escalation / body / `analysis.php.worker.depth-escalation` / overlay env）
+  - [x] `MaxCallDepthAndDynamicFnTest` 语义翻转两断言更新 + 新增 3 用例；`PhpGraphQueryServiceTest` 16 用例绿
+- 验证：worker 162 绿 + scan-orch 76 绿 + backend 88 绿；顺手修复 PhpStaticAnalysisEngineTest 7 个存量红（5 参 mock 桩过期）。
+
 ### TODO-052 [x] J-03 断点续扫从游标恢复
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
