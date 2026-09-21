@@ -30,119 +30,38 @@
 
 ## 进行中
 
-### TODO-044 [~] O-03 取消后停止 Neo4j 访问 + JAVA_DEEP 缓存有界
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～043 混提）
-- 目标：扫描线程绑定取消探针，Neo4j 查询/框架合成边写入前检查；JAVA_DEEP `completedResults` 改 TTL 缓存。
-- 验收标准：
-  - [x] `Neo4jCancellationGuard` 取消时抛 `ScanCancelledException`
-  - [x] `Neo4jServiceImpl.executeQuery` 与 `FrameworkModelGraphWriter` 调用探针
-  - [x] JAVA_DEEP 使用 `AnalysisResultRetentionCache`
-- 进度：JDK8 `Neo4jCancellationGuardTest`、`AnalysisResultRetentionCacheTest` 通过。断点续扫不在本切片。
-- 下一步：独立 commit
-
-### TODO-042 [~] J-05 附加检测器不得冒充主引擎污点完成
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～041 混提）
-- 目标：轻量文本检测与调用图污点分口径；Python/JS 在 INTERNAL 上检测器零命中不得宣称 SAST 完成。
-- 验收标准：
-  - [x] `ArtifactDetectorCoverageMerge`：python/ts + INTERNAL 零命中 → PARTIAL + NOT_MAIN_ENGINE_TAINT
-  - [x] java 主引擎 COMPLETE 不被 detector 0 改档
-  - [x] NODE_SAST 的 JS 保持主引擎 completeness
-- 进度：JDK8 ArtifactDetectorCoverageMergeTest 4 + ScanPipelineWorkerTest 7 + ArtifactSimpleDetectorScanServiceTest 45 通过。
-- 下一步：独立 commit
-
-### TODO-039 [~] CodeQL CQL-4 配置严格校验
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～038 混提）
-- 目标：非法 `codeql.runner.mode` / local 缺 CLI 抛 `CODEQL_CONFIG_INVALID`（400）；关闭默认可静默 docker→local。
-- 验收标准：
-  - [x] mode 仅 docker/local
-  - [x] local 且 cli.path 不存在则失败
-  - [x] CodeQL 提交 php 语言失败
-  - [x] `autoFallback.enabled` 默认 false
-- 进度：JDK8 `CodeQlRunnerConfigTest` + `CodeQlStaticAnalysisEngineTest` 通过。
-- 下一步：独立 commit
-
-### TODO-038 [~] CodeQL CQL-3 项目级互斥 + SAST 资源许可
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～037 混提）
-- 目标：同一 projectId 同时只跑一条 CodeQL；`requiresSastPermit=true` 走流水线 SAST 许可。
-- 验收标准：
-  - [x] capabilities `requiresSastPermit=true`
-  - [x] 同项目第二条 FAILED，degradedReason 含「已有 CodeQL」
-  - [x] 第一条仍能 COMPLETED
-- 进度：JDK8 `CodeQlStaticAnalysisEngineTest` 通过。
-- 残留：CQL-4 配置 4xx。
-- 下一步：独立 commit
-
-### TODO-037 [~] CodeQL CQL-2 submit 异步接入阶段线程池
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～036 混提）
-- 目标：`CodeQlStaticAnalysisEngine.submit` 立即 RUNNING；分析在 `ScanStageExecutorService.SAST_RULE` 执行；`collect` 等待终态。
-- 验收标准：
-  - [x] submit 返回 RUNNING，query 在执行中为 RUNNING
-  - [x] collect 等到 COMPLETED
-  - [x] 既有 capabilities 诚实测试仍绿
-- 进度：JDK8 `CodeQlStaticAnalysisEngineTest` 通过。
-- 残留：CQL-3 项目级并发闸门、CQL-4 配置 4xx。
-- 下一步：独立 commit
-
-### TODO-036 [~] CodeQL CQL-1 工作目录清理 + CQL-5 能力位诚实
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～035 混提）
-- 目标：S3 L-CODEQL — 关闭 Files.walk 泄漏；capabilities 不宣称 pointsTo/frameworkModels/callGraph。
-- 验收标准：
-  - [x] `CodeQlWorkDirs.deleteQuietly` 删除嵌套 workDir
-  - [x] `CodeQlEngine` finally 走该清理
-  - [x] capabilities 仅 java/go、`callGraph=false`、`frameworkModels=false`、`pointsTo=false`
-- 进度：JDK8 `CodeQlWorkDirsTest` + `CodeQlStaticAnalysisEngineTest` 通过。
-- 残留：CQL-2 异步队列、CQL-3 并发闸门、CQL-4 配置 4xx 未做。
-- 下一步：独立 commit
-
-### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation
-- 目标：按 `AICodeaudit/docs/php-thinkphp-framework-cve-gadget-design.md` 落地 PR1——调度器签名检测器默认关闭。
-- 验收标准：
-  - [x] `ThinkPhpCveDetector` 对脆弱切片出 CANDIDATE/medium/0.45；已打补丁 0 条；无 composer 仍报；双核取内嵌脆弱树
-  - [x] 嵌套 `tp5-lab/` 经 `AnalysisPipeline` 检出；flag 默认 false 不冒泡
-  - [x] `ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED` 由 `AnalysisPipeline::frameworkCveEnabled()` 读取；Java CLI 写入子进程 env
-  - [x] PR2 `php-debug-enabled` 识别 ThinkPHP `app_debug`（`.env` 优先去重；不得升 RCE）
-  - [x] PR3 规则种子 `php-thinkphp-invokefunction-rce` medium/PATTERN/`FRAMEWORK_RCE`；catalog 展示名；出厂 flag true；黄金样例第 14 条
-  - [x] PR4 Packagist `topthink/framework` CVE-2018-20062 `[5.0.0, 5.0.23]` 情报种子；mergeTask 双命中不镜像 SCA 缺陷；AI 桥接跳过
-  - [x] SAST 阶段即落缺陷：签名改为 PROVEN/high（CVE-2018-20062 文案），默认「已证明」列表可见；种子 medium→high 回填
-- 进度：PR1–PR4 代码已落地。
-- 下一步：无（本切口完成）
-
-### TODO-030 [~] 扫描引擎专项能力增强（S1 Inspect）
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（工作区已有 inspect WIP；**独立提交，不与 TODO-029 日志迁移混 commit**）
-- 目标：ENG-4～ENG-8 — Inspect 契约与能力位诚实；不实现 Java 归档 CPG、不补 Go/JS/C# worker inspect 端点。
-- 验收标准：
-  - [x] `language-analysis-inspect-spi-design.md` 非空，矩阵覆盖 java/go/php/js/csharp
-  - [x] `CodeAuditPage` 对所有语言优先 `supportedTabs`；兜底不得宽于 Server
-  - [x] PHP 兜底与 worker 可达性一致，不再写「AST 未开放」而与四端点矛盾
-  - [x] 归档 zip 内 `.java`：不请求 CPG 成功图；空态说明仅 .class / 单文件 .java
-  - [x] JS/C# 缺 inspect 时 ast/antlr/cpg/goToDefinition=false；Go 无语法树/CPG
-  - [x] C#/Node `frameworkModels` 不得静态 true（无健康检查则 false）
-  - [x] `LanguageInspectServiceTest` 覆盖 java/go/php/js/csharp；`EngineInspectServiceTest` 钉死归档 .java CPG 失败体
-- 进度：S1 代码已落地。JDK8 Surefire：LanguageInspect 7、EngineInspect 5、Csharp+Node capabilities 通过。**未做浏览器实机**。Java 迁 worker（E-04 残留）不在本切片。
-- 下一步：浏览器点验代码审计 Tab；独立 commit 勿与 TODO-029 混提
-
-### TODO-029 [~] 分布式部署后平台设置系统日志迁移
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（按要求不新开分支）
-- 目标：设置→系统日志在独立 scan-orch 下可读 scan/codeql/vulnintel；内嵌模式行为不变。
-- 进度：common 尾读取 + orch 文件日志与 `/internal/logs` + backend 按类型转发 + 设置页来源提示。
-- 验证：JDK8 `FileLogTailReaderTest` 6、`InternalLogTokenFilterTest` 4、`ScanOrchLogServiceTest` 1、`SystemLogServiceImplTest` 7、`ScanOrchLogClientTest` 3 通过。未做浏览器实机。
-- 下一步：独立 orch 切流后配 `SCAN_ORCH_BASE_URL` + `SCAN_ORCH_INTERNAL_TOKEN`；编排进程尚未接管扫描执行时 scan.log 仍可能为空。
+工作区仍有未独立编号的接线：`application.properties` 日志/CVE 开关、worker HTTP 客户端、前端 SAST 规则页等。已完成编号项已提交。
 
 ## 待办
 
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-044 [x] O-03 取消后停止 Neo4j 访问 + JAVA_DEEP 缓存有界
+- 验证：Neo4jCancellationGuardTest。提交 6f5c4c5。
+
+### TODO-042 [x] J-05 附加检测器不得冒充主引擎污点完成
+- 验证：ArtifactDetectorCoverageMergeTest。提交 8da252f。
+
+### TODO-039 [x] CodeQL CQL-4 配置严格校验
+- 提交 2585250。
+
+### TODO-037/038 [x] CodeQL 异步 submit 与项目互斥
+- 提交 4589db1。
+
+### TODO-036 [x] CodeQL 工作目录清理
+- 提交 7e8f305。
+
+### TODO-031 [x] ThinkPHP 框架 CVE / 调度器 gadget
+- 提交 87db26f。
+
+### TODO-030 [x] Inspect 契约与能力位诚实
+- 提交 b70b109。未做浏览器实机。
+
+### TODO-029 [x] 分布式部署后平台设置系统日志迁移
+- 提交 434ef8b。未做浏览器实机。
+
 
 ### TODO-035 [x] PHP M-R1 图等价与查询 SLA 脚本
 - 完成内容：php-neo4j-graph-equiv / query-perf 脚本；乱序图 totalChanges=0 单测。
@@ -255,6 +174,17 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
+| 2026-09-21 | b70b109 | TODO-030 | Inspect 契约与能力位诚实 | LanguageInspect + EngineInspect | — |
+| 2026-09-21 | 434ef8b | TODO-029 | scan-orch 系统日志与 worker 日志通道 | FileLogTailReader 等 | — |
+| 2026-09-21 | 6f5c4c5 | TODO-044 | O-03 Neo4j 取消探针 + JAVA_DEEP TTL 缓存 | Neo4jCancellationGuardTest | — |
+| 2026-09-21 | 8da252f | TODO-042 | J-05 检测器零命中不得冒充污点完成 | ArtifactDetectorCoverageMergeTest | — |
+| 2026-09-21 | 87db26f | TODO-031 | ThinkPHP gadget/CVE 检出 | ThinkPhpCveDetectorTest | — |
+| 2026-09-21 | 2585250 | TODO-039 | CodeQL 配置严格校验 | CodeQlRunnerConfigTest | — |
+| 2026-09-21 | 4589db1 | TODO-037/038 | CodeQL 异步 submit 与项目互斥 | CodeQlStaticAnalysisEngineTest | — |
+| 2026-09-21 | 7e8f305 | TODO-036 | CodeQL workDir 清理 | CodeQlWorkDirsTest | — |
+| 2026-09-21 | fc4ab26 | TODO-035 | PHP 图等价/SLA 脚本 | PhpGraphSnapshotServiceTest | — |
+| 2026-09-21 | a9811aa | TODO-032 | C# 源码去掉双污点引擎 | SourcePathCompilationTaintTests | — |
+| 2026-09-21 | 8db181c | TODO-034 | Node 中间件 req.prop | pipeline.test.js | — |
 | 2026-09-21 | 待提交 | TODO-032 | C# 源码去掉双污点引擎 | SourcePathCompilationTaintTests | — |
 | 2026-09-21 | 8db181c | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
 | 2026-09-21 | ce51faf | TODO-043 | O-02 by-file Cypher 收口到 CallGraphByFileQueries | CallGraphByFileQueriesTest + Neo4jControllerCallGraphByFileTest | — |
