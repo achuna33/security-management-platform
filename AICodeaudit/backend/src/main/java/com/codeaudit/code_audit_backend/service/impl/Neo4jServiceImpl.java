@@ -5,6 +5,7 @@ import org.neo4j.driver.Driver;
 import org.neo4j.driver.Session;
 import org.springframework.stereotype.Service;
 
+import com.codeaudit.code_audit_backend.scan.Neo4jCancellationGuard;
 import com.codeaudit.code_audit_backend.service.Neo4jService;
 import com.codeaudit.code_audit_backend.utils.CypherQueryValidator;
 
@@ -30,15 +31,18 @@ public class Neo4jServiceImpl implements Neo4jService {
 
     @Override
     public List<Map<String, Object>> executeQuery(String cypherQuery, Map<String, Object> parameters) {
+        Neo4jCancellationGuard.throwIfCancelled();
         CypherQueryValidator.assertReadOnly(cypherQuery);
 
         try (Session session = neo4jDriver.session()) {
             return session.readTransaction(tx -> {
+                Neo4jCancellationGuard.throwIfCancelled();
                 List<Map<String, Object>> results = new ArrayList<>();
                 org.neo4j.driver.Result result = parameters == null || parameters.isEmpty()
                         ? tx.run(cypherQuery)
                         : tx.run(cypherQuery, parameters);
                 while (result.hasNext()) {
+                    Neo4jCancellationGuard.throwIfCancelled();
                     org.neo4j.driver.Record record = result.next();
                     results.add(toRow(record));
                 }

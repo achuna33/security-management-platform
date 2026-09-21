@@ -9,6 +9,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import com.codeaudit.code_audit_backend.scan.Neo4jCancellationGuard;
+import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -35,6 +38,7 @@ public class FrameworkModelGraphWriter {
         int written = 0;
         try (Session session = driver.session()) {
             for (FrameworkModelEntry entry : pack.getEntries()) {
+                Neo4jCancellationGuard.throwIfCancelled();
                 if (entry == null || !StringUtils.hasText(entry.getSignature())) {
                     continue;
                 }
@@ -58,6 +62,8 @@ public class FrameworkModelGraphWriter {
                         Values.value(params)
                 ).single().get("n").asInt(0));
             }
+        } catch (ScanCancelledException cancelled) {
+            throw cancelled;
         } catch (Exception e) {
             log.warn("写入框架模型合成 CALLS 失败 projectId={} reason={}", projectId, e.getMessage());
             return written;

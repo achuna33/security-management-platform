@@ -19,7 +19,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+
 
 /**
  * Java high-precision analysis engine slot.
@@ -41,7 +41,7 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
     private final JavaDeepWorkerProperties workerProperties;
     private final JavaDeepRulePackService rulePackService;
     private final JavaDeepFindingPersistenceService findingPersistenceService;
-    private final Map<String, AnalysisResult> completedResults = new ConcurrentHashMap<String, AnalysisResult>();
+    private final AnalysisResultRetentionCache completedResults = new AnalysisResultRetentionCache();
 
     @Override
     public String engineCode() {
@@ -103,7 +103,7 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                 throw new IllegalStateException("JAVA_DEEP Worker 返回的 analysisRunId 与请求不一致: "
                         + remoteHandle.getAnalysisRunId());
             }
-            AnalysisResult result = normalizeRemoteResult(workerClient.collectBlocking(remoteHandle.getAnalysisRunId()), request);
+            AnalysisResult result = normalizeRemoteResult(workerClient.collectBlocking(remoteHandle.getAnalysisRunId(), request), request);
             completedResults.put(request.getAnalysisRunId(), result);
             findingPersistenceService.persist(request, result);
             analysisRunService.complete(result);
