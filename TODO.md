@@ -30,6 +30,28 @@
 
 ## 进行中
 
+### TODO-044 [~] O-03 取消后停止 Neo4j 访问 + JAVA_DEEP 缓存有界
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～043 混提）
+- 目标：扫描线程绑定取消探针，Neo4j 查询/框架合成边写入前检查；JAVA_DEEP `completedResults` 改 TTL 缓存。
+- 验收标准：
+  - [x] `Neo4jCancellationGuard` 取消时抛 `ScanCancelledException`
+  - [x] `Neo4jServiceImpl.executeQuery` 与 `FrameworkModelGraphWriter` 调用探针
+  - [x] JAVA_DEEP 使用 `AnalysisResultRetentionCache`
+- 进度：JDK8 `Neo4jCancellationGuardTest`、`AnalysisResultRetentionCacheTest` 通过。断点续扫不在本切片。
+- 下一步：独立 commit
+
+### TODO-042 [~] J-05 附加检测器不得冒充主引擎污点完成
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～041 混提）
+- 目标：轻量文本检测与调用图污点分口径；Python/JS 在 INTERNAL 上检测器零命中不得宣称 SAST 完成。
+- 验收标准：
+  - [x] `ArtifactDetectorCoverageMerge`：python/ts + INTERNAL 零命中 → PARTIAL + NOT_MAIN_ENGINE_TAINT
+  - [x] java 主引擎 COMPLETE 不被 detector 0 改档
+  - [x] NODE_SAST 的 JS 保持主引擎 completeness
+- 进度：JDK8 ArtifactDetectorCoverageMergeTest 4 + ScanPipelineWorkerTest 7 + ArtifactSimpleDetectorScanServiceTest 45 通过。
+- 下一步：独立 commit
+
 ### TODO-039 [~] CodeQL CQL-4 配置严格校验
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～038 混提）
@@ -90,17 +112,6 @@
 - 残留：10 万行写入 Neo4j 的 p95 数字、Laravel 抽查未做。
 - 下一步：独立 commit
 
-### TODO-034 [~] Node 中间件跨函数 req 属性污点
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029～033 混提）
-- 目标：Express 中间件对 `req.prop = …` 的赋值传到后续 handler；净化赋值不得再当 PROVEN。
-- 验收标准：
-  - [x] `req.cmd = req.query.q` 后 `exec(req.cmd)` → PROVEN 1.0
-  - [x] `req.file = path.basename(req.query.p)` 后 `readFileSync(req.file)` → SANITIZED ≤0.4
-  - [x] 既有 sanitizer-wrapper 回归仍绿
-- 进度：`pipeline.js` 属性表 + fixture `middleware-req`。`node src/pipeline.test.js` 通过。
-- 下一步：独立 commit
-
 ### TODO-032 [~] C# 源码路径去掉双污点引擎
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029/030 混提）
@@ -157,6 +168,10 @@
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-034 [x] Node 中间件跨函数 req 属性污点
+- 完成内容：Express `req.prop` 跨函数污点/净化。
+- 验证：`node src/pipeline.test.js`。
 
 ### TODO-043 [x] O-02 Inspect 与 Neo4jController 共用 by-file Cypher
 - 完成内容：`CallGraphByFileQueries` 单一 Cypher/路径口径；`Neo4jController` 委托。Inspect 服务仍待 TODO-030 一并入库。
@@ -257,7 +272,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-21 | 待提交 | TODO-043 | O-02 by-file Cypher 收口到 CallGraphByFileQueries | CallGraphByFileQueriesTest + Neo4jControllerCallGraphByFileTest | — |
+| 2026-09-21 | 待提交 | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
+| 2026-09-21 | 待提交 | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
+| 2026-09-21 | ce51faf | TODO-043 | O-02 by-file Cypher 收口到 CallGraphByFileQueries | CallGraphByFileQueriesTest + Neo4jControllerCallGraphByFileTest | — |
 | 2026-09-21 | 707ac4d | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
 | 2026-09-21 | 18a1592 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
 | 2026-09-20 | f1ef936 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |

@@ -23,6 +23,8 @@ function run() {
   testLocalSanitizerWrapperSanitizesPathTraversal();
   testUnsanitizedWrapperStillProven();
   testEncodeURIComponentSanitizesOpenRedirect();
+  testMiddlewareCopiesQueryOntoReqIsProven();
+  testMiddlewareBasenameOntoReqIsSanitized();
   console.log('pipeline tests ok');
 }
 
@@ -64,6 +66,24 @@ function testEncodeURIComponentSanitizesOpenRedirect() {
   assert.ok(redirect.length >= 1, 'redirect finding expected');
   assert.ok(redirect.every((f) => f.verdict === 'SANITIZED'),
     'encodeURIComponent redirect should be SANITIZED, got: ' + JSON.stringify(redirect));
+}
+
+function testMiddlewareCopiesQueryOntoReqIsProven() {
+  const v = verdicts('middleware-req');
+  const cmd = v['js-command-injection'] || [];
+  const proven = cmd.filter((f) => f.verdict === 'PROVEN' && String(f.methodName || '').indexOf('handleRaw') >= 0);
+  assert.ok(proven.length >= 1, 'req.cmd copied from query in middleware must PROVEN at handler, got: '
+    + JSON.stringify(cmd));
+  assert.ok(proven.every((f) => f.confidence === 1.0), 'PROVEN traced pin is 1.0');
+}
+
+function testMiddlewareBasenameOntoReqIsSanitized() {
+  const v = verdicts('middleware-req');
+  const pt = v['js-path-traversal'] || [];
+  const sanitized = pt.filter((f) => f.verdict === 'SANITIZED');
+  assert.ok(sanitized.length >= 1, 'req.file = path.basename(...) then readFileSync must SANITIZED, got: '
+    + JSON.stringify(pt));
+  assert.ok(sanitized.every((f) => f.confidence <= 0.4), 'SANITIZED must use negative cap');
 }
 
 run();

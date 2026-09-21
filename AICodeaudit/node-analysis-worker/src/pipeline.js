@@ -12,6 +12,8 @@ const PROVEN = 1.0;
 const CANDIDATE = 0.45;
 const SANITIZED = 0.4;
 const INCONCLUSIVE = 0.3;
+const HTTP_SOURCE_KINDS = ['generic', 'cmd', 'path', 'ssrf', 'sql', 'nosql', 'tmpl', 'pp', 'code'];
+const REQ_SOURCE_PROPS = { query: true, body: true, params: true, headers: true, cookie: true };
 
 function loadTypescript() {
   try {
@@ -212,13 +214,20 @@ function analyzeProject(projectPath, options) {
   // 使调用方 exprTaint/isSanitizerExpr 对 wrapper(tainted) 按已清污点处理。
   for (let i = 0; i < functions.length; i++) {
     const fn = functions[i];
-    summaries[fn.logicalId] = analyzeFunction(fn, null);
+    summaries[fn.logicalId] = analyzeFunction(fn, null, null);
   }
   const sanitizerFnNames = detectSanitizerFunctions(functions, summaries);
   if (sanitizerFnNames.size) {
     for (let i = 0; i < functions.length; i++) {
       const fn = functions[i];
-      summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames);
+      summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames, null);
+    }
+  }
+  const reqProps = collectReqPropertyTaint(functions, sanitizerFnNames);
+  if (Object.keys(reqProps).length) {
+    for (let i = 0; i < functions.length; i++) {
+      const fn = functions[i];
+      summaries[fn.logicalId] = analyzeFunction(fn, sanitizerFnNames, reqProps);
     }
   }
   const entries = functions.filter((fn) => fn.isHandler);
@@ -515,16 +524,21 @@ function splitArgs(s) {
   return parts;
 }
 
-function analyzeFunction(fn, sanitizerFnNames) {
+function analyzeFunction(fn, sanitizerFnNames, reqProps) {
   const taint = {};
   const findings = [];
   const sinkHits = [];
   const returnKinds = new Set();
   if (fn.isHandler && fn.params[0]) {
-    taint[fn.params[0]] = { kinds: ['generic', 'cmd', 'path', 'ssrf', 'sql', 'nosql', 'tmpl', 'pp', 'code'] };
+    taint[fn.params[0]] = { kinds: HTTP_SOURCE_KINDS.slice() };
     taint[fn.params[0] + '.query'] = taint[fn.params[0]];
     taint[fn.params[0] + '.body'] = taint[fn.params[0]];
     taint[fn.params[0] + '.params'] = taint[fn.params[0]];
+  }
+  if (reqProps) {
+    Object.keys(reqProps).forEach((k) => {
+      taint[k] = reqProps[k];
+    });
   }
   for (let i = 0; i < fn.params.length; i++) {
     const p = fn.params[i];
@@ -586,16 +600,57 @@ function exprTaint(expr, taint, sanitizerFnNames) {
   if (!expr) return [];
   const s = String(expr);
   if (isSanitizerExpr(s, sanitizerFnNames)) return [];
+  const propKey = reqPropertyKey(s);
+  if (propKey && Object.prototype.hasOwnProperty.call(taint, propKey)) {
+    return (taint[propKey].kinds || []).slice();
+  }
   const kinds = new Set();
   Object.keys(taint).forEach((k) => {
-    if (s.indexOf(k) >= 0 && taint[k].kinds) {
+    if (k.indexOf('req.') === 0 && !REQ_SOURCE_PROPS[k.slice(4)]) {
+      return;
+    }
+    if (s.indexOf(k) >= 0 && taint[k] && taint[k].kinds) {
       taint[k].kinds.forEach((x) => kinds.add(x));
     }
   });
   if (/\breq\.(query|body|params|headers|cookie)/.test(s) || /\bctx\.(query|request|params)/.test(s)) {
-    ['generic', 'cmd', 'path', 'ssrf', 'sql', 'nosql', 'tmpl', 'pp', 'code'].forEach((x) => kinds.add(x));
+    HTTP_SOURCE_KINDS.forEach((x) => kinds.add(x));
   }
   return Array.from(kinds);
+}
+
+function reqPropertyKey(expr) {
+  const s = String(expr || '');
+  const m = /\breq(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])/.exec(s);
+  if (!m) return null;
+  const prop = m[1] || m[2];
+  if (!prop || REQ_SOURCE_PROPS[prop]) return null;
+  return 'req.' + prop;
+}
+
+function collectReqPropertyTaint(functions, sanitizerFnNames) {
+  const base = {
+    req: { kinds: HTTP_SOURCE_KINDS.slice() },
+    'req.query': { kinds: HTTP_SOURCE_KINDS.slice() },
+    'req.body': { kinds: HTTP_SOURCE_KINDS.slice() },
+    'req.params': { kinds: HTTP_SOURCE_KINDS.slice() },
+  };
+  const props = {};
+  const re = /\breq(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])\s*=\s*([^;\n]+)/g;
+  for (let i = 0; i < functions.length; i++) {
+    const body = functions[i].text || '';
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(body))) {
+      const prop = m[1] || m[2];
+      if (!prop || REQ_SOURCE_PROPS[prop]) continue;
+      const rhs = m[3].trim();
+      const kinds = exprTaint(rhs, base, sanitizerFnNames);
+      const sanitized = isSanitizerExpr(rhs, sanitizerFnNames);
+      props['req.' + prop] = { kinds: sanitized ? [] : kinds, sanitized: sanitized || kinds.length === 0 };
+    }
+  }
+  return props;
 }
 
 // M1-4：本地 sanitizer 包装函数（自身无 sink、return 即 sanitize 家族表达式）按名字参与过程间清污点。
@@ -659,6 +714,12 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     if (isSanitizerExpr(args[argIndex] || '', sanitizerFnNames)) {
       findings.push(finding(ruleCode, type, severity, 'SANITIZED', SANITIZED, loc, fn,
         sanitizerLabel(args[argIndex], sanitizerFnNames)));
+      return;
+    }
+    const reqKey = reqPropertyKey(args[argIndex] || '');
+    if (reqKey && taint[reqKey] && taint[reqKey].sanitized) {
+      findings.push(finding(ruleCode, type, severity, 'SANITIZED', SANITIZED, loc, fn,
+        'req-prop:' + reqKey.slice(4)));
       return;
     }
     if (verdict === 'SANITIZED') {

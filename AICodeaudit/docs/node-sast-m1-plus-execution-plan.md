@@ -77,7 +77,7 @@ M0 收口 → M0.5 运维/放量 → M1 深度与规则 →（可选）M1.5 分�
 | **M1-1** | Worker `changedFiles` 增量 | M0-R1 | ✅ `--changed-files` / HTTP `changedFiles` 只扫列出的文件 |
 | **M1-2** | 图候选加深到 depth 12（现 `NodeGraphCandidateService` 空） | 落图已有 | ✅ `NodeGraphCandidateService` 从 Neo4j 筛 Sink；非空时 `maxCallDepth=12`；deep-chain depth8 无 PROVEN、depth12 有 |
 | **M1-3** | 开放重定向（`res.redirect` / `ctx.redirect`）；`node-serialize` / 反序列化 | — | ✅ `js-open-redirect` / `js-unsafe-deserialize` CANDIDATE + 规则种子 |
-| **M1-4** | 中间件 sanitizer 过程间传递 | M1-2 | ✅（2026-09-18）：本地 sanitizer 包装函数（自身无 sink、return 全为 sanitize 家族）两遍分析注册后过程间清污点，SANITIZED 带包装名；sanitize 家族扩充 `sanitize\w*` / `encodeURIComponent` / `encodeURI` / `validator.escape·whitelist·blacklist` / `DOMPurify.sanitize` / 任意接收者 `.basename()`。仍不做：Express 中间件跨函数 `req` 变异 |
+| **M1-4** | 中间件 sanitizer 过程间传递 | M1-2 | ✅（2026-09-18）：本地 sanitizer 包装函数（自身无 sink、return 全为 sanitize 家族）两遍分析注册后过程间清污点，SANITIZED 带包装名；sanitize 家族扩充 `sanitize\w*` / `encodeURIComponent` / `encodeURI` / `validator.escape·whitelist·blacklist` / `DOMPurify.sanitize` / 任意接收者 `.basename()`。✅（2026-09-21 / TODO-034）：Express 中间件 `req.prop` 跨函数传到 handler。仍不做：`EventEmitter` / `stream` / `nextTick` / `Proxy` |
 | **M1-5** | 评估 ESLint security 作 compat 后端 | M0-R3 | ✅ **否决**（第二 Node 运行时，规则不进 `sast_rules`） |
 
 M1 仍不做：`EventEmitter` / `stream`、`nextTick`、`Proxy`、计算属性的 PROVEN 路径。
