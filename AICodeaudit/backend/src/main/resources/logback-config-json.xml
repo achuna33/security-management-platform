@@ -11,7 +11,6 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
         </encoder>
     </appender>
 
@@ -26,7 +25,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"audit","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
@@ -41,7 +40,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"error","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
         <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
             <level>ERROR</level>
@@ -59,7 +58,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"system","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
@@ -74,7 +73,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"codeql","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
@@ -89,7 +88,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"scan","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
@@ -104,7 +103,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"vulnintel","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
@@ -119,7 +118,7 @@
         <encoder class="net.logstash.logback.encoder.LogstashEncoder">
             <includeMdcKeyName>requestId</includeMdcKeyName>
             <customFields>{"service":"${APP_NAME}","log_channel":"ai","log_format":"json"}</customFields>
-            <charset>UTF-8</charset>
+
         </encoder>
     </appender>
 
