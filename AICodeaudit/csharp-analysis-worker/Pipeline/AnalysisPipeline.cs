@@ -46,8 +46,8 @@ public sealed class AnalysisPipeline
         if (runSource && inventory.CsharpFiles.Count > 0)
         {
             new RoslynAnalyzer().Analyze(inventory, facts);
+            // Source path: compiler taint only. Line-level TaintEngine is IL decompile compat.
             new CompilationTaintEngine(spec).Analyze(inventory, facts, maxCallDepth);
-            new TaintEngine(spec).Analyze(inventory, facts);
         }
 
         if (runIl)

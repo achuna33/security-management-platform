@@ -112,19 +112,6 @@
 - 残留：10 万行写入 Neo4j 的 p95 数字、Laravel 抽查未做。
 - 下一步：独立 commit
 
-### TODO-032 [~] C# 源码路径去掉双污点引擎
-- 负责人：本轮开发
-- 分支：feat/audit-ux-terminology-remediation（独立提交，不与 TODO-029/030 混提）
-- 目标：`.cs` 只跑 CompilationTaintEngine；行级 TaintEngine 仅 IL 反编译。
-- 验收标准：
-  - [x] 源码管线不再 `new TaintEngine(...).Analyze(inventory, facts)`
-  - [x] ConcatSql 源码扫描仍可 PROVEN（confidence=1.0），同 sink 不重复
-  - [x] 无数据流的行级噪声不出 CANDIDATE
-  - [x] 参数化 SQL 源码路径不得 PROVEN
-  - [x] Dnlib 反编译仍构造 TaintEngine
-- 进度：代码已落地。dotnet test 7 通过（含 SourcePathCompilationTaintTests）；`CsharpWorkerVerdictCapSourceTest` 通过。
-- 下一步：独立 commit
-
 ### TODO-031 [~] ThinkPHP 框架 CVE / 调度器 gadget 检出（PR1）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -168,6 +155,10 @@
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-032 [x] C# 源码路径去掉双污点引擎
+- 完成内容：源码只跑 CompilationTaintEngine；行级仅 IL。
+- 验证：dotnet test 含 SourcePathCompilationTaintTests。
 
 ### TODO-034 [x] Node 中间件跨函数 req 属性污点
 - 完成内容：Express `req.prop` 跨函数污点/净化。
@@ -272,8 +263,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-21 | 待提交 | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
-| 2026-09-21 | 待提交 | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
+| 2026-09-21 | 待提交 | TODO-032 | C# 源码去掉双污点引擎 | SourcePathCompilationTaintTests | — |
+| 2026-09-21 | 8db181c | TODO-034 | Node 中间件 req.prop 跨函数污点 | pipeline.test.js | — |
 | 2026-09-21 | ce51faf | TODO-043 | O-02 by-file Cypher 收口到 CallGraphByFileQueries | CallGraphByFileQueriesTest + Neo4jControllerCallGraphByFileTest | — |
 | 2026-09-21 | 707ac4d | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
 | 2026-09-21 | 18a1592 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
