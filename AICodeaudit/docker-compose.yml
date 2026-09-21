@@ -72,6 +72,7 @@ services:
   # ai.audit.code-store-blob-{access,secret}-key 配置;首次启动创建桶:
   #   docker exec aicodeaudit-minio sh -c 'mc alias set local http://localhost:9000 \
   #     $MINIO_ROOT_USER $MINIO_ROOT_PASSWORD && mc mb --ignore-existing local/aicodeaudit-derived'
+  # 后端经 compose 网络用 http://minio:9000 访问（勿用 localhost）
   # 镜像离线不可得时:保持 ai.audit.code-store-blob-backend=file(默认),本服务可不启
   minio:
     image: minio/minio:latest
@@ -289,6 +290,10 @@ services:
       NEO4J_PORT: "7687"
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
+      MINIO_HOST: ${MINIO_HOST:-minio}
+      MINIO_PORT: ${MINIO_PORT:-9000}
+      ARTIFACT_STORE_S3_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
+      AI_AUDIT_CODE_STORE_BLOB_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
       UPLOAD_FILE_PATH: /app/uploads/
       CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-docker}
       JWT_SECRET: ${JWT_SECRET}

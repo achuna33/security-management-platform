@@ -79,7 +79,7 @@ public class EngineInspectService {
             return phpTextInspect(filename, entryName, "ast", "PHP AST",
                     (entry, source) -> phpAnalysisWorkerClient.inspectAst(entry, source).getAstText());
         }
-        if (javaDeepWorkerClient != null && javaDeepWorkerClient.remoteAvailable()) {
+        if (javaDeepWorkerClient != null && javaDeepWorkerClient.inspectAvailable()) {
             if (isJavaSourceEntry(entryName)) {
                 return javaWorkerAst(filename, entryName);
             }
@@ -101,7 +101,7 @@ public class EngineInspectService {
         }
         if (isJavaSourceEntry(entryName)
                 && javaDeepWorkerClient != null
-                && javaDeepWorkerClient.remoteAvailable()) {
+                && javaDeepWorkerClient.inspectAvailable()) {
             return javaWorkerSyntaxTree(filename, entryName);
         }
         return withSource(fileUploadController.getJarFileAntlrAST(filename, entryName), SOURCE_JVM_FACADE);
@@ -161,7 +161,7 @@ public class EngineInspectService {
 
     /** Java 家族：.java 优先 worker inspect/cpg；失败或 .class 走 JVM 门面。 */
     private ResponseEntity<?> javaCpg(Long projectId, String filename, String entryName) {
-        if (javaDeepWorkerClient != null && javaDeepWorkerClient.remoteAvailable()) {
+        if (javaDeepWorkerClient != null && javaDeepWorkerClient.inspectAvailable()) {
             if (isJavaSourceEntry(entryName)) {
                 ResponseEntity<?> worker = javaWorkerCpg(filename, entryName);
                 if (worker != null) {

@@ -48,6 +48,10 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-change_this_password}
       # 制品存储（§5.3）：本地实现先行，与 backend 共享 uploads_data 卷（M1 后评 S3）
       UPLOAD_FILE_PATH: /app/uploads/
+      MINIO_HOST: ${MINIO_HOST:-minio}
+      MINIO_PORT: ${MINIO_PORT:-9000}
+      ARTIFACT_STORE_S3_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
+      AI_AUDIT_CODE_STORE_BLOB_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
       # 事件总线：本服务是 evt.scan.requested 的消费方（消费组独立）
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"

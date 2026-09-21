@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.audit.inspect;
 
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
+import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerCapabilitiesResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
@@ -38,6 +39,7 @@ public class LanguageInspectService {
     private final ProjectConfigService projectConfigService;
     private final GoDeepWorkerClient goDeepWorkerClient;
     private final PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+    private final JavaDeepWorkerClient javaDeepWorkerClient;
 
     public Map<String, Object> resolve(Long projectId, String languageHint) {
         String language = LanguageCodes.normalize(languageHint);
@@ -99,9 +101,14 @@ public class LanguageInspectService {
             // C# M4：Method/CALLS 已按文件落 Neo4j；AST/ANTLR/CPG/跳转定义不走 JVM 门面
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
         } else if (LanguageCodes.isJavaFamily(language)) {
-            // Java 交互 AST 仍走 JVM 门面；图读仍按 className（Phase 1）
             capabilities.add(CAP_CALLGRAPH_FILE_READ);
-            // 不宣称 ast.dump（Worker 能力）；前端用 jar-file-ast 的 Java 分支
+            if (javaDeepWorkerClient != null && javaDeepWorkerClient.inspectAvailable()) {
+                workerReachable = true;
+                workerEngine = StringUtils.hasText(workerEngine) ? workerEngine : "JAVA_DEEP";
+                capabilities.add(CAP_INSPECT_AST);
+                capabilities.add(CAP_INSPECT_SYNTAX_TREE);
+                capabilities.add(CAP_INSPECT_CPG);
+            }
         }
 
         boolean php = LanguageCodes.isPhp(language);

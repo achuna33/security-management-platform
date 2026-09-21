@@ -40,6 +40,7 @@ class CsharpStaticAnalysisEngineTest {
                 mock(CsharpGraphCandidateService.class), mock(AnalysisRunService.class));
         assertFalse(engine.capabilities().isFrameworkModels(),
                 "C# 不得在无版本化框架模型包健康检查时静态宣称 frameworkModels=true");
+        assertEquals("TYPE_AWARE", engine.capabilities().getAnalysisLevel());
     }
 
     @Test

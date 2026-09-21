@@ -68,6 +68,7 @@ public class NodeStaticAnalysisEngine implements StaticAnalysisEngine {
                 workerProperties.isHttpEnabled());
         return AnalysisCapabilities.builder()
                 .languages(new HashSet<String>(Arrays.asList(LanguageCodes.JAVASCRIPT)))
+                .analysisLevel("AST_HEURISTIC")
                 .sourceAnalysis(true)
                 .bytecodeAnalysis(false)
                 .mixedArtifactAnalysis(false)

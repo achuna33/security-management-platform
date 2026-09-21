@@ -59,7 +59,7 @@ class EngineInspectServiceTest {
         fileUploadController = mock(FileUploadController.class);
         phpAnalysisWorkerClient = mock(PhpAnalysisWorkerClient.class);
         javaDeepWorkerClient = mock(JavaDeepWorkerClient.class);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(false);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(false);
         uploadPathHealingService = mock(UploadPathHealingService.class);
         cpgParserEngine = mock(CPGParserEngine.class);
         neo4jService = mock(Neo4jService.class);
@@ -188,7 +188,7 @@ class EngineInspectServiceTest {
             zos.closeEntry();
         }
         when(uploadPathHealingService.resolve("java-src.zip")).thenReturn(zip);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
         WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
         ast.setAstText("CompilationUnit\n  class Demo\n    method hello()");
         ast.setParseError(false);
@@ -214,7 +214,7 @@ class EngineInspectServiceTest {
             zos.closeEntry();
         }
         when(uploadPathHealingService.resolve("java-syntax.zip")).thenReturn(zip);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
         WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
         ast.setAstText("CompilationUnit\n  ClassOrInterfaceDeclaration");
         ast.setParseError(false);
@@ -239,7 +239,7 @@ class EngineInspectServiceTest {
             zos.closeEntry();
         }
         when(uploadPathHealingService.resolve("java-cpg.zip")).thenReturn(zip);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
         WorkerInspectResponses.CpgResponse cpg = new WorkerInspectResponses.CpgResponse();
         cpg.setParseError(false);
         cpg.setNodeCount(2);
@@ -272,7 +272,7 @@ class EngineInspectServiceTest {
             zos.closeEntry();
         }
         when(uploadPathHealingService.resolve("java-class.zip")).thenReturn(zip);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
         WorkerInspectResponses.CpgResponse cpg = new WorkerInspectResponses.CpgResponse();
         cpg.setParseError(false);
         cpg.setNodeCount(1);
@@ -299,7 +299,7 @@ class EngineInspectServiceTest {
             zos.closeEntry();
         }
         when(uploadPathHealingService.resolve("java-ast-class.zip")).thenReturn(zip);
-        when(javaDeepWorkerClient.remoteAvailable()).thenReturn(true);
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
         WorkerInspectResponses.AstResponse ast = new WorkerInspectResponses.AstResponse();
         ast.setAstText("ClassFile\n  class Demo\n    method hello()V");
         ast.setParseError(false);

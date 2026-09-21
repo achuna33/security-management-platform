@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.inspect;
 
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerClient;
+import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.PhpAnalysisWorkerClient;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerCapabilitiesResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
@@ -31,6 +32,9 @@ class LanguageInspectServiceTest {
 
     @Mock
     private PhpAnalysisWorkerClient phpAnalysisWorkerClient;
+
+    @Mock
+    private JavaDeepWorkerClient javaDeepWorkerClient;
 
     @InjectMocks
     private LanguageInspectService languageInspectService;
@@ -90,6 +94,20 @@ class LanguageInspectServiceTest {
         assertEquals(true, tabs.get("antlr"));
         assertEquals(true, tabs.get("cpg"));
         assertEquals(true, tabs.get("callGraph"));
+    }
+
+    @Test
+    void javaInspectAvailableExposesInspectCaps() {
+        when(javaDeepWorkerClient.inspectAvailable()).thenReturn(true);
+        Map<String, Object> body = languageInspectService.resolve(null, "java");
+        assertEquals(true, body.get("workerReachable"));
+        @SuppressWarnings("unchecked")
+        List<String> caps = (List<String>) body.get("capabilities");
+        assertTrue(caps.contains(LanguageInspectService.CAP_INSPECT_AST));
+        assertTrue(caps.contains(LanguageInspectService.CAP_INSPECT_CPG));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> tabs = (Map<String, Object>) body.get("supportedTabs");
+        assertEquals(true, tabs.get("cpg"));
     }
 
     @Test

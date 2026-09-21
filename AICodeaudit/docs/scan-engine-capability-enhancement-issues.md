@@ -73,25 +73,25 @@
 | E-01 | P0 | 契约 | Inspect SPI 设计文档为空 | S1 | 已关闭 TODO-030 |
 | E-02 | P0 | UI | 前端只把 Go/PHP 的 `supportedTabs` 当真 | S1 | 已关闭 TODO-030 |
 | E-03 | P0 | UI | PHP 扩展名兜底仍宣称 AST 未开放 | S1 | 已关闭 TODO-030 |
-| E-04 | P0 | 架构 | Java 交互分析仍在 Server JVM 门面 | S1 | 部分：已标注 facade；迁 worker 仍开放 |
-| E-05 | P0 | 漏能力 | 归档内 `.java` 无 CPG 路径 | S1 | 已关闭（失败体 + 前端不拉数） |
-| E-06 | P0 | 缺口 | Go 无语法树/CPG inspect；JS/C# 无 worker inspect | S1 | 已关闭（关 Tab，未补端点） |
-| E-07 | P0 | 诚实度 | C#/Node `frameworkModels=true` 相对 JAVA_DEEP 过宣称 | S1 | 已关闭（改为 false） |
-| J-01 | P0 | 正确性 | 无 SSA/points-to；DEFAULT-P1-03 未完成 | S2 | 部分：假 PROVEN 封顶+字段别名 CANDIDATE；无完整 SSA |
+| E-04 | P0 | 架构 | Java 交互分析仍在 Server JVM 门面 | S1 | 部分：TODO-045～050 worker inspect；扫描 enabled 出厂关、`.class` 语法树（明确延期） |
+| E-05 | P0 | 漏能力 | 归档内 `.java` 无 CPG 路径 | S1 | 已关闭 TODO-051（worker 可达才拉 CPG） |
+| E-06 | P0 | 缺口 | Go 无语法树/CPG inspect；JS/C# 无 worker inspect | S1 | 已关闭（Tab false；不补端点） |
+| E-07 | P0 | 诚实度 | C#/Node `frameworkModels=true` 相对 JAVA_DEEP 过宣称 | S1 | 已关闭 TODO-051（frameworkModels=false；Node AST_HEURISTIC） |
+| J-01 | P0 | 正确性 | 无 SSA/points-to；DEFAULT-P1-03 未完成 | S2 | 部分：假 PROVEN 封顶+字段别名 CANDIDATE；完整 SSA 明确延期 |
 | J-02 | P0 | 正确性 | 未识别入口仍假定源，不能 PROVEN | S2 | 已关闭 TODO-031（包命中/WebFlux/JPA/Security 不再 ASSUMED） |
-| J-03 | P1 | 规模 | 截断可见已做，断点续扫没有 | S2 | 部分：`TaintQueryResumeCursor` + PARTIAL 未分析计数 |
+| J-03 | P1 | 规模 | 截断可见已做，断点续扫没有 | S2 | 已关闭 TODO-052（进程内游标续扫；PARTIAL 非零风险） |
 | J-04 | P1 | 召回 | 框架模型无 JPA / WebFlux / Spring Security | S2 | 已关闭 TODO-031（包 1.3.0） |
 | J-05 | P1 | 诚实度 | 附加检测器语言范围 ≠ 主引擎污点 | S2 | 已关闭 TODO-042 |
-| L-JAVA-DEEP | P1 | 深度 | 无 points-to/增量/字节码混合；worker 默认关 | S3 | 开放 |
-| L-GO | P1 | 深度 | AST 启发式；无增量/框架模型；可回退正则 detector | S3 | 已关闭诚实度（TODO-040）；SSA/go/types 仍非本切片 |
-| L-PHP | P1 | 认证 | M-R1 图等价/性能脚本未入库；HTTP 默认关 | S3 | 开放 |
-| L-NODE | P1 | 深度 | 中间件跨函数 `req`、gadget、inspect 未做 | S3 | 开放 |
+| L-JAVA-DEEP | P1 | 深度 | 无 points-to/增量/字节码混合；worker 默认关 | S3 | 开放（完整 SSA/points-to 明确延期） |
+| L-GO | P1 | 深度 | AST 启发式；无增量/框架模型；可回退正则 detector | S3 | 已关闭诚实度（TODO-040）；SSA/go/types 明确延期 |
+| L-PHP | P1 | 认证 | M-R1 图等价/性能脚本未入库；HTTP 默认关 | S3 | 部分：TODO-035 脚本入库；live 10万 p95/Laravel 明确延期 |
+| L-NODE | P1 | 深度 | 中间件跨函数 `req`、gadget、inspect 未做 | S3 | 部分：TODO-034 req.prop；动态 gadget/inspect 端点明确延期 |
 | L-CSHARP | P0 | 正确性 | `CompilationTaintEngine` 与行级 `TaintEngine` 双跑 | S3 | 已关闭 TODO-032（源码只留编译器；行级仅 IL；同 sink 去重） |
-| L-CODEQL | P2 | 运维 | 只声明 java/go；无平台调用图；清理/队列未做 | S3 | 部分：TODO-036～039（清理/异步/互斥/配置校验）；队列压测与实验性口径仍开放 |
-| O-01 | P1 | 部署 | 语言 worker HTTP 出厂全关 | S3 | 开放 |
+| L-CODEQL | P2 | 运维 | 只声明 java/go；无平台调用图；清理/队列未做 | S3 | 部分：TODO-036～039；队列压测/取消实验性明确延期 |
+| O-01 | P1 | 部署 | 语言 worker HTTP 出厂全关 | S3 | 已关闭 TODO-041（出厂关+overlay 开/关/回滚即关闭条件） |
 | O-02 | P2 | 债务 | Inspect 与 Neo4jController 复制 Cypher | S1 | 已关闭 TODO-043 |
-| O-03 | P1 | 生命周期 | 取消未覆盖每条 Neo4j 调用；JAVA_DEEP 缓存不在项内 | S2 | 部分：TODO-044 探针+Deep TTL；断点续扫仍开放 |
-| O-04 | P2 | 质量 | 外部基准未接 OWASP Benchmark / Juliet 全量 | S2 | 开放 |
+| O-03 | P1 | 生命周期 | 取消未覆盖每条 Neo4j 调用；JAVA_DEEP 缓存不在项内 | S2 | 已关闭 TODO-044（探针+Deep TTL；续扫归 J-03） |
+| O-04 | P2 | 质量 | 外部基准未接 OWASP Benchmark / Juliet 全量 | S2 | 开放（另立合同，明确延期） |
 
 ---
 
@@ -121,7 +121,7 @@
 
 - **证据**：`EngineInspectService`：php → worker；go ast → 既有 ast-dump；java → `FileUploadController` / ASM / JavaParser / CFR。注释写明后续迁入 `java-analysis-worker`。
 - **后果**：scan-orch 独立部署后，代码审计 Tab 打到错误进程或空结果。
-- **关闭条件**：Java Tab 明确标注 `source=server-jvm-facade`（过渡）或迁到 worker；独立 orch 有回归说明。
+- **关闭条件**：Java Tab 明确标注 `source=server-jvm-facade`（过渡）或迁到 worker；独立 orch 有回归说明。TODO-045～047：`.java` 三 Tab 优先 worker；`.class` CPG 仍门面。
 
 ### E-05 归档内 `.java` 没有 CPG 路径
 
@@ -179,7 +179,7 @@
 
 - **已交付**：Sink 分页、`TAINT_QUERY_TRUNCATED` / `TAINT_QUERY_TIMEOUT`、前端展示已分析/未分析（TODO-020）。
 - **仍开放**：hardening `DEFAULT-P1-04` 稳定游标分页未全部勾选；高基数规则分片与断点续扫。
-- **关闭条件**：超限 fixture 报告未分析数量；续扫从游标恢复且不把 PARTIAL 标成完整零风险。
+- **关闭条件**：超限 fixture 报告未分析数量；续扫从游标恢复且不把 PARTIAL 标成完整零风险。TODO-052：`TaintResumeStore` 按项目+sink 保存 skip。
 
 ### J-04 框架模型仅 Java 首包
 

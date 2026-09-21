@@ -291,8 +291,12 @@ function isCsharpSourceFile(path: string): boolean {
 }
 
 /** 属性图端点实际能出图的条目：.class / .php（归档 .java 不行） */
-function fileAllowsCpg(path: string): boolean {
-  return isClassEntry(path) || isPhpSourceFile(path);
+function fileAllowsCpg(path: string, inspect?: InspectCapabilitiesResponse | null): boolean {
+  if (isClassEntry(path) || isPhpSourceFile(path)) {
+    return true;
+  }
+  // E-05：归档内 .java 仅在 Java inspect worker 可达时拉 CPG，避免门面 200 失败体当成功图
+  return isJavaSourceFile(path) && !!inspect?.workerReachable;
 }
 
 /** Go 调用图排除面（与 go-analysis-worker 默认排除规则对齐）：测试 / vendor / testdata */
@@ -357,7 +361,7 @@ function resolveSupportedTabs(
       code: tabs.code !== false,
       ast: !!tabs.ast,
       antlr: !!tabs.antlr,
-      cpg: !!tabs.cpg && fileAllowsCpg(path),
+      cpg: !!tabs.cpg && fileAllowsCpg(path, inspect),
       callGraph: !!tabs.callGraph,
       goToDefinition: !!tabs.goToDefinition,
     };
@@ -365,7 +369,7 @@ function resolveSupportedTabs(
   const fallback = fallbackSupportedTabs(path);
   return {
     ...fallback,
-    cpg: fallback.cpg && fileAllowsCpg(path),
+    cpg: fallback.cpg && fileAllowsCpg(path, inspect),
   };
 }
 

@@ -39,6 +39,10 @@ public class JavaDeepWorkerClient {
         return properties.remoteAvailable();
     }
 
+    public boolean inspectAvailable() {
+        return properties.inspectAvailable();
+    }
+
     public AnalysisHandle submit(AnalysisRequest request) {
         assertRemoteConfigured();
         ResponseEntity<AnalysisHandle> response = restTemplate().exchange(

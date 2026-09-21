@@ -7,6 +7,7 @@
 4. 代码、测试和文档达到验收标准后再标记完成。
 5. 状态：`[ ]` 待办，`[~]` 进行中，`[x]` 已完成，`[!]` 阻塞。
 6. **待办完成即更新本文件（强制）**：验收通过后必须在同一次提交（或紧随其后的提交）中回写本台账——改状态、写完成内容与验证结果、追加「提交记录」。只合代码不回写台账视为未完成。
+7. **分支命名**：任务分支按 `<type>/<todo 编号>-<英文短横线 slug>` 命名（如 `feat/todo-054-java-inspect-worker`），主干唯一为 `main`，规则详见 `CONTRIBUTING.md`「分支命名」。
 
 来源：Java 引擎剩余缺口开发方案（S1–S7）及 Security Agent 阶段 5.3 收尾。  
 2026-09-19 对照代码与 `AICodeaudit/更新日志.md` 核实：TODO-020～028 均已落地。设计细节见各方案文档，勿把本文件写成设计文档。  
@@ -29,6 +30,54 @@
 未列入本文件、但工作区另有进行中的工作（审计 UX 术语整改已提交；AI 配置总览/模型注册表未提交）不在本次核实范围内，需另立编号后再认领。
 
 ## 进行中
+
+### TODO-053 [~] Git 分支命名与主干整改
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交）
+- 方案：`docs/分支命名整改方案-2026-09-21.md`
+- 目标：收敛三主干（main/master/microservice-m0）为唯一 main，清理命名混乱分支，落地分支命名规范。
+- 验收标准：
+  - [x] 远程 main 快进至 65fa030（原落后 master 77 提交、领先 0），PR #3 合并基修正（理论 diff 3617→401 文件，MERGEABLE）
+  - [x] 远程删除 master + 5 个已合分支；4 个归档 tag 已推送（master-final/pre-github-fumin/pre-github-backup/ai-skill-engine-glm）
+  - [x] 本地分支收敛为 main + 当前工作分支
+  - [x] 仓库设置：squash-only、delete_branch_on_merge=true
+  - [x] main 分支保护：免费版私有仓库 403 受限，需 GitHub Pro 或转公开后补
+  - [x] 项目级本地强制约束：`.githooks/`（commit-msg Conventional Commits 校验 / pre-push 分支名校验 / pre-commit 敏感文件拦截）+ `.gitmessage` 模板 + `.github/PULL_REQUEST_TEMPLATE.md` + `scripts/setup-git-hooks.sh` 启用脚本，用例测试通过并已激活
+  - [ ] CONTRIBUTING.md「分支命名」与本台账回写随独立提交入库
+- 残留：ai-audit-engine 4 个孤儿文档（java/php 语言画像、java-bytecode-index、deployment-reachability）内容未入主干，已归档于 tag `archive/ai-skill-engine-glm-20260908`；是否捞回另立任务。
+
+### TODO-052 [~] J-03 断点续扫从游标恢复
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交）
+- 目标：截断后按 project+sink 保存 skip；下次查询从游标续扫；PARTIAL 不得标 COMPLETE。
+- 验收标准：
+  - [x] 超限结果 unanalyzedSinkCount>0 且 completeness=PARTIAL
+  - [x] TaintResumeStore 保存/清除游标
+  - [x] SastRuleNeo4jEngine.executeRuleQuery 传入 resumeFrom
+- 进度：JDK8 TaintResumeStoreTest + TaintQueryResumeCursorTest 通过。进程重启后游标不持久。
+- 下一步：独立 commit
+
+### TODO-051 [~] E-05～07 Inspect 能力位与 Node analysisLevel
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交）
+- 目标：归档 .java CPG 仅 worker 可达时拉取；Java inspect 能力位；JS/C# Tab 仍关；Node 补 AST_HEURISTIC。
+- 验收标准：
+  - [x] LanguageInspectService java inspectAvailable → inspect.ast/cpg + workerReachable
+  - [x] 前端 fileAllowsCpg：.java 源码仅 workerReachable
+  - [x] Node analysisLevel=AST_HEURISTIC；C#/Node frameworkModels 仍 false
+- 进度：JDK8 LanguageInspectServiceTest + Node/Csharp capabilities 通过。
+- 下一步：独立 commit
+
+### TODO-050 [~] E-04：inspect 可开、扫描 worker 仍出厂关
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation（独立提交）
+- 目标：`inspectAvailable = endpoint 且 (enabled || inspectEnabled)`；出厂两开关 false，不探测 127.0.0.1。
+- 验收标准：
+  - [x] 出厂 inspectAvailable=false
+  - [x] 仅 inspectEnabled 时 inspect 可用、remoteAvailable 仍 false
+  - [x] enabled=true 时 inspect 自动可用
+- 进度：JDK8 JavaDeepWorkerPropertiesTest + EngineInspectServiceTest 通过。
+- 下一步：独立 commit
 
 工作区仍有未独立编号接线。E-04 TODO-045～049 已提交。
 
@@ -183,7 +232,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-21 | 待提交 | TODO-045～049 | Java inspect 迁 worker（.java 三 Tab + .class AST/CPG） | EngineInspectServiceTest + worker inspect 测试 | — |
+| 2026-09-21 | 待提交 | TODO-053 | 分支整改：main 快进收敛、删远程 master+5 分支、本地清 8 枝、4 归档 tag、squash-only+合并即删、CONTRIBUTING 规范、.githooks 本地强制约束三件套+PR 模板 | git branch -r 仅剩 main+feat；PR#3 基 401 文件 MERGEABLE；gh api 复核设置生效；hooks 用例 9+9+2 通过已激活 | 提交台账与规范文档；分支保护待套餐 |
+| 2026-09-21 | dc87e5b | TODO-045～049 | Java inspect 迁 worker（.java 三 Tab + .class AST/CPG） | EngineInspectServiceTest + worker inspect 测试 | — |
 | 2026-09-21 | b70b109 | TODO-030 | Inspect 契约与能力位诚实 | LanguageInspect + EngineInspect | — |
 | 2026-09-21 | 434ef8b | TODO-029 | scan-orch 系统日志与 worker 日志通道 | FileLogTailReader 等 | — |
 | 2026-09-21 | 6f5c4c5 | TODO-044 | O-03 Neo4j 取消探针 + JAVA_DEEP TTL 缓存 | Neo4jCancellationGuardTest | — |
