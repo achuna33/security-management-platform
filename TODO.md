@@ -254,7 +254,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
 | 2026-09-21 | 待提交 | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
-| 2026-09-21 | 待提交 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
+| 2026-09-21 | 18a1592 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
 | 2026-09-20 | f1ef936 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |
 | 2026-09-20 | fa9a139 | TODO-031 | S2：假 PROVEN 封顶、鉴定入口不污兄弟 String、JPA/Security 包 1.3.0、字段别名 CANDIDATE、TaintQueryResumeCursor | JDK8 scan-orch Surefire 46 通过 | — |
 | 2026-09-20 | 待提交 | TODO-030 | S1 Inspect：SPI 文档、全语言 supportedTabs、归档 .java CPG 失败体、C#/Node frameworkModels=false | JDK8 LanguageInspect 7 + EngineInspect 5 + Csharp/Node capabilities 通过；未做浏览器 | 独立 commit；浏览器点验；S2 另开 |

@@ -1,10 +1,11 @@
 # CSHARP_SAST worker 服务叠加层
 #
-# 用法：
+# 用法（叠加即开启、撤掉即回退 CLI）：
 #   docker compose -f docker-compose.yml -f docker-compose.csharp-deep.yml up -d
 # 或 .env：COMPOSE_OVERLAYS=csharp-deep
 #
-# 行为：analysis.csharp.worker.http-enabled=true，base-url=http://csharp-analysis-worker:18088
+# 行为：ANALYSIS_CSHARP_WORKER_HTTPENABLED=true，base-url=http://csharp-analysis-worker:18088
+# 出厂 application.properties 中 http-enabled=false（O-01）。
 # 端口 18088，勿与 node-analysis-worker(:18089) 冲突。
 
 services:
@@ -17,6 +18,10 @@ services:
       - "18088"
     environment:
       ASPNETCORE_URLS: http://0.0.0.0:18088
+      # worker 日志通道鉴权（fail-closed：未配置时 /worker/v1/analysis-runs/{id}/logs 一律 401；
+      # 须与 backend 的 ANALYSIS_CSHARP_WORKER_HTTPTOKEN 一致）
+      CSHARP_WORKER_TOKEN: ${CSHARP_WORKER_TOKEN:-}
+      CSHARP_WORKER_AUTH_HEADER: ${CSHARP_WORKER_AUTH_HEADER:-X-Worker-Token}
       ENGINE_HEARTBEAT_SERVER_URL: ${ENGINE_HEARTBEAT_SERVER_URL:-http://backend:8082}
       ENGINE_HEARTBEAT_TOKEN: ${ENGINE_HEARTBEAT_TOKEN:-}
       ENGINE_HEARTBEAT_INTERVAL_SECONDS: ${ENGINE_HEARTBEAT_INTERVAL_SECONDS:-15}

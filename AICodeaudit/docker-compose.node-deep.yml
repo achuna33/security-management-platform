@@ -1,6 +1,9 @@
 # NODE_SAST worker overlay. HTTP :18089 (not 18088 — csharp-analysis-worker).
 #
+# 用法（叠加即开启、撤掉即回退 CLI）：
 #   docker compose -f docker-compose.yml -f docker-compose.node-deep.yml up -d
+# 行为：ANALYSIS_NODE_WORKER_HTTPENABLED=true，base-url=http://node-analysis-worker:18089
+# 出厂 application.properties 中 http-enabled=false（O-01）。
 #
 services:
   node-analysis-worker:
