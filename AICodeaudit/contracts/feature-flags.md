@@ -34,6 +34,7 @@
 | `analysis.php.worker.enabled` | 路由（PHP CLI 子进程） | `false`（registry 历史默认）；**application 出厂多为 `true`** | 全局 | properties / `PHP_ANALYSIS_WORKER_ENABLED` | 既有 | ZCode | 以 application 出厂为准；registry 仅作灰度登记 | M4 评估 |
 | `analysis.php.worker.http-enabled` | 路由（PHP HTTP worker 优先于 CLI） | `false`（**application 全局**）；php-deep overlay / `ANALYSIS_PHP_WORKER_HTTPENABLED=true` 为**生产推荐** | 全局 | properties/ENV；`docker-compose.php-deep.yml` | M-G3/M-Q0 | ZCode | M-R2c：HTTP 失败强制 CLI（`degraded=http_to_cli`）+ capabilities 60s TTL；M-R1 认证后评估全局翻 true，不晚于 M-Q4 | M-R2c / M-R1 后评估 |
 | `analysis.php.worker.facts-sharding` | 行为开关（PHP facts 分片传输与消费） | `true` | 全局 | `ANALYSIS_PHP_WORKER_FACTS_SHARDING` | TODO-030/M-Q0 | ZCode | facts v2 分片协议稳定并成为唯一传输形态后删除 | M-Q4 |
+| `analysis.php.worker.framework-cve-enabled` | 行为开关（ThinkPHP 调度器 gadget 签名，CVE-2018-20062 形态） | **application 出厂 `true`**（属性类字段默认仍 false） | 全局 | properties / `ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED`；CLI 子进程由 `PhpAnalysisWorkerClient` 写入 env；php-deep overlay 同步 export | TODO-031 | ZCode | HTTP `php-run` 读同一 env；SAST 落 **PROVEN/high**（gadget 结构证明，非污点值流）；规则管理可停用种子 | 出厂 true |
 | `analysis.node.worker.enabled` | 路由（Node CLI 子进程） | `false`（属性类）；**application 出厂 `true`** | 全局 | properties / `NODE_ANALYSIS_WORKER_ENABLED` | NODE_SAST M0 | ZCode | CLI smoke 后保持出厂 true | M0 |
 | `analysis.node.worker.http-enabled` | 路由（Node HTTP worker :18089） | `false` | 全局 | properties/ENV；`docker-compose.node-deep.yml` | NODE_SAST M0 | ZCode | overlay 验证后评估翻 true | M0.5 |
 | `analysis.node.worker.fallback-to-compat` | 降级链（失败回落冻结正则；M0 出厂 fail-closed） | `false` | 全局 | properties / `ANALYSIS_NODE_WORKER_FALLBACK_TO_COMPAT` | NODE_SAST M0 | ZCode | CLI smoke 后再评估翻 true；能力长期保留 | 长期 |
@@ -67,7 +68,7 @@
 
 | 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
 |---|---|---|---|---|---|---|---|---|
-| `codeql.runner.mode` | 执行形态（`docker`→`local`，docker.sock 移除配套；docker→local 自动回退保留） | `docker`（基础文件）/ `local`（codeql overlay） | 全局 | `CODEQL_RUNNER_MODE`；docker-compose.codeql.yml overlay | M0 遗留收口 | ZCode | codeql-runner 改造为 worker-v1 领任务（引擎分离 P3）后收敛单一路径 | M1/P3 |
+| `codeql.runner.mode` | 执行形态（`docker` / `local`；非法值启动失败。docker→local 自动回退默认 **关**，CQL-4） | `docker`（基础文件）/ `local`（codeql overlay） | 全局 | `CODEQL_RUNNER_MODE`；docker-compose.codeql.yml overlay | M0 遗留收口 | ZCode | codeql-runner 改造为 worker-v1 领任务（引擎分离 P3）后收敛单一路径 | M1/P3 |
 
 ## 5. 边界说明（不属于本台账）
 

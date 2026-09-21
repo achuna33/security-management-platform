@@ -21,7 +21,9 @@ public class CodeQlRunnerSelector implements CodeQlRunner {
 
     @Value("${codeql.runner.mode:docker}")
     private String runnerMode;
-    @Value("${codeql.runner.autoFallback.enabled:true}")
+    @Value("${codeql.cli.path:}")
+    private String codeqlCliPath;
+    @Value("${codeql.runner.autoFallback.enabled:false}")
     private boolean autoFallbackEnabled;
     @Value("${codeql.runner.autoFallback.from:docker}")
     private String autoFallbackFrom;
@@ -42,6 +44,8 @@ public class CodeQlRunnerSelector implements CodeQlRunner {
 
     @PostConstruct
     public void logRunnerModeAtStartup() {
+        this.runnerMode = CodeQlRunnerConfig.validateMode(runnerMode);
+        CodeQlRunnerConfig.validateLocalCli(this.runnerMode, codeqlCliPath);
         log.info("CodeQL runner mode configured: {}, autoFallbackEnabled={}, from={}, to={}",
                 runnerMode, autoFallbackEnabled, autoFallbackFrom, autoFallbackTo);
     }
