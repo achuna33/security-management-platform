@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import com.codeaudit.code_audit_backend.audit.inspect.CallGraphByFileQueries;
 import com.codeaudit.code_audit_backend.scan.ScanTaskProgressBridge;
 import com.codeaudit.code_audit_backend.service.Neo4jGraphHealthService;
 import com.codeaudit.code_audit_backend.service.Neo4jService;
@@ -265,7 +266,7 @@ public class Neo4jController {
             parameters.put("file", normalizedFile);
             parameters.put("language", resolvedLanguage);
             List<java.util.Map<String, Object>> results =
-                    neo4jService.executeQuery(FILE_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+                    neo4jService.executeQuery(CallGraphByFileQueries.FILE_CALL_GRAPH_BY_FILE, parameters);
 
             String matchedFile = normalizedFile;
             boolean fallbackUsed = false;
@@ -275,7 +276,7 @@ public class Neo4jController {
                     log.warn("[call-graph/by-file] exact 未命中，basename fallback: projectId={} 入参={} 命中={}",
                             projectId, normalizedFile, uniqueFile);
                     parameters.put("file", uniqueFile);
-                    results = neo4jService.executeQuery(FILE_CALL_GRAPH_BY_FILE_CYPHER, parameters);
+                    results = neo4jService.executeQuery(CallGraphByFileQueries.FILE_CALL_GRAPH_BY_FILE, parameters);
                     matchedFile = uniqueFile;
                     fallbackUsed = true;
                 }
@@ -310,7 +311,7 @@ public class Neo4jController {
             parameters.put("projectId", projectId);
             parameters.put("className", className);
             List<java.util.Map<String, Object>> results =
-                    neo4jService.executeQuery(JAVA_CALL_GRAPH_BY_CLASS_CYPHER, parameters);
+                    neo4jService.executeQuery(CallGraphByFileQueries.JAVA_CALL_GRAPH_BY_CLASS, parameters);
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "ok");
@@ -330,54 +331,13 @@ public class Neo4jController {
         }
     }
 
-    /**
-     * 按文件一跳邻域（go / php 共用，语言参数化）：调用方与被调方双向；三重 pending 过滤
-     * 防止扫描进行中/半途回滚时查出未晋升脏节点（范式同 MethodRepository.findCallRelationsByClassName）。
-     */
-    private static final String FILE_CALL_GRAPH_BY_FILE_CYPHER =
-            "MATCH (m:Method)-[r:CALLS]-(other:Method) "
-            + "WHERE m.projectId = $projectId AND other.projectId = $projectId "
-            + "AND m.language = $language AND m.file = $file "
-            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
-            + "AND coalesce(other.pendingGraphBuildNew, false) = false "
-            + "AND coalesce(r.pendingGraphBuildNew, false) = false "
-            + "RETURN m, r, other LIMIT 500";
-
-    /**
-     * Java 一跳邻域：className 精确匹配（与原前端行为一致，不前缀展开内部类）；
-     * 旧图节点无 language 属性，coalesce 兜底为 java。
-     */
-    private static final String JAVA_CALL_GRAPH_BY_CLASS_CYPHER =
-            "MATCH (m:Method)-[r:CALLS]-(other:Method) "
-            + "WHERE m.projectId = $projectId AND other.projectId = $projectId "
-            + "AND coalesce(m.language, 'java') = 'java' "
-            + "AND m.className = $className "
-            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
-            + "AND coalesce(other.pendingGraphBuildNew, false) = false "
-            + "AND coalesce(r.pendingGraphBuildNew, false) = false "
-            + "RETURN m, r, other LIMIT 500";
-
-    /** basename 唯一性探测（go / php 共用，语言参数化）：仅当恰好一个文件命中时才允许 fallback（LIMIT 2 即可判定歧义）。 */
-    private static final String FILE_UNIQUE_FILE_BY_BASENAME_CYPHER =
-            "MATCH (m:Method) "
-            + "WHERE m.projectId = $projectId AND m.language = $language "
-            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
-            + "AND m.file ENDS WITH '/' + $basename "
-            + "RETURN DISTINCT m.file AS file LIMIT 2";
-
-    private static final String GRAPH_METHOD_COUNT_CYPHER =
-            "MATCH (m:Method) "
-            + "WHERE m.projectId = $projectId AND m.language = $language "
-            + "AND coalesce(m.pendingGraphBuildNew, false) = false "
-            + "RETURN count(m) AS count";
-
     private boolean hasNonPendingGoMethods(Long projectId, String language) {
         try {
             java.util.Map<String, Object> parameters = new HashMap<>();
             parameters.put("projectId", projectId);
             parameters.put("language", language);
             List<java.util.Map<String, Object>> rows =
-                    neo4jService.executeQuery(GRAPH_METHOD_COUNT_CYPHER, parameters);
+                    neo4jService.executeQuery(CallGraphByFileQueries.GRAPH_METHOD_COUNT, parameters);
             if (rows.isEmpty()) {
                 return false;
             }
@@ -389,22 +349,8 @@ public class Neo4jController {
         }
     }
 
-    /**
-     * 归档 entry → JVM 类全名。与前端原 {@code entryNameToJvmClassName} 语义保持一致
-     * （BOOT-INF/classes 剥离、扩展名剥离、/ → .），保证迁移后查询键零漂移。
-     */
     static String entryNameToJvmClassName(String entryName) {
-        String className = entryName;
-        if (className.startsWith("BOOT-INF/classes/")) {
-            className = className.substring("BOOT-INF/classes/".length());
-        }
-        String lower = className.toLowerCase();
-        if (lower.endsWith(".class")) {
-            className = className.substring(0, className.length() - ".class".length());
-        } else if (lower.endsWith(".java")) {
-            className = className.substring(0, className.length() - ".java".length());
-        }
-        return className.replace('/', '.');
+        return CallGraphByFileQueries.entryNameToJvmClassName(entryName);
     }
 
     private String findUniqueFileByBasename(Long projectId, String language, String basename) {
@@ -416,7 +362,7 @@ public class Neo4jController {
         parameters.put("language", language);
         parameters.put("basename", basename);
         List<java.util.Map<String, Object>> rows =
-                neo4jService.executeQuery(FILE_UNIQUE_FILE_BY_BASENAME_CYPHER, parameters);
+                neo4jService.executeQuery(CallGraphByFileQueries.FILE_UNIQUE_FILE_BY_BASENAME, parameters);
         if (rows.size() != 1) {
             return null;
         }
@@ -424,45 +370,16 @@ public class Neo4jController {
         return file != null ? String.valueOf(file) : null;
     }
 
-    /** 归档路径归一：反斜杠转正斜杠、去前导 ./ 与前导 /（与 Worker 落库侧 normalizeZipEntryName 语义对齐）。 */
     static String normalizeEntryPath(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String normalized = raw.trim().replace('\\', '/');
-        while (normalized.startsWith("./")) {
-            normalized = normalized.substring(2);
-        }
-        while (normalized.startsWith("/")) {
-            normalized = normalized.substring(1);
-        }
-        return normalized;
+        return CallGraphByFileQueries.normalizeEntryPath(raw);
     }
 
     static String basenameOf(String path) {
-        if (path == null) {
-            return null;
-        }
-        int index = path.lastIndexOf('/');
-        return index >= 0 ? path.substring(index + 1) : path;
+        return CallGraphByFileQueries.basenameOf(path);
     }
 
-    /** language 显式参数优先；缺省按扩展名推断（.go→go，.java/.class→java，.php→php）。 */
     static String resolveCallGraphLanguage(String explicit, String entryName) {
-        if (explicit != null && !explicit.trim().isEmpty()) {
-            return explicit.trim().toLowerCase();
-        }
-        String lower = entryName.toLowerCase();
-        if (lower.endsWith(".go")) {
-            return "go";
-        }
-        if (lower.endsWith(".java") || lower.endsWith(".class")) {
-            return "java";
-        }
-        if (lower.endsWith(".php")) {
-            return "php";
-        }
-        return "unknown";
+        return CallGraphByFileQueries.resolveCallGraphLanguage(explicit, entryName);
     }
 
     /**

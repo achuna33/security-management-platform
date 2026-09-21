@@ -158,6 +158,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-043 [x] O-02 Inspect 与 Neo4jController 共用 by-file Cypher
+- 完成内容：`CallGraphByFileQueries` 单一 Cypher/路径口径；`Neo4jController` 委托。Inspect 服务仍待 TODO-030 一并入库。
+- 验证：JDK8 `CallGraphByFileQueriesTest`、`EngineInspectServiceTest`、`Neo4jControllerCallGraphByFileTest`。
+
 ### TODO-041 [x] O-01 语言 worker HTTP 出厂关闭与 overlay 回滚
 - 完成内容：scan-orch-app 补齐 java-deep/go-deep 出厂键；`worker-http-factory-defaults.md`；HTTP 出厂 false 单测；node/csharp overlay 头注开/关/回滚。
 - 验证：JDK8 `WorkerHttpFactoryDefaultsTest` + `PhpWorkerSettingsParityTest`。
@@ -253,7 +257,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-21 | 待提交 | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
+| 2026-09-21 | 待提交 | TODO-043 | O-02 by-file Cypher 收口到 CallGraphByFileQueries | CallGraphByFileQueriesTest + Neo4jControllerCallGraphByFileTest | — |
+| 2026-09-21 | 707ac4d | TODO-041 | O-01 HTTP 出厂关 + overlay 回滚文档 | WorkerHttpFactoryDefaultsTest | — |
 | 2026-09-21 | 18a1592 | TODO-040 | Go AST_HEURISTIC 与 detector 降级可见 | GoDeepStaticAnalysisEngineTest | — |
 | 2026-09-20 | f1ef936 | TODO-033 | 扫描引擎置信度标准统一：契约 + C#/Java Deep/PHP/Node 赋分 + 文档 + AI 闸门 | PHP 校准 30、Facts 65、Node pipeline、C# 6、JDK8 TaintConfidencePolicy + HitDefectAuditOrchestratorCandidate | — |
 | 2026-09-20 | fa9a139 | TODO-031 | S2：假 PROVEN 封顶、鉴定入口不污兄弟 String、JPA/Security 包 1.3.0、字段别名 CANDIDATE、TaintQueryResumeCursor | JDK8 scan-orch Surefire 46 通过 | — |
