@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# pre-push：校验推送的分支名符合命名规范（CONTRIBUTING.md「分支命名」）
+z40=0000000000000000000000000000000000000000
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$z40" ] && continue  # 删除远程分支，不校验
+  case "$remote_ref" in
+    refs/tags/*) continue ;;             # 推 tag 不校验
+    refs/heads/*) branch=${remote_ref#refs/heads/} ;;
+    *) continue ;;
+  esac
+
+  [ "$branch" = "main" ] && continue
+
+  case "$branch" in
+    feature/*)
+      echo "✗ 拒绝推送：'$branch' 使用了已废弃的 feature/ 前缀" >&2
+      echo "  规范为 <type>/todo-<编号>-<slug>，如 feat/todo-055-task-list-oom（见 CONTRIBUTING.md）" >&2
+      exit 1 ;;
+  esac
+
+  if printf '%s' "$branch" | grep -qE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore)/[a-z0-9][a-z0-9-]*$'; then
+    printf '%s' "$branch" | grep -qE '/todo-[0-9]+' \
+      || echo "⚠ 分支 '$branch' 缺少 TODO 编号段，规范为 <type>/todo-<编号>-<slug>（见 CONTRIBUTING.md）" >&2
+    continue
+  fi
+
+  printf '%s' "$branch" | grep -qE '^try/[a-z0-9][a-z0-9-]*$' && continue
+
+  echo "✗ 拒绝推送：分支名 '$branch' 不符合规范" >&2
+  echo "  允许：main | <type>/todo-<编号>-<slug> | try/<slug>" >&2
+  echo "  type ∈ feat|fix|docs|style|refactor|perf|test|build|ci|chore" >&2
+  echo "  禁止：工具/人名前缀（codex/ 等）、大写、中文、空格、下划线、点号" >&2
+  exit 1
+done
+
+exit 0

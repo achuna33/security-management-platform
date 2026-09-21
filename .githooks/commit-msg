@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# commit-msg：校验提交信息符合仓库规范（CONTRIBUTING.md「本地强制约束」）
+msg_file="$1"
+header=$(sed -e '/^#/d' "$msg_file" | grep -v '^[[:space:]]*$' | head -1)
+
+fail() {
+  echo "✗ 提交被拒绝：$1" >&2
+  echo "  规范见 CONTRIBUTING.md「本地强制约束」，模板见 .gitmessage（git config commit.template）" >&2
+  exit 1
+}
+warn() { echo "⚠ $1" >&2; }
+
+[ -n "$header" ] || fail "提交信息为空"
+
+# git 自动生成的合并 / 还原 / fixup 消息直接放行
+if printf '%s' "$header" | grep -qE '^(Merge |Revert "|fixup!|squash!)'; then
+  exit 0
+fi
+
+types='(feat|fix|docs|style|refactor|perf|test|build|ci|chore|merge|revert|release)'
+scope='(\([a-z0-9/_.-]+\))?'
+if ! printf '%s' "$header" | grep -qE "^${types}${scope}!?: .+"; then
+  fail "表头不符合 Conventional Commits：${header:0:60}
+  需要：<type>[(<scope>)]: <描述>，type ∈ feat|fix|docs|style|refactor|perf|test|build|ci|chore|merge|revert|release
+  例：feat: 增加漏洞导出接口（TODO-012）
+      fix(ux): 修复任务列表密度（TODO-013）"
+fi
+
+# 冒号后的描述不能是纯空白
+subject=$(printf '%s' "$header" | sed -E "s/^${types}${scope}!?: //")
+[ -n "$(printf '%s' "$subject" | tr -d '[:space:]')" ] || fail "冒号后的描述为空"
+
+# 台账编号提醒（功能性提交建议关联任务编号，merge/chore 豁免）
+if printf '%s' "$header" | grep -qE '^(feat|fix|docs|refactor|test)'; then
+  printf '%s' "$header" | grep -qE 'TODO-[0-9]+' \
+    || warn "表头未关联 TODO 编号：建议带（TODO-0xx）并在同次提交回写 TODO.md 台账"
+fi
+
+exit 0

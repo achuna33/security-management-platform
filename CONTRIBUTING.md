@@ -14,3 +14,36 @@
 只合代码、不回写台账，视为该任务未完成。
 
 认领、分支、提交说明等其余约定见 `TODO.md`「使用规则」。
+
+## 分支命名
+
+1. **唯一主干**：`main`。一切变更走 PR，PR base 一律 `main`；不直接 push、不 force-push（分支保护受套餐限制期间以纪律约束）。
+2. **任务分支**：`<type>/<todo 编号>-<英文短横线 slug>`，type 与提交信息前缀一致（feat/fix/docs/chore/test/refactor），例如 `feat/todo-054-java-inspect-worker`、`fix/todo-055-task-list-oom`。slug 全小写英文、短横线分隔、不超过 5 个词，不用中文、下划线或空格。
+3. **临时实验分支**：`try/<slug>`，不进台账、不入主干，用完即删。
+4. **禁止**：工具/人名前缀分支（如 `codex/`、人名拼音）；备份或快照类分支（改用 `archive/<名称>-<日期>` tag）；里程碑/集成长命分支（里程碑用 tag 或 release 标记）；直接在 `main` 上开发。
+5. **合并与删除**：默认 squash merge（仓库已设 squash-only），合并后远端自动删分支（`delete_branch_on_merge` 已开启）；本地定期 `git fetch --prune`。
+6. **生命周期**：任务分支存活以天计；超过一周未合的分支在台账标 `[!]` 并写明阻塞原因。
+
+整改背景与执行记录见 `docs/分支命名整改方案-2026-09-21.md`（TODO-053）。
+
+## 本地强制约束（hooks）
+
+规范不只是文档，仓库内置 `.githooks/` 在本地强制执行：
+
+| Hook | 校验内容 |
+| ---- | -------- |
+| `commit-msg` | 提交表头必须符合 Conventional Commits（`<type>[(<scope>)]: <描述>`，type 小写、冒号后有空格）；git 自动生成的 Merge/Revert/fixup 消息豁免；功能性提交缺 `TODO-0xx` 编号时提醒 |
+| `pre-push` | 推送分支名必须为 `main`、`<type>/todo-<编号>-<slug>` 或 `try/<slug>`；`feature/` 前缀与小写英文短横线之外的形式（codex/ 前缀、人名、中文、下划线等）直接拒绝 |
+| `pre-commit` | 拦截新增的敏感文件（`.env`、`*.pem`、`*.key`、`id_rsa*`、`*.p12`、`secrets.*` 等）与提醒超 20MB 新增文件 |
+
+启用（每个克隆执行一次）：
+
+```bash
+scripts/setup-git-hooks.sh            # 启用（设置 core.hooksPath 与 commit.template）
+scripts/setup-git-hooks.sh --uninstall  # 停用
+```
+
+- `git commit` 编辑器会自动载入 `.gitmessage` 模板（类型、示例、台账回写提醒）。
+- 应急跳过：`git commit --no-verify` / `git push --no-verify`（仅限紧急情况，事后补台账）。
+- PR 规范由 `.github/PULL_REQUEST_TEMPLATE.md` 引导（标题格式、台账回写自查）。
+- 服务端强制（PR 标题校验、分支保护）受当前 GitHub 免费版私有仓库限制未开启；本地 hooks 是当前主要执行层。

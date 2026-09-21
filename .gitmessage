@@ -1,0 +1,17 @@
+# <type>[(<scope>)]: <一句话描述>（TODO-0xx）
+#
+# type：feat|fix|docs|style|refactor|perf|test|build|ci|chore|merge|revert|release
+# scope（可选）：模块名，小写短横线，如 ux / sast-rules / security-agent
+#
+# 仓库约定（CONTRIBUTING.md）：
+#   1. 表头关联任务编号（TODO-0xx）；merge/chore 可豁免
+#   2. 正文写动机与验证命令（测试类名、命令及结果）
+#   3. 同次提交回写 TODO.md：状态、完成内容、验证结果，「提交记录」追加一行
+#   4. 未做完的写入台账「残留」或另立新编号
+#
+# 示例：
+#   feat: 增加漏洞导出接口（TODO-012）
+#   fix(ux): 修复任务列表密度（TODO-013）
+#   docs: 更新部署说明（TODO-015）
+#
+# 以 # 开头的行不会进入提交信息
