@@ -23,17 +23,11 @@ public class DashboardServiceImpl implements DashboardService {
     public DashboardStatsDTO getDashboardStats() {
         DashboardStatsDTO stats = new DashboardStatsDTO();
         
-        // 项目统计
         stats.setTotalProjects(projectRepository.count());
-        stats.setActiveProjects(projectRepository.findAll().stream()
-                .filter(project -> project.getStatus() == Project.ProjectStatus.active)
-                .count());
-        
-        // 审计任务统计
+        stats.setActiveProjects(projectRepository.countByStatus(Project.ProjectStatus.active));
+
         stats.setTotalAuditTasks(auditTaskRepository.count());
-        stats.setCompletedTasks(auditTaskRepository.findAll().stream()
-                .filter(task -> task.getStatus() == AuditTask.TaskStatus.success)
-                .count());
+        stats.setCompletedTasks(auditTaskRepository.countByStatus(AuditTask.TaskStatus.success));
         
         // 漏洞统计
         stats.setTotalVulnerabilities(vulnerabilityRepository.count());

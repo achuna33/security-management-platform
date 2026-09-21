@@ -11,11 +11,16 @@ import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ScanPipelineResultTest {
@@ -137,5 +142,28 @@ class ScanPipelineResultTest {
         assertTrue(result.getResultSummaryJson().contains("\"completeness\":\"PARTIAL\""));
         assertTrue(result.getResultSummaryJson().contains("CALL_GRAPH_INCOMPLETE"));
         assertTrue(result.getResultSummaryJson().contains("\"persistedFindingCount\":2"));
+    }
+
+    @Test
+    void fromCombined_omitsEngineResultAndKeepsBoundedJson() throws Exception {
+        Map<Long, List<Map<String, Object>>> huge = new HashMap<Long, List<Map<String, Object>>>();
+        List<Map<String, Object>> findings = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < 4000; i++) {
+            Map<String, Object> finding = new LinkedHashMap<String, Object>();
+            finding.put("id", i);
+            finding.put("message", "finding-payload-" + i);
+            findings.add(finding);
+        }
+        huge.put(7L, findings);
+
+        ScanPipelineResult result = ScanPipelineResult.fromCombined(huge, null);
+        String json = result.getResultSummaryJson();
+
+        assertFalse(json.contains("engineResult"));
+        assertFalse(json.contains("finding-payload-"));
+        assertTrue(json.length() < 8_192);
+        assertEquals(4000, result.getTotalVulnerabilities());
+        assertEquals(1, result.getRuleGroupCount());
+        assertTrue(json.contains("\"totalVulnerabilities\":4000"));
     }
 }

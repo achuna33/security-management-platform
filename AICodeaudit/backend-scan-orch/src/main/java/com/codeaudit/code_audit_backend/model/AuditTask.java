@@ -41,7 +41,11 @@ public class AuditTask {
     private ScanType scanType; // 扫描类型
 
     @Column(name = "result_summary", columnDefinition = "JSON")
-    private String resultSummary; // 结果摘要，使用JSON格式存储
+    private String resultSummary; // 结果摘要，使用JSON格式存储（有界元数据，不含 engineResult）
+
+    /** 列表卡片用的有界摘要，禁止写入全量发现。 */
+    @Column(name = "result_summary_card", columnDefinition = "JSON")
+    private String resultSummaryCard;
 
     @Column(name = "file_path")
     private String filePath; // 上传的文件路径（如jar包路径）

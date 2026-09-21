@@ -10,6 +10,7 @@ import com.codeaudit.code_audit_backend.repository.AuditTaskListProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.AuditTaskStageEventRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
+import com.codeaudit.code_audit_backend.scan.ResultSummaryJson;
 import com.codeaudit.code_audit_backend.scan.ScanPipelineService;
 import com.codeaudit.code_audit_backend.scan.StageOrdinals;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
@@ -186,7 +187,15 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setEndTime(LocalDateTime.now());
         task.setProgressPercent(100);
         task.setProgressStage("COMPLETED");
-        task.setResultSummary(resultSummary);
+        String sanitized = ResultSummaryJson.sanitizeForStorage(resultSummary);
+        if (resultSummary != null && sanitized != null && sanitized.length() != resultSummary.length()) {
+            log.warn("result_summary sanitized taskId={} beforeChars={} afterChars={}",
+                    id, resultSummary.length(), sanitized.length());
+        } else if (sanitized != null) {
+            log.info("result_summary stored taskId={} chars={}", id, sanitized.length());
+        }
+        task.setResultSummary(sanitized);
+        task.setResultSummaryCard(ResultSummaryJson.toCardJson(sanitized));
         task.setErrorMessage(null);
         task.setErrorCode(null);
         AuditTask updatedTask = auditTaskRepository.save(task);
@@ -312,7 +321,50 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         metrics.put("cancelledCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.cancelled));
         metrics.put("timeoutCount", auditTaskRepository.countByStatus(AuditTask.TaskStatus.timeout));
         metrics.put("totalCount", auditTaskRepository.count());
+        putHeapMetrics(metrics);
+        putResultSummarySizeMetrics(metrics);
         return metrics;
+    }
+
+    private void putHeapMetrics(Map<String, Object> metrics) {
+        java.lang.management.MemoryUsage heap =
+                java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        long used = heap.getUsed();
+        long max = heap.getMax();
+        metrics.put("heapUsedBytes", used);
+        metrics.put("heapMaxBytes", max);
+        double ratio = max > 0 ? (double) used / (double) max : 0d;
+        metrics.put("heapUsedRatio", ratio);
+        if (ratio >= 0.85d) {
+            log.warn("heap pressure usedBytes={} maxBytes={} ratio={}", used, max, ratio);
+        }
+    }
+
+    private void putResultSummarySizeMetrics(Map<String, Object> metrics) {
+        try {
+            java.util.List<Object[]> rows = auditTaskRepository.fetchResultSummarySizeStats();
+            if (rows == null || rows.isEmpty() || rows.get(0) == null) {
+                return;
+            }
+            Object[] row = rows.get(0);
+            long summaryChars = toLong(row.length > 1 ? row[1] : null);
+            long maxSummaryChars = toLong(row.length > 2 ? row[2] : null);
+            metrics.put("resultSummaryChars", summaryChars);
+            metrics.put("resultSummaryMaxChars", maxSummaryChars);
+            if (maxSummaryChars > ResultSummaryJson.MAX_STORAGE_CHARS) {
+                log.warn("result_summary oversized maxChars={} bound={}",
+                        maxSummaryChars, ResultSummaryJson.MAX_STORAGE_CHARS);
+            }
+        } catch (Exception ex) {
+            log.debug("result_summary size stats unavailable: {}", ex.getMessage());
+        }
+    }
+
+    private static long toLong(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        return 0L;
     }
 
     @Transactional
@@ -476,6 +528,9 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setSkipCallGraph(row.getSkipCallGraph());
         dto.setTriggerSource(row.getTriggerSource());
         dto.setScopeFingerprint(row.getScopeFingerprint());
+        if (row.getResultSummaryCard() != null && !row.getResultSummaryCard().isEmpty()) {
+            dto.setResultSummary(ResultSummaryJson.toBoundedMap(objectMapper, row.getResultSummaryCard()));
+        }
         return dto;
     }
 
@@ -514,13 +569,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setScopeFingerprint(task.getScopeFingerprint());
         
         if (task.getResultSummary() != null) {
-            try {
-                dto.setResultSummary(objectMapper.readValue(task.getResultSummary(), Map.class));
-            } catch (JsonProcessingException e) {
-                Map<String, Object> errorMap = new HashMap<>();
-                errorMap.put("error", "Invalid result summary");
-                dto.setResultSummary(errorMap);
-            }
+            dto.setResultSummary(ResultSummaryJson.toBoundedMap(objectMapper, task.getResultSummary()));
         }
         
         return dto;

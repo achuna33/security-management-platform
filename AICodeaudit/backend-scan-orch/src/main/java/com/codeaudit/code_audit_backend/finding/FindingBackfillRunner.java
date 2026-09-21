@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.finding;
 
 import com.codeaudit.code_audit_backend.model.AuditTask;
+import com.codeaudit.code_audit_backend.repository.AuditTaskIdProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,19 +28,19 @@ public class FindingBackfillRunner implements ApplicationRunner {
             return;
         }
         log.info("Starting project findings backfill...");
-        List<AuditTask> tasks = auditTaskRepository.findByStatusIn(
+        List<AuditTaskIdProjection> tasks = auditTaskRepository.findIdsByStatusIn(
                 java.util.Collections.singletonList(AuditTask.TaskStatus.success));
         int count = 0;
-        for (AuditTask task : tasks) {
-            if (task.getProject() == null) {
+        for (AuditTaskIdProjection task : tasks) {
+            if (task.getProjectId() == null) {
                 continue;
             }
             try {
-                findingBackfillService.backfillProject(task.getProject().getId(), task.getId());
+                findingBackfillService.backfillProject(task.getProjectId(), task.getId());
                 count++;
             } catch (Exception ex) {
                 log.warn("Backfill failed projectId={} taskId={}: {}",
-                        task.getProject().getId(), task.getId(), ex.getMessage());
+                        task.getProjectId(), task.getId(), ex.getMessage());
             }
         }
         log.info("Project findings backfill completed for {} tasks", count);

@@ -3,9 +3,9 @@ package com.codeaudit.code_audit_backend.service;
 import com.codeaudit.code_audit_backend.dto.SystemOverviewDto;
 import com.codeaudit.code_audit_backend.entity.System;
 import com.codeaudit.code_audit_backend.finding.FindingStatus;
-import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
+import com.codeaudit.code_audit_backend.repository.AuditTaskMetaProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
@@ -90,13 +90,12 @@ public class SystemOverviewService {
         Map<Long, Project> projectById = projects.stream()
                 .collect(Collectors.toMap(Project::getId, p -> p, (a, b) -> a));
 
-        List<AuditTask> allTasks = new ArrayList<>();
-        for (Long projectId : projectIds) {
-            allTasks.addAll(auditTaskRepository.findByProjectId(projectId));
-        }
+        List<AuditTaskMetaProjection> allTasks = projectIds.isEmpty()
+                ? new ArrayList<AuditTaskMetaProjection>()
+                : new ArrayList<AuditTaskMetaProjection>(auditTaskRepository.findMetaByProjectIdIn(projectIds));
         allTasks.sort(Comparator
-                .comparing(AuditTask::getEndTime, Comparator.nullsLast(Comparator.reverseOrder()))
-                .thenComparing(AuditTask::getId, Comparator.nullsLast(Comparator.reverseOrder())));
+                .comparing(AuditTaskMetaProjection::getEndTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(AuditTaskMetaProjection::getId, Comparator.nullsLast(Comparator.reverseOrder())));
 
         return SystemOverviewDto.builder()
                 .system(toSystemInfo(system))
@@ -131,7 +130,7 @@ public class SystemOverviewService {
     private SystemOverviewDto.Kpi buildKpi(
             List<ProjectFinding> findings,
             List<Project> projects,
-            List<AuditTask> tasks) {
+            List<AuditTaskMetaProjection> tasks) {
         int open = 0;
         int confirmed = 0;
         int fixed = 0;
@@ -326,16 +325,16 @@ public class SystemOverviewService {
     private List<SystemOverviewDto.ProjectVersionSummary> buildProjectSummaries(
             List<Project> projects,
             List<ProjectFinding> findings,
-            List<AuditTask> tasks) {
+            List<AuditTaskMetaProjection> tasks) {
         Map<Long, List<ProjectFinding>> byProject = findings.stream()
                 .filter(f -> f.getProject() != null && f.getProject().getId() != null)
                 .collect(Collectors.groupingBy(f -> f.getProject().getId()));
-        Map<Long, AuditTask> lastTaskByProject = new HashMap<>();
-        for (AuditTask task : tasks) {
-            if (task.getProject() == null || task.getProject().getId() == null) {
+        Map<Long, AuditTaskMetaProjection> lastTaskByProject = new HashMap<>();
+        for (AuditTaskMetaProjection task : tasks) {
+            if (task.getProjectId() == null) {
                 continue;
             }
-            Long pid = task.getProject().getId();
+            Long pid = task.getProjectId();
             if (!lastTaskByProject.containsKey(pid)) {
                 lastTaskByProject.put(pid, task);
             }
@@ -358,7 +357,7 @@ public class SystemOverviewService {
                     high++;
                 }
             }
-            AuditTask last = lastTaskByProject.get(p.getId());
+            AuditTaskMetaProjection last = lastTaskByProject.get(p.getId());
             result.add(SystemOverviewDto.ProjectVersionSummary.builder()
                     .projectId(p.getId())
                     .name(p.getName())
@@ -382,23 +381,18 @@ public class SystemOverviewService {
     }
 
     private List<SystemOverviewDto.RecentScan> buildRecentScans(
-            List<AuditTask> tasks,
+            List<AuditTaskMetaProjection> tasks,
             Map<Long, Project> projectById,
             int limit) {
         List<SystemOverviewDto.RecentScan> result = new ArrayList<>();
-        for (AuditTask task : tasks) {
+        for (AuditTaskMetaProjection task : tasks) {
             if (result.size() >= limit) {
                 break;
             }
-            Project p = task.getProject();
-            if (p == null && task.getProject() != null) {
-                p = projectById.get(task.getProject().getId());
-            } else if (p != null && p.getId() != null) {
-                p = projectById.getOrDefault(p.getId(), p);
-            }
+            Project p = task.getProjectId() == null ? null : projectById.get(task.getProjectId());
             result.add(SystemOverviewDto.RecentScan.builder()
                     .taskId(task.getId())
-                    .projectId(p != null ? p.getId() : null)
+                    .projectId(p != null ? p.getId() : task.getProjectId())
                     .projectName(p != null ? p.getName() : null)
                     .projectVersion(p != null ? p.getVersion() : null)
                     .taskName(task.getName())

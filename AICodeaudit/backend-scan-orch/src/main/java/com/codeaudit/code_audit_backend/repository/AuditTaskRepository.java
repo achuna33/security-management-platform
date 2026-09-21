@@ -23,8 +23,14 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
             + "t.maxRetries as maxRetries, t.timeoutSeconds as timeoutSeconds, t.cancelRequested as cancelRequested, "
             + "t.errorMessage as errorMessage, t.errorCode as errorCode, t.fileUuid as fileUuid, "
             + "t.artifactSha256 as artifactSha256, t.artifactSize as artifactSize, t.overwriteScan as overwriteScan, "
-            + "t.skipCallGraph as skipCallGraph, t.triggerSource as triggerSource, t.scopeFingerprint as scopeFingerprint "
+            + "t.skipCallGraph as skipCallGraph, t.triggerSource as triggerSource, t.scopeFingerprint as scopeFingerprint, "
+            + "t.resultSummaryCard as resultSummaryCard "
             + "from AuditTask t";
+
+    String META_SELECT = "select t.id as id, t.project.id as projectId, t.status as status, "
+            + "t.startTime as startTime, t.endTime as endTime, t.errorMessage as errorMessage, "
+            + "t.progressPercent as progressPercent, t.name as name, t.scanType as scanType, "
+            + "t.engine as engine, t.revision as revision from AuditTask t";
 
     @Query(LIST_SELECT)
     List<AuditTaskListProjection> findAllListRows();
@@ -35,6 +41,35 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     @Query(LIST_SELECT + " where t.project.id = :projectId and t.revision = :revision order by t.id desc")
     List<AuditTaskListProjection> findListRowsByProjectIdAndRevision(
             @Param("projectId") Long projectId, @Param("revision") String revision);
+
+    @Query(META_SELECT + " where t.project.id = :projectId")
+    List<AuditTaskMetaProjection> findMetaByProjectId(@Param("projectId") Long projectId);
+
+    @Query(META_SELECT + " where t.project.id in :projectIds")
+    List<AuditTaskMetaProjection> findMetaByProjectIdIn(@Param("projectIds") List<Long> projectIds);
+
+    @Query("select t.id as id, t.project.id as projectId from AuditTask t where t.status in :statuses")
+    List<AuditTaskIdProjection> findIdsByStatusIn(@Param("statuses") List<AuditTask.TaskStatus> statuses);
+
+    @Query("select t.fileUuid as fileUuid, t.filePath as filePath from AuditTask t where t.project.id = :projectId")
+    List<AuditTaskArtifactProjection> findArtifactsByProjectId(@Param("projectId") Long projectId);
+
+    @Query(value = "SELECT id FROM audit_tasks WHERE id > :lastId AND result_summary IS NOT NULL "
+            + "AND JSON_CONTAINS_PATH(result_summary, 'one', '$.engineResult') ORDER BY id ASC",
+            nativeQuery = true)
+    List<Long> findIdsWithEngineResultAfter(@Param("lastId") long lastId, org.springframework.data.domain.Pageable pageable);
+
+    @Query(value = "SELECT id FROM audit_tasks WHERE id > :lastId AND result_summary IS NOT NULL "
+            + "AND result_summary_card IS NULL ORDER BY id ASC",
+            nativeQuery = true)
+    List<Long> findIdsMissingSummaryCardAfter(@Param("lastId") long lastId, org.springframework.data.domain.Pageable pageable);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query(value = "UPDATE audit_tasks SET result_summary = JSON_REMOVE(result_summary, '$.engineResult') "
+            + "WHERE id IN :ids AND JSON_CONTAINS_PATH(result_summary, 'one', '$.engineResult')",
+            nativeQuery = true)
+    int stripEngineResultByIds(@Param("ids") List<Long> ids);
 
     List<AuditTask> findByProjectId(Long projectId);
 
@@ -57,6 +92,18 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     Optional<AuditTask> findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(Long projectId, AuditTask.TaskStatus status);
 
     long countByStatus(AuditTask.TaskStatus status);
+
+    boolean existsByStatusIn(List<AuditTask.TaskStatus> statuses);
+
+    /**
+     * 摘要列大小聚合：只返回标量，禁止把 result_summary 拉进 JVM。
+     * 不要改成 ORDER BY CHAR_LENGTH(result_summary)。
+     */
+    @Query(value = "SELECT COUNT(*) AS rowCount, "
+            + "COALESCE(SUM(CHAR_LENGTH(result_summary)), 0) AS summaryChars, "
+            + "COALESCE(MAX(CHAR_LENGTH(result_summary)), 0) AS maxSummaryChars "
+            + "FROM audit_tasks", nativeQuery = true)
+    List<Object[]> fetchResultSummarySizeStats();
 
     boolean existsByProjectIdAndStatusIn(Long projectId, List<AuditTask.TaskStatus> statuses);
 

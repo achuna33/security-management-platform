@@ -229,6 +229,7 @@ public class SastRuleController {
                         + (finished.getErrorMessage() != null ? finished.getErrorMessage() : finished.getStatus()), details));
             }
 
+            // 摘要不再内嵌全量 engineResult；发现请按 taskId 查缺陷列表。
             Map<Long, List<Map<String, Object>>> result = scanTaskWaitService.extractEngineResult(finished);
             log.info("Auto audit completed via pipeline: projectId={}, taskId={}, engine={}",
                     projectId, finished.getId(), resolvedEngine);

@@ -40,4 +40,5 @@ public interface AuditTaskListProjection {
     Boolean getSkipCallGraph();
     String getTriggerSource();
     String getScopeFingerprint();
+    String getResultSummaryCard();
 }

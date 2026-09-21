@@ -34,6 +34,8 @@ class AuditTaskListQueryTest {
         when(row.getName()).thenReturn("scan");
         when(row.getStatus()).thenReturn(AuditTask.TaskStatus.success);
         when(row.getScanType()).thenReturn(AuditTask.ScanType.STATIC);
+        when(row.getResultSummaryCard()).thenReturn(
+                "{\"ruleGroupCount\":2,\"totalVulnerabilities\":5,\"componentScan\":{\"totalComponents\":3}}");
         when(taskRepository.findAllListRows()).thenReturn(Collections.singletonList(row));
 
         AuditTaskServiceImpl service = new AuditTaskServiceImpl(
@@ -50,6 +52,26 @@ class AuditTaskListQueryTest {
         assertEquals(3L, dtos.get(0).getProjectId());
         assertEquals("demo", dtos.get(0).getProjectName());
         assertEquals("success", dtos.get(0).getStatus());
-        assertNull(dtos.get(0).getResultSummary());
+        assertEquals(2, ((Number) dtos.get(0).getResultSummary().get("ruleGroupCount")).intValue());
+        assertEquals(5, ((Number) dtos.get(0).getResultSummary().get("totalVulnerabilities")).intValue());
+        assertNull(dtos.get(0).getScanOptionsJson());
+    }
+
+    @Test
+    void getAllAuditTasksLeavesResultSummaryNullWhenCardMissing() {
+        AuditTaskRepository taskRepository = mock(AuditTaskRepository.class);
+        AuditTaskListProjection row = mock(AuditTaskListProjection.class);
+        when(row.getId()).thenReturn(1L);
+        when(row.getStatus()).thenReturn(AuditTask.TaskStatus.success);
+        when(taskRepository.findAllListRows()).thenReturn(Collections.singletonList(row));
+
+        AuditTaskServiceImpl service = new AuditTaskServiceImpl(
+                taskRepository,
+                mock(AuditTaskStageEventRepository.class),
+                mock(VulnerabilityRepository.class),
+                null, null, null, null, null);
+
+        assertNull(service.getAllAuditTasks().get(0).getResultSummary());
+        verify(taskRepository, never()).findAll();
     }
 }

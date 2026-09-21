@@ -106,7 +106,7 @@ public class ProjectGraphMutationGuard {
     }
 
     private void assertNoActiveTasks() {
-        if (!auditTaskRepository.findByStatusIn(ACTIVE_STATUSES).isEmpty()) {
+        if (auditTaskRepository.existsByStatusIn(ACTIVE_STATUSES)) {
             throw new IllegalStateException("存在进行中的扫描任务，不能执行 Neo4j 全库清理");
         }
     }

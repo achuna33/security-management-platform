@@ -14,6 +14,8 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
 
     List<Project> findBySystemIdIn(List<Long> systemIds);
 
+    long countByStatus(Project.ProjectStatus status);
+
     Project findBySystemIdAndVersion(Long systemId, String version);
 
     @Query("SELECT p FROM Project p WHERE (:systemId IS NULL OR p.systemId = :systemId) "

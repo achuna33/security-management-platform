@@ -116,9 +116,6 @@ public class ScanPipelineResult {
         }
         summary.put("completeness", completeness.name());
         summary.put("warnings", combinedWarnings);
-        if (result != null) {
-            summary.put("engineResult", result);
-        }
         if (componentScan != null) {
             Map<String, Object> cs = new HashMap<String, Object>();
             cs.put("enabled", true);
@@ -155,7 +152,7 @@ public class ScanPipelineResult {
         if (resultSnapshot != null) {
             summary.put("finalSnapshot", resultSnapshot.toSummaryMap());
         }
-        String json = SUMMARY_JSON.writeValueAsString(summary);
+        String json = ResultSummaryJson.sanitizeForStorage(SUMMARY_JSON.writeValueAsString(summary));
         return new ScanPipelineResult(ruleGroups, totalVulns, json);
     }
 

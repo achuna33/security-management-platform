@@ -2,7 +2,7 @@
 
 > 事故日期：2026-09-21  
 > 环境：本地 Vite `http://localhost:5173` 代理到 Docker 后端 `127.0.0.1:18082`（容器 `aicodeaudit-backend-1`）  
-> 审阅结论：⚠️ 读侧已止血，写侧根因未关闭  
+> 审阅结论：写侧根因与同类全列批量读已专项整改（2026-09-21）  
 > 来源：专家会议室事故复盘（主 `ops` / T6）
 
 ---
@@ -135,24 +135,28 @@ completeAuditTask(taskId, pipelineResult.getResultSummaryJson())
 | `GET http://localhost:5173/api/audit-tasks` | 同上 |
 | 容器 | `healthy`，内存约 582MB / 3GiB |
 
-副作用：任务列表页依赖 `resultSummary` 的附加统计（漏洞数、组件数等）暂时为空；名称/状态/进度不受影响。
+列表卡片统计改走有界列 `result_summary_card`（投影字段），不再把 `result_summary` 拉回列表。
 
 ---
 
-## 7. 未关闭项
+## 7. 专项整改（此类问题）
 
-| # | 事项 | 优先级 | 说明 |
-|---|------|--------|------|
-| 1 | 写入侧停止 `summary.put("engineResult", result)`，并补 JSON 长度/键反向测试 | **P0** | 不修则详情、导出、以后任何全列读仍可能再炸 |
-| 2 | 列表 5xx / heap / 摘要列大小可查询信号 | P1 | 下次不应靠页面 500 才发现 |
-| 3 | 历史超大行是否瘦身，或详情对超大 JSON 降级 | P1 | 单行 13MB 详情仍可能尖峰 |
-| 4 | 卡片统计改标量列或 count 查询，避免把大 JSON 拉回列表 | P2 | 需要 UI 数字时再做 |
+| # | 事项 | 状态 | 说明 |
+|---|------|------|------|
+| 1 | 写入侧停止 `summary.put("engineResult", result)`，JSON 长度/键反向测试 | **已关闭** | `ScanPipelineResult` + `ResultSummaryJson.sanitizeForStorage`；`ScanPipelineResultTest.fromCombined_omitsEngineResultAndKeepsBoundedJson` |
+| 2 | 列表 5xx / heap / 摘要列大小可查询信号 | **已关闭（有界）** | `GET /api/audit-tasks/metrics` 增加 `heapUsedBytes`/`heapUsedRatio`/`resultSummaryChars`/`resultSummaryMaxChars`（聚合 `CHAR_LENGTH`，不拉列、不按长度排序）；超限打 warn。不做 Prometheus 专章。仪表盘改为 `countByStatus`，禁止 `findAll` 任务全列 |
+| 3 | 历史超大行瘦身 + 详情超大 JSON 降级 | **已关闭** | `ResultSummarySlimRunner` 按 id 分批 `JSON_REMOVE($.engineResult)`；详情 `toBoundedMap` 流式剥离后解析；脚本 `docker/mysql/slim-audit-task-result-summary.sql` |
+| 4 | 列表卡片标量，不把大 JSON 拉回列表 | **已关闭** | `result_summary_card` 有界列 + 列表投影；SELECT 仍不含 `result_summary` |
+| 5 | 同类全列批量读 | **已关闭** | 系统概览 / 扫描健康 / 启动 backfill / 项目存储清理改元数据或 id/artifact 投影 |
 
-**不变量（写侧尚未用测试锁住）：**
+**不变量（测试已锁）：**
 
 - `result_summary` 是有界摘要，不含 `engineResult` 全量 map。
-- 列表查询的 SELECT 列表不含 `result_summary`（读侧已锁）。
-- 单条用户读请求不得打满堆。
+- 列表查询的 SELECT 列表不含 `result_summary`（读侧已锁）；卡片走 `result_summary_card`。
+- 单条用户读请求不得把 `engineResult` 展开进堆。
+- 概览/健康/backfill/清理不得 `findByProjectId(In)` / `findByStatusIn(success)` 全列加载。
+- 仪表盘不得 `auditTaskRepository.findAll()`；Neo4j 全库清理用 `existsByStatusIn`。
+- `/api/audit-tasks/metrics` 可查询堆与摘要列大小。
 
 ---
 

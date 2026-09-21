@@ -10,6 +10,11 @@ interface MetricsResponse {
   timeoutCount?: number;
   successCount?: number;
   totalCount?: number;
+  heapUsedBytes?: number;
+  heapMaxBytes?: number;
+  heapUsedRatio?: number;
+  resultSummaryChars?: number;
+  resultSummaryMaxChars?: number;
   runtime?: {
     submittedTotal?: number;
     succeededTotal?: number;
@@ -76,6 +81,24 @@ const batchStatusColor: Record<BatchScanJob['status'], string> = {
 const formatTime = (value?: string) => {
   if (!value) return '—';
   return value.replace('T', ' ').slice(0, 19);
+};
+
+const formatBytes = (bytes?: number) => {
+  if (bytes == null || !Number.isFinite(bytes)) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+};
+
+const formatPercent = (ratio?: number) => {
+  if (ratio == null || !Number.isFinite(ratio)) return '—';
+  return `${Math.round(ratio * 100)}%`;
 };
 
 type Props = { embedded?: boolean };
@@ -163,6 +186,18 @@ const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
       label: '失败 / 超时',
       value: (metrics?.failedCount ?? 0) + (metrics?.timeoutCount ?? 0),
       danger: true,
+    },
+    {
+      key: 'heap',
+      label: '堆使用',
+      value: `${formatBytes(metrics?.heapUsedBytes)} / ${formatPercent(metrics?.heapUsedRatio)}`,
+      danger: (metrics?.heapUsedRatio ?? 0) >= 0.85,
+    },
+    {
+      key: 'summary',
+      label: '摘要列最大',
+      value: formatBytes(metrics?.resultSummaryMaxChars),
+      danger: (metrics?.resultSummaryMaxChars ?? 0) > 256 * 1024,
     },
   ];
 

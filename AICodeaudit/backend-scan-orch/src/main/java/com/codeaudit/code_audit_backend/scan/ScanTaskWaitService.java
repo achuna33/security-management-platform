@@ -40,6 +40,9 @@ public class ScanTaskWaitService {
         throw new IllegalStateException("扫描任务等待超时: taskId=" + taskId);
     }
 
+    /**
+     * 摘要契约不再包含全量 {@code engineResult}。发现以漏洞表为准，此处恒为空或历史残留剥离后的空 map。
+     */
     @SuppressWarnings("unchecked")
     public Map<Long, List<Map<String, Object>>> extractEngineResult(AuditTaskDTO task) {
         if (task.getResultSummary() == null) {

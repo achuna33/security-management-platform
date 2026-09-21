@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.entity.System;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
+import com.codeaudit.code_audit_backend.repository.AuditTaskMetaProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
@@ -23,6 +24,10 @@ import java.util.Collections;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -46,7 +51,7 @@ class SystemScanHealthServiceTest {
         System neverScannedSystem = system(2L, "支付系统", "bob");
         Project overdueProject = project(11L, overdueSystem.getId(), "v1");
         Project neverProject = project(22L, neverScannedSystem.getId(), "v1");
-        AuditTask oldSuccess = task(101L, overdueProject, AuditTask.TaskStatus.success, LocalDateTime.now().minusDays(45));
+        AuditTaskMetaProjection oldSuccess = task(101L, overdueProject, AuditTask.TaskStatus.success, LocalDateTime.now().minusDays(45));
         ProjectFinding highFinding = finding(1001L, overdueProject, "open", "high", "fp-high",
                 LocalDateTime.now().minusDays(50), oldSuccess.getId());
         ProjectFinding criticalFinding = finding(1002L, neverProject, "confirmed", "critical", "fp-critical",
@@ -54,7 +59,7 @@ class SystemScanHealthServiceTest {
 
         when(systemRepository.findAll()).thenReturn(Arrays.asList(overdueSystem, neverScannedSystem));
         when(projectRepository.findBySystemIdIn(anyList())).thenReturn(Arrays.asList(overdueProject, neverProject));
-        when(auditTaskRepository.findByProjectIdIn(anyList())).thenReturn(Collections.singletonList(oldSuccess));
+        when(auditTaskRepository.findMetaByProjectIdIn(anyList())).thenReturn(Collections.singletonList(oldSuccess));
         when(projectFindingRepository.findByProject_IdIn(anyList())).thenReturn(Arrays.asList(highFinding, criticalFinding));
 
         SystemScanHealthDto result = service.query(null, null, null, null,
@@ -68,6 +73,8 @@ class SystemScanHealthServiceTest {
         assertEquals("overdue", result.getItems().get(1).getHealthStatus());
         assertEquals(45, result.getItems().get(1).getDaysSinceLastScan());
         assertTrue(result.getItems().get(1).getNewOpenFindingsInLastScan() > 0);
+        verify(auditTaskRepository, never()).findByProjectIdIn(anyList());
+        verify(auditTaskRepository, never()).findAll();
     }
 
     @Test
@@ -75,11 +82,11 @@ class SystemScanHealthServiceTest {
         System oldSystem = system(1L, "订单系统", "alice");
         System neverScannedSystem = system(2L, "支付系统", "bob");
         Project oldProject = project(11L, oldSystem.getId(), "v1");
-        AuditTask oldSuccess = task(101L, oldProject, AuditTask.TaskStatus.success, LocalDateTime.now().minusDays(31));
+        AuditTaskMetaProjection oldSuccess = task(101L, oldProject, AuditTask.TaskStatus.success, LocalDateTime.now().minusDays(31));
 
         when(systemRepository.findAll()).thenReturn(Arrays.asList(oldSystem, neverScannedSystem));
         when(projectRepository.findBySystemIdIn(anyList())).thenReturn(Collections.singletonList(oldProject));
-        when(auditTaskRepository.findByProjectIdIn(anyList())).thenReturn(Collections.singletonList(oldSuccess));
+        when(auditTaskRepository.findMetaByProjectIdIn(anyList())).thenReturn(Collections.singletonList(oldSuccess));
         when(projectFindingRepository.findByProject_IdIn(anyList())).thenReturn(Collections.emptyList());
 
         SystemScanHealthDto result = service.query(null, null, null, null,
@@ -115,16 +122,16 @@ class SystemScanHealthServiceTest {
         return project;
     }
 
-    private AuditTask task(Long id, Project project, AuditTask.TaskStatus status, LocalDateTime endTime) {
-        AuditTask task = new AuditTask();
-        task.setId(id);
-        task.setProject(project);
-        task.setName("scan-" + id);
-        task.setStatus(status);
-        task.setScanType(AuditTask.ScanType.STATIC);
-        task.setStartTime(endTime.minusMinutes(10));
-        task.setEndTime(endTime);
-        task.setProgressPercent(100);
+    private AuditTaskMetaProjection task(Long id, Project project, AuditTask.TaskStatus status, LocalDateTime endTime) {
+        AuditTaskMetaProjection task = mock(AuditTaskMetaProjection.class);
+        when(task.getId()).thenReturn(id);
+        when(task.getProjectId()).thenReturn(project.getId());
+        when(task.getStatus()).thenReturn(status);
+        lenient().when(task.getStartTime()).thenReturn(endTime.minusMinutes(10));
+        when(task.getEndTime()).thenReturn(endTime);
+        lenient().when(task.getName()).thenReturn("scan-" + id);
+        lenient().when(task.getScanType()).thenReturn(AuditTask.ScanType.STATIC);
+        lenient().when(task.getProgressPercent()).thenReturn(100);
         return task;
     }
 

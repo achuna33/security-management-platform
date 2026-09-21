@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.finding.FindingStatus;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectFinding;
+import com.codeaudit.code_audit_backend.repository.AuditTaskMetaProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectFindingRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
@@ -89,21 +90,21 @@ public class SystemScanHealthService {
                 .filter(id -> id != null)
                 .collect(Collectors.toList());
 
-        List<AuditTask> tasks = projectIds.isEmpty()
+        List<AuditTaskMetaProjection> tasks = projectIds.isEmpty()
                 ? Collections.emptyList()
-                : auditTaskRepository.findByProjectIdIn(projectIds);
+                : auditTaskRepository.findMetaByProjectIdIn(projectIds);
         List<ProjectFinding> findings = projectIds.isEmpty()
                 ? Collections.emptyList()
                 : projectFindingRepository.findByProject_IdIn(projectIds);
 
-        Map<Long, List<AuditTask>> tasksBySystem = groupTasksBySystem(tasks, projectById);
-        Map<Long, AuditTask> lastSuccessByProject = buildLastSuccessByProject(tasks);
+        Map<Long, List<AuditTaskMetaProjection>> tasksBySystem = groupTasksBySystem(tasks, projectById);
+        Map<Long, AuditTaskMetaProjection> lastSuccessByProject = buildLastSuccessByProject(tasks);
         Map<Long, List<ProjectFinding>> findingsBySystem = groupFindingsBySystem(findings);
 
         List<SystemScanHealthDto.Item> rows = new ArrayList<>();
         for (System system : systems) {
             List<Project> systemProjects = projectsBySystem.getOrDefault(system.getId(), Collections.emptyList());
-            List<AuditTask> systemTasks = tasksBySystem.getOrDefault(system.getId(), Collections.emptyList());
+            List<AuditTaskMetaProjection> systemTasks = tasksBySystem.getOrDefault(system.getId(), Collections.emptyList());
             List<ProjectFinding> systemFindings = findingsBySystem.getOrDefault(system.getId(), Collections.emptyList());
             rows.add(buildItem(system, systemProjects, systemTasks, systemFindings, lastSuccessByProject, cycleDays));
         }
@@ -134,14 +135,14 @@ public class SystemScanHealthService {
 
     private SystemScanHealthDto.Item buildItem(System system,
                                                List<Project> projects,
-                                               List<AuditTask> tasks,
+                                               List<AuditTaskMetaProjection> tasks,
                                                List<ProjectFinding> findings,
-                                               Map<Long, AuditTask> lastSuccessByProject,
+                                               Map<Long, AuditTaskMetaProjection> lastSuccessByProject,
                                                int cycleDays) {
-        List<AuditTask> sortedTasks = new ArrayList<>(tasks);
+        List<AuditTaskMetaProjection> sortedTasks = new ArrayList<>(tasks);
         sortedTasks.sort(scanTimeComparator());
-        AuditTask lastTask = sortedTasks.isEmpty() ? null : sortedTasks.get(0);
-        AuditTask lastSuccessfulTask = sortedTasks.stream()
+        AuditTaskMetaProjection lastTask = sortedTasks.isEmpty() ? null : sortedTasks.get(0);
+        AuditTaskMetaProjection lastSuccessfulTask = sortedTasks.stream()
                 .filter(t -> AuditTask.TaskStatus.success.equals(t.getStatus()))
                 .findFirst()
                 .orElse(null);
@@ -255,15 +256,11 @@ public class SystemScanHealthService {
         return true;
     }
 
-    private Map<Long, List<AuditTask>> groupTasksBySystem(List<AuditTask> tasks, Map<Long, Project> projectById) {
-        Map<Long, List<AuditTask>> result = new HashMap<>();
-        for (AuditTask task : tasks) {
-            Project project = task.getProject();
-            if (project == null && task.getProject() != null) {
-                project = projectById.get(task.getProject().getId());
-            } else if (project != null && project.getSystemId() == null) {
-                project = projectById.get(project.getId());
-            }
+    private Map<Long, List<AuditTaskMetaProjection>> groupTasksBySystem(
+            List<AuditTaskMetaProjection> tasks, Map<Long, Project> projectById) {
+        Map<Long, List<AuditTaskMetaProjection>> result = new HashMap<>();
+        for (AuditTaskMetaProjection task : tasks) {
+            Project project = task.getProjectId() == null ? null : projectById.get(task.getProjectId());
             if (project == null || project.getSystemId() == null) {
                 continue;
             }
@@ -283,16 +280,15 @@ public class SystemScanHealthService {
         return result;
     }
 
-    private Map<Long, AuditTask> buildLastSuccessByProject(List<AuditTask> tasks) {
-        Map<Long, AuditTask> result = new HashMap<>();
-        List<AuditTask> sorted = new ArrayList<>(tasks);
+    private Map<Long, AuditTaskMetaProjection> buildLastSuccessByProject(List<AuditTaskMetaProjection> tasks) {
+        Map<Long, AuditTaskMetaProjection> result = new HashMap<>();
+        List<AuditTaskMetaProjection> sorted = new ArrayList<>(tasks);
         sorted.sort(scanTimeComparator());
-        for (AuditTask task : sorted) {
-            if (task.getProject() == null || task.getProject().getId() == null
-                    || !AuditTask.TaskStatus.success.equals(task.getStatus())) {
+        for (AuditTaskMetaProjection task : sorted) {
+            if (task.getProjectId() == null || !AuditTask.TaskStatus.success.equals(task.getStatus())) {
                 continue;
             }
-            result.putIfAbsent(task.getProject().getId(), task);
+            result.putIfAbsent(task.getProjectId(), task);
         }
         return result;
     }
@@ -362,13 +358,14 @@ public class SystemScanHealthService {
         return oldest == null ? 0 : (int) ChronoUnit.DAYS.between(oldest, LocalDate.now());
     }
 
-    private int countNewFindingsInLastScan(List<ProjectFinding> findings, Map<Long, AuditTask> lastSuccessByProject) {
+    private int countNewFindingsInLastScan(
+            List<ProjectFinding> findings, Map<Long, AuditTaskMetaProjection> lastSuccessByProject) {
         int count = 0;
         for (ProjectFinding finding : findings) {
             if (finding.getProject() == null || finding.getProject().getId() == null) {
                 continue;
             }
-            AuditTask lastSuccess = lastSuccessByProject.get(finding.getProject().getId());
+            AuditTaskMetaProjection lastSuccess = lastSuccessByProject.get(finding.getProject().getId());
             if (lastSuccess == null || lastSuccess.getId() == null || finding.getFirstSeenTaskId() == null) {
                 continue;
             }
@@ -517,16 +514,16 @@ public class SystemScanHealthService {
                 .thenComparing(SystemScanHealthDto.Item::getSystemName, Comparator.nullsLast(String::compareTo)));
     }
 
-    private Comparator<AuditTask> scanTimeComparator() {
+    private Comparator<AuditTaskMetaProjection> scanTimeComparator() {
         return Comparator
-                .comparing((AuditTask t) -> {
+                .comparing((AuditTaskMetaProjection t) -> {
                     LocalDateTime time = taskTime(t);
                     return time == null ? LocalDateTime.MIN : time;
                 }, Comparator.reverseOrder())
-                .thenComparing(AuditTask::getId, Comparator.nullsLast(Comparator.reverseOrder()));
+                .thenComparing(AuditTaskMetaProjection::getId, Comparator.nullsLast(Comparator.reverseOrder()));
     }
 
-    private LocalDateTime taskTime(AuditTask task) {
+    private LocalDateTime taskTime(AuditTaskMetaProjection task) {
         if (task == null) {
             return null;
         }
@@ -536,13 +533,13 @@ public class SystemScanHealthService {
         return task.getStartTime();
     }
 
-    private boolean isFailed(AuditTask task) {
+    private boolean isFailed(AuditTaskMetaProjection task) {
         return task != null && (AuditTask.TaskStatus.failed.equals(task.getStatus())
                 || AuditTask.TaskStatus.timeout.equals(task.getStatus())
                 || AuditTask.TaskStatus.cancelled.equals(task.getStatus()));
     }
 
-    private String labelTaskStatus(AuditTask task) {
+    private String labelTaskStatus(AuditTaskMetaProjection task) {
         if (task == null || task.getStatus() == null) {
             return null;
         }

@@ -1,7 +1,7 @@
 package com.codeaudit.code_audit_backend.service;
 
-import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
+import com.codeaudit.code_audit_backend.repository.AuditTaskArtifactProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.code_audit_backend.utils.FileSystemUtils;
@@ -65,8 +65,8 @@ public class UploadStorageCleanupService {
                 filePaths.add(fileInfo.getFilePath());
             }
         });
-        List<AuditTask> tasks = auditTaskRepository.findByProjectId(projectId);
-        for (AuditTask task : tasks) {
+        List<AuditTaskArtifactProjection> tasks = auditTaskRepository.findArtifactsByProjectId(projectId);
+        for (AuditTaskArtifactProjection task : tasks) {
             if (StringUtils.hasText(task.getFileUuid())) {
                 fileUuids.add(task.getFileUuid());
             }

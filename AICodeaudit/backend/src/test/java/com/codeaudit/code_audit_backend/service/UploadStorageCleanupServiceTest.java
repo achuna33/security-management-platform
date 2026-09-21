@@ -1,8 +1,8 @@
 package com.codeaudit.code_audit_backend.service;
 
 import com.codeaudit.code_audit_backend.entity.FileInfo;
-import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
+import com.codeaudit.code_audit_backend.repository.AuditTaskArtifactProjection;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import org.junit.jupiter.api.Test;
@@ -18,6 +18,8 @@ import java.util.Arrays;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -45,12 +47,12 @@ class UploadStorageCleanupServiceTest {
         when(projectConfigRepository.findByProjectId(7L)).thenReturn(config);
         when(fileInfoService.getFileInfoByProjectId(7L)).thenReturn(Optional.<FileInfo>empty());
 
-        AuditTask firstTask = new AuditTask();
-        firstTask.setFileUuid("first");
-        firstTask.setFilePath(first.toString());
-        AuditTask outsideTask = new AuditTask();
-        outsideTask.setFilePath(outside.toString());
-        when(auditTaskRepository.findByProjectId(7L))
+        AuditTaskArtifactProjection firstTask = mock(AuditTaskArtifactProjection.class);
+        when(firstTask.getFileUuid()).thenReturn("first");
+        when(firstTask.getFilePath()).thenReturn(first.toString());
+        AuditTaskArtifactProjection outsideTask = mock(AuditTaskArtifactProjection.class);
+        when(outsideTask.getFilePath()).thenReturn(outside.toString());
+        when(auditTaskRepository.findArtifactsByProjectId(7L))
                 .thenReturn(Arrays.asList(firstTask, outsideTask));
 
         UploadStorageCleanupService service = new UploadStorageCleanupService(
@@ -63,6 +65,7 @@ class UploadStorageCleanupServiceTest {
         assertFalse(Files.exists(second));
         assertFalse(Files.exists(uploadRoot.resolve(".git-source-cache/7")));
         verify(fileInfoService).deleteFileInfoByProjectId(7L);
+        verify(auditTaskRepository, never()).findByProjectId(7L);
         org.junit.jupiter.api.Assertions.assertTrue(Files.exists(outside));
         Files.deleteIfExists(outside);
     }
