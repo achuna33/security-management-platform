@@ -1,6 +1,6 @@
 {
     "schemaVersion": "php-sast-eval-report/v1",
-    "generatedAt": "2026-09-12T06:33:10+00:00",
+    "generatedAt": "2026-09-21T10:09:09+00:00",
     "metrics": {
         "countedSamples": 210,
         "p0Recall": 1,
@@ -1088,7 +1088,7 @@
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1099,7 +1099,7 @@
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1110,7 +1110,7 @@
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -2345,6 +2345,17 @@
             "producedFindings": 1,
             "expectedHits": 1,
             "expectedTotal": 1,
+            "falsePositive": false
+        },
+        {
+            "sampleId": "tp5-invokefunction-gadget-0001",
+            "countsTowardMetrics": false,
+            "category": "code-execution",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 0,
+            "expectedHits": 0,
+            "expectedTotal": 0,
             "falsePositive": false
         }
     ]

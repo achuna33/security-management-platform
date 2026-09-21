@@ -52,6 +52,10 @@ final class CliApplication
                 }
             }
 
+            // T-01 条件升档：--depth-escalation（无值 flag）
+            $depthEscalation = isset($options['depth-escalation'])
+                && !in_array($options['depth-escalation'], ['false', '0', ''], true);
+
             // 三期 M-Q0：--rule-pack <file>（JSON 文件；校验失败 fail-closed）
             $rulePack = null;
             if (isset($options['rule-pack']) && is_string($options['rule-pack'])) {
@@ -70,7 +74,8 @@ final class CliApplication
                 $changed,
                 $rulePack,
                 $candidateSinkMethods,
-                $maxCallDepth
+                $maxCallDepth,
+                $depthEscalation
             );
 
             $json = json_encode($facts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
@@ -117,7 +122,7 @@ final class CliApplication
 
     private function usage(): string
     {
-        return "Usage: php bin/php-analyze --project <dir|zip|phar> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none] [--changed rel/path1.php,rel/path2.php] [--candidate-sinks logicalId1,logicalId2] [--max-call-depth N] [--rule-pack pack.json]\n";
+        return "Usage: php bin/php-analyze --project <dir|zip|phar> --output <facts.json> [--framework auto|laravel|thinkphp|symfony|yii|none] [--changed rel/path1.php,rel/path2.php] [--candidate-sinks logicalId1,logicalId2] [--max-call-depth N] [--depth-escalation] [--rule-pack pack.json]\n";
     }
 
     /** CLI 门闸：目录，或 .zip/.phar 文件（解压只发生在 AnalysisPipeline/ZipArtifactExtractor）。 */

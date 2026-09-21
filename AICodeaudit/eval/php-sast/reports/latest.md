@@ -1,6 +1,6 @@
 # PHP SAST 独立评测集报告
 
-- 生成时间：2026-09-12T06:33:10+00:00
+- 生成时间：2026-09-21T10:09:09+00:00
 - 计入口径样例：210（达标线 ≥200，不足时本报告仅作过程参考）
 - P0 召回率：100.0%（≥85%）
 - HIGH 误报率：0.0%（≤20%）
@@ -106,9 +106,9 @@
 | syn-mismatch-xss-0132 | 是 | xss | laravel | 1/1 | 1 | 否 | 0 |
 | syn-mismatch-xss-0133 | 是 | xss | vanilla | 1/1 | 1 | 否 | 0 |
 | syn-mismatch-xss-0134 | 是 | xss | vanilla | 1/1 | 1 | 否 | 0 |
-| syn-safe-code-execution-0185 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-code-execution-0186 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-code-execution-0187 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
+| syn-safe-code-execution-0185 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
+| syn-safe-code-execution-0186 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
+| syn-safe-code-execution-0187 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
 | syn-safe-command-injection-0091 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
 | syn-safe-command-injection-0092 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-command-injection-0093 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
@@ -221,3 +221,4 @@
 | syn-xss-0120 | 是 | xss | thinkphp | 1/1 | 1 | 否 | 0 |
 | syn-xss-0121 | 是 | xss | vanilla | 1/1 | 1 | 否 | 0 |
 | syn-xss-0122 | 是 | xss | thinkphp | 1/1 | 1 | 否 | 0 |
+| tp5-invokefunction-gadget-0001 | 否 | code-execution | thinkphp | 0/0 | 0 | 否 | 0 |

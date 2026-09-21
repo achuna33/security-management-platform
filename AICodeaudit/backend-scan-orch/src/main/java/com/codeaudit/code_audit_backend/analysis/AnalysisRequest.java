@@ -32,11 +32,18 @@ public class AnalysisRequest {
     private List<String> impactedMethods;
     private List<String> candidateSinkMethods;
     /**
-     * M-R3：污点跨方法深度帽（1..12）。仅当 {@link #candidateSinkMethods} 非空时 Worker 允许 &gt;8；
+     * M-R3：污点跨方法深度帽（1..14）。显式请求为 power-user 语义（T-01 解钳）；
      * 缺省由 Worker 按 8 处理。
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Integer maxCallDepth;
+    /**
+     * T-01 条件升档：Phase B 触帽丢弃前沿非空时 Worker 加深 +4 重跑（帽 ABSOLUTE）。
+     * 默认不设置（关）；php-deep overlay/显式请求开启。CLI 映射 --depth-escalation，
+     * HTTP 映射 body depthEscalation。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean depthEscalation;
     private List<String> ruleCodes;
     private String modelPackVersion;
     private String baselineRunId;

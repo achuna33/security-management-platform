@@ -21,17 +21,14 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
 
     public function testResolveMaxCallDepthBounds(): void
     {
+        // T-01 解钳：显式请求是 power-user 语义，无候选也允许至绝对帽 14；缺省仍 8
         self::assertSame(8, TaintEngine::resolveMaxCallDepth([]));
-        self::assertSame(8, TaintEngine::resolveMaxCallDepth(['maxCallDepth' => 12]));
         self::assertSame(8, TaintEngine::resolveMaxCallDepth([
             'candidateSinkMethods' => [],
-            'maxCallDepth' => 12,
         ]));
-        self::assertSame(8, TaintEngine::resolveMaxCallDepth([
-            'candidateSinkMethods' => [self::SINK],
-        ]));
+        self::assertSame(12, TaintEngine::resolveMaxCallDepth(['maxCallDepth' => 12]));
         self::assertSame(12, TaintEngine::resolveMaxCallDepth([
-            'candidateSinkMethods' => [self::SINK],
+            'candidateSinkMethods' => [],
             'maxCallDepth' => 12,
         ]));
         self::assertSame(14, TaintEngine::resolveMaxCallDepth([
@@ -42,6 +39,7 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
             'candidateSinkMethods' => [self::SINK],
             'maxCallDepth' => 14,
         ]));
+        self::assertSame(14, TaintEngine::resolveMaxCallDepth(['maxCallDepth' => 99]));
         self::assertSame(1, TaintEngine::resolveMaxCallDepth([
             'candidateSinkMethods' => [self::SINK],
             'maxCallDepth' => 1,
@@ -51,12 +49,47 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
         ]));
     }
 
-    public function testDefaultCapMissesDeepSinkEvenIfDepthTwelveRequested(): void
+    public function testResolveDepthEscalationFlag(): void
     {
+        // T-01 条件升档开关解析：bool / 'true' / '1' / 'on'；缺省与 'false' 关
+        self::assertFalse(TaintEngine::resolveDepthEscalation([]));
+        self::assertFalse(TaintEngine::resolveDepthEscalation(['depthEscalation' => false]));
+        self::assertFalse(TaintEngine::resolveDepthEscalation(['depthEscalation' => 'false']));
+        self::assertTrue(TaintEngine::resolveDepthEscalation(['depthEscalation' => true]));
+        self::assertTrue(TaintEngine::resolveDepthEscalation(['depthEscalation' => 'true']));
+        self::assertTrue(TaintEngine::resolveDepthEscalation(['depthEscalation' => 1]));
+        self::assertTrue(TaintEngine::resolveDepthEscalation(['depthEscalation' => '1']));
+    }
+
+    public function testDefaultCapStillMissesDeepSink(): void
+    {
+        $facts = $this->cliFacts('vanilla/depth-chain');
+        self::assertSame([], $this->proven($facts), '默认帽 8，hop9 不得 PROVEN');
+    }
+
+    public function testExplicitDepthWithoutCandidatesReachesDeepSink(): void
+    {
+        // T-01 解钳：显式 --max-call-depth 12 无图候选也生效（此前被钳回 8 静默失效）
         $facts = $this->cliFacts('vanilla/depth-chain', [
             '--max-call-depth', '12',
         ]);
-        self::assertSame([], $this->proven($facts), '无候选时请求 12 仍帽 8，hop9 不得 PROVEN');
+        $proven = $this->proven($facts);
+        self::assertCount(1, $proven, '显式请求 12（无候选）应收口 hop9');
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        self::assertSame(self::SINK, $proven[0]['logicalId']);
+    }
+
+    public function testDepthEscalationReachesDeepSinkWithoutExplicitDepth(): void
+    {
+        // T-01 条件升档：默认帽 8 触帽丢弃前沿 → 加深 +4 重跑（8→12）收口 hop9；
+        // 无 flag 时同 fixture 维持漏检（上一用例锁定）
+        $facts = $this->cliFacts('vanilla/depth-chain', [
+            '--depth-escalation',
+        ]);
+        $proven = $this->proven($facts);
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        self::assertSame(self::SINK, $proven[0]['logicalId']);
     }
 
     public function testCandidatesAndDepthTwelveReachDeepSinkViaCli(): void
@@ -118,6 +151,53 @@ final class MaxCallDepthAndDynamicFnTest extends TestCase
         self::assertNotEmpty($candidates);
         self::assertSame('php-code-execution', $candidates[0]['ruleCode']);
         self::assertSame([], $this->proven($facts));
+    }
+
+    public function testCallUserFuncArrayStoredPairResolvesTarget(): void
+    {
+        // T-03：$pair = ['Q','run']; call_user_func_array($pair, [tainted]) —— 数组对目标合成
+        $facts = $this->cliFacts('vanilla/dynamic-fn');
+        $proven = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'call-user-func-array-literal.php'
+            && ($f['verdict'] ?? '') === 'PROVEN'));
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        self::assertSame('php:call-user-func-array-literal.php#run', $proven[0]['logicalId']);
+    }
+
+    public function testReflectionInvokeLiteralTargetProven(): void
+    {
+        // T-03：ReflectionMethod 字面量目标解析为真实调用（数据实参从 invoke index 1 起）
+        $facts = $this->cliFacts('vanilla/dynamic-fn');
+        $proven = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'reflection-invoke.php'
+            && ($f['verdict'] ?? '') === 'PROVEN'));
+        self::assertCount(1, $proven);
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+    }
+
+    public function testReflectionDynamicTargetEmitsCandidateWithMetadata(): void
+    {
+        // T-03：new ReflectionFunction($_GET[...]) 的 invoke —— 攻击者选函数 → CANDIDATE
+        $facts = $this->cliFacts('vanilla/dynamic-fn');
+        $candidates = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'reflection-dynamic.php'
+            && ($f['verdict'] ?? '') === 'CANDIDATE'));
+        self::assertCount(1, $candidates);
+        self::assertSame('php-code-execution', $candidates[0]['ruleCode']);
+        self::assertSame('reflection-dynamic', $candidates[0]['dynamicDispatch'] ?? null);
+    }
+
+    public function testVariableVariableCandidateCarriesDispatchMetadata(): void
+    {
+        // T-03：$$var 诚实上限 CANDIDATE + dynamicDispatch 元数据（分诊过滤）
+        $facts = $this->cliFacts('vanilla/dynamic-fn');
+        $candidates = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'variable-variable.php'
+            && ($f['verdict'] ?? '') === 'CANDIDATE'));
+        self::assertCount(1, $candidates);
+        self::assertSame('php-command-injection', $candidates[0]['ruleCode']);
+        self::assertSame('variable-variable', $candidates[0]['dynamicDispatch'] ?? null);
     }
 
     /**

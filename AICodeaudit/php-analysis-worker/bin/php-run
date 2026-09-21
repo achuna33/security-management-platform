@@ -51,6 +51,7 @@ try {
             $maxCallDepth = $parsedDepth;
         }
     }
+    $depthEscalation = ($request['depthEscalation'] ?? false) === true;
     $rulePack = isset($request['rulePack']) && is_string($request['rulePack'])
         ? $request['rulePack'] : null;
     fwrite(STDOUT, '[run] 开始分析 制品=' . $artifactPath . ' 框架=' . $framework . "\n");
@@ -60,7 +61,8 @@ try {
         $changedFiles,
         $rulePack,
         $candidateSinkMethods,
-        $maxCallDepth
+        $maxCallDepth,
+        $depthEscalation
     );
     $shardingEnabled = (bool) ($request['shardingEnabled'] ?? false);
     $targetShardFiles = max(10, min(10000, (int) ($request['targetShardFiles'] ?? 100)));

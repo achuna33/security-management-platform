@@ -44,6 +44,20 @@ final class TaintRules
     public const SOURCE_FUNCTIONS = ['request', 'input', 'param'];
 
     /**
+     * 高阶函数表（T-02）：fn => [回调实参下标, 数据实参下标]。
+     * 回调为闭包字面量时数据实参污点内联绑定到回调首形参；回调为 'func' 字符串
+     * 字面量时按 Phase B 登记绑定调用点；回调不可解析维持现状（盲区登记，不产出）。
+     */
+    public const HOF_CALLBACKS = [
+        'array_map' => [0, 1],
+        'array_filter' => [0, 0],
+        'array_walk' => [0, 0],
+        'usort' => [0, 0],
+        'uasort' => [0, 0],
+        'array_reduce' => [1, 0],
+    ];
+
+    /**
      * 已知标量变换（小写函数名）：返回值为 int/bool/定长哈希等非攻击者可控载荷，
      * 透传污点在此截断（评测集 syn-safe-general 暴露的 strlen 透传误报）。
      * 与 Sanitizer 表互补：Sanitizer 按「档位清除」记录证据，本表直接判净。

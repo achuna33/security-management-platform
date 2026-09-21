@@ -281,6 +281,51 @@ final class TaintEngineFactsTest extends TestCase
         }
     }
 
+    public function testClosureParamBindingProvenWithParamStep(): void
+    {
+        // T-02 闭包形参绑定：$f = function...{}; $f($tainted) —— 调用点实参经
+        // pseudo-callee 合成流入闭包形参，trace 含 source→param→sink 完整链
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'param-bind.php');
+        self::assertCount(1, $proven, '闭包形参绑定后 sink 必 PROVEN');
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+        $kinds = array_column($proven[0]['trace'], 'kind');
+        self::assertContains('source', $kinds);
+        self::assertContains('param', $kinds);
+        self::assertContains('sink', $kinds);
+        self::assertGreaterThanOrEqual(3, count($proven[0]['trace']), '跨方法链链长 ≥3');
+    }
+
+    public function testArrayMapClosureCallbackBound(): void
+    {
+        // T-02 高阶函数表：array_map 闭包字面量回调——数据实参污点内联绑定回调首形参
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'array-map.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-command-injection', $proven[0]['ruleCode']);
+    }
+
+    public function testInvokeObjectCallableResolvedNotCandidate(): void
+    {
+        // T-02 __invoke：$obj($tainted) 解析到 __invoke 方法目标，产出真实值流而非盲区
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'invoke-object.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-command-injection', $proven[0]['ruleCode']);
+        $candidates = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'invoke-object.php' && ($f['verdict'] ?? '') === 'CANDIDATE'));
+        self::assertSame([], $candidates, '__invoke 已解析不得再报 code-execution CANDIDATE');
+    }
+
+    public function testPropertyStoredClosureCrossMethod(): void
+    {
+        // T-02 属性闭包（跨方法）：构造器存 $this->cb、run() 调 $this->cb($tainted)
+        $facts = self::factsFor('vanilla/closure');
+        $proven = self::provenFor($facts['findings'], 'prop-stored.php');
+        self::assertCount(1, $proven);
+        self::assertSame('php-command-injection', $proven[0]['ruleCode']);
+    }
+
     public function testVanillaSymfonyQueryBagProven(): void
     {
         // Symfony request bag（§6.5 一期 Source 表）：$request->query->get('q')
@@ -663,6 +708,17 @@ final class TaintEngineFactsTest extends TestCase
         self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
     }
 
+    public function testParamKindReturnSummarySanitizerWrapperClean(): void
+    {
+        // T-05 参数档位返回摘要：return intval($x) 包装——实参档 ∩ 幸存档（全档−sql）
+        // 为空 → 判净不误报；return $x 透传——幸存档全档 → 保真不漏报
+        $facts = self::factsFor('vanilla/return-propagation');
+        $proven = self::provenFor($facts['findings'], 'mask-isolation.php');
+        self::assertCount(1, $proven, '仅透传函数链 PROVEN；intval 包装链判净');
+        self::assertSame(11, $proven[0]['line'], 'PROVEN 必须落在 passThrough 链的 Sink 行');
+        self::assertSame('php-sql-injection-raw-query', $proven[0]['ruleCode']);
+    }
+
     public function testArrayLiteralSlotIsolation(): void
     {
         // 下标敏感：数组字面量按字面键分槽污染——id 槽 PROVEN，mode 槽对照不报
@@ -856,9 +912,12 @@ final class TaintEngineFactsTest extends TestCase
         $one = self::provenFor($facts['findings'], 'conditional-reassign.php');
         self::assertCount(1, $one, '条件分支内重赋值不得清污');
 
-        // ②thinkphp param() Source；②' 用户同名函数遮蔽不产污点
+        // ②thinkphp param() Source；②' 用户同名函数遮蔽不产污点；
+        // T-04 遮蔽按调用文件命名空间判定（同命名空间遮蔽、跨命名空间不遮蔽）
         self::assertCount(1, self::provenFor($facts['findings'], 'thinkphp-param.php'));
-        self::assertSame([], self::provenFor($facts['findings'], 'param-shadow.php'), '用户自定义 input() 遮蔽框架 Source');
+        self::assertSame([], self::provenFor($facts['findings'], 'param-shadow.php'), '同命名空间 input() 遮蔽框架 Source');
+        self::assertCount(1, self::provenFor($facts['findings'], 'param-shadow-cross.php'),
+            '跨命名空间 App\\input 不遮蔽 Web 调用文件的框架 Source');
 
         // ③$_FILES tmp_name 安全 / name 污点
         $upload = array_values(array_filter($facts['findings'], static function (array $f): bool {
@@ -882,5 +941,33 @@ final class TaintEngineFactsTest extends TestCase
             'php:same-file-collision.php#GapController::store',
             'php:same-file-collision.php#GapRepo::store',
         ], $ids, '碰撞方法 logicalId 必须限定类名');
+    }
+
+    public function testEntryReachStatusTruncatedForDeepEntryChain(): void
+    {
+        // T-01 三值状态：入口→sink 结构链 9 跳（> 帽 8）而污点证明链 ≤ 8 →
+        // capped BFS 未命中但无帽可达：truncated + 链非空，不再静默空链
+        $facts = self::factsFor('vanilla/entry-status');
+        $proven = self::provenFor($facts['findings'], 'run.php');
+        self::assertCount(1, $proven, '污点链（s1 起 Source）深度 7 ≤ 帽 8，s8 必 PROVEN');
+        $finding = $proven[0];
+        self::assertSame('php:run.php#s8', $finding['logicalId']);
+        self::assertSame('truncated', $finding['entryReachStatus'] ?? null, '入口链 9 跳超帽应标 truncated');
+        self::assertTrue(($finding['entryReachTruncated'] ?? false) === true);
+        $reach = $finding['entryReach'] ?? [];
+        self::assertNotSame([], $reach, 'truncated 必须带回真实入口链（无帽反向取链）');
+        self::assertSame(9, $reach[0]['depth'] ?? null, '入口链深度应为 9 跳');
+        self::assertSame('php:run.php#s8', $reach[0]['sinkLogicalId'] ?? null);
+    }
+
+    public function testEntryReachStatusIsolatedForUnreachableSink(): void
+    {
+        // T-01：私有无调用方 sink（Source 在方法体内）→ NOT_REACHABLE + isolated
+        $facts = self::factsFor('vanilla/entry-status');
+        $notReachable = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === 'run.php' && ($f['verdict'] ?? '') === 'NOT_REACHABLE'));
+        self::assertCount(1, $notReachable);
+        self::assertSame('isolated', $notReachable[0]['entryReachStatus'] ?? null);
+        self::assertSame([], $notReachable[0]['entryReach'] ?? []);
     }
 }

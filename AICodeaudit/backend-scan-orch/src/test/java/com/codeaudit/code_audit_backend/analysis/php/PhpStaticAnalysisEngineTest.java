@@ -103,7 +103,7 @@ class PhpStaticAnalysisEngineTest {
         Files.createDirectories(artifact);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         // 落图与 graph 构建委托真实实现（mock 会吞掉 buildGraph）
         PhpFactsIndex index = new PhpFactImportService()
@@ -143,7 +143,7 @@ class PhpStaticAnalysisEngineTest {
         Files.createDirectories(artifact);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(any(Path.class), anyString(), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), anyString(), any(), any(), any(), any()))
                 .thenThrow(new IOException("worker crashed"));
         VulnerabilityDTO dto = new VulnerabilityDTO();
         dto.setType("SQL_INJECTION");
@@ -194,7 +194,7 @@ class PhpStaticAnalysisEngineTest {
         java.util.Set<String> before = listPhpWorkerArtifactNames(sysTmp);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(eq(zip), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(eq(zip), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(findingPersistenceService.persist(any(), any())).thenReturn(1);
@@ -202,7 +202,7 @@ class PhpStaticAnalysisEngineTest {
         AnalysisHandle handle = engine.submit(request(zip));
 
         assertEquals(AnalysisState.COMPLETED, handle.getState());
-        verify(workerClient).analyze(eq(zip), eq("LARAVEL"), any(), any(), any());
+        verify(workerClient).analyze(eq(zip), eq("LARAVEL"), any(), any(), any(), any());
         java.util.Set<String> created = listPhpWorkerArtifactNames(sysTmp);
         created.removeAll(before);
         assertTrue(created.isEmpty(), "engine must not unzip into php-worker-artifact-* : " + created);
@@ -237,7 +237,7 @@ class PhpStaticAnalysisEngineTest {
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
         assertEquals("PATTERN", result.getAnalysisLevel());
         assertTrue(result.getFindings().isEmpty());
-        verify(workerClient, never()).analyze(any(Path.class), anyString(), any(), any(), any());
+        verify(workerClient, never()).analyze(any(Path.class), anyString(), any(), any(), any(), any());
         verify(callGraphPersistenceService, never()).persist(any(), anyString(), any(), any());
     }
 
@@ -253,7 +253,7 @@ class PhpStaticAnalysisEngineTest {
                 PhpFactImportServiceTest.findingRow(), // php-sql-injection-raw-query
                 disabledFindingRow(),
                 severityOverrideFindingRow()));
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any())).thenReturn(facts);
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any())).thenReturn(facts);
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(findingPersistenceService.persist(any(), any()))
                 .thenAnswer(invocation -> {
@@ -292,7 +292,7 @@ class PhpStaticAnalysisEngineTest {
         Files.createDirectories(artifact);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(findingPersistenceService.persist(any(), any())).thenReturn(1);
@@ -342,7 +342,7 @@ class PhpStaticAnalysisEngineTest {
 
         assertEquals(AnalysisState.COMPLETED, handle.getState());
         verify(workerClient).analyzeRemote(any());
-        verify(workerClient, never()).analyze(any(Path.class), anyString(), any(), any(), any());
+        verify(workerClient, never()).analyze(any(Path.class), anyString(), any(), any(), any(), any());
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
         assertEquals(1, result.getFindings().size());
         verify(callGraphPersistenceService).persist(eq(34L), anyString(), any(), any());
@@ -356,7 +356,7 @@ class PhpStaticAnalysisEngineTest {
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
         when(workerClient.analyzeRemote(any())).thenThrow(new RuntimeException("http worker down"));
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(findingPersistenceService.persist(any(), any())).thenReturn(1);
@@ -365,7 +365,7 @@ class PhpStaticAnalysisEngineTest {
 
         assertEquals(AnalysisState.COMPLETED, handle.getState());
         verify(workerClient).analyzeRemote(any());
-        verify(workerClient).analyze(any(Path.class), eq("LARAVEL"), any(), any(), any());
+        verify(workerClient).analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any());
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
         assertEquals("http_to_cli", result.getDegradedReason());
         boolean hasHttpToCli = false;
@@ -388,7 +388,7 @@ class PhpStaticAnalysisEngineTest {
         Files.createDirectories(artifact);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(baselineService.filterFindings(eq(34L), anyList()))
@@ -468,7 +468,7 @@ class PhpStaticAnalysisEngineTest {
         Files.createDirectories(artifact);
         when(workerClient.localAvailable()).thenReturn(true);
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
-        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any()))
+        when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
         when(findingPersistenceService.persist(any(), any())).thenReturn(1);

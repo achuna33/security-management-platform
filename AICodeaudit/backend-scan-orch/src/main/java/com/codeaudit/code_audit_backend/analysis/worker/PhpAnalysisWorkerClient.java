@@ -155,6 +155,10 @@ public class PhpAnalysisWorkerClient {
             command.add("--max-call-depth");
             command.add(String.valueOf(maxCallDepth.intValue()));
         }
+        // T-01 条件升档：触帽丢弃前沿非空时 Worker 加深重跑（默认关）
+        if (request != null && Boolean.TRUE.equals(request.getDepthEscalation())) {
+            command.add("--depth-escalation");
+        }
 
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.redirectErrorStream(true);

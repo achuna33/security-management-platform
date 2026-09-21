@@ -81,6 +81,14 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     @Value("${analysis.php.persist-call-graph:true}")
     private boolean persistCallGraph = true;
 
+    /**
+     * T-01 条件升档部署开关（默认关）：Phase B 触帽丢弃前沿非空时 Worker 加深 +4 重跑。
+     * 与 php-deep overlay 的 env {@code ANALYSIS_PHP_WORKER_DEPTH_ESCALATION} 对应；
+     * 请求已显式设置时以请求为准。
+     */
+    @Value("${analysis.php.worker.depth-escalation:false}")
+    private boolean depthEscalation = false;
+
     private final Map<String, AnalysisResult> completedResults = new ConcurrentHashMap<String, AnalysisResult>();
 
     @Override
@@ -200,6 +208,10 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                     && request.getMaxCallDepth() == null) {
                 request.setMaxCallDepth(Integer.valueOf(
                         resolveRequestedMaxCallDepth(candidateSinkMethods.size())));
+            }
+            // T-01 条件升档：部署开关（默认关，php-deep overlay env 可开）或请求显式开启
+            if (request.getDepthEscalation() == null) {
+                request.setDepthEscalation(Boolean.valueOf(depthEscalation));
             }
 
             // M-R2c：httpFailedFallbackToCli=true 时禁止再打 HTTP，强制 CLI。

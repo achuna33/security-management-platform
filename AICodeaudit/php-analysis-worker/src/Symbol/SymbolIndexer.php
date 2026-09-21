@@ -83,6 +83,10 @@ final class SymbolIndexer
                 $short = strtolower($name);
                 $index->functionByShortName[$short] = isset($index->functionByShortName[$short])
                     && $index->functionByShortName[$short] !== $fqcnLower ? '' : $fqcnLower;
+                // T-04 文件级 Source 遮蔽：文件 → 命名空间映射（resolveFunctionTargetFor）
+                if ($file !== '' && !isset($index->fileNamespace[$file])) {
+                    $index->fileNamespace[$file] = (string) ($symbol['namespace'] ?? '');
+                }
             }
             $index->symbolByLogicalId[$symbol['logicalId']] = $symbol;
         }

@@ -29,6 +29,9 @@ final class SymbolIndex
     /** @var array<string, string> key: class 短名小写 => fqcn（重名置空串） */
     public array $classByShortName = [];
 
+    /** @var array<string, string> T-04 文件 => 顶层命名空间（函数符号注册时登记） */
+    public array $fileNamespace = [];
+
     /** @var array<string, array<string, array<string, mixed>>> class fqcn 小写 => [method 小写 => symbol] */
     public array $methodsByClass = [];
 
@@ -248,6 +251,33 @@ final class SymbolIndex
         $fqcn = $this->functionByShortName[$lower] ?? null;
         if ($fqcn !== null && $fqcn !== '' && isset($this->functionsByFqcn[$fqcn])) {
             return $this->functionsByFqcn[$fqcn]['logicalId'];
+        }
+        return null;
+    }
+
+    /**
+     * T-04 调用文件作用域的函数解析（PHP 函数解析序）：同命名空间用户定义 →
+     * 全局命名空间用户定义；皆无则 null（内置/框架函数）。用于框架 Source
+     * （request/input/param）的遮蔽判定——项目级误杀改为按调用方命名空间判定。
+     * 注意：不做 use function 短名回退（全局调用不可见命名空间函数，保守不误杀 Source）。
+     */
+    public function resolveFunctionTargetFor(string $file, string $name): ?string
+    {
+        $lower = strtolower(ltrim($name, '\\'));
+        $short = str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
+        if ($short === '') {
+            return null;
+        }
+        $ns = strtolower(trim((string) ($this->fileNamespace[$file] ?? ''), '\\'));
+        if ($ns !== '') {
+            $namespaced = $this->functionsByFqcn[$ns . '\\' . $short]['logicalId'] ?? null;
+            if (is_string($namespaced) && $namespaced !== '') {
+                return $namespaced;
+            }
+        }
+        $global = $this->functionsByFqcn[$short]['logicalId'] ?? null;
+        if (is_string($global) && $global !== '') {
+            return $global;
         }
         return null;
     }

@@ -32,12 +32,13 @@ final class AnalysisPipeline
      *        污点/Pattern 分析限定「变更文件 + 调用方闭包」，符号/调用图仍全量
      * @param list<string>|null $candidateSinkMethods M-G3 图候选 logicalId；非空时仅验证
      *        候选方法上的污点 finding，空集合保持完整 Worker 扫描
-     * @param int|null $maxCallDepth M-R3 请求的跨方法污点深度；无候选时仍帽 8，有候选时帽 12
+     * @param int|null $maxCallDepth T-01 请求的跨方法污点深度；缺省 8，显式请求帽 14（power-user）
+     * @param bool|null $depthEscalation T-01 条件升档：Phase B 触帽丢弃前沿时加深 +4 重跑（默认关）
      * @return array<string, mixed> php-facts-v1 全量文档（含 findings）
      */
     public function run(string $projectPath, string $frameworkHint = 'auto', ?array $changedFiles = null,
                         ?string $rulePackJson = null, ?array $candidateSinkMethods = null,
-                        ?int $maxCallDepth = null): array
+                        ?int $maxCallDepth = null, ?bool $depthEscalation = null): array
     {
         $real = realpath($projectPath);
         if ($real === false || (!is_dir($real) && !is_file($real))) {
@@ -46,14 +47,15 @@ final class AnalysisPipeline
         // 三期 M-Q0：规则包外置——先应用（校验失败整包拒绝），run 结束重置（HTTP 常驻进程防跨 run 泄漏）
         \AICodeaudit\PhpAnalysisWorker\Rule\RulePack::apply($rulePackJson);
         try {
-            return $this->runExtracted($real, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth);
+            return $this->runExtracted($real, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth, $depthEscalation);
         } finally {
             \AICodeaudit\PhpAnalysisWorker\Rule\RulePack::apply(null);
         }
     }
 
     private function runExtracted(string $real, string $frameworkHint, ?array $changedFiles,
-                                  ?array $candidateSinkMethods, ?int $maxCallDepth = null): array
+                                  ?array $candidateSinkMethods, ?int $maxCallDepth = null,
+                                  ?bool $depthEscalation = null): array
     {
         // zip/phar 制品（平台 uploads 的 artifactPath 形态，对齐 go-analysis-worker 契约）：
         // 安全解压到临时目录，单顶层包裹目录下钻一层，分析结束以解压根递归清理
@@ -75,7 +77,7 @@ final class AnalysisPipeline
                 $extractMs,
                 $projectDir
             ));
-            return $this->runDirectory($projectDir, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth);
+            return $this->runDirectory($projectDir, $frameworkHint, $changedFiles, $candidateSinkMethods, $maxCallDepth, $depthEscalation);
         } finally {
             if ($extracted !== null) {
                 ZipArtifactExtractor::remove($extracted);
@@ -89,7 +91,8 @@ final class AnalysisPipeline
      * @return array<string, mixed> php-facts-v1 全量文档（含 findings）
      */
     private function runDirectory(string $projectPath, string $frameworkHint = 'auto', ?array $changedFiles = null,
-                                  ?array $candidateSinkMethods = null, ?int $maxCallDepth = null): array
+                                  ?array $candidateSinkMethods = null, ?int $maxCallDepth = null,
+                                  ?bool $depthEscalation = null): array
     {
         $real = realpath($projectPath);
         if ($real === false || !is_dir($real)) {
@@ -304,6 +307,7 @@ final class AnalysisPipeline
             'affectedFiles' => $incremental !== null ? $changedSet : null,
             'candidateSinkMethods' => $candidateSinkMethods,
             'maxCallDepth' => $maxCallDepth,
+            'depthEscalation' => $depthEscalation === true,
         ]) as $finding) {
             $facts->addFinding($finding);
         }

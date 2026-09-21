@@ -410,6 +410,8 @@ public class Neo4jController {
             meta.put("projectId", projectId);
             meta.put("method", method.trim());
             meta.put("maxHops", Math.min(Math.max(1, maxHops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("hopsCap", PhpGraphQueryService.MAX_HOPS_LIMIT);
+            meta.put("truncated", maxHops > PhpGraphQueryService.MAX_HOPS_LIMIT);
             meta.put("polymorphic", polymorphic);
             response.put("meta", meta);
             return ResponseEntity.ok(response);
@@ -450,6 +452,8 @@ public class Neo4jController {
             meta.put("from", from.trim());
             meta.put("to", to.trim());
             meta.put("maxHops", Math.min(Math.max(1, maxHops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("hopsCap", PhpGraphQueryService.MAX_HOPS_LIMIT);
+            meta.put("truncated", maxHops > PhpGraphQueryService.MAX_HOPS_LIMIT);
             meta.put("polymorphic", polymorphic);
             response.put("meta", meta);
             return ResponseEntity.ok(response);
@@ -490,6 +494,8 @@ public class Neo4jController {
             meta.put("projectId", projectId);
             meta.put("method", method.trim());
             meta.put("hops", Math.min(Math.max(1, hops), PhpGraphQueryService.MAX_HOPS_LIMIT));
+            meta.put("hopsCap", PhpGraphQueryService.MAX_HOPS_LIMIT);
+            meta.put("truncated", hops > PhpGraphQueryService.MAX_HOPS_LIMIT);
             meta.put("direction", resolvedDir);
             meta.put("polymorphic", polymorphic);
             response.put("meta", meta);

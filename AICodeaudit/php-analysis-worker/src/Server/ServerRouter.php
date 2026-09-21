@@ -256,6 +256,8 @@ final class ServerRouter
                 $maxCallDepth = $parsedDepth;
             }
         }
+        // T-01 条件升档：body depthEscalation（bool）
+        $depthEscalation = ($body['depthEscalation'] ?? false) === true;
         // M-P3③ 分片协商：analyzerOptions.factsSharding.enabled=true（大项目 facts 按文件组分片）
         $shardingEnabled = (bool) ($body['analyzerOptions']['factsSharding']['enabled'] ?? false);
         $shardFiles = (int) ($body['analyzerOptions']['factsSharding']['targetShardFiles'] ?? 100);
@@ -286,6 +288,7 @@ final class ServerRouter
             'changedFiles' => $changedFiles,
             'candidateSinkMethods' => $candidateSinkMethods,
             'maxCallDepth' => $maxCallDepth,
+            'depthEscalation' => $depthEscalation,
             'rulePack' => $rulePack,
             'shardingEnabled' => $shardingEnabled,
             'targetShardFiles' => $shardFiles,
