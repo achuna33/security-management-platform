@@ -41,7 +41,7 @@ final class CliApplicationTest extends TestCase
         self::assertSame('/users/{id}', $facts['routes'][0]['uri']);
         self::assertSame('UserController@show', $facts['routes'][0]['action']);
 
-        // TODO-062：480ff01 起 extractor 的 to 应用 use/namespace 限定（跨文件调用解析增强），
+        // TODO-065：480ff01 起 extractor 的 to 应用 use/namespace 限定（跨文件调用解析增强），
         // 断言锁定 use 限定名口径（原短名 'DB::select' 为漂移前旧口径）
         self::assertTrue($this->containsCall($facts['calls'], 'Illuminate\\Support\\Facades\\DB::select'));
         self::assertSame([], $facts['parseErrors']);
@@ -135,7 +135,7 @@ final class CliApplicationTest extends TestCase
                 'method',
                 'think\\db\\Query::getTableSeq'
             ));
-        // TODO-062：480ff01 起 extractor 的 to 应用 use/namespace 限定（跨文件调用解析增强），
+        // TODO-065：480ff01 起 extractor 的 to 应用 use/namespace 限定（跨文件调用解析增强），
         // 断言锁定 namespace 限定名口径（原短名 'mysqli_query' 为漂移前旧口径）
         self::assertTrue($this->containsCall($facts['calls'], 'think\\db\\mysqli_query'));
         } finally {
