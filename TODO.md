@@ -360,7 +360,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
-| 2026-09-23 | 待提交 | TODO-066 | include 作用域内联实施（S1–S4）：IncludePathResolver 双侧共享求值器、污点侧 Include_ 分支内联（环防/深度帽/returnKinds 隔离/config 回流）、extractor 档案化、缓存 v5、双测 19 例 | 全套 206 tests 全绿；差分 3 diff 全可解释；213 靶场零回退；项目 45 重扫零漂移 | 登记项：extract 展开/include_path 流语义/变量路径结构关系 |
+| 2026-09-23 | 8653dee | TODO-066 | include 作用域内联实施（S1–S4）：IncludePathResolver 双侧共享求值器、污点侧 Include_ 分支内联（环防/深度帽/returnKinds 隔离/config 回流）、extractor 档案化、缓存 v5、双测 19 例 | 全套 206 tests 全绿；差分 3 diff 全可解释；213 靶场零回退；项目 45 重扫零漂移 | 登记项：extract 展开/include_path 流语义/变量路径结构关系 |
 | 2026-09-23 | f3f2631 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
 | 2026-09-23 | 4f5a905 | TODO-065（批次 A，原误记 TODO-062，让位协作者编号） |
 | 2026-09-23 | 496b36d | TODO-065（批次 B） |
