@@ -6,6 +6,7 @@ namespace AICodeaudit\PhpAnalysisWorker\Taint;
 
 use AICodeaudit\PhpAnalysisWorker\Symbol\SymbolIndex;
 use AICodeaudit\PhpAnalysisWorker\Ast\CallArgs;
+use AICodeaudit\PhpAnalysisWorker\Ast\IncludePathResolver;
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\Parser;
@@ -37,6 +38,9 @@ final class TaintEngine
 
     /** T-01 条件升档步长：截断前沿非空且开关开启时 maxCallDepth += 4（帽 ABSOLUTE）。 */
     private const DEPTH_ESCALATION_STEP = 4;
+
+    /** TODO-066 ADR-D：include 内联深度帽（同链去重之外的总深防线，防模板链嵌套爆炸）。 */
+    private const INCLUDE_INLINE_MAX_DEPTH = 4;
 
     /** 本 run 生效的跨方法深度帽（analyze 入口按候选与请求解析）。 */
     private int $maxCallDepth = self::DEFAULT_MAX_CALL_DEPTH;
@@ -84,6 +88,9 @@ final class TaintEngine
 
     /** @var array<string, list<string>> 静态属性读者：键 => 读取该键的 callable logicalId（Q2 写后读重分析） */
     private array $staticPropReaders = [];
+
+    /** @var array<string, list<Node\Stmt>> TODO-066：relativePath => 顶层可执行语句（内联目标，声明语句跳过） */
+    private array $includeTopLevels = [];
 
     /** @var array<string, array{node: Node\Stmt\ClassMethod|Node\Stmt\Function_, file: string, class: ?string, params: list<?string>}> */
     private array $callables = [];
@@ -167,6 +174,7 @@ final class TaintEngine
         $asts = $context['asts'] ?? [];
         $this->callsContext = $context['calls'] ?? [];
         $this->resolvedCallsBySite = $this->buildResolvedCallsBySite($this->callsContext);
+        $this->includeTopLevels = []; // TODO-066：内联目标表随 run 重建（防常驻进程跨 run 泄漏）
         $this->maxCallDepth = self::resolveMaxCallDepth($context);
         $this->depthEscalation = self::resolveDepthEscalation($context);
         foreach ($files as $file) {
@@ -184,6 +192,13 @@ final class TaintEngine
             }
             foreach ($this->collectCallables($ast, $file) as $logicalId => $meta) {
                 $this->callables[$logicalId] = $meta;
+            }
+            // TODO-066 S2：include 内联目标预构建（在文件循环内取 AST——缓存命中文件
+            // 无共享 asts 键，走上方自 parse 路径，此处统一覆盖）。声明语句跳过
+            // （class/trait/interface/enum/function 已在全局符号层）；解析失败文件自然无条目。
+            $top = $this->extractTopLevelStmts($ast);
+            if ($top !== []) {
+                $this->includeTopLevels[$this->relativePath($file)] = $top;
             }
         }
 
@@ -852,6 +867,34 @@ final class TaintEngine
     }
 
     /**
+     * TODO-066（ADR-D）：文件顶层可执行语句（内联视角）——剥 Namespace_ 壳，
+     * 排除全部声明语句（class/trait/interface/enum/function：符号在全局索引层，
+     * 重复执行无语义）。与 collectCallables 的 file-scope 伪调用点规则略异
+     * （后者允许声明进入 stmts，walkStmt 对声明无操作；此处显式排除）。
+     *
+     * @param list<Node\Stmt> $ast
+     * @return list<Node\Stmt>
+     */
+    private function extractTopLevelStmts(array $ast): array
+    {
+        $top = [];
+        foreach ($ast as $stmt) {
+            $inner = $stmt instanceof Node\Stmt\Namespace_ ? ($stmt->stmts ?? []) : [$stmt];
+            foreach ($inner as $child) {
+                if ($child instanceof Node\Stmt\Class_
+                    || $child instanceof Node\Stmt\Trait_
+                    || $child instanceof Node\Stmt\Interface_
+                    || $child instanceof Node\Stmt\Enum_
+                    || $child instanceof Node\Stmt\Function_) {
+                    continue;
+                }
+                $top[] = $child;
+            }
+        }
+        return $top;
+    }
+
+    /**
      * @param array{node: Node\Stmt\ClassMethod|Node\Stmt\Function_, file: string, class: ?string, params: list<?string>} $meta
      * @param array<string, array{kinds: list<string>, trace: list<array<string, mixed>>}> $initialTaint
      * @return array{findings: list<array<string, mixed>>, callSites: list<array<string, mixed>>}
@@ -870,6 +913,8 @@ final class TaintEngine
             'returnCalls' => [],
             'varCallSources' => [],
             'condDepth' => 0,
+            // TODO-066 ADR-D：include 内联同链去重（A↔B 环防线之一）
+            'includeChain' => [],
             // M-P1 实例类型推断（§6.4）：形参类型声明 + $v = new X 赋值点 + 动态名字面量
             'varTypes' => $this->initialVarTypes($meta['node'], $meta['class'] ?? null),
             'stringLiterals' => [],
@@ -1550,6 +1595,39 @@ final class TaintEngine
             // include/require 是表达式节点（Stmt\Expression 包裹），变量路径即文件包含 Sink
             $result = $this->evalExpr($node->expr, $state);
             $this->checkSinkKinds($this->rule('php-file-inclusion', 'FILE_INCLUSION', 'high'), 'file', $result, $state, $node->getStartLine(), $node->expr);
+            // TODO-066（ADR-D）：字面量可解析路径 → 被包含文件顶层语句在包含点作用域内联。
+            // PHP 语义：函数内 include 共享局部作用域——state 引用传递（赋值写回包含者，
+            // may 语义不恢复）；被包含文件顶层 return 值成为本表达式值（config 形态流回）。
+            // returnKinds/varCallSources 现场隔离：被包含文件 return 不进包含者 returnsTaint。
+            $target = IncludePathResolver::resolve(
+                $node->expr,
+                (string) ($state['file'] ?? ''),
+                $this->projectPath
+            );
+            if ($target !== null
+                && !in_array($target, $state['includeChain'] ?? [], true)
+                && count($state['includeChain'] ?? []) < self::INCLUDE_INLINE_MAX_DEPTH) {
+                $stmts = $this->includeTopLevels[$target] ?? null;
+                if ($stmts !== null) {
+                    $savedReturnKinds = $state['returnKinds'];
+                    $savedVarCalls = $state['varCallSources'];
+                    $state['returnKinds'] = [];
+                    $state['varCallSources'] = [];
+                    $state['includeChain'][] = $target;
+                    // ADR-B：file/line 归属被包含文件真实位置；logicalId 保持包含者（栈语义）
+                    $savedFile = $state['file'];
+                    $state['file'] = $target;
+                    $this->walkStmts($stmts, $state);
+                    $state['file'] = $savedFile;
+                    array_pop($state['includeChain']);
+                    $returned = $state['returnKinds'];
+                    $state['returnKinds'] = $savedReturnKinds;
+                    $state['varCallSources'] = $savedVarCalls;
+                    if ($returned !== []) {
+                        $result['kinds'] = array_values(array_unique(array_merge($result['kinds'], $returned)));
+                    }
+                }
+            }
             return $result;
         }
         if ($node instanceof Node\Expr\Eval_) {

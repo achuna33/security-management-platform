@@ -1,6 +1,6 @@
 # PHP SAST include 作用域内联设计方案（TODO-066）
 
-> 状态：设计完成，待实施（切片 S1–S4）。
+> 状态：✅ 已实施（2026-09-23，切片 S1–S4 全部完成；验收见 §6）。
 > 来源：2026-09-23 跨文件调用链缺口实测（TODO-065 收口后的登记项延伸）。
 > 关联：`docs/php-sast-taint-precision-enhancement-design.md`（T 系列）、`docs/php-engine-open-issues.md` §4。
 

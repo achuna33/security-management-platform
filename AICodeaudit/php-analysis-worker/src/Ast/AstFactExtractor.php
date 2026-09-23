@@ -47,7 +47,7 @@ final class AstFactExtractor
     public function extractAstInto(string $relative, array $ast, FactsDocument $facts): void
     {
         $traverser = new NodeTraverser();
-        $traverser->addVisitor(new FactVisitor($relative, $facts));
+        $traverser->addVisitor(new FactVisitor($relative, $facts, $this->projectPath));
         $traverser->traverse($ast);
     }
 
@@ -98,7 +98,8 @@ final class FactVisitor extends NodeVisitorAbstract
 
     public function __construct(
         private string $file,
-        private FactsDocument $facts
+        private FactsDocument $facts,
+        private string $projectPath
     ) {
     }
 
@@ -341,9 +342,14 @@ final class FactVisitor extends NodeVisitorAbstract
             return null;
         }
         if ($node instanceof Node\Expr\Include_) {
-            $this->recordCall('include', 'include', [], $node, [
+            // TODO-066（ADR-C）：include 边档案化增强——字面量可解析路径时 to=被包含文件
+            // 相对路径 + resolvedIncludePath 字段；不产 calleeLogicalId（file-scope 已是入口，
+            // 不建 CALLS 边）。不可解析维持 to='include' + targetExpr（动态路径由 sink 兜底）。
+            $resolved = IncludePathResolver::resolve($node->expr, $this->file, $this->projectPath);
+            $this->recordCall('include', $resolved ?? 'include', [], $node, array_filter([
                 'targetExpr' => $this->exprText($node->expr),
-            ]);
+                'resolvedIncludePath' => $resolved,
+            ], static fn($v): bool => $v !== null));
         }
         return null;
     }

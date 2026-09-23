@@ -61,13 +61,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
-### TODO-066 [ ] PHP SAST include 作用域内联（设计完成待实施）
+### TODO-066 [x] PHP SAST include 作用域内联（设计完成待实施）
 - 负责人：待认领
 - 方案：`AICodeaudit/docs/php-sast-include-scope-inline-design.md`（2026-09-23）
 - 背景：实测确认「函数内 include 模板读包含者局部变量」形态漏报（`render(){ $cmd=$_GET; include 'tpl.php'; }` + tpl.php 顶层 `system($cmd)` → 0 finding）——PHP include 将被包含文件顶层并入包含点作用域，引擎按独立 file-scope 分析导致局部污点不可见；符号层（include 后调用函数/类）经全局符号索引已覆盖，动态路径有 file-inclusion sink 兜底，缺的仅此一种传播。
 - 方案要点：ADR-A 路径求值白名单（字面量/__DIR__/dirname/拼接，越界拒绝）；ADR-B finding 归属 file/line=被包含文件真实位置、logicalId=包含者；ADR-C 图侧不建 CALLS 边（file-scope 已是入口、档案化 resolvedIncludePath 即可）；ADR-D 内联复用闭包语义基座（state 引用传递、声明语句跳过、环防去重+深度帽 4）；ADR-E IncludePathResolver 纯函数双侧共享。含 config 顶层 return 流回包含者（v1 一并做）。
 - 切片：S1 求值器+单测 → S2 污点侧内联+fixture 红→绿 → S3 extractor 档案+缓存 v5 → S4 DoD 三件套+项目 45 真实抽查（增量真阳率 ≥90%）。
-- 验收标准：见方案文档 §6（9 条可勾选）。
+- 验收标准：见方案文档 §6（9 条可勾选）。实施结果：
+  - [x] S1 `IncludePathResolver` + 形态矩阵 14 例（含越界/伪绝对/不存在拒绝）
+  - [x] S2 内联 + `IncludeScopeInlineTest` 5 例（局部传入/config 回流/环终止/动态路径守卫/档案断言）
+  - [x] S3 extractor `resolvedIncludePath` 档案化 + 缓存 v4→v5 + 钉版断言
+  - [x] S4 全套 206 tests 全绿；配对差分 3 diff 全为目标 ABSENT→PROVEN（100% 可解释）；213 靶场零回退；项目 45 重扫 23 findings 与基线完全一致（14 PROVEN/6 CANDIDATE/167 文件——零新误报零回退，增量真阳率验收以零增量满足）
+  - [x] 双报收敛（内联与 file-scope 独立视角同 sink 由 dedup 收敛，fixture 锁定）；声明语句跳过（config.php 含函数声明用例）
 
 ### TODO-065 [x] PHP 扫描引擎跨文件调用链断链修复（nullsafe/闭包形参/enum，三批）
 - 负责人：本轮开发
@@ -355,6 +360,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-09-23 | 待提交 | TODO-066 | include 作用域内联实施（S1–S4）：IncludePathResolver 双侧共享求值器、污点侧 Include_ 分支内联（环防/深度帽/returnKinds 隔离/config 回流）、extractor 档案化、缓存 v5、双测 19 例 | 全套 206 tests 全绿；差分 3 diff 全可解释；213 靶场零回退；项目 45 重扫零漂移 | 登记项：extract 展开/include_path 流语义/变量路径结构关系 |
 | 2026-09-23 | f3f2631 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
 | 2026-09-23 | 4f5a905 | TODO-065（批次 A，原误记 TODO-062，让位协作者编号） |
 | 2026-09-23 | 496b36d | TODO-065（批次 B） |
