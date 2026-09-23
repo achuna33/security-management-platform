@@ -163,6 +163,32 @@ final class FactVisitor extends NodeVisitorAbstract
             $this->classStack[] = $this->qualify($name);
             return null;
         }
+        if ($node instanceof Node\Stmt\Enum_) {
+            // TODO-065 批次 C（ADR-3）：enum 按类栈处理——kind='class' + isEnum
+            // （消费方零分支）；parent=null（enum 无 extends）；interfaces 只登记
+            // 显式 implements，隐式 UnitEnum/JsonSerializable 不入 implementorsOf
+            // 倒排（防多态解析指向不存在符号）。trait 列表延迟到 leaveNode 落档。
+            $name = $node->name ? $node->name->toString() : 'anonymous-enum@' . $node->getStartLine();
+            $fqcn = $this->qualify($name);
+            $this->classStack[] = $fqcn;
+            $this->classTraits[$fqcn] = [];
+            $this->classSymbolStack[] = [
+                'kind' => 'class',
+                'name' => $name,
+                'fqcn' => $fqcn,
+                'namespace' => $this->namespace,
+                'parent' => null,
+                'interfaces' => array_map(fn(Node\Name $n): string => $this->qualifyName($n), $node->implements),
+                'abstract' => false,
+                'isInterface' => false,
+                'isEnum' => true,
+                'traits' => [],
+                'file' => $this->file,
+                'startLine' => $node->getStartLine(),
+                'endLine' => $node->getEndLine(),
+            ];
+            return null;
+        }
         if ($node instanceof Node\Stmt\Interface_) {
             // M-P1：接口符号入档（isInterface=true；extends 父接口并入 interfaces 语义）
             $name = $node->name ? $node->name->toString() : 'anonymous-iface@' . $node->getStartLine();
@@ -328,9 +354,10 @@ final class FactVisitor extends NodeVisitorAbstract
             $this->namespace = '';
             $this->useMap = [];
             $this->useFunctionMap = [];
-        } elseif ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Interface_) {
+        } elseif ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Interface_ || $node instanceof Node\Stmt\Enum_) {
             // M-G1 缺陷修复：接口声明符号原先从不输出（Interface_ 只在 enterNode 压栈，
             // leaveNode 无 pop 分支——符号永压栈底，语义层接口节点缺失、IMPLEMENTS 边被静默跳过）
+            // TODO-065 批次 C：Enum_ 同一落档路径（enterNode 压栈 → leave 落符号并弹栈）
             array_pop($this->classStack);
             $symbol = array_pop($this->classSymbolStack);
             if ($symbol !== null) {

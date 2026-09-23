@@ -26,7 +26,9 @@ final class CallableCollector extends NodeVisitorAbstract
             $this->namespace = $node->name ? $node->name->toString() : '';
             return null;
         }
-        if ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Trait_) {
+        if ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Trait_ || $node instanceof Node\Stmt\Enum_) {
+            // TODO-065 批次 C：enum 方法归属 enum FQCN——修复前 enum 方法 class=null
+            // 导致 logicalId 落 #method（同名互相覆盖）且与图侧 #file-scope::m 口径分歧
             $name = $node->name ? $node->name->toString() : 'anonymous@' . $node->getStartLine();
             $this->class = $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
             return null;
@@ -47,9 +49,9 @@ final class CallableCollector extends NodeVisitorAbstract
 
     public function leaveNode(Node $node)
     {
-        // 离开类/trait 后清空当前类上下文：后续顶层函数不得错标为该类方法
+        // 离开类/trait/enum 后清空当前类上下文：后续顶层函数不得错标为该类方法
         // （M-P1 实测暴露：class X{} 之后定义同名顶层函数，会以 Class::fn 键覆盖真正的方法条目）
-        if ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Trait_) {
+        if ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Trait_ || $node instanceof Node\Stmt\Enum_) {
             $this->class = '';
         } elseif ($node instanceof Node\Stmt\Namespace_) {
             $this->namespace = '';

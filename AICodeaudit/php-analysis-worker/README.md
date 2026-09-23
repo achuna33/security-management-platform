@@ -27,7 +27,7 @@ The output contract is `php-facts-v1`; see:
 Top-level sections:
 
 - `project`: detected language, framework, Composer and PSR-4 metadata
-- `symbols`: classes, methods and functions (`logicalId` = `php:相对路径#符号名`; class rows carry resolved `traits`)
+- `symbols`: classes, methods and functions (`logicalId` = `php:相对路径#符号名`; class rows carry resolved `traits`; PHP 8.1 enums as `kind='class'` + `isEnum` — TODO-065)
 - `routes`: framework route entries, starting with Laravel `Route::*`
 - `calls`: function, static, instance and include edges with
   `callerLogicalId` / `calleeLogicalId` (deterministic resolution: function
