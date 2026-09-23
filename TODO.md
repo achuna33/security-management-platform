@@ -61,7 +61,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
-### TODO-066 [x] PHP SAST include 作用域内联（设计完成待实施）
+### TODO-066 [x] PHP SAST include 作用域内联（已实施收口）
 - 负责人：待认领
 - 方案：`AICodeaudit/docs/php-sast-include-scope-inline-design.md`（2026-09-23）
 - 背景：实测确认「函数内 include 模板读包含者局部变量」形态漏报（`render(){ $cmd=$_GET; include 'tpl.php'; }` + tpl.php 顶层 `system($cmd)` → 0 finding）——PHP include 将被包含文件顶层并入包含点作用域，引擎按独立 file-scope 分析导致局部污点不可见；符号层（include 后调用函数/类）经全局符号索引已覆盖，动态路径有 file-inclusion sink 兜底，缺的仅此一种传播。

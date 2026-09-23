@@ -91,6 +91,19 @@ final class IncludeScopeInlineTest extends TestCase
     }
 
     /**
+     * 验收 §6 第 7 条：被包含文件同 sink 行同时命中内联污点（$cmd）与独立
+     * file-scope 污点（$_GET）——双报由 dedup（ruleCode|file|line）收敛为单条。
+     */
+    public function testDualReportConvergedByDedup(): void
+    {
+        $facts = $this->factsFor('dual-report');
+        $hits = array_values(array_filter($facts['findings'] ?? [], static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-command-injection' && ($f['line'] ?? 0) === 2));
+        self::assertCount(1, $hits, '内联与独立 file-scope 双报须收敛为单条最高档（PROVEN）');
+        self::assertSame('PROVEN', (string) ($hits[0]['verdict'] ?? ''));
+    }
+
+    /**
      * ADR-C：图侧档案化——字面量可解析的 include 行 to=被包含文件相对路径 +
      * resolvedIncludePath 字段；不产 calleeLogicalId（不建 CALLS 边）。
      */
