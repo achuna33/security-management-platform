@@ -326,7 +326,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
-| 2026-09-22 | 待提交 | TODO-061 | 台账基准回测与引擎自我修正：启用 Fastjson 规则、收紧 OPEN_REDIRECT/弱加密规则、新增 ConfigHardcodedCredentialDetector + JavaSpringAccessControlDetector + 弱算法字面量检测、properties/yml 入扫描面 | 检测器单测 13/13；既有测试 51/51；Vul 重扫 73→98（台账命中 12→15/21、误报 10→0）；tmall 重扫 11→39（抽查真阳性） | 残留见 TODO-061 条目；跨规则去重待产品决策 |
+| 2026-09-22 | a67c3ef | TODO-061 | 台账基准回测与引擎自我修正：启用 Fastjson 规则、收紧 OPEN_REDIRECT/弱加密规则、新增 ConfigHardcodedCredentialDetector + JavaSpringAccessControlDetector + 弱算法字面量检测、properties/yml 入扫描面 | 检测器单测 13/13；既有测试 51/51；Vul 重扫 73→98（台账命中 12→15/21、误报 10→0）；tmall 重扫 11→39（抽查真阳性） | 残留见 TODO-061 条目；跨规则去重待产品决策 |
 | 2026-09-21 | 8286546 | TODO-050/051 | inspect 开关出厂关、能力位与 Node analysisLevel（含 MinIO docker endpoint 修正、GUI 截图入库） | JDK8 JavaDeepWorkerPropertiesTest + EngineInspectServiceTest + LanguageInspectServiceTest 通过 | 未编号接线后续补编号 |
 | 2026-09-21 | 3bd2fd1 | TODO-052 | J-03 断点续扫：TaintResumeStore + executeRuleQuery resumeFrom | JDK8 TaintResumeStoreTest + TaintQueryResumeCursorTest 通过 | 残留：重启后游标不持久 |
 | 2026-09-21 | 05baabf | TODO-053 | 分支整改：main 快进收敛、删远程 master+5 分支、本地清 8 枝、4 归档 tag、squash-only+合并即删、CONTRIBUTING 规范、.githooks 本地强制约束三件套+PR 模板 | git branch -r 仅剩 main+feat；PR#3 基 401 文件 MERGEABLE；gh api 复核设置生效；hooks 用例 9+9+2 通过已激活 | 分支保护待套餐 |
