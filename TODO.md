@@ -61,6 +61,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-066 [ ] PHP SAST include 作用域内联（设计完成待实施）
+- 负责人：待认领
+- 方案：`AICodeaudit/docs/php-sast-include-scope-inline-design.md`（2026-09-23）
+- 背景：实测确认「函数内 include 模板读包含者局部变量」形态漏报（`render(){ $cmd=$_GET; include 'tpl.php'; }` + tpl.php 顶层 `system($cmd)` → 0 finding）——PHP include 将被包含文件顶层并入包含点作用域，引擎按独立 file-scope 分析导致局部污点不可见；符号层（include 后调用函数/类）经全局符号索引已覆盖，动态路径有 file-inclusion sink 兜底，缺的仅此一种传播。
+- 方案要点：ADR-A 路径求值白名单（字面量/__DIR__/dirname/拼接，越界拒绝）；ADR-B finding 归属 file/line=被包含文件真实位置、logicalId=包含者；ADR-C 图侧不建 CALLS 边（file-scope 已是入口、档案化 resolvedIncludePath 即可）；ADR-D 内联复用闭包语义基座（state 引用传递、声明语句跳过、环防去重+深度帽 4）；ADR-E IncludePathResolver 纯函数双侧共享。含 config 顶层 return 流回包含者（v1 一并做）。
+- 切片：S1 求值器+单测 → S2 污点侧内联+fixture 红→绿 → S3 extractor 档案+缓存 v5 → S4 DoD 三件套+项目 45 真实抽查（增量真阳率 ≥90%）。
+- 验收标准：见方案文档 §6（9 条可勾选）。
+
 ### TODO-065 [x] PHP 扫描引擎跨文件调用链断链修复（nullsafe/闭包形参/enum，三批）
 - 负责人：本轮开发
 - 分支：fix/php-callchain-nullsafe-batch-a（批次 A）
@@ -347,6 +355,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-09-23 | 待提交 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
 | 2026-09-23 | 4f5a905 | TODO-065（批次 A，原误记 TODO-062，让位协作者编号） |
 | 2026-09-23 | 496b36d | TODO-065（批次 B） |
 | 2026-09-23 | 975f93c | TODO-065（批次 C·收口） | enum 符号支持：extractor Enum_ 走类栈（ADR-3 kind='class'+isEnum、parent=null、interfaces 仅显式 implements）+ CallableCollector 补分支修 logicalId 覆盖；EnumSupportTest 3 例（双 enum 碰撞独立 PROVEN/符号形态/边解析） | 全套 187 tests 全绿；配对差分 2 diff 均为 enum sink ABSENT→PROVEN（100% 可解释）；213 靶场样例零差异 | 三批收口；登记项（enum 合成方法断链、isEnum 图侧透传、knownGraphBlindSpots）独立排期 | HOF 闭包形参接收者双侧断链修复：图侧 pushClosureScope（ADR-2 继承+形参覆盖不清空，use 捕获提示保留）+ 污点侧 runClosure 注入形参类型；HofClosureParamTest 3 例（形参版/捕获守卫/同一性断言） | 全套 184 tests 全绿；配对差分唯一 diff=Hof.php:11 ABSENT→PROVEN（100% 可解释）；closure/cross-file/eval-gaps 目录零回归；213 靶场样例零差异 | 批次 C（enum）按方案推进 | nullsafe 调用图侧归一化（ADR-1 `to` 不带 `?`）+ CliApplicationTest 两断言限定名修正 + ExtractCache v3→v4 + NOT_REACHABLE 盲区声明 + 文档回写 | NullsafeCallChainTest 3 例红→绿；全套 181 tests 全绿；配对差分唯一 diff 可解释；213 靶场样例零回退 | 批次 B（HOF 闭包形参）、批次 C（enum）按方案推进 |
