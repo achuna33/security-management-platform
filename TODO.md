@@ -355,7 +355,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
-| 2026-09-23 | 待提交 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
+| 2026-09-23 | f3f2631 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
 | 2026-09-23 | 4f5a905 | TODO-065（批次 A，原误记 TODO-062，让位协作者编号） |
 | 2026-09-23 | 496b36d | TODO-065（批次 B） |
 | 2026-09-23 | 975f93c | TODO-065（批次 C·收口） | enum 符号支持：extractor Enum_ 走类栈（ADR-3 kind='class'+isEnum、parent=null、interfaces 仅显式 implements）+ CallableCollector 补分支修 logicalId 覆盖；EnumSupportTest 3 例（双 enum 碰撞独立 PROVEN/符号形态/边解析） | 全套 187 tests 全绿；配对差分 2 diff 均为 enum sink ABSENT→PROVEN（100% 可解释）；213 靶场样例零差异 | 三批收口；登记项（enum 合成方法断链、isEnum 图侧透传、knownGraphBlindSpots）独立排期 | HOF 闭包形参接收者双侧断链修复：图侧 pushClosureScope（ADR-2 继承+形参覆盖不清空，use 捕获提示保留）+ 污点侧 runClosure 注入形参类型；HofClosureParamTest 3 例（形参版/捕获守卫/同一性断言） | 全套 184 tests 全绿；配对差分唯一 diff=Hof.php:11 ABSENT→PROVEN（100% 可解释）；closure/cross-file/eval-gaps 目录零回归；213 靶场样例零差异 | 批次 C（enum）按方案推进 | nullsafe 调用图侧归一化（ADR-1 `to` 不带 `?`）+ CliApplicationTest 两断言限定名修正 + ExtractCache v3→v4 + NOT_REACHABLE 盲区声明 + 文档回写 | NullsafeCallChainTest 3 例红→绿；全套 181 tests 全绿；配对差分唯一 diff 可解释；213 靶场样例零回退 | 批次 B（HOF 闭包形参）、批次 C（enum）按方案推进 |
