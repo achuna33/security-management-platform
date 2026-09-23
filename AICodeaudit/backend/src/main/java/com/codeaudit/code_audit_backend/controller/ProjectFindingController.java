@@ -10,11 +10,14 @@ import com.codeaudit.code_audit_backend.dto.FindingCommentDTO;
 import com.codeaudit.code_audit_backend.dto.OpsMetricsResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectFindingDTO;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.dto.RetireEngineFindingsRequest;
 import com.codeaudit.code_audit_backend.dto.UpdateFindingSeverityRequest;
 import com.codeaudit.code_audit_backend.dto.UpdateFindingStatusRequest;
+import com.codeaudit.code_audit_backend.finding.EngineRetireResult;
 import com.codeaudit.code_audit_backend.finding.FindingBackfillService;
 import com.codeaudit.code_audit_backend.finding.FindingDiffService;
 import com.codeaudit.code_audit_backend.finding.FindingMergeResult;
+import com.codeaudit.code_audit_backend.finding.FindingMergeService;
 import com.codeaudit.code_audit_backend.finding.FindingQueryService;
 import com.codeaudit.code_audit_backend.finding.FindingTriageService;
 import com.codeaudit.code_audit_backend.finding.OpsMetricsService;
@@ -22,6 +25,7 @@ import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,6 +35,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +49,7 @@ public class ProjectFindingController {
     private final FindingQueryService findingQueryService;
     private final FindingTriageService findingTriageService;
     private final FindingBackfillService findingBackfillService;
+    private final FindingMergeService findingMergeService;
     private final ProjectConfigService projectConfigService;
 
     @GetMapping("/ops-metrics")
@@ -88,6 +94,38 @@ public class ProjectFindingController {
             @PathVariable Long projectId,
             @RequestParam(required = false) Long taskId) {
         return ResponseEntity.ok(findingBackfillService.backfillProject(projectId, taskId));
+    }
+
+    /**
+     * 处置已下线引擎遗留的台账发现（引擎切换历史数据清理）：
+     * 把指定引擎的 open/confirmed SAST 台账转为 fixed_candidate（resolution=engine_switch）。
+     * 用于项目引擎切换发生在该机制上线之前的存量回补。
+     */
+    @PostMapping("/findings/retire-engine")
+    public ResponseEntity<Map<String, Object>> retireEngineFindings(
+            @PathVariable Long projectId,
+            @RequestBody RetireEngineFindingsRequest request) {
+        String retiredEngine = request != null ? request.getEngine() : null;
+        if (!StringUtils.hasText(retiredEngine)) {
+            Map<String, Object> error = new HashMap<String, Object>();
+            error.put("error", "必须指定要处置的引擎（engine）");
+            return ResponseEntity.badRequest().body(error);
+        }
+        String normalized = AnalysisEngineCodes.normalize(retiredEngine);
+        String currentEngine = resolveEngine(projectId, null);
+        if (normalized.equals(currentEngine)) {
+            Map<String, Object> error = new HashMap<String, Object>();
+            error.put("error", "引擎 " + normalized + " 仍是项目当前引擎，拒绝处置");
+            return ResponseEntity.badRequest().body(error);
+        }
+        EngineRetireResult result = findingMergeService.retireEngineFindings(
+                projectId, normalized, currentEngine, "manual-retire");
+        Map<String, Object> body = new HashMap<String, Object>();
+        body.put("projectId", result.getProjectId());
+        body.put("retiredEngine", result.getRetiredEngine());
+        body.put("nextEngine", result.getNextEngine());
+        body.put("retired", result.getRetired());
+        return ResponseEntity.ok(body);
     }
 
     @GetMapping("/findings/{findingId}")

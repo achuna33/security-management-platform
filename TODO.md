@@ -48,9 +48,32 @@
 
 ## 待办
 
+### TODO-060 [ ] 跨引擎可信度评分对齐 Java 主引擎
+- 负责人：未认领
+- 分支：待开 `feat/todo-060-cross-engine-confidence`
+- 方案：`AICodeaudit/docs/cross-engine-confidence-scoring-dev-design.md`（2026-09-21 Draft，设计评审通过）
+- 目标：Go/PHP/C#/Node/Java Deep 的 `confidenceScore`/`scoreBreakdown` 与 Java `TaintConfidencePolicy` 同刻度、同可解释性。
+- 验收标准：方案 §3.3 与 P0–P4；合入顺序 PR-A → B ∥ C0–C4 → D/E → F/G → H。
+- 决议：不强制已扫项目全量重扫；用户主动全量扫描时用新公式。
+- 下一步：确认后按 PR-A 开工。未确认前不改业务代码。
+
 S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同内。
 
 ## 已完成
+
+### TODO-061 [x] 漏洞台账基准回测与扫描引擎自我修正（Vul 靶场）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 背景：以 `~/Documents/trae_projects/Vul/漏洞台账.md`（21 项可利用 + 9 项入口禁用）为基准，把 Vul 靶场上传为项目 61 做基线扫描（73 findings），逐项对比定位漏报/误报根因并修正。
+- 漏报根因与修正：
+  1. Fastjson 规则（sast_rules 6/29）被禁用 → 启用规则 29（pattern 含 parse/parseObject/parseArray + sanitizer）；
+  2. `.properties/.yml` 不在制品检测器扫描面（UNSUPPORTED_EXTENSION 直接跳过）→ `detectLanguage` 支持 properties/yaml + 新增 `ConfigHardcodedCredentialDetector`（硬编码凭证/show-sql 泄露，占位符与密码策略键抗误报）；
+  3. 越权/未授权/IDOR/敏感数据/会话固定/明文口令/错误泄露无 sink 可言、调用图架构天然盲区 → 新增 `JavaSpringAccessControlDetector`（7 类语义模式，正向信号 + 防护缺失双门槛）；
+  4. rule 42 OPEN_REDIRECT 把 `setHeader/addHeader` 当 sink（设置 Cache-Control 也中招）→ 收紧为 sendRedirect/RedirectView/ModelAndView；
+  5. rule 36 弱加密按方法签名匹配看不到算法参数、sanitizer 又只按方法名匹配（"SHA-256" 是字面量永不命中）→ 禁用其图匹配，`JavaDangerousApiDetector` 改为弱算法字面量精确检测。
+- 验证：新检测器单测 13/13 通过；受影响既有测试 51/51（ArtifactSimpleDetectorScanServiceTest 45 + Catalog/Mapping 6）；Vul 靶场重扫 73→98 findings，台账一可利用项命中 12→15/21（新增 AUTH_BYPASS×2、IDOR、SENSITIVE_DATA_EXPOSURE×2、SESSION_FIXATION×2、WEAK_PASSWORD×3、HARDCODED_CREDENTIALS、INFORMATION_LEAK×21），INSECURE_ENCRYPTION 误报 8→0、OPEN_REDIRECT 误报 2→0；项目 56（tmall）重扫 11→39（admin 页面缺失访问控制 23 条经抽查为真阳性：goToPage 持 HttpSession 未校验即返回订单数据）。
+- 已知残留：跨规则同类型重复未去重（dedup 键含 ruleCode 系刻意设计，需产品决策）；框架模型合成 sink 节点（"Method 3444"）文件名/行号缺失；Fastjson 安全对照方法 safeDeserializeJson 仍告警（sanitizer 方法名匹配局限）；UnAuthorizedController.createUser 未检出（文本层无法判定全局过滤器鉴权，刻意不做）；LDAP/XPath/EL/SSTI 演示桩无真实 sink 不可检出（台账定义即演示桩）。
+- 附带发现：macOS 下 `LANG=C.UTF-8` + JDK8 会使 mvn 状态文件写入含中文路径失败，全栈需 `MAVEN_OPTS=-Dfile.encoding=UTF-8` 启动（本次已按此拉起）。
 
 ### TODO-029-UX [x] 前端工作台视觉重构（协作者 audit-ux-terminology-remediation）
 - 负责人：协作者
@@ -303,6 +326,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
+| 2026-09-22 | 待提交 | TODO-061 | 台账基准回测与引擎自我修正：启用 Fastjson 规则、收紧 OPEN_REDIRECT/弱加密规则、新增 ConfigHardcodedCredentialDetector + JavaSpringAccessControlDetector + 弱算法字面量检测、properties/yml 入扫描面 | 检测器单测 13/13；既有测试 51/51；Vul 重扫 73→98（台账命中 12→15/21、误报 10→0）；tmall 重扫 11→39（抽查真阳性） | 残留见 TODO-061 条目；跨规则去重待产品决策 |
 | 2026-09-21 | 8286546 | TODO-050/051 | inspect 开关出厂关、能力位与 Node analysisLevel（含 MinIO docker endpoint 修正、GUI 截图入库） | JDK8 JavaDeepWorkerPropertiesTest + EngineInspectServiceTest + LanguageInspectServiceTest 通过 | 未编号接线后续补编号 |
 | 2026-09-21 | 3bd2fd1 | TODO-052 | J-03 断点续扫：TaintResumeStore + executeRuleQuery resumeFrom | JDK8 TaintResumeStoreTest + TaintQueryResumeCursorTest 通过 | 残留：重启后游标不持久 |
 | 2026-09-21 | 05baabf | TODO-053 | 分支整改：main 快进收敛、删远程 master+5 分支、本地清 8 枝、4 归档 tag、squash-only+合并即删、CONTRIBUTING 规范、.githooks 本地强制约束三件套+PR 模板 | git branch -r 仅剩 main+feat；PR#3 基 401 文件 MERGEABLE；gh api 复核设置生效；hooks 用例 9+9+2 通过已激活 | 分支保护待套餐 |

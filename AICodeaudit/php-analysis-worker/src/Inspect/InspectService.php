@@ -9,7 +9,6 @@ use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
 
 /**
  * 代码审计页交互式检视（worker-v2 inspect.* 能力，对齐 go-analysis-worker ast-dump 先例）：
@@ -42,8 +41,7 @@ final class InspectService
 
     public function __construct()
     {
-        $factory = new ParserFactory();
-        $this->parser = $factory->createForNewestSupportedVersion();
+        $this->parser = \AICodeaudit\PhpAnalysisWorker\Ast\CompatiblePhpParser::create();
     }
 
     /** @return array<string, mixed> */

@@ -9,7 +9,6 @@ use AICodeaudit\PhpAnalysisWorker\Ast\CallArgs;
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
 use PhpParser\PrettyPrinter\Standard;
 
 /**
@@ -72,6 +71,14 @@ final class TaintEngine
     /** @var list<array<string, mixed>> resolved calls 上下文（M-P3 反向调用方闭包用） */
     private array $callsContext = [];
 
+    /**
+     * SymbolIndexer 已解析的调用边：callerLogicalId|line => callee logicalId 列表。
+     * 污点侧 AST 解析失败时回退，消除「图有边、Phase B 断链」。
+     *
+     * @var array<string, list<string>>
+     */
+    private array $resolvedCallsBySite = [];
+
     /** @var array<string, array<string, mixed>> 静态属性污点槽：'fqcn::$prop'（小写）=> {kinds, trace}（Q2 跨方法） */
     private array $staticPropTaint = [];
 
@@ -101,10 +108,7 @@ final class TaintEngine
 
     public function __construct(private SymbolIndex $index, private string $projectPath)
     {
-        $factory = new ParserFactory();
-        $this->parser = method_exists($factory, 'createForNewestSupportedVersion')
-            ? $factory->createForNewestSupportedVersion()
-            : $factory->create(ParserFactory::PREFER_PHP7);
+        $this->parser = \AICodeaudit\PhpAnalysisWorker\Ast\CompatiblePhpParser::create();
         $this->printer = new Standard();
     }
 
@@ -162,6 +166,7 @@ final class TaintEngine
         $queue = [];
         $asts = $context['asts'] ?? [];
         $this->callsContext = $context['calls'] ?? [];
+        $this->resolvedCallsBySite = $this->buildResolvedCallsBySite($this->callsContext);
         $this->maxCallDepth = self::resolveMaxCallDepth($context);
         $this->depthEscalation = self::resolveDepthEscalation($context);
         foreach ($files as $file) {
@@ -330,7 +335,7 @@ final class TaintEngine
             }
         }
         $findings = $this->filterGraphCandidates($this->dedup($findings), $context['candidateSinkMethods'] ?? null);
-        return $this->applyReachability($findings, $context);
+        return $this->demoteFrameworkLibraryNoise($this->applyReachability($findings, $context));
     }
 
     /**
@@ -863,7 +868,7 @@ final class TaintEngine
             'varCallSources' => [],
             'condDepth' => 0,
             // M-P1 实例类型推断（§6.4）：形参类型声明 + $v = new X 赋值点 + 动态名字面量
-            'varTypes' => $this->initialVarTypes($meta['node']),
+            'varTypes' => $this->initialVarTypes($meta['node'], $meta['class'] ?? null),
             'stringLiterals' => [],
             // T-02 闭包绑定：'$var' / '$this->prop' / '$arr[k]' 槽位键 => closureId
             'closureOf' => [],
@@ -871,6 +876,8 @@ final class TaintEngine
             // callable 数组对（['Q','run'] 存入变量后 call_user_func_array 调用）
             'reflectionTargets' => [],
             'arrayLiterals' => [],
+            'htmlTainted' => [],
+            'visibility' => $meta['visibility'] ?? 'public',
         ];
         $stmts = $meta['node']->stmts ?? [];
         $this->walkStmts($stmts, $state);
@@ -882,18 +889,66 @@ final class TaintEngine
         ];
     }
 
-    /** @return array<string, string> '$var' 小写 => 类型 FQCN（形参类型声明，self/static/parent 除外） */
-    private function initialVarTypes(Node\Stmt\ClassMethod|Node\Stmt\Function_ $node): array
+    /** @return array<string, string> '$var' 小写 => 类型 FQCN（形参类型声明） */
+    private function initialVarTypes(Node\Stmt\ClassMethod|Node\Stmt\Function_ $node, ?string $classFqcn): array
     {
         $types = [];
         foreach ($node->params as $param) {
             if ($param instanceof Node\Param
                 && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
-                && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()) {
-                $types['$' . strtolower($param->var->name)] = $param->type->toString();
+                && $param->type instanceof Node\Name) {
+                $types['$' . strtolower($param->var->name)] = $this->index->resolveTypeHintToFqcn(
+                    $param->type->toString(),
+                    $classFqcn
+                );
             }
         }
         return $types;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $calls
+     * @return array<string, list<string>>
+     */
+    private function buildResolvedCallsBySite(array $calls): array
+    {
+        $index = [];
+        foreach ($calls as $call) {
+            $caller = (string) ($call['callerLogicalId'] ?? '');
+            $line = (int) ($call['line'] ?? 0);
+            if ($caller === '' || $line <= 0) {
+                continue;
+            }
+            $key = $caller . '|' . $line;
+            $targets = [];
+            $primary = (string) ($call['calleeLogicalId'] ?? '');
+            if ($primary !== '') {
+                $targets[] = $primary;
+            }
+            foreach ((array) ($call['alternateCallees'] ?? []) as $alt) {
+                if (is_string($alt) && $alt !== '') {
+                    $targets[] = $alt;
+                }
+            }
+            if ($targets === []) {
+                continue;
+            }
+            $index[$key] = array_values(array_unique(array_merge($index[$key] ?? [], $targets)));
+        }
+        return $index;
+    }
+
+    /**
+     * 图侧已解析、污点侧 resolveCallees 未命中时的回退（同 caller + 行号）。
+     *
+     * @return list<string>
+     */
+    private function calleesFromResolvedFacts(string $callerLogicalId, int $line): array
+    {
+        if ($callerLogicalId === '' || $line <= 0) {
+            return [];
+        }
+        return $this->resolvedCallsBySite[$callerLogicalId . '|' . $line] ?? [];
     }
 
     /**
@@ -1064,6 +1119,9 @@ final class TaintEngine
                 $state['returnKinds'] = array_values(array_unique(array_merge(
                     $state['returnKinds'], $result['kinds'])));
             }
+            if ($this->shouldReportControllerHtmlXss($stmt->expr, $result, $state)) {
+                $this->checkSinkKinds(TaintRules::XSS_RULE, 'xss', $result, $state, $stmt->getStartLine(), $stmt->expr);
+            }
             $this->collectReturnFlow($stmt->expr, $state);
             return;
         }
@@ -1202,7 +1260,7 @@ final class TaintEngine
                 }
                 return is_array($classSymbol) ? (string) ($classSymbol['parent'] ?? '') : '';
             }
-            return $text;
+            return $this->index->resolveTypeHintToFqcn($text, (string) ($state['class'] ?? ''));
         }
         return '';
     }
@@ -1442,10 +1500,16 @@ final class TaintEngine
             return $result;
         }
         if ($node instanceof Node\Expr\AssignOp) {
-            return $this->result(array_merge(
-                $this->evalExpr($node->expr, $state)['kinds'],
-                $this->evalExpr($node->var, $state)['kinds']
-            ));
+            $left = $this->evalExpr($node->var, $state);
+            $right = $this->evalExpr($node->expr, $state);
+            $merged = [
+                'kinds' => array_values(array_unique(array_merge($left['kinds'], $right['kinds']))),
+                'sanitized' => array_values(array_unique(array_merge($left['sanitized'], $right['sanitized']))),
+                'sanitizers' => array_values(array_unique(array_merge(
+                    $left['sanitizers'] ?? [], $right['sanitizers'] ?? []))),
+            ];
+            $this->assignTo($node->var, $node->expr, $merged, $state, $node->getStartLine());
+            return $merged;
         }
         if ($node instanceof Node\Expr\Cast\Int_ || $node instanceof Node\Expr\Cast\Double) {
             $inner = $this->evalExpr($node->expr, $state);
@@ -1468,6 +1532,12 @@ final class TaintEngine
         }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             $method = $node->name instanceof Node\Identifier ? $node->name->toString() : $this->print($node->name);
+            if ($node->name instanceof Node\Expr\Variable && is_string($node->name->name)) {
+                $lit = $state['stringLiterals']['$' . strtolower($node->name->name)] ?? null;
+                if (is_string($lit) && $lit !== '') {
+                    $method = $lit;
+                }
+            }
             if ($this->isRequestSource($node->var, $method)) {
                 return $this->result(self::KINDS);
             }
@@ -1757,7 +1827,8 @@ final class TaintEngine
         // 不再按项目级名字存在性误杀其他文件的框架 Source
         if (in_array($short, TaintRules::SOURCE_FUNCTIONS, true)) {
             $shadowed = $this->index->resolveFunctionTargetFor((string) $state['file'], $target);
-            if ($shadowed === null || !isset($this->callables[$shadowed])) {
+            if ($shadowed === null || !isset($this->callables[$shadowed])
+                || $this->isFrameworkHelperFile((string) ($this->callables[$shadowed]['file'] ?? ''))) {
                 return $this->result(self::KINDS);
             }
         }
@@ -1819,6 +1890,12 @@ final class TaintEngine
         // call_user_func 数据实参从 index 1 起（index 0 是目标 spec）；__call 兜底目标的数据实参
         // 落入第二形参 $args（$obj->m($x) => __call('m', [$x])）
         $callees = $this->resolveCallees($node, $target, $state);
+        if ($callees === []) {
+            $callees = $this->calleesFromResolvedFacts(
+                (string) ($state['logicalId'] ?? ''),
+                $node->getStartLine()
+            );
+        }
         $nodeShort = $node instanceof Node\Expr\FuncCall ? $this->callShortName($node, $state) : '';
         $isDispatch = $node instanceof Node\Expr\FuncCall
             && in_array($nodeShort, ['call_user_func', 'call_user_func_array'], true);
@@ -2144,6 +2221,9 @@ final class TaintEngine
                     $state['sanitized'][$key] = true;
                 }
             }
+            if ($this->exprCarriesHtml($rhs, $state) || $this->exprCarriesHtml($var, $state)) {
+                $state['htmlTainted'][$key] = true;
+            }
         }
     }
 
@@ -2457,6 +2537,8 @@ final class TaintEngine
             'expr' => $this->snippet($argExpr),
             'logicalId' => $state['logicalId'],
         ];
+        $originHops = count($originTrace);
+        $scored = $this->scoreWithHops($verdict, $confidence, $originHops, $originTrace);
         return [
             'ruleCode' => $rule['rule'],
             'type' => $rule['type'],
@@ -2464,7 +2546,8 @@ final class TaintEngine
                 ? $rule['severity']
                 : ($verdict === 'CANDIDATE' ? 'medium' : 'low'),
             'verdict' => $verdict,
-            'confidence' => $confidence,
+            'confidence' => $scored['confidence'],
+            'scoreBreakdown' => $scored['breakdown'],
             'file' => $state['file'],
             'line' => $line,
             'logicalId' => $state['logicalId'],
@@ -2478,6 +2561,73 @@ final class TaintEngine
             'sanitizers' => array_values(array_unique($sanitizers)),
             'trace' => $trace,
         ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $originTrace
+     * @return array{confidence: float, breakdown: array<string, mixed>}
+     */
+    private function scoreWithHops(string $verdict, float $confidence, int $originHops, array $originTrace): array
+    {
+        $proven = $verdict === 'PROVEN';
+        $sinkConfirmed = $proven;
+        if ($originHops > 0) {
+            $ratio = $proven ? 1.0 : ($verdict === 'CANDIDATE' ? $originHops / ($originHops + 1) : 0.0);
+            if ($proven) {
+                $confidence = ConfidenceScale::PROVEN_TRACED;
+            }
+            $kindAndBase = $this->taxonomyFromOrigin($originTrace);
+            $breakdown = [
+                'score' => $confidence,
+                'basePercent' => $kindAndBase['base'],
+                'propagationRatio' => $ratio,
+                'gapCreditRatio' => 0.0,
+                'sinkConfirmed' => $sinkConfirmed,
+                'totalChains' => 1,
+                'completedChains' => $proven ? 1 : 0,
+                'sinkConfirmedChains' => $proven ? 1 : 0,
+                'formula' => 'php-hops',
+                'totalHops' => $originHops,
+                'sourceKind' => $kindAndBase['kind'],
+            ];
+            return ['confidence' => $confidence, 'breakdown' => $breakdown];
+        }
+        $ratio = $proven ? 1.0 : 0.0;
+        $breakdown = [
+            'score' => $confidence,
+            'propagationRatio' => $ratio,
+            'gapCreditRatio' => 0.0,
+            'sinkConfirmed' => $sinkConfirmed,
+            'totalChains' => 1,
+            'completedChains' => $proven ? 1 : 0,
+            'sinkConfirmedChains' => $proven ? 1 : 0,
+            'formula' => 'staticVerdict+binaryRatio',
+        ];
+        return ['confidence' => $confidence, 'breakdown' => $breakdown];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $originTrace
+     * @return array{kind: string, base: int}
+     */
+    private function taxonomyFromOrigin(array $originTrace): array
+    {
+        foreach ($originTrace as $step) {
+            $expr = strtolower((string) ($step['expr'] ?? $step['kind'] ?? ''));
+            if (str_contains($expr, '_files') || str_contains($expr, 'uploadedfile')) {
+                return ['kind' => 'FILE_UPLOAD', 'base' => 45];
+            }
+            if (str_contains($expr, '_get') || str_contains($expr, '_post')
+                || str_contains($expr, '_request') || str_contains($expr, '_cookie')
+                || str_contains($expr, '->query(') || str_contains($expr, '->input(')
+                || str_contains($expr, 'request::')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50];
+            }
+            if (str_contains($expr, 'unserialize') || str_contains($expr, 'json_decode')) {
+                return ['kind' => 'DESERIALIZATION', 'base' => 35];
+            }
+        }
+        return ['kind' => 'UNKNOWN', 'base' => 20];
     }
 
     // ---------------------------------------------------------------- Source / 解析辅助
@@ -2499,6 +2649,12 @@ final class TaintEngine
         }
         if ($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\NullsafeMethodCall) {
             $method = $expr->name instanceof Node\Identifier ? $expr->name->toString() : '';
+            if ($expr->name instanceof Node\Expr\Variable && is_string($expr->name->name)) {
+                $lit = $state['stringLiterals']['$' . strtolower($expr->name->name)] ?? null;
+                if (is_string($lit) && $lit !== '') {
+                    $method = $lit;
+                }
+            }
             return $method !== '' && $this->isRequestSource($expr->var, $method);
         }
         if ($expr instanceof Node\Expr\FuncCall) {
@@ -2618,7 +2774,10 @@ final class TaintEngine
                 }
                 return [];
             }
-            $id = $this->index->resolveFunctionTarget($target);
+            $id = $this->index->resolveFunctionTargetFor((string) ($state['file'] ?? ''), $target);
+            if ($id === null) {
+                $id = $this->index->resolveFunctionTarget($target);
+            }
             return $id !== null ? [$id] : [];
         }
         if ($node instanceof Node\Expr\StaticCall) {
@@ -2932,7 +3091,8 @@ final class TaintEngine
                     if ($param instanceof Node\Param && method_exists($param, 'isPromoted') && $param->isPromoted()
                         && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()
                         && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
-                        $this->promotedCache[$classLower][strtolower($param->var->name)] = $param->type->toString();
+                        $this->promotedCache[$classLower][strtolower($param->var->name)] =
+                            $this->index->resolveTypeHintToFqcn($param->type->toString(), $classFqcn);
                     }
                 }
                 break;
@@ -3038,7 +3198,7 @@ final class TaintEngine
             if (strtolower($text) === 'parent') {
                 return $this->staticClassNameOf($node->class, $state);
             }
-            return $text;
+            return $this->index->resolveTypeHintToFqcn($text, (string) ($state['class'] ?? ''));
         }
         return $this->print($node->class);
     }
@@ -3083,6 +3243,122 @@ final class TaintEngine
     private function result(array $kinds): array
     {
         return ['kinds' => array_values(array_unique($kinds)), 'sanitized' => [], 'sanitizers' => []];
+    }
+
+    private function isFrameworkHelperFile(string $file): bool
+    {
+        $norm = str_replace('\\', '/', strtolower($file));
+        if ($norm === '') {
+            return false;
+        }
+        return str_ends_with($norm, '/thinkphp/helper.php')
+            || str_contains($norm, '/vendor/topthink/')
+            || (str_ends_with($norm, '/helpers.php') && str_contains($norm, '/laravel/'));
+    }
+
+    private function isControllerCallable(array $state): bool
+    {
+        if (($state['visibility'] ?? 'public') !== 'public') {
+            return false;
+        }
+        $class = (string) ($state['class'] ?? '');
+        $short = str_contains($class, '\\') ? substr($class, strrpos($class, '\\') + 1) : $class;
+        $file = str_replace('\\', '/', (string) ($state['file'] ?? ''));
+        return str_ends_with(strtolower($short), 'controller')
+            || str_contains(strtolower($file), '/controller/')
+            || str_contains(strtolower($file), '/controllers/');
+    }
+
+    /** @param array{kinds: list<string>, sanitized: list<string>, sanitizers?: list<string>} $result */
+    private function shouldReportControllerHtmlXss(Node\Expr $expr, array $result, array $state): bool
+    {
+        if (!$this->isControllerCallable($state)) {
+            return false;
+        }
+        if (!in_array('xss', $result['kinds'], true)) {
+            return false;
+        }
+        return $this->exprCarriesHtml($expr, $state);
+    }
+
+    private function exprCarriesHtml(Node\Expr $expr, array $state): bool
+    {
+        if ($this->exprLooksLikeHtml($expr)) {
+            return true;
+        }
+        $key = $this->varKeyOf($expr);
+        return $key !== null && !empty($state['htmlTainted'][$key]);
+    }
+
+    private function exprLooksLikeHtml(Node\Expr $expr): bool
+    {
+        if ($expr instanceof Node\Scalar\String_ && str_contains($expr->value, '<')) {
+            return true;
+        }
+        if ($expr instanceof Node\Scalar\Encapsed) {
+            foreach ($expr->parts as $part) {
+                if ($part instanceof Node\Scalar\EncapsedStringPart && str_contains($part->value, '<')) {
+                    return true;
+                }
+                if ($part instanceof Node\Expr && $this->exprLooksLikeHtml($part)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ($expr instanceof Node\Expr\BinaryOp) {
+            return $this->exprLooksLikeHtml($expr->left) || $this->exprLooksLikeHtml($expr->right);
+        }
+        return false;
+    }
+
+    /**
+     * ThinkPHP 缓存驱动在无 Web Source 时的 unserialize/写文件：降为 CANDIDATE，避免当作用户输入 PROVEN。
+     *
+     * @param list<array<string, mixed>> $findings
+     * @return list<array<string, mixed>>
+     */
+    private function demoteFrameworkLibraryNoise(array $findings): array
+    {
+        foreach ($findings as &$finding) {
+            $file = str_replace('\\', '/', strtolower((string) ($finding['file'] ?? '')));
+            $type = (string) ($finding['type'] ?? '');
+            if (!str_contains($file, '/think/cache/') && !str_contains($file, 'thinkphp/library/think/cache')) {
+                continue;
+            }
+            if (!in_array($type, ['UNSAFE_DESERIALIZATION', 'ARBITRARY_FILE_WRITE'], true)) {
+                continue;
+            }
+            if (($finding['verdict'] ?? '') !== 'PROVEN') {
+                continue;
+            }
+            if ($this->traceHasWebSource($finding['trace'] ?? [])) {
+                continue;
+            }
+            $finding['verdict'] = 'CANDIDATE';
+            $finding['severity'] = 'medium';
+            $finding['confidence'] = ConfidenceScale::CANDIDATE;
+        }
+        unset($finding);
+        return $findings;
+    }
+
+    /** @param list<array<string, mixed>> $trace */
+    private function traceHasWebSource(array $trace): bool
+    {
+        foreach ($trace as $step) {
+            if (($step['kind'] ?? '') !== 'source') {
+                continue;
+            }
+            $expr = strtolower((string) ($step['expr'] ?? ''));
+            if (str_contains($expr, '_get') || str_contains($expr, '_post')
+                || str_contains($expr, '_request') || str_contains($expr, '_cookie')
+                || str_contains($expr, 'input(') || str_contains($expr, 'request(')
+                || str_contains($expr, '->param') || str_contains($expr, '->get(')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function snippet(Node $node): string

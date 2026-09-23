@@ -332,11 +332,22 @@ final class AnalysisPipeline
         }
 
         $framework = strtoupper((string) ($projectInfo['framework'] ?? 'NONE'));
-        if ($framework === 'THINKPHP' && self::frameworkCveEnabled()) {
+        if ($framework === 'THINKPHP') {
             $resolvedRoot = (string) ($projectInfo['root'] ?? $projectPath);
+            $cveOn = self::frameworkCveEnabled();
             foreach ((new ThinkPhpCveDetector())->detect($resolvedRoot) as $finding) {
+                if (!$cveOn) {
+                    $finding['verdict'] = 'CANDIDATE';
+                    $finding['severity'] = 'medium';
+                    $finding['confidence'] = \AICodeaudit\PhpAnalysisWorker\Taint\ConfidenceScale::CANDIDATE;
+                }
                 $facts->addFinding($finding);
             }
+        } elseif ($framework === 'NONE') {
+            $facts->addWarning(
+                'PHP_CVE_SKIPPED_NO_FRAMEWORK',
+                'framework=NONE，跳过 ThinkPHP 调度器 CVE 签名检测'
+            );
         }
 
         // M-P2 模板原样输出（Blade {!! !!} / Twig |raw，§6.6）——文本检测极廉价，保持全量
@@ -496,9 +507,6 @@ final class AnalysisPipeline
 
     private static function buildParser(): \PhpParser\Parser
     {
-        $factory = new \PhpParser\ParserFactory();
-        return method_exists($factory, 'createForNewestSupportedVersion')
-            ? $factory->createForNewestSupportedVersion()
-            : $factory->create(\PhpParser\ParserFactory::PREFER_PHP7);
+        return \AICodeaudit\PhpAnalysisWorker\Ast\CompatiblePhpParser::create();
     }
 }

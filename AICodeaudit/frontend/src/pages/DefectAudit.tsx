@@ -36,6 +36,11 @@ import { getRiskTagStyle, getTypeTagStyle } from '../themes/riskStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
+import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
+import {
+  isVulnOpsIntegrationReady,
+  VULN_OPS_INTEGRATION_REQUIRED_TIP,
+} from '../config/vulnOps';
 import {
   countDefectsForTypeGroup,
   formatVulnerabilityType,
@@ -767,7 +772,7 @@ const DefectAudit: React.FC = () => {
     }
   }, [advancedFilteredDefects, selectedDefectId]);
 
-  // 侧边栏子分类：字典类型 + 引擎细粒度类型汇总计数（随高级筛选变化）
+  // 侧边栏子分类：每个类型分组只展示一个条目（随高级筛选变化）
   useEffect(() => {
     const hasAdvancedFilters = activeFilterCount > 0;
     const sourceForCounts = hasAdvancedFilters ? advancedFilteredDefects : defects;
@@ -780,39 +785,36 @@ const DefectAudit: React.FC = () => {
       ? advancedFilteredDefects.length
       : totalDefects;
 
-    const configuredTypes = vulnerabilityTypes.map((type) => ({
-      value: String(type.typeName || '').trim(),
-      label: getVulnerabilityTypeLabel(type.typeName),
-      count: hasAdvancedFilters
-        ? countDefectsForTypeGroup(filteredByType, type.typeName)
-        : countDefectsForTypeGroup(byTypeStats, type.typeName),
-    })).filter((type) => type.value && type.count > 0);
-    const configuredGroups = new Set(
-      configuredTypes.map((type) => resolveVulnerabilityTypeGroupKey(type.value))
-    );
-    const dynamicTypes = Object.keys(hasAdvancedFilters ? filteredByType : byTypeStats)
-      .map((rawType) => {
-        const value = String(rawType || '').trim();
-        const groupKey = resolveVulnerabilityTypeGroupKey(value);
-        return {
-          value,
-          groupKey,
-          label: getVulnerabilityTypeLabel(value),
-          count: hasAdvancedFilters
-            ? countDefectsForTypeGroup(filteredByType, value)
-            : countDefectsForTypeGroup(byTypeStats, value),
-        };
-      })
-      .filter((type) =>
-        type.value &&
-        type.count > 0 &&
-        !configuredGroups.has(type.groupKey)
-      );
+    // 字典与引擎细粒度类型是多对一映射（如 CODE_EXECUTION、REFLECTION_INJECTION、
+    // DYNAMIC_CLASSLOAD 同属「命令执行漏洞」分组）：侧栏按分组去重，每组一个条目、
+    // 计数为分组总数，否则同一条漏洞会在多个类型条目下重复展示，子项合计大于「所有」。
+    const byTypeCounts = hasAdvancedFilters ? filteredByType : byTypeStats;
+    const groupEntryMap = new Map<string, DefectTypeOption>();
+    const addGroupEntry = (rawType: string | null | undefined) => {
+      const value = String(rawType || '').trim();
+      if (!value) {
+        return;
+      }
+      const groupKey = resolveVulnerabilityTypeGroupKey(value);
+      if (groupEntryMap.has(groupKey)) {
+        return;
+      }
+      const count = countDefectsForTypeGroup(byTypeCounts, value);
+      if (count <= 0) {
+        return;
+      }
+      groupEntryMap.set(groupKey, {
+        value: groupKey,
+        label: getVulnerabilityTypeLabel(groupKey),
+        count,
+      });
+    };
+    vulnerabilityTypes.forEach((type) => addGroupEntry(type.typeName));
+    Object.keys(byTypeCounts).forEach((rawType) => addGroupEntry(rawType));
 
     const updatedDefectTypes = [
       { value: 'all', label: '所有', count: scopedTotal },
-      ...configuredTypes,
-      ...dynamicTypes,
+      ...Array.from(groupEntryMap.values()),
     ];
     setDefectTypes(updatedDefectTypes);
   }, [
@@ -976,9 +978,16 @@ const DefectAudit: React.FC = () => {
 
   const projectId = searchParams.get('projectId');
   const projectName = searchParams.get('projectName');
-  const canOpenVulnOps = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const { configured: vulnOpsConfigured, loading: vulnOpsIntegrationLoading } = useVulnOpsIntegration();
+  const hasVulnOpsMenu = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const canOpenVulnOps = hasVulnOpsMenu
+    && isVulnOpsIntegrationReady(vulnOpsIntegrationLoading, vulnOpsConfigured);
 
   const handleOpenVulnOps = () => {
+    if (!canOpenVulnOps) {
+      message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+      return;
+    }
     navigate(buildVulnOpsUrl({
       projectId,
       projectName,
@@ -1068,8 +1077,14 @@ const DefectAudit: React.FC = () => {
               </Space>
             </div>
           </div>
-          {canOpenVulnOps && (
-            <Button type="primary" icon={<FileProtectOutlined />} onClick={handleOpenVulnOps}>
+          {hasVulnOpsMenu && (
+            <Button
+              type="primary"
+              icon={<FileProtectOutlined />}
+              disabled={!canOpenVulnOps}
+              title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
+              onClick={handleOpenVulnOps}
+            >
               进入漏洞运营
             </Button>
           )}

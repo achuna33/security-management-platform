@@ -20,6 +20,7 @@ import {
   Progress,
   Checkbox,
   Tooltip,
+  Popover,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -215,6 +216,7 @@ const SystemManagement: React.FC = () => {
   const [projectCountBySystem, setProjectCountBySystem] = useState<Record<number, number>>({});
   const [mappingBySystemId, setMappingBySystemId] = useState<Record<number, SystemMappingInfo>>({});
   const [vulnOpsConfigured, setVulnOpsConfigured] = useState(false);
+  const [vulnOpsStatusLoaded, setVulnOpsStatusLoaded] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingSystemId, setSyncingSystemId] = useState<number | null>(null);
   const [openSyncModal, setOpenSyncModal] = useState(false);
@@ -307,6 +309,8 @@ const SystemManagement: React.FC = () => {
     } catch {
       setVulnOpsConfigured(false);
       setMappingBySystemId({});
+    } finally {
+      setVulnOpsStatusLoaded(true);
     }
   };
 
@@ -477,6 +481,36 @@ const SystemManagement: React.FC = () => {
     }
     return <Tag color="processing" style={{ margin: 0 }}>{mapping.status}</Tag>;
   };
+
+  const vulnOpsHintContent = (
+    <span style={{ fontSize: 12 }}>
+      同步按钮不可用。请前往{' '}
+      <Button
+        type="link"
+        size="small"
+        style={{ padding: 0, height: 'auto' }}
+        onClick={() => navigate('/settings?tab=vuln-ops')}
+      >
+        平台设置 → 漏洞运营集成
+      </Button>
+      {' '}配置 API 地址，并确保漏洞运营后端已启动（默认 http://127.0.0.1:8881）。
+    </span>
+  );
+
+  // 漏洞运营未配置时，以气泡形式挂在被禁用的同步控件上，替代页面级黄色横幅
+  const wrapVulnOpsHint = (node: React.ReactNode) =>
+    !vulnOpsConfigured && vulnOpsStatusLoaded ? (
+      <Popover
+        title="漏洞运营集成未配置"
+        content={vulnOpsHintContent}
+        placement="top"
+        overlayStyle={{ maxWidth: 320 }}
+      >
+        <span style={{ display: 'inline-flex' }}>{node}</span>
+      </Popover>
+    ) : (
+      node
+    );
 
   const handleInputChange = (e: React.ChangeEvent<any>) => {
     const { name, value } = e.target;
@@ -1139,7 +1173,7 @@ const SystemManagement: React.FC = () => {
       render: (_: unknown, record: System) => {
         const mapping = mappingBySystemId[record.id];
         const enabled = mapping?.syncEnabled !== false;
-        return (
+        return wrapVulnOpsHint(
           <Switch
             size="small"
             checked={enabled}
@@ -1158,16 +1192,18 @@ const SystemManagement: React.FC = () => {
       fixed: 'right',
       render: (_: unknown, record: System) => (
         <Space size={6} style={{ justifyContent: 'flex-end', width: '100%' }}>
-          <Button
-            size="small"
-            icon={<SyncOutlined />}
-            loading={syncingSystemId === record.id}
-            disabled={!vulnOpsConfigured}
-            onClick={() => handleSyncSystem(record.id)}
-            style={outlineButtonStyle}
-          >
-            同步
-          </Button>
+          {wrapVulnOpsHint(
+            <Button
+              size="small"
+              icon={<SyncOutlined />}
+              loading={syncingSystemId === record.id}
+              disabled={!vulnOpsConfigured}
+              onClick={() => handleSyncSystem(record.id)}
+              style={outlineButtonStyle}
+            >
+              同步
+            </Button>
+          )}
           <Button
             size="small"
             onClick={() => handleEnterProjects(record)}
@@ -1243,24 +1279,6 @@ const SystemManagement: React.FC = () => {
           message={error}
           closable
           onClose={() => setError(null)}
-          style={{ marginBottom: 16 }}
-        />
-      )}
-
-      {!vulnOpsConfigured && (
-        <Alert
-          type="warning"
-          showIcon
-          message="漏洞运营集成未配置"
-          description={
-            <span>
-              同步按钮不可用。请前往{' '}
-              <Button type="link" size="small" style={{ padding: 0, height: 'auto' }} onClick={() => navigate('/settings?tab=vuln-ops')}>
-                平台设置 → 漏洞运营集成
-              </Button>
-              {' '}配置 API 地址，并确保漏洞运营后端已启动（默认 http://127.0.0.1:8881）。
-            </span>
-          }
           style={{ marginBottom: 16 }}
         />
       )}

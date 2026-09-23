@@ -82,6 +82,12 @@
     <logger name="org.springframework.security" level="INFO" />
     <logger name="org.springframework.data.mongodb" level="INFO" />
 
+    <!-- Hibernate — 启动 schema 更新时 INFO 过多 -->
+    <logger name="org.hibernate" level="WARN" />
+    <logger name="org.hibernate.SQL" level="WARN" />
+    <logger name="org.hibernate.type.descriptor.sql.BasicBinder" level="WARN" />
+    <logger name="org.hibernate.tool.schema" level="WARN" />
+
     <!-- 第三方库日志 -->
     <logger name="io.jsonwebtoken" level="INFO" />
 </configuration>

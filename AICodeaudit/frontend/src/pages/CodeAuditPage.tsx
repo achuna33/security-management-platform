@@ -160,7 +160,10 @@ interface Neo4jCallGraphMeta {
 }
 
 interface ScanResultSummary {
+  /** 引擎原始候选数：含被精度闸门判定为已净化/不可达/无法判定、只落证据不落漏洞行的项 */
   totalVulnerabilities?: number;
+  /** 最终落库的漏洞行数（vulnerabilities 表），台账开关关闭时缺省 */
+  persistedVulnerabilities?: number | null;
   completeness?: 'COMPLETE' | 'PARTIAL' | 'FAILED';
   warnings?: Array<{ code?: string; message?: string }>;
   componentScan?: {
@@ -585,21 +588,35 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const showScanSuccessSummary = useCallback(async (taskId: number, targetProjectId: number) => {
     const taskDetail = await get<AuditTaskDetailResponse>(`/api/audit-tasks/${taskId}`);
     const summary = normalizeScanResultSummary(taskDetail?.resultSummary);
-    const sastCount = summary.totalVulnerabilities ?? 0;
+    const candidateCount = summary.totalVulnerabilities ?? 0;
+    const persistedCount = summary.persistedVulnerabilities ?? null;
+    // 双口径：persistedVulnerabilities 是落库漏洞行数；totalVulnerabilities 是引擎原始候选数
+    //（含被精度闸门判定已净化/不可达、仅留证据的项）。两数不一致时展示差异，避免"提示条
+    // 数字与漏洞列表对不上"；字段缺省（旧任务/台账关闭）时回退旧文案。
+    const sastPart = persistedCount != null && persistedCount !== candidateCount
+      ? `确认漏洞 ${persistedCount} 条（检出候选 ${candidateCount} 条，其中 ${candidateCount - persistedCount} 条经判定已净化/不可达，仅留证据）`
+      : `代码漏洞 ${candidateCount} 条`;
     const cs = summary.componentScan || {};
     const componentPart =
       cs.totalComponents != null
         ? `，组件 ${cs.totalComponents} 个${cs.totalComponentVulns != null ? ` / 组件风险 ${cs.totalComponentVulns} 条` : ''}`
         : '';
-    const truncated =
-      summary.completeness === 'PARTIAL'
-      || (summary.warnings || []).some(
-        (warning) => warning.code === 'TAINT_QUERY_TRUNCATED' || warning.code === 'TAINT_QUERY_TIMEOUT'
-      );
+    const warnings = summary.warnings || [];
+    const taintTruncated = warnings.some(
+      (warning) => warning.code === 'TAINT_QUERY_TRUNCATED' || warning.code === 'TAINT_QUERY_TIMEOUT'
+    );
+    const parseErrors = warnings.some((warning) => warning.code === 'PHP_PARSE_ERRORS');
+    const incompleteReason = taintTruncated
+      ? '（调用链查询被截断，未分析范围不能当作已扫干净）'
+      : parseErrors
+        ? '（部分文件解析失败，未分析范围不能当作已扫干净）'
+        : summary.completeness === 'PARTIAL'
+          ? '（扫描不完整，未分析范围不能当作已扫干净）'
+          : '';
     setSuccessMessage(
-      truncated
-        ? `扫描部分完成：代码漏洞 ${sastCount} 条${componentPart}（调用链查询被截断，未分析范围不能当作已扫干净）`
-        : `扫描完成：代码漏洞 ${sastCount} 条${componentPart}`
+      incompleteReason
+        ? `扫描部分完成：${sastPart}${componentPart}${incompleteReason}`
+        : `扫描完成：${sastPart}${componentPart}`
     );
     setTimeout(() => setSuccessMessage(null), 5000);
 

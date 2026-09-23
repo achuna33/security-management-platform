@@ -1070,6 +1070,13 @@ public class ArtifactSimpleDetectorScanService {
         if (lower.endsWith(".py")) {
             return "python";
         }
+        // 配置文件硬编码凭证检测（application.properties/application.yml 等）
+        if (lower.endsWith(".properties") || lower.endsWith(".props")) {
+            return "properties";
+        }
+        if (lower.endsWith(".yml") || lower.endsWith(".yaml")) {
+            return "yaml";
+        }
         return null;
     }
 

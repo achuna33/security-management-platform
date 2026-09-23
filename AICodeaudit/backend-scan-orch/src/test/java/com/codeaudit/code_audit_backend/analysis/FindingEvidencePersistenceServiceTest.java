@@ -1,0 +1,144 @@
+package com.codeaudit.code_audit_backend.analysis;
+
+import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.model.FindingEvidence;
+import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
+import com.codeaudit.code_audit_backend.service.VulnerabilityService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Arrays;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class FindingEvidencePersistenceServiceTest {
+
+    @Mock
+    private VulnerabilityService vulnerabilityService;
+    @Mock
+    private FindingEvidenceRepository findingEvidenceRepository;
+
+    private FindingEvidencePersistenceService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new FindingEvidencePersistenceService(
+                vulnerabilityService, findingEvidenceRepository, new ObjectMapper());
+    }
+
+    @Test
+    void nullScoreAndNullVerdictBecomeCandidate045OnDtoAndEvidence() throws Exception {
+        UnifiedFinding finding = finding(null);
+        finding.setConfidenceScore(null);
+        finding.setProofStatus(null);
+        when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", true);
+
+        ArgumentCaptor<VulnerabilityDTO> vulnerability = ArgumentCaptor.forClass(VulnerabilityDTO.class);
+        verify(vulnerabilityService).addVulnerabilityReturnId(vulnerability.capture(), eq(42L));
+        assertEquals("CANDIDATE", vulnerability.getValue().getProofStatus());
+        assertEquals(0.45d, vulnerability.getValue().getConfidenceScore(), 0.0001d);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertEquals("CANDIDATE", evidence.getValue().getProofStatus());
+        assertEquals(0.45d, evidence.getValue().getConfidenceScore(), 0.0001d);
+        JsonNode envelope = new ObjectMapper().readTree(evidence.getValue().getEvidenceJson());
+        assertEquals(0.45d, envelope.path("finding").path("confidenceScore").asDouble(), 0.0001d);
+        assertEquals("staticVerdict", envelope.path("finding").path("scoreBreakdown").path("formula").asText());
+        assertTrue(envelope.path("finding").path("scoreBreakdown").path("basePercent").isMissingNode());
+    }
+
+    @Test
+    void presetCandidate09SurvivesPersistCaps() {
+        UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+        finding.setConfidenceScore(0.9d);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", false);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertEquals(0.9d, evidence.getValue().getConfidenceScore(), 0.0001d);
+    }
+
+    @Test
+    void javaDeepFindingWithoutBreakdownGetsStaticFormulaInEvidenceJson() throws Exception {
+        UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+        finding.setEngine("JAVA_DEEP");
+        finding.setConfidenceScore(0.45d);
+        finding.setScoreBreakdown(null);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-deep", "fp-1", "JAVA_DEEP")).thenReturn(Optional.empty());
+
+        service.persist("run-deep", finding, "{}", false);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        JsonNode envelope = new ObjectMapper().readTree(evidence.getValue().getEvidenceJson());
+        assertEquals("staticVerdict", envelope.path("finding").path("scoreBreakdown").path("formula").asText());
+        assertTrue(envelope.path("finding").path("scoreBreakdown").path("basePercent").isMissingNode());
+    }
+
+    @Test
+    void labelsGoAstTaintAsPartialValueFlow() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setEngine("GO_DEEP");
+        finding.setAlgorithmVersion("go-deep-ast-taint/3");
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-go", "fp-1", "GO_DEEP")).thenReturn(Optional.empty());
+
+        service.persist("run-go", finding, "{}", false);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertTrue(evidence.getValue().getEvidenceJson().contains("\"reason\":\"GO_VALUE_FLOW_PARTIAL\""));
+    }
+
+    private UnifiedFinding finding(FindingVerdict verdict) {
+        EvidenceStep source = EvidenceStep.builder()
+                .sequence(0).kind("SOURCE").role("SOURCE").logicalId("source.Type.entry()V").build();
+        EvidenceStep sink = EvidenceStep.builder()
+                .sequence(1).kind("SINK").role("SINK").file("sink.Type").line(88)
+                .methodName("execute").logicalId("sink.Type.execute()V").build();
+        return UnifiedFinding.builder()
+                .findingKey("fp-1")
+                .projectId(7L)
+                .auditTaskId(42L)
+                .engine("INTERNAL_FAST")
+                .engineVersion("internal-default/1")
+                .algorithmVersion("taint-v2")
+                .ruleCode("DEFAULT-11")
+                .ruleVersion("rule-v2")
+                .rulePattern("sink.*")
+                .title("SQL injection")
+                .description("description")
+                .recommendation("recommendation")
+                .type("SQL_INJECTION")
+                .severity("HIGH")
+                .file("sink.Type")
+                .line(88)
+                .methodName("execute")
+                .proofStatus(verdict)
+                .confidenceScore(0.95d)
+                .evidence(Arrays.asList(source, sink))
+                .build();
+    }
+}

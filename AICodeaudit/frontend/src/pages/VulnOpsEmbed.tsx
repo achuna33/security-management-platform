@@ -1,17 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Menu, Spin, Typography } from 'antd';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Alert, Button, Menu, Spin, Typography } from 'antd';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   extractVulnOpsSubPath,
   toVulnOpsEmbedSrc,
   toVulnOpsHostNavPath,
   toVulnOpsMenuKey,
   VULN_OPS_NAV_ITEMS,
+  VULN_OPS_INTEGRATION_REQUIRED_TIP,
   VULN_OPS_ROUTE_PREFIX,
 } from '../config/vulnOps';
 import { resolveVulnOpsMenuSelectedKey } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
 
 const { Text } = Typography;
 
@@ -33,13 +35,50 @@ const sendHostAuthToken = (iframe: HTMLIFrameElement | null) => {
   );
 };
 
+/** 代理失败时会回落到主系统 SPA，iframe 内出现「代码审计系统」嵌套 */
+const isEmbeddedVulnOpsDocument = (iframe: HTMLIFrameElement | null): boolean => {
+  try {
+    const title = iframe?.contentDocument?.title?.trim() || '';
+    if (!title) {
+      return true;
+    }
+    if (title.includes('漏洞管理平台')) {
+      return true;
+    }
+    return !title.includes('代码审计');
+  } catch {
+    return true;
+  }
+};
+
 const VulnOpsEmbed: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const tokens = useThemeTokens();
+  const { configured, loading: integrationLoading } = useVulnOpsIntegration();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+
+  if (!integrationLoading && !configured) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        message="漏洞运营集成尚未配置"
+        description={(
+          <div>
+            <Typography.Paragraph style={{ marginBottom: 12 }}>
+              {VULN_OPS_INTEGRATION_REQUIRED_TIP}。配置完成后，此处将嵌入漏洞管理平台页面。
+            </Typography.Paragraph>
+            <Button type="primary">
+              <Link to="/settings?tab=vuln-ops">前往集成配置</Link>
+            </Button>
+          </div>
+        )}
+      />
+    );
+  }
 
   const subPath = useMemo(
     () => extractVulnOpsSubPath(location.pathname),
@@ -154,7 +193,7 @@ const VulnOpsEmbed: React.FC = () => {
           showIcon
           style={{ marginBottom: 12 }}
           message="漏洞运营子系统未就绪"
-          description="请确认 code-audit-report-system 前端 (3000) 与后端 (8881) 已启动，且主系统 Vite 代理已配置 /vuln-ops-app 与 /vuln-ops-api。"
+          description="请确认漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。"
         />
       )}
 
@@ -178,9 +217,13 @@ const VulnOpsEmbed: React.FC = () => {
           src={iframeSrc}
           style={{ width: '100%', height: '100%', minHeight: 640, border: 0, background: tokens.color.bg.page }}
           onLoad={() => {
+            const iframe = iframeRef.current;
+            const validDocument = isEmbeddedVulnOpsDocument(iframe);
             setLoading(false);
-            setLoadError(false);
-            sendHostAuthToken(iframeRef.current);
+            setLoadError(!validDocument);
+            if (validDocument) {
+              sendHostAuthToken(iframe);
+            }
           }}
           onError={() => {
             setLoading(false);

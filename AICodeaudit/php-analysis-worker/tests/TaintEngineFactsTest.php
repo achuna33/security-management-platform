@@ -797,7 +797,7 @@ final class TaintEngineFactsTest extends TestCase
         $hit = null;
         foreach ($facts['calls'] as $call) {
             if (($call['from'] ?? '') === 'App\\Http\\Controllers\\OrderController::store'
-                && ($call['to'] ?? '') === 'OrderRepository::findRaw') {
+                && in_array($call['to'] ?? '', ['OrderRepository::findRaw', 'App\\Repositories\\OrderRepository::findRaw'], true)) {
                 $hit = $call;
             }
         }
@@ -969,5 +969,84 @@ final class TaintEngineFactsTest extends TestCase
         self::assertCount(1, $notReachable);
         self::assertSame('isolated', $notReachable[0]['entryReachStatus'] ?? null);
         self::assertSame([], $notReachable[0]['entryReach'] ?? []);
+    }
+
+    public function testThinkPhpHelperInputIsSourceNotShadow(): void
+    {
+        $facts = self::factsFor('thinkphp/helper-input');
+        $lab = 'application/index/controller/Lab.php';
+        $sql = self::provenFor($facts['findings'], $lab);
+        $sql = array_values(array_filter($sql, static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-sql-injection-raw-query'));
+        self::assertCount(1, $sql);
+        self::assertTrue(self::traceHasSource($sql[0]['trace'] ?? []));
+
+        $cmd = array_values(array_filter(self::provenFor($facts['findings'], $lab), static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-command-injection' && ($f['methodName'] ?? '') === 'cmd'));
+        self::assertCount(1, $cmd);
+        self::assertTrue(self::traceHasSource($cmd[0]['trace'] ?? []));
+
+        $inc = array_values(array_filter(self::provenFor($facts['findings'], $lab), static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-file-inclusion'));
+        self::assertCount(1, $inc);
+
+        $ev = array_values(array_filter(self::provenFor($facts['findings'], $lab), static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-code-execution' && ($f['methodName'] ?? '') === 'ev'));
+        self::assertCount(1, $ev);
+
+        $dyn = array_values(array_filter(self::provenFor($facts['findings'], $lab), static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-command-injection' && ($f['methodName'] ?? '') === 'dyn'));
+        self::assertCount(1, $dyn, 'request()->$method 字面量 get 应作 Source');
+        self::assertTrue(self::traceHasSource($dyn[0]['trace'] ?? []));
+    }
+
+    public function testControllerHtmlReturnIsXssButEscapedAndJsonAreNot(): void
+    {
+        $facts = self::factsFor('thinkphp/controller-xss');
+        $file = 'application/index/controller/Xss.php';
+        $xss = array_values(array_filter(self::provenFor($facts['findings'], $file), static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-xss-raw-output'));
+        self::assertCount(1, $xss);
+        self::assertSame('reflect', $xss[0]['methodName'] ?? null);
+
+        $safeOrJson = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['file'] ?? '') === $file
+            && ($f['ruleCode'] ?? '') === 'php-xss-raw-output'
+            && in_array($f['methodName'] ?? '', ['safe', 'json'], true)
+            && ($f['verdict'] ?? '') === 'PROVEN'));
+        self::assertSame([], $safeOrJson);
+    }
+
+    public function testPhpinfoIsCandidateInfoLeak(): void
+    {
+        $facts = self::factsFor('vanilla/phpinfo');
+        $hits = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            ($f['ruleCode'] ?? '') === 'php-phpinfo-leak'));
+        self::assertNotEmpty($hits);
+        self::assertSame('CANDIDATE', $hits[0]['verdict']);
+        self::assertSame('INFO_LEAK', $hits[0]['type']);
+        $codes = array_column($facts['warnings'] ?? [], 'code');
+        self::assertContains('PHP_CVE_SKIPPED_NO_FRAMEWORK', $codes);
+    }
+
+    public function testThinkPhpCacheDriverWithoutWebSourceIsNotHighProven(): void
+    {
+        $facts = self::factsFor('thinkphp/cache-noise');
+        $bad = array_values(array_filter($facts['findings'], static fn(array $f): bool =>
+            str_contains((string) ($f['file'] ?? ''), 'think/cache')
+            && ($f['verdict'] ?? '') === 'PROVEN'
+            && in_array($f['severity'] ?? '', ['high', 'critical'], true)));
+        self::assertSame([], $bad);
+    }
+
+    /** @param list<array<string, mixed>> $trace */
+    private static function traceHasSource(array $trace): bool
+    {
+        foreach ($trace as $step) {
+            if (($step['kind'] ?? '') === 'source') {
+                return true;
+            }
+        }
+        return false;
     }
 }

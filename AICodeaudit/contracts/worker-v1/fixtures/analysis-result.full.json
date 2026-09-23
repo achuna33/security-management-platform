@@ -30,7 +30,7 @@
     "line" : 28,
     "methodName" : "Handler",
     "proofStatus" : "PROVEN",
-    "confidenceScore" : 0.92,
+    "confidenceScore" : 1.0,
     "degradationReason" : null,
     "evidence" : [ {
       "sequence" : 1,
@@ -49,9 +49,15 @@
       }
     } ],
     "scoreBreakdown" : {
-      "base" : 0.6,
-      "ratio" : 1.2,
-      "confirmed" : true
+      "score" : 1.0,
+      "basePercent" : 50,
+      "propagationRatio" : 1.0,
+      "gapCreditRatio" : 0.0,
+      "sinkConfirmed" : true,
+      "totalChains" : 1,
+      "completedChains" : 1,
+      "sinkConfirmedChains" : 1,
+      "formula" : "base+(100-base)*链覆盖率; 引擎局限断链仅Web入口补剩余×0.5; PROVEN钉1.0; 非PROVEN命中封0.9; 全否定封0.4"
     },
     "chains" : [ {
       "sink" : "database.Exec",

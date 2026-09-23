@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit;
 
 import com.codeaudit.code_audit_backend.audit.detector.SecurityIssueDetector;
+import com.codeaudit.code_audit_backend.audit.detector.ConfigHardcodedCredentialDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoAuthMiddlewareBypassDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoCommandInjectionDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoHardcodedCredentialDetector;
@@ -11,6 +12,7 @@ import com.codeaudit.code_audit_backend.audit.detector.GoSqlInjectionDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoSsrfDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoWeakCryptoRandomDetector;
 import com.codeaudit.code_audit_backend.audit.detector.JavaDangerousApiDetector;
+import com.codeaudit.code_audit_backend.audit.detector.JavaSpringAccessControlDetector;
 import com.codeaudit.code_audit_backend.audit.detector.MyBatisSqlInjectionDetector;
 import com.codeaudit.code_audit_backend.audit.detector.PhpTaintPatternDetector;
 import com.codeaudit.code_audit_backend.audit.detector.SqlInjectionDetector;
@@ -39,7 +41,8 @@ public class SimpleAuditEngine implements AuditEngine {
     private final SastRuleService sastRuleService;
 
     // 支持的语言
-    private static final List<String> SUPPORTED_LANGUAGES = Arrays.asList("java", "javascript", "typescript", "python", "xml", "go", "php");
+    private static final List<String> SUPPORTED_LANGUAGES = Arrays.asList(
+            "java", "javascript", "typescript", "python", "xml", "go", "php", "properties", "yaml");
 
 
 
@@ -57,6 +60,8 @@ public class SimpleAuditEngine implements AuditEngine {
                 new SqlInjectionDetector(),
                 new MyBatisSqlInjectionDetector(),
                 new JavaDangerousApiDetector(),
+                new JavaSpringAccessControlDetector(),
+                new ConfigHardcodedCredentialDetector(),
                 new GoSqlInjectionDetector(),
                 new GoCommandInjectionDetector(),
                 new GoPathTraversalDetector(),

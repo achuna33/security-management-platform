@@ -36,6 +36,7 @@ import LicenseActivation from './pages/LicenseActivation';
 import { hasAnyMenu, hasMenu } from './utils/authz';
 import Layout from './components/Layout';
 import PageLoader from './components/PageLoader';
+import { VulnOpsIntegrationProvider } from './contexts/VulnOpsIntegrationContext';
 
 // 受保护路由组件（需要token认证）
 const ProtectedRoute: React.FC<{
@@ -72,7 +73,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <>
+    <VulnOpsIntegrationProvider>
       <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route path="/license" element={<LicenseActivation />} />
@@ -418,7 +419,7 @@ const App: React.FC = () => {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </Suspense>
-    </>
+    </VulnOpsIntegrationProvider>
   );
 };
 

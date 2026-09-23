@@ -30,6 +30,9 @@ final class FactsDocument implements FactsSymbolsAccess
     /** @var list<array<string, mixed>> */
     private array $parseErrors = [];
 
+    /** @var list<array<string, mixed>> */
+    private array $warnings = [];
+
     /**
      * @param array<string, mixed> $symbol
      */
@@ -67,6 +70,14 @@ final class FactsDocument implements FactsSymbolsAccess
         $this->parseErrors[] = [
             'file' => $file,
             'line' => $line,
+            'message' => $message,
+        ];
+    }
+
+    public function addWarning(string $code, string $message): void
+    {
+        $this->warnings[] = [
+            'code' => $code,
             'message' => $message,
         ];
     }
@@ -124,6 +135,7 @@ final class FactsDocument implements FactsSymbolsAccess
             'calls' => $this->calls,
             'findings' => $this->findings,
             'parseErrors' => $this->parseErrors,
+            'warnings' => $this->warnings,
         ];
     }
 }

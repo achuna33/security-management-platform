@@ -22,11 +22,14 @@ public class ScanScopeVersionService {
     @Value("${scan.analysis.default-engine-model-version:default-engine-analysis-2}")
     private String defaultEngineModelVersion;
 
-    @Value("${scan.analysis.java-deep-model-version:java-deep-contract-1}")
+    @Value("${scan.analysis.java-deep-model-version:java-deep-contract-2}")
     private String javaDeepModelVersion;
 
-    @Value("${scan.analysis.go-deep-model-version:go-deep-contract-1}")
+    @Value("${scan.analysis.go-deep-model-version:go-deep-contract-2}")
     private String goDeepModelVersion;
+
+    @Value("${scan.analysis.php-sast-model-version:php-sast-contract-2}")
+    private String phpSastModelVersion;
 
     @Value("${scan.analysis.node-sast-model-version:node-sast-contract-1}")
     private String nodeSastModelVersion;
@@ -74,10 +77,13 @@ public class ScanScopeVersionService {
                     + "+taint:" + SastRuleNeo4jEngine.taintAlgorithmVersion();
         }
         if (AnalysisEngineCodes.isJavaDeep(normalizedEngine)) {
-            return normalized(javaDeepModelVersion, "java-deep-contract-1");
+            return normalized(javaDeepModelVersion, "java-deep-contract-2");
         }
         if (AnalysisEngineCodes.isGoDeep(normalizedEngine)) {
-            return normalized(goDeepModelVersion, "go-deep-contract-1");
+            return normalized(goDeepModelVersion, "go-deep-contract-2");
+        }
+        if (AnalysisEngineCodes.isPhpSast(normalizedEngine)) {
+            return normalized(phpSastModelVersion, "php-sast-contract-2");
         }
         if (AnalysisEngineCodes.isNodeSast(normalizedEngine)) {
             return normalized(nodeSastModelVersion, "node-sast-contract-1");

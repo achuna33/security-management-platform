@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisMetrics;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.component.ComponentScanResult;
+import com.codeaudit.code_audit_backend.finding.FindingMergeResult;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
@@ -165,5 +166,40 @@ class ScanPipelineResultTest {
         assertEquals(4000, result.getTotalVulnerabilities());
         assertEquals(1, result.getRuleGroupCount());
         assertTrue(json.contains("\"totalVulnerabilities\":4000"));
+    }
+
+    @Test
+    void fromCombined_carriesBothCandidateAndPersistedCounts() throws Exception {
+        // 引擎候选 65 条，精度闸门后落库 22 条：两个口径都要出现在 summary 里
+        Map<Long, List<Map<String, Object>>> result = new HashMap<Long, List<Map<String, Object>>>();
+        List<Map<String, Object>> findings = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < 65; i++) {
+            findings.add(new LinkedHashMap<String, Object>());
+        }
+        result.put(1L, findings);
+        FindingMergeResult mergeResult = FindingMergeResult.builder()
+                .sastCount(22)
+                .scaCount(0)
+                .build();
+
+        ScanPipelineResult pipelineResult = ScanPipelineResult.fromCombined(
+                null, result, null, mergeResult, null, null);
+        String json = pipelineResult.getResultSummaryJson();
+
+        assertTrue(json.contains("\"totalVulnerabilities\":65"));
+        assertTrue(json.contains("\"persistedVulnerabilities\":22"));
+    }
+
+    @Test
+    void fromCombined_omitsPersistedCountWhenMergeResultAbsent() throws Exception {
+        // 台账关闭（mergeResult=null）时不写 persistedVulnerabilities，前端回退旧口径
+        Map<Long, List<Map<String, Object>>> result = new HashMap<Long, List<Map<String, Object>>>();
+        result.put(1L, Collections.singletonList(new LinkedHashMap<String, Object>()));
+
+        ScanPipelineResult pipelineResult = ScanPipelineResult.fromCombined(result, null);
+        String json = pipelineResult.getResultSummaryJson();
+
+        assertTrue(json.contains("\"totalVulnerabilities\":1"));
+        assertFalse(json.contains("persistedVulnerabilities"));
     }
 }

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.node;
 
 import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.ConfidenceScoreDefaults;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisState;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
@@ -58,6 +59,16 @@ public final class NodeFactMapper {
             if (conf instanceof Number) {
                 f.setConfidenceScore(((Number) conf).doubleValue());
             }
+            Map<String, Object> breakdown = ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown"));
+            Object sourceKind = row.get("sourceKind");
+            if (sourceKind != null) {
+                if (breakdown == null) {
+                    breakdown = new LinkedHashMap<String, Object>();
+                }
+                breakdown.put("sourceKind", sourceKind);
+                breakdown.remove("basePercent");
+            }
+            f.setScoreBreakdown(breakdown);
             f.setEngine("NODE_SAST");
             findings.add(f);
         }

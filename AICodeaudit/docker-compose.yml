@@ -278,6 +278,11 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      # 制品存储后端（M1 S3/MinIO 切换，见 docs/artifact-store-s3-minio-switch.md）：
+      # s3=MinIO 为持久真身、uploads 卷降级为物化缓存；回滚改 ARTIFACT_STORE_BACKEND=local 后重建。
+      ARTIFACT_STORE_BACKEND: ${ARTIFACT_STORE_BACKEND:-s3}
+      ARTIFACT_STORE_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-aicodeaudit}
+      ARTIFACT_STORE_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-aicodeaudit-minio-secret}
       # 留空时由 entrypoint 决定：本服务设有 memory limit，堆会按 limit 百分比自适应
       # （调整下方 limits.memory 后堆自动跟随）。显式设置 .env 中的 JAVA_OPTS 仍然优先。
       JAVA_OPTS: ${JAVA_OPTS:-}

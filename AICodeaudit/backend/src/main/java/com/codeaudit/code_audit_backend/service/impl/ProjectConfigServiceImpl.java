@@ -2,10 +2,12 @@ package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.agent.SecurityAgentModules;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineLanguageSupport;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.config.CallGraphSettingsDefaults;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+import com.codeaudit.code_audit_backend.finding.FindingMergeService;
 import com.codeaudit.code_audit_backend.model.GitConfig;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
@@ -16,10 +18,13 @@ import com.codeaudit.code_audit_backend.service.GitSourceService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProjectConfigServiceImpl implements ProjectConfigService {
@@ -29,6 +34,8 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
     private final ProjectRepository projectRepository;
     private final GitSourceService gitSourceService;
     private final UploadStorageCleanupService uploadStorageCleanupService;
+    // ObjectProvider 延迟解析，避免 FindingMergeService -> ProjectService 与本服务形成构造器循环依赖
+    private final ObjectProvider<FindingMergeService> findingMergeServiceProvider;
 
     @Override
     public ProjectConfigDTO getProjectConfigByProjectId(Long projectId) {
@@ -46,6 +53,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         projectConfigDTO.setEngine(normalizedEngine);
 
         ProjectConfig existingConfig = projectConfigRepository.findByProjectId(projectConfigDTO.getProjectId());
+        String previousEngine = existingConfig != null ? existingConfig.getEngine() : null;
         ProjectConfig projectConfig;
 
         if (existingConfig != null) {
@@ -57,6 +65,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         }
 
         syncProjectFromConfig(projectConfigDTO.getProjectId(), projectConfigDTO, true);
+        retireFindingsIfEngineSwitched(projectConfigDTO.getProjectId(), previousEngine, projectConfig.getEngine());
 
         return convertToDTO(projectConfig);
     }
@@ -229,6 +238,29 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
 
     private boolean isGitPullMethod(String detectionMethod) {
         return "Git拉取".equals(detectionMethod);
+    }
+
+    /**
+     * 引擎切换后，老引擎的 open/confirmed 台账不会再被新引擎扫描收敛
+     * （FindingMergeService.sameComparableScope 会跳过跨引擎比较），这里统一转为疑似已修复，
+     * 避免老问题在漏洞运营看板中永久悬空。失败不影响配置保存。
+     */
+    private void retireFindingsIfEngineSwitched(Long projectId, String previousEngine, String nextEngine) {
+        if (!StringUtils.hasText(previousEngine) || !StringUtils.hasText(nextEngine)) {
+            return;
+        }
+        String previous = AnalysisEngineCodes.normalize(previousEngine);
+        String next = AnalysisEngineCodes.normalize(nextEngine);
+        if (previous.equals(next)) {
+            return;
+        }
+        try {
+            findingMergeServiceProvider.getObject().retireEngineFindings(
+                    projectId, previous, next, "engine_switch");
+        } catch (Exception ex) {
+            log.warn("Retire findings after engine switch failed projectId={} {} -> {}: {}",
+                    projectId, previous, next, ex.getMessage());
+        }
     }
 
     private GitConfig buildGitConfig(ProjectConfigDTO projectConfigDTO) {

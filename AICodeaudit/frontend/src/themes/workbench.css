@@ -2,21 +2,29 @@
 .audit-app-shell { background: var(--color-bg-page) !important; }
 .audit-app-shell > .ant-layout { min-width: 0; }
 .audit-app-content { width: 100%; min-width: 0; padding: 32px 36px 40px; min-height: calc(100vh - 68px); }
-.audit-sidebar { position: sticky !important; top: 0; height: 100vh; flex-shrink: 0; }
-.audit-sidebar .ant-layout-sider-children { display: flex; flex-direction: column; height: 100%; padding-bottom: 48px; }
+.audit-sidebar { position: sticky !important; top: 0; height: 100vh; flex-shrink: 0; display: flex !important; flex-direction: column; }
+.audit-sidebar .ant-layout-sider-children { display: flex; flex-direction: column; flex: 1; min-height: 0; padding-bottom: 0; overflow: hidden; }
+.audit-sidebar__menu-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .audit-sidebar__header { min-height: 88px; padding: 0 24px; border-bottom: 0; }
 .workbench-brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .workbench-brand__name { display: block; font-size: 16px; font-weight: 700; color: var(--color-text-primary); letter-spacing: -.3px; line-height: 1.5; }
 .workbench-brand__caption { display: block; margin-top: 3px; font-size: 8px; font-weight: 600; color: var(--color-text-tertiary); letter-spacing: 1px; white-space: nowrap; }
-.audit-sidebar__menu.ant-menu { overflow-y: auto; padding: 6px 8px; }
+.audit-sidebar__menu.ant-menu { flex: none; padding: 6px 8px; border-inline-end: none !important; }
+.audit-sidebar__footer { flex-shrink: 0; border-top: 1px solid var(--color-border-subtle); padding-top: 4px; }
 .audit-sidebar__menu .ant-menu-item-group-title { padding-inline: 20px; font-size: 11px; letter-spacing: 1px; }
 .audit-sidebar__menu .ant-menu-item,
 .audit-sidebar__menu .ant-menu-submenu-title { min-height: 44px; line-height: 44px; margin: 5px 6px !important; border-radius: 9px !important; }
 .audit-sidebar__menu .ant-menu-item-selected { box-shadow: none; }
 .audit-sidebar__menu .ant-menu-item .anticon { font-size: 18px; }
-.workbench-sidebar-note { margin: 16px; padding: 15px; border-radius: 10px; border: 1px solid var(--color-border-default); background: var(--color-bg-muted); }
+.workbench-sidebar-note { position: relative; margin: 16px; padding: 15px 28px 15px 15px; border-radius: 10px; border: 1px solid var(--color-border-default); background: var(--color-bg-muted); }
 .workbench-sidebar-note strong { display: block; font-size: 12px; margin-bottom: 5px; color: var(--color-text-primary); }
 .workbench-sidebar-note p { font-size: 11px; color: var(--color-text-secondary); line-height: 1.7; margin: 0; }
+.workbench-sidebar-note__close { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; display: grid; place-items: center; border: 0; background: transparent; border-radius: 4px; color: var(--color-text-tertiary); cursor: pointer; font-size: 10px; padding: 0; line-height: 1; }
+.workbench-sidebar-note__close:hover { background: var(--color-bg-surface); color: var(--color-text-secondary); }
+.workbench-sidebar-note-collapsed { display: flex; align-items: center; gap: 8px; margin: 8px 16px 4px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--color-border-default); background: var(--color-bg-muted); color: var(--color-text-secondary); font-size: 11px; cursor: pointer; width: calc(100% - 32px); text-align: left; }
+.workbench-sidebar-note-collapsed:hover { background: var(--color-interactive-selected-bg); color: var(--color-text-primary); }
+.workbench-sidebar-note-collapsed .anticon:first-child { color: var(--color-primary); font-size: 13px; flex-shrink: 0; }
+.workbench-sidebar-note-collapsed span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .audit-sidebar__logout { color: var(--color-text-secondary); margin: 0 16px 12px; }
 .audit-header { height: 68px; line-height: normal; padding: 0 36px !important; border-bottom-color: var(--color-border-subtle) !important; }
 .workbench-breadcrumb { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--color-text-tertiary); }

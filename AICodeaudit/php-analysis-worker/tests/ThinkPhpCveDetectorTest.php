@@ -88,7 +88,25 @@ final class ThinkPhpCveDetectorTest extends TestCase
         putenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED=false');
         $facts = (new AnalysisPipeline())->run(self::FIXTURE . '/vulnerable', 'auto');
         $sig = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === ThinkPhpCveDetector::RULE_CODE));
-        self::assertSame([], $sig);
+        self::assertCount(1, $sig);
+        self::assertSame('CANDIDATE', $sig[0]['verdict']);
+        self::assertSame('medium', $sig[0]['severity']);
+    }
+
+    public function testTwoLevelNestedRootIsThinkPhpAndReportsCve(): void
+    {
+        putenv('ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED=true');
+        $outer = self::FIXTURE . '/two-level-wrap';
+        self::assertFalse(ProjectDetector::looksLikeThinkPhpRoot($outer));
+        $resolved = ProjectDetector::resolveThinkPhpRoot($outer);
+        self::assertNotFalse(realpath($outer . '/outer/tp5-lab'));
+        self::assertSame(realpath($outer . '/outer/tp5-lab'), $resolved);
+
+        $facts = (new AnalysisPipeline())->run($outer, 'auto');
+        self::assertSame('THINKPHP', $facts['project']['framework']);
+        $sig = array_values(array_filter($facts['findings'], static fn(array $f): bool => ($f['ruleCode'] ?? '') === ThinkPhpCveDetector::RULE_CODE));
+        self::assertCount(1, $sig);
+        self::assertSame('PROVEN', $sig[0]['verdict']);
     }
 
     public function testNestedRootGoesThroughPipeline(): void

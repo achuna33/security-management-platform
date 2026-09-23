@@ -482,7 +482,8 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
                     .type(type)
                     .severity(defaultText(text(row.get("severity")), "medium"))
                     .proofStatus(parseVerdict(text(row.get("verdict"))))
-                    .confidenceScore(doubleValue(row.get("confidence"), 0.65D))
+                    .confidenceScore(doubleValueOrNull(row.get("confidence")))
+                    .scoreBreakdown(ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown")))
                     .file(file)
                     .line(integer(row.get("line")))
                     .methodName(defaultText(text(row.get("methodName")),
@@ -821,10 +822,15 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     }
 
     private static Double doubleValue(Object value, double fallback) {
+        Double parsed = doubleValueOrNull(value);
+        return parsed != null ? parsed : Double.valueOf(fallback);
+    }
+
+    private static Double doubleValueOrNull(Object value) {
         if (value instanceof Number) {
             return Double.valueOf(((Number) value).doubleValue());
         }
-        return Double.valueOf(fallback);
+        return null;
     }
 
     private static Exception asException(Throwable error) {

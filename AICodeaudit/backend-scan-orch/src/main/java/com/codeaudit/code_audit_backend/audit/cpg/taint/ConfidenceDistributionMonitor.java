@@ -74,17 +74,29 @@ public final class ConfidenceDistributionMonitor {
 
     /** 生成监控日志行：每规则一行分布；满分占比过高的规则追加 ALERT 行。 */
     public List<String> buildReportLines() {
+        return buildReportLines(null);
+    }
+
+    /**
+     * Non-Java engines use a higher sample floor and INFO instead of ALERT.
+     */
+    public List<String> buildReportLines(String engine) {
+        boolean javaLike = engine == null
+                || engine.contains("INTERNAL");
+        int sampleFloor = javaLike ? minSamples : Math.max(50, minSamples);
         List<String> lines = new ArrayList<String>();
         for (RuleDistributionView view : snapshot()) {
             lines.add(String.format(
-                    "[置信度分布] rule=%s total=%d scored=%d unscored=%d | 1.0=%d >=0.8=%d >=0.5=%d <0.5=%d",
+                    "[置信度分布] engine=%s rule=%s total=%d scored=%d unscored=%d | 1.0=%d >=0.8=%d >=0.5=%d <0.5=%d",
+                    engine == null ? "INTERNAL_FAST" : engine,
                     view.ruleCode, view.total, view.scored, view.unscored,
                     view.fullScore, view.high, view.mid, view.low));
-            if (view.scored >= minSamples
+            if (view.scored >= sampleFloor
                     && view.fullScoreRatio() > fullScoreAlertRatio) {
+                String level = javaLike ? "ALERT" : "INFO";
                 lines.add(String.format(
-                        "[置信度分布][ALERT] rule=%s 满分占比 %.0f%%（%d/%d）超过阈值 %.0f%%，贯通确认短路条件可能太松",
-                        view.ruleCode, view.fullScoreRatio() * 100d, view.fullScore, view.scored,
+                        "[置信度分布][%s] rule=%s 满分占比 %.0f%%（%d/%d）超过阈值 %.0f%%，贯通确认短路条件可能太松",
+                        level, view.ruleCode, view.fullScoreRatio() * 100d, view.fullScore, view.scored,
                         fullScoreAlertRatio * 100d));
             }
         }

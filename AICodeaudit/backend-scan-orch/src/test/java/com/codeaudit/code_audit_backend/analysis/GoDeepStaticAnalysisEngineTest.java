@@ -14,7 +14,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
+
+import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -89,6 +95,27 @@ class GoDeepStaticAnalysisEngineTest {
         assertEquals("GO_DEEP Worker 未启用或不可用", status.getDegradedReason());
         assertEquals(AnalysisEngineCodes.INTERNAL, status.getEffectiveEngine());
         assertNotNull(status.getWarnings());
+    }
+
+    @Test
+    void legacyRowKeepsScoreBreakdownAndChains() throws Exception {
+        Map<String, Object> breakdown = new LinkedHashMap<String, Object>();
+        breakdown.put("formula", "go-deep");
+        breakdown.put("score", Double.valueOf(1.0d));
+        UnifiedFinding finding = UnifiedFinding.builder()
+                .findingKey("go-1")
+                .ruleCode("go-sql-injection")
+                .proofStatus(FindingVerdict.PROVEN)
+                .confidenceScore(1.0d)
+                .scoreBreakdown(breakdown)
+                .chains(Collections.singletonList(Collections.singletonMap("totalHops", 1)))
+                .build();
+        Method method = GoDeepStaticAnalysisEngine.class.getDeclaredMethod("toLegacyRow", UnifiedFinding.class);
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> row = (Map<String, Object>) method.invoke(null, finding);
+        assertEquals(breakdown, row.get("scoreBreakdown"));
+        assertNotNull(row.get("chains"));
     }
 
     private GoDeepStaticAnalysisEngine engine() {

@@ -10,6 +10,7 @@ import {
   Switch,
   Typography,
   message,
+  notification,
 } from 'antd';
 import { ApiOutlined, LinkOutlined, SaveOutlined } from '@ant-design/icons';
 import { get, post, put } from '../../utils/api';
@@ -73,6 +74,17 @@ const VulnOpsSettingsPanel: React.FC = () => {
     void loadSettings();
   }, [loadSettings]);
 
+  useEffect(() => {
+    if (!configured || loading) return;
+    notification.success({
+      key: 'vuln-ops-configured',
+      message: '集成已配置',
+      description: '可在应用列表页使用「同步到漏洞运营」功能。',
+      placement: 'topRight',
+      duration: 4.5,
+    });
+  }, [configured, loading]);
+
   const handleSave = async () => {
     try {
       const values = await form.validateFields();
@@ -88,6 +100,7 @@ const VulnOpsSettingsPanel: React.FC = () => {
       setConfigured(data.configured);
       setSyncTokenConfigured(!!data.syncTokenConfigured);
       form.setFieldValue('syncToken', '');
+      window.dispatchEvent(new CustomEvent('vuln-ops-integration-updated'));
       message.success('漏洞运营集成设置已保存');
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) {
@@ -144,16 +157,6 @@ const VulnOpsSettingsPanel: React.FC = () => {
           style={{ marginBottom: 16 }}
           message="集成尚未就绪"
           description="请填写 API 地址与同步令牌并启用保存；同时确保漏洞运营后端已启动并可访问。"
-        />
-      )}
-
-      {configured && (
-        <Alert
-          type="success"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="集成已配置"
-          description="可在应用列表页使用「同步到漏洞运营」功能。"
         />
       )}
 

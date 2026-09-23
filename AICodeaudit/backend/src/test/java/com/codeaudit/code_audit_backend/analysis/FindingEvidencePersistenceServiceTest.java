@@ -15,7 +15,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Arrays;
 import java.util.Optional;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -81,6 +84,61 @@ class FindingEvidencePersistenceServiceTest {
         verify(findingEvidenceRepository).save(evidence.capture());
         assertNull(evidence.getValue().getVulnerabilityId());
         assertEquals("CANDIDATE", evidence.getValue().getProofStatus());
+    }
+
+    @Test
+    void nullScoreAndNullVerdictBecomeCandidate045OnDtoAndEvidence() throws Exception {
+        UnifiedFinding finding = finding(null);
+        finding.setConfidenceScore(null);
+        finding.setProofStatus(null);
+        when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", true);
+
+        ArgumentCaptor<VulnerabilityDTO> vulnerability = ArgumentCaptor.forClass(VulnerabilityDTO.class);
+        verify(vulnerabilityService).addVulnerabilityReturnId(vulnerability.capture(), eq(42L));
+        assertEquals("CANDIDATE", vulnerability.getValue().getProofStatus());
+        assertEquals(0.45d, vulnerability.getValue().getConfidenceScore(), 0.0001d);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertEquals("CANDIDATE", evidence.getValue().getProofStatus());
+        assertEquals(0.45d, evidence.getValue().getConfidenceScore(), 0.0001d);
+        JsonNode envelope = new ObjectMapper().readTree(evidence.getValue().getEvidenceJson());
+        assertEquals(0.45d, envelope.path("finding").path("confidenceScore").asDouble(), 0.0001d);
+        assertEquals("staticVerdict", envelope.path("finding").path("scoreBreakdown").path("formula").asText());
+        assertTrue(envelope.path("finding").path("scoreBreakdown").path("basePercent").isMissingNode());
+    }
+
+    @Test
+    void presetCandidate09SurvivesPersistCaps() {
+        UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+        finding.setConfidenceScore(0.9d);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", false);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertEquals(0.9d, evidence.getValue().getConfidenceScore(), 0.0001d);
+    }
+
+    @Test
+    void labelsGoAstTaintAsPartialValueFlow() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setEngine("GO_DEEP");
+        finding.setAlgorithmVersion("go-deep-ast-taint/3");
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-go", "fp-1", "GO_DEEP")).thenReturn(Optional.empty());
+
+        service.persist("run-go", finding, "{}", false);
+
+        ArgumentCaptor<FindingEvidence> evidence = ArgumentCaptor.forClass(FindingEvidence.class);
+        verify(findingEvidenceRepository).save(evidence.capture());
+        assertTrue(evidence.getValue().getEvidenceJson().contains("\"reason\":\"GO_VALUE_FLOW_PARTIAL\""));
     }
 
     @Test

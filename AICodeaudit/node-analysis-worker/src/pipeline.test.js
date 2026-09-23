@@ -25,6 +25,8 @@ function run() {
   testEncodeURIComponentSanitizesOpenRedirect();
   testMiddlewareCopiesQueryOntoReqIsProven();
   testMiddlewareBasenameOntoReqIsSanitized();
+  testCrossFileRequireBindsImportedCalleeNotSameNameDecoy();
+  testCrossFileImportBindsImportedCalleeNotSameNameDecoy();
   console.log('pipeline tests ok');
 }
 
@@ -84,6 +86,38 @@ function testMiddlewareBasenameOntoReqIsSanitized() {
   assert.ok(sanitized.length >= 1, 'req.file = path.basename(...) then readFileSync must SANITIZED, got: '
     + JSON.stringify(pt));
   assert.ok(sanitized.every((f) => f.confidence <= 0.4), 'SANITIZED must use negative cap');
+}
+
+function assertCrossFileImportedRunCmd(projectDir) {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', projectDir));
+  const handlerCalls = (facts.calls || []).filter((c) =>
+    String(c.callerLogicalId || '').indexOf('handler.js') >= 0
+    && String(c.calleeLogicalId || '').indexOf('runCmd') >= 0);
+  assert.ok(handlerCalls.length >= 1, projectDir + ' should emit handler→runCmd calls, got: '
+    + JSON.stringify(facts.calls));
+  handlerCalls.forEach((c) => {
+    const callee = String(c.calleeLogicalId || '');
+    assert.ok(callee.indexOf('lib/runCmd.js') >= 0,
+      projectDir + ' calleeLogicalId must point at imported lib/runCmd.js, got: ' + callee);
+    assert.ok(callee.indexOf('aaa-decoy.js') < 0,
+      projectDir + ' must not bind the same-name decoy, got: ' + callee);
+  });
+  const cmd = (facts.findings || []).filter((f) => f.ruleCode === 'js-command-injection');
+  const provenImported = cmd.filter((f) => f.verdict === 'PROVEN'
+    && String(f.file || '').indexOf('lib/runCmd.js') >= 0);
+  assert.ok(provenImported.length >= 1,
+    projectDir + ' cross-file taint into imported sink must be PROVEN at lib/runCmd.js, got: '
+    + JSON.stringify(cmd));
+  assert.ok(cmd.every((f) => String(f.file || '').indexOf('aaa-decoy.js') < 0),
+    projectDir + ' must not follow decoy runCmd, got: ' + JSON.stringify(cmd));
+}
+
+function testCrossFileRequireBindsImportedCalleeNotSameNameDecoy() {
+  assertCrossFileImportedRunCmd('cross-file-require');
+}
+
+function testCrossFileImportBindsImportedCalleeNotSameNameDecoy() {
+  assertCrossFileImportedRunCmd('cross-file-import');
 }
 
 run();

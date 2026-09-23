@@ -3,6 +3,7 @@ using AICodeaudit.CsharpAnalysisWorker.Inventory;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using System.Text.RegularExpressions;
 
 namespace AICodeaudit.CsharpAnalysisWorker.Roslyn;
@@ -13,6 +14,7 @@ public sealed class RoslynAnalyzer
 
     public void Analyze(ProjectInventory inventory, FactsDocument facts)
     {
+        var parsed = new List<(SyntaxTree Tree, string Relative, CompilationUnitSyntax Root)>();
         foreach (var file in inventory.CsharpFiles)
         {
             var relative = inventory.Rel(file);
@@ -49,7 +51,9 @@ public sealed class RoslynAnalyzer
             ExtractRoutes(root, relative, facts);
             ExtractCalls(root, relative, facts);
             ExtractShallowSinkHits(root, relative, code, facts);
+            parsed.Add((tree, relative, root));
         }
+        BindCalleesWithCompilation(parsed, facts);
         ResolveCallees(facts);
     }
 
@@ -201,6 +205,130 @@ public sealed class RoslynAnalyzer
                 });
             }
         }
+    }
+
+    private static void BindCalleesWithCompilation(
+        List<(SyntaxTree Tree, string Relative, CompilationUnitSyntax Root)> parsed,
+        FactsDocument facts)
+    {
+        if (parsed.Count == 0)
+        {
+            return;
+        }
+
+        var compilation = CSharpCompilation.Create(
+            "csharp-call-bind",
+            parsed.Select(p => p.Tree),
+            LoadMetadataReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, concurrentBuild: false));
+
+        foreach (var (tree, relative, root) in parsed)
+        {
+            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                foreach (var invocation in method.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    var symbol = model.GetSymbolInfo(invocation).Symbol as IMethodSymbol
+                                 ?? (model.GetOperation(invocation) as IInvocationOperation)?.TargetMethod;
+                    var logicalId = LogicalIdFor(symbol);
+                    if (logicalId == null)
+                    {
+                        continue;
+                    }
+
+                    var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                    var calleeName = CalleeName(invocation);
+                    foreach (var call in facts.Calls)
+                    {
+                        if (!string.Equals(call.GetValueOrDefault("file")?.ToString(), relative, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                        if (!Equals(Convert.ToInt32(call.GetValueOrDefault("line") ?? 0), line))
+                        {
+                            continue;
+                        }
+                        if (!string.Equals(call.GetValueOrDefault("to")?.ToString(), calleeName, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+                        if (!string.IsNullOrWhiteSpace(call.GetValueOrDefault("calleeLogicalId")?.ToString()))
+                        {
+                            continue;
+                        }
+                        call["calleeLogicalId"] = logicalId;
+                        call["confidence"] = "HIGH";
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static string CalleeName(InvocationExpressionSyntax invocation)
+    {
+        return invocation.Expression switch
+        {
+            MemberAccessExpressionSyntax ma => ma.Name.Identifier.Text,
+            IdentifierNameSyntax id => id.Identifier.Text,
+            _ => invocation.Expression.ToString()
+        };
+    }
+
+    private static string? LogicalIdFor(IMethodSymbol? symbol)
+    {
+        if (symbol == null || symbol.DeclaringSyntaxReferences.Length == 0)
+        {
+            return null;
+        }
+        var syntax = symbol.DeclaringSyntaxReferences[0];
+        var file = syntax.SyntaxTree.FilePath.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(file))
+        {
+            return null;
+        }
+        var type = symbol.ContainingType;
+        if (type == null)
+        {
+            return null;
+        }
+        var ns = type.ContainingNamespace == null || type.ContainingNamespace.IsGlobalNamespace
+            ? ""
+            : type.ContainingNamespace.ToDisplayString();
+        var typeName = type.Name;
+        if (type.ContainingType != null)
+        {
+            typeName = type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat).Replace('+', '.');
+        }
+        var fqcn = string.IsNullOrEmpty(ns) ? typeName : ns + "." + typeName;
+        return $"csharp:{file}#{fqcn}.{symbol.Name}";
+    }
+
+    private static List<MetadataReference> LoadMetadataReferences()
+    {
+        var list = new List<MetadataReference>();
+        var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (string.IsNullOrEmpty(tpa))
+        {
+            return list;
+        }
+        foreach (var path in tpa.Split(Path.PathSeparator))
+        {
+            if (!File.Exists(path) || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            try
+            {
+                list.Add(MetadataReference.CreateFromFile(path));
+            }
+            catch
+            {
+                // skip bad ref
+            }
+        }
+        return list;
     }
 
     internal static void ResolveCallees(FactsDocument facts)

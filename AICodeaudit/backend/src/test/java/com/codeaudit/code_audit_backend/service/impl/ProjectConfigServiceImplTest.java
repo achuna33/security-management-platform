@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.finding.FindingMergeService;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
@@ -14,12 +15,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -35,6 +38,10 @@ class ProjectConfigServiceImplTest {
     private GitSourceService gitSourceService;
     @Mock
     private UploadStorageCleanupService uploadStorageCleanupService;
+    @Mock
+    private FindingMergeService findingMergeService;
+    @Mock
+    private ObjectProvider<FindingMergeService> findingMergeServiceProvider;
 
     private ProjectConfigServiceImpl service;
 
@@ -45,7 +52,8 @@ class ProjectConfigServiceImplTest {
                 gitConfigRepository,
                 projectRepository,
                 gitSourceService,
-                uploadStorageCleanupService);
+                uploadStorageCleanupService,
+                findingMergeServiceProvider);
     }
 
     @Test
@@ -87,6 +95,51 @@ class ProjectConfigServiceImplTest {
                 "AUTHZ,CONFIG", result.getSecurityAgentModules());
         org.junit.jupiter.api.Assertions.assertEquals(
                 "STATIC_AI", result.getSecurityAgentRunMode());
+        // 新建配置没有老引擎，不触发台账处置
+        verifyNoInteractions(findingMergeService);
+    }
+
+    @Test
+    void engineSwitchRetiresPreviousEngineLedgerFindings() {
+        Long projectId = 44L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(10L);
+        existing.setProjectId(projectId);
+        existing.setEngine("INTERNAL");
+
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(findingMergeServiceProvider.getObject()).thenReturn(findingMergeService);
+
+        ProjectConfigDTO request = baseConfig(projectId);
+        request.setEngine("JAVA_DEEP");
+        service.createOrUpdateProjectConfig(request);
+
+        verify(findingMergeService).retireEngineFindings(projectId, "INTERNAL", "JAVA_DEEP", "engine_switch");
+    }
+
+    @Test
+    void sameEngineSaveDoesNotRetireLedgerFindings() {
+        Long projectId = 45L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(11L);
+        existing.setProjectId(projectId);
+        existing.setEngine("内置引擎");
+
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.createOrUpdateProjectConfig(baseConfig(projectId));
+
+        verifyNoInteractions(findingMergeService);
     }
 
     @Test

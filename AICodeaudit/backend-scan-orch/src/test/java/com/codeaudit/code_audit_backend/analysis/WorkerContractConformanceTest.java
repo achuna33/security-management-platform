@@ -185,9 +185,16 @@ class WorkerContractConformanceTest {
                 .attributes(attributes)
                 .build();
         Map<String, Object> scoreBreakdown = new LinkedHashMap<String, Object>();
-        scoreBreakdown.put("base", 0.6);
-        scoreBreakdown.put("ratio", 1.2);
-        scoreBreakdown.put("confirmed", true);
+        scoreBreakdown.put("score", 1.0);
+        scoreBreakdown.put("basePercent", 50);
+        scoreBreakdown.put("propagationRatio", 1.0);
+        scoreBreakdown.put("gapCreditRatio", 0.0);
+        scoreBreakdown.put("sinkConfirmed", true);
+        scoreBreakdown.put("totalChains", 1);
+        scoreBreakdown.put("completedChains", 1);
+        scoreBreakdown.put("sinkConfirmedChains", 1);
+        scoreBreakdown.put("formula",
+                "base+(100-base)*链覆盖率; 引擎局限断链仅Web入口补剩余×0.5; PROVEN钉1.0; 非PROVEN命中封0.9; 全否定封0.4");
         Map<String, Object> chain = new LinkedHashMap<String, Object>();
         chain.put("sink", "database.Exec");
         chain.put("hops", 3);
@@ -211,7 +218,7 @@ class WorkerContractConformanceTest {
                 .line(28)
                 .methodName("Handler")
                 .proofStatus(FindingVerdict.PROVEN)
-                .confidenceScore(0.92D)
+                .confidenceScore(1.0D)
                 .degradationReason(null)
                 .evidence(Collections.singletonList(step))
                 .scoreBreakdown(scoreBreakdown)

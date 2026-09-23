@@ -254,6 +254,33 @@ class PhpFindingPersistenceServiceTest {
         assertNull(envelope.get("php0").get("properties").get("entryType"));
     }
 
+    @Test
+    void applyDefaultsDoesNotInvent065Confidence() {
+        FindingEvidencePersistenceService evidenceService = mock(FindingEvidencePersistenceService.class);
+        PhpFindingPersistenceService service = new PhpFindingPersistenceService(evidenceService, objectMapper);
+        UnifiedFinding finding = UnifiedFinding.builder()
+                .ruleCode("php-xss-raw-output")
+                .type("XSS")
+                .proofStatus(FindingVerdict.CANDIDATE)
+                .file("a.php")
+                .line(1)
+                .build();
+        AnalysisRequest request = AnalysisRequest.builder()
+                .analysisRunId("run-1")
+                .projectId(1L)
+                .taskId(2L)
+                .engine("PHP_SAST")
+                .build();
+        AnalysisResult result = AnalysisResult.completed("run-1", "PHP_SAST", "DEFAULT",
+                Collections.<Long, java.util.List<Map<String, Object>>>emptyMap(), 10L);
+        result.setFindings(Collections.singletonList(finding));
+        result.setCallGraph(callGraphStub());
+        service.persist(request, result);
+        ArgumentCaptor<UnifiedFinding> captor = ArgumentCaptor.forClass(UnifiedFinding.class);
+        verify(evidenceService).persist(eq("run-1"), captor.capture(), anyString(), eq(true));
+        assertNull(captor.getValue().getConfidenceScore());
+    }
+
     private PhpFindingPersistenceService newService() {
         return new PhpFindingPersistenceService(mock(FindingEvidencePersistenceService.class), objectMapper);
     }

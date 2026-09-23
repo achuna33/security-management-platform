@@ -8,6 +8,11 @@ import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
+import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
+import {
+  isVulnOpsIntegrationReady,
+  VULN_OPS_INTEGRATION_REQUIRED_TIP,
+} from '../config/vulnOps';
 import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
@@ -75,7 +80,10 @@ const Vulnerabilities: React.FC = () => {
   const ps = usePageStyles();
   const tokens = useThemeTokens();
   const navigate = useNavigate();
-  const canOpenVulnOps = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const { configured: vulnOpsConfigured, loading: vulnOpsIntegrationLoading } = useVulnOpsIntegration();
+  const hasVulnOpsMenu = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const canOpenVulnOps = hasVulnOpsMenu
+    && isVulnOpsIntegrationReady(vulnOpsIntegrationLoading, vulnOpsConfigured);
   const [vulnerabilities, setVulnerabilities] = useState<VulnerabilityDTO[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -623,11 +631,19 @@ const Vulnerabilities: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={loadVulnerabilities}>
             刷新
           </Button>
-          {canOpenVulnOps && (
+          {hasVulnOpsMenu && (
             <Button
               type="primary"
               icon={<FileProtectOutlined />}
-              onClick={() => navigate(buildVulnOpsUrl({ targetPath: '/vulnerabilities' }))}
+              disabled={!canOpenVulnOps}
+              title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
+              onClick={() => {
+                if (!canOpenVulnOps) {
+                  message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+                  return;
+                }
+                navigate(buildVulnOpsUrl({ targetPath: '/vulnerabilities' }));
+              }}
             >
               漏洞运营台账
             </Button>

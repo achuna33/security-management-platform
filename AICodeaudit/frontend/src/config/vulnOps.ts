@@ -44,6 +44,29 @@ export function toVulnOpsMenuKey(navKey: string): string {
   return VULN_OPS_MENU_KEY_BY_NAV_KEY[navKey] || `vuln_ops_${navKey}`;
 }
 
+/** 侧栏 RBAC menuKey 是否属于漏洞运营子系统 */
+export function isVulnOpsMenuKey(menuKey: string): boolean {
+  return menuKey === 'vuln_ops' || menuKey.startsWith('vuln_ops_');
+}
+
+/** 主系统路由是否进入漏洞运营嵌入页 */
+export function isVulnOpsHostPath(path: string): boolean {
+  return path === VULN_OPS_ROUTE_PREFIX || path.startsWith(`${VULN_OPS_ROUTE_PREFIX}/`);
+}
+
+export const VULN_OPS_INTEGRATION_REQUIRED_TIP =
+  '请先在「平台设置 → 漏洞运营集成」中填写 API 地址、同步令牌并启用；漏洞运营平台侧也需配置相同的 integration.sast 同步令牌';
+
+/** 集成已配置且状态加载完成，才允许进入漏洞运营菜单/页面 */
+export function isVulnOpsIntegrationReady(loading: boolean, configured: boolean): boolean {
+  return !loading && configured;
+}
+
+/** 侧栏与子入口是否应禁用（加载中或未配置均不可点） */
+export function isVulnOpsNavigationBlocked(loading: boolean, configured: boolean): boolean {
+  return loading || !configured;
+}
+
 export function toVulnOpsHostNavPath(navItem: VulnOpsNavItem): string {
   const sub = navItem.path.replace(/^\/+/, '');
   return `${VULN_OPS_ROUTE_PREFIX}/${sub}`;

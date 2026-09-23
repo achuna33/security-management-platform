@@ -69,4 +69,28 @@ class CsharpFactMapperTest {
         envelope.put("facts", inner);
         assertEquals("csharp-facts-v1", CsharpFactMapper.extractFacts(envelope).get("schemaVersion"));
     }
+
+    @Test
+    void copiesScoreBreakdownAndOmitsInventedBasePercent() {
+        Map<String, Object> breakdown = new HashMap<String, Object>();
+        breakdown.put("formula", "staticVerdict");
+        breakdown.put("score", Double.valueOf(0.45d));
+        Map<String, Object> finding = new HashMap<String, Object>();
+        finding.put("ruleCode", "csharp-xss");
+        finding.put("type", "XSS");
+        finding.put("verdict", "CANDIDATE");
+        finding.put("confidence", Double.valueOf(0.45d));
+        finding.put("file", "Home.cs");
+        finding.put("line", Integer.valueOf(10));
+        finding.put("scoreBreakdown", breakdown);
+        finding.put("sourceKind", "UNKNOWN");
+        Map<String, Object> facts = new HashMap<String, Object>();
+        facts.put("findings", Collections.singletonList(finding));
+
+        AnalysisResult result = CsharpFactMapper.toResult("run-bd", facts);
+        assertEquals("staticVerdict", result.getFindings().get(0).getScoreBreakdown().get("formula"));
+        assertEquals("UNKNOWN", result.getFindings().get(0).getScoreBreakdown().get("sourceKind"));
+        assertEquals(0.45d, result.getFindings().get(0).getConfidenceScore(), 0.0001d);
+        assertTrue(!result.getFindings().get(0).getScoreBreakdown().containsKey("basePercent"));
+    }
 }

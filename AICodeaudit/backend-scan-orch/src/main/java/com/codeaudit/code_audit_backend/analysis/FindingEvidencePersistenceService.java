@@ -34,8 +34,8 @@ public class FindingEvidencePersistenceService {
             throw new IllegalArgumentException("finding must not be null");
         }
         String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "unknown-run";
-        FindingVerdict verdict = finding.getProofStatus() != null
-                ? finding.getProofStatus() : FindingVerdict.CANDIDATE;
+        ConfidenceScoreDefaults.applyBeforePersist(finding);
+        FindingVerdict verdict = finding.getProofStatus();
         String fingerprint = StringUtils.hasText(finding.getFindingKey())
                 ? finding.getFindingKey() : UnifiedFindingFingerprint.compute(finding);
         Long vulnerabilityId = finding.getVulnerabilityId();
@@ -145,7 +145,8 @@ public class FindingEvidencePersistenceService {
         }
         if (finding != null
                 && StringUtils.hasText(finding.getAlgorithmVersion())
-                && finding.getAlgorithmVersion().startsWith("go-deep-semantic/")) {
+                && (finding.getAlgorithmVersion().startsWith("go-deep-semantic/")
+                || finding.getAlgorithmVersion().startsWith("go-deep-ast-taint/"))) {
             return "GO_VALUE_FLOW_PARTIAL";
         }
         if (finding != null

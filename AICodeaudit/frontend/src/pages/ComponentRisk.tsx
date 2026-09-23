@@ -16,6 +16,7 @@ import {
   Button,
   Empty,
   message,
+  notification,
 } from 'antd';
 import type { SortOrder } from 'antd/es/table/interface';
 import {
@@ -422,6 +423,24 @@ const ComponentRisk: React.FC = () => {
           throw new Error('查询响应格式异常，请稍后重试');
         }
         setResult(data);
+        if (data.warnings?.length) {
+          notification.warning({
+            key: 'component-risk-warnings',
+            message: '提示',
+            description:
+              data.warnings.length === 1 ? (
+                data.warnings[0]
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: 20 }}>
+                  {data.warnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              ),
+            placement: 'topRight',
+            duration: 4.5,
+          });
+        }
         if (normalized.searchType === 'component') {
           const packageNames = data.matchedPackages
             .map((pkg) => pkg.packageName)
@@ -975,22 +994,6 @@ const ComponentRisk: React.FC = () => {
                 <Tag color="geekblue">检测版本：{result.requestedVersion}</Tag>
               )}
             </Space>
-            {result.warnings?.length > 0 && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 16 }}
-                message="提示"
-                description={
-                  <ul style={{ margin: 0, paddingLeft: 20 }}>
-                    {result.warnings.map((w) => (
-                      <li key={w}>{w}</li>
-                    ))}
-                  </ul>
-                }
-              />
-            )}
-
             <Card title={`匹配组件（${result.matchedPackages?.length ?? 0}）`} style={{ marginBottom: 16 }}>
               {result.matchedPackages?.length ? (
                 <Space direction="vertical" size={12} style={{ width: '100%' }}>

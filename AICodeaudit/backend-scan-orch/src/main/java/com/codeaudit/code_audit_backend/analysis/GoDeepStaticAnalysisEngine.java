@@ -382,6 +382,8 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
         row.put("confidenceScore", finding.getConfidenceScore());
         row.put("degradationReason", finding.getDegradationReason());
         row.put("evidence", finding.getEvidence());
+        row.put("scoreBreakdown", finding.getScoreBreakdown());
+        row.put("chains", finding.getChains());
         return row;
     }
 

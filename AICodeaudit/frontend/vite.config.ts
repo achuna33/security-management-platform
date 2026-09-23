@@ -1,14 +1,20 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
-const vulnOpsAppTarget = process.env.VITE_VULN_OPS_APP_URL || 'http://127.0.0.1:3000'
-const vulnOpsApiTarget = process.env.VITE_VULN_OPS_API_URL || 'http://127.0.0.1:8881'
-// /api 代理目标可切换（默认单体 8082；调试 scan-orchestrator 时设 VITE_API_TARGET=http://127.0.0.1:8090）
-const apiTarget = process.env.VITE_API_TARGET || 'http://127.0.0.1:8082'
+// /api 代理目标可切换（默认单体 8082；调试 scan-orchestrator 时设 VITE_API_TARGET=http://127.0.0.1:8090）。
+// 优先级：进程环境变量 > .env.local（loadEnv 读取）——防止裸重启 dev server 时丢失代理目标。
+export default defineConfig(({ mode }) => {
+  const fileEnv = loadEnv(mode, process.cwd(), '')
+  const envValue = (key: string): string | undefined =>
+    process.env[key] || fileEnv[key] || undefined
 
-// https://vite.dev/config/
-export default defineConfig({
-  plugins: [react()],
+  const vulnOpsAppTarget = envValue('VITE_VULN_OPS_APP_URL') || 'http://127.0.0.1:3000'
+  const vulnOpsApiTarget = envValue('VITE_VULN_OPS_API_URL') || 'http://127.0.0.1:8881'
+  const apiTarget = envValue('VITE_API_TARGET') || 'http://127.0.0.1:8082'
+
+  return {
+    // https://vite.dev/config/
+    plugins: [react()],
   optimizeDeps: {
     // 避免浏览器仍请求旧 hash 时出现 504 Outdated Optimize Dep
     include: ['reactflow', 'react', 'react-dom', 'antd'],
@@ -52,6 +58,8 @@ export default defineConfig({
       '/vuln-ops-app': {
         target: vulnOpsAppTarget,
         changeOrigin: true,
+        // 开发态子系统 base 为 /；去掉前缀，避免 iframe 回落到主系统 SPA 造成嵌套白屏
+        rewrite: (path) => path.replace(/^\/vuln-ops-app/, '') || '/',
       },
       '/vuln-ops-api': {
         target: vulnOpsApiTarget,
@@ -59,5 +67,6 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/vuln-ops-api/, '/api'),
       },
     },
-  },
+  }
+  }
 })

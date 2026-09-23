@@ -53,6 +53,7 @@ class JavaDeepAnalyzerTest {
         assertFalse(result.getLegacyRuleResults().isEmpty());
         assertEquals(1, result.getLegacyRuleResults().get(1001L).size());
         assertEquals("PROVEN", result.getLegacyRuleResults().get(1001L).get(0).get("proofStatus"));
+        assertEquals(1.0d, ((Number) result.getLegacyRuleResults().get(1001L).get(0).get("confidenceScore")).doubleValue(), 0.0001d);
         assertTrue(result.getLegacyRuleResults().get(1001L).get(0).containsKey("dataFlowEvidence"));
         assertEquals("n0->x", result.getLegacyRuleResults().get(1001L).get(0).get("relationship"));
         assertFalse(result.getFindings().isEmpty());

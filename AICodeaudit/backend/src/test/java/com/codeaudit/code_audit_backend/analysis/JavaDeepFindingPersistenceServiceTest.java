@@ -105,7 +105,7 @@ class JavaDeepFindingPersistenceServiceTest {
                 eq("run-java-deep-1"), finding.capture(), any(String.class), eq(true));
         assertEquals(FindingVerdict.PROVEN, finding.getValue().getProofStatus());
         assertEquals("java-analysis-worker-0.15.0", finding.getValue().getEngineVersion());
-        assertEquals("java-deep-semantic/13", finding.getValue().getAlgorithmVersion());
+        assertEquals("java-deep-semantic/14", finding.getValue().getAlgorithmVersion());
         assertEquals("rules-v3", finding.getValue().getRuleVersion());
         assertEquals(4, finding.getValue().getEvidence().size());
         assertEquals("SOURCE", finding.getValue().getEvidence().get(0).getRole());

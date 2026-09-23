@@ -14,6 +14,9 @@ namespace AICodeaudit\PhpAnalysisWorker\Symbol;
  */
 final class SymbolIndex
 {
+    /** 继承链遍历上限（跨文件父类方法解析；单层回退会断多层继承链）。 */
+    private const MAX_ANCESTOR_DEPTH = 16;
+
     /** @var array<string, array<string, mixed>> key: method symbol fqcn（FQCN::method）小写 */
     public array $methodsByFqcn = [];
 
@@ -214,28 +217,93 @@ final class SymbolIndex
         }
     }
 
-    public function resolveStaticTarget(string $class, string $method): ?string
+    /**
+     * 自 class 起沿 extends 向上（含自身），用于跨文件继承方法解析。
+     *
+     * @return list<string> 小写 FQCN，近子类优先
+     */
+    public function ancestorClassFqcnChain(string $class): array
     {
-        $classLower = strtolower(ltrim($class, '\\'));
-        $methodLower = strtolower($method);
-        if (!isset($this->classesByFqcn[$classLower]) && !str_contains($classLower, '\\')) {
-            // 短类名回退（use 导入后以短名调用）；歧义（空串）不解析
-            $short = $this->classByShortName[$classLower] ?? null;
-            if ($short !== null && $short !== '') {
-                $classLower = $short;
+        $chain = [];
+        $current = $this->normalizeTypeFqcn($class);
+        $seen = [];
+        for ($i = 0; $i < self::MAX_ANCESTOR_DEPTH; $i++) {
+            if ($current === '' || isset($seen[$current])) {
+                break;
+            }
+            $seen[$current] = true;
+            $chain[] = $current;
+            $classSymbol = $this->classesByFqcn[$current] ?? null;
+            if ($classSymbol === null || empty($classSymbol['parent'])) {
+                break;
+            }
+            $parentRaw = strtolower(ltrim((string) $classSymbol['parent'], '\\'));
+            if (in_array($parentRaw, ['self', 'static', 'parent'], true)) {
+                break;
+            }
+            $current = $this->normalizeTypeFqcn($parentRaw);
+        }
+        return $chain;
+    }
+
+    /**
+     * 形参/属性类型提示 → 可用于 resolveInstanceTargets 的 FQCN 文本。
+     * 补全同命名空间短名（跨文件 DI 常见断链点）。
+     */
+    public function resolveTypeHintToFqcn(string $hint, ?string $contextClassFqcn): string
+    {
+        $hint = trim($hint, '\\');
+        if ($hint === '') {
+            return '';
+        }
+        $lower = strtolower($hint);
+        if ($lower === 'self' || $lower === 'static') {
+            return ltrim((string) $contextClassFqcn, '\\');
+        }
+        if ($lower === 'parent') {
+            $ctx = $this->normalizeTypeFqcn((string) $contextClassFqcn);
+            $sym = $this->classesByFqcn[$ctx] ?? null;
+            return ltrim((string) ($sym['parent'] ?? ''), '\\');
+        }
+        if (str_contains($hint, '\\')) {
+            return $hint;
+        }
+        $contextClassFqcn = ltrim((string) $contextClassFqcn, '\\');
+        if ($contextClassFqcn !== '' && str_contains($contextClassFqcn, '\\')) {
+            $ns = substr($contextClassFqcn, 0, (int) strrpos($contextClassFqcn, '\\'));
+            $candidateLower = strtolower($ns . '\\' . $hint);
+            if (isset($this->classesByFqcn[$candidateLower])) {
+                return $ns . '\\' . $hint;
             }
         }
-        $symbol = $this->methodsByClass[$classLower][$methodLower] ?? null;
-        if ($symbol !== null) {
-            return $symbol['logicalId'];
+        $byShort = $this->classByShortName[$lower] ?? null;
+        if ($byShort !== null && $byShort !== '') {
+            $sym = $this->classesByFqcn[$byShort] ?? null;
+            if (is_array($sym) && !empty($sym['fqcn'])) {
+                return (string) $sym['fqcn'];
+            }
         }
-        // 父类单层回退（继承链常见一层）；trait 方法已在索引期合并进类方法表
-        $classSymbol = $this->classesByFqcn[$classLower] ?? null;
-        if ($classSymbol !== null && !empty($classSymbol['parent'])) {
-            $parentLower = strtolower(ltrim((string) $classSymbol['parent'], '\\'));
-            $parentSymbol = $this->methodsByClass[$parentLower][$methodLower] ?? null;
-            if ($parentSymbol !== null) {
-                return $parentSymbol['logicalId'];
+        return $hint;
+    }
+
+    public function resolveStaticTarget(string $class, string $method): ?string
+    {
+        $methodLower = strtolower($method);
+        $roots = $this->ancestorClassFqcnChain($class);
+        if ($roots === [] && $class !== '') {
+            $fallback = strtolower(ltrim($class, '\\'));
+            if (!str_contains($fallback, '\\')) {
+                $short = $this->classByShortName[$fallback] ?? null;
+                if ($short !== null && $short !== '') {
+                    $fallback = $short;
+                }
+            }
+            $roots = [$fallback];
+        }
+        foreach ($roots as $classLower) {
+            $symbol = $this->methodsByClass[$classLower][$methodLower] ?? null;
+            if ($symbol !== null) {
+                return $symbol['logicalId'];
             }
         }
         return null;
@@ -264,20 +332,23 @@ final class SymbolIndex
     public function resolveFunctionTargetFor(string $file, string $name): ?string
     {
         $lower = strtolower(ltrim($name, '\\'));
-        $short = str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
-        if ($short === '') {
+        if ($lower === '') {
             return null;
         }
+        if (str_contains($lower, '\\') && isset($this->functionsByFqcn[$lower])) {
+            return $this->functionsByFqcn[$lower]['logicalId'] ?? null;
+        }
+        $short = str_contains($lower, '\\') ? substr($lower, strrpos($lower, '\\') + 1) : $lower;
         $ns = strtolower(trim((string) ($this->fileNamespace[$file] ?? ''), '\\'));
         if ($ns !== '') {
-            $namespaced = $this->functionsByFqcn[$ns . '\\' . $short]['logicalId'] ?? null;
-            if (is_string($namespaced) && $namespaced !== '') {
-                return $namespaced;
+            $sym = $this->functionsByFqcn[$ns . '\\' . $short] ?? null;
+            if (is_array($sym) && !empty($sym['logicalId'])) {
+                return $sym['logicalId'];
             }
         }
-        $global = $this->functionsByFqcn[$short]['logicalId'] ?? null;
-        if (is_string($global) && $global !== '') {
-            return $global;
+        $globalSym = $this->functionsByFqcn[$short] ?? null;
+        if (is_array($globalSym) && !empty($globalSym['logicalId'])) {
+            return $globalSym['logicalId'];
         }
         return null;
     }

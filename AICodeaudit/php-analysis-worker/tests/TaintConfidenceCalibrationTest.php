@@ -97,6 +97,33 @@ final class TaintConfidenceCalibrationTest extends TestCase
                 0.0001, "{$caseName}: score 未校准");
             self::assertLessThanOrEqual(1.0, (float) $finding['confidence'],
                 "{$caseName}: 任何 verdict 的 score 不得超过 PROVEN 钉死值");
+            if (isset($finding['scoreBreakdown'])) {
+                $breakdown = $finding['scoreBreakdown'];
+                $formula = (string) ($breakdown['formula'] ?? '');
+                $hops = (int) ($breakdown['totalHops'] ?? 0);
+                if ($hops > 0) {
+                    self::assertSame('php-hops', $formula, "{$caseName}: 有 hops 须用 php-hops");
+                    self::assertArrayHasKey('basePercent', $breakdown, "{$caseName}: 公式分须写 basePercent");
+                    if (($breakdown['sourceKind'] ?? '') === 'UNKNOWN') {
+                        self::assertSame(20, (int) $breakdown['basePercent'], "{$caseName}: 未知入口不得抬成 Web 50");
+                    }
+                    if (($breakdown['sourceKind'] ?? '') === 'WEB_REQUEST') {
+                        self::assertSame(50, (int) $breakdown['basePercent']);
+                    }
+                    if ($expectedVerdict === 'PROVEN') {
+                        self::assertSame(1.0, (float) $finding['confidence']);
+                        self::assertSame(1.0, (float) $breakdown['propagationRatio']);
+                    }
+                } elseif ($formula === 'staticVerdict') {
+                    self::assertArrayNotHasKey('basePercent', $breakdown, "{$caseName}: static 不得写 basePercent");
+                } else {
+                    self::assertSame('staticVerdict+binaryRatio', $formula,
+                        "{$caseName}: 无 hops 用 binaryRatio");
+                    self::assertArrayNotHasKey('basePercent', $breakdown);
+                }
+            } elseif ($expectedVerdict === 'PROVEN') {
+                self::fail("{$caseName}: 贯通 finding 必须带 scoreBreakdown");
+            }
             // 否定档（无值流、被净化、不可达）封顶 0.4；CANDIDATE 为正向档按 go-deep 契约 0.45
             if (!in_array($expectedVerdict, ['PROVEN', 'CANDIDATE'], true)) {
                 self::assertLessThanOrEqual(0.4, (float) $finding['confidence'],

@@ -2142,7 +2142,7 @@ func (s *analysisState) newTaintFindingV2(
 	breakdown["chainsTruncated"] = chainStats.truncated
 	return model.UnifiedFinding{
 		FindingKey: findingKey, ProjectID: s.request.ProjectID, AuditTaskID: s.request.TaskID,
-		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
+		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/3",
 		RuleCode: currentRule.code, RuleVersion: s.request.ModelPackVersion,
 		Title:          defaultString(currentRule.title, currentRule.code),
 		Description:    defaultString(currentRule.description, "Untrusted input reaches a security-sensitive API."),
@@ -2205,7 +2205,7 @@ func (s *analysisState) newNegativeTaintFinding(
 	return model.UnifiedFinding{
 		FindingKey: fmt.Sprintf("go-deep-%x", hash[:12]),
 		ProjectID:  s.request.ProjectID, AuditTaskID: s.request.TaskID,
-		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/2",
+		Engine: "GO_DEEP", EngineVersion: AnalyzerVersion, AlgorithmVersion: "go-deep-ast-taint/3",
 		RuleCode: currentRule.code, RuleVersion: s.request.ModelPackVersion,
 		Title:          defaultString(currentRule.title, currentRule.code),
 		Description:    defaultString(currentRule.description, "Untrusted input reaches a security-sensitive API."),
@@ -2854,8 +2854,25 @@ var envSourceIndicators = []string{
 	"os.getenv(", "os.lookupenv(",
 }
 
+var rpcSourceIndicators = []string{
+	"grpc.", ".unaryhandler", "rpc.server", "rpc.method",
+}
+
+var mqSourceIndicators = []string{
+	"kafka.", "sarama.", "nats.", "amqp.", "rabbitmq",
+}
+
+var scheduledSourceIndicators = []string{
+	"cron.", "robfig/cron", "time.newticker(",
+}
+
+var deserializationSourceIndicators = []string{
+	"json.unmarshal(", "xml.unmarshal(", "gob.newdecoder(", "json.decode(",
+}
+
 // classifySource 源产生处的 sourceKind 分类（设计 §3.2 taxonomy）：
 // 具体调用形态优先于函数签名兜底；跨函数传播继承源头的 sourceKind。
+// 无法识别时 UNKNOWN（基础分 20），禁止把未知入口抬成 Web 50。
 func (s *analysisState) classifySource(function *function, call *ast.CallExpr) string {
 	compact := strings.ToLower(strings.ReplaceAll(formatNode(s.fset, call), " ", ""))
 	for _, indicator := range fileUploadSourceIndicators {
@@ -2866,9 +2883,29 @@ func (s *analysisState) classifySource(function *function, call *ast.CallExpr) s
 	if strings.Contains(compact, "multipart.") {
 		return sourceKindFileUpload
 	}
+	for _, indicator := range deserializationSourceIndicators {
+		if strings.Contains(compact, indicator) {
+			return sourceKindDeserialization
+		}
+	}
 	for _, indicator := range envSourceIndicators {
 		if strings.Contains(compact, indicator) {
 			return sourceKindEnvConfig
+		}
+	}
+	for _, indicator := range mqSourceIndicators {
+		if strings.Contains(compact, indicator) {
+			return sourceKindMq
+		}
+	}
+	for _, indicator := range rpcSourceIndicators {
+		if strings.Contains(compact, indicator) {
+			return sourceKindRpc
+		}
+	}
+	for _, indicator := range scheduledSourceIndicators {
+		if strings.Contains(compact, indicator) {
+			return sourceKindScheduled
 		}
 	}
 	for _, indicator := range webSourceIndicators {

@@ -113,9 +113,7 @@ public class PhpFindingPersistenceService {
         if (finding.getProofStatus() == null) {
             finding.setProofStatus(FindingVerdict.CANDIDATE);
         }
-        if (finding.getConfidenceScore() == null) {
-            finding.setConfidenceScore(0.65D);
-        }
+        // confidence fill/caps happen in FindingEvidencePersistenceService.persist
         if (!StringUtils.hasText(finding.getDegradationReason())) {
             finding.setDegradationReason(result.getDegradedReason());
         }

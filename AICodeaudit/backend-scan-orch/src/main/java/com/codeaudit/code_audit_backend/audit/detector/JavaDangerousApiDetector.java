@@ -60,6 +60,10 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
             "\"(?:\\\\.|[^\\\\\"])*\"|'(?:\\\\.|[^\\\\'])*'"
     );
     private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
+    /** 弱算法字面量：getInstance("MD5"/"SHA-1"/"DES"/"RC4"…) 形态，捕获算法名。 */
+    private static final Pattern WEAK_DIGEST_LITERAL_PATTERN = Pattern.compile(
+            "(?:MessageDigest|Cipher|Mac)\\s*\\.\\s*getInstance\\s*\\(\\s*\"(MD5|SHA-1|SHA1|MD2|MD4|DES|DESede|3DES|RC4|ARCFOUR|Blowfish|HmacMD5|HmacSHA1)\""
+    );
 
     @Override
     public List<VulnerabilityDTO> detect(String code, String language, String filePath) {
@@ -132,6 +136,7 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
 
             detectSinks(findings, fingerprints, filePath, i + 1, currentMethod,
                     line, taintedVariables, taintedFields, deserializerVariables);
+            detectWeakCryptoLiteral(findings, fingerprints, filePath, i + 1, currentMethod, line);
             if (pendingDeserializerAssignmentVariable != null
                     && OBJECT_INPUT_STREAM_PATTERN.matcher(line).find()
                     && isTaintedExpression(line, taintedVariables, taintedFields)) {
@@ -144,6 +149,29 @@ public class JavaDangerousApiDetector implements SecurityIssueDetector {
             }
             updateTaintState(line, taintedVariables, taintedFields, deserializerVariables);
             collectTaintedCalls(line, taintedVariables, taintedFields, pendingTaintedMethods);
+        }
+    }
+
+    /**
+     * 弱加密算法字面量检测：只有当弱算法名以字符串字面量出现时才告警。
+     * 取代调用图版弱加密规则（该方法签名粒度无法区分 SHA-256/MD5 参数值，
+     * 曾把所有 MessageDigest/Cipher 使用一律报为弱加密）。
+     */
+    private void detectWeakCryptoLiteral(List<VulnerabilityDTO> findings,
+                                         Set<String> fingerprints,
+                                         String filePath,
+                                         int lineNumber,
+                                         String methodName,
+                                         String line) {
+        if (line == null) {
+            return;
+        }
+        Matcher weakDigest = WEAK_DIGEST_LITERAL_PATTERN.matcher(line);
+        if (weakDigest.find()) {
+            addFinding(findings, fingerprints, "INSECURE_ENCRYPTION", "medium",
+                    "使用弱哈希/加密算法 " + weakDigest.group(1) + "（存在碰撞/破解风险）",
+                    "改用 SHA-256/SHA-3 哈希或 AES-GCM/ChaCha20-Poly1305 加密",
+                    "java-weak-crypto-literal", filePath, lineNumber, methodName);
         }
     }
 

@@ -232,6 +232,85 @@ public class FindingMergeService {
                 .build();
     }
 
+    /**
+     * 项目分析引擎切换后，处置老引擎遗留的台账发现。
+     *
+     * <p>sameComparableScope 会让 last_seen_engine 与当前任务引擎不同的台账跳过自动关闭，
+     * 因此老引擎的 open/confirmed SAST 台账在引擎切换后永远不会被新引擎扫描收敛，
+     * 表现为"全量扫描无法覆盖老问题"。这里把老引擎遗留的 open/confirmed SAST 台账统一转为
+     * fixed_candidate（resolution=engine_switch），保留人工在台账中复核、驳回的余地。</p>
+     */
+    @Transactional
+    public EngineRetireResult retireEngineFindings(Long projectId,
+                                                   String retiredEngine,
+                                                   String nextEngine,
+                                                   String actor) {
+        if (!properties.isRegistryEnabled() || !StringUtils.hasText(retiredEngine)) {
+            return EngineRetireResult.builder()
+                    .projectId(projectId)
+                    .retiredEngine(retiredEngine)
+                    .nextEngine(nextEngine)
+                    .retired(0)
+                    .build();
+        }
+        String retired = AnalysisEngineCodes.normalize(retiredEngine);
+        String operator = StringUtils.hasText(actor) ? actor : "engine_switch";
+        int retiredCount = 0;
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            for (ProjectFinding finding : projectFindingRepository.findByProject_Id(projectId)) {
+                if (!"sast".equalsIgnoreCase(finding.getKind())) {
+                    continue;
+                }
+                String status = finding.getStatus();
+                if (!FindingStatus.OPEN.getValue().equals(status)
+                        && !FindingStatus.CONFIRMED.getValue().equals(status)) {
+                    continue;
+                }
+                String seenEngine = finding.getLastSeenEngine();
+                if (!StringUtils.hasText(seenEngine)
+                        || !AnalysisEngineCodes.normalize(seenEngine).equals(retired)) {
+                    continue;
+                }
+                String oldStatus = finding.getStatus();
+                finding.setStatus(FindingStatus.FIXED_CANDIDATE.getValue());
+                finding.setResolutionType(FindingResolutionTypes.ENGINE_SWITCH);
+                if (finding.getFixedCandidateAt() == null) {
+                    finding.setFixedCandidateAt(now);
+                }
+                finding.setLastStatusChangedAt(now);
+                finding.setLastStatusChangedBy(operator);
+                finding.setUpdatedAt(now);
+                markVulnOpsSyncPending(finding);
+                projectFindingRepository.save(finding);
+                Map<String, Object> before = singleFieldMap("status", oldStatus);
+                before.put("lastSeenEngine", seenEngine);
+                Map<String, Object> after = findingActivityService.snapshotFinding(finding);
+                after.put("resolutionType", FindingResolutionTypes.ENGINE_SWITCH);
+                after.put("nextEngine", nextEngine);
+                findingActivityService.log(finding, "engine_switch", before, after, operator, null);
+                findingSnapshotSyncService.syncFindingStatusToLatestSnapshots(
+                        projectId, finding.getId(), finding.getStatus());
+                retiredCount++;
+            }
+            if (retiredCount > 0) {
+                findingDiffResultCache.invalidateProjectAfterCommit(projectId);
+            }
+        } catch (Exception ex) {
+            // 引擎切换处置是配置保存的附带动作，失败只记日志，不阻断主流程
+            log.error("Retire findings for switched engine failed projectId={} retiredEngine={} retired={} reason={}",
+                    projectId, retired, retiredCount, ex.getMessage(), ex);
+        }
+        log.info("Engine switch ledger retire projectId={} retiredEngine={} nextEngine={} retired={}",
+                projectId, retired, nextEngine, retiredCount);
+        return EngineRetireResult.builder()
+                .projectId(projectId)
+                .retiredEngine(retired)
+                .nextEngine(nextEngine)
+                .retired(retiredCount)
+                .build();
+    }
+
     private MergeOutcome mergeRow(Project project,
                                   String kind,
                                   String fingerprint,

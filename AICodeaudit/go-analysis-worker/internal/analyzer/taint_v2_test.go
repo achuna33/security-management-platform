@@ -59,7 +59,7 @@ func Handler(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	if finding.ProofStatus != "PROVEN" || finding.ConfidenceScore != 1.0 {
 		t.Fatalf("same-function web source should pin PROVEN/1.0: %#v", finding)
 	}
-	if finding.AlgorithmVersion != "go-deep-ast-taint/2" {
+	if finding.AlgorithmVersion != "go-deep-ast-taint/3" {
 		t.Fatalf("unexpected algorithmVersion: %q", finding.AlgorithmVersion)
 	}
 	if len(finding.Chains) != 1 || finding.Chains[0]["sinkConfirmed"] != true ||
@@ -357,6 +357,12 @@ func Pass(s string) {}
 	}
 	if finding.ScoreBreakdown["gapCreditRatio"] != 0.5 {
 		t.Fatalf("web entry gapCredit should apply: %#v", finding.ScoreBreakdown)
+	}
+	if finding.ScoreBreakdown["propagationRatio"] != 0.0 {
+		t.Fatalf("negative snapshot ratio must be 0: %#v", finding.ScoreBreakdown)
+	}
+	if len(finding.Chains) != 1 || finding.Chains[0]["propagatedFraction"] != 0.0 {
+		t.Fatalf("negative pseudo-chain fraction must be 0: %#v", finding.Chains)
 	}
 	// base 50 + (100-50)×0.5 = 75 → 0.75（未命中 sink，无 0.9 封顶之外的钉死）。
 	if finding.ConfidenceScore != 0.75 {

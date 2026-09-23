@@ -164,6 +164,7 @@ public final class ResultSummaryJson {
         ObjectNode card = MAPPER.createObjectNode();
         copyIfPresent(root, card, "ruleGroupCount");
         copyIfPresent(root, card, "totalVulnerabilities");
+        copyIfPresent(root, card, "persistedVulnerabilities");
         copyIfPresent(root, card, "completeness");
         JsonNode warnings = root.get("warnings");
         if (warnings instanceof ArrayNode) {

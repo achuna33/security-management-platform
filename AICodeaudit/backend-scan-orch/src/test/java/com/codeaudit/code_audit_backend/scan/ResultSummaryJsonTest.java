@@ -64,6 +64,15 @@ class ResultSummaryJsonTest {
     }
 
     @Test
+    void toCardJsonKeepsPersistedVulnerabilityCount() {
+        String json = "{\"ruleGroupCount\":1,\"totalVulnerabilities\":65,\"persistedVulnerabilities\":22}";
+        String card = ResultSummaryJson.toCardJson(json);
+        assertNotNull(card);
+        assertTrue(card.contains("\"totalVulnerabilities\":65"));
+        assertTrue(card.contains("\"persistedVulnerabilities\":22"));
+    }
+
+    @Test
     void toCardJsonReturnsNullForBlank() {
         assertNull(ResultSummaryJson.toCardJson(null));
         assertNull(ResultSummaryJson.toCardJson(""));

@@ -176,7 +176,11 @@ final class SymbolIndexer
             if ($target === '') {
                 return [];
             }
-            $id = $index->resolveFunctionTarget($target);
+            $file = (string) ($call['file'] ?? '');
+            $id = $file !== '' ? $index->resolveFunctionTargetFor($file, $target) : null;
+            if ($id === null) {
+                $id = $index->resolveFunctionTarget($target);
+            }
             return $id !== null ? [$id] : [];
         }
         if ($kind === 'static') {
@@ -196,7 +200,12 @@ final class SymbolIndexer
             if ($method === '') {
                 return [];
             }
-            $id = $this->resolveStaticClass($index, $class, $method);
+            $callerClass = $this->classOfCaller($index, $from);
+            $classFqcn = $index->resolveTypeHintToFqcn($class, $callerClass);
+            $id = $this->resolveStaticClass($index, $classFqcn, $method);
+            if ($id === null && $classFqcn !== $class) {
+                $id = $this->resolveStaticClass($index, $class, $method);
+            }
             return $id !== null ? [$id] : [];
         }
         if ($kind === 'instance') {
@@ -259,7 +268,11 @@ final class SymbolIndexer
             return null;
         }
         $class = substr($from, 0, $sep);
-        $classLower = strtolower(ltrim($class, '\\'));
-        return isset($index->classesByFqcn[$classLower]) ? $class : null;
+        $resolved = $index->resolveTypeHintToFqcn($class, null);
+        $classLower = strtolower(ltrim($resolved, '\\'));
+        if (isset($index->classesByFqcn[$classLower])) {
+            return $resolved;
+        }
+        return null;
     }
 }

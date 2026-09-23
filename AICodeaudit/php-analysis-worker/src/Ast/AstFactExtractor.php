@@ -10,7 +10,6 @@ use PhpParser\Node;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
 
 final class AstFactExtractor
 {
@@ -18,12 +17,7 @@ final class AstFactExtractor
 
     public function __construct(private string $projectPath)
     {
-        $factory = new ParserFactory();
-        if (method_exists($factory, 'createForNewestSupportedVersion')) {
-            $this->parser = $factory->createForNewestSupportedVersion();
-        } else {
-            $this->parser = $factory->create(ParserFactory::PREFER_PHP7);
-        }
+        $this->parser = CompatiblePhpParser::create();
     }
 
     public function extractInto(string $file, FactsDocument $facts): void
@@ -84,6 +78,9 @@ final class FactVisitor extends NodeVisitorAbstract
     /** @var array<string, string> use 别名小写 => FQCN */
     private array $useMap = [];
 
+    /** @var array<string, string> use function 别名小写 => FQFN */
+    private array $useFunctionMap = [];
+
     /** @var list<array<string, mixed>> 待落档的类符号（trait 列表在 leaveNode 补齐后写入） */
     private array $classSymbolStack = [];
 
@@ -109,19 +106,32 @@ final class FactVisitor extends NodeVisitorAbstract
     {
         if ($node instanceof Node\Stmt\Namespace_) {
             $this->useMap = [];
+            $this->useFunctionMap = [];
             $this->namespace = $node->name ? $node->name->toString() : '';
             return null;
         }
         if ($node instanceof Node\Stmt\Use_) {
             foreach ($node->uses as $use) {
-                $this->useMap[strtolower($use->getAlias()->toString())] = $use->name->toString();
+                $alias = strtolower($use->getAlias()->toString());
+                $fqcn = $use->name->toString();
+                if ($node->type === Node\Stmt\Use_::TYPE_FUNCTION) {
+                    $this->useFunctionMap[$alias] = $fqcn;
+                } else {
+                    $this->useMap[$alias] = $fqcn;
+                }
             }
             return null;
         }
         if ($node instanceof Node\Stmt\GroupUse) {
             $prefix = $node->prefix->toString();
             foreach ($node->uses as $use) {
-                $this->useMap[strtolower($use->getAlias()->toString())] = $prefix . '\\' . $use->name->toString();
+                $alias = strtolower($use->getAlias()->toString());
+                $fqcn = $prefix . '\\' . $use->name->toString();
+                if ($node->type === Node\Stmt\Use_::TYPE_FUNCTION) {
+                    $this->useFunctionMap[$alias] = $fqcn;
+                } else {
+                    $this->useMap[$alias] = $fqcn;
+                }
             }
             return null;
         }
@@ -252,12 +262,15 @@ final class FactVisitor extends NodeVisitorAbstract
                     $extra['functionNameLiteral'] = $lit;
                 }
             }
-            $this->recordCall('function', $this->nodeName($node->name), CallArgs::of($node), $node, $extra);
+            $fnTarget = $node->name instanceof Node\Name
+                ? $this->qualifyFunctionName($node->name)
+                : $this->nodeName($node->name);
+            $this->recordCall('function', $fnTarget, CallArgs::of($node), $node, $extra);
             $this->recordCallableDispatch($node);
             return null;
         }
         if ($node instanceof Node\Expr\StaticCall) {
-            $class = $this->nodeName($node->class);
+            $class = $this->resolveStaticCallClass($node);
             $method = $this->nodeName($node->name);
             $target = $class !== '' && $method !== '' ? $class . '::' . $method : '';
             $extra = [];
@@ -304,6 +317,7 @@ final class FactVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Stmt\Namespace_) {
             $this->namespace = '';
             $this->useMap = [];
+            $this->useFunctionMap = [];
         } elseif ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Interface_) {
             // M-G1 缺陷修复：接口声明符号原先从不输出（Interface_ 只在 enterNode 压栈，
             // leaveNode 无 pop 分支——符号永压栈底，语义层接口节点缺失、IMPLEMENTS 边被静默跳过）
@@ -626,6 +640,34 @@ final class FactVisitor extends NodeVisitorAbstract
             return $name;
         }
         return $this->namespace !== '' ? $this->namespace . '\\' . $name : $name;
+    }
+
+    /** StaticCall 类名：Name 节点走 use/namespace 限定（跨文件 use 导入不断链）。 */
+    private function resolveStaticCallClass(Node\Expr\StaticCall $node): string
+    {
+        if ($node->class instanceof Node\Name) {
+            return $this->qualifyName($node->class);
+        }
+        return $this->nodeName($node->class);
+    }
+
+    /** 全局函数调用名：use function + 同命名空间解析。 */
+    private function qualifyFunctionName(string|Node\Name $name): string
+    {
+        $fullyQualified = $name instanceof Node\Name && $name->isFullyQualified();
+        $name = $name instanceof Node\Name ? $name->toString() : $name;
+        $name = trim($name, '\\');
+        if ($name === '') {
+            return $name;
+        }
+        if ($fullyQualified) {
+            return $name;
+        }
+        $lower = strtolower($name);
+        if (isset($this->useFunctionMap[$lower])) {
+            return $this->useFunctionMap[$lower];
+        }
+        return $this->qualify($name);
     }
 
     /** 按 PHP 名称解析规则应用 use/namespace，保留 self/static/parent 特殊名。 */

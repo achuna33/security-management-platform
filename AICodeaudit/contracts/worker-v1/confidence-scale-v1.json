@@ -17,6 +17,6 @@
   "notes": [
     "Workers without the chain formula use staticVerdict for no-flow findings and traced.PROVEN when source→sink is proven.",
     "Pattern / sink-hit-without-flow is always CANDIDATE 0.45.",
-    "Do not emit CANDIDATE≥0.9 or SANITIZED>0.4."
+    "Do not emit CANDIDATE > 0.9 or SANITIZED>0.4. CANDIDATE 0.9 is the traced cap and is legal."
   ]
 }

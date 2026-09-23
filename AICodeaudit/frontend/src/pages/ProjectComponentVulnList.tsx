@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Alert,
   Card,
   Table,
   Tag,
@@ -9,6 +8,7 @@ import {
   Button,
   Space,
   message,
+  notification,
   Collapse,
   Empty,
   Modal,
@@ -323,6 +323,17 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
     }
     return null;
   }, [data, intelStatus]);
+
+  useEffect(() => {
+    if (!intelAlert) return;
+    notification.warning({
+      key: 'sca-intel-freshness',
+      message: intelAlert.message,
+      description: intelAlert.description,
+      placement: 'topRight',
+      duration: 4.5,
+    });
+  }, [intelAlert]);
 
   const ecosystemSummary = useMemo(() => {
     const rows = data?.components ?? [];
@@ -649,16 +660,6 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
           </Button>
         </Space>
       </div>
-
-      {intelAlert && (
-        <Alert
-          type={intelAlert.type}
-          message={intelAlert.message}
-          description={intelAlert.description}
-          showIcon
-          style={{ marginBottom: 12 }}
-        />
-      )}
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Space size={32}>

@@ -586,7 +586,7 @@ public class JavaDeepAnalyzer {
                         ? (assessment.targetSetComplete && assessment.controlFlowComplete
                         ? "PROVEN" : "INCONCLUSIVE") : "CANDIDATE";
                 row.put("proofStatus", proofStatus);
-                row.put("confidenceScore", staticVerdictConfidence(proofStatus));
+                row.put("confidenceScore", tracedOrStatic(proofStatus, assessment.evidence));
                 row.put("taintedVariables", assessment.taintedVariables);
                 row.put("dataFlowEvidence", assessment.evidence);
                 row.put("semanticMethodCount", semanticIndex.methods.size());
@@ -792,7 +792,7 @@ public class JavaDeepAnalyzer {
         row.put("matchKind", "method_summary_sink");
         row.put("sourceContext", assessment.sourceContext);
         row.put("proofStatus", "PROVEN");
-        row.put("confidenceScore", staticVerdictConfidence("PROVEN"));
+        row.put("confidenceScore", tracedOrStatic("PROVEN", assessment.evidence));
         row.put("taintedVariables", assessment.taintedVariables);
         row.put("dataFlowEvidence", assessment.evidence);
         row.put("semanticMethodCount", index.methods.size());
@@ -6585,8 +6585,27 @@ public class JavaDeepAnalyzer {
         return StringUtils.hasText(value) ? value : fallback;
     }
 
+    static boolean hasDataflowSource(List<Map<String, Object>> evidence) {
+        if (evidence == null) {
+            return false;
+        }
+        for (Map<String, Object> step : evidence) {
+            if (step != null && "dataflow_source".equals(step.get("kind"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static double tracedOrStatic(String proofStatus, List<Map<String, Object>> evidence) {
+        if ("PROVEN".equals(proofStatus) && hasDataflowSource(evidence)) {
+            return 1.0d;
+        }
+        return staticVerdictConfidence(proofStatus);
+    }
+
     /** contracts/worker-v1/confidence-scale-v1.json staticVerdict (no chain formula). */
-    private static double staticVerdictConfidence(String proofStatus) {
+    static double staticVerdictConfidence(String proofStatus) {
         if ("PROVEN".equals(proofStatus)) {
             return 0.95d;
         }

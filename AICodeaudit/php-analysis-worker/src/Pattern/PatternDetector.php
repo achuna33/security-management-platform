@@ -9,7 +9,6 @@ use AICodeaudit\PhpAnalysisWorker\Ast\CallArgs;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
-use PhpParser\ParserFactory;
 use PhpParser\PrettyPrinter\Standard;
 
 /**
@@ -220,10 +219,7 @@ final class PatternDetector
     private function thinkPhpAppDebugFromAst(string $code): ?array
     {
         try {
-            $factory = new ParserFactory();
-            $parser = method_exists($factory, 'createForNewestSupportedVersion')
-                ? $factory->createForNewestSupportedVersion()
-                : $factory->create(ParserFactory::PREFER_PHP7);
+            $parser = \AICodeaudit\PhpAnalysisWorker\Ast\CompatiblePhpParser::create();
             $stmts = $parser->parse($code);
         } catch (\Throwable) {
             return null;
@@ -401,6 +397,16 @@ final class PatternDetector
                     'logicalId' => $logicalId,
                 ],
             ],
+            'scoreBreakdown' => [
+                'score' => \AICodeaudit\PhpAnalysisWorker\Taint\ConfidenceScale::CANDIDATE,
+                'propagationRatio' => 0.0,
+                'gapCreditRatio' => 0.0,
+                'sinkConfirmed' => false,
+                'totalChains' => 1,
+                'completedChains' => 0,
+                'sinkConfirmedChains' => 0,
+                'formula' => 'staticVerdict',
+            ],
         ];
     }
 }
@@ -455,6 +461,19 @@ final class PatternVisitor extends NodeVisitorAbstract
         $args = CallArgs::of($node);
         $line = $node->getStartLine();
         $exprText = $this->printer->prettyPrintExpr($node);
+
+        if ($short === 'phpinfo') {
+            $this->findings[] = PatternDetector::makeFinding(
+                'php-phpinfo-leak',
+                'INFO_LEAK',
+                $this->relative,
+                $line,
+                $exprText,
+                'phpinfo() 会暴露 PHP 版本、路径、环境变量与扩展配置，属于信息泄露。',
+                '删除 phpinfo() 调试入口；生产环境禁止输出完整 phpinfo。'
+            );
+            return;
+        }
 
         // 弱哈希用于口令：md5($password) / sha1($_POST['password'])
         if (($short === 'md5' || $short === 'sha1') && PatternDetector::argTouchesPassword($args)) {

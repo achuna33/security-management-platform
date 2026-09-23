@@ -7,7 +7,6 @@ namespace AICodeaudit\PhpAnalysisWorker\Framework;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
 
 /**
  * ThinkPHP 5.x 调度器 gadget 签名（CVE-2018-20062 形态）。
@@ -39,10 +38,7 @@ final class ThinkPhpCveDetector
             $this->parser = $parser;
             return;
         }
-        $factory = new ParserFactory();
-        $this->parser = method_exists($factory, 'createForNewestSupportedVersion')
-            ? $factory->createForNewestSupportedVersion()
-            : $factory->create(ParserFactory::PREFER_PHP7);
+        $this->parser = \AICodeaudit\PhpAnalysisWorker\Ast\CompatiblePhpParser::create();
     }
 
     /**

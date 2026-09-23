@@ -38,7 +38,7 @@ final class ProjectDetector
     }
 
     /**
-     * 一层嵌套 ThinkPHP 根。外层已是 TP 根则原样返回；否则看直接子目录。
+     * 嵌套 ThinkPHP 根。外层已是 TP 根则原样返回；否则看直接子目录，再下一层（zip 双层包裹）。
      */
     public static function resolveThinkPhpRoot(string $projectPath): string
     {
@@ -49,10 +49,23 @@ final class ProjectDetector
         if (self::looksLikeThinkPhpRoot($real)) {
             return $real;
         }
+        $hits = self::nestedThinkPhpHits($real, 1);
+        if ($hits === []) {
+            $hits = self::nestedThinkPhpHits($real, 2);
+        }
+        sort($hits);
+        return $hits[0] ?? $real;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function nestedThinkPhpHits(string $real, int $depth): array
+    {
         $hits = [];
         $entries = @scandir($real);
         if (!is_array($entries)) {
-            return $real;
+            return [];
         }
         foreach ($entries as $name) {
             if ($name === '.' || $name === '..' || str_starts_with($name, '.')) {
@@ -62,12 +75,17 @@ final class ProjectDetector
             if (!is_dir($child)) {
                 continue;
             }
-            if (self::isNestedThinkPhpRoot($child)) {
-                $hits[] = $child;
+            if ($depth === 1) {
+                if (self::isNestedThinkPhpRoot($child)) {
+                    $hits[] = $child;
+                }
+                continue;
+            }
+            foreach (self::nestedThinkPhpHits($child, $depth - 1) as $hit) {
+                $hits[] = $hit;
             }
         }
-        sort($hits);
-        return $hits[0] ?? $real;
+        return $hits;
     }
 
     public static function looksLikeThinkPhpRoot(string $dir): bool

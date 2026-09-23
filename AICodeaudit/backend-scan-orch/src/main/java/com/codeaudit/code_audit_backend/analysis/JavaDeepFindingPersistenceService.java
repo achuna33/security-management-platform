@@ -87,7 +87,8 @@ public class JavaDeepFindingPersistenceService {
                         AnalysisEngineCodes.JAVA_DEEP))
                 .engineVersion(defaultText(result != null ? result.getAnalyzerVersion() : null,
                         "java-analysis-worker/unknown"))
-                .algorithmVersion("java-deep-semantic/13")
+                .algorithmVersion(defaultText(firstText(row, "algorithmVersion"),
+                        "java-deep-semantic/14"))
                 .ruleCode(ruleCode)
                 .ruleVersion(defaultText(firstText(row, "ruleVersion"),
                         result != null ? result.getModelPackVersion() : null))
@@ -107,7 +108,46 @@ public class JavaDeepFindingPersistenceService {
                 .confidenceScore(decimal(row.get("confidenceScore")))
                 .degradationReason(degradationReason)
                 .evidence(toEvidenceSteps(row))
+                .scoreBreakdown(withSourceKindExtra(
+                        ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown")),
+                        extractSourceKind(row)))
                 .build();
+    }
+
+    private static Map<String, Object> withSourceKindExtra(Map<String, Object> breakdown, String sourceKind) {
+        if (!StringUtils.hasText(sourceKind)) {
+            return breakdown;
+        }
+        Map<String, Object> out = breakdown != null
+                ? new LinkedHashMap<String, Object>(breakdown)
+                : new LinkedHashMap<String, Object>();
+        out.put("sourceKind", sourceKind);
+        out.remove("basePercent");
+        return out;
+    }
+
+    private static String extractSourceKind(Map<String, Object> row) {
+        if (row == null) {
+            return null;
+        }
+        Object raw = row.get("dataFlowEvidence");
+        if (!(raw instanceof Iterable)) {
+            raw = row.get("evidence");
+        }
+        if (!(raw instanceof Iterable)) {
+            return null;
+        }
+        for (Object step : (Iterable<?>) raw) {
+            if (!(step instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> map = (Map<?, ?>) step;
+            if ("dataflow_source".equals(String.valueOf(map.get("kind")))) {
+                Object kind = map.get("sourceKind");
+                return kind != null ? String.valueOf(kind) : null;
+            }
+        }
+        return null;
     }
 
     private List<EvidenceStep> toEvidenceSteps(Map<String, Object> row) {

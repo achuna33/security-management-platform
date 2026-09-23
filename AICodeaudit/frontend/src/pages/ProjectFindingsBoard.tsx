@@ -39,6 +39,11 @@ import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
+import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
+import {
+  isVulnOpsIntegrationReady,
+  VULN_OPS_INTEGRATION_REQUIRED_TIP,
+} from '../config/vulnOps';
 import { getRiskTagStyle } from '../themes/riskStyles';
 import type { ThemeTokens } from '../themes/types';
 import {
@@ -651,7 +656,10 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
     [id, searchParams]
   );
   const projectName = searchParams.get('projectName');
-  const canOpenVulnOps = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const { configured: vulnOpsConfigured, loading: vulnOpsIntegrationLoading } = useVulnOpsIntegration();
+  const hasVulnOpsMenu = hasMenu('vuln_ops') || hasMenu('vuln_ops_vulnerabilities');
+  const canOpenVulnOps = hasVulnOpsMenu
+    && isVulnOpsIntegrationReady(vulnOpsIntegrationLoading, vulnOpsConfigured);
   const scopedTaskId = taskId ?? (Number(searchParams.get('taskId') || 0) || undefined);
   const scopedEngine = engine ?? searchParams.get('engine') ?? undefined;
 
@@ -1131,23 +1139,38 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
               </div>
             </div>
             <Space wrap>
-              {canOpenVulnOps && projectId && (
+              {hasVulnOpsMenu && projectId && (
                 <>
                   <Button
                     icon={<SyncOutlined />}
                     loading={vulnOpsSyncing}
-                    onClick={syncToVulnOps}
-                    title="仅同步已确认为漏洞的台账项"
+                    disabled={!canOpenVulnOps}
+                    onClick={() => {
+                      if (!canOpenVulnOps) {
+                        message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+                        return;
+                      }
+                      void syncToVulnOps();
+                    }}
+                    title={canOpenVulnOps ? '仅同步已确认为漏洞的台账项' : VULN_OPS_INTEGRATION_REQUIRED_TIP}
                   >
                     同步到漏洞运营
                   </Button>
                   <Button
                     icon={<FileProtectOutlined />}
-                    onClick={() => navigate(buildVulnOpsUrl({
-                      projectId,
-                      projectName,
-                      targetPath: '/vulnerabilities',
-                    }))}
+                    disabled={!canOpenVulnOps}
+                    title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
+                    onClick={() => {
+                      if (!canOpenVulnOps) {
+                        message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+                        return;
+                      }
+                      navigate(buildVulnOpsUrl({
+                        projectId,
+                        projectName,
+                        targetPath: '/vulnerabilities',
+                      }));
+                    }}
                   >
                     漏洞运营台账
                   </Button>

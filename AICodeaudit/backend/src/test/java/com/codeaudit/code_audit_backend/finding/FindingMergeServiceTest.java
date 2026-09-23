@@ -18,13 +18,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -368,6 +373,69 @@ class FindingMergeServiceTest {
         verify(vulnerabilityRepository).save(captor.capture());
         assertEquals(801L, captor.getValue().getFindingId());
         assertEquals("unchanged", captor.getValue().getDiffStatus());
+    }
+
+    @Test
+    void retireEngineFindings_convertsOldEngineOpenSastToEngineSwitchFixedCandidate() {
+        ProjectFinding stale = ledgerFinding(901L, "sast", FindingStatus.OPEN.getValue(), "INTERNAL");
+        when(projectFindingRepository.findByProject_Id(PROJECT_ID))
+                .thenReturn(Collections.singletonList(stale));
+        when(projectFindingRepository.save(any(ProjectFinding.class))).thenAnswer(inv -> inv.getArgument(0));
+        lenient().when(findingActivityService.snapshotFinding(any(ProjectFinding.class)))
+                .thenAnswer(inv -> new HashMap<String, Object>());
+
+        EngineRetireResult result = findingMergeService.retireEngineFindings(
+                PROJECT_ID, "INTERNAL", "GO_DEEP", null);
+
+        assertEquals(1, result.getRetired());
+        assertEquals(FindingStatus.FIXED_CANDIDATE.getValue(), stale.getStatus());
+        assertEquals(FindingResolutionTypes.ENGINE_SWITCH, stale.getResolutionType());
+        assertEquals("engine_switch", stale.getLastStatusChangedBy());
+        assertNotNull(stale.getFixedCandidateAt());
+        verify(findingActivityService).log(eq(stale), eq("engine_switch"), any(), any(),
+                eq("engine_switch"), any());
+        verify(findingSnapshotSyncService).syncFindingStatusToLatestSnapshots(
+                eq(PROJECT_ID), eq(901L), eq(FindingStatus.FIXED_CANDIDATE.getValue()));
+        verify(findingDiffResultCache).invalidateProjectAfterCommit(PROJECT_ID);
+    }
+
+    @Test
+    void retireEngineFindings_skipsCurrentEngineClosedAndScaFindings() {
+        ProjectFinding currentEngine = ledgerFinding(911L, "sast", FindingStatus.OPEN.getValue(), "GO_DEEP");
+        ProjectFinding closed = ledgerFinding(912L, "sast", FindingStatus.FIXED.getValue(), "INTERNAL");
+        ProjectFinding sca = ledgerFinding(913L, "sca", FindingStatus.OPEN.getValue(), "INTERNAL");
+        ProjectFinding noEngine = ledgerFinding(914L, "sast", FindingStatus.OPEN.getValue(), null);
+        when(projectFindingRepository.findByProject_Id(PROJECT_ID))
+                .thenReturn(Arrays.asList(currentEngine, closed, sca, noEngine));
+
+        EngineRetireResult result = findingMergeService.retireEngineFindings(
+                PROJECT_ID, "INTERNAL", "GO_DEEP", null);
+
+        assertEquals(0, result.getRetired());
+        verify(projectFindingRepository, never()).save(any(ProjectFinding.class));
+        verify(findingActivityService, never()).log(any(), anyString(), any(), any(), anyString(), any());
+        verify(findingDiffResultCache, never()).invalidateProjectAfterCommit(anyLong());
+    }
+
+    @Test
+    void retireEngineFindings_isNoopWhenRegistryDisabled() {
+        when(properties.isRegistryEnabled()).thenReturn(false);
+
+        EngineRetireResult result = findingMergeService.retireEngineFindings(
+                PROJECT_ID, "INTERNAL", "GO_DEEP", null);
+
+        assertEquals(0, result.getRetired());
+        verify(projectFindingRepository, never()).findByProject_Id(anyLong());
+    }
+
+    private ProjectFinding ledgerFinding(Long id, String kind, String status, String lastSeenEngine) {
+        ProjectFinding finding = new ProjectFinding();
+        finding.setId(id);
+        finding.setProject(project(PROJECT_ID));
+        finding.setKind(kind);
+        finding.setStatus(status);
+        finding.setLastSeenEngine(lastSeenEngine);
+        return finding;
     }
 
     private Project project(Long id) {

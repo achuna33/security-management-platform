@@ -87,6 +87,12 @@ public class ScanPipelineResult {
         Map<String, Object> summary = new HashMap<String, Object>();
         summary.put("ruleGroupCount", ruleGroups);
         summary.put("totalVulnerabilities", totalVulns);
+        // 落库口径与引擎候选口径分开：totalVulnerabilities 是引擎原始候选（含被精度闸门
+        // 判定为 SANITIZED/NOT_REACHABLE/INCONCLUSIVE、只落证据不落漏洞行的项）；
+        // persistedVulnerabilities 是最终写入 vulnerabilities 的行数（台账关闭时省略）。
+        if (mergeResult != null) {
+            summary.put("persistedVulnerabilities", mergeResult.getSastCount());
+        }
         summary.put("totalFiles", 1);
         List<AnalysisWarning> combinedWarnings = new ArrayList<AnalysisWarning>();
         AnalysisCompleteness completeness = AnalysisCompleteness.COMPLETE;

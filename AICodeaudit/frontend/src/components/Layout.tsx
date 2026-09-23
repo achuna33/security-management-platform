@@ -9,6 +9,7 @@ import {
   Drawer,
   Dropdown,
   Tooltip,
+  message,
 } from 'antd';
 import type { MenuProps } from 'antd';
 import {
@@ -54,9 +55,25 @@ import { AiPanelContext, type AiPanelStreamParams } from '../contexts/AiPanelCon
 import { useUiBranding } from '../contexts/UiBrandingContext';
 import { VulnIntelSyncProvider } from '../contexts/VulnIntelSyncContext';
 import VulnIntelSyncBanner from './VulnIntelSyncBanner';
+import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
+import {
+  isVulnOpsHostPath,
+  isVulnOpsMenuKey,
+  VULN_OPS_INTEGRATION_REQUIRED_TIP,
+} from '../config/vulnOps';
 
 const { Header, Sider, Content } = AntLayout;
 const { Text } = Typography;
+
+const SIDEBAR_NOTE_STORAGE_KEY = 'ui.sidebarNoteExpanded';
+
+const readSidebarNoteExpanded = (): boolean => {
+  try {
+    return localStorage.getItem(SIDEBAR_NOTE_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+};
 
 const MENU_ICON_MAP: Record<AppMenuIconKey, React.ReactNode> = {
   DashboardOutlined: <DashboardOutlined />,
@@ -142,6 +159,7 @@ interface LayoutProps {
 
 const Layout: React.FC<LayoutProps> = ({ children }) => {
   const [collapsed, setCollapsed] = useState(false);
+  const [sidebarNoteExpanded, setSidebarNoteExpanded] = useState(readSidebarNoteExpanded);
   const [mobileDrawerVisible, setMobileDrawerVisible] = useState(false);
   // AI 审计分析面板
   const [auditDrawerVisible, setAuditDrawerVisible] = useState(false);
@@ -180,8 +198,27 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const location = useLocation();
   const tokens = useThemeTokens();
   const { systemTitle, systemIconUrl } = useUiBranding();
+  const { configured: vulnOpsConfigured, loading: vulnOpsIntegrationLoading } = useVulnOpsIntegration();
   const { connect, disconnect } = useAgentStream();
   const menuTheme = tokens.mode === 'dark' ? 'dark' : 'light';
+
+  const dismissSidebarNote = useCallback(() => {
+    setSidebarNoteExpanded(false);
+    try {
+      localStorage.setItem(SIDEBAR_NOTE_STORAGE_KEY, 'false');
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
+
+  const expandSidebarNote = useCallback(() => {
+    setSidebarNoteExpanded(true);
+    try {
+      localStorage.setItem(SIDEBAR_NOTE_STORAGE_KEY, 'true');
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
 
   const closeAIPanel = useCallback(() => {
     setAiPanelVisible(false);
@@ -425,6 +462,25 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     navigate('/profile');
   };
 
+  const isVulnOpsMenuDisabled = useCallback(
+    (menuKey: string) =>
+      isVulnOpsMenuKey(menuKey)
+      && (vulnOpsIntegrationLoading || !vulnOpsConfigured),
+    [vulnOpsConfigured, vulnOpsIntegrationLoading]
+  );
+
+  const renderMenuLabel = useCallback(
+    (label: string, disabled: boolean) =>
+      disabled ? (
+        <Tooltip title={VULN_OPS_INTEGRATION_REQUIRED_TIP}>
+          <span>{label}</span>
+        </Tooltip>
+      ) : (
+        label
+      ),
+    []
+  );
+
   // ── 侧边栏菜单（与 RBAC menus 表 menuKey 对齐，见 config/appMenuConfig.ts）──
   const { groupedMenuItems, collapsedMenuItems } = useMemo(() => {
     const visibleSectionItems = APP_MENU_SECTIONS.map((section) => ({
@@ -436,11 +492,13 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     })).filter((section) => section.items.length > 0);
 
     const toMenuItem = (item: SidebarMenuItem): NonNullable<MenuProps['items']>[number] => {
+      const disabled = isVulnOpsMenuDisabled(item.key);
       if (item.children?.length) {
         return {
           key: item.key,
           icon: item.icon,
-          label: item.label,
+          label: renderMenuLabel(item.label, disabled),
+          disabled,
           children: item.children.map(toMenuItem),
         };
       }
@@ -448,7 +506,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       return {
         key: item.key,
         icon: item.icon,
-        label: item.label,
+        label: renderMenuLabel(item.label, disabled),
+        disabled,
       };
     };
 
@@ -463,7 +522,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       ]),
       collapsedMenuItems: visibleSectionItems.flatMap((section) => section.items.map(toMenuItem)),
     };
-  }, [authRevision]);
+  }, [authRevision, isVulnOpsMenuDisabled, renderMenuLabel]);
 
   const flatMenuConfig = flattenMenuConfig(APP_MENU_CONFIG);
   const menuPathByKey = flatMenuConfig.reduce<Record<string, string>>((acc, item) => {
@@ -483,7 +542,15 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
       : menuOpenKeys;
 
   const handleMenuClick = (e: { key: string }) => {
+    if (isVulnOpsMenuDisabled(e.key)) {
+      message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+      return;
+    }
     const path = menuPathByKey[e.key] || e.key;
+    if (isVulnOpsHostPath(path) && (vulnOpsIntegrationLoading || !vulnOpsConfigured)) {
+      message.warning(VULN_OPS_INTEGRATION_REQUIRED_TIP);
+      return;
+    }
     navigate(path);
     if (isMobile) setMobileDrawerVisible(false);
   };
@@ -549,8 +616,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
             width={232}
             className="audit-sidebar"
             style={{
-              display: 'flex',
-              flexDirection: 'column',
               background: tokens.color.bg.elevated,
               borderRight: `1px solid ${tokens.color.border.subtle}`,
             }}
@@ -566,27 +631,54 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
                 )}
               </div>
             </div>
-            <Menu
-            theme={menuTheme}
-            mode="inline"
-            className="audit-sidebar__menu"
-            selectedKeys={[menuSelectedKey]}
-            openKeys={displayedMenuOpenKeys}
-            onOpenChange={setMenuOpenKeys}
-            items={collapsed ? collapsedMenuItems : groupedMenuItems}
-            onClick={handleMenuClick}
-            inlineCollapsed={collapsed}
-          />
-            {!collapsed && (
-              <div className="workbench-sidebar-note">
-                <strong><FileProtectOutlined /> 让审计过程可追溯</strong>
-                <p>集中查看代码、漏洞和扫描执行进度。</p>
-              </div>
-            )}
-            <button aria-label="退出登录" type="button" className="audit-sidebar__logout" onClick={handleLogout}>
-              <LogoutOutlined />
-              {!collapsed && <span>退出登录</span>}
-            </button>
+            <div className="audit-sidebar__menu-scroll">
+              <Menu
+                theme={menuTheme}
+                mode="inline"
+                className="audit-sidebar__menu"
+                selectedKeys={[menuSelectedKey]}
+                openKeys={displayedMenuOpenKeys}
+                onOpenChange={setMenuOpenKeys}
+                items={collapsed ? collapsedMenuItems : groupedMenuItems}
+                onClick={handleMenuClick}
+                inlineCollapsed={collapsed}
+              />
+            </div>
+            <div className="audit-sidebar__footer">
+              {!collapsed && (
+                sidebarNoteExpanded ? (
+                  <div className="workbench-sidebar-note">
+                    <button
+                      type="button"
+                      className="workbench-sidebar-note__close"
+                      aria-label="关闭提示"
+                      onClick={dismissSidebarNote}
+                    >
+                      <CloseOutlined />
+                    </button>
+                    <strong><FileProtectOutlined /> 让审计过程可追溯</strong>
+                    <p>集中查看代码、漏洞和扫描执行进度。</p>
+                  </div>
+                ) : (
+                  <Tooltip title="展开审计提示">
+                    <button
+                      type="button"
+                      className="workbench-sidebar-note-collapsed"
+                      aria-label="展开审计提示"
+                      onClick={expandSidebarNote}
+                    >
+                      <FileProtectOutlined />
+                      <span>让审计过程可追溯</span>
+                      <DownOutlined style={{ fontSize: 9, flexShrink: 0 }} />
+                    </button>
+                  </Tooltip>
+                )
+              )}
+              <button aria-label="退出登录" type="button" className="audit-sidebar__logout" onClick={handleLogout}>
+                <LogoutOutlined />
+                {!collapsed && <span>退出登录</span>}
+              </button>
+            </div>
           </Sider>
         )}
 

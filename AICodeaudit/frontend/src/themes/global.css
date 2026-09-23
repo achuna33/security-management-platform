@@ -115,7 +115,6 @@ body {
 }
 
 .audit-sidebar__menu.ant-menu {
-  flex: 1;
   border-inline-end: none !important;
   background: transparent !important;
   padding: 8px 0 10px;

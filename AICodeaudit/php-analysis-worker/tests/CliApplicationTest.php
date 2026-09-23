@@ -110,6 +110,35 @@ final class CliApplicationTest extends TestCase
         @unlink($output);
     }
 
+    public function testThinkPhpCurlyStringOffsetDoesNotParseFail(): void
+    {
+        $project = __DIR__ . '/fixtures/thinkphp/curly-offset';
+        $output = sys_get_temp_dir() . '/php-facts-curly-' . uniqid('', true) . '.json';
+        try {
+            $code = (new CliApplication())->run([
+                'php-analyze',
+                '--project',
+                $project,
+                '--output',
+                $output,
+                '--framework',
+                'auto',
+            ]);
+            self::assertSame(0, $code);
+            $facts = json_decode((string) file_get_contents($output), true);
+            self::assertIsArray($facts);
+            self::assertSame([], $facts['parseErrors']);
+            self::assertTrue($this->containsSymbol(
+                $facts['symbols'],
+                'method',
+                'think\\db\\Query::getTableSeq'
+            ));
+            self::assertTrue($this->containsCall($facts['calls'], 'mysqli_query'));
+        } finally {
+            @unlink($output);
+        }
+    }
+
     /**
      * @param list<array<string, mixed>> $symbols
      */

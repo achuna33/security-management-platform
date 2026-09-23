@@ -186,6 +186,7 @@ function analyzeProject(projectPath, options) {
   const calls = [];
   const functions = [];
   const findings = [];
+  const importsByFile = {};
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -202,11 +203,12 @@ function analyzeProject(projectPath, options) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = relFile(root, file);
     if (ts) {
-      extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors);
+      extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile);
     } else {
-      extractWithText(root, file, rel, text, symbols, calls, functions);
+      extractWithText(root, file, rel, text, symbols, calls, functions, importsByFile);
     }
   }
+  resolveProjectCallees(root, functions, calls, importsByFile);
 
   const summaries = {};
   // M1-4 两遍分析：第一遍无包装名单（算出各函数 sinkHits），第二遍把
@@ -266,12 +268,15 @@ function analyzeProject(projectPath, options) {
         if (!resolved) continue;
         calls.push({
           callerLogicalId: fn.logicalId,
-          calleeLogicalId: guessCalleeId(functions, fn.file, resolved),
+          calleeLogicalId: c.calleeLogicalId || null,
           kind: 'call',
           line: c.line,
+          file: fn.file,
+          calleeText: c.callee,
         });
       }
     }
+    resolveProjectCallees(root, functions, calls, importsByFile);
   }
 
   const framework = detectFramework(root, functions);
@@ -315,10 +320,11 @@ function detectFramework(root, functions) {
   return 'NONE';
 }
 
-function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors) {
+function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile) {
   const kind = file.endsWith('.ts') || file.endsWith('.mts') || file.endsWith('.cts')
     ? ts.ScriptKind.TS : ts.ScriptKind.JS;
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  collectTsImports(ts, sf, rel, importsByFile);
   function visit(node, owner) {
     if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)
         || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) {
@@ -354,9 +360,11 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
       if (resolved) {
         calls.push({
           callerLogicalId: owner.logicalId,
-          calleeLogicalId: resolved.indexOf(':') >= 0 ? resolved : guessCalleeId(functions, rel, resolved),
+          calleeLogicalId: null,
           kind: 'call',
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+          file: rel,
+          calleeText: callee,
         });
       }
       if (/^(app|router)\.(get|post|put|delete|patch|use|all)$/.test(callee)
@@ -406,14 +414,203 @@ function resolveCalleeName(callee) {
   return m ? m[1] : null;
 }
 
-function guessCalleeId(functions, rel, name) {
-  for (let i = 0; i < functions.length; i++) {
-    if (functions[i].name === name) return functions[i].logicalId;
-  }
-  return 'js:' + rel + '#' + name;
+function recordImport(importsByFile, rel, local, exportName, specifier, namespace) {
+  if (!rel || !local || !specifier) return;
+  importsByFile[rel] = importsByFile[rel] || [];
+  importsByFile[rel].push({
+    local: local,
+    exportName: exportName || null,
+    specifier: specifier,
+    namespace: !!namespace,
+  });
 }
 
-function extractWithText(root, file, rel, text, symbols, calls, functions) {
+function collectTsImports(ts, sf, rel, importsByFile) {
+  function visit(node) {
+    if (ts.isImportDeclaration(node)
+        && node.moduleSpecifier
+        && ts.isStringLiteral(node.moduleSpecifier)) {
+      const spec = node.moduleSpecifier.text;
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        const clause = node.importClause;
+        if (clause) {
+          if (clause.name) {
+            recordImport(importsByFile, rel, clause.name.getText(sf), 'default', spec, true);
+          }
+          if (clause.namedBindings) {
+            if (ts.isNamespaceImport(clause.namedBindings)) {
+              recordImport(importsByFile, rel, clause.namedBindings.name.getText(sf), null, spec, true);
+            } else if (ts.isNamedImports(clause.namedBindings)) {
+              clause.namedBindings.elements.forEach((el) => {
+                const local = el.name.getText(sf);
+                const imported = el.propertyName ? el.propertyName.getText(sf) : local;
+                recordImport(importsByFile, rel, local, imported, spec, false);
+              });
+            }
+          }
+        }
+      }
+    }
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
+      const call = node.initializer;
+      const callee = call.expression.getText(sf);
+      if (callee === 'require' && call.arguments[0] && ts.isStringLiteral(call.arguments[0])) {
+        const spec = call.arguments[0].text;
+        if (spec.startsWith('./') || spec.startsWith('../')) {
+          bindRequireName(ts, sf, node.name, spec, rel, importsByFile);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+}
+
+function bindRequireName(ts, sf, name, spec, rel, importsByFile) {
+  if (ts.isIdentifier(name)) {
+    recordImport(importsByFile, rel, name.getText(sf), null, spec, true);
+    return;
+  }
+  if (ts.isObjectBindingPattern(name)) {
+    name.elements.forEach((el) => {
+      if (!el.name) return;
+      const local = el.name.getText(sf);
+      const imported = el.propertyName ? el.propertyName.getText(sf) : local;
+      recordImport(importsByFile, rel, local, imported, spec, false);
+    });
+  }
+}
+
+function collectTextImports(rel, text, importsByFile) {
+  const namedReq = /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  let m;
+  while ((m = namedReq.exec(text))) {
+    m[1].split(',').forEach((part) => {
+      const bit = part.trim();
+      if (!bit) return;
+      const renamed = bit.split(/\s+as\s+/);
+      if (renamed.length === 2) {
+        recordImport(importsByFile, rel, renamed[1].trim(), renamed[0].trim(), m[2], false);
+        return;
+      }
+      const alias = bit.split(':');
+      if (alias.length === 2) {
+        recordImport(importsByFile, rel, alias[1].trim(), alias[0].trim(), m[2], false);
+        return;
+      }
+      recordImport(importsByFile, rel, bit, bit, m[2], false);
+    });
+  }
+  const nsReq = /(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  while ((m = nsReq.exec(text))) {
+    recordImport(importsByFile, rel, m[1], null, m[2], true);
+  }
+  const namedImp = /import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g;
+  while ((m = namedImp.exec(text))) {
+    m[1].split(',').forEach((part) => {
+      const bit = part.trim();
+      if (!bit) return;
+      const renamed = bit.split(/\s+as\s+/);
+      if (renamed.length === 2) {
+        recordImport(importsByFile, rel, renamed[1].trim(), renamed[0].trim(), m[2], false);
+      } else {
+        recordImport(importsByFile, rel, bit, bit, m[2], false);
+      }
+    });
+  }
+  const nsImp = /import\s*\*\s*as\s+([A-Za-z_][A-Za-z0-9_]*)\s*from\s*['"](\.[^'"]+)['"]/g;
+  while ((m = nsImp.exec(text))) {
+    recordImport(importsByFile, rel, m[1], null, m[2], true);
+  }
+  const defImp = /import\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s*['"](\.[^'"]+)['"]/g;
+  while ((m = defImp.exec(text))) {
+    recordImport(importsByFile, rel, m[1], 'default', m[2], true);
+  }
+}
+
+function resolveImportRel(root, fromRel, specifier) {
+  const fromFile = path.resolve(root, fromRel);
+  const resolved = confinedResolve(root, fromFile, specifier);
+  if (!resolved || resolved.kind !== 'file' || !resolved.path) return null;
+  return relFile(root, resolved.path);
+}
+
+function pickFnInFile(byFile, targetRel, name) {
+  const fns = byFile[targetRel] || [];
+  if (name) {
+    const named = fns.filter((f) => f.name === name);
+    if (named.length === 1) return named[0];
+    if (named.length > 1) return named[0];
+  }
+  const real = fns.filter((f) => f.name && f.name !== 'file-scope');
+  if (real.length === 1) return real[0];
+  return null;
+}
+
+function bindCallee(root, callerRel, calleeText, importsByFile, byFile, byName) {
+  const simple = resolveCalleeName(calleeText);
+  if (!simple || !callerRel) return null;
+  const bindings = importsByFile[callerRel] || [];
+  const nsMatch = /^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(String(calleeText || '').trim());
+  if (nsMatch) {
+    const ns = bindings.filter((b) => b.local === nsMatch[1] && (b.namespace || !b.exportName))[0];
+    if (ns) {
+      const targetRel = resolveImportRel(root, callerRel, ns.specifier);
+      const hit = targetRel ? pickFnInFile(byFile, targetRel, nsMatch[2]) : null;
+      if (hit) return hit.logicalId;
+    }
+  }
+  const named = bindings.filter((b) => b.local === simple && !b.namespace)[0];
+  if (named) {
+    const targetRel = resolveImportRel(root, callerRel, named.specifier);
+    const hit = targetRel ? pickFnInFile(byFile, targetRel, named.exportName || simple) : null;
+    if (hit) return hit.logicalId;
+  }
+  const imported = bindings.filter((b) => b.local === simple)[0];
+  if (imported) {
+    const targetRel = resolveImportRel(root, callerRel, imported.specifier);
+    const hit = targetRel
+      ? pickFnInFile(byFile, targetRel, imported.exportName && imported.exportName !== 'default'
+        ? imported.exportName : simple)
+      : null;
+    if (hit) return hit.logicalId;
+  }
+  const same = (byFile[callerRel] || []).filter((f) => f.name === simple);
+  if (same.length === 1) return same[0].logicalId;
+  const all = byName[simple] || [];
+  if (all.length === 1) return all[0].logicalId;
+  return null;
+}
+
+function resolveProjectCallees(root, functions, calls, importsByFile) {
+  const byFile = {};
+  const byName = {};
+  for (let i = 0; i < functions.length; i++) {
+    const fn = functions[i];
+    byFile[fn.file] = byFile[fn.file] || [];
+    byFile[fn.file].push(fn);
+    byName[fn.name] = byName[fn.name] || [];
+    byName[fn.name].push(fn);
+  }
+  for (let i = 0; i < calls.length; i++) {
+    const c = calls[i];
+    const callerRel = c.file || '';
+    const id = bindCallee(root, callerRel, c.calleeText, importsByFile, byFile, byName);
+    if (id) c.calleeLogicalId = id;
+  }
+  for (let i = 0; i < functions.length; i++) {
+    const fn = functions[i];
+    const fnCalls = fn.calls || [];
+    for (let j = 0; j < fnCalls.length; j++) {
+      const c = fnCalls[j];
+      const id = bindCallee(root, fn.file, c.callee, importsByFile, byFile, byName);
+      if (id) c.calleeLogicalId = id;
+    }
+  }
+}
+
+function extractWithText(root, file, rel, text, symbols, calls, functions, importsByFile) {
+  collectTextImports(rel, text, importsByFile || {});
   const lines = text.split(/\n/);
   const fnRe = /function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/g;
   let m;
@@ -562,7 +759,12 @@ function analyzeFunction(fn, sanitizerFnNames, reqProps) {
       /* keep */
     }
     fn._callArgTaint = fn._callArgTaint || [];
-    fn._callArgTaint.push({ name: simple, args: argTaint, line: c.line || fn.startLine });
+    fn._callArgTaint.push({
+      name: simple,
+      calleeLogicalId: c.calleeLogicalId || null,
+      args: argTaint,
+      line: c.line || fn.startLine,
+    });
   }
   if (/\breturn\b/.test(body)) {
     const rm = body.match(/return\s+([^;]+)/);
@@ -731,7 +933,9 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     if (!tk.length && verdict === 'PROVEN') return;
     const v = tk.length ? verdict : 'INCONCLUSIVE';
     const conf = v === 'PROVEN' ? PROVEN : v === 'CANDIDATE' ? CANDIDATE : INCONCLUSIVE;
-    findings.push(finding(ruleCode, type, severity, v, conf, loc, fn));
+    const sourceKind = (hasHttp || fn.isHandler) ? 'WEB_REQUEST'
+      : (fromParams.length ? 'ASSUMED_ALL_PARAMS' : 'UNKNOWN');
+    findings.push(finding(ruleCode, type, severity, v, conf, loc, fn, null, sourceKind));
   }
   if (/(^|\.)(exec|execSync|spawn|spawnSync|execFile)$/.test(c) || c === 'child_process.exec') {
     const spawnArr = /spawn/.test(c) && args[1] && args[1].trim().startsWith('[');
@@ -805,7 +1009,9 @@ function sanitizerLabel(s, sanitizerFnNames) {
   return 'sanitize';
 }
 
-function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName) {
+function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName, sourceKind) {
+  const proven = verdict === 'PROVEN';
+  const kind = sourceKind || 'UNKNOWN';
   return {
     ruleCode: ruleCode,
     type: type,
@@ -817,6 +1023,18 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
     methodName: fn.logicalId,
     trace: [{ file: loc.file, line: loc.line, logicalId: fn.logicalId }],
     sanitizers: verdict === 'SANITIZED' ? [sanitizerName || 'JSON.parse(JSON.stringify)'] : [],
+    sourceKind: kind,
+    scoreBreakdown: {
+      score: confidence,
+      propagationRatio: proven ? 1.0 : 0.0,
+      gapCreditRatio: 0.0,
+      sinkConfirmed: proven,
+      totalChains: 1,
+      completedChains: proven ? 1 : 0,
+      sinkConfirmedChains: proven ? 1 : 0,
+      formula: 'staticVerdict',
+      sourceKind: kind,
+    },
   };
 }
 
@@ -831,7 +1049,9 @@ function collectFindings(logicalId, summaries, functions, findings, depth, stack
   const calls = sum.calls || [];
   for (let i = 0; i < calls.length; i++) {
     const c = calls[i];
-    const target = functions.find((f) => f.name === c.name);
+    const target = c.calleeLogicalId
+      ? functions.find((f) => f.logicalId === c.calleeLogicalId)
+      : null;
     if (!target) continue;
     const calleeSum = summaries[target.logicalId];
     if (!calleeSum) continue;

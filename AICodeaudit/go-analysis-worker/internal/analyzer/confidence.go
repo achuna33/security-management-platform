@@ -7,6 +7,10 @@ const (
 	sourceKindWebRequest      = "WEB_REQUEST"
 	sourceKindFileUpload      = "FILE_UPLOAD"
 	sourceKindEnvConfig       = "ENV_CONFIG"
+	sourceKindRpc             = "RPC"
+	sourceKindMq              = "MQ"
+	sourceKindScheduled       = "SCHEDULED"
+	sourceKindDeserialization = "DESERIALIZATION"
 	sourceKindAssumedAllParam = "ASSUMED_ALL_PARAMS"
 	sourceKindUnknown         = "UNKNOWN"
 )
@@ -17,10 +21,12 @@ func sourceKindBase(kind string) int {
 		return 50
 	case sourceKindFileUpload:
 		return 45
-	case sourceKindEnvConfig:
-		return 40
+	case sourceKindRpc, sourceKindMq, sourceKindScheduled, sourceKindDeserialization:
+		return 35
 	case sourceKindAssumedAllParam:
 		return 30
+	case sourceKindEnvConfig, sourceKindUnknown:
+		return 20
 	default:
 		return 20
 	}
@@ -60,7 +66,7 @@ func staticVerdictConfidence(verdict string) float64 {
 	case verdictSanitized, verdictNotReachable:
 		return 0.40
 	}
-	return 0.30
+	return 0.40
 }
 
 const confidenceFormula = "base+(100-base)*链覆盖率; 引擎局限断链仅Web入口补剩余×0.5; PROVEN钉1.0; 非PROVEN命中封0.9; 全否定封0.4"
@@ -98,6 +104,8 @@ func aggregateConfidence(chains []taintChain, aggregate string, sinkHit bool, ca
 	completedChains := 0
 	allNegative := totalChains > 0
 	anyProven := false
+	propSum := 0.0
+	creditSum := 0.0
 	for index, chain := range chains {
 		kindBase := sourceKindBase(effectiveSourceKind(chain.origin))
 		if index == 0 || kindBase < base {
@@ -109,20 +117,22 @@ func aggregateConfidence(chains []taintChain, aggregate string, sinkHit bool, ca
 		if !isNegativeVerdict(chain.verdict) {
 			allNegative = false
 		}
-		// Go 到达式链要么贯通要么不存在：收集到的链均为 completed；
-		// sinkConfirmed 仅计真正确认到达危险参数位的非净化链。
+		frac := 1.0 // arrival chains are fully propagated
+		propSum += frac
 		completedChains++
+		remaining := 1.0 - frac
+		if remaining > 0 && hasEngineLimitCause(chain.degradeCauses) && isWebEntryKind(effectiveSourceKind(chain.origin)) {
+			creditSum += remaining * 0.5
+		}
 		if chain.verdict == verdictProven || chain.verdict == verdictCandidate {
 			sinkConfirmedChains++
 		}
 	}
 	ratio := 0.0
-	if totalChains > 0 {
-		ratio = float64(sinkConfirmedChains) / float64(totalChains)
-	}
 	credit := 0.0
-	if hasEngineLimitCause(causes) && isWebEntryKind(weakestSourceKind(chains)) {
-		credit = 0.5
+	if totalChains > 0 {
+		ratio = propSum / float64(totalChains)
+		credit = math.Min(1.0-ratio, creditSum/float64(totalChains))
 	}
 	score := float64(base) / 100.0
 	if ratio+credit > 0 {
@@ -137,13 +147,16 @@ func aggregateConfidence(chains []taintChain, aggregate string, sinkHit bool, ca
 		if allNegative {
 			score = math.Min(score, 0.4)
 		}
+		if aggregate == verdictCandidate && score > 0.9 {
+			score = 0.9
+		}
 	}
 	score = math.Round(score*100) / 100
 	return score, map[string]any{
 		"score":               score,
 		"basePercent":         base,
 		"propagationRatio":    math.Round(ratio*100) / 100,
-		"gapCreditRatio":      credit,
+		"gapCreditRatio":      math.Round(credit*100) / 100,
 		"sinkConfirmed":       sinkConfirmedChains > 0,
 		"totalChains":         totalChains,
 		"completedChains":     completedChains,
@@ -193,7 +206,7 @@ func negativeConfidence(verdict string, origin sourceOrigin, causes []string) (f
 	score := staticVerdictConfidence(verdict)
 	if verdict == verdictInconclusive {
 		if hasEngineLimitCause(causes) && isWebEntryKind(kind) {
-			credit = 0.5
+			credit = 0.5 // remaining fraction 1.0 × 0.5
 		}
 		score = math.Min(0.9, math.Min(1.0, (float64(base)+(100.0-float64(base))*credit)/100.0))
 	}
@@ -202,9 +215,9 @@ func negativeConfidence(verdict string, origin sourceOrigin, causes []string) (f
 		"score":               score,
 		"basePercent":         base,
 		"propagationRatio":    0.0,
-		"gapCreditRatio":      credit,
+		"gapCreditRatio":      math.Round(credit*100) / 100,
 		"sinkConfirmed":       false,
-		"totalChains":         0,
+		"totalChains":         1,
 		"completedChains":     0,
 		"sinkConfirmedChains": 0,
 		"bindingCauseCounts":  causeCounts(causes),

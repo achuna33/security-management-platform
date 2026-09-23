@@ -1,0 +1,5 @@
+{
+  "require": {
+    "topthink/framework": "5.0.23"
+  }
+}

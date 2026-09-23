@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.csharp;
 
 import com.codeaudit.code_audit_backend.analysis.AnalysisCompleteness;
+import com.codeaudit.code_audit_backend.analysis.ConfidenceScoreDefaults;
 import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisState;
@@ -89,6 +90,16 @@ public final class CsharpFactMapper {
         if (conf instanceof Number) {
             f.setConfidenceScore(((Number) conf).doubleValue());
         }
+        java.util.Map<String, Object> breakdown = ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown"));
+        Object sourceKind = row.get("sourceKind");
+        if (sourceKind != null) {
+            if (breakdown == null) {
+                breakdown = new java.util.LinkedHashMap<String, Object>();
+            }
+            breakdown.put("sourceKind", sourceKind);
+            breakdown.remove("basePercent");
+        }
+        f.setScoreBreakdown(breakdown);
         f.setEngine(AnalysisEngineCodes.CSHARP_SAST);
         f.setTitle(text(row.get("message")));
         f.setDescription(text(row.get("message")));

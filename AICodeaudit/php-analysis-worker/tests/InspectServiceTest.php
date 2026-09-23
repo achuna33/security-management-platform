@@ -113,6 +113,23 @@ PHP;
         self::assertStringContainsString('PHP 解析失败', $body['astText']);
     }
 
+    public function testPhp7CurlyBraceOffsetIsNotParseError(): void
+    {
+        $source = <<<'PHP'
+<?php
+class Query
+{
+    public function seq($value, $num)
+    {
+        return (ord($value{0}) % $num) + 1;
+    }
+}
+PHP;
+        $body = $this->service->astDump('Query.php', $source);
+        self::assertFalse($body['parseError']);
+        self::assertStringNotContainsString('PHP 解析失败', $body['astText']);
+    }
+
     public function testForwardDeclaredMethodResolvesViaTwoPassIndex(): void
     {
         // 先调用、后声明：$this->helper() 在 helper() 声明之前 —— 两遍索引必须解析成功

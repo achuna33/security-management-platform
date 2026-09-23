@@ -85,8 +85,38 @@ public sealed class FindingBuilder
             ["methodName"] = methodName,
             ["fix"] = fix,
             ["sanitizers"] = sanitizers?.ToList() ?? new List<string>(),
-            ["trace"] = trace?.ToList() ?? new List<Dictionary<string, object?>>()
+            ["trace"] = trace?.ToList() ?? new List<Dictionary<string, object?>>(),
+            ["scoreBreakdown"] = StaticBreakdown(verdict, confidence, InferSourceKind(message, file)),
+            ["sourceKind"] = InferSourceKind(message, file)
         };
+
+    static string InferSourceKind(string message, string file)
+    {
+        var blob = ((message ?? "") + " " + (file ?? "")).ToLowerInvariant();
+        if (blob.Contains("httpcontext") || blob.Contains("request.")
+            || blob.Contains("querystring") || blob.Contains("aspnet"))
+        {
+            return "WEB_REQUEST";
+        }
+        return "UNKNOWN";
+    }
+
+    static Dictionary<string, object?> StaticBreakdown(string verdict, double confidence, string sourceKind)
+    {
+        var proven = string.Equals(verdict, "PROVEN", StringComparison.OrdinalIgnoreCase);
+        return new Dictionary<string, object?>
+        {
+            ["score"] = confidence,
+            ["propagationRatio"] = proven ? 1.0 : 0.0,
+            ["gapCreditRatio"] = 0.0,
+            ["sinkConfirmed"] = proven,
+            ["totalChains"] = 1,
+            ["completedChains"] = proven ? 1 : 0,
+            ["sinkConfirmedChains"] = proven ? 1 : 0,
+            ["formula"] = "staticVerdict",
+            ["sourceKind"] = sourceKind
+        };
+    }
 
     public static Dictionary<string, object?> TraceStep(
         string kind, string file, int line, string? expr = null, string? logicalId = null) =>
