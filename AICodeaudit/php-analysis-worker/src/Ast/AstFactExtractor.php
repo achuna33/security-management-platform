@@ -286,7 +286,7 @@ final class FactVisitor extends NodeVisitorAbstract
             return null;
         }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
-            // TODO-062：NullsafeMethodCall 与 MethodCall 在调用图上同构（ADR-1）——
+            // TODO-065：NullsafeMethodCall 与 MethodCall 在调用图上同构（ADR-1）——
             // ? 只影响空接收者短路，不改变目标集；to 复用普通形态（不带 ?），
             // 否则 SymbolIndexer 的 $this-> 正则与 receiver 文本匹配失配（图侧丢边致可达性误降）。
             $receiver = $this->nodeName($node->var);
@@ -751,7 +751,7 @@ final class FactVisitor extends NodeVisitorAbstract
             return is_string($node->name) ? '$' . $node->name : '<dynamic>';
         }
         if ($node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch) {
-            // TODO-062：nullsafe 属性读取按普通形态打印（不带 ?），与 ADR-1 的 to 归一一致
+            // TODO-065：nullsafe 属性读取按普通形态打印（不带 ?），与 ADR-1 的 to 归一一致
             return $this->nodeName($node->var) . '->' . $this->nodeName($node->name);
         }
         if ($node instanceof Node\Expr\ClassConstFetch) {

@@ -15,7 +15,7 @@ namespace AICodeaudit\PhpAnalysisWorker\Scan;
  */
 final class ExtractCache
 {
-    /** TODO-062：nullsafe 边归一化改变 facts 布局（calls 增行）——版本 bump 使旧缓存整目录失效。 */
+    /** TODO-065：nullsafe 边归一化改变 facts 布局（calls 增行）——版本 bump 使旧缓存整目录失效。 */
     public const ENGINE_VERSION = 'php-facts-engine-v4';
 
     private string $dir;

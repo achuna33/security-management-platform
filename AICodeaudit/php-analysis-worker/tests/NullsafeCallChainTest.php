@@ -8,7 +8,7 @@ use AICodeaudit\PhpAnalysisWorker\CliApplication;
 use PHPUnit\Framework\TestCase;
 
 /**
- * TODO-062 批次 A 回归：nullsafe 调用（?->）图侧边归一化。
+ * TODO-065 批次 A 回归：nullsafe 调用（?->）图侧边归一化。
  *
  * 修复前：AstFactExtractor 只处理 MethodCall（NullsafeMethodCall 非其子类），
  * 图侧丢边 → applyReachability 误判 isolated → PROVEN 被降 NOT_REACHABLE（静默漏报）。

@@ -33,7 +33,7 @@ Top-level sections:
   `callerLogicalId` / `calleeLogicalId` (deterministic resolution: function
   unique name, static class map incl. short-name fallback and one-level
   parent, `$this->method()` incl. trait merge; nullsafe `$obj?->m()` /
-  `$this?->m()` normalized to plain instance edges — TODO-062)
+  `$this?->m()` normalized to plain instance edges — TODO-065)
 - `findings`: taint engine output (intra-procedural flow-sensitive +
   cross-method param propagation and return-value propagation, depth ≤ 8;
   return taint resolved via a fixpoint over callee return statements;
