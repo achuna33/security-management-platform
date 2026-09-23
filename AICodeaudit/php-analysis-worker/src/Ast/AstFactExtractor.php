@@ -249,6 +249,13 @@ final class FactVisitor extends NodeVisitorAbstract
             ]);
             return null;
         }
+        if ($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction) {
+            // TODO-065 批次 B：闭包作用域（ADR-2）——继承宿主 varTypes/literals，
+            // 形参类型覆盖同名键。与方法语义 pushScope 的差别即「不清空」：
+            // use 捕获变量的类型提示必须保留（防修 A 断 B）。
+            $this->pushClosureScope($node->params);
+            return null;
+        }
         if ($node instanceof Node\Expr\Assign) {
             $this->trackAssignment($node);
             return null;
@@ -334,6 +341,9 @@ final class FactVisitor extends NodeVisitorAbstract
         } elseif ($node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassMethod) {
             array_pop($this->callableStack);
             $this->popScope();
+        } elseif ($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction) {
+            // TODO-065 批次 B：闭包作用域弹出（标准作用域语义——闭包内写入不外溢宿主）
+            $this->popScope();
         }
         return null;
     }
@@ -380,6 +390,26 @@ final class FactVisitor extends NodeVisitorAbstract
         if ($saved !== null) {
             $this->varTypes = $saved['varTypes'];
             $this->stringLiterals = $saved['literals'];
+        }
+    }
+
+    /**
+     * 闭包作用域（TODO-065 批次 B，ADR-2）：继承宿主 varTypes/literals（use 捕获
+     * 变量的类型提示保留），闭包形参类型覆盖同名键（PHP 形参遮蔽语义）。
+     * 与 pushScope 的唯一差别：不清空。闭包内写入在 popScope 时随现场恢复丢弃
+     * （标准作用域语义，宿主同名变量不被闭包内赋值污染）。
+     *
+     * @param list<Node\Param> $params
+     */
+    private function pushClosureScope(array $params): void
+    {
+        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals];
+        foreach ($params as $param) {
+            if ($param instanceof Node\Param
+                && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
+                && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()) {
+                $this->varTypes['$' . strtolower($param->var->name)] = $this->qualifyName($param->type);
+            }
         }
     }
 

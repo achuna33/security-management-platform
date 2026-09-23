@@ -1622,6 +1622,17 @@ final class TaintEngine
             'enclosing' => (string) ($state['logicalId'] ?? ''),
         ];
         $closureState = $state;
+        // TODO-065 批次 B（ADR-2）：闭包形参类型注入 varTypes（形参遮蔽同名）——
+        // 与图侧 pushClosureScope 同规则；修复前闭包内 `$s->method()` 接收者
+        // 类型不可知 → 调用链断（HOF 形参接收者的跨方法传播漏检）
+        foreach ($node->params as $param) {
+            if ($param instanceof Node\Param
+                && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
+                && $param->type instanceof Node\Name && !$param->type->isSpecialClassName()) {
+                $closureState['varTypes']['$' . strtolower($param->var->name)]
+                    = $this->index->resolveTypeHintToFqcn($param->type->toString(), $state['class'] ?? null);
+            }
+        }
         if ($node instanceof Node\Expr\Closure) {
             $captured = [];
             $byRefKeys = [];
