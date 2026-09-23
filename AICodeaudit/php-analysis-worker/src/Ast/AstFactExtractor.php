@@ -285,7 +285,10 @@ final class FactVisitor extends NodeVisitorAbstract
             $this->recordRoute($node, $class, $method);
             return null;
         }
-        if ($node instanceof Node\Expr\MethodCall) {
+        if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
+            // TODO-062：NullsafeMethodCall 与 MethodCall 在调用图上同构（ADR-1）——
+            // ? 只影响空接收者短路，不改变目标集；to 复用普通形态（不带 ?），
+            // 否则 SymbolIndexer 的 $this-> 正则与 receiver 文本匹配失配（图侧丢边致可达性误降）。
             $receiver = $this->nodeName($node->var);
             $method = $this->nodeName($node->name);
             $target = $receiver !== '' && $method !== '' ? $receiver . '->' . $method : $method;
@@ -395,7 +398,7 @@ final class FactVisitor extends NodeVisitorAbstract
             }
             return;
         }
-        if ($node->var instanceof Node\Expr\PropertyFetch
+        if (($node->var instanceof Node\Expr\PropertyFetch || $node->var instanceof Node\Expr\NullsafePropertyFetch)
             && $node->var->var instanceof Node\Expr\Variable
             && strtolower((string) $node->var->var->name) === 'this'
             && $node->var->name instanceof Node\Identifier) {
@@ -424,14 +427,16 @@ final class FactVisitor extends NodeVisitorAbstract
             return [];
         }
         if ($receiver instanceof Node\Expr\PropertyFetch
-            && $receiver->var instanceof Node\Expr\Variable
-            && strtolower((string) $receiver->var->name) === 'this'
-            && $receiver->name instanceof Node\Identifier) {
-            $class = $this->currentClass();
-            if ($class !== null) {
-                $type = $this->classPropTypes[strtolower($class) . '\\' . strtolower($receiver->name->toString())] ?? null;
-                if ($type !== null) {
-                    return ['receiverType' => $type];
+            || $receiver instanceof Node\Expr\NullsafePropertyFetch) {
+            if ($receiver->var instanceof Node\Expr\Variable
+                && strtolower((string) $receiver->var->name) === 'this'
+                && $receiver->name instanceof Node\Identifier) {
+                $class = $this->currentClass();
+                if ($class !== null) {
+                    $type = $this->classPropTypes[strtolower($class) . '\\' . strtolower($receiver->name->toString())] ?? null;
+                    if ($type !== null) {
+                        return ['receiverType' => $type];
+                    }
                 }
             }
         }
@@ -540,7 +545,8 @@ final class FactVisitor extends NodeVisitorAbstract
     }
 
     /** CI4 路由：$routes->get('/uri', 'Home::index')（action 'Cls::m' 归一 '@'）。 */
-    private function recordCiRoute(Node\Expr\MethodCall $node, string $receiver, string $method): void
+    /** @param Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $node */
+    private function recordCiRoute(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $node, string $receiver, string $method): void
     {
         if ($receiver !== '$routes') {
             return;
@@ -744,7 +750,8 @@ final class FactVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Expr\Variable) {
             return is_string($node->name) ? '$' . $node->name : '<dynamic>';
         }
-        if ($node instanceof Node\Expr\PropertyFetch) {
+        if ($node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch) {
+            // TODO-062：nullsafe 属性读取按普通形态打印（不带 ?），与 ADR-1 的 to 归一一致
             return $this->nodeName($node->var) . '->' . $this->nodeName($node->name);
         }
         if ($node instanceof Node\Expr\ClassConstFetch) {

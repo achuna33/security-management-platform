@@ -176,6 +176,7 @@
 | 项 | 现状 | 影响 |
 |---|---|---|
 | **Yii URL rules** | 未全覆盖 | 非常规入口可能漏识别 → `NOT_REACHABLE` 或空 `entryReach` |
+| **nullsafe 调用丢边** | ✅ TODO-062 已收口（2026-09-23，批次 A）：`NullsafeMethodCall`/`NullsafePropertyFetch` 图侧归一为普通 instance 边（`to` 不带 `?`，ADR-1），可达性不再误降 `isolated`；`ExtractCache` 引擎版本 bump v4 | 残余：批次 B（HOF 闭包形参接收者双侧断链）、批次 C（enum 符号盲区）待实施 |
 | **CI3 路由配置** | `Routes.php` 解析有限 | 靠控制器入口兜底，配置驱动路由可能漏 |
 | **Symfony annotation** | 优先 `#[Route]` attribute | 注释路由兼容有限 |
 | **`__invoke` 边角** | ✅ T-02 已收口（2026-09-21）：`$obj($tainted)` 解析 `__invoke` 目标 | — |

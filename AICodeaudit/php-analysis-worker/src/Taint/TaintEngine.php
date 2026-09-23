@@ -533,7 +533,10 @@ final class TaintEngine
             $finding['severity'] = 'low';
             $finding['confidence'] = ConfidenceScale::NEGATIVE;
             $finding['message'] = 'Sink 命中且污点可证，但所在方法不在入口（路由/控制器公开方法/文件顶层）'
-                . '可达链路上，仅保留证据行。';
+                . '可达链路上，仅保留证据行。'
+                // TODO-062 施奈尔审查：可达性判定基于当前调用图，图存在已知盲区
+                //（vendor 依赖、未解析动态调用），不可单独作为安全放行依据
+                . '注意：该判定基于静态调用图，图存在已知盲区（vendor 依赖、动态调用），不可单独作为放行依据。';
         }
         unset($finding);
         return $findings;

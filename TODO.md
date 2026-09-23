@@ -61,6 +61,28 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-062 [~] PHP 扫描引擎跨文件调用链断链修复（nullsafe/闭包形参/enum，三批）
+- 负责人：本轮开发
+- 分支：fix/php-callchain-nullsafe-batch-a（批次 A）
+- 方案：专家会议室《开发设计方案：PHP 扫描引擎跨文件调用链断链修复》（2026-09-23，立项/粗方案/终审三闸门 + 费瑟斯影响面复查全过）
+- 背景：实机检测发现 4 个静默漏报缺口——①nullsafe（`?->`）图侧丢边（`NullsafeMethodCall` 非 `MethodCall` 子类，extractor 未处理）→ 可达性误判 isolated → PROVEN 降 NOT_REACHABLE；②HOF 闭包形参接收者双侧断链（污点侧 runClosure 不注入形参类型 + 图侧闭包不建作用域）；③PHP 8.1 enum 无符号支持（方法体不分析、调用全断）；④`CliApplicationTest` 两断言漂移（`to` 已是 use 限定名口径）。①为 insider 零成本检测绕过通道，④掩盖回归信号。
+- 分批决议：三批三 PR（A=①④+缓存版本+措辞，B=②，C=③），每批 DoD=测试全绿+配对差分 100% 可解释+靶场回测不回退。
+- 批次 A 完成内容：
+  1. `AstFactExtractor`：MethodCall 分支并列 `NullsafeMethodCall`（ADR-1：`to` 不带 `?` 与普通调用同构，SymbolIndexer/Neo4j/可达性零改动受益）；`nodeName`/`receiverTypeHint`/`trackAssignment` 支持 `NullsafePropertyFetch`；`recordCiRoute` 签名放宽；
+  2. 新增 `NullsafeCallChainTest` 3 例（攻击者视角 fixture：nullsafe 链 PROVEN+reachable、`to` 归一断言、`$this?->` 跨文件父类解析）；
+  3. `CliApplicationTest` 两断言改 use/namespace 限定名（`Illuminate\Support\Facades\DB::select`、`think\db\mysqli_query`）；
+  4. `ExtractCache::ENGINE_VERSION` v3→v4（facts 布局变更防旧缓存混跑，升级后首扫重建缓存一次性变慢）+ `testEngineVersionPinned` 防漏 bump；
+  5. `NOT_REACHABLE` message 加盲区声明（基于静态调用图、存在 vendor/动态调用盲区，不可单独作为放行依据）；
+  6. 文档回写：worker README `calls` 说明、`docs/php-engine-open-issues.md` §4 台账行、更新日志。
+- 验收标准：
+  - [x] 批次 A：nullsafe fixture 三例红→绿（修复前 NOT_REACHABLE/isolated 复现锁定）
+  - [x] 批次 A：全套 PHPUnit 全绿（181 tests/1049 断言，含修正后 2 断言）
+  - [x] 批次 A：配对差分 100% 可解释（唯一 diff=nullsafe-chain NOT_REACHABLE/isolated→PROVEN/reachable；laravel-demo/curly-offset/use-static-import 零变化）
+  - [x] 批次 A：靶场回测不回退（eval/php-sast/datasets 213 样例前后零差异、零错误）
+  - [ ] 批次 B：HOF 闭包形参双用例（形参版+use 捕获版同时 PROVEN）+ 图边/污点目标同一性断言
+  - [ ] 批次 C：enum 符号（kind='class'+isEnum）+ 双 enum 碰撞 fixture
+- 已知边界（登记不修）：enum 合成方法 `cases()/from()` 断链；`isEnum` 在 Java 图侧暂不透传（无害，独立小项）；`knownGraphBlindSpots` 盲区声明输出待独立排期；`routeEntryIds` 死代码待清理。
+
 ### TODO-061 [x] 漏洞台账基准回测与扫描引擎自我修正（Vul 靶场）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -325,6 +347,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-09-23 | 待提交 | TODO-062（批次 A） | nullsafe 调用图侧归一化（ADR-1 `to` 不带 `?`）+ CliApplicationTest 两断言限定名修正 + ExtractCache v3→v4 + NOT_REACHABLE 盲区声明 + 文档回写 | NullsafeCallChainTest 3 例红→绿；全套 181 tests 全绿；配对差分唯一 diff 可解释；213 靶场样例零回退 | 批次 B（HOF 闭包形参）、批次 C（enum）按方案推进 |
 | ---- | ------ | -------- | ------------ | -------- | ------ |
 | 2026-09-22 | a67c3ef | TODO-061 | 台账基准回测与引擎自我修正：启用 Fastjson 规则、收紧 OPEN_REDIRECT/弱加密规则、新增 ConfigHardcodedCredentialDetector + JavaSpringAccessControlDetector + 弱算法字面量检测、properties/yml 入扫描面 | 检测器单测 13/13；既有测试 51/51；Vul 重扫 73→98（台账命中 12→15/21、误报 10→0）；tmall 重扫 11→39（抽查真阳性） | 残留见 TODO-061 条目；跨规则去重待产品决策 |
 | 2026-09-21 | 8286546 | TODO-050/051 | inspect 开关出厂关、能力位与 Node analysisLevel（含 MinIO docker endpoint 修正、GUI 截图入库） | JDK8 JavaDeepWorkerPropertiesTest + EngineInspectServiceTest + LanguageInspectServiceTest 通过 | 未编号接线后续补编号 |

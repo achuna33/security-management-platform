@@ -13,6 +13,16 @@ use PHPUnit\Framework\TestCase;
  */
 final class ExtractCacheTest extends TestCase
 {
+    /**
+     * TODO-062：facts 布局变更（nullsafe 边增行）必须 bump 引擎缓存版本，
+     * 否则已部署环境增量扫描命中旧缓存、修复静默失效。断言锁定当前版本串，
+     * 下次布局变更须同步修改此断言与常量（防漏 bump）。
+     */
+    public function testEngineVersionPinned(): void
+    {
+        self::assertSame('php-facts-engine-v4', \AICodeaudit\PhpAnalysisWorker\Scan\ExtractCache::ENGINE_VERSION);
+    }
+
     public function testSecondRunWithCacheEquivalent(): void
     {
         $cacheDir = sys_get_temp_dir() . '/php-cache-test-' . uniqid('', true);
