@@ -73,6 +73,8 @@ public class AgentGraphRunner {
         String emitAnswerArgs = null;
         AuditLlmResult lastResult = null;
         int llmCalls = 0;
+        long tokensInTotal = 0;
+        long tokensOutTotal = 0;
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
             if (graphListener != null) {
@@ -82,6 +84,8 @@ public class AgentGraphRunner {
                     turn == policy.getMaxTurns());
             llmCalls++;
             lastResult = result;
+            tokensInTotal += result.getPromptTokens() != null ? result.getPromptTokens().longValue() : 0;
+            tokensOutTotal += result.getCompletionTokens() != null ? result.getCompletionTokens().longValue() : 0;
             if (result == null) {
                 return OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
             }
@@ -133,7 +137,10 @@ public class AgentGraphRunner {
             }
         }
 
-        return OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+        NativeAgentOutcome outcome = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+        outcome.setTokensIn(tokensInTotal);
+        outcome.setTokensOut(tokensOutTotal);
+        return outcome;
     }
 
     private AuditLlmResult executeTurn(List<AuditLlmMessage> messages, JSONArray toolDefs,

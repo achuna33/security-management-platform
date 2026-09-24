@@ -108,9 +108,9 @@ class AuditBatchPlanCoordinatorTest {
         coordinator.onDefectDispatch(3L);
 
         // 终态：1 审计完成（带成本）、2 跳过、3 失败（不推进计划单元，交守门）
-        coordinator.onDefectDone(1L, false, false, 3, 1200L);
-        coordinator.onDefectDone(2L, true, false, 0, 0L);
-        coordinator.onDefectDone(3L, false, true, 1, 500L);
+        coordinator.onDefectDone(1L, false, false, 3, 1200L, 4500L, 1200L); // token 级记账
+        coordinator.onDefectDone(2L, true, false, 0, 0L, 0, 0);
+        coordinator.onDefectDone(3L, false, true, 1, 500L, 800L, 200L);
 
         // 计划单元：1 AUDITED、2 SKIPPED、3 未推进（守门由 mandatoryMissing 决定）
         verify(service).markUnit(11L, "vuln:1", AuditPlanUnit.UnitStatus.AUDITED);
@@ -126,6 +126,9 @@ class AuditBatchPlanCoordinatorTest {
         java.util.Map<String, Long> cost = (java.util.Map<String, Long>) report.get("cost");
         org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(3L), cost.get("llmCalls"));
         org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(1200L), cost.get("durationMs"));
+        // S7 token 级成本：真值非零占位
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(4500L), cost.get("tokensIn"));   // 仅缺陷 1（失败单元不进 SKIPPED 统计）
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(1200L), cost.get("tokensOut"));
     }
 
     @Test

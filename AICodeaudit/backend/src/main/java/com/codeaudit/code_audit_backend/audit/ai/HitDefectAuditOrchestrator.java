@@ -386,7 +386,7 @@ public class HitDefectAuditOrchestrator {
                             long oneDuration = System.currentTimeMillis() - oneStartedAt;
                             // S6+S7：计划单元状态推进 + 终态记账（skipped 处置留痕；failed 交守门）
                             planCoordinator.onDefectDone(vuln.getId(), one.skipped, one.failed,
-                                    one.llmCalls, oneDuration);
+                                    one.llmCalls, oneDuration, one.tokensIn, one.tokensOut);
                             if (one.skipped) {
                                 skipped.incrementAndGet();
                                 savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
@@ -3243,13 +3243,16 @@ public class HitDefectAuditOrchestrator {
         final Integer segmentBatches;
         final Integer frameCount;
         final Integer totalCodeChars;
+        final long tokensIn;
+        final long tokensOut;
 
         private AuditOneResult(boolean skipped, boolean failed,
                                String skipCode, String skipMessage,
                                String errorCode, String errorMessage,
                                int llmCalls,
                                String sendMode, String sendReason,
-                               Integer segmentBatches, Integer frameCount, Integer totalCodeChars) {
+                               Integer segmentBatches, Integer frameCount, Integer totalCodeChars,
+                               long tokensIn, long tokensOut) {
             this.skipped = skipped;
             this.failed = failed;
             this.skipCode = skipCode;
@@ -3262,18 +3265,20 @@ public class HitDefectAuditOrchestrator {
             this.segmentBatches = segmentBatches;
             this.frameCount = frameCount;
             this.totalCodeChars = totalCodeChars;
+        this.tokensIn = tokensIn;
+        this.tokensOut = tokensOut;
         }
 
         static AuditOneResult skipped(String code, String message) {
-            return new AuditOneResult(true, false, code, message, null, null, 0, null, null, null, null, null);
+            return new AuditOneResult(true, false, code, message, null, null, 0, null, null, null, null, null, 0, 0);
         }
 
         static AuditOneResult failed(String code, String message) {
-            return new AuditOneResult(false, true, null, null, code, message, 0, null, null, null, null, null);
+            return new AuditOneResult(false, true, null, null, code, message, 0, null, null, null, null, null, 0, 0);
         }
 
         static AuditOneResult ok(int llmCalls) {
-            return new AuditOneResult(false, false, null, null, null, null, llmCalls, null, null, null, null, null);
+            return new AuditOneResult(false, false, null, null, null, null, llmCalls, null, null, null, null, null, 0, 0);
         }
 
         AuditOneResult withSendMeta(CallChainSendPlan plan) {
@@ -3285,12 +3290,13 @@ public class HitDefectAuditOrchestrator {
                     plan.getReason(),
                     plan.batchCount(),
                     plan.getFrameCount(),
-                    plan.getTotalCodeChars());
+                    plan.getTotalCodeChars(),
+                    tokensIn, tokensOut);
         }
 
         AuditOneResult withLlmCalls(int calls) {
             return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, calls,
-                    sendMode, sendReason, segmentBatches, frameCount, totalCodeChars);
+                    sendMode, sendReason, segmentBatches, frameCount, totalCodeChars, tokensIn, tokensOut);
         }
     }
 }

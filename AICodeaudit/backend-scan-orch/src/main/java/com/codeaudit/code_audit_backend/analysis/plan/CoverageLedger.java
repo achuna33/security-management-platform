@@ -104,10 +104,18 @@ public class CoverageLedger {
             toolCalls += entry.getToolCalls();
             durationMs += entry.getDurationMs();
         }
+        long tokensIn = 0;
+        long tokensOut = 0;
+        for (Entry entry : entries) {
+            tokensIn += entry.getTokensIn();
+            tokensOut += entry.getTokensOut();
+        }
         java.util.Map<String, Long> summary = new java.util.LinkedHashMap<String, Long>();
         summary.put("llmCalls", Long.valueOf(llmCalls));
         summary.put("toolCalls", Long.valueOf(toolCalls));
         summary.put("durationMs", Long.valueOf(durationMs));
+        summary.put("tokensIn", Long.valueOf(tokensIn));
+        summary.put("tokensOut", Long.valueOf(tokensOut));
         return summary;
     }
 

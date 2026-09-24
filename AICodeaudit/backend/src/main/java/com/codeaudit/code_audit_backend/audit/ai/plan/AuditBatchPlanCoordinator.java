@@ -90,6 +90,12 @@ public class AuditBatchPlanCoordinator {
     }
 
     public void onDefectDone(Long defectId, boolean skipped, boolean failed, int llmCalls, long durationMs) {
+        onDefectDone(defectId, skipped, failed, llmCalls, durationMs, 0, 0);
+    }
+
+    /** S7 token 级成本记账：tokensIn/tokensOut 传入台账（覆盖报告 cost 出真值）。 */
+    public void onDefectDone(Long defectId, boolean skipped, boolean failed, int llmCalls, long durationMs,
+                             long tokensIn, long tokensOut) {
         if (defectId == null || !enabled) {
             return;
         }
@@ -99,7 +105,7 @@ public class AuditBatchPlanCoordinator {
                     com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.SkipReason.ENGINE_ERROR);
             return;
         }
-        ledger.recordAudited(unitKey, 0, 0, llmCalls, 0, durationMs);
+        ledger.recordAudited(unitKey, tokensIn, tokensOut, llmCalls, 0, durationMs);
         if (!active()) {
             return;
         }

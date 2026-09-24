@@ -15,6 +15,8 @@ public final class NativeAgentOutcome {
     private String model;
     private AiAuditAnswerParser.ParsedAiAnswer parsed;
     private int llmCalls;
+    private long tokensIn;
+    private long tokensOut;
 
     public static NativeAgentOutcome from(SkillEngineInvoker.EngineStreamOutcome source) {
         NativeAgentOutcome outcome = new NativeAgentOutcome();
@@ -92,6 +94,22 @@ public final class NativeAgentOutcome {
 
     public void setParsed(AiAuditAnswerParser.ParsedAiAnswer parsed) {
         this.parsed = parsed;
+    }
+
+    public long getTokensIn() {
+        return tokensIn;
+    }
+
+    public void setTokensIn(long tokensIn) {
+        this.tokensIn = tokensIn;
+    }
+
+    public long getTokensOut() {
+        return tokensOut;
+    }
+
+    public void setTokensOut(long tokensOut) {
+        this.tokensOut = tokensOut;
     }
 
     public int getLlmCalls() {
