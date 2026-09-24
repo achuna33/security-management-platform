@@ -1,3 +1,4 @@
+import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
 import { buildPipeline, type ExecutionStep } from '../utils/executionSteps';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -79,6 +80,8 @@ type Props = { embedded?: boolean };
 const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
   const tokens = useThemeTokens();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  // Should-1：展开行的链契约计数（拉取 /defects/{id}/chains 的 summary）
+  const [chainSummary, setChainSummary] = useState<Record<number, string> | null>(null);
   const [metrics, setMetrics] = useState<TaskMetrics | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [loading, setLoading] = useState<boolean>(true);
@@ -227,20 +230,43 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
           pagination={{ pageSize: 10, showSizeChanger: false }}
           locale={{ emptyText: '暂无任务。发起扫描后会显示在这里。' }}
           expandable={{
-            expandedRowRender: (record: TaskItem) => (
-              <div style={{ padding: '8px 16px', background: '#fafafa', borderRadius: 6 }}>
-                <ExecutionBlackboard
-                  steps={buildPipeline(record.progressStage)}
-                  horizontal
-                  stats={{
-                    durationMs:
-                      record.startTime && record.endTime
-                        ? new Date(record.endTime).getTime() - new Date(record.startTime).getTime()
-                        : undefined,
-                  }}
-                />
-              </div>
-            ),
+            expandedRowRender: (record: TaskItem) => {
+              const summary = chainSummary?.[record.id];
+              return (
+                <div style={{ padding: '8px 16px', background: '#fafafa', borderRadius: 6 }}>
+                  <ExecutionBlackboard
+                    steps={buildPipeline(record.progressStage)}
+                    horizontal
+                    stats={{
+                      durationMs:
+                        record.startTime && record.endTime
+                          ? new Date(record.endTime).getTime() - new Date(record.startTime).getTime()
+                          : undefined,
+                    }}
+                  />
+                  {summary && (
+                    <div style={{ marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
+                      🔗 链级处置：{summary}
+                    </div>
+                  )}
+                </div>
+              );
+            },
+            onExpand: (expanded: boolean, record: TaskItem) => {
+              if (expanded && record.id) {
+                get<{ chains?: ChainDispositionView[] }>(`/api/ai-audit/defects/${record.id}/chains`)
+                  .then((data) => {
+                    if (data?.chains?.length) {
+                      const s = summarizeChainDispositions(data.chains);
+                      setChainSummary((prev) => ({
+                        ...(prev ?? {}),
+                        [record.id]: `✅${s.CONFIRMED} 否决${s.REFUTED} 存疑${s.INCONCLUSIVE}${s.undisposed > 0 ? ` 未处置${s.undisposed}` : ''}`,
+                      }));
+                    }
+                  })
+                  .catch(() => {});
+              }
+            },
             rowExpandable: (record: TaskItem) => record.status === 'running' || record.status === 'completed',
           }}
           columns={[

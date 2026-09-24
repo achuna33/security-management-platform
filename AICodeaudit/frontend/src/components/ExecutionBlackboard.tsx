@@ -8,7 +8,7 @@ import React from 'react';
 import { Tooltip, Typography } from 'antd';
 import { CheckCircleFilled, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined } from '@ant-design/icons';
 import type { ExecutionStep } from '../utils/executionSteps';
-import { formatStepMs, stepColor } from '../utils/executionSteps';
+import { formatStepMs, phaseDescription, stepColor } from '../utils/executionSteps';
 
 const { Text } = Typography;
 
@@ -95,7 +95,25 @@ const ExecutionBlackboard: React.FC<ExecutionBlackboardProps> = ({
           const isActive = step.status === 'active';
 
           return (
-            <Tooltip key={step.key} title={step.detail ?? step.label} placement={horizontal ? 'top' : 'left'}>
+            <Tooltip
+                key={step.key}
+                title={
+                  <div style={{ maxWidth: 280 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 4 }}>{step.icon} {step.label}</div>
+                    {step.description && (
+                      <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.85)', lineHeight: 1.5 }}>
+                        {step.description}
+                      </div>
+                    )}
+                    {step.durationMs != null && step.durationMs > 0 && (
+                      <div style={{ fontSize: 11, marginTop: 4, color: 'rgba(255,255,255,0.6)' }}>
+                        耗时 {formatStepMs(step.durationMs)}
+                      </div>
+                    )}
+                  </div>
+                }
+                placement={horizontal ? 'top' : 'left'}
+              >
               <div
                 style={{
                   display: 'flex',

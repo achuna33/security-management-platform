@@ -15,21 +15,23 @@ export interface ExecutionStep {
   detail?: string | null;
   /** 图标 emoji */
   icon?: string;
+  /** 悬浮说明：这一步在做什么、为什么需要（填补评估鸿沟） */
+  description?: string | null;
 }
 
-export const PHASE_META: Record<string, { label: string; icon: string }> = {
-  prepare: { label: '上下文组装', icon: '📦' },
-  workflow_sync: { label: 'Agent 就绪检查', icon: '🔌' },
-  llm: { label: '模型推理', icon: '🧠' },
-  supplement: { label: '补码', icon: '📄' },
-  tool_call: { label: '工具执行', icon: '🔧' },
-  chain_contract: { label: '链契约校验', icon: '🔗' },
-  edge_intake: { label: '边提议守门', icon: '🛡️' },
-  repair: { label: '契约修复', icon: '🔄' },
-  saving: { label: '结果落库', icon: '💾' },
-  plan_gate: { label: 'INV-1 守门', icon: '🚪' },
-  publish: { label: '双写发布', icon: '📡' },
-  complete: { label: '完成', icon: '✅' },
+export const PHASE_META: Record<string, { label: string; icon: string; description: string }> = {
+  prepare: { label: '上下文组装', icon: '📦', description: '组装漏洞上下文：调用链代码、证据、语言槽位——这是模型看到的"案卷"' },
+  workflow_sync: { label: 'Agent 就绪检查', icon: '🔌', description: '验证 Agent 运行时（模型/技能引擎/图服务）是否可用——不通则直接报错不进模型' },
+  llm: { label: '模型推理', icon: '🧠', description: '大模型逐轮审读代码：判断污点是否贯通、是否存在漏洞——耗时最长的一步' },
+  supplement: { label: '补码', icon: '📄', description: '模型点名请求更多方法代码（supplement_methods），系统从代码库取出追加到上下文' },
+  tool_call: { label: '工具执行', icon: '🔧', description: 'Agent 调用工具：查调用图/跑 SAST 规则/展开断链前沿——工具结果实时返回给模型' },
+  chain_contract: { label: '链契约校验', icon: '🔗', description: '校验模型是否处置了全部已知调用链（INV-4：链路只能多不能少）——漏链会触发追问修复' },
+  edge_intake: { label: '边提议守门', icon: '🛡️', description: '模型提议的修边（断链修复）经证据复验（re-grep）后才入图——防止编造连接' },
+  repair: { label: '契约修复', icon: '🔄', description: '链契约校验未通过时的追问修复轮——要求模型补齐遗漏的链处置' },
+  saving: { label: '结果落库', icon: '💾', description: '审计结论+链级判定+边证据写入数据库，同时物化到 ∪ 调用图' },
+  plan_gate: { label: 'INV-1 守门', icon: '🚪', description: '计划中 mandatory 单元全部处置才能关批——这是审计质量的底线检查' },
+  publish: { label: '双写发布', icon: '📡', description: '审计结果双写到主平台（漏洞台账）+ 扫描编排——下游立即可见' },
+  complete: { label: '完成', icon: '✅', description: '本缺陷审计完成——所有步骤已通过，结果已持久化' },
 };
 
 export function phaseLabel(key: string): string {
@@ -38,6 +40,10 @@ export function phaseLabel(key: string): string {
 
 export function phaseIcon(key: string): string {
   return PHASE_META[key]?.icon ?? '⚙️';
+}
+
+export function phaseDescription(key: string): string {
+  return PHASE_META[key]?.description ?? '';
 }
 
 export function stepColor(status: StepStatus): string {
@@ -80,6 +86,7 @@ export function buildPipeline(auditPhase?: string | null): ExecutionStep[] {
       label: phaseLabel(key),
       icon: phaseIcon(key),
       status,
+      description: PHASE_META[key]?.description,
     });
   }
   return steps;
