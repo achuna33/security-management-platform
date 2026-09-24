@@ -47,6 +47,10 @@ public class NativeAgentRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgentToolbox auditAgentToolbox;
 
+    /** PI Agent 对话日志（逐轮逐消息写入 agent_conversation_log 表）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentConversationLogService conversationLogService;
+
     /** S9 Phase C：场景级翻转——audit 场景是否走 PI（三态开关的场景级覆盖）。 */
     @Value("${ai.audit.agent-runtime-pi-audit:true}")
     private boolean piEnabledForAudit;
@@ -185,6 +189,15 @@ public class NativeAgentRuntime {
                     ctx != null ? ctx.getMaxInnerRounds() : 3);
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+            // 对话日志：逐轮逐消息写入
+            if (conversationLogService != null) {
+                final Long projId = request.getProjectId();
+                final NativeAgentAuditContext ctxRef = ctx;
+                runner.setMessageListener((turn, message, result) ->
+                        conversationLogService.logMessage(projId,
+                                ctxRef != null ? ctxRef.getDefectId() : null,
+                                request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null, turn, message, result));
+            }
             NativeAgentOutcome outcome = runner.run(
                     request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型

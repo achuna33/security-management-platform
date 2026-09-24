@@ -38,12 +38,33 @@ public class AgentGraphRunner {
         default void onTurnCompleted(int turn, int promptTokens, int completionTokens) { }
     }
 
+    /** 对话日志监听——逐轮逐消息回调（AgentConversationLogService 消费）。 */
+    public interface MessageListener {
+        void onMessage(int turn, AuditLlmMessage message, AuditLlmResult result);
+    }
+
     private final PiAgentLoop.TurnRunner turnRunner;
     private final AgentToolbox toolbox;
+    private MessageListener messageListener;
 
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
         this.toolbox = toolbox;
+    }
+
+    public AgentGraphRunner setMessageListener(MessageListener listener) {
+        this.messageListener = listener;
+        return this;
+    }
+
+    private void emitMessage(int turn, AuditLlmMessage message, AuditLlmResult result) {
+        if (messageListener != null) {
+            try {
+                messageListener.onMessage(turn, message, result);
+            } catch (Exception e) {
+                // 日志失败不阻塞
+            }
+        }
     }
 
     /**
@@ -65,8 +86,10 @@ public class AgentGraphRunner {
         }
         if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
             messages.add(AuditLlmMessage.system(systemPrompt));
+            emitMessage(0, messages.get(messages.size() - 1), null);
         }
         messages.add(AuditLlmMessage.user(userPrompt));
+        emitMessage(0, messages.get(messages.size() - 1), null);
 
         JSONArray toolDefs = policy.toolsEnabled() && toolbox != null
                 ? toolbox.definitions() : new JSONArray();
@@ -102,10 +125,12 @@ public class AgentGraphRunner {
             boolean hasToolCalls = result.getToolCalls() != null && !result.getToolCalls().isEmpty();
             if (!hasToolCalls || policy.singleTurn()) {
                 messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
+                emitMessage(turn, messages.get(messages.size() - 1), result);
                 break;
             }
             // assistant 轮（含 toolCalls）入列，然后逐个执行工具
             messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
+                emitMessage(turn, messages.get(messages.size() - 1), result);
             boolean emitted = false;
             for (AuditLlmToolCall call : result.getToolCalls()) {
                 if (call == null || call.getName() == null) {
@@ -120,6 +145,7 @@ public class AgentGraphRunner {
                 if (!toolbox.has(call.getName())) {
                     messages.add(AuditLlmMessage.tool(call.getId(),
                             "UNKNOWN_TOOL: " + call.getName()));
+                    emitMessage(turn, messages.get(messages.size() - 1), null);
                     continue;
                 }
                 long toolStart = System.currentTimeMillis();
@@ -131,6 +157,7 @@ public class AgentGraphRunner {
                             System.currentTimeMillis() - toolStart, toolOk);
                 }
                 messages.add(AuditLlmMessage.tool(call.getId(), output));
+                emitMessage(turn, messages.get(messages.size() - 1), null);
             }
             if (emitted) {
                 break; // emit_answer 已收束
