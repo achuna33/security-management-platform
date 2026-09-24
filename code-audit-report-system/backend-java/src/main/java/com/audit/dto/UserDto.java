@@ -15,6 +15,7 @@ public class UserDto {
     private String employeeNo;
     private String email;
     private String role;
+    private String capability;
     private String status;
     private boolean forcePasswordChange;
     private String createdAt;

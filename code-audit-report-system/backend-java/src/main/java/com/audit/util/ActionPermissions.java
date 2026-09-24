@@ -102,6 +102,11 @@ public final class ActionPermissions {
     public static final String CAN_APPROVE_VULNERABILITIES =
             "hasRole('SUPER_ADMIN') or hasAuthority('PERMISSION_VULNERABILITIES-APPROVE')";
 
+    public static final String CAN_BATCH_ADMIN_VULNERABILITY_ACTION =
+            "hasRole('SUPER_ADMIN') or hasAuthority('PERMISSION_VULNERABILITIES-IGNORE') "
+                    + "or hasAuthority('PERMISSION_VULNERABILITIES-CLOSE') "
+                    + "or hasAuthority('PERMISSION_VULNERABILITIES-CLOSE-NON-VULNERABILITY')";
+
     public static final String CAN_TRANSITION_VULNERABILITY =
             "hasRole('SUPER_ADMIN') or "
                     + "(#p1 != null and #p1.toStatus != null "

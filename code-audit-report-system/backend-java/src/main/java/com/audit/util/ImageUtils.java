@@ -106,16 +106,15 @@ public class ImageUtils {
                 // Use specified height
                 emuHeight = (int) (height * Units.EMU_PER_PIXEL);
             } else {
-                // Calculate height based on aspect ratio if width is specified
+                // Calculate height based on aspect ratio if width is specified.
+                // ImageIO works in headless environments; the old Toolkit/MediaTracker
+                // path always threw HeadlessException on the server and degraded
+                // every image to a fixed 560x400 box.
                 try {
-                    java.awt.Image image = java.awt.Toolkit.getDefaultToolkit().createImage(imageBytes);
-                    java.awt.MediaTracker tracker = new java.awt.MediaTracker(new java.awt.Component() {
-                    });
-                    tracker.addImage(image, 0);
-                    tracker.waitForID(0);
-
-                    int originalWidth = image.getWidth(null);
-                    int originalHeight = image.getHeight(null);
+                    java.awt.image.BufferedImage image = javax.imageio.ImageIO
+                            .read(new ByteArrayInputStream(imageBytes));
+                    int originalWidth = image != null ? image.getWidth() : -1;
+                    int originalHeight = image != null ? image.getHeight() : -1;
 
                     if (originalWidth > 0 && originalHeight > 0 && width > 0) {
                         // Maintain aspect ratio

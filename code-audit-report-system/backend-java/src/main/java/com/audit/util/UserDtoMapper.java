@@ -6,6 +6,7 @@ import com.audit.model.Permission;
 import com.audit.model.User;
 import com.audit.service.BusinessLineAccessService;
 import com.audit.service.PermissionService;
+import com.audit.service.RoleCapabilityCache;
 import com.audit.service.VulnerabilityVisibilityPolicyService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -35,6 +36,7 @@ public class UserDtoMapper {
         userDto.setEmployeeNo(user.getEmployeeNo());
         userDto.setEmail(user.getEmail());
         userDto.setRole(user.getRole());
+        userDto.setCapability(RoleCapabilityCache.capabilityOf(user.getRole()));
         userDto.setStatus(user.getStatus() != null ? user.getStatus().name() : User.UserStatus.active.name());
         userDto.setForcePasswordChange(Boolean.TRUE.equals(user.getForcePasswordChange()));
 

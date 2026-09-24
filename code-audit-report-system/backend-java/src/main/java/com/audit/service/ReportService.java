@@ -899,9 +899,10 @@ public class ReportService {
             return insertPlainParagraph(body, insertIndex, text, false, null);
         }
 
+        // XmlBeans copies the element when it is added to the body list, so the
+        // paragraph must be fully built (text runs + picture runs) while still
+        // detached; mutating it after the add would be silently dropped.
         CTP ctp = CTP.Factory.newInstance();
-        body.getPList().add(insertIndex, ctp);
-        // Write textual parts and image placeholders as plain runs on the CTP
         java.util.regex.Matcher matcher = MARKDOWN_IMAGE_PATTERN.matcher(text);
         int lastIndex = 0;
         while (matcher.find()) {
@@ -926,6 +927,7 @@ public class ReportService {
         if (lastIndex < text.length()) {
             appendTextRun(ctp, text.substring(lastIndex));
         }
+        body.getPList().add(insertIndex, ctp);
         return insertIndex + 1;
     }
 

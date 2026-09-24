@@ -661,7 +661,7 @@ public class DashboardService {
     }
 
     public DashboardMySummaryDto getMySummary(User user) {
-        com.audit.dto.MyVulnerabilityCountDto counts = vulnerabilityTrackingService.getMyCount(user);
+        com.audit.dto.MyVulnerabilityCountDto counts = vulnerabilityTrackingService.getMyCount(user, null);
         long unread = notificationService.getUnreadCount(user);
         long pendingApprovals = 0;
         if (canReviewApprovals(user)) {
@@ -669,7 +669,7 @@ public class DashboardService {
         }
 
         List<Vulnerability> myVulns = vulnerabilityTrackingService.getMyVulnerabilities(
-                        user, "assigned", null, null, false, 0, 50)
+                        user, "assigned", null, null, false, null, 0, 50)
                 .getContent();
 
         LocalDate today = LocalDate.now();

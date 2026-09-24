@@ -1,0 +1,21 @@
+#!/usr/bin/expect -f
+set timeout 3600
+set password $env(DEPLOY_SSH_PASSWORD)
+if {$password eq ""} {
+  puts stderr "DEPLOY_SSH_PASSWORD is required"
+  exit 1
+}
+if {[llength $argv] < 2} {
+  puts stderr "usage: deploy-scp.exp <local> <remote>"
+  exit 1
+}
+set src [lindex $argv 0]
+set dest [lindex $argv 1]
+spawn scp -o StrictHostKeyChecking=accept-new $src $dest
+expect {
+  "password:" { send "$password\r"; exp_continue }
+  "Permission denied" { exit 1 }
+  eof
+}
+catch wait result
+exit [lindex $result 3]

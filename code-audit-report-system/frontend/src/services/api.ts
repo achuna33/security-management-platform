@@ -526,6 +526,7 @@ export const vulnerabilityApi = {
     status?: string;
     search?: string;
     overdueOnly?: boolean;
+    discoveryType?: string;
     page?: number;
     size?: number;
   }) => {
@@ -534,12 +535,17 @@ export const vulnerabilityApi = {
     if (params.status) query.set('status', params.status);
     if (params.search) query.set('search', params.search);
     if (params.overdueOnly) query.set('overdueOnly', 'true');
+    if (params.discoveryType) query.set('discoveryType', params.discoveryType);
     query.set('page', String(params.page ?? 0));
     query.set('size', String(params.size ?? 10));
     return request(`/vulnerabilities/my?${query.toString()}`);
   },
 
-  getMyVulnerabilityCount: () => request('/vulnerabilities/my/count'),
+  getMyVulnerabilityCount: (discoveryType?: string) => {
+    const query = new URLSearchParams();
+    if (discoveryType) query.set('discoveryType', discoveryType);
+    return request(`/vulnerabilities/my/count${query.toString() ? `?${query.toString()}` : ''}`);
+  },
 
   getVulnerabilityTimeline: (id: string) => request(`/vulnerabilities/${encodeURIComponent(id)}/timeline`),
 
@@ -551,6 +557,17 @@ export const vulnerabilityApi = {
     closeReason?: string;
   }) =>
     request(`/vulnerabilities/${encodeURIComponent(id)}/transition`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  batchAdminVulnerabilityAction: (data: {
+    action: 'ignore' | 'close' | 'close_non_vulnerability';
+    vulnerabilityIds: number[];
+    reason?: string;
+    comment?: string;
+  }) =>
+    request('/vulnerabilities/batch-action', {
       method: 'POST',
       body: JSON.stringify(data),
     }),

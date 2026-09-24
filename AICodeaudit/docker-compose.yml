@@ -81,6 +81,9 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aicodeaudit}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aicodeaudit-minio-secret}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
     expose:
       - "9000"
       - "9001"

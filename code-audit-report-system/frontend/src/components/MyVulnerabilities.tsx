@@ -6,6 +6,7 @@ import {
 import { EyeOutlined, ReloadOutlined, UserAddOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { approvalApi, userApi, vulnerabilityApi } from '../services/api';
+import { DISCOVERY_TYPES } from '../config/discoveryTypes';
 import { VulnerabilitySlaFlowMini } from './common/VulnerabilitySlaFlow';
 import { useActionPermissions } from '../hooks/useActionPermissions';
 
@@ -18,6 +19,7 @@ interface VulnerabilityItem {
   subsystemName?: string;
   systemVersion: string;
   type: string;
+  discoveryType?: string;
   severity: string;
   status: string;
   dueDate?: string;
@@ -67,6 +69,7 @@ const MyVulnerabilities: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [searchText, setSearchText] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
+  const [discoveryTypeFilter, setDiscoveryTypeFilter] = useState('');
   const [vulnerabilities, setVulnerabilities] = useState<VulnerabilityItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -113,12 +116,12 @@ const MyVulnerabilities: React.FC = () => {
 
   const fetchCounts = useCallback(async () => {
     try {
-      const data = await vulnerabilityApi.getMyVulnerabilityCount();
+      const data = await vulnerabilityApi.getMyVulnerabilityCount(discoveryTypeFilter || undefined);
       setCounts(data);
     } catch {
       // ignore
     }
-  }, []);
+  }, [discoveryTypeFilter]);
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -128,6 +131,7 @@ const MyVulnerabilities: React.FC = () => {
         status: statusFilter || undefined,
         search: searchText || undefined,
         overdueOnly: overdueOnly || undefined,
+        discoveryType: discoveryTypeFilter || undefined,
         page: currentPage - 1,
         size: pageSize,
       });
@@ -138,7 +142,7 @@ const MyVulnerabilities: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, statusFilter, searchText, overdueOnly, currentPage, pageSize]);
+  }, [activeTab, statusFilter, searchText, overdueOnly, discoveryTypeFilter, currentPage, pageSize]);
 
   useEffect(() => {
     if (pageTab === 'vulns') {
@@ -241,6 +245,13 @@ const MyVulnerabilities: React.FC = () => {
       render: (severity: string) => (
         <Tag color={SEVERITY_COLORS[severity] || 'default'}>{severity}</Tag>
       ),
+    },
+    {
+      title: '来源',
+      dataIndex: 'discoveryType',
+      key: 'discoveryType',
+      width: 110,
+      render: (value?: string) => (value ? <Tag>{value}</Tag> : <Text type="secondary">-</Text>),
     },
     {
       title: '状态',
@@ -384,13 +395,22 @@ const MyVulnerabilities: React.FC = () => {
                 { key: 'all', label: '业务线（部门）全部' },
               ]}
             />
-            <Space style={{ marginBottom: 16 }}>
+            <Space style={{ marginBottom: 16 }} wrap>
               <Input.Search
                 placeholder="搜索漏洞/系统/版本/类型"
                 allowClear
                 style={{ width: 260 }}
                 value={searchText}
                 onChange={(e) => { setSearchText(e.target.value); setCurrentPage(1); }}
+              />
+              <Select
+                style={{ width: 150 }}
+                value={discoveryTypeFilter}
+                onChange={(value) => { setDiscoveryTypeFilter(value); setCurrentPage(1); }}
+                options={[
+                  { value: '', label: '全部来源' },
+                  ...DISCOVERY_TYPES.map((item) => ({ value: item.value, label: item.label })),
+                ]}
               />
               <Button type={statusFilter === '' ? 'primary' : 'default'} onClick={() => { setStatusFilter(''); setCurrentPage(1); }}>
                 进行中

@@ -72,7 +72,7 @@ interface AttachmentItem {
 const ReportEditor: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { canExportReports } = useActionPermissions();
+  const { canExportReports, isSecurityRoleOrAdmin } = useActionPermissions();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
   const [markdownContent, setMarkdownContent] = useState<string>('开始编写漏洞详情...');
@@ -1107,13 +1107,15 @@ const ReportEditor: React.FC = () => {
                         >
                           编辑
                         </Button>,
-                        <Button
-                          size="small"
-                          icon={<CheckCircleOutlined />}
-                          onClick={() => handleRetestVuln(vuln)}
-                        >
-                          {hasRetestData(vuln) ? '编辑复测' : '复测'}
-                        </Button>,
+                        ...(isSecurityRoleOrAdmin ? [(
+                          <Button
+                            size="small"
+                            icon={<CheckCircleOutlined />}
+                            onClick={() => handleRetestVuln(vuln)}
+                          >
+                            {hasRetestData(vuln) ? '编辑复测' : '复测'}
+                          </Button>
+                        )] : []),
                         <Button
                           size="small"
                           danger

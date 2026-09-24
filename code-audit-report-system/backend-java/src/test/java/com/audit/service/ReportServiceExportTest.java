@@ -226,6 +226,38 @@ class ReportServiceExportTest {
     }
 
     @Test
+    void exportReport_keepsImagesAndTextInAdditionalVulnerabilityBlocks(@TempDir Path uploadDir)
+            throws Exception {
+        ReflectionTestUtils.setField(reportService, "uploadFolder", uploadDir.toString());
+
+        byte[] sourceImage = createPng();
+        Files.write(uploadDir.resolve("source.png"), sourceImage);
+
+        Vulnerability first = sampleVuln(31L, "首条漏洞", "高危", "SQL注入", "首条描述", "首条建议");
+        Vulnerability second = sampleVuln(32L, "第二条带图漏洞", "高危", "SQL注入",
+                "第二漏洞描述", "第二修复建议");
+        second.setVulContent("第二漏洞复现步骤\n![复现截图](/api/files/image/source.png)");
+
+        when(vulnerabilityRepository.findRealBySystemNameAndSystemVersionAndDiscoveryType(
+                eq("核心交易系统"), eq("v1.0.0"), eq("代码审计")))
+                .thenReturn(Arrays.asList(first, second));
+
+        byte[] bytes = reportService.exportReport("核心交易系统", "v1.0.0", "代码审计", false);
+        Files.createDirectories(Paths.get("target"));
+        Files.write(Paths.get("target/image-additional-block.docx"), bytes);
+
+        String text = extractDocumentText(bytes);
+        assertTrue(text.contains("第二条带图漏洞"), text);
+        assertTrue(text.contains("第二漏洞复现步骤"),
+                "第2个及之后漏洞块的测试过程文本应保留在报告中: " + text);
+
+        try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(bytes))) {
+            assertFalse(document.getAllPictures().isEmpty(),
+                    "第2个及之后漏洞块中的图片应嵌入报告（曾因 XmlBeans 先插入后修改被整体丢弃）");
+        }
+    }
+
+    @Test
     void exportEmptyReport_showsNoFindingMessage() throws Exception {
         when(vulnerabilityRepository.findRealBySystemNameAndSystemVersionAndDiscoveryType(
                 anyString(), anyString(), anyString()))

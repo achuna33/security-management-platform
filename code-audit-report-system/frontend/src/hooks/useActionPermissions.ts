@@ -64,6 +64,7 @@ export const ACTION_PERMISSIONS = {
 export function useActionPermissions() {
   const [codes, setCodes] = useState<Set<string>>(new Set());
   const [role, setRole] = useState('');
+  const [capability, setCapability] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [policyTabs, setPolicyTabs] = useState<DiscoveryTypeTab[] | null>(null);
 
@@ -75,12 +76,15 @@ export function useActionPermissions() {
           authApi.getCurrentUser(),
           vulnerabilityVisibilityApi.getEffectiveTabs(),
         ]) as [
-          { role?: string; permissions?: { code?: string }[] },
+          { role?: string; capability?: string; permissions?: { code?: string }[] },
           Array<{ discoveryType?: string; visible?: boolean }>,
         ];
         if (cancelled) return;
         if (userInfo?.role) {
           setRole(userInfo.role);
+        }
+        if (userInfo?.capability) {
+          setCapability(userInfo.capability);
         }
         const next = new Set<string>();
         (userInfo?.permissions || []).forEach((p) => {
@@ -154,6 +158,10 @@ export function useActionPermissions() {
   );
 
   const isSuperAdmin = role === 'super_admin';
+  // 与后端 VulnerabilityAuthorization.isAuditorOrAbove 同口径：
+  // 管理员/安全能力角色（含自定义安全角色）可发起复测等安全操作；capability 缺失时回退内置角色码判断。
+  const isSecurityRoleOrAdmin = capability === 'admin' || capability === 'auditor'
+    || role === 'super_admin' || role === 'code_auditor' || role === 'penetration_tester';
   const hasDiscoveryTypeTabRestrictions = useMemo(
     () => {
       if (policyTabs !== null) {
@@ -190,7 +198,9 @@ export function useActionPermissions() {
   return {
     loaded,
     role,
+    capability,
     isSuperAdmin,
+    isSecurityRoleOrAdmin,
     can,
     canAny,
     hasDiscoveryTypeTabRestrictions,
@@ -211,6 +221,11 @@ export function useActionPermissions() {
     canApproveVulnerabilities: can(ACTION_PERMISSIONS.VULNERABILITIES_APPROVE),
     canCloseVulnerabilities: can(ACTION_PERMISSIONS.VULNERABILITIES_CLOSE),
     canCloseNonVulnerability: can(ACTION_PERMISSIONS.VULNERABILITIES_CLOSE_NON_VULNERABILITY),
+    canBatchAdminVulnerabilityAction:
+      isSuperAdmin
+      || can(ACTION_PERMISSIONS.VULNERABILITIES_IGNORE)
+      || can(ACTION_PERMISSIONS.VULNERABILITIES_CLOSE)
+      || can(ACTION_PERMISSIONS.VULNERABILITIES_CLOSE_NON_VULNERABILITY),
     canCreateSystems: can(ACTION_PERMISSIONS.SYSTEMS_CREATE),
     canEditSystems: can(ACTION_PERMISSIONS.SYSTEMS_EDIT),
     canDeleteSystems: can(ACTION_PERMISSIONS.SYSTEMS_DELETE),
