@@ -61,6 +61,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-067 [x] 系统日志历史日期查询为空修复（设置-系统日志「暂无」）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：ad973e1（2026-09-24）
+- 背景：测试环境 http://123.57.172.184:8081/settings?tab=logs 按过去日期查任何日志类型均「暂无」。实测两个叠加根因：(1) `FileLogTailReader` 仅在服务器本地今天才纳入活跃 `prefix.log`，过去日期只找滚动文件，而 logback `SizeAndTimeBasedRollingPolicy` 惰性滚动（跨天后首次写入才滚动），低流量日志的历史行一直滞留活跃文件、滚动文件不存在；(2) 部署未设 TZ、JVM 跑 UTC，北京时间 00:00–08:00 前端默认日期与服务器 `LocalDate.now()` 不同日，同样落入只找滚动文件分支。
+- 完成内容：`FileLogTailReader` 过去日期回退读活跃文件并按行首时间戳过滤目标日期日志块（保留堆栈续行，text/JSON 双格式，与滚动文件按时间序合并取尾）；`docker-compose.yml`/`docker-compose.standalone.yml` backend 服务补 `TZ: ${TZ:-Asia/Shanghai}`。
+- 验证：`FileLogTailReaderTest` 新增 4 例（惰性滚动回退/无匹配为空/JSON 行过滤/滚动+未滚动合并），backend-common 84/84 全绿；backend、backend-scan-orch-app（JDK 21）编译通过。
+- 残留：测试服务器需重打包部署（deploy-docker-test-server.sh）后生效；线上 `error.log` 有 2026-09-23 08:22 UTC「Port 8082 already in use」一次重复启动失败记录，属运维现象非缺陷。
+
 ### TODO-066 [x] PHP SAST include 作用域内联（已实施收口）
 - 负责人：待认领
 - 方案：`AICodeaudit/docs/php-sast-include-scope-inline-design.md`（2026-09-23）
@@ -73,6 +82,43 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] S3 extractor `resolvedIncludePath` 档案化 + 缓存 v4→v5 + 钉版断言
   - [x] S4 全套 206 tests 全绿；配对差分 3 diff 全为目标 ABSENT→PROVEN（100% 可解释）；213 靶场零回退；项目 45 重扫 23 findings 与基线完全一致（14 PROVEN/6 CANDIDATE/167 文件——零新误报零回退，增量真阳率验收以零增量满足）
   - [x] 双报收敛（内联与 file-scope 独立视角同 sink 由 dedup 收敛，fixture 锁定）；声明语句跳过（config.php 含函数声明用例）
+
+### TODO-064 [x] 漏洞详情页·复测编辑能力（对齐报告编辑页「编辑复测」）
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：待提交
+- 背景：「编辑复测」能力此前只在报告编辑页（ReportEditor 的漏洞列表行内，复测模式弹窗）；漏洞详情页「证据与复测」Tab 只读展示复测信息，无法直接复测。
+- 完成内容：
+  1. 详情页「证据与复测」Tab 的「复测信息」卡片常驻渲染：已有复测数据时展示结果/时间/过程并提供「编辑复测」按钮，无数据时显示空态并提供「发起复测」按钮（vulnerabilities-edit 权限门控；ignored 终态隐藏入口）；
+  2. 新增「编辑复测」弹窗，布局对齐报告编辑页：修复建议（只读参考）、复测结果下拉（通过/未通过/部分修复；「通过」选项仅有关闭权限或超管或已是通过时可选，与后端 @PreAuthorize 一致）、复测时间、初测过程（只读折叠参考）、复测过程 Markdown 编辑器（LazyMDEditor）、复测附件（VulnerabilityWordAttachmentPanel，Word 上传/预览/下载/删除）；
+  3. 保存走既有 `PUT /vulnerabilities/{id}`（updateWithRetest 链路）：payload 回传全部会被无条件覆盖的当前字段（name/type/severity/vulContent/discoveryDate/discoveredBy/retest* 等）防止清空，复测结果联动状态机（通过→已关闭、未通过/部分修复→退回修复）并写处理时间线；
+  4. 附件上传增加 uploading 状态反馈；
+  5. 复测发起权限收紧为「安全相关角色或管理员」：后端 `/auth/me`（UserDto+Mapper）新增 `capability` 字段（RoleCapabilityCache 解析，覆盖自定义角色）；前端 `useActionPermissions` 派生 `isSecurityRoleOrAdmin`（admin/auditor 能力，缺省回退内置角色码）并门控详情页复测入口与报告编辑页复测按钮；后端本就由 `assertCanManageVulnerabilities`（auditor 以上）硬性拦截，三层一致。
+- 验证：前端 `npm run build`（tsc -b + vite）通过；保存链路与 ReportEditor 复测完全同源（后端既有能力，未改后端）。浏览器点验待用户会话内确认。
+- 边界：复测弹窗内修复建议为只读参考（编辑仍走报告编辑页）；ignored 状态不提供复测入口（后端语义为不处理）。
+
+
+
+
+
+
+### TODO-063 [x] 我的漏洞·按发现来源（代码审计/渗透测试等）分类筛选
+- 负责人：本轮开发
+- 分支：feat/audit-ux-terminology-remediation
+- 提交：待提交
+- 背景：「我的漏洞」页（开发人员工作区）此前只有「分配给我 / 我负责的系统 / 业务线全部」与状态筛选，无法按漏洞发现来源（代码审计/渗透测试/监控分析/漏洞扫描/SCA 组件漏洞/其他）划分；主「漏洞管理」页已有同类来源标签页。
+- 完成内容：
+  1. 后端 `GET /api/vulnerabilities/my` 与 `/my/count` 新增可选 `discoveryType` 查询参数，`buildMySpecification` 增加 `discoveryType` 等值谓词（空值不过滤）；`getMyCount`/`countOverdue` 联动透传，`DashboardService.getMySummary` 调用点传 null 保持原行为；
+  2. 前端「我的漏洞」筛选栏新增「来源类型」下拉（全部来源 + 复用 `DISCOVERY_TYPES` 六类），切换时重置页码；表格新增「来源」列（Tag 展示 discoveryType）；
+  3. 统计卡片（待修复/修复中/待验证/已超期）跟随来源筛选联动（`getMyVulnerabilityCount` 透传 discoveryType）；
+  4. `api.ts` 的 `getMyVulnerabilities`/`getMyVulnerabilityCount` 封装透传参数。
+- 验证：后端 `VulnerabilityTrackingServiceTest` 16/16（新增 2 例：带 discoveryType 生成等值谓词、不传时跳过过滤）、`DashboardServiceTest` 4/4 通过；前端 `npm run build` 通过。
+- 边界说明：来源分类复用漏洞的 `discoveryType` 字段（与主列表一致）；「我的漏洞」本身按本人/本系统/业务线圈定数据，来源筛选不做可见策略二次收口（业务线全部 Tab 后端仍走可见性 spec）。
+
+
+
+
+
 
 ### TODO-065 [x] PHP 扫描引擎跨文件调用链断链修复（nullsafe/闭包形参/enum，三批）
 - 负责人：本轮开发
@@ -360,6 +406,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-09-24 | ad973e1 | TODO-067 | 系统日志历史日期查询为空：FileLogTailReader 过去日期回退读活跃文件按行日期过滤（text/JSON 双格式、堆栈续行保留）+ compose 补 TZ=Asia/Shanghai | FileLogTailReaderTest 10/10（新增 4 例）、backend-common 84/84 全绿；下游两模块编译通过 | 测试服务器重打包部署后点验 |
+| 2026-09-23 | 待提交 | TODO-062 | 漏洞管理平台管理员批量忽略/关闭：列表多选 + 批量忽略/关闭/确认非漏洞按钮与原因弹窗 + 结果回报；后端补 batchAdminAction 测试 5 例 | 前端 `npm run build` 通过（修复脚手架遗留 tsc 报错）；后端 VulnerabilityTrackingServiceTest 14/14 通过 | 提交并回写提交号 |
+| 2026-09-23 | 待提交 | TODO-063 | 我的漏洞按发现来源分类：后端 /my 与 /my/count 加 discoveryType 过滤，前端来源下拉 + 来源列 + 统计联动 | VulnerabilityTrackingServiceTest 16/16、DashboardServiceTest 4/4、npm run build 通过 | 提交并回写提交号 |
+| 2026-09-23 | 待提交 | TODO-064 | 漏洞详情页新增复测编辑：复测信息卡常驻 + 编辑/发起复测按钮 + 编辑复测弹窗（结果/时间/初测参考/复测过程编辑器/Word 附件），复用 PUT 更新与状态机联动；复测入口收紧为安全角色/管理员（/auth/me 补 capability，前端 isSecurityRoleOrAdmin 门控） | npm run build 通过；后端 mvn compile 通过；保存链路与 ReportEditor 复测同源 | 提交并回写提交号；浏览器点验 |
 | 2026-09-23 | 8653dee | TODO-066 | include 作用域内联实施（S1–S4）：IncludePathResolver 双侧共享求值器、污点侧 Include_ 分支内联（环防/深度帽/returnKinds 隔离/config 回流）、extractor 档案化、缓存 v5、双测 19 例 | 全套 206 tests 全绿；差分 3 diff 全可解释；213 靶场零回退；项目 45 重扫零漂移 | 登记项：extract 展开/include_path 流语义/变量路径结构关系 |
 | 2026-09-23 | f3f2631 | TODO-066 | include 作用域内联设计方案入库（问题定位/语义模型/ADR×5/切片 S1–S4/验收 9 条/影响面） | 设计文档评审口径：与 TODO-065 同风格，可直接开工 | S1–S4 实施待认领 |
 | 2026-09-23 | 4f5a905 | TODO-065（批次 A，原误记 TODO-062，让位协作者编号） |
