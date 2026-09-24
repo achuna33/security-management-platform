@@ -5,6 +5,10 @@ import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
 import lombok.extern.slf4j.Slf4j;
@@ -32,6 +36,14 @@ public class NativeAgentRuntime {
 
     @Value("${ai.audit.native-inner-supplement:true}")
     private boolean defaultInnerSupplement;
+
+    /** S9/TODO-077 Phase B：运行时路由——NATIVE（旧手卷内循环，默认）/ PI（公共循环驱动）。 */
+    @Value("${ai.audit.agent-runtime:NATIVE}")
+    private String agentRuntime;
+
+    /** S9 Phase B：统一工具箱（supplement_methods + 图工具 + 传感器；缺席时 PI 路径自动降级 NATIVE）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgentToolbox auditAgentToolbox;
 
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
@@ -63,7 +75,47 @@ public class NativeAgentRuntime {
             }
             return outcome;
         }
+        // S9/TODO-077 Phase B：PI 路由——AUDIT 内脏替换为公共循环（AgentGraphRunner），
+        // 工具经统一 AgentToolbox 分发（补码/图工具/传感器）；工具箱缺席自动降级 NATIVE
+        if ("PI".equalsIgnoreCase(agentRuntime) && auditAgentToolbox != null) {
+            return runViaAgentGraph(request, auditContext, listener);
+        }
         return runAuditGraph(request, auditContext, listener);
+    }
+
+    /**
+     * S9/TODO-077 Phase B：PI 路径——公共循环驱动器替换 AUDIT 内脏。
+     * PiScenePolicy 决定轮次/工具门控；SkillEngineStreamingTurnRunner 桥流式；
+     * 补码从「need_more 解析→外循环取码」变为模型 function call（进程内工具直出）。
+     * 返回值映射到 NativeAgentOutcome 门面——编排器/前端零改动。
+     */
+    private NativeAgentOutcome runViaAgentGraph(NativeAgentRequest request,
+                                                NativeAgentAuditContext ctx,
+                                                StreamDeltaListener listener) {
+        try {
+            PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
+                    ctx != null ? ctx.getMaxInnerRounds() : 3);
+            AgentGraphRunner runner = new AgentGraphRunner(
+                    new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+            NativeAgentOutcome outcome = runner.run(
+                    request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
+                    request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型
+                    policy, listener,
+                    new AgentGraphRunner.GraphListener() {
+                        @Override
+                        public void onToolExecuted(int turn, String toolName, long durationMs, boolean success) {
+                            if (metrics != null) {
+                                metrics.supplementRound();
+                            }
+                        }
+                    }, null);
+            log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={}",
+                    request.getScene(), outcome.getLlmCalls(), ctx != null ? ctx.getDefectId() : null);
+            return outcome;
+        } catch (Exception e) {
+            log.warn("S9 PI 路径失败（回退 NATIVE 手卷内循环）: {}", e.getMessage(), e);
+            return runAuditGraph(request, ctx, listener);
+        }
     }
 
     private NativeAgentOutcome runAuditGraph(NativeAgentRequest request,
