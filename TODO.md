@@ -160,7 +160,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，6a7be59）：CoverageLedger + RiskScorePolicy，与 S6 合测 6/6。
   - [x] 深接线（2026-09-24）：台账三时点记账接进 auditBatch 派发路径（与 S6 协调器同点：auditOne 前派发、返回后终态；failed 不推进计划单元交 INV-1 守门，mandatory 失败不进 SKIPPED 双闸门不稀释）；批末覆盖报告 coverageReport（coverageRate/跳过原因分布/成本汇总）写入 BATCH_COMPLETE 成功事件与 PLAN_MANDATORY_INCOMPLETE 守门事件 detail；单元 depth 由 RiskScorePolicy 落库（mandatory 恒 DEEP/diff 恒 DIFF_ONLY/分值阈值，v1 以 priority 为严重度载体）。开关关闭零记账（现状等价，测试锁定）。验证：Coordinator 6/6 + PlanService 6/6 + 台账扩展 + 编排器回归 26/26。
   - [x] 前端台账视图（2026-09-24）：AuditPlan.tsx 叠加执行台账区块——覆盖率进度环（三色阈值）+ 跳过原因分布 Tag + 成本汇总（LLM 调用/累计时延）+ 未覆盖单元 Drawer（mandatory 星标 + 状态）；后端 GET /plans/{id}/coverage 聚合端点。vite build ✓ / node 断言全绿。
-  - [ ] 残留：token 级成本记账（S9 ToolListener 观测缝补齐——GraphListener 数据源已接 metrics.supplementRound）、增量 diff 集成（DIFF_ONLY 消费增量扫描 diff 结果）、双口径（全/DEEP）覆盖率展示。
+  - [x] token 级成本记账（2026-09-24）：AgentGraphRunner 逐轮累计→Outcome.tokensIn/Out→AuditOneResult→Coordinator 7 参→Ledger→覆盖报告 cost{tokensIn, tokensOut}——全链路真值贯通（0 值占位替换）。Coordinator 6/6 + 回归 36/36。
+  - [ ] 残留：增量 diff 集成（DIFF_ONLY 消费增量扫描 diff 结果）、双口径（全/DEEP）覆盖率展示。
 
 ### TODO-076 [~] S8 巡检纪律层与基准 Harness（G5 收口）
 - 负责人：本轮开发
