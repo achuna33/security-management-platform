@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -90,6 +91,52 @@ class AuditBatchPlanCoordinatorTest {
         assertTrue(coordinator.active());
         coordinator.complete();
         verify(service).complete(11L);
+    }
+
+    @Test
+    void 台账三时点_派发终态记账与覆盖报告_失败不推进交守门() {
+        AuditPlanService service = mock(AuditPlanService.class);
+        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList())).thenReturn(11L);
+        when(service.mandatoryMissing(11L)).thenReturn(Collections.<String>emptyList());
+        AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+        coordinator.begin(Arrays.asList(defect(1L, "HIGH"), defect(2L, "LOW"), defect(3L, "LOW")));
+
+        // 派发时点（三时点之一）
+        coordinator.onDefectDispatch(1L);
+        coordinator.onDefectDispatch(2L);
+        coordinator.onDefectDispatch(3L);
+
+        // 终态：1 审计完成（带成本）、2 跳过、3 失败（不推进计划单元，交守门）
+        coordinator.onDefectDone(1L, false, false, 3, 1200L);
+        coordinator.onDefectDone(2L, true, false, 0, 0L);
+        coordinator.onDefectDone(3L, false, true, 1, 500L);
+
+        // 计划单元：1 AUDITED、2 SKIPPED、3 未推进（守门由 mandatoryMissing 决定）
+        verify(service).markUnit(11L, "vuln:1", AuditPlanUnit.UnitStatus.AUDITED);
+        verify(service).markUnit(11L, "vuln:2", AuditPlanUnit.UnitStatus.SKIPPED);
+        verify(service, never()).markUnit(eq(11L), eq("vuln:3"), any());
+
+        java.util.Map<String, Object> report = coordinator.coverageReport();
+        // 3 条目全部终态（失败记 ENGINE_ERROR 非强制路径或保持非终态由守门对账）
+        org.junit.jupiter.api.Assertions.assertTrue(report.containsKey("coverageRate"));
+        org.junit.jupiter.api.Assertions.assertTrue(report.containsKey("skipReasons"));
+        org.junit.jupiter.api.Assertions.assertTrue(report.containsKey("cost"));
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Long> cost = (java.util.Map<String, Long>) report.get("cost");
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(3L), cost.get("llmCalls"));
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(1200L), cost.get("durationMs"));
+    }
+
+    @Test
+    void 台账_开关关闭零记账() {
+        AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
+                mock(AuditPlanService.class), false, "SAST_ONLY", 7L, "defect_audit");
+        coordinator.onDefectDispatch(1L);
+        coordinator.onDefectDone(1L, false, false, 2, 100L);
+        java.util.Map<String, Object> report = coordinator.coverageReport();
+        org.junit.jupiter.api.Assertions.assertEquals(0.0,
+                (Double) report.get("coverageRate"), 1e-9); // 无条目：报告为空态不炸
     }
 
     @Test

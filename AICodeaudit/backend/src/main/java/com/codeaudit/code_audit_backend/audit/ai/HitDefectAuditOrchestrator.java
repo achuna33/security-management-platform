@@ -374,12 +374,15 @@ public class HitDefectAuditOrchestrator {
                                     .detail("pathIndex", path != null ? path.getPathIndex() : null)
                                     .detail("pathCount", target.getPathCount())
                                     .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                            // S7：派发时点记账
+                            planCoordinator.onDefectDispatch(vuln.getId());
                             AuditOneResult one = auditOne(vuln, path, archiveSession, projectId, scene,
                                     difyUserId, batchSystemId, options.isForce(), modelSnapshot,
                                     reporter, defectIndex, total);
                             long oneDuration = System.currentTimeMillis() - oneStartedAt;
-                            // S6：计划单元状态推进（skipped 也算处置）
-                            planCoordinator.onDefectDone(vuln.getId(), one.skipped);
+                            // S6+S7：计划单元状态推进 + 终态记账（skipped 处置留痕；failed 交守门）
+                            planCoordinator.onDefectDone(vuln.getId(), one.skipped, one.failed,
+                                    one.llmCalls, oneDuration);
                             if (one.skipped) {
                                 skipped.incrementAndGet();
                                 savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
@@ -528,7 +531,8 @@ public class HitDefectAuditOrchestrator {
                         .scene(scene)
                         .detail("planGate", "PLAN_MANDATORY_INCOMPLETE")
                         .detail("missingMandatory", planMissing.size())
-                        .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size()))));
+                        .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size())))
+                        .detail("coverageReport", planCoordinator.coverageReport()));
                 reporter.onError("计划 mandatory 单元未处置 " + planMissing.size()
                         + " 项（INV-1）：" + planMissing.subList(0, Math.min(3, planMissing.size())));
                 return;
@@ -548,7 +552,8 @@ public class HitDefectAuditOrchestrator {
                     .detail("total", total)
                     .detail("processed", processed.get())
                     .detail("skipped", skipped.get())
-                    .detail("failed", failed.get()));
+                    .detail("failed", failed.get())
+                    .detail("coverageReport", planCoordinator.coverageReport()));
             reporter.onDone(HitDefectAuditBatchResult.builder()
                     .sessionId(sessionId)
                     .total(total)

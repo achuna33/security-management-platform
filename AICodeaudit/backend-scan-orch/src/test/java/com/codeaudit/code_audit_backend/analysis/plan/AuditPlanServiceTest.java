@@ -158,6 +158,27 @@ class AuditPlanServiceTest {
     }
 
     @Test
+    void S7_depth由RiskScorePolicy落库_mandatory恒DEEP低分SAMPLE() {
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(7L, "defect_audit", "RUNNING"))
+                .thenReturn(Optional.empty());
+        // 非 mandatory 低分单元 → SAMPLE；mandatory（SAST）→ DEEP；diff → DIFF_ONLY
+        AuditPlanUnit lowRisk = AuditPlanUnit.of("u-low", AuditPlanOrigin.HIGH_RISK_HEURISTIC, 0.1, null);
+        AuditPlanUnit diffUnit = AuditPlanUnit.of("u-diff", AuditPlanOrigin.INCREMENTAL_DIFF, 0.9, null);
+        service.beginOrMerge(7L, "defect_audit", "STRUCTURED",
+                java.util.Arrays.asList(sastUnit("vuln:1"), lowRisk, diffUnit));
+        org.mockito.ArgumentCaptor<AuditPlanUnitEntity> captor =
+                org.mockito.ArgumentCaptor.forClass(AuditPlanUnitEntity.class);
+        verify(unitRepository, org.mockito.Mockito.times(3)).save(captor.capture());
+        java.util.Map<String, String> depths = new java.util.HashMap<String, String>();
+        for (AuditPlanUnitEntity unit : captor.getAllValues()) {
+            depths.put(unit.getUnitKey(), unit.getDepth());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("DEEP", depths.get("vuln:1")); // mandatory 恒 DEEP
+        org.junit.jupiter.api.Assertions.assertEquals("SAMPLE", depths.get("u-low")); // 低分
+        org.junit.jupiter.api.Assertions.assertEquals("DIFF_ONLY", depths.get("u-diff")); // 增量
+    }
+
+    @Test
     void STRUCTURED模式_ENTRYPOINT源无图时为空_不炸() {
         when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(any(), anyString(), anyString()))
                 .thenReturn(Optional.empty());

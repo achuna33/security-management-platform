@@ -219,7 +219,7 @@ public class AuditPlanService {
         entity.setOrigins(joinOrigins(unit));
         entity.setMandatory(unit.isMandatory());
         entity.setPriority(Double.valueOf(unit.getPriority()));
-        entity.setDepth(unit.getDepthSuggestion() == null ? null : unit.getDepthSuggestion().name());
+        entity.setDepth(resolveDepth(unit));
         entity.setStatus(AuditPlanUnit.UnitStatus.PENDING.name());
         try {
             entity.setEvidenceJson(unit.getEvidenceRefs() == null ? null
@@ -228,6 +228,17 @@ public class AuditPlanService {
             entity.setEvidenceJson(null);
         }
         return entity;
+    }
+
+    /**
+     * S7/TODO-075：RiskScorePolicy 分层决定 depth 落库——mandatory 恒 DEEP（INV-1 义务
+     * 优先于预算）、增量 diff 恒 DIFF_ONLY、其余按 riskScore 阈值（v1 以 priority 为
+     * 严重度因子载体，显式因子接线随 scope_audit 场景）。
+     */
+    private static String resolveDepth(AuditPlanUnit unit) {
+        boolean diffOnly = unit.getOrigins() != null
+                && unit.getOrigins().contains(AuditPlanOrigin.INCREMENTAL_DIFF);
+        return new RiskScorePolicy().decideDepth(unit.getPriority(), unit.isMandatory(), diffOnly).name();
     }
 
     private static String joinOrigins(AuditPlanUnit unit) {

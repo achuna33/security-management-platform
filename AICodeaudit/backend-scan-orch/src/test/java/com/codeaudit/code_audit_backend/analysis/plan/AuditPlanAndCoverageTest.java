@@ -119,6 +119,25 @@ class AuditPlanAndCoverageTest {
     }
 
     @Test
+    void 台账_非强制跳过不抛版与汇总访问器() {
+        CoverageLedger ledger = new CoverageLedger();
+        // mandatory 不进 SKIPPED（守门负责响亮），不抛
+        ledger.recordSkippedIfNonMandatory("m1", true, CoverageLedger.SkipReason.ENGINE_ERROR);
+        org.junit.jupiter.api.Assertions.assertTrue(ledger.skipReasonSummary().isEmpty());
+        ledger.recordSkippedIfNonMandatory("u1", false, CoverageLedger.SkipReason.ENGINE_ERROR);
+        ledger.recordSkippedIfNonMandatory("u2", false, CoverageLedger.SkipReason.CONTEXT_OVERFLOW);
+        ledger.recordAudited("u3", 0, 0, 2, 0, 300);
+        org.junit.jupiter.api.Assertions.assertEquals(Integer.valueOf(1),
+                ledger.skipReasonSummary().get("ENGINE_ERROR"));
+        org.junit.jupiter.api.Assertions.assertEquals(Integer.valueOf(1),
+                ledger.skipReasonSummary().get("CONTEXT_OVERFLOW"));
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(2L),
+                ledger.costSummary().get("llmCalls"));
+        org.junit.jupiter.api.Assertions.assertEquals(Long.valueOf(300L),
+                ledger.costSummary().get("durationMs"));
+    }
+
+    @Test
     void 台账_mandatory不可跳过_预算不降档() {
         CoverageLedger ledger = new CoverageLedger();
         ledger.setBatchTokenBudget(100);

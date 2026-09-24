@@ -25,6 +25,9 @@ public class AuditBatchPlanCoordinator {
     private final Long projectId;
     private final String scene;
     private Long planId;
+    /** S7/TODO-075：覆盖台账（三时点记账；开关关闭时零记账）。 */
+    private final com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger ledger =
+            new com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger();
 
     public AuditBatchPlanCoordinator(AuditPlanService planService, boolean enabled, String mode,
                                      Long projectId, String scene) {
@@ -69,17 +72,66 @@ public class AuditBatchPlanCoordinator {
         }
     }
 
-    /** 单个缺陷处置完成（skipped 也算处置——INV-1 的「处置」含跳过留痕）。 */
+    /** 派发时点（S7 台账三时点之一；开关关闭零记账——现状等价）。 */
+    public void onDefectDispatch(Long defectId) {
+        if (defectId == null || !enabled) {
+            return;
+        }
+        ledger.recordDispatch("vuln:" + defectId, true, AuditPlanUnit.DepthSuggestion.DEEP);
+    }
+
+    /**
+     * 单个缺陷处置完成（skipped 也算处置——INV-1 的「处置」含跳过留痕）。
+     * failed 的缺陷不推进计划单元（保持非终态交 INV-1 守门响亮暴露），台账记 ENGINE_ERROR
+     * 仅对非 mandatory（SAST 单元全 mandatory → 只进守门统计，双闸门不稀释）。
+     */
     public void onDefectDone(Long defectId, boolean skipped) {
-        if (!active() || defectId == null) {
+        onDefectDone(defectId, skipped, false, 0, 0L);
+    }
+
+    public void onDefectDone(Long defectId, boolean skipped, boolean failed, int llmCalls, long durationMs) {
+        if (defectId == null || !enabled) {
+            return;
+        }
+        String unitKey = "vuln:" + defectId;
+        if (failed) {
+            ledger.recordSkippedIfNonMandatory(unitKey, true,
+                    com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.SkipReason.ENGINE_ERROR);
+            return;
+        }
+        ledger.recordAudited(unitKey, 0, 0, llmCalls, 0, durationMs);
+        if (!active()) {
             return;
         }
         try {
-            planService.markUnit(planId, "vuln:" + defectId,
+            planService.markUnit(planId, unitKey,
                     skipped ? AuditPlanUnit.UnitStatus.SKIPPED : AuditPlanUnit.UnitStatus.AUDITED);
         } catch (Exception e) {
             log.warn("计划单元状态推进失败 planId={} defectId={}: {}", planId, defectId, e.getMessage());
         }
+    }
+
+    /**
+     * S7 批末覆盖报告——{coverageRate, audited, skipped, pending, dispatched,
+     * skipReasons{原因:数}, cost{llmCalls,toolCalls,durationMs}}；token 记账随 S9 观测缝。
+     */
+    public java.util.Map<String, Object> coverageReport() {
+        java.util.Map<String, Object> report = new java.util.LinkedHashMap<String, Object>();
+        report.put("coverageRate", Double.valueOf(ledger.coverageRate()));
+        report.put("skipReasons", ledger.skipReasonSummary());
+        report.put("cost", ledger.costSummary());
+        report.put("completeOverEntries", Boolean.valueOf(ledger.isCompleteOver(
+                new java.util.ArrayList<String>(ledgerUnitKeys()))));
+        return report;
+    }
+
+    private java.util.Set<String> ledgerUnitKeys() {
+        java.util.Set<String> keys = new java.util.LinkedHashSet<String>();
+        for (com.codeaudit.code_audit_backend.analysis.plan.CoverageLedger.Entry entry
+                : ledger.getEntries()) {
+            keys.add(entry.getUnitKey());
+        }
+        return keys;
     }
 
     /**

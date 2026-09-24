@@ -71,6 +71,46 @@ public class CoverageLedger {
         return entry;
     }
 
+    /**
+     * S7：失败/预算跳过的台账记账（不抛版）——mandatory 单元不进 SKIPPED 统计，
+     * 其失败由 INV-1 批末守门响亮暴露（plan 单元保持非终态），双闸门不互相稀释。
+     */
+    public void recordSkippedIfNonMandatory(String unitKey, boolean mandatory, SkipReason reason) {
+        if (mandatory) {
+            return;
+        }
+        recordSkipped(unitKey, false, reason);
+    }
+
+    /** 跳过原因分布（批末覆盖报告字段）。 */
+    public java.util.Map<String, Integer> skipReasonSummary() {
+        java.util.Map<String, Integer> summary = new java.util.LinkedHashMap<String, Integer>();
+        for (SkipReason reason : SkipReason.values()) {
+            int count = countBySkipReason(reason);
+            if (count > 0) {
+                summary.put(reason.name(), Integer.valueOf(count));
+            }
+        }
+        return summary;
+    }
+
+    /** 成本汇总（批末覆盖报告字段；token 记账随 S9 观测缝补齐）。 */
+    public java.util.Map<String, Long> costSummary() {
+        long llmCalls = 0;
+        long toolCalls = 0;
+        long durationMs = 0;
+        for (Entry entry : entries) {
+            llmCalls += entry.getLlmCalls();
+            toolCalls += entry.getToolCalls();
+            durationMs += entry.getDurationMs();
+        }
+        java.util.Map<String, Long> summary = new java.util.LinkedHashMap<String, Long>();
+        summary.put("llmCalls", Long.valueOf(llmCalls));
+        summary.put("toolCalls", Long.valueOf(toolCalls));
+        summary.put("durationMs", Long.valueOf(durationMs));
+        return summary;
+    }
+
     /** 预算护栏：已用 token 超 batch 预算且单元非 mandatory → 允许 SKIPPED(BUDGET_*)。 */
     public boolean budgetExhausted(String unitKey, boolean mandatory) {
         if (mandatory) {
