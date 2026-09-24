@@ -8,6 +8,7 @@ import {
   Spin,
   Table,
   Typography,
+  Tag,
 } from 'antd';
 import { ReloadOutlined, FileTextOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
@@ -25,6 +26,7 @@ interface TaskItem {
   engine?: string;
   retryCount?: number;
   errorMessage?: string;
+  planMandatoryMissing?: number;
   startTime?: string | null;
   endTime?: string | null;
 }
@@ -277,6 +279,23 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
               render: (retryCount?: number) => (
                 <span className="data-mono">{retryCount || 0}</span>
               ),
+            },
+            {
+              title: 'INV-1',
+              key: 'planGate',
+              width: 80,
+              render: (_: unknown, record: TaskItem) => {
+                const missing = record.planMandatoryMissing;
+                if (missing != null && missing > 0) {
+                  return (
+                    <Tag color="red" style={{ margin: 0 }}>
+                      {'\u7F3A'.replace('\\u', '\\u') || ''}
+                      {missing}
+                    </Tag>
+                  );
+                }
+                return <Tag color="green" style={{ margin: 0 }}>OK</Tag>;
+              },
             },
             {
               title: '开始',

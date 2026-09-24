@@ -15,6 +15,7 @@ import {
   Tag,
   Typography,
   message,
+  Form,
 } from 'antd';
 import {
   ArrowLeftOutlined,
@@ -1325,6 +1326,26 @@ const ProjectConfig: React.FC = () => {
                 ]}
               />
             </div>
+          </div>
+
+          {/* S6/TODO-074：信任边界声明——计划器 TRUST_BOUNDARY 源的配置入口 */}
+          <div style={sectionCardStyle}>
+            <SectionTitle>信任边界声明</SectionTitle>
+            <Divider style={{ margin: '0 0 12px' }} />
+            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 8 }}>
+              声明本项目的信任边界（对外网关、管理后台等）。计划驱动审计（plan-mode=STRUCTURED）时，
+              边界内公共方法将作为独立单元纳入审计计划。为空时该来源静默跳过。
+            </Text>
+            <Form.Item
+              label="信任边界"
+              name="trustBoundaries"
+              tooltip="每行一个边界声明，格式：名称|描述（如 对外网关|REST API 入口）"
+            >
+              <Input.TextArea
+                rows={3}
+                placeholder={'对外网关|REST API 对外入口\n管理后台|内部管理界面\n消息队列|Kafka 消费者入口'}
+              />
+            </Form.Item>
           </div>
 
           <div style={sectionCardStyle}>

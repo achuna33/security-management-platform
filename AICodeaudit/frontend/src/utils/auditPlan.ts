@@ -1,0 +1,100 @@
+/**
+ * S6/TODO-074：审计计划展示类型与工具——计划页（AuditPlan.tsx）的数据层。
+ * 与后端 AuditPlanViewController 的响应契约对齐（plans / units）。
+ */
+
+export type AuditPlanOrigin =
+  | 'SAST_FINDING'
+  | 'ENTRYPOINT'
+  | 'TRUST_BOUNDARY'
+  | 'CALLGRAPH_NEIGHBORHOOD'
+  | 'HIGH_RISK_HEURISTIC'
+  | 'INCREMENTAL_DIFF';
+
+export interface AuditPlanSummary {
+  id: number;
+  projectId: number;
+  scene?: string | null;
+  mode?: string | null;
+  status?: string | null;
+  totalBeforeCap?: number | null;
+  truncated?: boolean | null;
+  mandatoryCount?: number | null;
+  createdAt?: string | null;
+  unitCount?: number;
+  originDist?: Record<string, number> | null;
+  statusDist?: Record<string, number> | null;
+  mandatoryMissing?: number;
+  mandatoryDispositionRate?: number;
+}
+
+export interface AuditPlanUnitView {
+  unitKey: string;
+  origins: string[];
+  mandatory: boolean;
+  priority?: number | null;
+  depth?: string | null;
+  status?: string | null;
+  evidenceJson?: string | null;
+}
+
+export interface PlanUnitsResponse {
+  units?: AuditPlanUnitView[] | null;
+}
+
+export interface PlansResponse {
+  plans?: AuditPlanSummary[] | null;
+}
+
+export const PLAN_ORIGIN_META: Record<string, { label: string; color: string }> = {
+  SAST_FINDING: { label: 'SAST 发现', color: 'red' },
+  ENTRYPOINT: { label: '入口点', color: 'blue' },
+  TRUST_BOUNDARY: { label: '信任边界', color: 'purple' },
+  CALLGRAPH_NEIGHBORHOOD: { label: '调用图邻域', color: 'cyan' },
+  HIGH_RISK_HEURISTIC: { label: '高风险启发式', color: 'orange' },
+  INCREMENTAL_DIFF: { label: '增量变更', color: 'green' },
+};
+
+export const PLAN_UNIT_STATUS_META: Record<string, { label: string; color: string }> = {
+  PENDING: { label: '待派发', color: 'default' },
+  DISPATCHED: { label: '已派发', color: 'processing' },
+  AUDITED: { label: '已审计', color: 'success' },
+  SKIPPED: { label: '已跳过', color: 'warning' },
+};
+
+export function originLabel(origin: string): string {
+  return PLAN_ORIGIN_META[origin]?.label ?? origin;
+}
+
+export function unitStatusLabel(status?: string | null): string {
+  if (!status) return '未知';
+  return PLAN_UNIT_STATUS_META[status]?.label ?? status;
+}
+
+export function unitStatusColor(status?: string | null): string {
+  if (!status) return 'default';
+  return PLAN_UNIT_STATUS_META[status]?.color ?? 'default';
+}
+
+/** INV-1 守门告警文案（mandatory 缺处置>0 时显示） */
+export function mandatoryGapText(missing: number): string {
+  if (missing <= 0) return '';
+  return `mandatory 单元未处置 ${missing} 项（INV-1）——批不置完成`;
+}
+
+/** 来源分布饼图数据 */
+export function originPieData(dist: Record<string, number> | null | undefined): {
+  name: string;
+  value: number;
+}[] {
+  if (!dist) return [];
+  return Object.entries(dist)
+    .filter(([, value]) => value > 0)
+    .map(([key, value]) => ({ name: originLabel(key), value }));
+}
+
+/** 覆盖率进度文案 */
+export function coverageText(rate?: number | null): string {
+  if (rate == null) return '--';
+  return `${Math.round(rate * 100)}%`;
+}
