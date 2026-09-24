@@ -147,7 +147,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，6a7be59）：AuditPlan/AuditPlanUnit + AuditPlanSynthesizer，6/6（与 S7 合测）。
   - [x] 深接线（2026-09-24）：计划持久化（audit_plan/audit_plan_unit，origins 多源并记）+ AuditPlanService（loadOrMerge：沿用未完结计划增量合并、既有状态保留；守门口径 PENDING 与 DISPATCHED 均算缺处置；ENTRYPOINT 源，无图降级）+ AuditBatchPlanCoordinator + auditBatch 三点接线（candidates 后建计划 / auditOne 后推进单元，skipped 也算处置 / 主成功出口 INV-1 守门 PLAN_MANDATORY_INCOMPLETE 批不置完成，取消与失败出口计划保持 RUNNING 供续批合并）。开关 plan-enabled 默认 false、plan-mode 默认 SAST_ONLY（单元与清单一一对应 → 守门恒过 = 兼容等价构造保证）。验证：PlanService 5/5 + Coordinator 4/4 + 编排器回归 26/26 零破坏。
   - [x] 前端（2026-09-24）：AuditPlan.tsx 计划页（概览卡+单元表+筛选+INV-1 Alert+空态）+ TaskMonitor INV-1 列（缺额红/OK 绿）+ ProjectConfig 信任边界声明 section + 后端 AuditPlanViewController 双端点。vite build ✓ / tsc 零错 / 后端回归 22/22。
-  - [ ] 残留：STRUCTURED scope_audit 场景消费、HIGH_RISK/INCREMENTAL_DIFF 源数据接线（TRUST_BOUNDARY 配置入口已落地）、SAST_ONLY 真批等价冒烟（测试服务器）。
+  - [x] STRUCTURED scope_audit + 三源接线（2026-09-24，5ca21f0）：HighRiskHeuristicSource + IncrementalDiffSource + ScopeAuditDispatcher + AuditPlanService 六源全量版 + Coordinator/编排器接线。
+  - [ ] 残留：SAST_ONLY 真批等价冒烟 + STRUCTURED 模式真项目六源验证（测试服务器环境门槛）。
 
 ### TODO-075 [~] S7 覆盖台账与成本分层（INV-6）
 - 负责人：本轮开发
