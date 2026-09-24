@@ -1,0 +1,108 @@
+package com.codeaudit.code_audit_backend.analysis.chain.graph;
+
+import com.codeaudit.code_audit_backend.service.Neo4jService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * S3/TODO-071：溯源边写入器——SAST 边带来源物化入 ∪ 图（幂等 MERGE，属性只补不覆盖）。
+ * 边属性：origin=SAST_SEEDED / engine / ruleVersion / heuristic（接口桥/反射启发式标记）。
+ * finding 污点链的边即使与启发式图冲突也落 SAST_SEEDED 边（图允许平行语义边）。
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class UnionGraphEdgeWriter {
+
+    private static final String MERGE_EDGE_CYPHER =
+            "MERGE (to:Method {key: $toKey}) "
+                    + "MERGE (from:Method {key: $fromKey}) "
+                    + "MERGE (from)-[r:CALLS]->(to) "
+                    + "ON CREATE SET r.origin = $origin, r.engine = $engine, "
+                    + "r.ruleVersion = $ruleVersion, r.heuristic = $heuristic, "
+                    + "r.kind = $kind, r.createdAt = timestamp() "
+                    + "ON MATCH SET r.origin = coalesce(r.origin, $origin), "
+                    + "r.engine = coalesce(r.engine, $engine), "
+                    + "r.ruleVersion = coalesce(r.ruleVersion, $ruleVersion), "
+                    + "r.heuristic = coalesce(r.heuristic, $heuristic), "
+                    + "r.kind = coalesce(r.kind, $kind)";
+
+    private static final String MERGE_ENTRY_CYPHER =
+            "MERGE (m:Method {key: $key}) "
+                    + "MERGE (e:EntryPoint {type: $type, ref: $ref}) "
+                    + "MERGE (e)-[:EXPOSES]->(m)";
+
+    private final Neo4jService neo4jService;
+
+    /** 写一条溯源边（幂等）。 */
+    public void writeEdge(String fromKey, String toKey, String kind, String engine,
+                          String ruleVersion, boolean heuristic) {
+        writeEdges(java.util.Collections.singletonList(
+                EdgeSpec.of(fromKey, toKey, kind, engine, ruleVersion, heuristic)));
+    }
+
+    public void writeEdges(List<EdgeSpec> specs) {
+        if (specs == null || specs.isEmpty() || neo4jService == null) {
+            return;
+        }
+        for (EdgeSpec spec : specs) {
+            if (!StringUtils.hasText(spec.getFromKey()) || !StringUtils.hasText(spec.getToKey())) {
+                continue;
+            }
+            Map<String, Object> params = new LinkedHashMap<String, Object>();
+            params.put("toKey", spec.getToKey());
+            params.put("fromKey", spec.getFromKey());
+            params.put("origin", "SAST_SEEDED");
+            params.put("engine", spec.getEngine());
+            params.put("ruleVersion", spec.getRuleVersion());
+            params.put("heuristic", Boolean.valueOf(spec.isHeuristic()));
+            params.put("kind", StringUtils.hasText(spec.getKind()) ? spec.getKind() : "UNKNOWN");
+            try {
+                neo4jService.executeQuery(MERGE_EDGE_CYPHER, params);
+            } catch (Exception e) {
+                log.warn("∪ 图边写入失败（跳过）{}->{}: {}", spec.getFromKey(), spec.getToKey(), e.getMessage());
+            }
+        }
+    }
+
+    /** 写入口暴露关系（幂等）。 */
+    public void writeEntry(String methodKey, String entryType, String ref) {
+        if (!StringUtils.hasText(methodKey) || !StringUtils.hasText(entryType) || neo4jService == null) {
+            return;
+        }
+        Map<String, Object> params = new HashMap<String, Object>();
+        params.put("key", methodKey);
+        params.put("type", entryType);
+        params.put("ref", StringUtils.hasText(ref) ? ref : methodKey);
+        try {
+            neo4jService.executeQuery(MERGE_ENTRY_CYPHER, params);
+        } catch (Exception e) {
+            log.warn("∪ 图入口写入失败（跳过）{}: {}", methodKey, e.getMessage());
+        }
+    }
+
+    @lombok.Value
+    @lombok.Builder(buildMethodName = "build")
+    public static class EdgeSpec {
+        String fromKey;
+        String toKey;
+        String kind;
+        String engine;
+        String ruleVersion;
+        boolean heuristic;
+
+        public static EdgeSpec of(String fromKey, String toKey, String kind, String engine,
+                                  String ruleVersion, boolean heuristic) {
+            return EdgeSpec.builder()
+                    .fromKey(fromKey).toKey(toKey).kind(kind).engine(engine)
+                    .ruleVersion(ruleVersion).heuristic(heuristic).build();
+        }
+    }
+}

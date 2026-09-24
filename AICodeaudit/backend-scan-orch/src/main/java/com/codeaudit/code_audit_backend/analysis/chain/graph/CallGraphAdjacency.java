@@ -1,0 +1,41 @@
+package com.codeaudit.code_audit_backend.analysis.chain.graph;
+
+import lombok.Builder;
+import lombok.Value;
+
+import java.util.List;
+
+/**
+ * S3/TODO-071：调用图邻接只读接口——枚举器与图实现解耦的缝。
+ * Neo4j 实现见 {@link Neo4jAdjacencyProvider}；测试用内存实现。
+ * 节点键 = S1 canonical method key（file#method(params) 或 logicalId 直通）。
+ */
+public interface CallGraphAdjacency {
+
+    /** 返回 key 的直接调用者（按 key 字典序稳定排序由实现保证）。 */
+    List<CallerEdge> callersOf(String nodeKey);
+
+    /** 节点是否入口（HTTP_ROUTE/MQ/CRON/CLI/RPC）；非入口即 INTERNAL。 */
+    EntryInfo entryInfoOf(String nodeKey);
+
+    @Value
+    @Builder
+    class CallerEdge {
+        String fromKey;
+        /** S1 边类型名（STATIC_CALL/DYNAMIC_DISPATCH/.../UNKNOWN）。 */
+        String kind;
+        /** SAST_SEEDED / LLM_PROPOSED。 */
+        String origin;
+        /** 启发式桥接边（接口桥/反射）标记。 */
+        boolean heuristic;
+    }
+
+    @Value
+    @Builder
+    class EntryInfo {
+        boolean entry;
+        /** EntryPointType 名；非入口为 INTERNAL。 */
+        String type;
+        String ref;
+    }
+}
