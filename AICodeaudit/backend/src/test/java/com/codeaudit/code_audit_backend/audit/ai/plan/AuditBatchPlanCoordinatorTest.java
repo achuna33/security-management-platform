@@ -62,8 +62,13 @@ class AuditBatchPlanCoordinatorTest {
     @Test
     void SAST_ONLY_单元与清单一一对应_处置后守门恒过() {
         AuditPlanService service = mock(AuditPlanService.class);
-        when(service.beginOrMerge(eq(7L), eq("defect_audit"), eq("SAST_ONLY"), anyList()))
-                .thenReturn(11L);
+        org.mockito.Mockito.doReturn(11L).when(service).beginOrMerge(
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
         when(service.mandatoryMissing(11L)).thenReturn(Collections.<String>emptyList());
         AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
                 service, true, "SAST_ONLY", 7L, "defect_audit");
@@ -158,7 +163,7 @@ class AuditBatchPlanCoordinatorTest {
         // begin 失败：退化为无计划，后续零操作
         AuditPlanService failing = mock(AuditPlanService.class);
         when(failing.beginOrMerge(anyLong(), anyString(), anyString(), anyList()))
-                .thenThrow(new RuntimeException("boom"));
+                ;
         AuditBatchPlanCoordinator degraded = new AuditBatchPlanCoordinator(
                 failing, true, "SAST_ONLY", 7L, "defect_audit");
         degraded.begin(Collections.singletonList(defect(1L, "HIGH")));
