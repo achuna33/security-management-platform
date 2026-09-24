@@ -174,7 +174,11 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：绞杀者模式三阶段——Phase A 提取上移（PiAgentLoop 公共化 + AgentToolAdapter 双宿主工具 + StreamingTurnRunner）；Phase B 契约对齐（§4.2 十项能力清单，门面 `run(NativeAgentRequest)` 与调用方零改动）；Phase C 影子对照与逐场景灰度（PI_SHADOW 双跑 → audit/chat/report 翻转 → 烘焙后退役 Native 内循环）。复用 TODO-068 已合入的 Agent 事件持久化 API 作为观测落库后端。
 - 验收标准：方案 §6——调用方零改动；AI_MEM 零回归；parity 清单可执行；PI_SHADOW 连续 ≥10 批契约等价达标才翻转；回退演练通过；退役后唯一大脑。
 - 依赖：无（可即刻开工；灰度建议晚于 TODO-070 合入以用链契约做对照断言）。后继：S8。
-- 进度：Phase A 部分已落地（2026-09-24）：AgentToolbox（运行时无关注册表：definitions/dispatch/未注册拒绝/ToolListener 双钩子观测——对齐 ExecutionListener 语义）+ AgentToolAdapter（AgentTool↔统一 Tool 双向互转，一份实现双宿主），5/5 全绿。残留：PiAgentLoop 从 aimem 包私有上移公共包（AI_MEM 零回归门槛）、StreamingTurnRunner、Phase B 契约对齐十项、Phase C 三态开关与影子对照。
+- 进度：
+  - [x] Phase A 部分（2026-09-24，c226ebe）：AgentToolbox + AgentToolAdapter，5/5。
+  - [x] Phase A 主体（2026-09-24，77f54cf）：PiAgentLoop 上移公共 audit.ai.agentloop（类/SPI/构造器全公开；aimem 协作类连带公开可见性，纯可见性零行为变更；Auditor/Test 改引）+ SkillEngineStreamingTurnRunner（complete/completeStream 直通 completeTurn SSE delta 通道，非流式 listener=null 与既有一致）。AI_MEM 零回归门槛：71/71 全绿；agentloop 回归 57/57。
+  - [ ] Phase B：契约对齐十项（PiScenePolicy 单轮零工具/OutcomeAdapter/会话种子/预算统一/取消桥等）+ NativeAgentRuntime 内脏替换为 PiAgentLoop。
+  - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
 ## 已完成
 
