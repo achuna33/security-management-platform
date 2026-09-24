@@ -1,0 +1,71 @@
+{
+  "chainId" : "74f37f84580dcf4a0f01acd2f2d9a7a8c4975fd8b0de35a549ecc4cc2e1265f4",
+  "sink" : {
+    "file" : "src/main/java/com/foo/OrderDao.java",
+    "method" : "execUpdate",
+    "paramTypes" : [ "java.lang.String" ],
+    "line" : 210
+  },
+  "ruleKey" : "sqli-001",
+  "ruleVersion" : "v3",
+  "edges" : [ {
+    "from" : {
+      "file" : "src/main/java/com/foo/OrderController.java",
+      "method" : "create",
+      "paramTypes" : [ "java.lang.String", "com.foo.dto.OrderRequest" ],
+      "line" : 58
+    },
+    "to" : {
+      "file" : "src/main/java/com/foo/OrderService.java",
+      "method" : "save",
+      "paramTypes" : [ "com.foo.dto.OrderRequest" ],
+      "line" : 120
+    },
+    "kind" : "STATIC_CALL",
+    "origin" : "SAST_SEEDED",
+    "evidence" : {
+      "file" : "src/main/java/com/foo/OrderController.java",
+      "lineStart" : 58,
+      "lineEnd" : 58,
+      "snippetHash" : null
+    }
+  }, {
+    "from" : {
+      "file" : "src/main/java/com/foo/OrderService.java",
+      "method" : "save",
+      "paramTypes" : [ "com.foo.dto.OrderRequest" ],
+      "line" : 120
+    },
+    "to" : {
+      "file" : "src/main/java/com/foo/OrderDao.java",
+      "method" : "execUpdate",
+      "paramTypes" : [ "java.lang.String" ],
+      "line" : 210
+    },
+    "kind" : "DYNAMIC_DISPATCH",
+    "origin" : "LLM_PROPOSED",
+    "evidence" : {
+      "file" : "src/main/java/com/foo/OrderService.java",
+      "lineStart" : 118,
+      "lineEnd" : 121,
+      "snippetHash" : "b6c1f2a3"
+    }
+  } ],
+  "entry" : {
+    "type" : "HTTP_ROUTE",
+    "ref" : "/api/order/create"
+  },
+  "eqClassKey" : "c356bae274e6946901d68f2c7d1c9518d01a9f35661b416a52ec09f33c066fa3",
+  "coverage" : {
+    "status" : "BOUNDED",
+    "boundKind" : "DEPTH",
+    "boundValue" : 12,
+    "reason" : "调用深度触界截断"
+  },
+  "source" : "HYBRID",
+  "backEdges" : [ {
+    "fromKey" : "src/main/java/com/foo/orderservice.java#save(orderrequest)",
+    "toKey" : "src/main/java/com/foo/ordercontroller.java#create(string,orderrequest)",
+    "foldedAtIndex" : 2
+  } ]
+}

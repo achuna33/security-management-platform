@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/audit-chain-v1/schema/chain-verdict.schema.json",
+  "title": "链级判定 ChainVerdict v1",
+  "description": "枚举层/判定层拆分（母方案 KD4）：枚举层只增不减（INV-4），判定层可确认可否决，但 REFUTED 必须携带否决原因与至少一条证据——「出现但被证据否决」是超集不变量的逃生门。来源：analysis.chain.model.ChainVerdict（Jackson camelCase 序列化）",
+  "type": "object",
+  "required": [
+    "chainId",
+    "verdict"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chainId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "verdict": { "type": "string", "enum": ["CONFIRMED", "REFUTED", "INCONCLUSIVE"] },
+    "refuteReason": {
+      "type": ["string", "null"],
+      "enum": ["SANITIZER_ON_ALL_PATHS", "UNREACHABLE_ENTRY", "TAINT_LOSS", "OTHER", null],
+      "description": "REFUTED 时必填（AuditChainStoreService.attachVerdict 强制校验）"
+    },
+    "evidenceRefs": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": { "type": ["string", "null"] },
+          "lineStart": { "type": ["integer", "null"] },
+          "lineEnd": { "type": ["integer", "null"] },
+          "snippetHash": { "type": ["string", "null"] }
+        }
+      },
+      "description": "REFUTED 至少一条"
+    },
+    "note": { "type": ["string", "null"], "description": "模型自由叙述（人读）" },
+    "model": { "type": ["string", "null"], "description": "产生判定的模型快照名（追溯用）" }
+  }
+}

@@ -79,7 +79,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] PR-1（2026-09-24）：`analysis/chain/model/`（MethodRef/AuditChainEdge/AuditChain/ChainVerdict/CoverageNote/EntryPoint 等 12 类）+ `ChainNormalizer`（file#method(params) 键、泛型擦除/varargs 折叠/短名冲突回退全限定、自环剔除+环折叠回边留痕、SHA-256 chainId 行号不进身份、等价类键 sanitizer 缺失置 UNKNOWN）+ `ChainSnapshotAdapter`（存量 `UnifiedFinding.chains`（ChainSnapshot.toMap，JVM logicalId 节点）→ AuditChain，注解字段不进身份、脏数据防御跳过）。
   - [x] PR-2（2026-09-24）：`audit_chain/audit_chain_edge/audit_chain_verdict` 三实体（ddl-auto=update 建表，同 finding_evidence 约定）+ 三仓库 + `AuditChainStoreService`（(vuln,evidence)×chainId 作用域幂等 upsert、冲突取证据更全者、REFUTED 必带原因+证据、坏 JSON 降级键直通）+ `FindingEvidencePersistenceService` 挂载（空 chains 零写入、链失败只告警不阻塞主流程）。
   - 验证：ChainNormalizerTest 18 + ChainSnapshotAdapterTest 5 + AuditChainStoreServiceTest 8 + FindingEvidencePersistenceServiceTest 6（含挂载新增 2 例）= 37/37 全绿（surefire 0 失败 0 错误 0 跳过）；JDK 8（1.8.0_461）整模块编译通过。
-  - [ ] PR-3：audit-chain.schema.json + Java/PHP 引擎适配器全量接入 + 三引擎各 ≥20 条真实链回放验收。
+  - [x] PR-3（2026-09-24）：`contracts/audit-chain-v1/`（audit-chain/chain-verdict 两 schema draft-07 + 黄金 fixtures + api.md + `AuditChainContractConformanceTest` JSON 树比对，`-Dcontract.update=true` 重生成）+ `PhpMapperChainAdapter`（mapperCallerGraph.chains 包络 → AuditChain，relationship 键序权威、sanitizers 进等价类键、truncated→BOUNDED(CHAINS)）+ 挂载点扩展（finding.chains 空 → 回退解析 callGraphJson PHP 包络）+ 生产路径回放测试（Java：ChainTrace→TaintTrackingReport→lookupChainSnapshots→adapter 24 条；PHP：真实 toFindingCallGraphJson 投影 24 条；零丢失、id 重放稳定、同批互异）。
+  - 验证（PR-3 后累计）：八类 47/47 全绿（surefire 0 失败 0 错误 0 跳过）。
+  - 残留（收口门槛）：① DB 内 Java/PHP 各 ≥20 条真实扫描链回放需测试服务器环境（本机无运行库数据）；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
 
 ### TODO-070 [ ] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
 - 负责人：未认领

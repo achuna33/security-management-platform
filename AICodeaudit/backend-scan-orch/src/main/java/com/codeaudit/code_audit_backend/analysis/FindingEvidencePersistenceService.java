@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis;
 
 import com.codeaudit.common.security.HttpRequestSanitizer;
+import com.codeaudit.code_audit_backend.analysis.chain.adapter.PhpMapperChainAdapter;
 import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
@@ -73,17 +74,22 @@ public class FindingEvidencePersistenceService {
             evidence.setVulnNo(generateVulnNo());
         }
         findingEvidenceRepository.save(evidence);
-        persistAuditChains(finding, vulnerabilityId, evidence.getId());
+        persistAuditChains(finding, vulnerabilityId, evidence.getId(), callGraphJson);
         return vulnerabilityId;
     }
 
     /**
-     * S1/TODO-069：finding.chains（存量链快照）经 ChainSnapshotAdapter 转 AuditChain 落库。
-     * 空 chains 零写入（存量行为等价）；链落库失败只告警不抛——链是增强数据，主证据已落。
+     * S1/TODO-069：链落库统一挂载点。优先 finding.chains（Java Neo4j SAST / 制品检测器通道）；
+     * 为空且 callGraphJson 携带 mapperCallerGraph 时走 PHP 适配器（PHP 链在 callGraph 包络内，
+     * 不设 finding.chains）。两条路都为空则零写入（存量行为等价）；失败只告警不抛。
      */
-    private void persistAuditChains(UnifiedFinding finding, Long vulnerabilityId, Long findingEvidenceId) {
+    private void persistAuditChains(UnifiedFinding finding, Long vulnerabilityId,
+                                    Long findingEvidenceId, String callGraphJson) {
         List<Map<String, Object>> snapshots = finding.getChains();
-        if (snapshots == null || snapshots.isEmpty()) {
+        boolean hasSnapshots = snapshots != null && !snapshots.isEmpty();
+        boolean phpEnvelope = !hasSnapshots && StringUtils.hasText(callGraphJson)
+                && callGraphJson.contains("mapperCallerGraph");
+        if (!hasSnapshots && !phpEnvelope) {
             return;
         }
         try {
@@ -92,8 +98,14 @@ public class FindingEvidencePersistenceService {
                     .method(defaultText(finding.getMethodName(), "unknown-sink"))
                     .line(finding.getLine())
                     .build();
-            auditChainStoreService.storeFromSnapshots(finding.getProjectId(), vulnerabilityId,
-                    findingEvidenceId, snapshots, sink, finding.getRuleCode(), finding.getRuleVersion());
+            if (hasSnapshots) {
+                auditChainStoreService.storeFromSnapshots(finding.getProjectId(), vulnerabilityId,
+                        findingEvidenceId, snapshots, sink, finding.getRuleCode(), finding.getRuleVersion());
+            } else {
+                auditChainStoreService.storeChains(finding.getProjectId(), vulnerabilityId, findingEvidenceId,
+                        PhpMapperChainAdapter.fromCallGraphJson(callGraphJson, sink,
+                                finding.getRuleCode(), finding.getRuleVersion()));
+            }
         } catch (Exception chainError) {
             log.error("audit chain 落库失败（不阻塞 finding 主流程）ruleCode={} sink={}: {}",
                     finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);

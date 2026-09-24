@@ -25,7 +25,9 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -75,6 +77,26 @@ class FindingEvidencePersistenceServiceTest {
         service.persist("run-1", finding, "{}", false);
 
         verifyNoInteractions(auditChainStoreService);
+    }
+
+    @Test
+    void phpEnvelopeChainsFallbackToChainStore_whenFindingChainsEmpty() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setChains(null);
+        finding.setVulnerabilityId(5L);
+        String phpEnvelope = "{\"schemaVersion\":\"php-call-graph/v1\",\"mapperCallerGraph\":{"
+                + "\"chains\":[{\"relationship\":\"php0->php1\","
+                + "\"php0\":{\"properties\":{\"logicalId\":\"a\",\"entryType\":\"file\"}},"
+                + "\"php1\":{\"properties\":{\"logicalId\":\"b\"}}}]}}";
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, phpEnvelope, false);
+
+        // finding.chains 为空但 callGraphJson 携带 PHP 包络 → 走 storeChains（适配后落库）
+        verify(auditChainStoreService).storeChains(eq(7L), eq(5L), any(), anyList());
+        verify(auditChainStoreService, never()).storeFromSnapshots(any(), any(), any(), anyList(),
+                any(MethodRef.class), any(), any());
     }
 
     @Test
