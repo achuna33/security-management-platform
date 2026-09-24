@@ -113,4 +113,4 @@
 | 2026-09-17 | 待提交 | TODO-026 | JAVA_DEEP fieldSensitive 对齐 + 任务列表降级条 | JavaDeepStaticAnalysisEngineTest 4 通过 | — |
 | 2026-09-17 | 待提交 | TODO-025 | INTERNAL_FAST 分账 8 样例 P/R 门禁 | InternalFastBenchmarkGateTest 通过 | 方案 S1–S7 均已有交付 |
 | 2026-09-21 | 6544f99 / 77c417e | TODO-029 | CNVD 工作台视觉迁移：主题、导航、登录、项目、扫描、漏洞、设置和仪表盘布局 | `npm run build`、`git diff --check`、3 个 Node 行为测试通过；全量 lint 保留基线错误 | 已推送，待创建 PR |
-| 2026-09-24 | 待提交 | TODO-063 | 合并 AI_MEM 覆盖契约、Agent 执行记录、证据安全投影、HTTP 请求展示与中转站协议兼容 | JDK 8 后端定向回归、backend-common/scan-orch 边界回归、前端 23 项行为测试、Vite 构建、`git diff --check` 通过；ONE_SHOT 持久化续跑仍为后续任务 | 提交后回填 SHA 并推送 |
+| 2026-09-24 | d4e57e7 | TODO-063 | 合并 AI_MEM 覆盖契约、Agent 执行记录、证据安全投影、HTTP 请求展示与中转站协议兼容 | JDK 8 后端定向回归、backend-common/scan-orch 边界回归、前端 25 项行为测试、Vite 构建、`git diff --check` 通过；ONE_SHOT 持久化续跑仍为后续任务 | 已推送到 `origin/audit-ux-terminology-remediation` |
