@@ -116,7 +116,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：expand_frontier/query_callers 经 AgentToolAdapter 双宿主挂载（与 S9 解耦）；proposed_edges 通道；EdgeEvidenceVerifier（图已核 or 证据 re-grep 复验，VERIFIED 入图 origin=LLM_PROPOSED，REJECTED 留痕）；断点前沿注入；前端工具时间线与修边提议展示。
 - 验收标准：方案 §6——幻觉边三用例全拒；修边闭环（断链→修边→枚举链数增加）；工具预算生效。
 - 依赖：TODO-071。横切：TODO-077（AgentToolAdapter，互不阻塞）。
-- 进度：核心已落地（2026-09-24）：EdgeEvidenceVerifier（图已核直通/文件存在/片段定位/类型模式四关，四类拒绝枚举化，8/8 全绿——三类幻觉边用例全拒）。残留：expand_frontier/query_callers 工具注册（AgentToolbox 已就绪）+ VERIFIED 边入图接线 + 断点前沿注入 prompt。
+- 进度：
+  - [x] 核心（2026-09-24，ebcca7）：EdgeEvidenceVerifier 四关校验，8/8（三类幻觉边全拒）。
+  - [x] 深接线（2026-09-24）：GraphTools（expand_frontier/query_callers）经 AuditAgentToolboxConfig 注册进统一 AgentToolbox（supplement_methods 同箱，AgentToolAdapter 双宿主）；EdgeProposalIntakeService 收口——VERIFIED→writeProposedEdge(origin=LLM_PROPOSED, 证据 JSON 挂边、SAST_SEEDED 优先级保护)、图已核留痕不重写、REJECTED_<reason> 留痕不入图（audit_edge_proposal 全量记录）、图设施缺席 SKIPPED 降级；断点前沿注入段（三合法动作/不得编造/截断标注）+ proposed_edges 解析 + 编排器落库闸后提交。验证：intake 5/5 + verifier 8/8 + backend 41/41。
+  - [ ] 残留：① 生产 CodeSource 接 codestore（现文件类证据诚实拒绝并留痕，图已核路径不受影响）；② 运行时实际调用工具箱（NativeAgentRuntime/PiAgentLoop 消费 AgentToolbox Bean）归 S9 Phase B；③ 前端工具时间线消费 ToolListener 数据（数据源已就绪）。
 
 ### TODO-073 [~] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
 - 负责人：本轮开发
