@@ -190,6 +190,9 @@ services:
         condition: service_started
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      # 日志时间戳与「系统日志」按天查询均使用此时区（未设置时 JVM 默认 UTC，
+      # 与北京时间差 8 小时会导致 00:00-08:00 查询当天日志显示为空）
+      TZ: ${TZ:-Asia/Shanghai}
       JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx768m}
       JAVA_BASE_OPTS: ${JAVA_BASE_OPTS:--XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/}
       APP_LOGGING_FORMAT: ${APP_LOGGING_FORMAT:-text}

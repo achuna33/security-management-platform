@@ -278,6 +278,9 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
+      # 日志时间戳与「系统日志」按天查询均使用此时区（未设置时 JVM 默认 UTC，
+      # 与北京时间差 8 小时会导致 00:00-08:00 查询当天日志显示为空）
+      TZ: ${TZ:-Asia/Shanghai}
       # 制品存储后端（M1 S3/MinIO 切换，见 docs/artifact-store-s3-minio-switch.md）：
       # s3=MinIO 为持久真身、uploads 卷降级为物化缓存；回滚改 ARTIFACT_STORE_BACKEND=local 后重建。
       ARTIFACT_STORE_BACKEND: ${ARTIFACT_STORE_BACKEND:-s3}
