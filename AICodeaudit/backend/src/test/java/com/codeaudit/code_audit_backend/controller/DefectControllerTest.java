@@ -35,13 +35,16 @@ class DefectControllerTest {
     private ComponentScanQueryService componentScanQueryService;
     @Mock
     private ProjectConfigService projectConfigService;
+    @Mock
+    private com.codeaudit.code_audit_backend.repository.AuditTaskRepository auditTaskRepository;
 
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         mockMvc = MockMvcBuilders.standaloneSetup(new DefectController(
-                vulnerabilityService, componentScanQueryService, projectConfigService)).build();
+                vulnerabilityService, componentScanQueryService, projectConfigService,
+                auditTaskRepository)).build();
     }
 
     @Test

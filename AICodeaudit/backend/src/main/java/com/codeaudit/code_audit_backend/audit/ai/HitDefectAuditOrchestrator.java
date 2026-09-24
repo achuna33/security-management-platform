@@ -149,6 +149,18 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.evidence-guard-enabled:false}")
     private boolean evidenceGuardEnabled;
 
+    /** S2/TODO-070 链级输出契约开关（默认关闭，关闭时行为与现状一致）。 */
+    @Value("${ai.audit.chain-contract-enabled:false}")
+    private boolean chainContractEnabled;
+
+    /** S2 单 finding 注入链上限（超出截断并标注）。 */
+    @Value("${ai.audit.chain-inject-max:40}")
+    private int chainInjectMax;
+
+    /** S2 链读取（scan-orch 共享 Bean，单测可空；空时契约自动退化为关闭）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService auditChainStoreService;
+
     private final ExecutorService batchExecutor = new ThreadPoolExecutor(
             2,
             16,
@@ -604,6 +616,7 @@ public class HitDefectAuditOrchestrator {
             String prompt = iteration == 0
                     ? auditPromptBuilder.buildPrompt(ctx)
                     : buildDeltaSupplementPrompt(iteration, pendingDeltaChunk);
+            prompt = appendChainContractSection(prompt, defectId);
             String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
             if (skillEngine) {
                 inputs.put(INPUT_KEY_CONTEXT_MODE, "FULL_ONCE");
@@ -812,6 +825,7 @@ public class HitDefectAuditOrchestrator {
                 addFrameSignatures(batches.get(0), supplementedSignatures);
                 syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 prompt = auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan);
+                prompt = appendChainContractSection(prompt, defectId);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
                 List<CallChainFrame> batch = filterSupplementedFrames(
@@ -1532,6 +1546,61 @@ public class HitDefectAuditOrchestrator {
         return chunk.substring(0, bodyLimit) + notice;
     }
 
+    /**
+     * S2/TODO-070：链清单注入（INJECT 模式）。开关关闭、链服务缺失、无链或失败时原样返回——
+     * 存量行为逐字节等价。
+     */
+    private String appendChainContractSection(String prompt, Long defectId) {
+        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(prompt)) {
+            return prompt;
+        }
+        try {
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains =
+                    auditChainStoreService.findByVulnerabilityId(defectId);
+            if (chains == null || chains.isEmpty()) {
+                return prompt;
+            }
+            String section = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
+                    .buildInjectionSection(chains, chainInjectMax);
+            return section.isEmpty() ? prompt : prompt + section;
+        } catch (Exception e) {
+            log.warn("链清单注入失败（跳过，不影响审计）defectId={}：{}", defectId, e.getMessage());
+            return prompt;
+        }
+    }
+
+    /**
+     * S2/TODO-070：超集校验（INV-4 v1）。违规以 CHAIN_SUPERSET_VIOLATION 日志标记响亮暴露，
+     * 不阻塞结论落库（repair 轮与 finding 状态标记为后续 PR，见台账）。
+     */
+    private void enforceChainContract(Long defectId, String fullAnswer) {
+        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
+            return;
+        }
+        try {
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
+                    auditChainStoreService.findByVulnerabilityId(defectId);
+            if (expected == null || expected.isEmpty()) {
+                return;
+            }
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswerParser
+                            .parse(fullAnswer);
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations violations =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier
+                            .verify(expected, answer);
+            if (violations.isEmpty()) {
+                log.info("链级输出契约通过 defectId={} expectedChains={} disposedChains={}",
+                        defectId, expected.size(), answer.getChains().size());
+            } else {
+                log.warn("CHAIN_SUPERSET_VIOLATION defectId={} expectedChains={} violations=[{}]",
+                        defectId, expected.size(), violations.summary());
+            }
+        } catch (Exception e) {
+            log.warn("链级输出契约校验失败（不阻塞落库）defectId={}：{}", defectId, e.getMessage());
+        }
+    }
+
     private AuditOneResult persistAuditAnswer(Long defectId,
                                               VulnerabilityAuditPath path,
                                               String fullAnswer,
@@ -1548,6 +1617,7 @@ public class HitDefectAuditOrchestrator {
         if (toSave.isEmpty()) {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型返回内容为空，无法落库");
         }
+        enforceChainContract(defectId, fullAnswer);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
         if (guardReason != null) {

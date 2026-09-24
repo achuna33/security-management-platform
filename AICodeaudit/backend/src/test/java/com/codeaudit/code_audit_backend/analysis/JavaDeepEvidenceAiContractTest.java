@@ -49,7 +49,8 @@ class JavaDeepEvidenceAiContractTest {
                 .thenAnswer(invocation -> Optional.ofNullable(stored.get()));
 
         FindingEvidencePersistenceService canonical = new FindingEvidencePersistenceService(
-                vulnerabilityService, evidenceRepository, new ObjectMapper());
+                vulnerabilityService, evidenceRepository, new ObjectMapper(),
+                mock(com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService.class));
         JavaDeepFindingPersistenceService persistence = new JavaDeepFindingPersistenceService(
                 sastRuleService, canonical);
 

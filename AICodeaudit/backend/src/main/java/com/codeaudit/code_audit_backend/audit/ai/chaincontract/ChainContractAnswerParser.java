@@ -1,0 +1,120 @@
+package com.codeaudit.code_audit_backend.audit.ai.chaincontract;
+
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import org.springframework.util.StringUtils;
+
+/**
+ * S2/TODO-070：从 LLM 全文回答中宽松解析 chains[]（链级输出契约）。
+ * 与 {@code AiAuditAnswerParser} 并行调用、互不侵入：本类只负责契约段，
+ * 结论字段仍走原解析器。容错策略与原解析器一致——代码围栏剥离 + 首个合法 JSON 对象。
+ */
+public final class ChainContractAnswerParser {
+
+    private ChainContractAnswerParser() {
+    }
+
+    public static ChainContractAnswer parse(String fullAnswer) {
+        ChainContractAnswer answer = new ChainContractAnswer();
+        if (!StringUtils.hasText(fullAnswer)) {
+            return answer;
+        }
+        JSONObject root = extractFirstJsonObject(fullAnswer);
+        if (root == null) {
+            return answer;
+        }
+        JSONArray chains = root.getJSONArray("chains");
+        if (chains == null) {
+            return answer;
+        }
+        answer.setChainsPresent(true);
+        for (int i = 0; i < chains.size(); i++) {
+            JSONObject chain = chains.getJSONObject(i);
+            if (chain == null) {
+                continue;
+            }
+            ChainContractAnswer.ChainDisposition disposition = new ChainContractAnswer.ChainDisposition();
+            disposition.setChainId(trimToNull(chain.getString("chainId")));
+            disposition.setVerdict(normalizeVerdict(chain.getString("verdict")));
+            disposition.setRefuteReason(trimToNull(chain.getString("refuteReason")));
+            disposition.setNote(trimToNull(chain.getString("note")));
+            JSONArray evidence = chain.getJSONArray("evidenceRefs");
+            if (evidence != null) {
+                for (int e = 0; e < evidence.size(); e++) {
+                    JSONObject ref = evidence.getJSONObject(e);
+                    if (ref == null) {
+                        continue;
+                    }
+                    ChainContractAnswer.EvidenceLine line = new ChainContractAnswer.EvidenceLine();
+                    line.setFile(trimToNull(ref.getString("file")));
+                    line.setLineStart(ref.getInteger("lineStart"));
+                    line.setLineEnd(ref.getInteger("lineEnd"));
+                    disposition.getEvidenceRefs().add(line);
+                }
+            }
+            answer.getChains().add(disposition);
+        }
+        return answer;
+    }
+
+    private static String normalizeVerdict(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        String upper = raw.trim().toUpperCase();
+        if (upper.contains("CONFIRM")) {
+            return "CONFIRMED";
+        }
+        if (upper.contains("REFUT") || upper.contains("DENY") || upper.contains("FALSE")) {
+            return "REFUTED";
+        }
+        if (upper.contains("INCONCLUS") || upper.contains("UNKNOWN") || upper.contains("REVIEW")) {
+            return "INCONCLUSIVE";
+        }
+        return upper;
+    }
+
+    private static String trimToNull(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    /** 代码围栏剥离 + 首个 `{...}` JSON 对象定位（大括号配平），失败返回 null。 */
+    private static JSONObject extractFirstJsonObject(String text) {
+        String cleaned = text.replace("```json", "").replace("```", "");
+        int start = cleaned.indexOf('{');
+        while (start >= 0) {
+            int depth = 0;
+            boolean inString = false;
+            for (int i = start; i < cleaned.length(); i++) {
+                char c = cleaned.charAt(i);
+                if (inString) {
+                    if (c == '\\') {
+                        i++;
+                    } else if (c == '"') {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        try {
+                            return JSONObject.parseObject(cleaned.substring(start, i + 1));
+                        } catch (Exception ignored) {
+                            break;
+                        }
+                    }
+                }
+            }
+            start = cleaned.indexOf('{', start + 1);
+        }
+        return null;
+    }
+}

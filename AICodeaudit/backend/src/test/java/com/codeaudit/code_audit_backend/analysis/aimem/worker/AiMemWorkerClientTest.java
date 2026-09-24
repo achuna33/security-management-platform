@@ -146,7 +146,8 @@ class AiMemWorkerClientTest {
     private static AiMemWorkerClient client(int timeoutSeconds) {
         AiMemEngineProperties properties = mock(AiMemEngineProperties.class);
         when(properties.getRunTimeoutSeconds()).thenReturn(timeoutSeconds);
-        AiMemWorkerClient client = new AiMemWorkerClient(properties);
+        AiMemWorkerClient client = new AiMemWorkerClient(properties,
+                mock(com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore.class));
         ReflectionTestUtils.setField(client, "endpoint", "http://worker.invalid");
         ReflectionTestUtils.setField(client, "pollIntervalMs", 200);
         return client;

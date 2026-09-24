@@ -1,0 +1,119 @@
+package com.codeaudit.code_audit_backend.audit.ai.chaincontract;
+
+import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
+import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
+import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
+import org.springframework.util.StringUtils;
+
+import java.util.List;
+
+/**
+ * S2/TODO-070：链清单注入段与输出义务文案（INJECT 模式）。
+ * 独立于 {@code AuditPromptBuilder}（不侵入其既有组装），由编排器按开关追加。
+ */
+public final class ChainContractPrompts {
+
+    /** 单 finding 注入链上限（超出按 S5 等价类折叠前的朴素截断，剩余标注 BOUNDED）。 */
+    private static final int DEFAULT_MAX_CHAINS = 40;
+
+    private ChainContractPrompts() {
+    }
+
+    /** 注入段：编号链清单 + 输出义务（逐条处置、chainId 原样回填、REFUTED 必须给证据）。 */
+    public static String buildInjectionSection(List<AuditChain> chains, int maxChains) {
+        if (chains == null || chains.isEmpty()) {
+            return "";
+        }
+        int limit = maxChains > 0 ? maxChains : DEFAULT_MAX_CHAINS;
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n\n## 调用链处置义务（链级输出契约）\n");
+        sb.append("本问题点已知下列调用链（枚举层，逐条编号）。输出 JSON 必须包含 `chains` 数组，")
+            .append("对每一条给出处置：\n");
+        sb.append("- `chainId`：原样回填，不得改写；\n");
+        sb.append("- `verdict`：CONFIRMED / REFUTED / INCONCLUSIVE；\n");
+        sb.append("- REFUTED 必须给出 `refuteReason` 与至少一条 `evidenceRefs`（file + 行号），")
+            .append("指出每条路径上的净化或不可达依据——只允许「出现但被证据否决」，不允许静默缺失；\n");
+        sb.append("- 允许追加你新发现的链（同样结构，chainId 由你按路径计算说明，来源标 LLM）。\n");
+        sb.append("<known_chains count=\"").append(Math.min(chains.size(), limit)).append("\"");
+        if (chains.size() > limit) {
+            sb.append(" truncated=\"true\" total=\"").append(chains.size()).append("\"");
+        }
+        sb.append(">\n");
+        int index = 1;
+        for (AuditChain chain : chains) {
+            if (index > limit) {
+                break;
+            }
+            sb.append(index++).append(". chainId=").append(shortId(chain.getChainId()))
+                    .append(" 入口=").append(entryText(chain))
+                    .append(" 路径=").append(pathText(chain))
+                    .append('\n');
+        }
+        sb.append("</known_chains>\n");
+        if (chains.size() > limit) {
+            sb.append("（链数超注入上限，已截断至 ").append(limit)
+                    .append(" 条；未注入链请在 note 中说明而非编造处置。）\n");
+        }
+        return sb.toString();
+    }
+
+    /** repair 轮提示：点名违规明细，要求补齐处置（一轮为限）。 */
+    public static String buildRepairPrompt(ChainSupersetVerifier.Violations violations) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你的上一轮输出违反了调用链处置义务，请只输出补齐后的完整 `chains` JSON 数组：\n");
+        if (!violations.missingChainIds.isEmpty()) {
+            sb.append("- 遗漏未处置的链：");
+            for (String chainId : violations.missingChainIds) {
+                sb.append(shortId(chainId)).append(' ');
+            }
+            sb.append("（必须逐条给出 verdict）\n");
+        }
+        if (!violations.refutedWithoutEvidence.isEmpty()) {
+            sb.append("- REFUTED 但缺少 refuteReason 或 evidenceRefs 的链：");
+            for (String chainId : violations.refutedWithoutEvidence) {
+                sb.append(shortId(chainId)).append(' ');
+            }
+            sb.append("（补齐证据或改为 INCONCLUSIVE）\n");
+        }
+        if (!violations.malformedChainIds.isEmpty()) {
+            sb.append("- chainId 格式非法（须为 64 位十六进制并原样回填）的条目已忽略，请修正。\n");
+        }
+        return sb.toString();
+    }
+
+    private static String shortId(String chainId) {
+        if (!StringUtils.hasText(chainId)) {
+            return "(missing)";
+        }
+        return chainId.length() <= 12 ? chainId : chainId.substring(0, 12) + "…";
+    }
+
+    private static String entryText(AuditChain chain) {
+        if (chain.getEntry() == null) {
+            return "UNKNOWN";
+        }
+        String type = chain.getEntry().getType() == null ? "UNKNOWN" : chain.getEntry().getType().name();
+        return StringUtils.hasText(chain.getEntry().getRef()) ? type + ":" + chain.getEntry().getRef() : type;
+    }
+
+    private static String pathText(AuditChain chain) {
+        if (chain.getEdges() == null || chain.getEdges().isEmpty()) {
+            return "(no-edges)";
+        }
+        StringBuilder sb = new StringBuilder();
+        AuditChainEdge first = chain.getEdges().get(0);
+        sb.append(nodeText(first != null ? first.getFrom() : null));
+        for (AuditChainEdge edge : chain.getEdges()) {
+            sb.append("->").append(nodeText(edge.getTo()));
+        }
+        return sb.toString();
+    }
+
+    private static String nodeText(com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef ref) {
+        if (ref == null) {
+            return "?";
+        }
+        String key = ChainNormalizer.canonicalMethodKey(ref);
+        return key.length() <= 60 ? key : key.substring(0, 60) + "…";
+    }
+}

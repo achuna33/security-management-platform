@@ -34,13 +34,15 @@ class FindingEvidencePersistenceServiceTest {
     private VulnerabilityService vulnerabilityService;
     @Mock
     private FindingEvidenceRepository findingEvidenceRepository;
+    @Mock
+    private com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService auditChainStoreService;
 
     private FindingEvidencePersistenceService service;
 
     @BeforeEach
     void setUp() {
         service = new FindingEvidencePersistenceService(
-                vulnerabilityService, findingEvidenceRepository, new ObjectMapper());
+                vulnerabilityService, findingEvidenceRepository, new ObjectMapper(), auditChainStoreService);
     }
 
     @Test
