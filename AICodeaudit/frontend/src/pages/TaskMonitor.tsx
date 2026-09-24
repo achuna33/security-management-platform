@@ -1,3 +1,5 @@
+import ExecutionBlackboard from '../components/ExecutionBlackboard';
+import { buildPipeline, type ExecutionStep } from '../utils/executionSteps';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -224,6 +226,23 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
           dataSource={filteredTasks}
           pagination={{ pageSize: 10, showSizeChanger: false }}
           locale={{ emptyText: '暂无任务。发起扫描后会显示在这里。' }}
+          expandable={{
+            expandedRowRender: (record: TaskItem) => (
+              <div style={{ padding: '8px 16px', background: '#fafafa', borderRadius: 6 }}>
+                <ExecutionBlackboard
+                  steps={buildPipeline(record.progressStage)}
+                  horizontal
+                  stats={{
+                    durationMs:
+                      record.startTime && record.endTime
+                        ? new Date(record.endTime).getTime() - new Date(record.startTime).getTime()
+                        : undefined,
+                  }}
+                />
+              </div>
+            ),
+            rowExpandable: (record: TaskItem) => record.status === 'running' || record.status === 'completed',
+          }}
           columns={[
             {
               title: '任务',
