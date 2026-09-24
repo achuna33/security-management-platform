@@ -26,8 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Optional;
 
 /**
@@ -102,6 +104,62 @@ public class AuditChainStoreService {
         entity.setNote(verdict.getNote());
         entity.setModel(verdict.getModel());
         return verdictRepository.save(entity);
+    }
+
+    /**
+     * 按 chainId 定位链后追加判定（S2 编排器入口：以漏洞视角定位）。
+     * @return 落库后的判定实体；链不存在返回 null（调用方按需标记，不抛出）。
+     */
+    @Transactional
+    public AuditChainVerdictEntity attachVerdictByChainId(Long vulnerabilityId, String chainId,
+                                                          ChainVerdict verdict) {
+        if (chainId == null || chainId.trim().isEmpty()) {
+            return null;
+        }
+        AuditChainEntity entity = null;
+        if (vulnerabilityId != null) {
+            entity = chainRepository.findByVulnerabilityIdAndChainId(vulnerabilityId, chainId).orElse(null);
+        }
+        if (entity == null) {
+            List<AuditChainEntity> globals = chainRepository.findByChainIdOrderByIdAsc(chainId);
+            if (!globals.isEmpty()) {
+                entity = globals.get(0);
+            }
+        }
+        if (entity == null) {
+            return null;
+        }
+        verdict.setChainId(chainId);
+        return attachVerdict(entity.getId(), verdict);
+    }
+
+    /**
+     * 链级判定汇总（S2 双发布载荷）：按「每链取最新判定」统计
+     * {total, CONFIRMED, REFUTED, INCONCLUSIVE, undisposed}——无判定的链计 undisposed。
+     */
+    public Map<String, Integer> verdictSummary(Long vulnerabilityId) {
+        Map<String, Integer> summary = new java.util.LinkedHashMap<String, Integer>();
+        summary.put("total", Integer.valueOf(0));
+        summary.put("CONFIRMED", Integer.valueOf(0));
+        summary.put("REFUTED", Integer.valueOf(0));
+        summary.put("INCONCLUSIVE", Integer.valueOf(0));
+        summary.put("undisposed", Integer.valueOf(0));
+        List<AuditChainEntity> chains = vulnerabilityId == null
+                ? Collections.<AuditChainEntity>emptyList()
+                : chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
+        for (AuditChainEntity chain : chains) {
+            summary.put("total", Integer.valueOf(summary.get("total").intValue() + 1));
+            List<AuditChainVerdictEntity> verdicts =
+                    verdictRepository.findByChainEntityIdOrderByIdAsc(chain.getId());
+            String latest = verdicts.isEmpty() ? null
+                    : verdicts.get(verdicts.size() - 1).getVerdict();
+            if (latest == null || !summary.containsKey(latest)) {
+                summary.put("undisposed", Integer.valueOf(summary.get("undisposed").intValue() + 1));
+            } else {
+                summary.put(latest, Integer.valueOf(summary.get(latest).intValue() + 1));
+            }
+        }
+        return summary;
     }
 
     public List<AuditChain> findByVulnerabilityId(Long vulnerabilityId) {

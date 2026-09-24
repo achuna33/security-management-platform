@@ -1587,7 +1587,8 @@ public class HitDefectAuditOrchestrator {
      *
      * @return 追加标记后的 toSave（无违规时原样返回）
      */
-    private String enforceChainContract(Long defectId, String fullAnswer, String toSave) {
+    private String enforceChainContract(Long defectId, String fullAnswer, String toSave,
+                                        HitDefectAuditModelSnapshot modelSnapshot) {
         if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
             return toSave;
         }
@@ -1603,6 +1604,8 @@ public class HitDefectAuditOrchestrator {
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations violations =
                     com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier
                             .verify(expected, answer);
+            // S2 PR-3：合规判定落链表（不合规 REFUTED 由映射器跳过，违规另行标记）
+            persistChainVerdicts(defectId, answer, modelSnapshot);
             if (violations.isEmpty()) {
                 log.info("链级输出契约通过 defectId={} expectedChains={} disposedChains={}",
                         defectId, expected.size(), answer.getChains().size());
@@ -1660,6 +1663,10 @@ public class HitDefectAuditOrchestrator {
                                     finalSession, defectId, modelSnapshot, reporter, defectIndex,
                                     defectTotal, baseLlmCalls, violations),
                             chainContractRepairRounds);
+            if (result.outcome == com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Outcome.CLEAN
+                    || result.outcome == com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Outcome.REPAIRED) {
+                persistChainVerdicts(defectId, result.answer, modelSnapshot);
+            }
             if (result.outcome == com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Outcome.CLEAN) {
                 recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_PASSED,
                         AiAuditLogEventType.STATUS_SUCCESS, defectId,
@@ -1720,6 +1727,45 @@ public class HitDefectAuditOrchestrator {
         return outcome.fullAnswer;
     }
 
+    /** S2 PR-3：模型判定（清洗后）落链表；逐条容错，不阻塞主流程。 */
+    private void persistChainVerdicts(Long defectId,
+                                      com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer,
+                                      HitDefectAuditModelSnapshot modelSnapshot) {
+        if (auditChainStoreService == null || answer == null) {
+            return;
+        }
+        String model = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
+        for (com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict verdict
+                : com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractVerdicts
+                .fromDispositions(answer, model)) {
+            try {
+                auditChainStoreService.attachVerdictByChainId(defectId, verdict.getChainId(), verdict);
+            } catch (Exception e) {
+                log.warn("链级判定落库失败（跳过该条）defectId={} chainId={}：{}",
+                        defectId, verdict.getChainId(), e.getMessage());
+            }
+        }
+    }
+
+    /** S2 PR-3：双发布扩展载荷——chainSummary（每链最新判定计数），无链时 null（载荷不变）。 */
+    private java.util.Map<String, Object> chainContractSummaryPayload(Long defectId) {
+        if (!chainContractEnabled || auditChainStoreService == null) {
+            return null;
+        }
+        try {
+            java.util.Map<String, Integer> summary = auditChainStoreService.verdictSummary(defectId);
+            if (summary.get("total") == null || summary.get("total").intValue() == 0) {
+                return null;
+            }
+            java.util.Map<String, Object> payload = new java.util.HashMap<String, Object>();
+            payload.put("chainSummary", summary);
+            return payload;
+        } catch (Exception e) {
+            log.warn("chainSummary 构建失败（载荷不带该字段）defectId={}：{}", defectId, e.getMessage());
+            return null;
+        }
+    }
+
     private void recordChainContractEvent(String eventType, String status, Long defectId,
                                           String detailKey1, Object detailValue1,
                                           String detailKey2, Object detailValue2) {
@@ -1750,7 +1796,7 @@ public class HitDefectAuditOrchestrator {
         if (toSave.isEmpty()) {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型返回内容为空，无法落库");
         }
-        toSave = enforceChainContract(defectId, fullAnswer, toSave);
+        toSave = enforceChainContract(defectId, fullAnswer, toSave, modelSnapshot);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
         if (guardReason != null) {
@@ -1795,7 +1841,7 @@ public class HitDefectAuditOrchestrator {
                                     vulnerabilityService.getVulnerabilityById(defectId);
                             return v != null ? v.getFindingId() : null;
                         },
-                        savedPath.getAiAuditConclusion());
+                        savedPath.getAiAuditConclusion(), chainContractSummaryPayload(defectId));
                 emitAggregateIfReady(defectId, modelSnapshot, reporter);
             } else {
                 vulnerabilityService.saveVulnerabilityAiAuditResult(defectId, toSave, conclusion, modelSnapshot);
@@ -1814,7 +1860,7 @@ public class HitDefectAuditOrchestrator {
                         .build());
                 auditCompletedDualPublisher.publishIfEnabled(defectId,
                         () -> saved != null ? saved.getFindingId() : null,
-                        savedConclusion);
+                        savedConclusion, chainContractSummaryPayload(defectId));
             }
             return AuditOneResult.ok(llmCalls);
         } catch (Exception e) {

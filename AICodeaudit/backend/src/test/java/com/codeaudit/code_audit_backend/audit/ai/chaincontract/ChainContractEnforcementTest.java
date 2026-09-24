@@ -178,4 +178,42 @@ class ChainContractEnforcementTest {
         assertEquals("答案", ChainContractMarker.appendMarker("答案",
                 new ChainSupersetVerifier.Violations()));
     }
+
+    // ------------------------------------------------------------------
+    // PR-3：判定映射（落链表前的清洗）
+    // ------------------------------------------------------------------
+
+    @Test
+    void 判定映射_合规判定保留_不合规REFUTED与未知verdict跳过() {
+        ChainContractAnswer answer = new ChainContractAnswer();
+        answer.setChainsPresent(true);
+        answer.getChains().add(disposition(hash64('a'), "CONFIRMED", false));
+        // REFUTED 带原因与证据 → 保留
+        ChainContractAnswer.ChainDisposition okRefuted = disposition(hash64('b'), "REFUTED", true);
+        answer.getChains().add(okRefuted);
+        // REFUTED 缺证据（无 evidence 构造）→ 跳过
+        ChainContractAnswer.ChainDisposition badRefuted = new ChainContractAnswer.ChainDisposition();
+        badRefuted.setChainId(hash64('c'));
+        badRefuted.setVerdict("REFUTED");
+        badRefuted.setRefuteReason("SANITIZER_ON_ALL_PATHS");
+        answer.getChains().add(badRefuted);
+        // 未知 verdict → 跳过
+        ChainContractAnswer.ChainDisposition unknown = new ChainContractAnswer.ChainDisposition();
+        unknown.setChainId(hash64('d'));
+        unknown.setVerdict("MAYBE");
+        answer.getChains().add(unknown);
+
+        java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict> verdicts =
+                ChainContractVerdicts.fromDispositions(answer, "glm-test");
+        assertEquals(2, verdicts.size());
+        assertEquals(hash64('a'), verdicts.get(0).getChainId());
+        assertEquals(com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict.Verdict.CONFIRMED,
+                verdicts.get(0).getVerdict());
+        assertEquals("glm-test", verdicts.get(0).getModel());
+        assertEquals(com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict.Verdict.REFUTED,
+                verdicts.get(1).getVerdict());
+        assertEquals(1, verdicts.get(1).getEvidenceRefs().size());
+        // 空输入安全
+        assertTrue(ChainContractVerdicts.fromDispositions(null, "m").isEmpty());
+    }
 }

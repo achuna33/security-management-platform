@@ -269,4 +269,68 @@ class AuditChainStoreServiceTest {
         assertEquals(1, stored.size());
         verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
     }
+
+    @Test
+    void attachVerdictByChainId_漏洞视角定位_未找到返回null() {
+        AuditChainEntity entity = new AuditChainEntity();
+        entity.setId(11L);
+        entity.setChainId("chain-x");
+        when(chainRepository.findByVulnerabilityIdAndChainId(99L, "chain-x"))
+                .thenReturn(Optional.of(entity));
+        when(verdictRepository.save(any(AuditChainVerdictEntity.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        ChainVerdict verdict = ChainVerdict.builder()
+                .verdict(ChainVerdict.Verdict.CONFIRMED)
+                .note("确认可达")
+                .model("test-model")
+                .build();
+        AuditChainVerdictEntity saved = service.attachVerdictByChainId(99L, "chain-x", verdict);
+        assertEquals(Long.valueOf(11L), saved.getChainEntityId());
+        assertEquals("chain-x", saved.getChainId());
+        assertEquals("CONFIRMED", saved.getVerdict());
+
+        // 链不存在：null 不抛（调用方按需标记）
+        when(chainRepository.findByVulnerabilityIdAndChainId(99L, "missing"))
+                .thenReturn(Optional.empty());
+        when(chainRepository.findByChainIdOrderByIdAsc("missing"))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
+        org.junit.jupiter.api.Assertions.assertNull(
+                service.attachVerdictByChainId(99L, "missing", verdict));
+    }
+
+    @Test
+    void verdictSummary_每链取最新判定计数() {
+        AuditChainEntity c1 = new AuditChainEntity();
+        c1.setId(11L);
+        c1.setChainId("c1");
+        AuditChainEntity c2 = new AuditChainEntity();
+        c2.setId(12L);
+        c2.setChainId("c2");
+        AuditChainEntity c3 = new AuditChainEntity();
+        c3.setId(13L);
+        c3.setChainId("c3");
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(99L))
+                .thenReturn(Arrays.asList(c1, c2, c3));
+
+        AuditChainVerdictEntity v1a = new AuditChainVerdictEntity();
+        v1a.setVerdict("INCONCLUSIVE");
+        AuditChainVerdictEntity v1b = new AuditChainVerdictEntity();
+        v1b.setVerdict("CONFIRMED"); // c1 最新
+        when(verdictRepository.findByChainEntityIdOrderByIdAsc(11L))
+                .thenReturn(Arrays.asList(v1a, v1b));
+        AuditChainVerdictEntity v2 = new AuditChainVerdictEntity();
+        v2.setVerdict("REFUTED");
+        when(verdictRepository.findByChainEntityIdOrderByIdAsc(12L))
+                .thenReturn(Collections.singletonList(v2));
+        when(verdictRepository.findByChainEntityIdOrderByIdAsc(13L))
+                .thenReturn(Collections.<AuditChainVerdictEntity>emptyList()); // c3 未处置
+
+        java.util.Map<String, Integer> summary = service.verdictSummary(99L);
+        assertEquals(Integer.valueOf(3), summary.get("total"));
+        assertEquals(Integer.valueOf(1), summary.get("CONFIRMED"));
+        assertEquals(Integer.valueOf(1), summary.get("REFUTED"));
+        assertEquals(Integer.valueOf(0), summary.get("INCONCLUSIVE"));
+        assertEquals(Integer.valueOf(1), summary.get("undisposed"));
+    }
 }

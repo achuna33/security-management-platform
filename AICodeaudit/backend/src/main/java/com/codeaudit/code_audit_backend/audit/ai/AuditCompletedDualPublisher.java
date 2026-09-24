@@ -51,6 +51,15 @@ public class AuditCompletedDualPublisher {
      * @param findingIdResolver 台账 ID 惰性解析（在旁路 try 块内执行，解析失败同样吞掉）
      */
     public void publishIfEnabled(Long defectId, Supplier<Long> findingIdResolver, String conclusion) {
+        publishIfEnabled(defectId, findingIdResolver, conclusion, null);
+    }
+
+    /**
+     * S2/TODO-070 PR-3：带扩展载荷的发布——extraPayload 的键并入契约载荷
+     * （如 chainSummary 链级判定汇总），老消费方忽略新字段，向后兼容。
+     */
+    public void publishIfEnabled(Long defectId, Supplier<Long> findingIdResolver, String conclusion,
+                                 Map<String, Object> extraPayload) {
         if (!eventBusProperties.isAuditCompletedDualPublish()) {
             return;
         }
@@ -65,6 +74,9 @@ public class AuditCompletedDualPublisher {
                 return;
             }
             Map<String, Object> payload = buildPayload(defectId, findingId, conclusion);
+            if (extraPayload != null && !extraPayload.isEmpty()) {
+                payload.putAll(extraPayload);
+            }
             eventBus.publish(AuditEvents.AUDIT_COMPLETED, payload, String.valueOf(findingId));
         } catch (Exception ex) {
             log.warn("evt.audit.completed 双写发布失败（不影响主流程）: defectId={} err={}",
