@@ -5,6 +5,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Projects = lazy(() => import('./pages/Projects'));
 const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
 const AuditTasks = lazy(() => import('./pages/AuditTasks'));
+const AgentRecords = lazy(() => import('./pages/AgentRecords'));
 const Vulnerabilities = lazy(() => import('./pages/Vulnerabilities'));
 const ComponentRisk = lazy(() => import('./pages/ComponentRisk'));
 const Repositories = lazy(() => import('./pages/Repositories'));
@@ -33,7 +34,7 @@ const Forbidden = lazy(() => import('./pages/Forbidden'));
 
 import Login from './pages/Login';
 import LicenseActivation from './pages/LicenseActivation';
-import { hasAnyMenu, hasMenu } from './utils/authz';
+import { canViewAgentRecords, hasAnyMenu, hasMenu } from './utils/authz';
 import Layout from './components/Layout';
 import PageLoader from './components/PageLoader';
 
@@ -127,6 +128,14 @@ const App: React.FC = () => {
               <Layout>
                 <AuditTasks />
               </Layout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/agent-records"
+          element={
+            <ProtectedRoute requiredMenu="agent_records">
+              {canViewAgentRecords() ? <Layout><AgentRecords /></Layout> : <Navigate to="/403" replace />}
             </ProtectedRoute>
           }
         />

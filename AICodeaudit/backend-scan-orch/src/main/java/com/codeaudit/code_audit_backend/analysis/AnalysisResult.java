@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,9 @@ public class AnalysisResult {
     private String requestedEngine;
     private String effectiveEngine;
     private String degradedReason;
+    /** AI 技能审计的机器可读覆盖摘要；用于 Web 展示未读/部分覆盖债务。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Object> auditSummary;
     private List<UnifiedFinding> findings;
     private AnalysisMetrics metrics;
     private AnalysisArtifactRefs artifacts;

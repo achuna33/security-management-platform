@@ -1,10 +1,15 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.alibaba.fastjson2.JSONArray;
+import com.codeaudit.code_audit_backend.agent.record.AgentExecutionEventRecord;
+import com.codeaudit.code_audit_backend.agent.record.AgentExecutionEventService;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.skill.AuditSkillRegistry;
 import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
@@ -16,7 +21,10 @@ import org.springframework.util.StringUtils;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
@@ -29,52 +37,196 @@ public class PiAgentAuditor {
     private final AuditSkillRegistry auditSkillRegistry;
     private final AiMemDocumentStore aiMemDocumentStore;
     private final AiAuditLogService aiAuditLogService;
+    private final AgentExecutionEventService executionEventService;
 
     public List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath,
                                     ScanProgressReporter reporter,
                                     AiMemRunContext runContext) throws IOException {
-        PiSkillCatalog catalog = PiSkillCatalog.load(auditSkillRegistry, aiMemDocumentStore);
-        PiAgentTools tools = new PiAgentTools(
-                artifactPath, catalog, properties.getMaxFileChars(), properties.getMaxFindings());
+        return run(request, artifactPath, reporter, runContext, new ArrayList<AuditLlmMessage>());
+    }
+
+    List<UnifiedFinding> run(AnalysisRequest request, Path artifactPath,
+                            ScanProgressReporter reporter, AiMemRunContext runContext,
+                            List<AuditLlmMessage> conversation) throws IOException {
+        return runOutcome(request, artifactPath, reporter, runContext, conversation).getFindings();
+    }
+
+    AiMemAgentOutcome runOutcome(AnalysisRequest request, Path artifactPath,
+                                 ScanProgressReporter reporter, AiMemRunContext runContext,
+                                 List<AuditLlmMessage> conversation) throws IOException {
         final AtomicInteger turnNo = new AtomicInteger(0);
         recordScan(request, AiAuditLogEventType.STATUS_RUNNING, null, null, 0);
         long started = System.currentTimeMillis();
+        recordEvent(request, "RUN_START", "RUNNING", null, null, null, null, null, null,
+                payload("engine", "AI_MEM"));
         try {
+            PiSkillCatalog catalog = PiSkillCatalog.load(auditSkillRegistry, aiMemDocumentStore);
+            PiAgentTools tools = new PiAgentTools(
+                    artifactPath, catalog, properties.getMaxFileChars(), properties.getMaxFindings());
             PiAgentLoop loop = new PiAgentLoop(new PiAgentLoop.TurnRunner() {
                 @Override
-                public AuditLlmResult complete(
-                        java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> messages,
-                        com.alibaba.fastjson2.JSONArray toolDefs) {
+                public AuditLlmResult complete(List<AuditLlmMessage> messages, JSONArray toolDefs) {
                     runContext.checkAbort();
                     int turn = turnNo.incrementAndGet();
+                    String model = requestedModel();
+                    recordEvent(request, "MODEL_REQUEST", "RUNNING", turn, null, null, null, model, null,
+                            payload("messageCount", messages.size(), "toolNames", toolNames(toolDefs)));
                     long turnStarted = System.currentTimeMillis();
-                    AuditLlmResult result = skillEngineInvoker.completeTurn(messages, toolDefs, null);
+                    AuditLlmResult result;
+                    try {
+                        result = skillEngineInvoker.completeTurn(messages, toolDefs, null);
+                    } catch (RuntimeException error) {
+                        recordEvent(request, "MODEL_RESPONSE", "FAILED", turn, null, null, null, model,
+                                System.currentTimeMillis() - turnStarted,
+                                payload("errorCode", error.getClass().getSimpleName(), "errorMessage", error.getMessage()));
+                        throw error;
+                    }
+                    long elapsed = System.currentTimeMillis() - turnStarted;
+                    boolean failed = result == null || result.isTimedOut() || StringUtils.hasText(result.getError());
+                    recordEvent(request, "MODEL_RESPONSE", failed ? "FAILED" : "SUCCESS", turn,
+                            null, null, null, result != null && StringUtils.hasText(result.getModel())
+                                    ? result.getModel() : model, elapsed,
+                            result == null ? payload("errorCode", "EMPTY_RESPONSE", "errorMessage", "模型未返回响应")
+                                    : payload("promptTokens", result.getPromptTokens(),
+                                            "completionTokens", result.getCompletionTokens(),
+                                            "finishReason", result.getFinishReason(), "timedOut", result.isTimedOut(),
+                                            "errorCode", result.getErrorCode(), "errorMessage", result.getError()));
                     runContext.recordUsage(result);
-                    recordTurn(request, result, turn, System.currentTimeMillis() - turnStarted);
+                    recordTurn(request, result, turn, elapsed);
                     return result;
                 }
-            }, properties.getAgentMaxTurns());
-            List<UnifiedFinding> findings = loop.run(request, catalog, tools, reporter);
+            }, properties.getAgentMaxTurns(), new PiAgentLoop.ExecutionListener() {
+                @Override
+                public void checkAbort() {
+                    runContext.checkAbort();
+                }
+
+                @Override
+                public void message(int turn, AuditLlmMessage message, AuditLlmResult result) {
+                    recordEvent(request, "MESSAGE", "SUCCESS", turn, message.getRole(),
+                            message.getToolCallId(), message.getName(), result != null ? result.getModel() : null,
+                            null, payload("content", message.getContent(), "toolCalls", message.getToolCalls(),
+                                    "reasoningContent", result != null ? result.getFullThinking() : null));
+                }
+
+                @Override
+                public void toolStarted(int turn, AuditLlmToolCall call) {
+                    recordEvent(request, "TOOL_CALL", "RUNNING", turn, null, toolCallId(call), call.getName(),
+                            null, null, payload("arguments", call.getArguments()));
+                }
+
+                @Override
+                public void toolCompleted(int turn, AuditLlmToolCall call, String output,
+                                          RuntimeException error, long durationMs) {
+                    boolean failed = error != null || (output != null && output.startsWith("error:"));
+                    recordEvent(request, "TOOL_RESULT", failed ? "FAILED" : "SUCCESS", turn, null,
+                            toolCallId(call), call.getName(), null, durationMs,
+                            payload("output", output, "errorCode", error != null ? error.getClass().getSimpleName() : null,
+                                    "errorMessage", error != null ? error.getMessage() : failed ? output : null));
+                }
+            });
+            PiAgentLoop.RunResult runResult = loop.runWithSummary(request, catalog, tools, reporter, conversation);
+            List<UnifiedFinding> findings = runResult.getFindings();
             log.info("Pi Agent 结束 submitted={} findings={}", tools.submitted(),
                     findings == null ? 0 : findings.size());
-            recordScan(request, AiAuditLogEventType.STATUS_SUCCESS, null, null,
+            boolean completed = runResult.isSubmitted() || (findings != null && !findings.isEmpty());
+            recordScan(request, completed ? AiAuditLogEventType.STATUS_SUCCESS : "incomplete",
+                    completed ? null : "AGENT_NOT_SUBMITTED", completed ? null : "Agent 未提交审计结果，进入上下文收束",
                     System.currentTimeMillis() - started);
-            if (tools.submitted()) {
-                return findings == null ? java.util.Collections.<UnifiedFinding>emptyList() : findings;
+            recordEvent(request, "RUN_END", completed ? "SUCCESS" : "INCOMPLETE", turnNo.get(), null, null, null, null,
+                    System.currentTimeMillis() - started,
+                    payload("submitted", runResult.isSubmitted(), "findingCount", findings == null ? 0 : findings.size(),
+                            "errorCode", completed ? null : "AGENT_NOT_SUBMITTED"));
+            if (runResult.isSubmitted()) {
+                return new AiMemAgentOutcome(findings == null
+                        ? java.util.Collections.<UnifiedFinding>emptyList() : findings,
+                        runResult.getAuditSummary(), true);
             }
-            return findings != null && !findings.isEmpty() ? findings : null;
+            return new AiMemAgentOutcome(findings != null && !findings.isEmpty() ? findings : null,
+                    runResult.getAuditSummary(), false);
         } catch (AiMemRunAbortedException e) {
             // run 级中止（取消/预算）不是模型故障，不记模型失败日志，由引擎落终态
             recordScan(request, AiAuditLogEventType.STATUS_FAILED, e.getCode(), e.getMessage(),
                     System.currentTimeMillis() - started);
+            recordEvent(request, "RUN_END", runContext.isCancelled() ? "CANCELLED" : "FAILED",
+                    turnNo.get(), null, null, null, null, System.currentTimeMillis() - started,
+                    payload("errorCode", e.getCode(), "errorMessage", e.getMessage()));
             throw e;
         } catch (RuntimeException e) {
             recordScan(request, AiAuditLogEventType.STATUS_FAILED,
                     e.getClass().getSimpleName(),
                     PiAgentLoop.readableModelError(e.getMessage()),
                     System.currentTimeMillis() - started);
+            recordEvent(request, "RUN_END", "FAILED", turnNo.get(), null, null, null, null,
+                    System.currentTimeMillis() - started,
+                    payload("errorCode", e.getClass().getSimpleName(), "errorMessage", e.getMessage()));
             throw e;
         }
+    }
+
+    static final class AiMemAgentOutcome {
+        private final List<UnifiedFinding> findings;
+        private final Map<String, Object> auditSummary;
+        private final boolean submitted;
+
+        private AiMemAgentOutcome(List<UnifiedFinding> findings, Map<String, Object> auditSummary,
+                                  boolean submitted) {
+            this.findings = findings;
+            this.auditSummary = auditSummary;
+            this.submitted = submitted;
+        }
+
+        List<UnifiedFinding> getFindings() {
+            return findings;
+        }
+
+        Map<String, Object> getAuditSummary() {
+            return auditSummary;
+        }
+
+        boolean isSubmitted() {
+            return submitted;
+        }
+    }
+
+    private void recordEvent(AnalysisRequest request, String eventType, String status, Integer turn,
+                             String role, String toolCallId, String toolName, String model, Long durationMs,
+                             Map<String, Object> payload) {
+        executionEventService.record(AgentExecutionEventRecord.builder()
+                .runId(request.getAnalysisRunId()).projectId(request.getProjectId()).taskId(request.getTaskId())
+                .eventType(eventType).status(status).turn(turn).role(role).toolCallId(toolCallId)
+                .toolName(toolName).model(model).durationMs(durationMs).payload(payload).build());
+    }
+
+    private String requestedModel() {
+        try {
+            return skillEngineInvoker.resolveEffectiveModelName(null, null, null);
+        } catch (RuntimeException e) {
+            // Resolving display metadata must not prevent the actual invocation and its error record.
+            return null;
+        }
+    }
+
+    private static List<String> toolNames(JSONArray toolDefs) {
+        List<String> names = new ArrayList<String>();
+        for (int i = 0; i < toolDefs.size(); i++) {
+            names.add(toolDefs.getJSONObject(i).getJSONObject("function").getString("name"));
+        }
+        return names;
+    }
+
+    private static String toolCallId(AuditLlmToolCall call) {
+        return StringUtils.hasText(call.getId()) ? call.getId() : call.getName();
+    }
+
+    private static Map<String, Object> payload(Object... fields) {
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        for (int i = 0; i < fields.length; i += 2) {
+            if (fields[i + 1] != null) {
+                result.put((String) fields[i], fields[i + 1]);
+            }
+        }
+        return result;
     }
 
     private void recordTurn(AnalysisRequest request, AuditLlmResult result, int turn, long elapsedMs) {

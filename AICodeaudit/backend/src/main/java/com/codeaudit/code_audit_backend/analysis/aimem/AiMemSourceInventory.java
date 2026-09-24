@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -9,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -19,6 +22,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * 从制品中抽取给 LLM 的源码/配置摘录。WAR/JAR 按审计价值排序，避免 zip 顺序把
@@ -29,12 +33,48 @@ final class AiMemSourceInventory {
     private static final Set<String> EXTENSIONS = Collections.unmodifiableSet(new LinkedHashSet<String>(Arrays.asList(
             ".java", ".kt", ".groovy", ".xml", ".yml", ".yaml", ".properties",
             ".go", ".php", ".cs", ".js", ".ts", ".jsx", ".tsx", ".py",
-            ".jsp", ".jspx", ".html", ".gradle", ".kts", ".conf", ".json", ".class")));
+            ".rb", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp", ".swift", ".m", ".mm",
+            ".scala", ".kt", ".dart", ".lua", ".pl", ".r", ".sh", ".bash", ".zsh",
+            ".sql", ".proto", ".graphql", ".toml", ".ini", ".env", ".jsp", ".jspx",
+            ".html", ".gradle", ".kts", ".conf", ".json", ".class", ".ftl", ".vm",
+            ".mustache", ".hbs", ".ejs", ".vue", ".svelte", ".bat", ".ps1")));
+    private static final int MAX_ARCHIVE_DEPTH = 3;
+    private static final int MAX_ARCHIVE_ENTRIES = 50000;
 
     private AiMemSourceInventory() {
     }
 
     static List<SourceSnippet> read(Path artifactPath, int maxFiles, int maxFileChars) throws IOException {
+        List<List<SourceSnippet>> shards = readShards(artifactPath, maxFiles, maxFileChars, 1);
+        if (shards.isEmpty()) {
+            return new ArrayList<SourceSnippet>();
+        }
+        return shards.get(0);
+    }
+
+    /**
+     * Build deterministic, bounded source shards for providers that cannot
+     * execute the Pi tool loop.  The old one-shot reader returned only the top
+     * {@code maxFiles} candidates, which silently discarded lower-ranked files
+     * (often sibling controllers or configuration).  Shards retain the same
+     * score ordering while making the omission an explicit, resumable budget.
+     */
+    static List<List<SourceSnippet>> readShards(Path artifactPath, int maxFiles,
+                                                  int maxFileChars, int maxShards) throws IOException {
+        return readShardPage(artifactPath, maxFiles, maxFileChars, maxShards, 0).getShards();
+    }
+
+    /**
+     * Read one deterministic page of source shards.
+     *
+     * <p>The no-tools compatibility path is deliberately bounded per model
+     * invocation, but the inventory itself must not be bounded to that first
+     * page.  This method returns the total candidate count, a stable content
+     * fingerprint and the next candidate offset so callers can persist a
+     * cursor and continue with the files that did not fit in the first page.</n+     */
+    static SourceShardPage readShardPage(Path artifactPath, int maxFiles,
+                                         int maxFileChars, int maxShards,
+                                         int startOffset) throws IOException {
         if (artifactPath == null || !Files.exists(artifactPath)) {
             throw new IllegalArgumentException("AI 技能引擎制品不存在");
         }
@@ -52,29 +92,123 @@ final class AiMemSourceInventory {
                 return byScore != 0 ? byScore : left.path.compareTo(right.path);
             }
         });
-        int limit = Math.max(1, maxFiles);
-        List<SourceSnippet> sources = new ArrayList<SourceSnippet>();
-        for (int i = 0; i < candidates.size() && sources.size() < limit; i++) {
-            Candidate candidate = candidates.get(i);
-            add(sources, candidate.path, candidate.bytes, maxFileChars, candidate.classFile);
+        int shardSize = Math.max(1, maxFiles);
+        int shardLimit = Math.max(1, maxShards);
+        int safeStart = Math.max(0, Math.min(startOffset, candidates.size()));
+        long requestedEnd = (long) safeStart + (long) shardSize * (long) shardLimit;
+        int end = (int) Math.min((long) candidates.size(), requestedEnd);
+        List<List<SourceSnippet>> shards = new ArrayList<List<SourceSnippet>>();
+        for (int start = safeStart; start < end; start += shardSize) {
+            List<SourceSnippet> shard = new ArrayList<SourceSnippet>();
+            int shardEnd = Math.min(end, start + shardSize);
+            for (int i = start; i < shardEnd; i++) {
+                Candidate candidate = candidates.get(i);
+                add(shard, candidate.path, candidate.bytes, maxFileChars,
+                        candidate.classFile, candidate.truncated);
+            }
+            if (!shard.isEmpty()) {
+                shards.add(shard);
+            }
         }
-        return sources;
+        return new SourceShardPage(shards, safeStart, end, candidates.size(),
+                end < candidates.size(), inventoryFingerprint(candidates));
+    }
+
+    private static String inventoryFingerprint(List<Candidate> candidates) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            if (candidates != null) {
+                for (Candidate candidate : candidates) {
+                    if (candidate == null) {
+                        continue;
+                    }
+                    updateDigest(digest, candidate.path);
+                    updateDigest(digest, Integer.toString(candidate.score));
+                    updateDigest(digest, candidate.truncated ? "1" : "0");
+                    digest.update(candidate.bytes == null ? new byte[0] : candidate.bytes);
+                    digest.update((byte) 0);
+                }
+            }
+            byte[] bytes = digest.digest();
+            StringBuilder result = new StringBuilder(bytes.length * 2);
+            for (byte value : bytes) {
+                result.append(Character.forDigit((value >>> 4) & 0x0f, 16));
+                result.append(Character.forDigit(value & 0x0f, 16));
+            }
+            return result.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            // SHA-256 is mandatory on the supported JDKs.  Returning a stable
+            // fallback keeps cursor validation fail-safe on an unusual runtime.
+            return Integer.toHexString(candidates == null ? 0 : candidates.hashCode());
+        }
+    }
+
+    private static void updateDigest(MessageDigest digest, String value) {
+        digest.update((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) 0);
     }
 
     private static void readZip(Path artifactPath, long maxBytes, List<Candidate> candidates) throws IOException {
         try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
             java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+            int[] visited = new int[]{0};
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                if (entry.isDirectory() || !matches(entry.getName()) || isLowValue(entry.getName())) {
+                if (entry.isDirectory()) {
                     continue;
                 }
-                if (entry.getSize() > maxBytes && !entry.getName().toLowerCase(Locale.ROOT).endsWith(".class")) {
+                if (++visited[0] > MAX_ARCHIVE_ENTRIES) {
+                    continue;
+                }
+                String name = entry.getName().replace('\\', '/');
+                boolean archive = isArchiveName(name);
+                if (!archive && (!matches(name) || isLowValue(name))) {
                     continue;
                 }
                 try (InputStream input = zip.getInputStream(entry)) {
-                    byte[] bytes = readLimited(input, maxBytes);
-                    candidates.add(new Candidate(entry.getName(), bytes, score(entry.getName())));
+                    LimitedBytes limited = readLimitedWithFlag(input, maxBytes);
+                    byte[] bytes = limited.bytes;
+                    // ZipFile normally exposes the central-directory size, but
+                    // keep the stream observation as the source of truth too.
+                    // A malformed/data-descriptor entry may report -1 even
+                    // after it has crossed the read budget.
+                    boolean truncated = limited.truncated
+                            || (entry.getSize() >= 0 && entry.getSize() > maxBytes);
+                    if (matches(name) && !isLowValue(name)) {
+                        candidates.add(new Candidate(name, bytes, score(name), truncated));
+                    }
+                    if (archive) {
+                        readNestedZip(bytes, name, maxBytes, candidates, 1, visited);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void readNestedZip(byte[] archive, String archivePath, long maxBytes,
+                                      List<Candidate> candidates, int depth, int[] visited) throws IOException {
+        if (archive == null || depth > MAX_ARCHIVE_DEPTH) {
+            return;
+        }
+        try (ZipInputStream input = new ZipInputStream(new ByteArrayInputStream(archive))) {
+            ZipEntry entry;
+            while ((entry = input.getNextEntry()) != null) {
+                if (entry.isDirectory() || ++visited[0] > MAX_ARCHIVE_ENTRIES) {
+                    if (visited[0] > MAX_ARCHIVE_ENTRIES) {
+                        return;
+                    }
+                    continue;
+                }
+                LimitedBytes limited = readLimitedWithFlag(input, maxBytes);
+                byte[] bytes = limited.bytes;
+                String name = archivePath + "!/" + entry.getName().replace('\\', '/');
+                boolean truncated = limited.truncated
+                        || (entry.getSize() >= 0 && entry.getSize() > maxBytes);
+                if (matches(name) && !isLowValue(name)) {
+                    candidates.add(new Candidate(name, bytes, score(name), truncated));
+                }
+                if (isArchiveName(name)) {
+                    readNestedZip(bytes, name, maxBytes, candidates, depth + 1, visited);
                 }
             }
         }
@@ -89,8 +223,7 @@ final class AiMemSourceInventory {
             for (Path child : stream) {
                 visited[0]++;
                 String name = child.getFileName().toString();
-                if (name.startsWith(".") || "node_modules".equals(name) || "target".equals(name)
-                        || "dist".equals(name) || "vendor".equals(name)) {
+                if (".git".equals(name) || ".svn".equals(name) || ".hg".equals(name)) {
                     continue;
                 }
                 if (Files.isDirectory(child)) {
@@ -98,27 +231,41 @@ final class AiMemSourceInventory {
                     continue;
                 }
                 String relative = root.relativize(child).toString().replace('\\', '/');
-                if (!matches(relative) || isLowValue(relative)) {
+                boolean archive = isArchiveName(relative);
+                if (!archive && (!matches(relative) || isLowValue(relative))) {
                     continue;
                 }
-                if (Files.size(child) > maxBytes && !relative.toLowerCase(Locale.ROOT).endsWith(".class")) {
-                    continue;
+                long size = Files.size(child);
+                byte[] bytes;
+                boolean truncated;
+                try (InputStream input = Files.newInputStream(child)) {
+                    LimitedBytes limited = readLimitedWithFlag(input, maxBytes);
+                    bytes = limited.bytes;
+                    truncated = limited.truncated;
                 }
-                candidates.add(new Candidate(relative, Files.readAllBytes(child), score(relative)));
+                truncated = truncated || size > maxBytes;
+                if (matches(relative) && !isLowValue(relative)) {
+                    candidates.add(new Candidate(relative, bytes, score(relative), truncated));
+                }
+                if (archive) {
+                    readNestedZip(bytes, relative, maxBytes, candidates, 1, visited);
+                }
             }
         }
     }
 
     private static void add(List<SourceSnippet> sources, String path, byte[] bytes, int maxFileChars,
-                            boolean classFile) {
+                            boolean classFile, boolean truncated) {
         String text = classFile ? classPreview(path, bytes) : new String(bytes, StandardCharsets.UTF_8);
         if (text == null || text.trim().isEmpty()) {
             return;
         }
         if (text.length() > maxFileChars) {
             text = text.substring(0, maxFileChars) + "\n/* truncated */";
+        } else if (truncated) {
+            text = text + "\n/* source entry truncated by inventory limit */";
         }
-        sources.add(new SourceSnippet(path.replace('\\', '/'), text));
+        sources.add(new SourceSnippet(path.replace('\\', '/'), text, truncated));
     }
 
     private static boolean matches(String path) {
@@ -132,13 +279,23 @@ final class AiMemSourceInventory {
             }
         }
         String name = lower.substring(lower.lastIndexOf('/') + 1);
-        return "pom.xml".equals(name) || "web.xml".equals(name) || "application.yml".equals(name);
+        return "pom.xml".equals(name) || "web.xml".equals(name) || "application.yml".equals(name)
+                || "application.yaml".equals(name) || "application.properties".equals(name)
+                || "dockerfile".equals(name) || "makefile".equals(name) || "jenkinsfile".equals(name)
+                || name.startsWith(".env");
     }
 
     static boolean isLowValue(String path) {
-        String lower = path.toLowerCase(Locale.ROOT);
-        if (lower.contains("/web-inf/lib/") || lower.contains("/node_modules/") || lower.contains("/vendor/")) {
-            return true;
+        String lower = path == null ? "" : path.toLowerCase(Locale.ROOT).replace('\\', '/');
+        // These markers identify bundled browser libraries, but the same words
+        // are perfectly valid names for first-party controllers/configuration
+        // (for example CryptoJsController.java or panzoom-auth.php).  Restrict
+        // the heuristic to JavaScript assets so source files are never silently
+        // omitted from the bounded compatibility audit.
+        boolean javascriptAsset = lower.endsWith(".js") || lower.endsWith(".mjs")
+                || lower.endsWith(".cjs");
+        if (!javascriptAsset) {
+            return false;
         }
         if (lower.contains("jquery") || lower.contains(".min.js") || lower.endsWith("-min.js")) {
             return true;
@@ -151,6 +308,12 @@ final class AiMemSourceInventory {
             return true;
         }
         return false;
+    }
+
+    private static boolean isArchiveName(String path) {
+        String lower = path == null ? "" : path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".jar") || lower.endsWith(".war") || lower.endsWith(".ear")
+                || lower.endsWith(".zip");
     }
 
     static int score(String path) {
@@ -200,11 +363,25 @@ final class AiMemSourceInventory {
     }
 
     static byte[] readLimited(InputStream input, long maxBytes) throws IOException {
+        return readLimitedWithFlag(input, maxBytes).bytes;
+    }
+
+    /**
+     * Read a bounded stream and retain whether the stream actually crossed the
+     * limit.  Archive entries read through ZipInputStream commonly use a data
+     * descriptor, so {@link ZipEntry#getSize()} can be unknown (-1); relying on
+     * metadata alone silently turns a truncated source into a complete shard.
+     */
+    private static LimitedBytes readLimitedWithFlag(InputStream input, long maxBytes) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         long total = 0;
+        boolean truncated = false;
         int read;
         while ((read = input.read(buffer)) >= 0) {
+            if (read == 0) {
+                continue;
+            }
             total += read;
             if (total > maxBytes) {
                 if (read > 0) {
@@ -213,11 +390,22 @@ final class AiMemSourceInventory {
                         out.write(buffer, 0, remain);
                     }
                 }
+                truncated = true;
                 break;
             }
             out.write(buffer, 0, read);
         }
-        return out.toByteArray();
+        return new LimitedBytes(out.toByteArray(), truncated);
+    }
+
+    private static final class LimitedBytes {
+        private final byte[] bytes;
+        private final boolean truncated;
+
+        private LimitedBytes(byte[] bytes, boolean truncated) {
+            this.bytes = bytes;
+            this.truncated = truncated;
+        }
     }
 
     static String classPreview(String path, byte[] bytes) {
@@ -363,22 +551,72 @@ final class AiMemSourceInventory {
         private final byte[] bytes;
         private final int score;
         private final boolean classFile;
+        private final boolean truncated;
 
-        private Candidate(String path, byte[] bytes, int score) {
+        private Candidate(String path, byte[] bytes, int score, boolean truncated) {
             this.path = path;
             this.bytes = bytes;
             this.score = score;
             this.classFile = path.toLowerCase(Locale.ROOT).endsWith(".class");
+            this.truncated = truncated;
+        }
+    }
+
+    /** Immutable page metadata used by the resumable no-tools auditor. */
+    static final class SourceShardPage {
+        private final List<List<SourceSnippet>> shards;
+        private final int startOffset;
+        private final int nextOffset;
+        private final int totalCandidates;
+        private final boolean hasMore;
+        private final String inventoryFingerprint;
+
+        private SourceShardPage(List<List<SourceSnippet>> shards, int startOffset,
+                                int nextOffset, int totalCandidates, boolean hasMore,
+                                String inventoryFingerprint) {
+            this.shards = shards == null
+                    ? new ArrayList<List<SourceSnippet>>() : shards;
+            this.startOffset = Math.max(0, startOffset);
+            this.nextOffset = Math.max(this.startOffset, nextOffset);
+            this.totalCandidates = Math.max(0, totalCandidates);
+            this.hasMore = hasMore;
+            this.inventoryFingerprint = inventoryFingerprint == null ? "" : inventoryFingerprint;
+        }
+
+        List<List<SourceSnippet>> getShards() {
+            return shards;
+        }
+
+        int getStartOffset() {
+            return startOffset;
+        }
+
+        int getNextOffset() {
+            return nextOffset;
+        }
+
+        int getTotalCandidates() {
+            return totalCandidates;
+        }
+
+        boolean hasMore() {
+            return hasMore;
+        }
+
+        String getInventoryFingerprint() {
+            return inventoryFingerprint;
         }
     }
 
     static final class SourceSnippet {
         private final String path;
         private final String content;
+        private final boolean truncated;
 
-        SourceSnippet(String path, String content) {
+        SourceSnippet(String path, String content, boolean truncated) {
             this.path = path;
             this.content = content;
+            this.truncated = truncated;
         }
 
         String getPath() {
@@ -387,6 +625,10 @@ final class AiMemSourceInventory {
 
         String getContent() {
             return content;
+        }
+
+        boolean isTruncated() {
+            return truncated;
         }
     }
 }

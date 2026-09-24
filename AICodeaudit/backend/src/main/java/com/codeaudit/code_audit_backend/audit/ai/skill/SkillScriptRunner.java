@@ -96,10 +96,31 @@ public class SkillScriptRunner {
             outcome.setMessage("技能脚本执行已被全局关闭（ai.skill.script-execution-enabled）");
             return outcome;
         }
-        Path rootDir = SkillPackagePaths.resolveRoot(packageDirConfig).resolve(manifest.getId());
+        final Path rootDir;
+        try {
+            rootDir = SkillPackagePaths.skillDirIn(
+                    SkillPackagePaths.resolveRoot(packageDirConfig), manifest.getId());
+        } catch (IllegalArgumentException invalidId) {
+            outcome.setMessage("技能 ID 非法");
+            return outcome;
+        }
         Path entryPath = rootDir.resolve(script.getEntry()).normalize();
-        if (!entryPath.startsWith(rootDir) || !Files.isRegularFile(entryPath)) {
+        if (!entryPath.startsWith(rootDir)
+                || Files.isSymbolicLink(rootDir)
+                || Files.isSymbolicLink(entryPath)
+                || !Files.isRegularFile(entryPath)) {
             outcome.setMessage("脚本入口不存在或越界: " + script.getEntry());
+            return outcome;
+        }
+        try {
+            Path realRoot = rootDir.toRealPath();
+            Path realEntry = entryPath.toRealPath();
+            if (!realEntry.startsWith(realRoot)) {
+                outcome.setMessage("脚本入口不存在或越界: " + script.getEntry());
+                return outcome;
+            }
+        } catch (IOException e) {
+            outcome.setMessage("脚本入口不可读取: " + script.getEntry());
             return outcome;
         }
         int timeout = script.getTimeoutSeconds() > 0 ? script.getTimeoutSeconds() : defaultTimeoutSeconds;

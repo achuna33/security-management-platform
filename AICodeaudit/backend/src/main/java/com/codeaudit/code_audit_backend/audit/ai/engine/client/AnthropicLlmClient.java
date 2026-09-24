@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmRequest;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
 import com.codeaudit.code_audit_backend.audit.ai.engine.LlmProtocol;
 import com.codeaudit.code_audit_backend.audit.ai.engine.codec.AnthropicSseCodec;
 import com.codeaudit.code_audit_backend.audit.ai.engine.codec.LlmSseCodec;
@@ -33,14 +34,7 @@ public class AnthropicLlmClient extends AbstractSseLlmClient {
 
     @Override
     protected String endpointUrl(AuditLlmRequest request) {
-        String base = OpenAiCompatibleLlmClient.trimTrailingSlash(request.getEndpoint());
-        if (base.endsWith("/v1/messages") || base.endsWith("/messages")) {
-            return base;
-        }
-        if (base.endsWith("/v1")) {
-            return base + "/messages";
-        }
-        return base + "/v1/messages";
+        return LlmEndpointResolver.resolve(protocol(), request.getEndpoint());
     }
 
     @Override
@@ -54,24 +48,129 @@ public class AnthropicLlmClient extends AbstractSseLlmClient {
         }
         List<String> systemParts = new ArrayList<>();
         JSONArray messages = new JSONArray();
-        for (AuditLlmMessage message : request.getMessages()) {
+        for (int index = 0; index < request.getMessages().size(); index++) {
+            AuditLlmMessage message = request.getMessages().get(index);
             if (AuditLlmMessage.ROLE_SYSTEM.equals(message.getRole())) {
                 if (message.getContent() != null && !message.getContent().isEmpty()) {
                     systemParts.add(message.getContent());
                 }
                 continue;
             }
+            // Anthropic represents tool results as user content blocks. Group
+            // adjacent results into one message (the API rejects a bare
+            // OpenAI-style role=tool message) while preserving ordinary
+            // user/assistant messages verbatim.
+            if (AuditLlmMessage.ROLE_TOOL.equals(message.getRole())) {
+                JSONObject item = new JSONObject();
+                item.put("role", "user");
+                JSONArray content = new JSONArray();
+                while (index < request.getMessages().size()) {
+                    AuditLlmMessage toolMessage = request.getMessages().get(index);
+                    if (!AuditLlmMessage.ROLE_TOOL.equals(toolMessage.getRole())) {
+                        index--;
+                        break;
+                    }
+                    JSONObject result = new JSONObject();
+                    result.put("type", "tool_result");
+                    result.put("tool_use_id", toolMessage.getToolCallId());
+                    result.put("content", toolMessage.getContent() == null ? "" : toolMessage.getContent());
+                    content.add(result);
+                    index++;
+                }
+                item.put("content", content);
+                messages.add(item);
+                continue;
+            }
             JSONObject item = new JSONObject();
-            item.put("role", message.getRole());
-            item.put("content", message.getContent());
+            item.put("role", AuditLlmMessage.ROLE_ASSISTANT.equals(message.getRole())
+                    ? "assistant" : "user");
+            if (message.hasToolCalls()) {
+                JSONArray content = new JSONArray();
+                if (message.getContent() != null && !message.getContent().trim().isEmpty()) {
+                    JSONObject text = new JSONObject();
+                    text.put("type", "text");
+                    text.put("text", message.getContent());
+                    content.add(text);
+                }
+                for (AuditLlmToolCall call : message.getToolCalls()) {
+                    if (call == null || call.getName() == null || call.getName().trim().isEmpty()) {
+                        continue;
+                    }
+                    JSONObject use = new JSONObject();
+                    use.put("type", "tool_use");
+                    use.put("id", call.getId());
+                    use.put("name", call.getName());
+                    use.put("input", parseJsonObject(call.getArguments()));
+                    content.add(use);
+                }
+                item.put("content", content);
+            } else {
+                item.put("content", message.getContent() == null ? "" : message.getContent());
+            }
             messages.add(item);
         }
         if (!systemParts.isEmpty()) {
             body.put("system", String.join("\n\n", systemParts));
         }
         body.put("messages", messages);
+        JSONArray tools = anthropicTools(request.getTools());
+        if (!tools.isEmpty()) {
+            body.put("tools", tools);
+        }
         body.put("stream", true);
         return toJsonString(body);
+    }
+
+    private static JSONObject parseJsonObject(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return new JSONObject();
+        }
+        try {
+            JSONObject parsed = JSONObject.parseObject(raw);
+            return parsed == null ? new JSONObject() : parsed;
+        } catch (Exception ignored) {
+            // Keep the conversation valid even when a provider returned a
+            // partial tool argument; the next model turn will receive the
+            // tool result/error and can retry with corrected JSON.
+            return new JSONObject();
+        }
+    }
+
+    /**
+     * Anthropic calls the OpenAI function schema's {@code parameters}
+     * {@code input_schema}.  PiAgentTools deliberately exposes the common
+     * OpenAI shape, so translate it at the protocol boundary instead of
+     * disabling the agent for Anthropic models.
+     */
+    private static JSONArray anthropicTools(JSONArray openAiTools) {
+        JSONArray result = new JSONArray();
+        if (openAiTools == null) {
+            return result;
+        }
+        for (int i = 0; i < openAiTools.size(); i++) {
+            JSONObject declaration = openAiTools.getJSONObject(i);
+            if (declaration == null) {
+                continue;
+            }
+            JSONObject function = declaration.getJSONObject("function");
+            if (function == null) {
+                continue;
+            }
+            String name = function.getString("name");
+            if (name == null || name.trim().isEmpty()) {
+                continue;
+            }
+            JSONObject tool = new JSONObject();
+            tool.put("name", name);
+            String description = function.getString("description");
+            if (description != null && !description.trim().isEmpty()) {
+                tool.put("description", description);
+            }
+            JSONObject schema = function.getJSONObject("parameters");
+            tool.put("input_schema", schema == null ? new JSONObject() : schema);
+            result.add(tool);
+        }
+        return result;
     }
 
     @Override

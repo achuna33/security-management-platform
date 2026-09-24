@@ -38,7 +38,7 @@ public class AiMemDocumentStore {
     private static final long MAX_ZIP_BYTES = 8L * 1024 * 1024;
 
     private static final Spec[] SPECS = new Spec[]{
-            spec("security-audit", "安全审计 Skill", "SKILL",
+            spec("security-audit", "安全审计 Skill（含 Web finding 输出契约）", "SKILL",
                     "/skills/security-audit/SKILL.md",
                     "ai-audit-engine/skills/security-audit/SKILL.md",
                     "skills/security-audit/SKILL.md",
@@ -68,6 +68,11 @@ public class AiMemDocumentStore {
                     "ai-audit-engine/engine-notes.md",
                     "engine-notes.md",
                     "平台 headless 约定"),
+            spec("coverage-completeness", "覆盖完整性协议", "REFERENCE",
+                    "/skills/audit-playbook/references/coverage-completeness.md",
+                    "ai-audit-engine/coverage-completeness.md",
+                    "coverage-completeness.md",
+                    "文件、入口、分支和 Sink 的完整覆盖协议"),
             spec("language-profiles-ref", "语言画像正文", "REFERENCE",
                     "/skills/language-profiles/references/language-profiles.md",
                     "ai-audit-engine/language-profiles.md",

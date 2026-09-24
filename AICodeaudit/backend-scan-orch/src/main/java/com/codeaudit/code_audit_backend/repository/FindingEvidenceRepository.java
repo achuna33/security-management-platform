@@ -2,7 +2,11 @@ package com.codeaudit.code_audit_backend.repository;
 
 import com.codeaudit.code_audit_backend.model.FindingEvidence;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.List;
@@ -13,7 +17,16 @@ public interface FindingEvidenceRepository extends JpaRepository<FindingEvidence
 
     List<FindingEvidence> findByAnalysisRunIdOrderByIdAsc(String analysisRunId);
 
+    List<FindingEvidence> findByProjectIdAndAnalysisRunIdOrderByIdAsc(Long projectId, String analysisRunId);
+
+    List<FindingEvidence> findByProjectIdAndAnalysisRunIdAndProofStatusOrderByIdAsc(
+            Long projectId, String analysisRunId, String proofStatus);
+
     List<FindingEvidence> findByVulnerabilityIdOrderByIdAsc(Long vulnerabilityId);
+
+    List<FindingEvidence> findByProjectIdAndVulnerabilityIdOrderByIdAsc(Long projectId, Long vulnerabilityId);
+
+    Optional<FindingEvidence> findByProjectIdAndId(Long projectId, Long id);
 
     Optional<FindingEvidence> findFirstByVulnerabilityIdOrderByIdDesc(Long vulnerabilityId);
 
@@ -34,4 +47,10 @@ public interface FindingEvidenceRepository extends JpaRepository<FindingEvidence
 
     /** 列表页批量取证据：按 id 倒序，调用方按 vulnerabilityId 取首条即最新。 */
     List<FindingEvidence> findByVulnerabilityIdInOrderByIdDesc(Collection<Long> vulnerabilityIds);
+
+    /** 证据包含请求包/调用链等敏感内容，项目删除时必须一并删除。 */
+    @Modifying
+    @Transactional
+    @Query("delete from FindingEvidence e where e.projectId = :projectId")
+    int deleteByProjectId(@Param("projectId") Long projectId);
 }

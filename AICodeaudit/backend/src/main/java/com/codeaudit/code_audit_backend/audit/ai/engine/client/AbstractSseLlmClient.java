@@ -16,6 +16,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -55,11 +56,12 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
     @Override
     public AuditLlmResult sendBlocking(AuditLlmRequest request, AuditLlmStreamCallback callback) {
         AuditLlmResult result = new AuditLlmResult();
-        result.setModel(request.getModel());
         if (request == null || request.getMessages() == null || request.getMessages().isEmpty()) {
             result.setError("请求消息为空");
+            result.setErrorCode(ErrorCode.LLM_ENGINE_ERROR.getCode());
             return result;
         }
+        result.setModel(request.getModel());
         int timeoutSeconds = Math.max(1, request.getTimeoutSeconds());
         StringBuilder answer = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
@@ -68,8 +70,16 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
         LlmSseCodec sseCodec = codec();
 
         StreamHandleImpl handle = new StreamHandleImpl(cancelled);
-        final String url = endpointUrl(request);
-        final String body = requestBody(request);
+        final String url;
+        final String body;
+        try {
+            url = endpointUrl(request);
+            body = requestBody(request);
+        } catch (IllegalArgumentException ex) {
+            result.setError(ex.getMessage());
+            result.setErrorCode(ErrorCode.LLM_ENGINE_ERROR.getCode());
+            return result;
+        }
         final AuditLlmStreamCallback collecting = wrapCollecting(callback, answer, thinking);
 
         STREAM_EXECUTOR.submit(() -> {
@@ -77,6 +87,7 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
             try {
                 connection = (HttpURLConnection) new java.net.URL(url).openConnection();
                 connection.setRequestMethod("POST");
+                connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 connection.setReadTimeout(READ_TIMEOUT_MS);
                 connection.setDoOutput(true);
@@ -92,6 +103,9 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 if (status < 200 || status >= 300) {
                     String errorBody = readStream(connection.getErrorStream());
                     String extracted = sseCodec.extractError(errorBody);
+                    if (extracted == null || extracted.trim().isEmpty()) {
+                        extracted = "模型接口返回 HTTP " + status;
+                    }
                     String human = LlmErrorClassifier.humanize(extracted);
                     result.setError(human != null && !human.trim().isEmpty() ? human : extracted);
                     if (LlmErrorClassifier.isQuotaExhausted(extracted)
@@ -106,37 +120,18 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
                 }
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                    String pendingEvent = null;
-                    StringBuilder dataBuffer = new StringBuilder();
-                    String line;
-                    while (!cancelled.get() && (line = reader.readLine()) != null) {
-                        if (line.isEmpty()) {
-                            if (dataBuffer.length() > 0) {
-                                dispatch(sseCodec, pendingEvent, dataBuffer.toString(), collecting);
-                            }
-                            pendingEvent = null;
-                            dataBuffer.setLength(0);
-                            if (sseCodec.isDone()) {
-                                break;
-                            }
-                            continue;
-                        }
-                        if (line.startsWith("event:")) {
-                            pendingEvent = line.substring("event:".length()).trim();
-                        } else if (line.startsWith("data:")) {
-                            String chunk = line.substring("data:".length());
-                            if (chunk.startsWith(" ")) {
-                                chunk = chunk.substring(1);
-                            }
-                            if (dataBuffer.length() > 0) {
-                                dataBuffer.append('\n');
-                            }
-                            dataBuffer.append(chunk);
-                        }
-                        // 注释行（:keepalive）与其它字段忽略
-                    }
+                    readResponse(reader, connection.getContentType(), sseCodec, collecting, cancelled);
                 }
                 result.setFinishReason(sseCodec.finishReason());
+                if (sseCodec.error() != null) {
+                    result.setError(LlmErrorClassifier.humanize(sseCodec.error()));
+                    result.setErrorCode(LlmErrorClassifier.isQuotaExhausted(sseCodec.error())
+                            ? ErrorCode.LLM_QUOTA_EXHAUSTED.getCode() : ErrorCode.LLM_ENGINE_ERROR.getCode());
+                } else if (!cancelled.get() && answer.toString().trim().isEmpty()
+                        && sseCodec.snapshotToolCalls().isEmpty()) {
+                    result.setError("模型接口未返回可用内容，请检查协议、接口地址或模型名称");
+                    result.setErrorCode(ErrorCode.LLM_STREAM_ERROR.getCode());
+                }
             } catch (IOException e) {
                 if (!cancelled.get()) {
                     String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
@@ -193,6 +188,62 @@ public abstract class AbstractSseLlmClient implements AuditLlmClient {
             }
         }
         return result;
+    }
+
+    private void readResponse(BufferedReader reader, String contentType, LlmSseCodec codec,
+                              AuditLlmStreamCallback callback, AtomicBoolean cancelled) throws IOException {
+        String line = reader.readLine();
+        if (line != null && line.startsWith("\uFEFF")) {
+            line = line.substring(1);
+        }
+        while (line != null && line.trim().isEmpty() && !cancelled.get()) {
+            line = reader.readLine();
+        }
+        if (line == null || cancelled.get()) {
+            return;
+        }
+        // Some compatible relays ignore stream=true or omit their JSON content type.
+        if (line.trim().startsWith("{")
+                || (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"))) {
+            StringBuilder json = new StringBuilder(line);
+            while (!cancelled.get() && (line = reader.readLine()) != null) {
+                json.append('\n').append(line);
+            }
+            if (!cancelled.get()) {
+                dispatch(codec, null, json.toString(), callback);
+            }
+            return;
+        }
+        String pendingEvent = null;
+        StringBuilder dataBuffer = new StringBuilder();
+        do {
+            if (line.isEmpty()) {
+                if (dataBuffer.length() > 0) {
+                    dispatch(codec, pendingEvent, dataBuffer.toString(), callback);
+                }
+                pendingEvent = null;
+                dataBuffer.setLength(0);
+                if (codec.isDone()) {
+                    return;
+                }
+            } else if (line.startsWith("event:")) {
+                pendingEvent = line.substring("event:".length()).trim();
+            } else if (line.startsWith("data:")) {
+                String chunk = line.substring("data:".length());
+                if (chunk.startsWith(" ")) {
+                    chunk = chunk.substring(1);
+                }
+                if (dataBuffer.length() > 0) {
+                    dataBuffer.append('\n');
+                }
+                dataBuffer.append(chunk);
+            }
+            // Ignore SSE comments and optional id/retry fields.
+        } while (!cancelled.get() && (line = reader.readLine()) != null);
+        // Relays sometimes close immediately after the last data line without an empty separator.
+        if (!cancelled.get() && dataBuffer.length() > 0 && !codec.isDone()) {
+            dispatch(codec, pendingEvent, dataBuffer.toString(), callback);
+        }
     }
 
     /** 包装回调：增量先累积到本地缓冲（线程安全），再转发给上层。 */

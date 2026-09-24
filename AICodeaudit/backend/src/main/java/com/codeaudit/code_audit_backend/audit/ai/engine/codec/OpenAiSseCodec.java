@@ -32,9 +32,8 @@ public class OpenAiSseCodec extends LlmSseCodec {
         if (json == null) {
             return none();
         }
-        JSONObject error = json.getJSONObject("error");
-        if (error != null) {
-            return none();
+        if (json.get("error") != null) {
+            return failed(extractError(data));
         }
         JSONObject usage = json.getJSONObject("usage");
         if (usage != null) {
@@ -98,7 +97,7 @@ public class OpenAiSseCodec extends LlmSseCodec {
             String args = function.getString("arguments");
             if (args != null && !args.isEmpty()) {
                 String current = call.getArguments() == null ? "" : call.getArguments();
-                call.setArguments(current + args);
+                call.setArguments(appendToolArguments(current, args));
             }
         }
     }
@@ -107,12 +106,14 @@ public class OpenAiSseCodec extends LlmSseCodec {
     public String extractError(String errorBody) {
         JSONObject json = parseOrNull(errorBody);
         if (json != null) {
-            JSONObject error = json.getJSONObject("error");
-            if (error != null) {
-                String message = error.getString("message");
+            Object error = json.get("error");
+            if (error instanceof JSONObject) {
+                String message = ((JSONObject) error).getString("message");
                 if (message != null && !message.trim().isEmpty()) {
                     return message.trim();
                 }
+            } else if (error != null) {
+                return String.valueOf(error);
             }
         }
         return super.extractError(errorBody);

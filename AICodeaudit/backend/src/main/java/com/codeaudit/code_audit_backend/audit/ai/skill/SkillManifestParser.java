@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.audit.ai.skill;
 
 import org.springframework.util.StringUtils;
+import com.codeaudit.code_audit_backend.utils.SkillPackagePaths;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.error.YAMLException;
 
@@ -36,9 +37,14 @@ public final class SkillManifestParser {
         Map<String, Object> map = (Map<String, Object>) root;
 
         SkillManifest manifest = new SkillManifest();
-        manifest.setId(readString(map, "id"));
-        if (!StringUtils.hasText(manifest.getId())) {
+        String rawId = readString(map, "id");
+        if (!StringUtils.hasText(rawId)) {
             throw new IllegalArgumentException(sourceLabel(source) + "技能清单缺少 id");
+        }
+        try {
+            manifest.setId(SkillPackagePaths.requireSafeSkillId(rawId));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(sourceLabel(source) + e.getMessage(), e);
         }
         manifest.setName(StringUtils.hasText(readString(map, "name"))
                 ? readString(map, "name") : manifest.getId());

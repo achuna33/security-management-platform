@@ -65,6 +65,15 @@ class SkillManifestParserTest {
     }
 
     @Test
+    void skillIdMustBeOneSafePathSegment() {
+        for (String id : Arrays.asList("../escape", "nested/id", ".", "..", "/absolute")) {
+            String yaml = "id: " + id + "\npromptSection: r";
+            assertThrows(IllegalArgumentException.class,
+                    () -> SkillManifestParser.parse(yaml, "unsafe.yml"), id);
+        }
+    }
+
+    @Test
     void promptSkillWithoutPromptSectionFailsFast() {
         assertThrows(IllegalArgumentException.class,
                 () -> SkillManifestParser.parse("id: x\ntier: PROMPT", "bad.yml"));

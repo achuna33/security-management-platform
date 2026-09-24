@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis;
 
+import com.codeaudit.common.security.HttpRequestSanitizer;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.FindingEvidence;
 import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
@@ -81,12 +82,24 @@ public class FindingEvidencePersistenceService {
         return findingEvidenceRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId);
     }
 
+    public List<FindingEvidence> listByVulnerabilityId(Long projectId, Long vulnerabilityId) {
+        return findingEvidenceRepository.findByProjectIdAndVulnerabilityIdOrderByIdAsc(projectId, vulnerabilityId);
+    }
+
     public List<FindingEvidence> listByRun(String analysisRunId, String proofStatus) {
         if (StringUtils.hasText(proofStatus)) {
             return findingEvidenceRepository.findByAnalysisRunIdAndProofStatusOrderByIdAsc(
                     analysisRunId, proofStatus.trim().toUpperCase());
         }
         return findingEvidenceRepository.findByAnalysisRunIdOrderByIdAsc(analysisRunId);
+    }
+
+    public List<FindingEvidence> listByRun(Long projectId, String analysisRunId, String proofStatus) {
+        if (StringUtils.hasText(proofStatus)) {
+            return findingEvidenceRepository.findByProjectIdAndAnalysisRunIdAndProofStatusOrderByIdAsc(
+                    projectId, analysisRunId, proofStatus.trim().toUpperCase());
+        }
+        return findingEvidenceRepository.findByProjectIdAndAnalysisRunIdOrderByIdAsc(projectId, analysisRunId);
     }
 
     private VulnerabilityDTO toVulnerabilityDto(UnifiedFinding finding,
@@ -114,6 +127,15 @@ public class FindingEvidencePersistenceService {
     }
 
     private String toEvidenceJson(UnifiedFinding finding, String callGraphJson) {
+        // Apply the same boundary policy immediately before serialization.  Findings can
+        // originate from engines other than AiMemFindingParser, and this is the last common
+        // write path before untrusted model supplied HTTP examples enter MEDIUMTEXT.
+        if (finding != null) {
+            HttpRequestSanitizer.Result packets = HttpRequestSanitizer.sanitizePackets(
+                    finding.getHttpRequests());
+            finding.setHttpRequests(packets.getPackets());
+            finding.setHttpRequestsTruncated(finding.isHttpRequestsTruncated() || packets.isTruncated());
+        }
         Map<String, Object> envelope = new LinkedHashMap<String, Object>();
         envelope.put("schemaVersion", "finding-evidence/v1");
         Map<String, Object> coverage = new LinkedHashMap<String, Object>();

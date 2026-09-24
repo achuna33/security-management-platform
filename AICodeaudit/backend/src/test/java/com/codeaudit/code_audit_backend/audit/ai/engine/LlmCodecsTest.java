@@ -86,6 +86,43 @@ class LlmCodecsTest {
     }
 
     @Test
+    void dashScopeCodecKeepsParallelToolsAndDoesNotDuplicateResentArguments() {
+        DashScopeSseCodec codec = new DashScopeSseCodec();
+        Collector collector = new Collector();
+        codec.feed(null, "{\"output\":{\"choices\":[{\"message\":{\"tool_calls\":["
+                + "{\"index\":0,\"id\":\"r\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"/a\\\"}\"}},"
+                + "{\"index\":1,\"id\":\"g\",\"function\":{\"name\":\"grep\",\"arguments\":\"{\\\"pattern\\\":\\\"sql\\\"}\"}}]}}]}}",
+                collector);
+        // A relay may repeat the complete first argument, then send only a
+        // suffix.  The final values must remain valid and independently keyed.
+        codec.feed(null, "{\"output\":{\"choices\":[{\"message\":{\"tool_calls\":["
+                + "{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"/a\\\"}\"}},"
+                + "{\"index\":1,\"function\":{\"arguments\":\"\"}}]}}],\"finish_reason\":\"tool_calls\"}}",
+                collector);
+        assertTrue(codec.isDone());
+        assertEquals(2, codec.snapshotToolCalls().size());
+        assertEquals("{\"path\":\"/a\"}", codec.snapshotToolCalls().get(0).getArguments());
+        assertTrue(codec.snapshotToolCalls().get(1).getArguments().contains("pattern"));
+    }
+
+    @Test
+    void anthropicCodecMergesRepeatedCompleteInputJsonAndKeepsEmptyText() {
+        AnthropicSseCodec codec = new AnthropicSseCodec();
+        Collector collector = new Collector();
+        codec.feed("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,"
+                + "\"content_block\":{\"type\":\"tool_use\",\"id\":\"one\",\"name\":\"read\",\"input\":{}}}", collector);
+        codec.feed("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,"
+                + "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/a\\\"}\"}}", collector);
+        codec.feed("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,"
+                + "\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/a\\\"}\"}}", collector);
+        codec.feed("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", collector);
+        codec.feed("message_stop", "{\"type\":\"message_stop\"}", collector);
+        assertEquals(1, codec.snapshotToolCalls().size());
+        assertEquals("{\"path\":\"/a\"}", codec.snapshotToolCalls().get(0).getArguments());
+        assertTrue(collector.answer.isEmpty());
+    }
+
+    @Test
     void anthropicCodecHandlesDeltasAndStop() {
         AnthropicSseCodec codec = new AnthropicSseCodec();
         Collector collector = new Collector();
@@ -104,5 +141,27 @@ class LlmCodecsTest {
         assertEquals("end_turn", codec.finishReason());
         assertEquals(java.util.Collections.singletonList("推理"), collector.thinking);
         assertEquals(java.util.Collections.singletonList("文本"), collector.answer);
+    }
+
+    @Test
+    void anthropicCodecAccumulatesToolUseBlocks() {
+        AnthropicSseCodec codec = new AnthropicSseCodec();
+        Collector collector = new Collector();
+        codec.feed("content_block_start",
+                "{\"type\":\"content_block_start\",\"index\":0,"
+                        + "\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_1\","
+                        + "\"name\":\"read\",\"input\":{}}}", collector);
+        codec.feed("content_block_delta",
+                "{\"type\":\"content_block_delta\",\"index\":0,"
+                        + "\"delta\":{\"type\":\"input_json_delta\","
+                        + "\"partial_json\":\"{\\\"path\\\":\\\"/target/A.java\\\"}\"}}", collector);
+        codec.feed("message_delta",
+                "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", collector);
+        codec.feed("message_stop", "{\"type\":\"message_stop\"}", collector);
+        assertTrue(codec.isDone());
+        assertEquals("tool_use", codec.finishReason());
+        assertEquals(1, codec.snapshotToolCalls().size());
+        assertEquals("read", codec.snapshotToolCalls().get(0).getName());
+        assertTrue(codec.snapshotToolCalls().get(0).getArguments().contains("/target/A.java"));
     }
 }

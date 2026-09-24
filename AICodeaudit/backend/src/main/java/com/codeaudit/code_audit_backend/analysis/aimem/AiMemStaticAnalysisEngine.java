@@ -21,6 +21,8 @@ import com.codeaudit.code_audit_backend.repository.AnalysisRunRepository;
 import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
 import com.codeaudit.code_audit_backend.scan.ScanProgressReporter;
 import com.codeaudit.code_audit_backend.scan.ScanStage;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
@@ -71,6 +73,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @RequiredArgsConstructor
 @Slf4j
 public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
+
+    private static final ObjectMapper AUDIT_SUMMARY_MAPPER = new ObjectMapper();
 
     private static final String DEGRADED_AGENT_TO_ONESHOT = "AI_MEM_AGENT_TO_ONESHOT";
     private static final String CODE_QUEUE_FULL = "AI_MEM_QUEUE_FULL";
@@ -241,6 +245,7 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
                     .analysisRunId(analysisRunId)
                     .engine(engineCode())
                     .state(state)
+                    .auditSummary(entry.getResult() != null ? entry.getResult().getAuditSummary() : null)
                     .progressPercent(state == AnalysisState.COMPLETED ? 100 : (state == AnalysisState.RUNNING ? 50 : 0))
                     .stage(state.name())
                     .build();
@@ -259,10 +264,12 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
                     .build();
         }
         AnalysisState state = mapRunStatus(run.getStatus());
+        Map<String, Object> persistedSummary = parseAuditSummary(run.getAuditSummaryJson());
         return AnalysisStatus.builder()
                 .analysisRunId(analysisRunId)
                 .engine(engineCode())
                 .state(state)
+                .auditSummary(persistedSummary)
                 .progressPercent(state == AnalysisState.COMPLETED ? 100 : 0)
                 .stage(state.name())
                 .build();
@@ -282,11 +289,13 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
                     return AnalysisResult.builder()
                             .analysisRunId(analysisRunId)
                             .state(AnalysisState.COMPLETED)
-                            .completeness(AnalysisCompleteness.COMPLETE)
+                            .completeness(run.getCompletenessStatus() != null
+                                    ? run.getCompletenessStatus() : AnalysisCompleteness.PARTIAL)
                             .engine(engineCode())
                             .requestedEngine(engineCode())
                             .effectiveEngine(run.getEffectiveEngine() != null
                                     ? run.getEffectiveEngine() : engineCode())
+                            .auditSummary(parseAuditSummary(run.getAuditSummaryJson()))
                             .findings(Collections.<UnifiedFinding>emptyList())
                             .legacyRuleResults(Collections.<Long, List<Map<String, Object>>>emptyMap())
                             .degradedReason("AI_MEM_RESULT_EVICTED")
@@ -400,6 +409,7 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
         List<UnifiedFinding> findings;
         String effectiveEngine = engineCode();
         String degraded = null;
+        Map<String, Object> auditSummary = null;
         List<AnalysisWarning> warnings = null;
         if (cliAuditor.enabled()) {
             if (aiMemWorkerClient != null && aiMemWorkerClient.remoteAvailable()) {
@@ -437,20 +447,40 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
             AiMemAuditOutcome outcome = llmAuditor.run(request, artifactPath, context);
             findings = outcome.getFindings();
             degraded = outcome.getDegradedReason();
+            auditSummary = outcome.getAuditSummary();
+            if (!AuditSummaryValidator.isComplete(auditSummary)) {
+                degraded = StringUtils.hasText(degraded) ? degraded : "AI_MEM_COVERAGE_PARTIAL";
+                warnings = new ArrayList<AnalysisWarning>();
+                warnings.add(AnalysisWarning.builder()
+                        .code(auditSummary == null ? "AI_MEM_COVERAGE_MISSING" : "AI_MEM_COVERAGE_PARTIAL")
+                        .message(auditSummary == null
+                                ? "AI 技能引擎未提交覆盖摘要，结果不能视为全量审计"
+                                : "AI 技能引擎提交了未闭合的文件/入口/分支/Sink 覆盖摘要，结果不能视为全量审计")
+                        .stage("AI_AUDIT")
+                        .severity("WARN")
+                        .details(auditSummary)
+                        .build());
+            }
         }
         if (findings == null) {
             findings = Collections.emptyList();
         }
+        // A machine-readable coverage handoff is required before this engine
+        // may claim COMPLETE.  Legacy CLI/agent results remain usable, but are
+        // explicitly surfaced as PARTIAL so a clean-looking output cannot be
+        // mistaken for an exhaustive audit.
+        boolean coverageComplete = auditSummary != null && AuditSummaryValidator.isComplete(auditSummary);
         AnalysisResult result = AnalysisResult.builder()
                 .analysisRunId(request.getAnalysisRunId())
                 .state(AnalysisState.COMPLETED)
-                .completeness(AnalysisCompleteness.COMPLETE)
+                .completeness(coverageComplete ? AnalysisCompleteness.COMPLETE : AnalysisCompleteness.PARTIAL)
                 .engine(engineCode())
                 .requestedEngine(engineCode())
                 .effectiveEngine(effectiveEngine)
                 .analyzerVersion("ai-mem-playbook/1")
                 .modelPackVersion("security-audit")
                 .profile(request.getProfile())
+                .auditSummary(auditSummary)
                 .findings(findings)
                 .legacyRuleResults(Collections.<Long, List<Map<String, Object>>>emptyMap())
                 .degradedReason(degraded)
@@ -469,6 +499,14 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
         context.checkAbort();
         int persisted = findingPersistenceService.persist(request, result);
         result.getMetrics().setPersistedFindingCount(persisted);
+        // A clean result has no rows to persist; some legacy persistence adapters return
+        // their batch counter even for an empty result.  For actual findings, any mismatch
+        // is a completeness failure and must never be reported as COMPLETE.
+        if (!findings.isEmpty() && persisted != findings.size()) {
+            result.getMetrics().setPersistenceFailureCount(Math.max(0, findings.size() - persisted));
+            throw new IllegalStateException("AI_MEM findings persistence incomplete: persisted="
+                    + persisted + " expected=" + findings.size());
+        }
         if (reporter != null) {
             reporter.update(88, ScanStage.AI_AUDIT,
                     "AI 技能引擎完成，候选 " + findings.size() + " 条");
@@ -602,6 +640,18 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
             case QUEUED:
             default:
                 return AnalysisState.QUEUED;
+        }
+    }
+
+    private static Map<String, Object> parseAuditSummary(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            return AnalysisRunService.redactPrivateCheckpoint(AUDIT_SUMMARY_MAPPER.readValue(json,
+                    new TypeReference<Map<String, Object>>() { }));
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

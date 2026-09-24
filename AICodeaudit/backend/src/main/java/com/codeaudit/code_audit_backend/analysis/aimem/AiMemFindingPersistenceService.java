@@ -36,6 +36,8 @@ public class AiMemFindingPersistenceService {
             } catch (Exception e) {
                 log.warn("AI_MEM 漏洞候选入库失败 analysisRunId={} ruleCode={} file={} reason={}",
                         request.getAnalysisRunId(), finding.getRuleCode(), finding.getFile(), e.getMessage());
+                throw new IllegalStateException("AI_MEM finding persistence incomplete: ruleCode="
+                        + finding.getRuleCode() + " file=" + finding.getFile(), e);
             }
         }
         return saved;

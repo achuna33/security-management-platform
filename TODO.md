@@ -11,6 +11,15 @@
 
 ## 进行中
 
+### TODO-063 [x] 合并 AI_MEM 审计链路与执行记录
+- 负责人：Codex；分支：`audit-ux-terminology-remediation`；来源：`security-management-platform-relay/GROK_AI_MEM_DEVELOPMENT_PLAN.md`。
+- 目标：把文档中已落地的结构化 finding、覆盖摘要、真实工具收据、HTTP 证据边界、Agent 执行事件和只读记录查询接入本分支，同时保留现有工作台路由与视觉改动。
+- 已接入：Agent 事件持久化/脱敏/分页 API、AI_MEM 运行记录页、证据 HTTP 请求安全投影、契约 fixture/schema、Java/PHP 审计 profile 和任务页覆盖摘要字段。
+- 验收标准：后端定向测试与 JDK 8 编译通过；前端 Agent 记录/HTTP 模板行为测试和 Vite 构建通过；`git diff --check` 通过；不引入计划中标记为尚未最终验收的额外行为声明。
+- 当前进度：已从来源 worktree 合并完成，并保留目标分支现有工作台路由与 CNVD 视觉改动；未引入文档中标为尚未最终验收的持久化 ONE_SHOT 分页续跑测试/声明。
+- 验证结果：JDK 8 下后端 AI_MEM、契约、归档、Agent 记录、HTTP 中转站和协议 codec 定向回归通过（146 项）；backend-common/scan-orch 的脱敏、指纹和归档边界回归通过（11 项）；前端 25 项 Agent 记录、HTTP 模板及既有工具行为测试通过，`npm run build` 通过，`git diff --check` 通过。
+- 后续：ONE_SHOT 跨配置页持久化续跑仍按来源文档 §4/P0-A 保留为独立后续任务，当前结果继续显示 `PARTIAL`。
+
 ### TODO-029 [x] security-agent-verify-harness 前端工作台视觉重构
 - 负责人：本轮开发
 - 分支：`audit-ux-terminology-remediation`
@@ -104,3 +113,4 @@
 | 2026-09-17 | 待提交 | TODO-026 | JAVA_DEEP fieldSensitive 对齐 + 任务列表降级条 | JavaDeepStaticAnalysisEngineTest 4 通过 | — |
 | 2026-09-17 | 待提交 | TODO-025 | INTERNAL_FAST 分账 8 样例 P/R 门禁 | InternalFastBenchmarkGateTest 通过 | 方案 S1–S7 均已有交付 |
 | 2026-09-21 | 6544f99 / 77c417e | TODO-029 | CNVD 工作台视觉迁移：主题、导航、登录、项目、扫描、漏洞、设置和仪表盘布局 | `npm run build`、`git diff --check`、3 个 Node 行为测试通过；全量 lint 保留基线错误 | 已推送，待创建 PR |
+| 2026-09-24 | 待提交 | TODO-063 | 合并 AI_MEM 覆盖契约、Agent 执行记录、证据安全投影、HTTP 请求展示与中转站协议兼容 | JDK 8 后端定向回归、backend-common/scan-orch 边界回归、前端 23 项行为测试、Vite 构建、`git diff --check` 通过；ONE_SHOT 持久化续跑仍为后续任务 | 提交后回填 SHA 并推送 |

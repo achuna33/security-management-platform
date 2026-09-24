@@ -1,0 +1,239 @@
+/** Passive HTTP request displays from AI packets or explicit route evidence. No request is sent. */
+export interface HttpRouteEvidence {
+  routeUri?: string | null;
+  routeHttpMethod?: string | string[] | null;
+  entryLogicalId?: string | null;
+  routeFramework?: string | null;
+}
+
+export interface HttpRequestRecord {
+  id: string | number;
+  vulnNo?: string | null;
+  entryReach?: HttpRouteEvidence[] | null;
+  callGraph?: string | null;
+  httpRequests?: Array<Record<string, unknown>> | null;
+}
+
+export interface HttpRequestTemplate {
+  id: string;
+  label: string;
+  requestText: string;
+  method: string;
+  path: string;
+  source: 'ai-packet' | 'route-evidence' | 'placeholder';
+  missingFields: string[];
+  entryLogicalId?: string;
+}
+
+const MAX_ROUTES = 32;
+const MAX_PATH = 2048;
+const MAX_GRAPH = 128_000;
+const MAX_PACKET = 256_000;
+const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const ENCODED_CONTROL = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+const UNKNOWN_METHOD = '{{method}}';
+const UNKNOWN_PATH = '{{request_path}}';
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hash(text: string): string {
+  let value = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    value = Math.imul(value ^ text.charCodeAt(i), 16777619);
+  }
+  return (value >>> 0).toString(16).padStart(8, '0');
+}
+
+function recordKey(record: HttpRequestRecord): string {
+  return hash(`${typeof record.id}:${String(record.id).slice(0, 256)}`);
+}
+
+function routeEvidence(record: HttpRequestRecord): HttpRouteEvidence[] {
+  const routes: HttpRouteEvidence[] = [];
+  const append = (values: unknown) => {
+    if (!Array.isArray(values)) return;
+    for (const value of values.slice(0, MAX_ROUTES)) {
+      if (object(value) && routes.length < MAX_ROUTES) routes.push(value as HttpRouteEvidence);
+    }
+  };
+  append(record.entryReach);
+  if (typeof record.callGraph === 'string' && record.callGraph.length <= MAX_GRAPH) {
+    try {
+      const graph: unknown = JSON.parse(record.callGraph);
+      if (object(graph)) append(graph.entryReach);
+    } catch {
+      // Invalid legacy graph data provides no route evidence.
+    }
+  }
+  return routes;
+}
+
+function aiPacketText(value: Record<string, unknown>): string | null {
+  for (const key of ['raw', 'request', 'http', 'requestText', 'content']) {
+    const raw = value[key];
+    if (typeof raw === 'string' && raw.trim() && raw.length <= MAX_PACKET) {
+      const cleaned = raw.replace(/^\uFEFF/, '');
+      return cleaned.trim() ? cleaned : null;
+    }
+  }
+  return null;
+}
+
+function aiPacketTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
+  if (!Array.isArray(record.httpRequests)) return [];
+  const result: HttpRequestTemplate[] = [];
+  const seen = new Set<string>();
+  for (const value of record.httpRequests.slice(0, MAX_ROUTES)) {
+    if (!object(value)) continue;
+    const requestText = aiPacketText(value);
+    if (!requestText || seen.has(requestText)) continue;
+    seen.add(requestText);
+    const firstLine = requestText.split(/\r?\n/, 1)[0].trim();
+    const match = firstLine.match(/^([A-Z]+)\s+(\S+)\s+HTTP\/\d(?:\.\d)?$/i);
+    const method = match?.[1]?.toUpperCase() || (typeof value.method === 'string' ? value.method.toUpperCase() : 'HTTP');
+    const path = match?.[2] || (typeof value.path === 'string' ? value.path : '');
+    const label = path ? `${method} ${path}` : `HTTP 请求 ${result.length + 1}`;
+    const packet: HttpRequestTemplate = {
+      id: `${recordKey(record)}-ai-${hash(requestText)}`,
+      label,
+      requestText,
+      method,
+      path,
+      source: 'ai-packet',
+      missingFields: [],
+      ...(typeof value.entryLogicalId === 'string' ? { entryLogicalId: value.entryLogicalId } : {}),
+    };
+    result.push(packet);
+  }
+  return result;
+}
+
+function routeMethods(value: unknown): string[] {
+  const text = Array.isArray(value) ? value.slice(0, 16).join(',') : value;
+  if (typeof text !== 'string' || text.length > 128 || CONTROL.test(text)) return [UNKNOWN_METHOD];
+  const tokens = text.toUpperCase().replace(/[\[\]"']/g, '').split(/[\s,|/;]+/).filter(Boolean);
+  if (!tokens.length) return [UNKNOWN_METHOD];
+  return [...new Set(tokens.map(token => {
+    const method = token.replace(/^REQUESTMETHOD\./, '');
+    return METHODS.has(method) ? method : UNKNOWN_METHOD;
+  }))];
+}
+
+function placeholderName(raw: string, fallback: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 48) || fallback;
+}
+
+function routePath(value: unknown): { path: string; fields: string[] } | null {
+  if (typeof value !== 'string' || !value || value.length > MAX_PATH || CONTROL.test(value)) return null;
+  let text = value.trim();
+  // Accept relative routes only; an absolute URL never supplies a Host header or credentials.
+  if (!text.startsWith('/') || text.startsWith('//')) return null;
+  let decoded = text;
+  for (let round = 0; round < 3; round += 1) {
+    if (ENCODED_CONTROL.test(decoded)) return null;
+    try {
+      const next = decodeURIComponent(decoded);
+      if (CONTROL.test(next)) return null;
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      return null;
+    }
+  }
+  const fields: string[] = [];
+  const pathVariable = (name: string) => {
+    const safe = placeholderName(name, 'path_parameter');
+    fields.push(`path.${safe}`);
+    return `{{${safe}}}`;
+  };
+  // Optional Express parameters are path syntax; all actual query values remain opaque.
+  text = text.replace(/(:[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)\?(?=\/|$)/g, '$1');
+  const fragment = text.indexOf('#');
+  if (fragment >= 0) text = text.slice(0, fragment);
+  const separator = text.indexOf('?');
+  const query = separator >= 0 ? text.slice(separator + 1) : '';
+  text = separator >= 0 ? text.slice(0, separator) : text;
+  // Transform path variables only, never placeholders or secret-looking values in the query.
+  text = text.replace(/\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (_, name) => pathVariable(name));
+  text = text.replace(/(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)(?::[^{}]*)?\}(?!\})/g,
+    (_, name) => pathVariable(name));
+  text = text.replace(/<(?:(?:[A-Za-z_][A-Za-z0-9_]*):)?([A-Za-z_][A-Za-z0-9_]*)>/g,
+    (_, name) => pathVariable(name));
+  text = text.replace(/:([A-Za-z_][A-Za-z0-9_]*)(?:\([^)]*\))?\??(?=\/|$|\?)/g,
+    (_, name) => pathVariable(name));
+  text = text.replace(/\*{1,2}/g, () => pathVariable('path'));
+  const path = text;
+  const withoutVariables = path.replace(/\{\{[A-Za-z0-9_]+\}\}/g, 'parameter');
+  if (!path || /[\s{}<>"'`\\]/.test(withoutVariables) || /(?:^|\/)\.\.(?:\/|$)/.test(withoutVariables)) return null;
+  const parameters: string[] = [];
+  const parts = query ? query.split('&') : [];
+  if (parts.length > 32) return null;
+  for (const [index, part] of parts.entries()) {
+    const name = part.split('=', 1)[0];
+    let key: string;
+    try { key = decodeURIComponent(name.replace(/\+/g, ' ')); } catch { return null; }
+    // Preserve parameter names only. All route query values are deliberately discarded.
+    if (!/^[A-Za-z0-9_.\[\]-]{1,64}$/.test(key)) return null;
+    const safe = placeholderName(key, `parameter_${index + 1}`);
+    fields.push(`query.${safe}`);
+    parameters.push(`${encodeURIComponent(key)}={{query_${safe}}}`);
+  }
+  const resolved = path + (parameters.length ? '?' + parameters.join('&') : '');
+  return resolved.length <= 4096 ? { path: resolved, fields: [...new Set(fields)] } : null;
+}
+
+function template(record: HttpRequestRecord, method: string, path: string,
+  source: HttpRequestTemplate['source'], missing: string[], entryLogicalId?: unknown): HttpRequestTemplate {
+  return {
+    id: `${recordKey(record)}-${hash(`${method} ${path}`)}`,
+    label: `${method} ${path}`,
+    requestText: `${method} ${path} HTTP/1.1\r\nHost: {{host}}\r\nAccept: */*\r\n\r\n`,
+    method, path, source,
+    missingFields: [...new Set(['host', ...missing])],
+    ...(typeof entryLogicalId === 'string' && entryLogicalId.length <= 256 && !CONTROL.test(entryLogicalId)
+      ? { entryLogicalId } : {}),
+  };
+}
+
+export function buildHttpRequestTemplates(record: HttpRequestRecord): HttpRequestTemplate[] {
+  const aiPackets = aiPacketTemplates(record);
+  if (aiPackets.length) return aiPackets;
+  const result: HttpRequestTemplate[] = [];
+  const seen = new Set<string>();
+  for (const route of routeEvidence(record)) {
+    const resolved = routePath(route.routeUri);
+    if (!resolved) continue;
+    for (const method of routeMethods(route.routeHttpMethod)) {
+      const key = `${method} ${resolved.path}`;
+      if (seen.has(key) || result.length >= MAX_ROUTES) continue;
+      seen.add(key);
+      result.push(template(record, method, resolved.path, 'route-evidence',
+        [...resolved.fields, ...(method === UNKNOWN_METHOD ? ['method'] : [])], route.entryLogicalId));
+    }
+  }
+  return result.length ? result : [template(record, UNKNOWN_METHOD, UNKNOWN_PATH, 'placeholder', ['method', 'request_path'])];
+}
+
+export function httpRequestTemplateFilename(record: HttpRequestRecord, selected?: HttpRequestTemplate): string {
+  const raw = String(record.vulnNo || record.id).slice(0, 128);
+  const safe = raw.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 56).replace(/^_+|_+$/g, '') || 'vulnerability';
+  return `${safe}-${recordKey(record)}${selected ? '-' + hash(selected.id) : ''}.http`;
+}
+
+export function formatHttpRequestDownload(record: HttpRequestRecord, selected: HttpRequestTemplate): string {
+  const current = buildHttpRequestTemplates(record).find(item => item.id === selected.id);
+  if (!current || current.requestText !== selected.requestText) throw new Error('请求模板与当前漏洞不匹配');
+  const sourceLabel = current.source === 'ai-packet' ? 'AI 审计输出（未验证）'
+    : current.source === 'route-evidence' ? '已有路由证据' : '缺少路由证据，仅提供占位';
+  const intro = current.source === 'ai-packet'
+    ? '# AI 提供的 HTTP 请求包；平台未发送请求，不能作为已验证复现证据。\n'
+    : '# 未验证的 HTTP 请求模板；未发送请求，不能作为漏洞复现或验证证据。\n';
+  return intro
+    + `# 来源：${sourceLabel}\n`
+    + (current.missingFields.length ? `# 待填写/确认：${current.missingFields.join(', ')}\n` : '')
+    + '\n'
+    + current.requestText;
+}

@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.security.MessageDigest;
 import java.util.Locale;
 
@@ -79,11 +81,13 @@ public class SharedModelConfigStore {
         switch (tail) {
             case "openai":
             case "openai_api_compatible":
+            case "openai-api-compatible":
             case "openai-compatible":
             case "openai_compatible":
                 return new ProviderMatch("openai_api_compatible", LlmProtocol.OPENAI_COMPATIBLE, null);
             case "deepseek":
             case "moonshot":
+                // 使用显式端点，保留供应商身份，避免同协议供应商之间误用模型快照。
                 return new ProviderMatch(tail, LlmProtocol.OPENAI_COMPATIBLE, null);
             case "zhipuai":
             case "zhipu":
@@ -113,8 +117,18 @@ public class SharedModelConfigStore {
         }
         if ("tongyi".equals(match.providerId)) {
             String ep = endpoint == null ? "" : endpoint.trim().toLowerCase(Locale.ROOT);
+            try {
+                String path = new URI(ep).getRawPath();
+                ep = path != null ? path : "";
+            } catch (URISyntaxException ignored) {
+                // Malformed endpoints are rejected by the HTTP client or settings validation.
+            }
+            while (ep.endsWith("/")) {
+                ep = ep.substring(0, ep.length() - 1);
+            }
             boolean compatibleShape = ep.contains("/compatible-mode")
-                    || (ep.endsWith("/v1") && !ep.contains("/services/aigc"));
+                    || ((ep.endsWith("/v1") || ep.endsWith("/chat/completions"))
+                    && !ep.contains("/services/aigc"));
             if (compatibleShape) {
                 return new ProviderMatch("tongyi", LlmProtocol.OPENAI_COMPATIBLE, null);
             }

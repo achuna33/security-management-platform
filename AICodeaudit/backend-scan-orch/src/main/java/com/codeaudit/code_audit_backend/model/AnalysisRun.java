@@ -58,6 +58,9 @@ public class AnalysisRun {
     @Column(name = "degraded_reason", columnDefinition = "TEXT")
     private String degradedReason;
 
+    @Column(name = "audit_summary_json", columnDefinition = "TEXT")
+    private String auditSummaryJson;
+
     @Column(name = "profile", length = 32)
     private String profile;
 

@@ -23,6 +23,8 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { get, post } from '../utils/api';
+import { canViewAgentRecords } from '../utils/authz';
+import { agentRecordsUrl } from '../utils/agentRecords';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import '../themes/scanWorkspace.css';
 import {
@@ -42,10 +44,12 @@ interface ResultSummary {
     count?: number;
   }>;
   analysis?: {
+    analysisRunId?: string;
     engine?: string;
     requestedEngine?: string;
     effectiveEngine?: string;
     degradedReason?: string;
+    auditSummary?: AuditCoverageSummary;
     metrics?: {
       candidateFindingCount?: number;
       persistedFindingCount?: number;
@@ -76,6 +80,72 @@ interface ResultSummary {
     totalComponentVulns?: number;
     vulnerableComponents?: number;
     status?: string;
+  };
+}
+
+interface AuditCoverageSummary {
+  status?: 'COMPLETE' | 'PARTIAL';
+  inventory?: {
+    filesDiscovered?: number;
+    filesReviewed?: number;
+    filesPartial?: number;
+    filesSkipped?: number;
+    filesUnread?: number;
+    artifactsDiscovered?: number;
+    services?: number;
+  };
+  coverage?: {
+    entriesDiscovered?: number;
+    entriesReviewed?: number;
+    callablesReviewed?: number;
+    branchesDiscovered?: number;
+    branchesReviewed?: number;
+    sinksDiscovered?: number;
+    sinksReviewed?: number;
+    callersReconciled?: number;
+  };
+  unresolved?: Array<{ kind?: string; id?: string; reason?: string; nextAction?: string }>;
+  limitations?: string[];
+  reviewPasses?: string[];
+  passLedger?: Array<{
+    passId?: string;
+    status?: 'COMPLETE' | 'PARTIAL';
+    scopeStatus?: 'DECLARED' | 'INCOMPLETE' | 'MISSING';
+    scopeDimensions?: string[];
+    receiptIds?: string[];
+    paths?: string[];
+    operations?: number;
+    receipts?: Array<{ receiptId?: string; operation?: string; path?: string; complete?: boolean; detail?: string }>;
+    observed?: { receiptCount?: number; pathCount?: number; readOperations?: number; grepOperations?: number; findOperations?: number };
+  }>;
+  semanticCoverage?: {
+    status?: 'CLOSED' | 'OPEN';
+    files?: string[];
+    observed?: {
+      findingCount?: number;
+      locationCount?: number;
+      coveredLocationCount?: number;
+      evidenceStepCount?: number;
+      coveredEvidenceStepCount?: number;
+      filesRead?: number;
+      locationsRead?: number;
+    };
+    unresolved?: Array<{ kind?: string; id?: string; reason?: string; nextAction?: string }>;
+  };
+  shardProgress?: {
+    version?: number;
+    mode?: 'ONE_SHOT';
+    resumable?: boolean;
+    completed?: number;
+    total?: number;
+    nextOffset?: number;
+    totalCandidates?: number;
+    hasMore?: boolean;
+    failedShard?: number;
+    status?: 'RUNNING' | 'FAILED' | 'COMPLETE';
+    failure?: string;
+    inventoryFingerprint?: string;
+    artifactSha256?: string;
   };
 }
 
@@ -188,8 +258,37 @@ const AuditTasks: React.FC = () => {
   const refreshActiveTasks = useCallback(async () => {
     try {
       const tasks = await get<AuditTask[]>('/api/audit-tasks');
-      setAuditTasks(tasks);
-      await loadAgentRunsForTasks(tasks);
+      // The final task summary is written only at termination. During an
+      // AI_MEM run, the analysis endpoint can already expose its public
+      // coverage summary, so hydrate active rows without changing the
+      // existing task or Security Agent contracts.
+      const hydrated = await Promise.all(tasks.map(async (task) => {
+        if (task.status !== 'pending' && task.status !== 'running') {
+          return task;
+        }
+        try {
+          const progress = await get<{
+            auditSummary?: AuditCoverageSummary;
+            analysisRunId?: string;
+          }>(`/api/audit-tasks/${task.id}/progress`);
+          if (!progress.auditSummary) {
+            return task;
+          }
+          const resultSummary = { ...(task.resultSummary || {}) };
+          const analysis = { ...(resultSummary.analysis || {}) };
+          analysis.auditSummary = progress.auditSummary;
+          if (progress.analysisRunId) {
+            analysis.analysisRunId = progress.analysisRunId;
+          }
+          resultSummary.analysis = analysis;
+          return { ...task, resultSummary };
+        } catch (error) {
+          // A task may finish between the list and progress requests.
+          return task;
+        }
+      }));
+      setAuditTasks(hydrated);
+      await loadAgentRunsForTasks(hydrated);
     } catch (error) {
       console.error('Error refreshing audit tasks:', error);
     }
@@ -535,6 +634,9 @@ const AuditTasks: React.FC = () => {
                   {task.projectId && (
                     <Button onClick={() => navigate(`/defect-audit?projectId=${task.projectId}&taskId=${task.id}`)}>查看漏洞</Button>
                   )}
+                  {task.projectId && canViewAgentRecords() && (
+                    <Button onClick={() => navigate(agentRecordsUrl({ projectId: task.projectId, taskId: task.id }))}>Agent 记录</Button>
+                  )}
                   {task.status === 'pending' && (
                     <Button
                       type="text"
@@ -626,6 +728,74 @@ const AuditTasks: React.FC = () => {
                           </>
                         )}
                       </Text>
+                      {task.resultSummary.analysis?.auditSummary && (
+                        <div className="scan-task-coverage" style={{ marginTop: 10 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <Text type="secondary" style={{ fontWeight: 600 }}>审计覆盖</Text>
+                            <Tag color={task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? 'success' : 'warning'}>
+                              {task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? '覆盖完成' : '部分覆盖'}
+                            </Tag>
+                            {task.resultSummary.analysis.auditSummary.passLedger && (
+                              <Text type="secondary">
+                                pass {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.status === 'COMPLETE').length}/8
+                              </Text>
+                            )}
+                            {task.resultSummary.analysis.auditSummary.passLedger && (
+                              <Text type="secondary">
+                                语义 scope {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.scopeStatus === 'DECLARED').length}/5
+                              </Text>
+                            )}
+                          </div>
+                          <Text type="secondary">
+                            文件 {task.resultSummary.analysis.auditSummary.inventory?.filesReviewed ?? 0}/
+                            {task.resultSummary.analysis.auditSummary.inventory?.filesDiscovered ?? 0}
+                            {' · '}入口 {task.resultSummary.analysis.auditSummary.coverage?.entriesReviewed ?? 0}/
+                            {task.resultSummary.analysis.auditSummary.coverage?.entriesDiscovered ?? 0}
+                            {' · '}分支 {task.resultSummary.analysis.auditSummary.coverage?.branchesReviewed ?? 0}/
+                            {task.resultSummary.analysis.auditSummary.coverage?.branchesDiscovered ?? 0}
+                            {' · '}Sink {task.resultSummary.analysis.auditSummary.coverage?.sinksReviewed ?? 0}/
+                            {task.resultSummary.analysis.auditSummary.coverage?.sinksDiscovered ?? 0}
+                            {' · '}Caller {task.resultSummary.analysis.auditSummary.coverage?.callersReconciled ?? 0}
+                          </Text>
+                          {task.resultSummary.analysis.auditSummary.semanticCoverage && (
+                            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+                              证据定位 {task.resultSummary.analysis.auditSummary.semanticCoverage.observed?.coveredLocationCount ?? 0}/
+                              {task.resultSummary.analysis.auditSummary.semanticCoverage.observed?.locationCount ?? 0}
+                              {' · '}{task.resultSummary.analysis.auditSummary.semanticCoverage.status === 'CLOSED' ? '已关联源码读取' : '存在未读取证据'}
+                            </Text>
+                          )}
+                          {task.resultSummary.analysis.auditSummary.shardProgress && (
+                            <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
+                              兼容分片 {task.resultSummary.analysis.auditSummary.shardProgress.completed ?? 0}/
+                              {task.resultSummary.analysis.auditSummary.shardProgress.total ?? 0}
+                              {task.resultSummary.analysis.auditSummary.shardProgress.hasMore
+                                ? ` · 待处理候选 ${Math.max(0, (task.resultSummary.analysis.auditSummary.shardProgress.totalCandidates ?? 0)
+                                  - (task.resultSummary.analysis.auditSummary.shardProgress.nextOffset ?? 0))}`
+                                : ''}
+                              {' · '}
+                              {task.resultSummary.analysis.auditSummary.shardProgress.failedShard
+                                ? `第 ${task.resultSummary.analysis.auditSummary.shardProgress.failedShard} 片失败`
+                                : task.resultSummary.analysis.auditSummary.shardProgress.status === 'COMPLETE'
+                                  ? '源码分片已遍历，跨分片调用链仍需工具审计'
+                                  : '正在分片审计'}
+                            </Text>
+                          )}
+                          {((task.resultSummary.analysis.auditSummary.unresolved?.length ?? 0) > 0
+                            || (task.resultSummary.analysis.auditSummary.limitations?.length ?? 0) > 0) && (
+                            <Alert
+                              style={{ marginTop: 6 }}
+                              type="warning"
+                              showIcon
+                              message="仍有未闭合覆盖债务"
+                              description={[
+                                ...(task.resultSummary.analysis.auditSummary.unresolved || []).slice(0, 3)
+                                  .map((item) => `${item.kind || 'unknown'}: ${item.reason || item.id || '未说明'}`),
+                                ...(task.resultSummary.analysis.auditSummary.limitations || []).slice(0, 2),
+                              ].join('；')}
+                            />
+                          )}
+                        </div>
+                      )}
                       {task.resultSummary.analysis?.degradedReason
                         && task.resultSummary.analysis?.effectiveEngine
                         && task.resultSummary.analysis.effectiveEngine !== task.resultSummary.analysis.requestedEngine && (

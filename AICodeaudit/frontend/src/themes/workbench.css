@@ -81,6 +81,17 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--color-primary);
 .workbench-risk-overview button:hover { opacity: .75; }
 .workbench-findings-filters .ant-input-affix-wrapper { min-width: 0; }
 .workbench-findings-empty { background: var(--color-bg-muted); }
+.agent-records-page > .ant-card { min-width: 0; }
+.agent-records-page .ant-table { font-variant-numeric: tabular-nums; }
+.agent-records-drawer .ant-drawer-body { background: var(--color-bg-page); }
+.agent-records-drawer .ant-descriptions { background: var(--color-bg-surface); }
+.agent-records-drawer .ant-card { border: 1px solid var(--color-border-default); border-radius: 10px; }
+.agent-records-drawer pre { background: var(--color-bg-muted); color: var(--color-text-primary); border-color: var(--color-border-subtle) !important; border-radius: 8px !important; line-height: 1.8; }
+.agent-records-drawer .ant-card-head { border-bottom-color: var(--color-border-subtle); }
+.agent-message-user { border-left: 3px solid var(--color-primary) !important; }
+.agent-message-assistant { border-left: 3px solid var(--color-status-success) !important; }
+.agent-message-tool { border-left: 3px solid var(--color-status-warning) !important; }
+.agent-execution-timeline .ant-timeline-item { padding-bottom: 12px; }
 .workbench-settings-mobile-nav { display: none; }
 .workbench-settings-layout { display: flex; align-items: flex-start; gap: 24px; }
 .workbench-settings-nav { width: 224px; flex-shrink: 0; }

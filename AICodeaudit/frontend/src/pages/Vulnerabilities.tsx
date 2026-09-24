@@ -10,6 +10,7 @@ import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
 import { formatVulnerabilityType, getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -35,6 +36,7 @@ interface VulnerabilityDTO {
   aiAuditResult?: string;
   aiAuditConclusion?: string;
   hit?: boolean;
+  httpRequests?: Array<Record<string, unknown>> | null;
 }
 
 interface ProjectOption {
@@ -811,6 +813,7 @@ const Vulnerabilities: React.FC = () => {
               expandedRowRender: (record: VulnerabilityDTO) => (
                 <div style={{ padding: '16px', background: tokens.color.bg.muted, borderRadius: '4px' }}>
                   <Space direction="vertical" size="large" style={{ width: '100%' }}>
+                    <HttpRequestTemplatePanel record={record} />
                     <div>
                       <Title level={5} style={{ fontWeight: 600, marginBottom: '8px' }}>
                         漏洞描述

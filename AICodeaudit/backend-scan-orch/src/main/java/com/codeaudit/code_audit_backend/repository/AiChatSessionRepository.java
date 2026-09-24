@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.repository;
 
 import com.codeaudit.code_audit_backend.entity.AiChatSession;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -11,7 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 
 @Repository
-public interface AiChatSessionRepository extends JpaRepository<AiChatSession, Long> {
+public interface AiChatSessionRepository extends JpaRepository<AiChatSession, Long>, JpaSpecificationExecutor<AiChatSession> {
 
     // system_id / project_id 用 0 作哨兵值代替 NULL，唯一键可正常约束。
     // 返回 List 并取首条（ORDER BY id DESC），存量脏数据不会抛 NonUniqueResultException。

@@ -27,6 +27,55 @@
 
 鉴权：JWT（supplement-methods 除外，见其请求体 audit_token 机制）。
 
+## 1.1 AI 技能引擎 finding 提交契约
+
+AI 技能引擎的 `submit_findings` 是内部工具调用，不新增 HTTP 路由；它使用
+`fixtures/skill.submit-findings.request.json` 和
+`schema/skill-submit-findings-request.schema.json` 定义的唯一 JSON envelope：
+
+```json
+{"findings": [], "auditSummary": {"status": "PARTIAL", "inventory": {"filesDiscovered": 0, "filesReviewed": 0, "filesPartial": 0, "filesSkipped": 0, "filesUnread": 0, "artifactsDiscovered": 0, "services": 0}, "coverage": {"entriesDiscovered": 0, "entriesReviewed": 0, "callablesReviewed": 0, "branchesDiscovered": 0, "branchesReviewed": 0, "sinksDiscovered": 0, "sinksReviewed": 0, "callersReconciled": 0}, "unresolved": [], "exclusions": [], "limitations": [], "reviewPasses": []}}
+```
+
+`findings` 为空表示本轮没有可提交的发现。每条 finding 必须携带能够直接
+驱动 Web 列表、详情和证据页的字段：`title`、`type`、`severity`、`file`、
+`line`、`methodName`、`description`、`recommendation`、`ruleCode`、
+`proofStatus`、`confidence`、`evidence` 和 `httpRequests`。未知值使用
+`0`、空字符串或空数组，不使用 `null`；`confidence` 范围为 0 到 1。
+
+`proofStatus` 与 `confidence` 分开表达证据结论和可信度，不能用置信度替代
+端到端证明。`evidence` 可以是文本或结构化步骤；`chains`、`entryReach`、
+`scoreBreakdown`、`rulePattern` 和 `degradationReason` 是可选的结构化增强
+字段。存在真实 HTTP 入口时，`httpRequests` 至少包含一个带完整 origin-form
+`raw` 请求行（`/path` 或 `*`）和 `Host: target.invalid` 的包；`verified` 只能
+省略或为 `false`，不能由模型自报验证。没有入口时必须传空数组并说明缺失原因。
+请求包只是未验证复现材料，模型不得把模板标记为已验证，也不得自行生成
+项目 ID、漏洞编号、数据库 ID 或时间戳。平台在入库和返回 API 前会统一脱敏
+认证头、Cookie、令牌、查询密钥和敏感请求体字段。
+
+`auditSummary` 是覆盖完整性摘要，必须记录文件/制品、入口、callable、分支、
+Sink 和 caller 的发现/复核计数，以及 `unresolved`、`exclusions`、
+`limitations`、`reviewPasses`。运行时会额外写入 `passLedger`，每个 pass 行包含
+`passId`、`status`、真实工具 `receiptIds`、覆盖路径、操作数和证据说明，并写入
+`semanticCoverage`（finding/evidence 定位与实际 `read` 范围的关联计数和未闭合项）；
+这些字段由 `audit_pass`/`read` 收据生成，不能仅由模型填写，grep 命中不能替代 read。
+入口、分支、Sink 和 caller pass 还必须在 `audit_pass.scope` 中声明对应
+`dimensions` 并提交 read-backed 行；空数组表示完成复核后没有该类单元，省略维度表示
+未完成。运行时会把缺少维度或计数/行数不一致写入 `semanticCoverage.unresolved`。
+无工具调用能力的中转站会按稳定文件顺序执行有界源码分片；运行时额外写入
+`shardProgress` version 2（`mode=ONE_SHOT`、`completed`/`total`、`nextShard`、
+`nextOffset`、`totalCandidates`、`hasMore`、`inventoryFingerprint`、失败片和
+`resumable`）。该游标与制品 SHA、清单指纹和已发送摘录绑定并持久化到
+`analysis_runs`。重试同一 `analysisRunId` 时从 `nextOffset` 继续，并复用私有
+`checkpointFindings`；制品内容或指纹变化后旧游标和旧 findings 失效。API/Web
+投影必须去掉 `checkpointFindings` 和嵌套 `summary`。分片全部遍历也不代表跨分片
+调用链已闭合，因此整体仍必须是 `PARTIAL`，直到工具型 Agent 完成反向 caller/Sink 复核。
+只有 `status=COMPLETE`、八个 pass 均有 COMPLETE 收据、semanticCoverage 为 CLOSED
+且没有未读/部分文件和未解决项时，前端才允许显示“完整覆盖”；
+`submit_findings` v1 的新提交必须
+携带该字段。旧生产者省略该字段时仅由服务端兼容层按 `PARTIAL` 接收，不能把
+空 findings 当作零漏洞证明。
+
 ## 2. SSE 事件约定（按实际 wire 格式固化）
 
 > 修订说明：骨架版 §2 曾以 answer/thinking/progress/done/error 五个语义类别描述；

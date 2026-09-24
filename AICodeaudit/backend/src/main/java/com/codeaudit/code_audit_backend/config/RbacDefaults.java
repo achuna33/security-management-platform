@@ -14,7 +14,7 @@ public final class RbacDefaults {
     }
 
     public static final List<String> ADMIN_MENUS = Collections.unmodifiableList(Arrays.asList(
-            "dashboard", "ai_audit", "projects", "audit_tasks", "vulnerabilities", "component_risk", "repositories",
+            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk", "repositories",
             "relation_graph_query", "sast_rules", "env_variables", "user_management",
             "system_management", "system_management_systems", "business_line_management",
             "system_monitor", "system_monitor_task",
@@ -29,12 +29,13 @@ public final class RbacDefaults {
             "project:create", "project:update", "user:create", "user:update", "user:status",
             "vulnerability:delete", "vulnerability:update_status", "webhook:manage",
             "system:logs:view", "system:ai-logs:view",
+            "finding:evidence:view",
             "security-agent:view", "security-agent:run", "security-agent:verify",
             "security-agent:evidence:export"
     ));
 
     public static final List<String> USER_MENUS = Collections.unmodifiableList(Arrays.asList(
-            "dashboard", "ai_audit", "projects", "audit_tasks", "vulnerabilities", "component_risk", "repositories",
+            "dashboard", "ai_audit", "projects", "audit_tasks", "agent_records", "vulnerabilities", "component_risk", "repositories",
             "relation_graph_query", "defect_audit", "cpg_visualization",
             "vuln_ops", "vuln_ops_dashboard", "vuln_ops_my"
     ));

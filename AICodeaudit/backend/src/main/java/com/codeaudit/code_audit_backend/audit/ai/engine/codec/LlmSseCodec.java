@@ -15,6 +15,7 @@ public abstract class LlmSseCodec {
 
     private boolean done;
     private String finishReason;
+    private String error;
     private Long usagePromptTokens;
     private Long usageCompletionTokens;
 
@@ -44,6 +45,15 @@ public abstract class LlmSseCodec {
         return finishReason;
     }
 
+    public final String error() {
+        return error;
+    }
+
+    protected final FeedOutcome failed(String message) {
+        error = message == null || message.trim().isEmpty() ? "模型接口返回错误" : message;
+        return finished("error");
+    }
+
     /** 流中解析到的 prompt tokens（provider 未返回为 null）。 */
     public final Long usagePromptTokens() {
         return usagePromptTokens;
@@ -62,6 +72,36 @@ public abstract class LlmSseCodec {
         if (completionTokens != null && completionTokens >= 0) {
             this.usageCompletionTokens = completionTokens;
         }
+    }
+
+    /**
+     * Merge a streamed tool-argument fragment without duplicating providers
+     * that resend the complete JSON value on every SSE frame.  It also handles
+     * relays that resend a fragment with a small overlapping prefix.
+     */
+    protected static String appendToolArguments(String current, String incoming) {
+        String left = current == null ? "" : current;
+        String right = incoming == null ? "" : incoming;
+        if (right.isEmpty()) {
+            return left;
+        }
+        if (left.isEmpty()) {
+            return right;
+        }
+        if (left.equals(right) || left.startsWith(right)) {
+            return left;
+        }
+        if (right.startsWith(left)) {
+            return right;
+        }
+        int overlap = Math.min(left.length(), right.length());
+        while (overlap > 0) {
+            if (left.regionMatches(left.length() - overlap, right, 0, overlap)) {
+                return left + right.substring(overlap);
+            }
+            overlap--;
+        }
+        return left + right;
     }
 
     /** 流式 tool_calls 快照；默认协议无工具调用。 */
