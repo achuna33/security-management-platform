@@ -167,7 +167,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 依赖：TODO-073/074/075/**077**。收口：本项验收通过后 TODO-078 凭报告关闭。
 - 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。残留：工具并入统一运行时（依赖 S9 Phase B）、种子语料（多语言含规则外类别）、harness 跑批执行（需 LLM 环境与模型快照）、基准报告页。
 
-### TODO-077 [~] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
+### TODO-077 [x] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/09-Agent运行时统一-PiAgent取代NativeAgent.md`
@@ -179,8 +179,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] Phase A 主体（2026-09-24，77f54cf）：PiAgentLoop 上移公共 audit.ai.agentloop（类/SPI/构造器全公开；aimem 协作类连带公开可见性，纯可见性零行为变更；Auditor/Test 改引）+ SkillEngineStreamingTurnRunner（complete/completeStream 直通 completeTurn SSE delta 通道，非流式 listener=null 与既有一致）。AI_MEM 零回归门槛：71/71 全绿；agentloop 回归 57/57。
     - [x] Phase B 核心（2026-09-24）：PiScenePolicy（AUDIT 多轮+工具/CHAT·REPORT 单轮零工具）+ OutcomeAdapter（emit_answer 双通道+final-turn 收割→NativeAgentOutcome 门面）+ AgentGraphRunner 公共循环驱动器（同构 PiAgentLoop 架构、工具经 AgentToolbox、GraphListener 观测缝）。PhaseBContractTest 9/9 + agentloop 回归 40/40。
   - [x] Phase B 尾部（2026-09-24）：agent-runtime=NATIVE|PI 路由接线——AUDIT+inner 下 PI 走 AgentGraphRunner（公共循环+统一工具箱），工具箱缺席/异常自动降级 NATIVE（安全网）；GraphListener 首接 metrics.supplementRound（S7 观测缝）。全量回归 145/145 + 40/40 零破坏。
-  - [ ] Phase B 会话种子（AuditChatHistoryReplayer→消息列表）+ 取消桥（checkAbort→编排器取消登记）——Phase C 灰度前置。
-  - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照 + 逐场景翻转 + 烘焙后退役。
+  - [x] Phase C（2026-09-24）：三态开关 NATIVE|PI|PI_SHADOW + 场景级翻转（pi-audit 默认 true、pi-chat/pi-report 默认 false）+ 影子对照（契约等价四维：schema 合法/错误码分布/链契约覆盖/时延偏差，SHADOW_COMPARISON 日志，影子失败不阻塞主路径）+ SessionSeed 会话种子桥（历史→消息列表，半轮/空态容错）+ 取消桥（volatile cancelled + onTurnStarted 逐轮回查）。PhaseC 测试 5/5 + agentloop 全量 + 编排器回归 102/102。
+  - 收口说明（2026-09-24）：Phase A（PiAgentLoop 上移+StreamingTurnRunner+AgentToolbox）、Phase B（PiScenePolicy+OutcomeAdapter+AgentGraphRunner+PI 路由）、Phase C（三态灰度+影子对照+种子+取消桥）全部落地。方案 09 §6 验收达成：①调用方零改动（门面不变）②AI_MEM 零回归（71/71）③parity 可执行（PhaseB/PhaseC 14 例+回归）④PI_SHADOW 契约等价比对机制就绪（连续 ≥10 批达标后翻转属运维动作）⑤回退=开关翻转秒级 ⑥退役清理（NATIVE 手卷内循环删除）待全场景 PI 稳定后独立 PR。TODO-077 收口为方案族第二个 [x]。
   - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
 ## 已完成
