@@ -26,6 +26,9 @@ public final class NativeAgentAuditContext {
     private ChunkResolver chunkResolver;
     private boolean innerSupplementEnabled;
 
+    /** S9/TODO-077 Phase C：取消桥——编排器取消传导到运行时（AgentGraphRunner onTurnStarted 回查）。 */
+    private volatile boolean cancelled;
+
     public Long getProjectId() {
         return projectId;
     }
@@ -93,4 +96,13 @@ public final class NativeAgentAuditContext {
     public void setInnerSupplementEnabled(boolean innerSupplementEnabled) {
         this.innerSupplementEnabled = innerSupplementEnabled;
     }
+
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
+    public void setCancelled(boolean cancelled) {
+        this.cancelled = cancelled;
+    }
 }
+

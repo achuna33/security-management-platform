@@ -8,6 +8,8 @@ import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.SessionSeed;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowComparison;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SkillEngineStreamingTurnRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
@@ -45,6 +47,18 @@ public class NativeAgentRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgentToolbox auditAgentToolbox;
 
+    /** S9 Phase C：场景级翻转——audit 场景是否走 PI（三态开关的场景级覆盖）。 */
+    @Value("${ai.audit.agent-runtime-pi-audit:true}")
+    private boolean piEnabledForAudit;
+
+    /** S9 Phase C：chat 场景 PI 翻转。 */
+    @Value("${ai.audit.agent-runtime-pi-chat:false}")
+    private boolean piEnabledForChat;
+
+    /** S9 Phase C：report 场景 PI 翻转。 */
+    @Value("${ai.audit.agent-runtime-pi-report:false}")
+    private boolean piEnabledForReport;
+
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
                               RagRetriever ragRetriever,
@@ -75,12 +89,86 @@ public class NativeAgentRuntime {
             }
             return outcome;
         }
-        // S9/TODO-077 Phase B：PI 路由——AUDIT 内脏替换为公共循环（AgentGraphRunner），
-        // 工具经统一 AgentToolbox 分发（补码/图工具/传感器）；工具箱缺席自动降级 NATIVE
-        if ("PI".equalsIgnoreCase(agentRuntime) && auditAgentToolbox != null) {
+        // S9/TODO-077 Phase C：三态路由 + 场景级翻转
+        boolean piActive = isPiActiveForScene(request.getScene());
+        if (piActive && auditAgentToolbox != null) {
+            if ("PI_SHADOW".equalsIgnoreCase(agentRuntime)) {
+                return runShadowComparison(request, auditContext, listener);
+            }
             return runViaAgentGraph(request, auditContext, listener);
         }
+        if ("PI_SHADOW".equalsIgnoreCase(agentRuntime) && auditAgentToolbox != null
+                && request.getScene() != NativeAgentRequest.Scene.AUDIT) {
+            // CHAT/REPORT 的影子对照（单轮场景也可比对时延/schema）
+            return runShadowComparison(request, auditContext, listener);
+        }
         return runAuditGraph(request, auditContext, listener);
+    }
+
+    /** S9 Phase C：场景级翻转判定（PI 或 PI_SHADOW 且该场景已开）。 */
+    private boolean isPiActiveForScene(NativeAgentRequest.Scene scene) {
+        if (!"PI".equalsIgnoreCase(agentRuntime) && !"PI_SHADOW".equalsIgnoreCase(agentRuntime)) {
+            return false;
+        }
+        switch (scene) {
+            case AUDIT:
+                return piEnabledForAudit;
+            case CHAT:
+                return piEnabledForChat;
+            case REPORT:
+                return piEnabledForReport;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * S9 Phase C：影子对照——主路径 NATIVE（返回值），影子 PI（仅比对）。
+     * 契约等价四维：schema 合法 / 错误码分布 / 链契约覆盖 / 时延偏差。
+     * 影子失败不阻塞主路径（安全网）。
+     */
+    private NativeAgentOutcome runShadowComparison(NativeAgentRequest request,
+                                                   NativeAgentAuditContext ctx,
+                                                   StreamDeltaListener listener) {
+        long nativeStart = System.currentTimeMillis();
+        NativeAgentOutcome nativeOutcome;
+        if (request.getScene() == NativeAgentRequest.Scene.AUDIT && ctx != null) {
+            nativeOutcome = runAuditGraph(request, ctx, listener);
+        } else {
+            nativeOutcome = NativeAgentOutcome.from(streamOnce(request, enrichWithRag(request), listener));
+        }
+        long nativeMs = System.currentTimeMillis() - nativeStart;
+
+        NativeAgentOutcome piOutcome = null;
+        long piMs = 0;
+        try {
+            long piStart = System.currentTimeMillis();
+            piOutcome = runViaAgentGraphQuiet(request, ctx, listener);
+            piMs = System.currentTimeMillis() - piStart;
+        } catch (Exception shadowError) {
+            log.warn("S9 影子 PI 路径失败（不影响主路径）: {}", shadowError.getMessage());
+        }
+
+        if (piOutcome != null) {
+            try {
+                ShadowComparison.compare(nativeOutcome, piOutcome, nativeMs, piMs);
+            } catch (Exception compareError) {
+                log.warn("S9 影子比对失败: {}", compareError.getMessage());
+            }
+        }
+        return nativeOutcome; // 主路径结果永远是权威
+    }
+
+    /** 影子路径静默版（不递归影子）。 */
+    private NativeAgentOutcome runViaAgentGraphQuiet(NativeAgentRequest request,
+                                                     NativeAgentAuditContext ctx,
+                                                     StreamDeltaListener listener) {
+        PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
+                ctx != null ? ctx.getMaxInnerRounds() : 3);
+        AgentGraphRunner runner = new AgentGraphRunner(
+                new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+        // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
+        return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
     }
 
     /**
@@ -102,6 +190,15 @@ public class NativeAgentRuntime {
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型
                     policy, listener,
                     new AgentGraphRunner.GraphListener() {
+                        @Override
+                        public void onTurnStarted(int turn) {
+                            // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知
+                            if (request.getAuditContext() != null
+                                    && request.getAuditContext().isCancelled()) {
+                                throw new RuntimeException("AUDIT_CANCELLED");
+                            }
+                        }
+
                         @Override
                         public void onToolExecuted(int turn, String toolName, long durationMs, boolean success) {
                             if (metrics != null) {
