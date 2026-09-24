@@ -43,6 +43,9 @@ function injectPanelStyle() {
 }
 
 // ─── 接口 ──────────────────────────────────────────────────────────────────
+import type { ToolEvent } from '../utils/toolTimeline';
+import ToolTimeline from './ToolTimeline';
+
 interface StreamEvent {
   event?: string;
   thinking?: string;
@@ -64,6 +67,7 @@ interface AIThinkingPanelProps {
   auditPhase?: string;
   /** 审计失败时的错误摘要，用于避免误显示「已完成」 */
   auditIssue?: string;
+  toolEvents?: ToolEvent[];
 }
 
 const AUDIT_PHASE_LABELS: Record<string, string> = {
@@ -554,6 +558,7 @@ const AIThinkingPanel: React.FC<AIThinkingPanelProps> = ({
   currentStreamAnswer = '',
   auditPhase,
   auditIssue,
+    toolEvents,
 }) => {
   // 流式模式专用状态
   const [streamThinking, setStreamThinking] = useState('');
@@ -808,6 +813,14 @@ const AIThinkingPanel: React.FC<AIThinkingPanelProps> = ({
           </>
         )}
       </div>
+          {toolEvents && toolEvents.length > 0 && (
+        <div style={{ marginTop: 12, borderTop: '1px solid #f0f0f0', paddingTop: 8 }}>
+          <Text type='secondary' style={{ fontSize: 12, fontWeight: 500, display: 'block', marginBottom: 6 }}>
+            工具调用时间线
+          </Text>
+          <ToolTimeline events={toolEvents} />
+        </div>
+      )}
     </div>
   );
 };
