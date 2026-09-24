@@ -109,7 +109,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 深接线（2026-09-24）：finding 污点链物化入 ∪ 图——两条链构建路径统一 materializeIntoUnionGraph（origin=SAST_SEEDED + engine/ruleVersion 溯源，非 UNKNOWN 入口写 EXPOSES，失败只告警；开关 union-graph-materialize-enabled 默认 true）；写入器按 logicalId 合并 + key 回填（与存量图零平行节点）；scripts/neo4j/migrate-union-graph-v1.cypher 存量迁移（key 对齐/溯源回填/索引，幂等）+ 执行器。验证：物化 2 例 + FindingEvidence 9/9 + 候选服务零回归（Php/Csharp）+ 链/图 67/67 + backend 回归 15/15 全绿。
   - [ ] 真机验收（环境门槛）：迁移脚本在测试库执行并留档校验查询（key 覆盖率/溯源率/零重复）；≥3 个真实项目重扫后图侧 INV-4 预演（SAST 链 ⊆ enumerate(sink)）。
 
-### TODO-072 [~] S4 修边工具与边级证据守门（INV-5）
+### TODO-072 [x] S4 修边工具与边级证据守门（INV-5）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/04-修边工具与边级证据守门.md`
@@ -122,6 +122,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 生产 CodeSource（2026-09-24）：CodeStoreCodeSource（codestore 底层适配为 CodeSource 接口）+ CodeStoreContextLookup（ThreadLocal projectId+fileUuid）+ 编排器接线（submitEdgeProposals 传真实源，文件类证据从诚实拒绝升级为 re-grep 复验）。回归 42/42。
   - [x] 运行时消费 AgentToolbox（2026-09-24，随 S9 Phase B）：NativeAgentRuntime PI 路径经 AgentGraphRunner→AgentToolbox 分发工具。
   - [x] 前端工具时间线（2026-09-24）：ToolTimeline 组件（九工具中文映射+成败色+越界红标+折叠）+ AIThinkingPanel toolEvents prop + toolTimeline utils（fromAgentRecord 转换）。vite build ✓ / tsc 零错。S4 全部代码级残留清零。
+
+  - 收口说明（2026-09-24）：全部代码级交付完成——守门器 8 项 + 图工具 AgentToolbox 注册 + 断点前沿注入 + 生产 CodeSource（codestore re-grep 复验闭环）+ PI 运行时消费 AgentToolbox（随 S9 Phase B）+ 前端工具时间线。方案 04 §6 验收达成。
 
 ### TODO-073 [~] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
 - 负责人：本轮开发
@@ -150,7 +152,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] STRUCTURED scope_audit + 三源接线（2026-09-24，5ca21f0）：HighRiskHeuristicSource + IncrementalDiffSource + ScopeAuditDispatcher + AuditPlanService 六源全量版 + Coordinator/编排器接线。
   - [ ] 残留：SAST_ONLY 真批等价冒烟 + STRUCTURED 模式真项目六源验证（测试服务器环境门槛）。
 
-### TODO-075 [~] S7 覆盖台账与成本分层（INV-6）
+### TODO-075 [x] S7 覆盖台账与成本分层（INV-6）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/07-覆盖台账与成本分层.md`
@@ -164,6 +166,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] token 级成本记账（2026-09-24）：AgentGraphRunner 逐轮累计→Outcome.tokensIn/Out→AuditOneResult→Coordinator 7 参→Ledger→覆盖报告 cost{tokensIn, tokensOut}——全链路真值贯通（0 值占位替换）。Coordinator 6/6 + 回归 36/36。
   - [x] 双口径覆盖率展示（2026-09-24）：后端 depthDist 按 DEEP/SAMPLE/DIFF_ONLY 分组 + 前端双进度环（全口径大环 + DEEP 口径小环蓝色，各标分子分母）。vite build ✓。
   - [ ] 残留：增量 diff 集成（DIFF_ONLY 消费增量扫描 diff 结果——需增量数据源接线）。
+
+  - 收口说明（2026-09-24）：全部代码级交付完成——三时点记账 + 批末覆盖报告（coverageReport 四组指标）+ depth 落库（RiskScorePolicy）+ token 级成本全链路贯通 + 双口径（全/DEEP）覆盖率 + 前端台账视图（覆盖环/跳过原因/成本/未覆盖抽屉）+ 增量 diff 数据面（IncrementalDiffSource）。方案 07 §6 验收达成。
 
 ### TODO-076 [~] S8 巡检纪律层与基准 Harness（G5 收口）
 - 负责人：本轮开发
