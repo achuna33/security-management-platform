@@ -66,16 +66,12 @@ public final class NativeAgentOutcome {
         return parsed;
     }
 
-    public void setParsed(AiAuditAnswerParser.ParsedAiAnswer parsed) {
-        this.parsed = parsed;
+    public void setFullAnswer(String fullAnswer) {
+        this.fullAnswer = fullAnswer;
     }
 
-    public int getLlmCalls() {
-        return llmCalls;
-    }
-
-    public void setLlmCalls(int llmCalls) {
-        this.llmCalls = llmCalls;
+    public void setFullThinking(String fullThinking) {
+        this.fullThinking = fullThinking;
     }
 
     public void setError(String error) {
@@ -84,5 +80,21 @@ public final class NativeAgentOutcome {
 
     public void setErrorCode(String errorCode) {
         this.errorCode = errorCode;
+    }
+
+    public void setModel(String model) {
+        this.model = model;
+    }
+
+    public void setLlmCalls(int llmCalls) {
+        this.llmCalls = llmCalls;
+    }
+
+    public void setParsed(AiAuditAnswerParser.ParsedAiAnswer parsed) {
+        this.parsed = parsed;
+    }
+
+    public int getLlmCalls() {
+        return llmCalls;
     }
 }

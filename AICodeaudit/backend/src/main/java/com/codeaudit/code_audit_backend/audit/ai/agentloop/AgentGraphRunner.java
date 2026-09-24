@@ -1,0 +1,179 @@
+package com.codeaudit.code_audit_backend.audit.ai.agentloop;
+
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentRequest;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * S9/TODO-077 Phase B：公共循环驱动器——以公共 PiAgentLoop 的架构（系统提示→逐轮
+ * 模型调用→工具分发→收束）驱动审计场景，内脏替换 NativeAgentRuntime 的手卷内循环。
+ * <p>
+ * 与 PiAgentLoop 的关系：同一 SPI（TurnRunner/ExecutionListener/消息累积），
+ * 工具经 AgentToolbox 注册（supplement_methods / expand_frontier / run_sast_rules…），
+ * 双通道收束经 OutcomeAdapter（final-turn + emit_answer），结果映射到
+ * NativeAgentOutcome 门面——调用方（编排器/聊天/报告）零改动。
+ * <p>
+ * 补码语义：模型用 function call 请求 supplement_methods（替代旧 need_more 解析→
+ * 外循环取码→拼 prompt），进程内工具直出代码——补码即工具调用，同一行为不同机制。
+ */
+@Slf4j
+public class AgentGraphRunner {
+
+    /** 工具执行观测（S4 前端时间线/S7 台账成本——与 PiAgentLoop.ExecutionListener 同构）。 */
+    public interface GraphListener {
+        default void onTurnStarted(int turn) { }
+
+        default void onToolExecuted(int turn, String toolName, long durationMs, boolean success) { }
+
+        default void onTurnCompleted(int turn, int promptTokens, int completionTokens) { }
+    }
+
+    private final PiAgentLoop.TurnRunner turnRunner;
+    private final AgentToolbox toolbox;
+
+    public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
+        this.turnRunner = turnRunner;
+        this.toolbox = toolbox;
+    }
+
+    /**
+     * @param systemPrompt 系统提示（AuditPromptBuilder 产出，prompt 权威不换手）
+     * @param userPrompt 用户输入（审计 prompt / 聊天问题）
+     * @param policy 场景策略（轮次/工具门控）
+     * @param listener 流式监听器（可 null）
+     * @param graphListener 工具观测（可 null）
+     * @param seedMessages 会话历史种子（可 null——PHASE B 会话桥，Phase B 后续接线）
+     */
+    public NativeAgentOutcome run(String systemPrompt, String userPrompt,
+                                  PiScenePolicy policy,
+                                  StreamDeltaListener listener,
+                                  GraphListener graphListener,
+                                  List<AuditLlmMessage> seedMessages) {
+        List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+        if (seedMessages != null) {
+            messages.addAll(seedMessages);
+        }
+        if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
+            messages.add(AuditLlmMessage.system(systemPrompt));
+        }
+        messages.add(AuditLlmMessage.user(userPrompt));
+
+        JSONArray toolDefs = policy.toolsEnabled() && toolbox != null
+                ? toolbox.definitions() : new JSONArray();
+        String emitAnswerArgs = null;
+        AuditLlmResult lastResult = null;
+        int llmCalls = 0;
+
+        for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
+            if (graphListener != null) {
+                graphListener.onTurnStarted(turn);
+            }
+            AuditLlmResult result = executeTurn(messages, toolDefs, listener,
+                    turn == policy.getMaxTurns());
+            llmCalls++;
+            lastResult = result;
+            if (result == null) {
+                return OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
+            }
+            if (graphListener != null) {
+                graphListener.onTurnCompleted(turn,
+                        result.getPromptTokens() != null ? result.getPromptTokens().intValue() : 0,
+                        result.getCompletionTokens() != null ? result.getCompletionTokens().intValue() : 0);
+            }
+            // 错误 / 超时：直接终止
+            if (result.getError() != null && !result.getError().trim().isEmpty()) {
+                break;
+            }
+            // 无工具调用（或单轮模式）：final-turn 收割通道
+            boolean hasToolCalls = result.getToolCalls() != null && !result.getToolCalls().isEmpty();
+            if (!hasToolCalls || policy.singleTurn()) {
+                messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
+                break;
+            }
+            // assistant 轮（含 toolCalls）入列，然后逐个执行工具
+            messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
+            boolean emitted = false;
+            for (AuditLlmToolCall call : result.getToolCalls()) {
+                if (call == null || call.getName() == null) {
+                    continue;
+                }
+                // emit_answer 双通道：模型显式声明最终答案
+                if (OutcomeAdapter.EMIT_ANSWER_TOOL.equals(call.getName())) {
+                    emitAnswerArgs = extractAnswer(call);
+                    emitted = true;
+                    continue;
+                }
+                if (!toolbox.has(call.getName())) {
+                    messages.add(AuditLlmMessage.tool(call.getId(),
+                            "UNKNOWN_TOOL: " + call.getName()));
+                    continue;
+                }
+                long toolStart = System.currentTimeMillis();
+                String output = toolbox.dispatch(call.getName(), parseToolArgs(call.getArguments()));
+                boolean toolOk = output != null && !output.startsWith("UNKNOWN_TOOL")
+                        && !output.startsWith("TOOL_ERROR");
+                if (graphListener != null) {
+                    graphListener.onToolExecuted(turn, call.getName(),
+                            System.currentTimeMillis() - toolStart, toolOk);
+                }
+                messages.add(AuditLlmMessage.tool(call.getId(), output));
+            }
+            if (emitted) {
+                break; // emit_answer 已收束
+            }
+        }
+
+        return OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
+    }
+
+    private AuditLlmResult executeTurn(List<AuditLlmMessage> messages, JSONArray toolDefs,
+                                       StreamDeltaListener listener, boolean finalTurn) {
+        if (turnRunner instanceof SkillEngineStreamingTurnRunner && listener != null) {
+            return ((SkillEngineStreamingTurnRunner) turnRunner)
+                    .completeStream(messages, toolDefs, listener);
+        }
+        return turnRunner.complete(messages, toolDefs);
+    }
+
+    /** 工具参数 JSON 字符串 → Map（空/坏 JSON 返回空 Map，不炸循环）。 */
+    static Map<String, Object> parseToolArgs(String argumentsJson) {
+        Map<String, Object> args = new java.util.HashMap<String, Object>();
+        if (argumentsJson == null || argumentsJson.trim().isEmpty()) {
+            return args;
+        }
+        try {
+            JSONObject parsed = JSONObject.parseObject(argumentsJson);
+            if (parsed != null) {
+                for (Map.Entry<String, Object> entry : parsed.entrySet()) {
+                    args.put(entry.getKey(), entry.getValue());
+                }
+            }
+        } catch (Exception ignored) {
+            // 坏参数：空 Map 进工具，工具自行 BAD_REQUEST
+        }
+        return args;
+    }
+
+    /** emit_answer 工具的 answer 参数提取（JSON 字符串形态）。 */
+    private static String extractAnswer(AuditLlmToolCall call) {
+        if (call.getArguments() == null || call.getArguments().trim().isEmpty()) {
+            return null;
+        }
+        try {
+            JSONObject args = JSONObject.parseObject(call.getArguments());
+            return args != null ? args.getString("answer") : null;
+        } catch (Exception e) {
+            return call.getArguments(); // 非 JSON：整个参数即答案
+        }
+    }
+}
