@@ -50,6 +50,14 @@ public class AuditChainVerdictEntity {
     @Column(name = "model", length = 128)
     private String model;
 
+    /** S5：判定是否继承自代表元（等价类折叠的读取侧标记）。 */
+    @Column(name = "verdict_inherited")
+    private Boolean verdictInherited;
+
+    /** S5：来源代表元 chainId。 */
+    @Column(name = "representative_of", length = 64)
+    private String representativeOf;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

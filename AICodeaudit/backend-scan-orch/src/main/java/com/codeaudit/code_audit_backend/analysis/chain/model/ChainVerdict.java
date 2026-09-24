@@ -36,4 +36,10 @@ public class ChainVerdict {
 
     /** 产生判定的模型快照名（追溯用）。 */
     private String model;
+
+    /** S5/TODO-073：判定是否继承自等价类代表元（true = 非直接判定，展开可溯源）。 */
+    private Boolean verdictInherited;
+
+    /** S5：来源代表元的 chainId（verdictInherited=true 时必填）。 */
+    private String representativeOf;
 }

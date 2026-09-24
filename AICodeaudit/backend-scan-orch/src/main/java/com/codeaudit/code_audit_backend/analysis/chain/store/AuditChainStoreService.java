@@ -103,6 +103,9 @@ public class AuditChainStoreService {
         entity.setEvidenceRefsJson(toJson(verdict.getEvidenceRefs()));
         entity.setNote(verdict.getNote());
         entity.setModel(verdict.getModel());
+        // S5：等价类折叠的继承标记落库（verdictInherited + 来源代表元）
+        entity.setVerdictInherited(verdict.getVerdictInherited());
+        entity.setRepresentativeOf(verdict.getRepresentativeOf());
         return verdictRepository.save(entity);
     }
 
@@ -184,6 +187,8 @@ public class AuditChainStoreService {
             verdict.setEvidenceRefs(fromJsonList(entity.getEvidenceRefsJson(), EvidenceRef.class));
             verdict.setNote(entity.getNote());
             verdict.setModel(entity.getModel());
+            verdict.setVerdictInherited(entity.getVerdictInherited());
+            verdict.setRepresentativeOf(entity.getRepresentativeOf());
             verdicts.add(verdict);
         }
         return verdicts;
@@ -203,6 +208,8 @@ public class AuditChainStoreService {
             verdict.setEvidenceRefs(fromJsonList(entity.getEvidenceRefsJson(), EvidenceRef.class));
             verdict.setNote(entity.getNote());
             verdict.setModel(entity.getModel());
+            verdict.setVerdictInherited(entity.getVerdictInherited());
+            verdict.setRepresentativeOf(entity.getRepresentativeOf());
             verdicts.add(verdict);
         }
         return verdicts;
