@@ -37,7 +37,7 @@ class AuditPlanServiceTest {
     void setUp() {
         planRepository = mock(AuditPlanRepository.class);
         unitRepository = mock(AuditPlanUnitRepository.class);
-        service = new AuditPlanService(planRepository, unitRepository, new ObjectMapper(), null);
+        service = new AuditPlanService(planRepository, unitRepository, new ObjectMapper(), null, null, null);
         when(planRepository.save(any(AuditPlanEntity.class)))
                 .thenAnswer(inv -> {
                     AuditPlanEntity entity = inv.getArgument(0);

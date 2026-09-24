@@ -42,15 +42,21 @@ public class AuditPlanService {
     private final AuditPlanUnitRepository unitRepository;
     private final ObjectMapper objectMapper;
     private final Neo4jService neo4jService;
+    private final HighRiskHeuristicSource highRiskSource;
+    private final IncrementalDiffSource incrementalDiffSource;
 
     public AuditPlanService(AuditPlanRepository planRepository,
                             AuditPlanUnitRepository unitRepository,
                             ObjectMapper objectMapper,
-                            @Autowired(required = false) Neo4jService neo4jService) {
+                            @Autowired(required = false) Neo4jService neo4jService,
+                            @Autowired(required = false) HighRiskHeuristicSource highRiskSource,
+                            @Autowired(required = false) IncrementalDiffSource incrementalDiffSource) {
         this.planRepository = planRepository;
         this.unitRepository = unitRepository;
         this.objectMapper = objectMapper;
         this.neo4jService = neo4jService;
+        this.highRiskSource = highRiskSource;
+        this.incrementalDiffSource = incrementalDiffSource;
     }
 
     /**
@@ -63,6 +69,19 @@ public class AuditPlanService {
     @Transactional
     public Long beginOrMerge(Long projectId, String scene, String mode,
                              List<AuditPlanUnit> sastUnits) {
+        return beginOrMerge(projectId, scene, mode, sastUnits, null, null);
+    }
+
+    /**
+     * S6 全量源版本：SAST 必选 + ENTRYPOINT（Neo4j）+ HIGH_RISK（文件系统扫描）
+     * + INCREMENTAL_DIFF（增量变更文件）。
+     * @param projectDir 项目解压根目录（HIGH_RISK 源；null 跳过该源）
+     * @param diffFiles 增量变更文件列表（INCREMENTAL_DIFF 源；null/空跳过）
+     */
+    @Transactional
+    public Long beginOrMerge(Long projectId, String scene, String mode,
+                             List<AuditPlanUnit> sastUnits,
+                             String projectDir, List<String> diffFiles) {
         if (planRepository == null) {
             return null;
         }
@@ -72,6 +91,22 @@ public class AuditPlanService {
         }
         if (MODE_STRUCTURED.equals(mode)) {
             sources.addAll(entryPointUnits(projectId));
+            // S6：HIGH_RISK_HEURISTIC 源（文件系统扫描，v1 以关键词+文件大小做 churn 代理）
+            if (highRiskSource != null && projectDir != null) {
+                try {
+                    sources.addAll(highRiskSource.scan(projectDir, 100));
+                } catch (Exception e) {
+                    log.warn("HIGH_RISK 源扫描失败（跳过该源）projectId={}: {}", projectId, e.getMessage());
+                }
+            }
+            // S6+S7：INCREMENTAL_DIFF 源（增量变更文件，DIFF_ONLY 深度档）
+            if (incrementalDiffSource != null && diffFiles != null && !diffFiles.isEmpty()) {
+                try {
+                    sources.addAll(incrementalDiffSource.build(diffFiles, 200));
+                } catch (Exception e) {
+                    log.warn("INCREMENTAL_DIFF 源构建失败（跳过该源）projectId={}: {}", projectId, e.getMessage());
+                }
+            }
         }
         AuditPlan plan = AuditPlanSynthesizer.synthesize(projectId, scene, mode, sources, 0);
 

@@ -46,8 +46,17 @@ public class AuditBatchPlanCoordinator {
         return planId;
     }
 
-    /** 批开始：loadOrMerge（沿用未完结计划合并新 mandatory 单元）。 */
+    /** 批开始（SAST_ONLY / 基础版）。 */
     public void begin(List<VulnerabilityDTO> defects) {
+        begin(defects, null, null);
+    }
+
+    /**
+     * S6 批开始（全量源版）：SAST 必选 + projectDir（HIGH_RISK 源）+
+     * diffFiles（INCREMENTAL_DIFF 源）→ beginOrMerge 六源合成。
+     */
+    public void begin(List<VulnerabilityDTO> defects, String projectDir,
+                      java.util.List<String> diffFiles) {
         if (!enabled) {
             return;
         }
@@ -65,7 +74,7 @@ public class AuditBatchPlanCoordinator {
                             severityPriority(defect), evidence));
                 }
             }
-            this.planId = planService.beginOrMerge(projectId, scene, mode, sastUnits);
+            this.planId = planService.beginOrMerge(projectId, scene, mode, sastUnits, projectDir, diffFiles);
         } catch (Exception e) {
             log.warn("审计计划构建失败（批次退化为无计划模式）projectId={}: {}", projectId, e.getMessage());
             this.planId = null;
