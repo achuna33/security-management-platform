@@ -169,6 +169,10 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService edgeProposalIntakeService;
 
+    /** S4：生产 CodeSource（codestore 适配；缺席时文件类证据诚实拒绝）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreCodeSource codeStoreCodeSource;
+
     /** S4 断点前沿注入上限。 */
     @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-frontier-max:6}")
     private int chainFrontierMax;
@@ -1861,6 +1865,9 @@ public class HitDefectAuditOrchestrator {
                 || answer.getProposedEdges() == null || answer.getProposedEdges().isEmpty()) {
             return;
         }
+        // S4 生产 CodeSource：设置 codestore 上下文（projectId + fileUuid），finally 清除
+        com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.set(
+                projectId, resolveFileUuid(projectId));
         try {
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal> proposals =
                     new java.util.ArrayList<>();
@@ -1878,9 +1885,22 @@ public class HitDefectAuditOrchestrator {
                         .build());
             }
             String model = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
-            edgeProposalIntakeService.submit(projectId, defectId, model, proposals, null);
+            edgeProposalIntakeService.submit(projectId, defectId, model, proposals, codeStoreCodeSource);
         } catch (Exception e) {
             log.warn("边提议提交失败（不阻塞主流程）defectId={}：{}", defectId, e.getMessage());
+        } finally {
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.clear();
+        }
+    }
+
+    /** S4：从项目配置取 fileUuid（CodeStoreSourceFile 的制品标识）。 */
+    private String resolveFileUuid(Long projectId) {
+        try {
+            com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config =
+                    projectConfigService.getProjectConfigByProjectId(projectId);
+            return config != null ? config.getFileUuid() : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 
