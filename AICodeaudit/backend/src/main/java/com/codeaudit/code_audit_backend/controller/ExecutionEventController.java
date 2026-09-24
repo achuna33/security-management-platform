@@ -136,6 +136,156 @@ public class ExecutionEventController {
         return ResponseEntity.ok(body);
     }
 
+    /**
+     * 项目级执行黑板——聚合当前批全部缺陷的执行步骤。
+     * 返回 { steps: [...], stats: { totalDefects, completedDefects, llmCalls, toolCalls, durationMs } }
+     */
+    @GetMapping("/projects/{projectId}/execution")
+    public ResponseEntity<Map<String, Object>> projectExecution(
+            @PathVariable("projectId") Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        List<Map<String, Object>> steps = new ArrayList<Map<String, Object>>();
+        Map<String, Object> stats = new LinkedHashMap<String, Object>();
+        try {
+            if (jdbcTemplate == null) {
+                body.put("steps", steps);
+                body.put("stats", stats);
+                return ResponseEntity.ok(body);
+            }
+            // 找该项目最近的缺陷审计事件（按时间倒序取前 200 条足够覆盖一批）
+            List<Map<String, Object>> events = jdbcTemplate.queryForList(
+                    "SELECT event_type, status, detail_json, duration_ms, llm_calls, "
+                            + "defect_id, created_at FROM ai_audit_log "
+                            + "WHERE project_id = ? AND event_type IN ("
+                            + "  'BATCH_START','DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE',"
+                            + "  'DEFECT_AUDIT_SKIPPED','DEFECT_AUDIT_FAILED',"
+                            + "  'MODEL_REQUEST','MODEL_RESPONSE',"
+                            + "  'TOOL_CALL','TOOL_RESULT',"
+                            + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_VIOLATION',"
+                            + "  'CHAIN_CONTRACT_REPAIRED') "
+                            + "ORDER BY id DESC LIMIT 200",
+                    projectId);
+
+            // 反转为时间正序
+            java.util.Collections.reverse(events);
+
+            int totalDefects = 0;
+            int completedDefects = 0;
+            int llmCalls = 0;
+            int toolCalls = 0;
+            long totalDuration = 0;
+            int violations = 0;
+            int passes = 0;
+            String currentPhase = "pending";
+            Long batchStartDefectId = null;
+
+            for (Map<String, Object> event : events) {
+                String eventType = String.valueOf(event.get("event_type"));
+                long durationMs = event.get("duration_ms") != null
+                        ? ((Number) event.get("duration_ms")).longValue() : 0;
+                totalDuration += durationMs;
+                Long defectId = event.get("defect_id") != null
+                        ? ((Number) event.get("defect_id")).longValue() : null;
+
+                switch (eventType) {
+                    case "BATCH_START":
+                        steps.add(step("prepare", "done", durationMs, null));
+                        currentPhase = "running";
+                        break;
+                    case "DEFECT_AUDIT_START":
+                        totalDefects++;
+                        if (batchStartDefectId == null) {
+                            batchStartDefectId = defectId;
+                        }
+                        break;
+                    case "MODEL_REQUEST":
+                        llmCalls++;
+                        break;
+                    case "MODEL_RESPONSE":
+                        // 最后一个 MODEL_RESPONSE 更新 llm 步骤状态
+                        updateOrAddStep(steps, "llm", "done".equals(String.valueOf(event.get("status"))) ? "done" : "error",
+                                durationMs, llmCalls + " 轮");
+                        break;
+                    case "TOOL_CALL":
+                        toolCalls++;
+                        break;
+                    case "TOOL_RESULT":
+                        updateOrAddStep(steps, "tool:" + extractFromDetail(event.get("detail_json"), "toolName"),
+                                "failed".equals(String.valueOf(event.get("status"))) ? "error" : "done",
+                                durationMs, null);
+                        break;
+                    case "CHAIN_CONTRACT_PASSED":
+                        passes++;
+                        updateOrAddStep(steps, "chain_contract", "done", durationMs, "通过");
+                        break;
+                    case "CHAIN_CONTRACT_VIOLATION":
+                        violations++;
+                        updateOrAddStep(steps, "chain_contract", "error", durationMs, "违规");
+                        break;
+                    case "DEFECT_AUDIT_COMPLETE":
+                        completedDefects++;
+                        break;
+                    case "DEFECT_AUDIT_FAILED":
+                        updateOrAddStep(steps, "llm", "error", durationMs, "模型失败");
+                        break;
+                    default:
+                        break;
+                }
+            }
+
+            // 构建管线步骤（项目级：宏观视图）
+            steps.clear();
+            if (totalDefects > 0) {
+                steps.add(step("prepare", "done", 0, null));
+                steps.add(step("workflow_sync", "done", 0, null));
+                steps.add(step("llm", completedDefects >= totalDefects ? "done" : "active", 0,
+                        completedDefects + "/" + totalDefects + " 缺陷"));
+                if (toolCalls > 0) {
+                    steps.add(step("tool:agent", "done", 0, toolCalls + " 次调用"));
+                }
+                if (passes > 0 || violations > 0) {
+                    steps.add(step("chain_contract", violations == 0 ? "done" : "error", 0,
+                            "通过" + passes + " 违规" + violations));
+                }
+                steps.add(step("saving", completedDefects >= totalDefects ? "done" : "pending", 0,
+                        completedDefects + "/" + totalDefects));
+                steps.add(step("complete", completedDefects >= totalDefects ? "done" : "pending", 0,
+                        completedDefects + "/" + totalDefects));
+            }
+
+            stats.put("totalDefects", Integer.valueOf(totalDefects));
+            stats.put("completedDefects", Integer.valueOf(completedDefects));
+            stats.put("llmCalls", Integer.valueOf(llmCalls));
+            stats.put("toolCalls", Integer.valueOf(toolCalls));
+            stats.put("chainContractPassed", Integer.valueOf(passes));
+            stats.put("chainContractViolations", Integer.valueOf(violations));
+            stats.put("durationMs", Long.valueOf(totalDuration));
+
+        } catch (Exception e) {
+            log.warn("项目级执行事件查询失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        body.put("steps", steps);
+        body.put("stats", stats);
+        return ResponseEntity.ok(body);
+    }
+
+    private static void updateOrAddStep(List<Map<String, Object>> steps, String key,
+                                          String status, long durationMs, String detail) {
+        for (Map<String, Object> s : steps) {
+            if (key.equals(s.get("key"))) {
+                s.put("status", status);
+                if (durationMs > 0) {
+                    s.put("durationMs", Long.valueOf(durationMs));
+                }
+                if (detail != null) {
+                    s.put("detail", detail);
+                }
+                return;
+            }
+        }
+        steps.add(step(key, status, durationMs, detail));
+    }
+
     private static Map<String, Object> step(String key, String status, long durationMs, String detail) {
         Map<String, Object> map = new LinkedHashMap<String, Object>();
         map.put("key", key);
