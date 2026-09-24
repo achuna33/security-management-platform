@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.analysis.aimem;
 
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 
+import java.util.Map;
 import java.util.List;
 
 /**
@@ -12,10 +13,24 @@ public class AiMemAuditOutcome {
 
     private final List<UnifiedFinding> findings;
     private final String degradedReason;
+    private final Map<String, Object> auditSummary;
+    private final boolean coverageReported;
 
     public AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason) {
+        this(findings, degradedReason, null, false);
+    }
+
+    public AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason,
+                             Map<String, Object> auditSummary) {
+        this(findings, degradedReason, auditSummary, true);
+    }
+
+    private AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason,
+                              Map<String, Object> auditSummary, boolean coverageReported) {
         this.findings = findings;
         this.degradedReason = degradedReason;
+        this.auditSummary = auditSummary;
+        this.coverageReported = coverageReported;
     }
 
     public List<UnifiedFinding> getFindings() {
@@ -24,5 +39,13 @@ public class AiMemAuditOutcome {
 
     public String getDegradedReason() {
         return degradedReason;
+    }
+
+    public Map<String, Object> getAuditSummary() {
+        return auditSummary;
+    }
+
+    public boolean isCoverageReported() {
+        return coverageReported;
     }
 }

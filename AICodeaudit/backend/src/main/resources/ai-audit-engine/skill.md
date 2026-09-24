@@ -138,3 +138,39 @@ boundary:
 If the old server lacks this tool, manually apply the playbook's finish
 gates (truthful coverage, refreshed summary, no known inconsistencies) and
 state that the finish checkpoint was unavailable.
+
+## Platform Web result contract
+
+For the platform adapter, the final `submit_findings` payload is the Web-facing
+contract. Submit `{"findings":[...],"auditSummary":{...}}` (or an empty findings
+array with a PARTIAL summary when clean but coverage is incomplete). Each
+finding must contain `title`, `type`, `severity`, `file`, `line`, `methodName`,
+`description`, `recommendation`, `ruleCode`, `proofStatus`, `confidence`,
+`evidence`, and `httpRequests`; use `0`, an empty string, or an empty array for
+unknown values. `confidence` is in `[0,1]`. `httpRequests` is always an array;
+real HTTP packets require a complete origin-form `raw` request (`/path` or `*`)
+with `Host: target.invalid`; `verified` is omitted or false because the model
+cannot claim runtime verification. No-HTTP findings use `[]` and explain the missing entry. Optional
+structured fields are `rulePattern`, `degradationReason`, `scoreBreakdown`,
+`chains`, and `entryReach`. The top-level `auditSummary` is required for a
+COMPLETE claim and reports file/entry/branch/Sink/caller coverage plus unresolved
+debt. The platform appends receipt-backed `passLedger` and `semanticCoverage`
+data; the latter correlates every finding/evidence file and line with an actual
+`read` range, so a grep hit cannot be presented as source proof. An open
+correlation keeps the result `PARTIAL`. The platform generates IDs, engine
+metadata, timestamps, and workflow status.
+When a provider cannot execute tools, the compatibility path emits deterministic
+`ONE_SHOT` source shards and adds `auditSummary.shardProgress` version 2
+(`nextOffset`, `totalCandidates`, `hasMore`, `inventoryFingerprint`). The cursor
+is persisted with the artifact hash, inventory fingerprint and the excerpt that
+was sent; a retry of the same `analysisRunId` resumes from `nextOffset`. A
+changed artifact invalidates the cursor and its findings. All-shards-processed
+remains `PARTIAL` until cross-shard callers and sinks are reconciled by a
+tool-capable agent.
+
+Required-field note: evidence must contain text or at least one structured step; other unknown values use 0, an empty string, or an empty array.
+
+The repository-level machine-readable contract is
+contracts/ai-audit-v1/schema/skill-submit-findings-request.schema.json.
+Required text fields must not be null, unknown line numbers use 0, unknown
+method names use an empty string, and file is a relative /target path without .. .

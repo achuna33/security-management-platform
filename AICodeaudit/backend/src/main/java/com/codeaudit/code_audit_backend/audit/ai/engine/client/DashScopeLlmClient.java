@@ -15,8 +15,6 @@ import java.net.HttpURLConnection;
  */
 public class DashScopeLlmClient extends AbstractSseLlmClient {
 
-    private static final String GENERATION_PATH = "/api/v1/services/aigc/text-generation/generation";
-
     @Override
     public LlmProtocol protocol() {
         return LlmProtocol.DASHSCOPE;
@@ -29,14 +27,7 @@ public class DashScopeLlmClient extends AbstractSseLlmClient {
 
     @Override
     protected String endpointUrl(AuditLlmRequest request) {
-        String base = OpenAiCompatibleLlmClient.trimTrailingSlash(request.getEndpoint());
-        if (base.endsWith(GENERATION_PATH)) {
-            return base;
-        }
-        if (base.endsWith("/api/v1")) {
-            return base + "/services/aigc/text-generation/generation";
-        }
-        return base + GENERATION_PATH;
+        return LlmEndpointResolver.resolve(protocol(), request.getEndpoint());
     }
 
     @Override
@@ -54,6 +45,13 @@ public class DashScopeLlmClient extends AbstractSseLlmClient {
         }
         if (request.getMaxTokens() != null && request.getMaxTokens() > 0) {
             parameters.put("max_tokens", request.getMaxTokens());
+        }
+        // Qwen's native generation endpoint accepts the same function schema
+        // as its OpenAI-compatible facade.  Keeping tools in the native body
+        // prevents Pi Agent from silently degrading to a bounded one-shot run.
+        if (request.getTools() != null && !request.getTools().isEmpty()) {
+            parameters.put("tools", request.getTools());
+            parameters.put("tool_choice", "auto");
         }
         body.put("parameters", parameters);
         return toJsonString(body);

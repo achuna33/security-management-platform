@@ -41,6 +41,7 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
+import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 import DefectSidebarVirtualList, {
   type DefectSidebarItem,
   type DefectSidebarPath,
@@ -2171,6 +2172,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       />
 
                       {/* 漏洞信息 */}
+                      <HttpRequestTemplatePanel record={selectedVulnerability} />
                       <div style={{ marginBottom: 16 }}>
                         <Text
                           style={{

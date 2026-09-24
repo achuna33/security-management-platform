@@ -109,15 +109,16 @@ public class SkillPackageService {
 
     /** 卸载导入技能包；返回 false 表示该技能非导入包（内置技能不可卸载）。 */
     public boolean uninstall(String skillId) throws IOException {
-        if (skillId == null || skillId.trim().isEmpty()) {
-            throw new IllegalArgumentException("skillId 不能为空");
+        String safeSkillId = SkillPackagePaths.requireSafeSkillId(skillId);
+        Path dir = SkillPackagePaths.skillDirIn(SkillPackagePaths.resolveRoot(packageDir), safeSkillId);
+        if (Files.isSymbolicLink(dir)) {
+            throw new IllegalArgumentException("技能包目录不能是符号链接");
         }
-        Path dir = SkillPackagePaths.skillDirIn(SkillPackagePaths.resolveRoot(packageDir), skillId.trim());
         if (!Files.isDirectory(dir)) {
             return false;
         }
         deleteRecursively(dir);
-        log.info("技能包已卸载 id={}", skillId.trim());
+        log.info("技能包已卸载 id={}", safeSkillId);
         return true;
     }
 
@@ -130,7 +131,7 @@ public class SkillPackageService {
         }
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
             for (Path dir : stream) {
-                if (!Files.isDirectory(dir)) {
+                if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir)) {
                     continue;
                 }
                 Path manifestPath = dir.resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
@@ -255,6 +256,9 @@ public class SkillPackageService {
     private static void copyDirectory(Path source, Path target) throws IOException {
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(source)) {
             for (Path item : stream) {
+                if (Files.isSymbolicLink(item)) {
+                    throw new IllegalArgumentException("技能包不能包含符号链接: " + item.getFileName());
+                }
                 Path dest = target.resolve(item.getFileName().toString());
                 if (Files.isDirectory(item)) {
                     copyDirectory(item, dest);
@@ -270,9 +274,15 @@ public class SkillPackageService {
         if (!Files.exists(dir)) {
             return;
         }
+        if (Files.isSymbolicLink(dir)) {
+            Files.deleteIfExists(dir);
+            return;
+        }
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
             for (Path item : stream) {
-                if (Files.isDirectory(item)) {
+                if (Files.isSymbolicLink(item)) {
+                    Files.deleteIfExists(item);
+                } else if (Files.isDirectory(item)) {
                     deleteRecursively(item);
                 } else {
                     Files.deleteIfExists(item);

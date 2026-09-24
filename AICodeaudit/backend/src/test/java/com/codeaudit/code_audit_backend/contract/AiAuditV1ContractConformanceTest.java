@@ -56,6 +56,7 @@ class AiAuditV1ContractConformanceTest {
             put("rest.chat-history.response", "rest-chat-history-response");
             put("rest.chat-history.clear-response", "rest-chat-history-clear-response");
             put("rest.defects-paths.response", "rest-defects-paths-response");
+            put("skill.submit-findings.request", "skill-submit-findings-request");
             put("sse.stream-chat.message.answer", "sse-stream-chat-message");
             put("sse.stream-chat.message.thinking", "sse-stream-chat-message");
             put("sse.stream-chat.message.error", "sse-stream-chat-message");

@@ -138,4 +138,21 @@ class SkillPackageServiceTest {
         assertTrue(service.loadImported().isEmpty());
         assertFalse(service.uninstall("demo-pkg"));
     }
+
+    @Test
+    void importRejectsManifestIdThatEscapesPackageRoot() throws Exception {
+        String unsafeManifest = "id: ../outside\npromptSection: r";
+        byte[] zip = zipOf("skill.yml", unsafeManifest);
+        assertThrows(IllegalArgumentException.class, () -> service.importZip(
+                new MockMultipartFile("file", "unsafe.zip", "application/zip", zip), false));
+        assertFalse(Files.exists(tempDir.getParent().resolve("outside")));
+    }
+
+    @Test
+    void uninstallRejectsPathTraversalAndKeepsSiblingFiles() throws Exception {
+        Path sentinel = tempDir.resolveSibling("skill-uninstall-sentinel.txt");
+        Files.write(sentinel, "keep".getBytes(StandardCharsets.UTF_8));
+        assertThrows(IllegalArgumentException.class, () -> service.uninstall("../" + tempDir.getFileName()));
+        assertTrue(Files.exists(sentinel));
+    }
 }

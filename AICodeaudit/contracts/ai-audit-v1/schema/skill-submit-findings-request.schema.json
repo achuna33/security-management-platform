@@ -1,0 +1,487 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "contracts/ai-audit-v1/schema/skill-submit-findings-request.schema.json",
+  "title": "AI skill submit_findings request v1",
+  "description": "AI 技能引擎提交给平台的 Web 可展示审计结果。该对象是 submit_findings 工具的唯一顶层格式。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings", "auditSummary"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "description": "没有发现时必须是空数组。每个元素是一条独立 finding。",
+      "items": {
+        "$ref": "#/definitions/finding"
+      }
+    },
+    "auditSummary": {
+      "$ref": "#/definitions/auditSummary",
+      "description": "Coverage handoff required for every skill submission. Legacy producers that omit it are retained only through a server-side PARTIAL compatibility fallback."
+    }
+  },
+  "definitions": {
+    "finding": {
+      "type": "object",
+      "description": "单条可在漏洞列表、详情和证据页展示的审计结果。",
+      "additionalProperties": true,
+      "required": [
+        "title",
+        "type",
+        "severity",
+        "file",
+        "line",
+        "methodName",
+        "description",
+        "recommendation",
+        "ruleCode",
+        "proofStatus",
+        "confidence",
+        "evidence",
+        "httpRequests"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "漏洞名称。"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "稳定的漏洞类别，如 IDOR、ACCESS_CONTROL、SQL_INJECTION。"
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+",
+          "description": "相对于 /target 的路径；禁止绝对路径和路径穿越。"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1-based 行号；未知必须填 0。"
+        },
+        "methodName": {
+          "type": "string",
+          "description": "方法/函数名；未知填空字符串。"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "必须说明输入、校验/鉴权、危险操作和影响。"
+        },
+        "recommendation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "可执行的修复建议。"
+        },
+        "ruleCode": {
+          "type": "string",
+          "minLength": 1,
+          "description": "稳定的英文规则标识，用于归类和去重。"
+        },
+        "proofStatus": {
+          "type": "string",
+          "enum": ["PROVEN", "CANDIDATE", "SANITIZED", "NOT_REACHABLE", "INCONCLUSIVE"]
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "evidence": {
+          "description": "代码证据文本，或按 source/transform/check/sink 排列的结构化证据步骤。",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/definitions/evidenceStep"
+              }
+            }
+          ]
+        },
+        "httpRequests": {
+          "type": "array",
+          "description": "HTTP 复现材料；没有真实 HTTP 入口时必须为空数组。请求仅是未验证模板。",
+          "items": {
+            "$ref": "#/definitions/httpRequest"
+          }
+        },
+        "rulePattern": {
+          "type": "string"
+        },
+        "degradationReason": {
+          "type": "string"
+        },
+        "scoreBreakdown": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "totalChains": { "type": "integer", "minimum": 0 },
+            "totalChainCount": { "type": "integer", "minimum": 0 },
+            "completedChains": { "type": "integer", "minimum": 0 },
+            "sinkConfirmedChains": { "type": "integer", "minimum": 0 },
+            "base": { "type": "number" },
+            "ratio": { "type": "number" },
+            "confirmed": { "type": "boolean" }
+          }
+        },
+        "chains": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/chain"
+          }
+        },
+        "entryReach": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/entryReach"
+          }
+        }
+      }
+    },
+    "evidenceStep": {
+      "type": "object",
+      "required": ["description"],
+      "additionalProperties": true,
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "methodName": {
+          "type": "string"
+        },
+        "methodSignature": {
+          "type": "string"
+        },
+        "logicalId": {
+          "type": "string",
+          "description": "稳定的调用图/入口节点标识。"
+        },
+        "variable": {
+          "type": "string",
+          "description": "当前步骤追踪的变量或参数名。"
+        },
+        "taintState": {
+          "type": "string",
+          "description": "该步骤的污点状态快照。"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "pathKey": { "type": "string" },
+        "verdict": { "type": "string" },
+        "nodes": { "type": "array", "items": { "type": "string" } },
+        "sinkConfirmed": { "type": "boolean" },
+        "fullyPropagated": { "type": "boolean" },
+        "brokenHopIndex": { "type": "integer", "minimum": 0 },
+        "totalHops": { "type": "integer", "minimum": 0 },
+        "propagatedHops": { "type": "integer", "minimum": 0 },
+        "propagatedFraction": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "bindingCauses": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "entryReach": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "entryType": { "type": "string" },
+        "entryLogicalId": { "type": "string" },
+        "sinkLogicalId": { "type": "string" },
+        "depth": { "type": "integer", "minimum": 0 },
+        "nodes": { "type": "array", "items": { "type": "string" } },
+        "polymorphic": { "type": "boolean" },
+        "routeUri": { "type": "string" },
+        "routeHttpMethod": { "type": "string" },
+        "routeFramework": { "type": "string" }
+      }
+    },
+    "auditSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "inventory", "coverage", "unresolved", "exclusions", "limitations", "reviewPasses"],
+      "properties": {
+        "status": { "type": "string", "enum": ["COMPLETE", "PARTIAL"] },
+        "inventory": { "$ref": "#/definitions/inventoryCounts" },
+        "coverage": { "$ref": "#/definitions/coverageCounts" },
+        "unresolved": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/unresolvedCoverage" }
+        },
+        "exclusions": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/exclusion" }
+        },
+        "limitations": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "reviewPasses": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "passLedger": {
+          "type": "array",
+          "description": "Runtime receipts recorded by audit_pass; COMPLETE requires all eight pass rows to be COMPLETE.",
+          "items": { "$ref": "#/definitions/passReceipt" }
+        },
+        "semanticCoverage": {
+          "$ref": "#/definitions/semanticCoverage",
+          "description": "Runtime correlation between finding/evidence locations and read ranges. OPEN forces PARTIAL."
+        },
+        "shardProgress": {
+          "$ref": "#/definitions/shardProgress",
+          "description": "Deterministic no-tools source-shard cursor, contract version 2. It may be COMPLETE while the overall audit remains PARTIAL because cross-shard callers still need reconciliation. checkpointFindings and the nested summary snapshot are private and must not appear in API or Web payloads."
+        }
+      }
+    },
+    "inventoryCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filesDiscovered", "filesReviewed", "filesPartial", "filesSkipped", "filesUnread", "artifactsDiscovered", "services"],
+      "properties": {
+        "filesDiscovered": { "type": "integer", "minimum": 0 },
+        "filesReviewed": { "type": "integer", "minimum": 0 },
+        "filesPartial": { "type": "integer", "minimum": 0 },
+        "filesSkipped": { "type": "integer", "minimum": 0 },
+        "filesUnread": { "type": "integer", "minimum": 0 },
+        "artifactsDiscovered": { "type": "integer", "minimum": 0 },
+        "services": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "coverageCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entriesDiscovered", "entriesReviewed", "callablesReviewed", "branchesDiscovered", "branchesReviewed", "sinksDiscovered", "sinksReviewed", "callersReconciled"],
+      "properties": {
+        "entriesDiscovered": { "type": "integer", "minimum": 0 },
+        "entriesReviewed": { "type": "integer", "minimum": 0 },
+        "callablesReviewed": { "type": "integer", "minimum": 0 },
+        "branchesDiscovered": { "type": "integer", "minimum": 0 },
+        "branchesReviewed": { "type": "integer", "minimum": 0 },
+        "sinksDiscovered": { "type": "integer", "minimum": 0 },
+        "sinksReviewed": { "type": "integer", "minimum": 0 },
+        "callersReconciled": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unresolvedCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "reason", "nextAction"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["file", "entry", "branch", "sink", "dispatch", "dependency", "archive", "runtime"] },
+        "id": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "nextAction": { "type": "string", "minLength": 1 }
+      }
+    },
+    "exclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "reason"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "passReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passId", "status", "receiptIds", "paths", "operations", "note"],
+      "properties": {
+        "passId": {
+          "type": "string",
+          "enum": ["inventory", "entrypoints-authz", "injections-dataflow", "files-boundaries", "business-state", "configuration-deployment", "sinks-callers", "independent-review"]
+        },
+        "status": { "type": "string", "enum": ["COMPLETE", "PARTIAL"] },
+        "receiptIds": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "operations": { "type": "integer", "minimum": 0 },
+        "note": { "type": "string", "minLength": 1 },
+        "receipts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["receiptId", "operation", "path", "paths", "complete", "detail"],
+            "properties": {
+              "receiptId": { "type": "string", "minLength": 1 },
+              "operation": { "type": "string", "enum": ["find", "grep", "read"] },
+              "path": { "type": "string", "minLength": 1 },
+              "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "complete": { "type": "boolean" },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "receiptCount": { "type": "integer", "minimum": 0 },
+            "pathCount": { "type": "integer", "minimum": 0 },
+            "readOperations": { "type": "integer", "minimum": 0 },
+            "grepOperations": { "type": "integer", "minimum": 0 },
+            "findOperations": { "type": "integer", "minimum": 0 },
+            "scopeDeclared": { "type": "boolean" },
+            "scopeFiles": { "type": "integer", "minimum": 0 },
+            "scopeLocations": { "type": "integer", "minimum": 0 },
+            "scopeEntries": { "type": "integer", "minimum": 0 },
+            "scopeBranches": { "type": "integer", "minimum": 0 },
+            "scopeSinks": { "type": "integer", "minimum": 0 },
+            "scopeCallers": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "scopeStatus": { "type": "string", "enum": ["DECLARED", "INCOMPLETE", "MISSING"] },
+        "scopeDimensions": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["entries", "branches", "sinks", "callers"] }
+        },
+        "scope": { "$ref": "#/definitions/passScope" }
+      }
+    },
+    "passScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimensions"],
+      "properties": {
+        "provided": { "type": "boolean" },
+        "dimensions": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["entries", "branches", "sinks", "callers"] }
+        },
+        "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "locations": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/scopeRow" }
+        },
+        "entries": { "type": "array", "items": { "$ref": "#/definitions/scopeRow" } },
+        "branches": { "type": "array", "items": { "$ref": "#/definitions/scopeRow" } },
+        "sinks": { "type": "array", "items": { "$ref": "#/definitions/scopeRow" } },
+        "callers": { "type": "array", "items": { "$ref": "#/definitions/scopeRow" } }
+      }
+    },
+    "scopeRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "logicalId": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 0 },
+        "endLine": { "type": "integer", "minimum": 0 },
+        "state": { "type": "string" },
+        "kind": { "type": "string" },
+        "surface": { "type": "string" },
+        "sinkFamily": { "type": "string" },
+        "note": { "type": "string" }
+      }
+    },
+    "semanticCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "files", "observed", "unresolved"],
+      "properties": {
+        "status": { "type": "string", "enum": ["CLOSED", "OPEN"] },
+        "files": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "observed": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "findingCount": { "type": "integer", "minimum": 0 },
+            "locationCount": { "type": "integer", "minimum": 0 },
+            "coveredLocationCount": { "type": "integer", "minimum": 0 },
+            "evidenceStepCount": { "type": "integer", "minimum": 0 },
+            "coveredEvidenceStepCount": { "type": "integer", "minimum": 0 },
+            "filesRead": { "type": "integer", "minimum": 0 },
+            "locationsRead": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/unresolvedCoverage" }
+        }
+      }
+    },
+    "shardProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "mode", "status", "completed", "total", "nextShard", "resumable", "nextOffset", "totalCandidates", "hasMore", "inventoryFingerprint"],
+      "properties": {
+        "version": { "type": "integer", "enum": [2] },
+        "mode": { "type": "string", "enum": ["ONE_SHOT"] },
+        "status": { "type": "string", "enum": ["RUNNING", "FAILED", "COMPLETE"] },
+        "completed": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "nextShard": { "type": "integer", "minimum": 0 },
+        "resumable": { "type": "boolean" },
+        "nextOffset": { "type": "integer", "minimum": 0 },
+        "totalCandidates": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "inventoryFingerprint": { "type": "string" },
+        "failedShard": { "type": "integer", "minimum": 1 },
+        "failure": { "type": "string" },
+        "artifactSha256": { "type": "string" },
+        "shardKeys": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "httpRequest": {
+      "type": "object",
+      "required": ["raw"],
+      "additionalProperties": true,
+      "properties": {
+        "raw": {
+          "type": "string",
+          "minLength": 1,
+          "description": "完整 raw HTTP 请求；首行为 origin-form 请求行（/path 或 *），并包含 Host: target.invalid。"
+        },
+        "verified": {
+          "type": "boolean",
+          "enum": [false],
+          "description": "submit_findings 由模型产生；只能省略或填 false。真实运行验证状态由平台后续记录。"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "entryLogicalId": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

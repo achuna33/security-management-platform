@@ -62,6 +62,7 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     title: '审计与扫描',
     items: [
       { path: '/vulnerabilities', menuKey: 'vulnerabilities', label: '扫描漏洞', icon: 'SecurityScanOutlined' },
+      { path: '/agent-records', menuKey: 'agent_records', label: 'Agent 记录', icon: 'ProfileOutlined' },
       {
         path: toVulnOpsHostNavPath(VULN_OPS_NAV_ITEMS[0]),
         menuKey: 'vuln_ops',

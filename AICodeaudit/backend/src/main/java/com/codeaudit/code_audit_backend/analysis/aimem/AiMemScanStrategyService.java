@@ -38,12 +38,13 @@ public class AiMemScanStrategyService {
         view.put("maxFiles", Integer.valueOf(properties.getMaxFiles()));
         view.put("maxFileChars", Integer.valueOf(properties.getMaxFileChars()));
         view.put("maxFindings", Integer.valueOf(properties.getMaxFindings()));
-        view.put("tools", Arrays.asList("read", "grep", "find", "submit_findings"));
+        view.put("tools", Arrays.asList("read", "grep", "find", "audit_pass", "submit_findings"));
         view.put("skills", skillViews());
         view.put("model", modelView());
         view.put("notes", Arrays.asList(
                 "不构建 Neo4j 调用图，不跑默认污点三条件。",
                 "系统提示只放 skill 目录；playbook / 语言画像按工具 read 加载。",
+                "COMPLETE 需要 receipt-backed passLedger 与 finding/evidence read 范围关联；grep 命中不能替代 read。",
                 "检测安全级别、AI 全量漏洞审计仅作用于默认 SAST / Dify 漏洞审计，不改变本引擎。"
         ));
         return view;

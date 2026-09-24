@@ -42,7 +42,7 @@ import { splitAssistantDialogue, summarizeDefectAuditPrompt } from '../utils/def
 const AIThinkingPanel = lazy(() => import('./AIThinkingPanel'));
 import { useAgentStream } from '../hooks/useAgentStream';
 import { useThemeTokens } from '../hooks/useThemeTokens';
-import { clearAuthContext, getStoredUser, hasMenu } from '../utils/authz';
+import { canViewAgentRecords, clearAuthContext, getStoredUser, hasMenu } from '../utils/authz';
 import {
   APP_MENU_CONFIG,
   APP_MENU_SECTIONS,
@@ -132,6 +132,7 @@ const toSidebarMenuItem = (item: AppMenuConfigItem): SidebarMenuItem => ({
 });
 
 const filterSidebarMenuItem = (item: SidebarMenuItem): SidebarMenuItem | null => {
+  if (item.key === 'agent_records' && !canViewAgentRecords()) return null;
   const children = item.children
     ?.map(filterSidebarMenuItem)
     .filter((child): child is SidebarMenuItem => Boolean(child));

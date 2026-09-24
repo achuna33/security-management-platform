@@ -61,6 +61,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 
 ## 已完成
 
+### TODO-068 [x] 合并 AI_MEM 审计链路与执行记录（协作者 audit-ux 分支）
+- 负责人：Codex（协作者）；合入：本轮开发
+- 分支：`origin/audit-ux-terminology-remediation`（d4e57e7/ba2714a）；来源：`GROK_AI_MEM_DEVELOPMENT_PLAN.md`
+- 目标：结构化 finding、覆盖摘要、真实工具收据、HTTP 证据边界、Agent 执行事件和只读记录查询接入，保留工作台路由与视觉改动。
+- 完成内容：Agent 事件持久化/脱敏/分页 API、AI_MEM 运行记录页、证据 HTTP 请求安全投影、契约 fixture/schema、Java/PHP 审计 profile、任务页 Agent 记录入口与覆盖摘要字段。
+- 验证：协作者侧 JDK 8 定向回归 146+11 项、前端 25 项与 `npm run build` 通过；本地合入保留 worker 日志与术语整改。
+- 残留：ONE_SHOT 跨配置页持久化续跑仍显示 `PARTIAL`（独立后续任务）。
+
 ### TODO-067 [x] 系统日志历史日期查询为空修复（设置-系统日志「暂无」）
 - 负责人：本轮开发
 - 分支：feat/audit-ux-terminology-remediation
@@ -452,3 +460,4 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 | 2026-09-17 | 待提交 | TODO-026 | JAVA_DEEP fieldSensitive 对齐 + 任务列表降级条 | JavaDeepStaticAnalysisEngineTest 4 通过 | — |
 | 2026-09-17 | 待提交 | TODO-025 | INTERNAL_FAST 分账 8 样例 P/R 门禁 | InternalFastBenchmarkGateTest 通过 | 方案 S1–S7 均已有交付 |
 | 2026-09-21 | 6544f99 / 77c417e | TODO-029 | CNVD 工作台视觉迁移：主题、导航、登录、项目、扫描、漏洞、设置和仪表盘布局 | `npm run build`、`git diff --check`、3 个 Node 行为测试通过；全量 lint 保留基线错误 | 已推送，待创建 PR |
+| 2026-09-24 | d4e57e7 | TODO-063 | 合并 AI_MEM 覆盖契约、Agent 执行记录、证据安全投影、HTTP 请求展示与中转站协议兼容 | JDK 8 后端定向回归、backend-common/scan-orch 边界回归、前端 25 项行为测试、Vite 构建、`git diff --check` 通过；ONE_SHOT 持久化续跑仍为后续任务 | 已推送到 `origin/audit-ux-terminology-remediation` |

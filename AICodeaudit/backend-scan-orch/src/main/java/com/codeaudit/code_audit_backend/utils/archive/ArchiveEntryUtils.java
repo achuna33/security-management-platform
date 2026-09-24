@@ -8,8 +8,11 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.Objects;
 
 public final class ArchiveEntryUtils {
+    private static final long DEFAULT_MAX_ENTRY_BYTES = 32L * 1024L * 1024L;
+
     private ArchiveEntryUtils() {
     }
 
@@ -32,6 +35,9 @@ public final class ArchiveEntryUtils {
 
     public static ZipEntry findZipEntry(ZipFile zipFile, String path) {
         String normalizedPath = normalizeEntryPath(path);
+        if (zipFile == null || normalizedPath.isEmpty() || containsTraversal(normalizedPath)) {
+            return null;
+        }
         ZipEntry entry = zipFile.getEntry(normalizedPath);
         if (entry != null && !entry.isDirectory()) {
             return entry;
@@ -50,8 +56,7 @@ public final class ArchiveEntryUtils {
             }
             String name = normalizeEntryPath(ze.getName());
             if (name.equals(normalizedPath)
-                    || name.endsWith(normalizedPath)
-                    || normalizedPath.endsWith(name)) {
+                    || name.endsWith("/" + normalizedPath)) {
                 return ze;
             }
         }
@@ -60,6 +65,9 @@ public final class ArchiveEntryUtils {
 
     public static JarEntry findJarEntry(JarFile jarFile, String path) {
         String normalizedPath = normalizeEntryPath(path);
+        if (jarFile == null || normalizedPath.isEmpty() || containsTraversal(normalizedPath)) {
+            return null;
+        }
         JarEntry entry = jarFile.getJarEntry(normalizedPath);
         if (entry != null && !entry.isDirectory()) {
             return entry;
@@ -78,8 +86,7 @@ public final class ArchiveEntryUtils {
             }
             String name = normalizeEntryPath(je.getName());
             if (name.equals(normalizedPath)
-                    || name.endsWith(normalizedPath)
-                    || normalizedPath.endsWith(name)) {
+                    || name.endsWith("/" + normalizedPath)) {
                 return je;
             }
         }
@@ -87,12 +94,73 @@ public final class ArchiveEntryUtils {
     }
 
     public static byte[] readAllBytes(InputStream is) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        // Keep the legacy API source-compatible, but do not retain its former
+        // unbounded allocation behavior.  Call readBounded directly when a
+        // caller has a tighter or different limit.
+        return readBounded(is, DEFAULT_MAX_ENTRY_BYTES);
+    }
+
+    /**
+     * Read one archive entry without allowing an attacker-controlled stream to
+     * allocate an unbounded byte array.  A declared ZIP size is advisory (it
+     * may be -1), therefore the actual stream is always checked as it is read.
+     *
+     * @param is            entry stream
+     * @param maxBytes      inclusive upper bound for the returned bytes
+     * @param expectedBytes declared size, or a negative value when unknown
+     */
+    public static byte[] readBounded(InputStream is, long maxBytes, long expectedBytes) throws IOException {
+        Objects.requireNonNull(is, "is");
+        if (maxBytes < 0L || maxBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("maxBytes must be between 0 and Integer.MAX_VALUE");
+        }
+        if (expectedBytes > maxBytes) {
+            throw new IOException("archive entry exceeds configured read limit: " + expectedBytes);
+        }
+        int initial = (int) Math.min(Math.min(maxBytes, 8192L), Integer.MAX_VALUE);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(initial);
         byte[] buf = new byte[8192];
+        long total = 0L;
         int n;
         while ((n = is.read(buf)) != -1) {
+            if (n == 0) {
+                int one = is.read();
+                if (one == -1) {
+                    break;
+                }
+                if (total >= maxBytes) {
+                    throw new IOException("archive entry exceeds configured read limit: " + maxBytes);
+                }
+                baos.write(one);
+                total++;
+                continue;
+            }
+            if (total > maxBytes - n) {
+                throw new IOException("archive entry exceeds configured read limit: " + maxBytes);
+            }
             baos.write(buf, 0, n);
+            total += n;
+        }
+        if (expectedBytes >= 0L && total != expectedBytes) {
+            throw new IOException("archive entry short read: expected " + expectedBytes + " bytes, got " + total);
         }
         return baos.toByteArray();
+    }
+
+    public static byte[] readBounded(InputStream is, long maxBytes) throws IOException {
+        return readBounded(is, maxBytes, -1L);
+    }
+
+    private static boolean containsTraversal(String path) {
+        if (path.startsWith("/") || path.startsWith("../") || path.equals("..")
+                || path.contains("/../") || path.endsWith("/..")) {
+            return true;
+        }
+        for (String segment : path.split("/")) {
+            if ("..".equals(segment)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

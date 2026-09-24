@@ -61,6 +61,10 @@ public class SkillEngineInvoker {
         private String fullThinking;
         private String error;
         private String errorCode;
+        /** Provider terminal status copied without collapsing timeout/error into partial success. */
+        private String finishReason;
+        private boolean timedOut;
+        private List<AuditLlmToolCall> toolCalls = new ArrayList<AuditLlmToolCall>();
         private String model;
         /** 模型来源：SHARED / DEDICATED（审计日志追溯用） */
         private String modelSource;
@@ -284,7 +288,7 @@ public class SkillEngineInvoker {
         }
     }
 
-    /** 连通性测试：按解析结果直连探活（maxTokens=16、无历史），供设置页「测试连接」使用。 */
+    /** 连通性测试：仅发送简短提示，使用供应商默认采样参数，避免推理预算不足导致假失败。 */
     public EngineStreamOutcome testConnection(SharedModelConfig resolved) {
         if (resolved == null || !resolved.isOk()) {
             EngineStreamOutcome failed = new EngineStreamOutcome();
@@ -295,12 +299,10 @@ public class SkillEngineInvoker {
         }
         AuditLlmClient client = clientFor(resolved.getProtocol());
         List<AuditLlmMessage> messages = new ArrayList<>();
-        messages.add(AuditLlmMessage.user("ping"));
+        messages.add(AuditLlmMessage.user("请仅回答 OK。"));
         AuditLlmRequest request = AuditLlmRequest.builder()
                 .messages(messages)
                 .model(resolved.getModel())
-                .temperature(0d)
-                .maxTokens(16)
                 .timeoutSeconds(30)
                 .endpoint(resolved.getEndpoint())
                 .apiKey(resolved.getApiKey())
@@ -358,6 +360,10 @@ public class SkillEngineInvoker {
         outcome.setErrorCode(result.getErrorCode() != null ? result.getErrorCode()
                 : (result.isTimedOut() ? "TIMEOUT" : null));
         outcome.setModel(result.getModel());
+        outcome.setFinishReason(result.getFinishReason());
+        outcome.setTimedOut(result.isTimedOut());
+        outcome.setToolCalls(result.getToolCalls() == null
+                ? new ArrayList<AuditLlmToolCall>() : new ArrayList<AuditLlmToolCall>(result.getToolCalls()));
         outcome.setPromptTokens(result.getPromptTokens());
         outcome.setCompletionTokens(result.getCompletionTokens());
         return outcome;

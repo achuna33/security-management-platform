@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 @Data
 @Builder
@@ -20,6 +21,9 @@ public class AnalysisStatus {
     private String requestedEngine;
     private String effectiveEngine;
     private String degradedReason;
+    /** Machine-readable audit coverage summary for Web progress/result views. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private java.util.Map<String, Object> auditSummary;
     private AnalysisMetrics metrics;
     private java.util.List<AnalysisWarning> warnings;
     private String submittedAt;

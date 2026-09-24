@@ -45,6 +45,7 @@ export type DefectAuditRecord = {
   aiSuggestedStatus?: string;
   diffStatus?: string;
   entryReach?: EntryReachChain[] | null;
+  httpRequests?: Array<Record<string, unknown>> | null;
 };
 
 export type DefectTypeOption = {

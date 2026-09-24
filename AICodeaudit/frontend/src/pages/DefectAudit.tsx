@@ -438,6 +438,7 @@ const DefectAudit: React.FC = () => {
           aiSuggestedStatus: item.aiSuggestedStatus,
           diffStatus: item.diffStatus,
           entryReach: item.entryReach,
+          httpRequests: item.httpRequests,
         };
       });
 

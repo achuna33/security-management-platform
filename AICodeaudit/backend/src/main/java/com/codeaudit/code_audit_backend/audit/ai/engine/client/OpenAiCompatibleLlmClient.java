@@ -13,7 +13,7 @@ import java.net.HttpURLConnection;
 /**
  * OpenAI 兼容协议客户端：POST {endpoint}/chat/completions，SSE 增量
  * choices[].delta.content / reasoning_content，[DONE] 结束。
- * endpoint 形如 https://host/v1（自动补 /chat/completions）。
+ * endpoint 可为站点根地址、API 前缀或完整 Chat Completions 地址。
  */
 public class OpenAiCompatibleLlmClient extends AbstractSseLlmClient {
 
@@ -29,11 +29,7 @@ public class OpenAiCompatibleLlmClient extends AbstractSseLlmClient {
 
     @Override
     protected String endpointUrl(AuditLlmRequest request) {
-        String base = trimTrailingSlash(request.getEndpoint());
-        if (base.endsWith("/chat/completions")) {
-            return base;
-        }
-        return base + "/chat/completions";
+        return LlmEndpointResolver.resolve(protocol(), request.getEndpoint());
     }
 
     @Override
@@ -95,14 +91,4 @@ public class OpenAiCompatibleLlmClient extends AbstractSseLlmClient {
         return messages;
     }
 
-    static String trimTrailingSlash(String value) {
-        if (value == null || value.trim().isEmpty()) {
-            return "";
-        }
-        String trimmed = value.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
-    }
 }

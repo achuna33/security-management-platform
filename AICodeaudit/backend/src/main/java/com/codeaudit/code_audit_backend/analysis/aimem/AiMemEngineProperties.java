@@ -7,13 +7,13 @@ import org.springframework.util.StringUtils;
 @Component
 public class AiMemEngineProperties {
 
-    @Value("${analysis.ai-mem.max-files:24}")
+    @Value("${analysis.ai-mem.max-files:40}")
     private int maxFiles;
 
-    @Value("${analysis.ai-mem.max-file-chars:2500}")
+    @Value("${analysis.ai-mem.max-file-chars:5000}")
     private int maxFileChars;
 
-    @Value("${analysis.ai-mem.max-findings:30}")
+    @Value("${analysis.ai-mem.max-findings:200}")
     private int maxFindings;
 
     @Value("${analysis.ai-mem.cli.enabled:false}")
@@ -31,8 +31,12 @@ public class AiMemEngineProperties {
     @Value("${analysis.ai-mem.agent.enabled:true}")
     private boolean agentEnabled;
 
-    @Value("${analysis.ai-mem.agent.max-turns:16}")
+    @Value("${analysis.ai-mem.agent.max-turns:48}")
     private int agentMaxTurns;
+
+    /** Maximum number of bounded source shards used by the no-tools compatibility path. */
+    @Value("${analysis.ai-mem.oneshot.max-shards:8}")
+    private int oneShotMaxShards;
 
     @Value("${analysis.ai-mem.cli.args:}")
     private String cliArgs;
@@ -70,7 +74,7 @@ public class AiMemEngineProperties {
     }
 
     public int getMaxFindings() {
-        return Math.max(1, Math.min(maxFindings, 100));
+        return Math.max(1, Math.min(maxFindings, 500));
     }
 
     public boolean isCliEnabled() {
@@ -96,7 +100,11 @@ public class AiMemEngineProperties {
     }
 
     public int getAgentMaxTurns() {
-        return Math.max(2, Math.min(agentMaxTurns, 32));
+        return Math.max(2, Math.min(agentMaxTurns, 64));
+    }
+
+    public int getOneShotMaxShards() {
+        return Math.max(1, Math.min(oneShotMaxShards, 16));
     }
 
     /** JSON 数组形态的 CLI 参数（每元素一个参数，占位符逐个替换）；空则回落旧模板 split。 */

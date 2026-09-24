@@ -45,13 +45,56 @@ public class SharedModelConfigResolver {
         return resolveShared(snapshotModel, snapshotProvider, snapshotBinding);
     }
 
+    /** 显式选择配置来源；null 保持使用已保存来源，不读取另一来源的凭据。 */
+    public SharedModelConfig resolveForSource(String source) {
+        if (source == null) {
+            return resolve(null);
+        }
+        if (SkillEngineConfigService.SOURCE_SHARED.equalsIgnoreCase(source.trim())) {
+            return resolveShared(null, null, null);
+        }
+        if (SkillEngineConfigService.SOURCE_DEDICATED.equalsIgnoreCase(source.trim())) {
+            return resolveDedicated(configService.get());
+        }
+        return SharedModelConfig.fail(ErrorCode.BAD_REQUEST, "skillModelSource 非法（SHARED/DEDICATED）");
+    }
+
+    /** 保存前测试：独立字段只覆盖独立档案；共享来源始终使用共享解析结果。 */
+    public SharedModelConfig resolveForTest(String source, String protocol, String endpoint,
+                                           String model, String apiKey) {
+        SkillEngineConfig saved = configService.get();
+        String effectiveSource = source != null ? source : saved.getSkillModelSource();
+        if (effectiveSource == null) {
+            effectiveSource = SkillEngineConfigService.SOURCE_SHARED;
+        }
+        if (SkillEngineConfigService.SOURCE_SHARED.equalsIgnoreCase(effectiveSource.trim())) {
+            return resolveShared(null, null, null);
+        }
+        if (!SkillEngineConfigService.SOURCE_DEDICATED.equalsIgnoreCase(effectiveSource.trim())) {
+            return SharedModelConfig.fail(ErrorCode.BAD_REQUEST, "skillModelSource 非法（SHARED/DEDICATED）");
+        }
+
+        // 不修改托管的配置实体，空 API Key 仅复用独立档案中的密文。
+        SkillEngineConfig preview = new SkillEngineConfig();
+        preview.setSkillModelSource(SkillEngineConfigService.SOURCE_DEDICATED);
+        preview.setSkillProtocol(protocol != null ? protocol.trim() : saved.getSkillProtocol());
+        preview.setSkillEndpoint(endpoint != null ? endpoint.trim() : saved.getSkillEndpoint());
+        preview.setSkillModel(model != null ? model.trim() : saved.getSkillModel());
+        preview.setSkillApiKeyEncrypted(saved.getSkillApiKeyEncrypted());
+        String apiKeyOverride = StringUtils.hasText(apiKey) ? apiKey.trim() : null;
+        if ("__CLEAR__".equals(apiKeyOverride)) {
+            apiKeyOverride = "";
+        }
+        return resolveDedicated(preview, apiKeyOverride);
+    }
+
     private SharedModelConfig resolveShared(String snapshotModel, String snapshotProvider, String snapshotBinding) {
         SharedModelConfig shared = store.readSharedForSkill();
         if (shared.getProtocol() == null) {
             String alias = StringUtils.hasText(shared.getProviderAlias()) ? shared.getProviderAlias() : "未知";
             return SharedModelConfig.fail(ErrorCode.SHARED_PROVIDER_UNSUPPORTED,
                     "该 Provider（" + alias + "）暂不支持 SKILL 直连，请在 设置→模型与密钥 改用"
-                            + " openai_api_compatible/tongyi/zhipuai/anthropic，或在技能检测引擎页改用独立配置");
+                            + " openai_api_compatible/deepseek/moonshot/tongyi/zhipuai/anthropic，或在技能检测引擎页改用独立配置");
         }
         if (!StringUtils.hasText(shared.getEndpoint())) {
             return SharedModelConfig.fail(ErrorCode.SHARED_ENDPOINT_MISSING,
@@ -112,17 +155,30 @@ public class SharedModelConfigResolver {
     }
 
     private SharedModelConfig resolveDedicated(SkillEngineConfig config) {
+        return resolveDedicated(config, null);
+    }
+
+    private SharedModelConfig resolveDedicated(SkillEngineConfig config, String apiKeyOverride) {
         if (!configService.isSkillEngineReady(config)) {
             return SharedModelConfig.fail(ErrorCode.DEDICATED_CONFIG_INCOMPLETE,
                     "SKILL 模式（独立配置）未配置完整：请到 设置→技能检测引擎 填写端点与模型");
+        }
+        LlmProtocol protocol = LlmProtocol.parse(config.getSkillProtocol(), null);
+        if (protocol == null) {
+            return SharedModelConfig.fail(ErrorCode.BAD_REQUEST, "独立配置 protocol 非法");
+        }
+        String apiKey = apiKeyOverride != null ? apiKeyOverride : configService.decryptApiKey(config);
+        if (apiKeyOverride == null && StringUtils.hasText(config.getSkillApiKeyEncrypted())
+                && !StringUtils.hasText(apiKey)) {
+            return SharedModelConfig.fail(ErrorCode.DEDICATED_CONFIG_INCOMPLETE,
+                    "独立模型凭据已失效，请重新填写 API Key 后测试或保存");
         }
         SharedModelConfig view = new SharedModelConfig();
         view.setOk(true);
         view.setSource(SharedModelConfig.SOURCE_DEDICATED);
         view.setProviderId("dedicated");
-        view.setProtocol(LlmProtocol.parse(config.getSkillProtocol(), LlmProtocol.OPENAI_COMPATIBLE));
+        view.setProtocol(protocol);
         view.setEndpoint(config.getSkillEndpoint());
-        String apiKey = configService.decryptApiKey(config);
         view.setApiKey(apiKey);
         view.setApiKeyConfigured(StringUtils.hasText(apiKey));
         view.setModel(config.getSkillModel());

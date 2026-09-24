@@ -21,7 +21,7 @@ import java.util.Scanner;
 final class PiSkillCatalog {
 
     private static final String[][] PACKED = new String[][]{
-            {"security-audit", "上传源码/WAR/JAR 的证据化安全审计，扫描开始时加载。",
+            {"security-audit", "上传源码/WAR/JAR 的证据化安全审计，输出严格 Web finding 契约，扫描开始时加载。",
                     "/skills/security-audit/SKILL.md", "ai-audit-engine/skills/security-audit/SKILL.md"},
             {"audit-playbook", "共享审计契约与流程，在 security-audit 之后加载。",
                     "/skills/audit-playbook/SKILL.md", "ai-audit-engine/skills/audit-playbook/SKILL.md"},
@@ -36,7 +36,16 @@ final class PiSkillCatalog {
         Map<String, String> refs = new LinkedHashMap<String, String>();
         refs.put("/skills/audit-playbook/references/playbook.md", "ai-audit-engine/playbook.md");
         refs.put("/skills/audit-playbook/references/engine-notes.md", "ai-audit-engine/engine-notes.md");
+        refs.put("/skills/audit-playbook/references/coverage-completeness.md", "ai-audit-engine/coverage-completeness.md");
         refs.put("/skills/language-profiles/references/language-profiles.md", "ai-audit-engine/language-profiles.md");
+        // Named language profiles are part of the packed skill contract.  They
+        // must be addressable through the same virtual reader as the index;
+        // otherwise the model receives a routing instruction that ends in a
+        // "skill path not found" response and silently falls back to generic
+        // rules (a common source of Java/PHP sink and framework omissions).
+        refs.put("/skills/language-profiles/references/java.md", "ai-audit-engine/language-profiles/java.md");
+        refs.put("/skills/language-profiles/references/php.md", "ai-audit-engine/language-profiles/php.md");
+        refs.put("/skills/language-profiles/references/csharp.md", "ai-audit-engine/language-profiles/csharp.md");
         refs.put("/skills/audit-tactics/references/audit-tactics.md", "ai-audit-engine/audit-tactics.md");
         REFERENCES = Collections.unmodifiableMap(refs);
     }

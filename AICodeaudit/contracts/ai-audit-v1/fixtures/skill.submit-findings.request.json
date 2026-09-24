@@ -1,0 +1,146 @@
+{
+  "findings": [
+    {
+      "title": "删除接口缺少对象归属校验",
+      "type": "IDOR",
+      "severity": "HIGH",
+      "file": "src/UserController.java",
+      "line": 41,
+      "methodName": "delete",
+      "description": "请求参数 id 未经过当前用户/租户对象范围校验即进入删除操作，可能删除其他用户对象。",
+      "recommendation": "根据当前登录主体和租户范围查询对象，并在删除前强制校验归属。",
+      "ruleCode": "AUTHZ_OBJECT_SCOPE_MISSING",
+      "proofStatus": "CANDIDATE",
+      "confidence": 0.72,
+      "evidence": [
+        {
+          "sequence": 1,
+          "kind": "source",
+          "role": "sink",
+          "file": "src/UserController.java",
+          "line": 41,
+          "methodName": "delete",
+          "description": "id 未经过对象范围校验即调用删除服务。"
+        }
+      ],
+      "httpRequests": [],
+      "degradationReason": "NO_HTTP_INGRESS"
+    },
+    {
+      "title": "未授权请求可触发命令执行",
+      "type": "COMMAND_INJECTION",
+      "severity": "CRITICAL",
+      "file": "src/ExportController.java",
+      "line": 88,
+      "methodName": "export",
+      "description": "请求参数未经安全校验进入命令执行调用，外部请求可控制命令参数。",
+      "recommendation": "移除拼接命令，改用参数化 API，并在入口执行身份与输入白名单校验。",
+      "ruleCode": "COMMAND_ARGUMENT_INJECTION",
+      "proofStatus": "PROVEN",
+      "confidence": 0.91,
+      "evidence": [
+        {
+          "sequence": 1,
+          "kind": "source",
+          "role": "entry",
+          "file": "src/ExportController.java",
+          "line": 80,
+          "methodName": "export",
+          "description": "HTTP 查询参数由控制器接收。"
+        },
+        {
+          "sequence": 2,
+          "kind": "sink",
+          "role": "sink",
+          "file": "src/ExportController.java",
+          "line": 88,
+          "methodName": "export",
+          "description": "未净化的参数进入命令执行 API。"
+        }
+      ],
+      "httpRequests": [
+        {
+          "raw": "POST /api/export HTTP/1.1\r\nHost: target.invalid\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{\"format\":\"csv\"}",
+          "verified": false,
+          "notes": "未验证模板；不得将模板视为运行成功。"
+        }
+      ],
+      "entryReach": [
+        {
+          "entryType": "http",
+          "entryLogicalId": "ExportController.export",
+          "sinkLogicalId": "java.lang.ProcessBuilder.start",
+          "depth": 2
+        }
+      ]
+    }
+  ],
+  "auditSummary": {
+    "status": "PARTIAL",
+    "inventory": {
+      "filesDiscovered": 2,
+      "filesReviewed": 1,
+      "filesPartial": 1,
+      "filesSkipped": 0,
+      "filesUnread": 0,
+      "artifactsDiscovered": 1,
+      "services": 1
+    },
+    "coverage": {
+      "entriesDiscovered": 1,
+      "entriesReviewed": 1,
+      "callablesReviewed": 2,
+      "branchesDiscovered": 3,
+      "branchesReviewed": 2,
+      "sinksDiscovered": 1,
+      "sinksReviewed": 1,
+      "callersReconciled": 1
+    },
+    "unresolved": [
+      {
+        "kind": "file",
+        "id": "src/ExportController.java",
+        "reason": "method body exceeds current read window",
+        "nextAction": "read remaining lines and reconcile sibling branches"
+      }
+    ],
+    "exclusions": [],
+    "limitations": ["HTTP template is not runtime verified"],
+    "reviewPasses": ["inventory", "entrypoints", "branches", "sinks"],
+    "semanticCoverage": {
+      "status": "OPEN",
+      "files": ["src/UserController.java", "src/ExportController.java"],
+      "observed": {
+        "findingCount": 2,
+        "locationCount": 2,
+        "coveredLocationCount": 1,
+        "evidenceStepCount": 3,
+        "coveredEvidenceStepCount": 2,
+        "filesRead": 1,
+        "locationsRead": 2
+      },
+      "unresolved": [
+        {
+          "kind": "file",
+          "id": "src/ExportController.java",
+          "reason": "method body exceeds current read window",
+          "nextAction": "read remaining lines and reconcile sibling branches"
+        }
+      ]
+    },
+    "shardProgress": {
+      "version": 2,
+      "mode": "ONE_SHOT",
+      "status": "RUNNING",
+      "completed": 1,
+      "total": 2,
+      "nextShard": 2,
+      "resumable": true,
+      "nextOffset": 1,
+      "totalCandidates": 2,
+      "hasMore": true,
+      "inventoryFingerprint": "fixture-inventory",
+      "shardKeys": ["1:src/UserController.java|", "2:src/ExportController.java|"]
+    }
+  }
+}
