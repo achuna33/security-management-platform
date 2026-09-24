@@ -48,6 +48,13 @@ public final class AiAuditLogEventType {
     /** Pi Agent 整次技能引擎扫描 */
     public static final String PI_AGENT_SCAN = "PI_AGENT_SCAN";
 
+    /** S2/TODO-070 链级输出契约：校验通过（details 记 expected/disposed） */
+    public static final String CHAIN_CONTRACT_PASSED = "CHAIN_CONTRACT_PASSED";
+    /** S2 链级输出契约：违规经 repair 轮补齐（details 记 repairRounds） */
+    public static final String CHAIN_CONTRACT_REPAIRED = "CHAIN_CONTRACT_REPAIRED";
+    /** S2 链级输出契约：repair 后仍违规，落 CHAIN_SUPERSET_VIOLATION 标记（details 记违规明细） */
+    public static final String CHAIN_CONTRACT_VIOLATION = "CHAIN_CONTRACT_VIOLATION";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

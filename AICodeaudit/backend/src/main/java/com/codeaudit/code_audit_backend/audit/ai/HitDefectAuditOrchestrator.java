@@ -157,6 +157,10 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.chain-inject-max:40}")
     private int chainInjectMax;
 
+    /** S2 链契约 repair 轮上限（0 关闭；违规经追问补齐，仍违规则落 CHAIN_SUPERSET_VIOLATION 标记）。 */
+    @Value("${ai.audit.chain-contract-repair-rounds:1}")
+    private int chainContractRepairRounds;
+
     /** S2 链读取（scan-orch 共享 Bean，单测可空；空时契约自动退化为关闭）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService auditChainStoreService;
@@ -732,6 +736,10 @@ public class HitDefectAuditOrchestrator {
                 }
             }
 
+            // S2/TODO-070 PR-2：主路径链契约执法（违规必触发 repair 轮，仍脏由落库闸标记）
+            llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
+                    defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls,
+                    lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
                     parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls)
                     .withSendMeta(sendPlan);
@@ -1048,6 +1056,9 @@ public class HitDefectAuditOrchestrator {
                     lastParsed = repaired.parsed;
                 }
             }
+            // S2/TODO-070 PR-2：主路径链契约执法（违规必触发 repair 轮，仍脏由落库闸标记）
+            llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
+                    defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastFullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
                     reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
         }
@@ -1570,18 +1581,21 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * S2/TODO-070：超集校验（INV-4 v1）。违规以 CHAIN_SUPERSET_VIOLATION 日志标记响亮暴露，
-     * 不阻塞结论落库（repair 轮与 finding 状态标记为后续 PR，见台账）。
+     * S2/TODO-070 PR-2：落库闸——repair 后仍违规（或未走主路径 repair）时，
+     * 在 aiAuditResult 追加 CHAIN_SUPERSET_VIOLATION 机器可读标记（幂等）并记
+     * CHAIN_CONTRACT_VIOLATION 事件（违规事件的单点记录处）；不阻塞结论落库。
+     *
+     * @return 追加标记后的 toSave（无违规时原样返回）
      */
-    private void enforceChainContract(Long defectId, String fullAnswer) {
+    private String enforceChainContract(Long defectId, String fullAnswer, String toSave) {
         if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
-            return;
+            return toSave;
         }
         try {
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
                     auditChainStoreService.findByVulnerabilityId(defectId);
             if (expected == null || expected.isEmpty()) {
-                return;
+                return toSave;
             }
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer =
                     com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswerParser
@@ -1592,12 +1606,131 @@ public class HitDefectAuditOrchestrator {
             if (violations.isEmpty()) {
                 log.info("链级输出契约通过 defectId={} expectedChains={} disposedChains={}",
                         defectId, expected.size(), answer.getChains().size());
-            } else {
-                log.warn("CHAIN_SUPERSET_VIOLATION defectId={} expectedChains={} violations=[{}]",
-                        defectId, expected.size(), violations.summary());
+                return toSave;
             }
+            log.warn("CHAIN_SUPERSET_VIOLATION defectId={} expectedChains={} violations=[{}]",
+                    defectId, expected.size(), violations.summary());
+            recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_VIOLATION,
+                    AiAuditLogEventType.STATUS_FAILED, defectId,
+                    "violations", violations.summary(),
+                    "expectedChains", Integer.valueOf(expected.size()));
+            return com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractMarker
+                    .appendMarker(toSave, violations);
         } catch (Exception e) {
             log.warn("链级输出契约校验失败（不阻塞落库）defectId={}：{}", defectId, e.getMessage());
+            return toSave;
+        }
+    }
+
+    /**
+     * S2/TODO-070 PR-2：主路径链契约执法（FULL_ONCE/SEGMENTED 收尾各调一次）——
+     * 违规必触发 repair 轮（有轮次预算时），补齐则记 REPAIRED；仍脏留给落库闸标记。
+     * repair 输出只用于契约判定，不回写结论。
+     *
+     * @return 更新后的 llmCalls（未触发 repair 原样返回）
+     */
+    private int runChainContractRepairRound(java.util.Map<String, Object> inputs,
+                                            String difyUserId,
+                                            String conversationId,
+                                            AiChatSession chatSession,
+                                            Long defectId,
+                                            HitDefectAuditModelSnapshot modelSnapshot,
+                                            HitDefectAuditProgressReporter reporter,
+                                            int defectIndex,
+                                            int defectTotal,
+                                            int llmCalls,
+                                            String fullAnswer) {
+        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
+            return llmCalls;
+        }
+        try {
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
+                    auditChainStoreService.findByVulnerabilityId(defectId);
+            if (expected == null || expected.isEmpty()) {
+                return llmCalls;
+            }
+            final java.util.Map<String, Object> finalInputs = inputs;
+            final String finalConversationId = conversationId;
+            final AiChatSession finalSession = chatSession;
+            final int baseLlmCalls = llmCalls;
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Result result =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.enforce(
+                            expected, fullAnswer,
+                            violations -> tryChainContractRepair(finalInputs, difyUserId, finalConversationId,
+                                    finalSession, defectId, modelSnapshot, reporter, defectIndex,
+                                    defectTotal, baseLlmCalls, violations),
+                            chainContractRepairRounds);
+            if (result.outcome == com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Outcome.CLEAN) {
+                recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_PASSED,
+                        AiAuditLogEventType.STATUS_SUCCESS, defectId,
+                        "expectedChains", Integer.valueOf(expected.size()),
+                        "disposedChains", Integer.valueOf(result.answer != null
+                                ? result.answer.getChains().size() : 0));
+            } else if (result.outcome
+                    == com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Outcome.REPAIRED) {
+                recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_REPAIRED,
+                        AiAuditLogEventType.STATUS_SUCCESS, defectId,
+                        "repairRounds", Integer.valueOf(result.repairRounds),
+                        "beforeViolations", result.violations.summary());
+            }
+            // VIOLATED 不在此记事件——落库闸 enforceChainContract 是违规事件单点记录处
+            return llmCalls + result.repairRounds;
+        } catch (Exception e) {
+            log.warn("链契约 repair 轮失败（不影响审计）defectId={}：{}", defectId, e.getMessage());
+            return llmCalls;
+        }
+    }
+
+    /** 链契约 repair 轮的 LLM 管线（镜像 tryStructuredRepair：同会话追问一轮，返回补齐全文）。 */
+    private String tryChainContractRepair(java.util.Map<String, Object> inputs,
+                                          String difyUserId,
+                                          String conversationId,
+                                          AiChatSession chatSession,
+                                          Long defectId,
+                                          HitDefectAuditModelSnapshot modelSnapshot,
+                                          HitDefectAuditProgressReporter reporter,
+                                          int defectIndex,
+                                          int defectTotal,
+                                          int llmCalls,
+                                          com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations violations) {
+        if (!structuredRepairEnabled || reporter.isCancelled()) {
+            return null;
+        }
+        String repairPrompt = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
+                .buildRepairPrompt(violations);
+        reporter.onProcessing(defectIndex, defectTotal, defectId, "llm");
+        reporter.onStreamThinkingStart(defectId);
+        inputs.put(INPUT_KEY_CONTEXT_MODE, "CHAIN_REPAIR");
+        inputs.put(INPUT_KEY_CONTEXT_VERSION, "1");
+        aiChatSessionService.persistMessage(chatSession, "user", "prompt",
+                "[漏洞#" + defectId + "][链契约补全] " + repairPrompt, null, modelSnapshot);
+        reporter.onPromptSent(defectId, repairPrompt);
+        LlmStreamOutcome outcome = invokeLlmStream(
+                chatSession != null ? chatSession.getProjectId() : null,
+                repairPrompt, inputs, difyUserId, conversationId, defectId, reporter,
+                chatSession != null ? chatSession.getId() : null);
+        if (outcome.error != null || outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
+            return null;
+        }
+        aiChatSessionService.persistMessage(chatSession, "assistant", "response",
+                "[漏洞#" + defectId + "] " + outcome.fullAnswer,
+                outcome.fullThinking != null && !outcome.fullThinking.trim().isEmpty()
+                        ? outcome.fullThinking : null,
+                modelSnapshot);
+        return outcome.fullAnswer;
+    }
+
+    private void recordChainContractEvent(String eventType, String status, Long defectId,
+                                          String detailKey1, Object detailValue1,
+                                          String detailKey2, Object detailValue2) {
+        try {
+            aiAuditLogService.record(AiAuditLogRecord.of(eventType, status)
+                    .operator(LogUtils.resolveUsername())
+                    .defectId(defectId)
+                    .detail(detailKey1, detailValue1)
+                    .detail(detailKey2, detailValue2));
+        } catch (Exception e) {
+            log.warn("链契约事件记录失败 defectId={} event={}: {}", defectId, eventType, e.getMessage());
         }
     }
 
@@ -1617,7 +1750,7 @@ public class HitDefectAuditOrchestrator {
         if (toSave.isEmpty()) {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型返回内容为空，无法落库");
         }
-        enforceChainContract(defectId, fullAnswer);
+        toSave = enforceChainContract(defectId, fullAnswer, toSave);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
         if (guardReason != null) {
