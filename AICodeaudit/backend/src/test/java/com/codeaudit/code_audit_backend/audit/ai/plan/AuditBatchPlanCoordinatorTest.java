@@ -72,13 +72,13 @@ class AuditBatchPlanCoordinatorTest {
 
         // 单元与缺陷 1:1（unitKey=vuln:{id}，全部 mandatory）
         verify(service).beginOrMerge(eq(7L), eq("defect_audit"), eq("SAST_ONLY"),
-                org.mockito.ArgumentMatchers.argThat(units -> {
+                org.mockito.ArgumentMatchers.<List<AuditPlanUnit>>argThat(units -> {
                     List<AuditPlanUnit> list = (List<AuditPlanUnit>) units;
                     return list.size() == 2
                             && "vuln:1".equals(list.get(0).getUnitKey())
                             && "vuln:2".equals(list.get(1).getUnitKey())
                             && list.get(0).isMandatory() && list.get(1).isMandatory();
-                }));
+                }), any(), any());
 
         // 每个派发缺陷处置后推进（skipped 也算处置——INV-1 含跳过留痕）
         coordinator.onDefectDone(1L, false);
@@ -96,7 +96,7 @@ class AuditBatchPlanCoordinatorTest {
     @Test
     void 台账三时点_派发终态记账与覆盖报告_失败不推进交守门() {
         AuditPlanService service = mock(AuditPlanService.class);
-        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList())).thenReturn(11L);
+        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList(), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull())).thenReturn(11L);
         when(service.mandatoryMissing(11L)).thenReturn(Collections.<String>emptyList());
         AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
                 service, true, "SAST_ONLY", 7L, "defect_audit");
@@ -145,7 +145,7 @@ class AuditBatchPlanCoordinatorTest {
     @Test
     void 守门缺额透传_异常放行() {
         AuditPlanService service = mock(AuditPlanService.class);
-        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList())).thenReturn(11L);
+        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList(), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull())).thenReturn(11L);
         when(service.mandatoryMissing(11L)).thenReturn(Arrays.asList("vuln:3", "vuln:4"));
         AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
                 service, true, "SAST_ONLY", 7L, "defect_audit");
