@@ -153,7 +153,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：CoverageLedger/Entry 三时点记账；riskScore→DEEP/SAMPLE/DIFF_ONLY 分层（mandatory 不降档）；批末覆盖报告（覆盖率+跳过原因+成本）为关批前置；前端台账视图与未覆盖清单抽屉；增量 diff 集成。
 - 验收标准：方案 §6——台账完整性 100%；触预算跳过响亮可见；成本误差 ≤5%。
 - 依赖：TODO-074。后续：S8。
-- 进度：核心已落地（2026-09-24）：CoverageLedger（三时点记账/跳过必带原因/mandatory 不可跳过抛响亮失败/预算护栏/isCompleteOver 完整性）+ RiskScorePolicy（四因子加权/mandatory 恒 DEEP/explain 可解释）。残留：派发路径记账接线、批末覆盖报告字段、前端台账视图、增量 diff 集成。
+- 进度：
+  - [x] 核心（2026-09-24，6a7be59）：CoverageLedger + RiskScorePolicy，与 S6 合测 6/6。
+  - [x] 深接线（2026-09-24）：台账三时点记账接进 auditBatch 派发路径（与 S6 协调器同点：auditOne 前派发、返回后终态；failed 不推进计划单元交 INV-1 守门，mandatory 失败不进 SKIPPED 双闸门不稀释）；批末覆盖报告 coverageReport（coverageRate/跳过原因分布/成本汇总）写入 BATCH_COMPLETE 成功事件与 PLAN_MANDATORY_INCOMPLETE 守门事件 detail；单元 depth 由 RiskScorePolicy 落库（mandatory 恒 DEEP/diff 恒 DIFF_ONLY/分值阈值，v1 以 priority 为严重度载体）。开关关闭零记账（现状等价，测试锁定）。验证：Coordinator 6/6 + PlanService 6/6 + 台账扩展 + 编排器回归 26/26。
+  - [ ] 残留：token 级成本记账（S9 ToolListener 观测缝补齐）、前端台账视图（计划页叠加 tab/批摘要覆盖环/未覆盖抽屉）、增量 diff 集成（DIFF_ONLY 消费增量扫描 diff 结果）、双口径（全/DEEP）覆盖率展示。
 
 ### TODO-076 [~] S8 巡检纪律层与基准 Harness（G5 收口）
 - 负责人：本轮开发
