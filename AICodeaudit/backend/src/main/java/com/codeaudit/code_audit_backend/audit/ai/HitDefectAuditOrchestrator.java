@@ -181,6 +181,18 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider graphAdjacencyProvider;
 
+    /** S6/TODO-074：计划驱动开关（默认关——关闭时批次与现状逐字节等价）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-enabled:false}")
+    private boolean planEnabled;
+
+    /** S6：计划模式——SAST_ONLY（兼容等价现状）/ STRUCTURED（并入 ENTRYPOINT 等源）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.plan-mode:SAST_ONLY}")
+    private String planMode;
+
+    /** S6：计划服务（scan-orch 共享 Bean；缺席时计划自动关闭）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.plan.AuditPlanService auditPlanService;
+
     private final ExecutorService batchExecutor = new ThreadPoolExecutor(
             2,
             16,
@@ -271,6 +283,12 @@ public class HitDefectAuditOrchestrator {
                 .map(this::toDefectMap)
                 .collect(Collectors.toList());
 
+        // S6/TODO-074：批次计划（loadOrMerge：沿用未完结计划合并新 mandatory 单元）
+        final com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator =
+                new com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator(
+                        auditPlanService, planEnabled, planMode, projectId, scene);
+        planCoordinator.begin(candidates);
+
         List<AuditTarget> auditTargets = buildAuditTargets(candidates, options.isForce(),
                 options.getPathId(), options.getPathKeyHash());
 
@@ -360,6 +378,8 @@ public class HitDefectAuditOrchestrator {
                                     difyUserId, batchSystemId, options.isForce(), modelSnapshot,
                                     reporter, defectIndex, total);
                             long oneDuration = System.currentTimeMillis() - oneStartedAt;
+                            // S6：计划单元状态推进（skipped 也算处置）
+                            planCoordinator.onDefectDone(vuln.getId(), one.skipped);
                             if (one.skipped) {
                                 skipped.incrementAndGet();
                                 savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
@@ -493,6 +513,27 @@ public class HitDefectAuditOrchestrator {
                         .build());
                 return;
             }
+
+            // S6/TODO-074：INV-1 批末守门——mandatory 单元缺处置则响亮暴露（不静默关批）
+            java.util.List<String> planMissing = planCoordinator.gateMissing();
+            if (!planMissing.isEmpty()) {
+                log.warn("PLAN_MANDATORY_INCOMPLETE projectId={} planId={} missing={} —— 批不置完成",
+                        projectId, planCoordinator.planId(), planMissing);
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_FAILED)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .detail("planGate", "PLAN_MANDATORY_INCOMPLETE")
+                        .detail("missingMandatory", planMissing.size())
+                        .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size()))));
+                reporter.onError("计划 mandatory 单元未处置 " + planMissing.size()
+                        + " 项（INV-1）：" + planMissing.subList(0, Math.min(3, planMissing.size())));
+                return;
+            }
+            planCoordinator.complete();
 
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)

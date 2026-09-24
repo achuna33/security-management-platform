@@ -1,0 +1,168 @@
+package com.codeaudit.code_audit_backend.analysis.plan;
+
+import com.codeaudit.code_audit_backend.model.AuditPlanEntity;
+import com.codeaudit.code_audit_backend.model.AuditPlanUnitEntity;
+import com.codeaudit.code_audit_backend.repository.AuditPlanRepository;
+import com.codeaudit.code_audit_backend.repository.AuditPlanUnitRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * S6/TODO-074 深接线：计划持久化与 loadOrMerge 语义、单元状态推进、INV-1 批末守门。
+ */
+class AuditPlanServiceTest {
+
+    private AuditPlanRepository planRepository;
+    private AuditPlanUnitRepository unitRepository;
+    private AuditPlanService service;
+
+    @BeforeEach
+    void setUp() {
+        planRepository = mock(AuditPlanRepository.class);
+        unitRepository = mock(AuditPlanUnitRepository.class);
+        service = new AuditPlanService(planRepository, unitRepository, new ObjectMapper(), null);
+        when(planRepository.save(any(AuditPlanEntity.class)))
+                .thenAnswer(inv -> {
+                    AuditPlanEntity entity = inv.getArgument(0);
+                    if (entity.getId() == null) {
+                        entity.setId(1L);
+                    }
+                    return entity;
+                });
+        when(unitRepository.save(any(AuditPlanUnitEntity.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    private static AuditPlanUnit sastUnit(String key) {
+        return AuditPlanUnit.of(key, AuditPlanOrigin.SAST_FINDING, 0.9,
+                Collections.singletonList("finding:" + key));
+    }
+
+    @Test
+    void 新建计划_SAST_ONLY单元与缺陷清单一一对应() {
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(7L, "defect_audit", "RUNNING"))
+                .thenReturn(Optional.empty());
+
+        Long planId = service.beginOrMerge(7L, "defect_audit", AuditPlanService.MODE_SAST_ONLY,
+                Arrays.asList(sastUnit("vuln:1"), sastUnit("vuln:2")));
+
+        assertEquals(Long.valueOf(1L), planId);
+        // 两个 SAST 单元全部落库且 mandatory
+        ArgumentCaptor<AuditPlanUnitEntity> unitCaptor = ArgumentCaptor.forClass(AuditPlanUnitEntity.class);
+        verify(unitRepository, times(2)).save(unitCaptor.capture());
+        for (AuditPlanUnitEntity unit : unitCaptor.getAllValues()) {
+            assertTrue(unit.isMandatory());
+            assertEquals("PENDING", unit.getStatus());
+            assertTrue(unit.getOrigins().contains("SAST_FINDING"));
+        }
+        // STRUCTURED 才查 EntryPoint 源（无 Neo4j 时该源为空）——SAST_ONLY 不触发
+        verify(planRepository).save(any(AuditPlanEntity.class));
+    }
+
+    @Test
+    void loadOrMerge_未完结计划增量合并且保留既有状态() {
+        AuditPlanEntity running = new AuditPlanEntity();
+        running.setId(9L);
+        running.setProjectId(7L);
+        running.setScene("defect_audit");
+        running.setMode("SAST_ONLY");
+        running.setStatus("RUNNING");
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(7L, "defect_audit", "RUNNING"))
+                .thenReturn(Optional.of(running));
+        AuditPlanUnitEntity existingUnit = new AuditPlanUnitEntity();
+        existingUnit.setPlanId(9L);
+        existingUnit.setUnitKey("vuln:1");
+        existingUnit.setOrigins("SAST_FINDING");
+        existingUnit.setMandatory(true);
+        existingUnit.setStatus("AUDITED"); // 既有处置状态
+        when(unitRepository.findByPlanIdAndUnitKey(9L, "vuln:1")).thenReturn(Optional.of(existingUnit));
+        when(unitRepository.findByPlanIdAndUnitKey(9L, "vuln:2")).thenReturn(Optional.empty());
+
+        Long planId = service.beginOrMerge(7L, "defect_audit", AuditPlanService.MODE_SAST_ONLY,
+                Arrays.asList(sastUnit("vuln:1"), sastUnit("vuln:2")));
+
+        assertEquals(Long.valueOf(9L), planId); // 沿用未完结计划
+        // 既有单元保留 AUDITED 状态（不清零）；新单元 vuln:2 写入 PENDING
+        assertEquals("AUDITED", existingUnit.getStatus());
+        ArgumentCaptor<AuditPlanUnitEntity> unitCaptor = ArgumentCaptor.forClass(AuditPlanUnitEntity.class);
+        verify(unitRepository, times(2)).save(unitCaptor.capture());
+        boolean newUnitSaved = false;
+        for (AuditPlanUnitEntity unit : unitCaptor.getAllValues()) {
+            if ("vuln:2".equals(unit.getUnitKey())) {
+                newUnitSaved = true;
+                assertEquals("PENDING", unit.getStatus());
+            }
+        }
+        assertTrue(newUnitSaved, "新 mandatory 单元必须增量并入");
+    }
+
+    @Test
+    void INV1守门_缺处置清单与比率_状态推进后清空() {
+        when(unitRepository.findByPlanIdAndMandatoryTrue(1L)).thenReturn(Arrays.asList(
+                unit("vuln:1", "AUDITED"),
+                unit("vuln:2", "PENDING"),
+                unit("vuln:3", "DISPATCHED")));
+        // PENDING 与 DISPATCHED（非终态）均算缺处置——「派发无终态」不可证伪为已审
+        List<String> missing = service.mandatoryMissing(1L);
+        assertEquals(Arrays.asList("vuln:2", "vuln:3"), missing);
+        assertEquals(1.0 / 3, service.mandatoryDispositionRate(1L), 1e-9);
+
+        // 推进状态后守门通过
+        when(unitRepository.findByPlanIdAndMandatoryTrue(1L)).thenReturn(Arrays.asList(
+                unit("vuln:1", "AUDITED"), unit("vuln:2", "SKIPPED"), unit("vuln:3", "AUDITED")));
+        assertTrue(service.mandatoryMissing(1L).isEmpty());
+        assertEquals(1.0, service.mandatoryDispositionRate(1L), 1e-9);
+        // 空计划：守门恒过
+        when(unitRepository.findByPlanIdAndMandatoryTrue(2L))
+                .thenReturn(Collections.<AuditPlanUnitEntity>emptyList());
+        assertTrue(service.mandatoryMissing(2L).isEmpty());
+        verify(planRepository, never()).findById(any(Long.class));
+    }
+
+    private static AuditPlanUnitEntity unit(String key, String status) {
+        AuditPlanUnitEntity entity = new AuditPlanUnitEntity();
+        entity.setPlanId(1L);
+        entity.setUnitKey(key);
+        entity.setMandatory(true);
+        entity.setStatus(status);
+        return entity;
+    }
+
+    @Test
+    void markUnit_按计划与单元键推进() {
+        AuditPlanUnitEntity entity = unit("vuln:1", "PENDING");
+        when(unitRepository.findByPlanIdAndUnitKey(1L, "vuln:1")).thenReturn(Optional.of(entity));
+        service.markUnit(1L, "vuln:1", AuditPlanUnit.UnitStatus.AUDITED);
+        assertEquals("AUDITED", entity.getStatus());
+        verify(unitRepository).save(entity);
+        // 计划/键缺失：零操作不抛
+        service.markUnit(null, "vuln:1", AuditPlanUnit.UnitStatus.AUDITED);
+        service.markUnit(1L, null, AuditPlanUnit.UnitStatus.AUDITED);
+    }
+
+    @Test
+    void STRUCTURED模式_ENTRYPOINT源无图时为空_不炸() {
+        when(planRepository.findFirstByProjectIdAndSceneAndStatusOrderByIdDesc(any(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        Long planId = service.beginOrMerge(7L, "defect_audit", AuditPlanService.MODE_STRUCTURED,
+                Collections.singletonList(sastUnit("vuln:1")));
+        assertEquals(Long.valueOf(1L), planId); // 无 Neo4j：ENTRYPOINT 源空，SAST 单元照常
+    }
+}
