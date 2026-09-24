@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis;
 
+import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
+import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.FindingEvidence;
 import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
@@ -14,6 +16,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -30,13 +37,44 @@ class FindingEvidencePersistenceServiceTest {
     private VulnerabilityService vulnerabilityService;
     @Mock
     private FindingEvidenceRepository findingEvidenceRepository;
+    @Mock
+    private AuditChainStoreService auditChainStoreService;
 
     private FindingEvidencePersistenceService service;
 
     @BeforeEach
     void setUp() {
         service = new FindingEvidencePersistenceService(
-                vulnerabilityService, findingEvidenceRepository, new ObjectMapper());
+                vulnerabilityService, findingEvidenceRepository, new ObjectMapper(), auditChainStoreService);
+    }
+
+    @Test
+    void chainsSnapshotsAreForwardedToChainStore() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setVulnerabilityId(5L);
+        Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
+        snapshot.put("verdict", "PROVEN");
+        finding.setChains(Collections.singletonList(snapshot));
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", false);
+
+        verify(auditChainStoreService).storeFromSnapshots(eq(7L), eq(5L), any(), eq(finding.getChains()),
+                any(MethodRef.class), eq("DEFAULT-11"), eq("rule-v2"));
+    }
+
+    @Test
+    void emptyChainsSkipChainStore_entirelyForLegacyFindings() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setChains(null);
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, "{}", false);
+
+        verifyNoInteractions(auditChainStoreService);
     }
 
     @Test

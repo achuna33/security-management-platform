@@ -1,0 +1,272 @@
+package com.codeaudit.code_audit_backend.analysis.chain;
+
+import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
+import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
+import com.codeaudit.code_audit_backend.analysis.chain.model.ChainEdgeKind;
+import com.codeaudit.code_audit_backend.analysis.chain.model.ChainSource;
+import com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict;
+import com.codeaudit.code_audit_backend.analysis.chain.model.CoverageNote;
+import com.codeaudit.code_audit_backend.analysis.chain.model.EdgeOrigin;
+import com.codeaudit.code_audit_backend.analysis.chain.model.EvidenceRef;
+import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
+import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
+import com.codeaudit.code_audit_backend.model.AuditChainEdgeEntity;
+import com.codeaudit.code_audit_backend.model.AuditChainEntity;
+import com.codeaudit.code_audit_backend.model.AuditChainVerdictEntity;
+import com.codeaudit.code_audit_backend.repository.AuditChainEdgeRepository;
+import com.codeaudit.code_audit_backend.repository.AuditChainRepository;
+import com.codeaudit.code_audit_backend.repository.AuditChainVerdictRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/**
+ * S1/TODO-069 PR-2：AuditChainStoreService 幂等 upsert、证据更全者胜、
+ * REFUTED 判定校验、读回组装与空输入零写入（存量兼容）。
+ */
+@ExtendWith(MockitoExtension.class)
+class AuditChainStoreServiceTest {
+
+    @Mock
+    private AuditChainRepository chainRepository;
+    @Mock
+    private AuditChainEdgeRepository edgeRepository;
+    @Mock
+    private AuditChainVerdictRepository verdictRepository;
+
+    private AuditChainStoreService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new AuditChainStoreService(chainRepository, edgeRepository,
+                verdictRepository, new ObjectMapper());
+    }
+
+    private static AuditChain chain(boolean withEvidence) {
+        MethodRef a = MethodRef.builder().file("src/A.java").method("a").build();
+        MethodRef b = MethodRef.builder().file("src/B.java").method("b").build();
+        AuditChainEdge edge = AuditChainEdge.builder()
+                .from(a).to(b)
+                .kind(ChainEdgeKind.STATIC_CALL)
+                .origin(EdgeOrigin.SAST_SEEDED)
+                .evidence(withEvidence ? EvidenceRef.builder()
+                        .file("src/A.java").lineStart(10).lineEnd(12).build() : null)
+                .build();
+        return AuditChain.builder()
+                .chainId(ChainNormalizer.chainId(b, Arrays.asList(a, b)))
+                .sink(b)
+                .ruleKey("r-1").ruleVersion("v-1")
+                .edges(Collections.singletonList(edge))
+                .coverage(CoverageNote.builder().status(CoverageNote.Status.COMPLETE).build())
+                .source(ChainSource.SAST)
+                .build();
+    }
+
+    private void stubSaveAssignsId() {
+        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> {
+            AuditChainEntity entity = inv.getArgument(0);
+            if (entity.getId() == null) {
+                entity.setId(11L);
+            }
+            return entity;
+        });
+    }
+
+    @Test
+    void 新链落库_主表与边表齐写() {
+        stubSaveAssignsId();
+        when(chainRepository.findByFindingEvidenceIdAndChainId(anyLong(), anyString()))
+                .thenReturn(Optional.empty());
+
+        List<AuditChainEntity> stored = service.storeChains(7L, 99L, 1000L,
+                Collections.singletonList(chain(false)));
+
+        assertEquals(1, stored.size());
+        assertEquals(11L, stored.get(0).getId());
+        assertEquals("SAST", stored.get(0).getSource());
+        assertEquals("src/b.java#b", stored.get(0).getSinkRef());
+        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+    }
+
+    @Test
+    void 幂等upsert_同链重存不重写等证据边() {
+        AuditChainEntity existing = new AuditChainEntity();
+        existing.setId(11L);
+        existing.setChainId(chain(false).getChainId());
+        when(chainRepository.findByFindingEvidenceIdAndChainId(1000L, existing.getChainId()))
+                .thenReturn(Optional.of(existing));
+        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+                .thenReturn(Collections.<AuditChainEdgeEntity>emptyList());
+
+        service.storeChains(7L, 99L, 1000L, Collections.singletonList(chain(false)));
+
+        verify(edgeRepository, never()).deleteByChainEntityId(anyLong());
+        verify(edgeRepository, never()).save(any(AuditChainEdgeEntity.class));
+    }
+
+    @Test
+    void 冲突取证据更全者_新边带证据则重写() {
+        AuditChainEntity existing = new AuditChainEntity();
+        existing.setId(11L);
+        existing.setChainId(chain(true).getChainId());
+        when(chainRepository.findByFindingEvidenceIdAndChainId(1000L, existing.getChainId()))
+                .thenReturn(Optional.of(existing));
+        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+                .thenReturn(Collections.<AuditChainEdgeEntity>emptyList());
+
+        service.storeChains(7L, 99L, 1000L, Collections.singletonList(chain(true)));
+
+        verify(edgeRepository).deleteByChainEntityId(11L);
+        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+    }
+
+    @Test
+    void 空输入零写入_存量兼容() {
+        assertTrue(service.storeChains(7L, 99L, 1000L, null).isEmpty());
+        assertTrue(service.storeChains(7L, 99L, 1000L,
+                Collections.<AuditChain>emptyList()).isEmpty());
+        verifyNoInteractions(chainRepository, edgeRepository);
+    }
+
+    @Test
+    void REFUTED判定必须带原因与证据() {
+        ChainVerdict noReason = ChainVerdict.builder()
+                .chainId("c").verdict(ChainVerdict.Verdict.REFUTED)
+                .evidenceRefs(Collections.singletonList(EvidenceRef.builder().file("f").build()))
+                .build();
+        assertThrows(IllegalArgumentException.class,
+                () -> service.attachVerdict(11L, noReason));
+
+        ChainVerdict noEvidence = ChainVerdict.builder()
+                .chainId("c").verdict(ChainVerdict.Verdict.REFUTED)
+                .refuteReason(ChainVerdict.RefuteReason.SANITIZER_ON_ALL_PATHS)
+                .build();
+        assertThrows(IllegalArgumentException.class,
+                () -> service.attachVerdict(11L, noEvidence));
+
+        ChainVerdict valid = ChainVerdict.builder()
+                .chainId("c").verdict(ChainVerdict.Verdict.REFUTED)
+                .refuteReason(ChainVerdict.RefuteReason.SANITIZER_ON_ALL_PATHS)
+                .evidenceRefs(Collections.singletonList(EvidenceRef.builder()
+                        .file("src/A.java").lineStart(3).lineEnd(3).build()))
+                .note("每条路径均有 escapeHtml")
+                .model("test-model")
+                .build();
+        when(verdictRepository.save(any(AuditChainVerdictEntity.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+        AuditChainVerdictEntity saved = service.attachVerdict(11L, valid);
+        assertEquals("REFUTED", saved.getVerdict());
+        assertEquals("SANITIZER_ON_ALL_PATHS", saved.getRefuteReason());
+        assertTrue(saved.getEvidenceRefsJson().contains("src/A.java"));
+    }
+
+    @Test
+    void 读回组装_模型字段经JSON往返还原() {
+        AuditChainEntity entity = new AuditChainEntity();
+        entity.setId(11L);
+        entity.setChainId("chain-x");
+        entity.setSinkFile("src/B.java");
+        entity.setSinkMethod("b");
+        entity.setSinkLine(9);
+        entity.setRuleKey("r-1");
+        entity.setRuleVersion("v-1");
+        entity.setEntryType("HTTP_ROUTE");
+        entity.setEntryRef("/api/x");
+        entity.setEqClassKey("eq-1");
+        entity.setCoverageJson("{\"status\":\"BOUNDED\",\"boundKind\":\"DEPTH\",\"boundValue\":12,"
+                + "\"reason\":\"\\u8d85\\u6df1\\u622a\\u65ad\"}");
+        entity.setSource("SAST");
+
+        AuditChainEdgeEntity edge = new AuditChainEdgeEntity();
+        edge.setChainEntityId(11L);
+        edge.setSeq(0);
+        edge.setFromRef("src/a.java#a");
+        edge.setToRef("src/b.java#b");
+        edge.setFromJson("{\"file\":\"src/A.java\",\"method\":\"a\"}");
+        edge.setToJson("{\"file\":\"src/B.java\",\"method\":\"b\"}");
+        edge.setKind("STATIC_CALL");
+        edge.setOrigin("SAST_SEEDED");
+        edge.setEvidenceJson("{\"file\":\"src/A.java\",\"lineStart\":10}");
+
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(99L))
+                .thenReturn(Collections.singletonList(entity));
+        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+                .thenReturn(Collections.singletonList(edge));
+
+        List<AuditChain> models = service.findByVulnerabilityId(99L);
+
+        assertEquals(1, models.size());
+        AuditChain model = models.get(0);
+        assertEquals("chain-x", model.getChainId());
+        assertEquals("src/B.java", model.getSink().getFile());
+        assertEquals(1, model.getEdges().size());
+        assertEquals("src/A.java", model.getEdges().get(0).getFrom().getFile());
+        assertEquals(ChainEdgeKind.STATIC_CALL, model.getEdges().get(0).getKind());
+        assertEquals(CoverageNote.Status.BOUNDED, model.getCoverage().getStatus());
+        assertEquals(Integer.valueOf(12), model.getCoverage().getBoundValue());
+        assertEquals(ChainSource.SAST, model.getSource());
+    }
+
+    @Test
+    void 坏JSON降级不抛_回退到键直通() {
+        AuditChainEntity entity = new AuditChainEntity();
+        entity.setId(11L);
+        entity.setChainId("chain-y");
+        entity.setCoverageJson("not-json");
+        AuditChainEdgeEntity edge = new AuditChainEdgeEntity();
+        edge.setChainEntityId(11L);
+        edge.setSeq(0);
+        edge.setFromJson("not-json");
+        edge.setToJson(null);
+        edge.setFromRef("com.foo.A.a()V");
+        edge.setToRef("com.foo.B.b()V");
+
+        when(chainRepository.findByVulnerabilityIdOrderByIdAsc(99L))
+                .thenReturn(Collections.singletonList(entity));
+        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+                .thenReturn(Collections.singletonList(edge));
+
+        List<AuditChain> models = service.findByVulnerabilityId(99L);
+        assertEquals("com.foo.A.a()V", models.get(0).getEdges().get(0).getFrom().getMethod());
+        assertEquals("com.foo.B.b()V", models.get(0).getEdges().get(0).getTo().getMethod());
+    }
+
+    @Test
+    void storeFromSnapshots_适配后落库() {
+        stubSaveAssignsId();
+        when(chainRepository.findByFindingEvidenceIdAndChainId(anyLong(), anyString()))
+                .thenReturn(Optional.empty());
+
+        java.util.Map<String, Object> snapshot = new java.util.LinkedHashMap<String, Object>();
+        snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
+
+        List<AuditChainEntity> stored = service.storeFromSnapshots(7L, 99L, 1000L,
+                Collections.singletonList(snapshot),
+                MethodRef.builder().file("src/B.java").method("b").build(), "r-1", "v-1");
+
+        assertEquals(1, stored.size());
+        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+    }
+}

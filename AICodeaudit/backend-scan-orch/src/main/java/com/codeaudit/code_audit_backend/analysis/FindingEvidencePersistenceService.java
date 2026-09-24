@@ -1,6 +1,8 @@
 package com.codeaudit.code_audit_backend.analysis;
 
 import com.codeaudit.common.security.HttpRequestSanitizer;
+import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
+import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.FindingEvidence;
 import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
@@ -8,6 +10,7 @@ import com.codeaudit.code_audit_backend.service.VulnerabilityService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -18,6 +21,7 @@ import java.util.Map;
 import java.time.LocalDateTime;
 
 /** Atomically stores the compatibility vulnerability row and its replayable evidence. */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class FindingEvidencePersistenceService {
@@ -25,6 +29,7 @@ public class FindingEvidencePersistenceService {
     private final VulnerabilityService vulnerabilityService;
     private final FindingEvidenceRepository findingEvidenceRepository;
     private final ObjectMapper objectMapper;
+    private final AuditChainStoreService auditChainStoreService;
 
     @Transactional
     public Long persist(String analysisRunId,
@@ -68,7 +73,31 @@ public class FindingEvidencePersistenceService {
             evidence.setVulnNo(generateVulnNo());
         }
         findingEvidenceRepository.save(evidence);
+        persistAuditChains(finding, vulnerabilityId, evidence.getId());
         return vulnerabilityId;
+    }
+
+    /**
+     * S1/TODO-069：finding.chains（存量链快照）经 ChainSnapshotAdapter 转 AuditChain 落库。
+     * 空 chains 零写入（存量行为等价）；链落库失败只告警不抛——链是增强数据，主证据已落。
+     */
+    private void persistAuditChains(UnifiedFinding finding, Long vulnerabilityId, Long findingEvidenceId) {
+        List<Map<String, Object>> snapshots = finding.getChains();
+        if (snapshots == null || snapshots.isEmpty()) {
+            return;
+        }
+        try {
+            MethodRef sink = MethodRef.builder()
+                    .file(finding.getFile())
+                    .method(defaultText(finding.getMethodName(), "unknown-sink"))
+                    .line(finding.getLine())
+                    .build();
+            auditChainStoreService.storeFromSnapshots(finding.getProjectId(), vulnerabilityId,
+                    findingEvidenceId, snapshots, sink, finding.getRuleCode(), finding.getRuleVersion());
+        } catch (Exception chainError) {
+            log.error("audit chain 落库失败（不阻塞 finding 主流程）ruleCode={} sink={}: {}",
+                    finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);
+        }
     }
 
     /** 漏洞编号：VN-日期-6 位随机十六进制（如 VN-20260903-7K3X9Q 风格），单次落库前生成。 */
