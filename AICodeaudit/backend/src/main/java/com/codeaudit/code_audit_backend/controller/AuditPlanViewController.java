@@ -189,6 +189,33 @@ public class AuditPlanViewController {
             cost.put("durationMs", Long.valueOf(durationMs));
             body.put("cost", cost);
             body.put("uncoveredUnits", uncovered);
+
+            // S7/TODO-075：双口径覆盖率——按 depth 分组（DEEP/SAMPLE/DIFF_ONLY）
+            Map<String, Map<String, Object>> depthDist = new LinkedHashMap<String, Map<String, Object>>();
+            for (String depthKey : new String[] { "DEEP", "SAMPLE", "DIFF_ONLY" }) {
+                int dTotal = 0;
+                int dAudited = 0;
+                int dSkipped = 0;
+                for (AuditPlanUnitEntity unit : units) {
+                    if (!depthKey.equals(unit.getDepth())) {
+                        continue;
+                    }
+                    dTotal++;
+                    if ("AUDITED".equals(unit.getStatus()) || "SKIPPED".equals(unit.getStatus())) {
+                        dAudited++;
+                    }
+                    if ("SKIPPED".equals(unit.getStatus())) {
+                        dSkipped++;
+                    }
+                }
+                Map<String, Object> bucket = new LinkedHashMap<String, Object>();
+                bucket.put("total", Integer.valueOf(dTotal));
+                bucket.put("audited", Integer.valueOf(dAudited));
+                bucket.put("skipped", Integer.valueOf(dSkipped));
+                bucket.put("rate", Double.valueOf(dTotal == 0 ? 0 : dAudited / (double) dTotal));
+                depthDist.put(depthKey, bucket);
+            }
+            body.put("depthDist", depthDist);
         } catch (Exception e) {
             log.warn("覆盖报告查询失败 planId={}: {}", planId, e.getMessage());
             body.put("coverageRate", Double.valueOf(0));

@@ -26,7 +26,9 @@ import { SafetyOutlined, SettingOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { get } from '../utils/api';
 import {
+  allCaliberRate,
   coverageText,
+  deepCaliberRate,
   formatDuration,
   skipReasonLabel,
   mandatoryGapText,
@@ -370,15 +372,35 @@ const AuditPlan: React.FC = () => {
                           <Progress
                             type="circle"
                             percent={coveragePercent}
-                            size={100}
+                            size={80}
                             strokeColor={coveragePercent >= 80 ? '#52c41a' : coveragePercent >= 50 ? '#faad14' : '#ff4d4f'}
                           />
-                          <div style={{ marginTop: 8 }}>
+                          <div style={{ marginTop: 4 }}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              覆盖率（含跳过）：{coverageData.audited ?? 0} 已审 /{' '}
-                              {coverageData.skipped ?? 0} 已跳 / {coverageData.totalUnits ?? 0} 总
+                              全口径（含跳过）：{coverageData.audited ?? 0}/{coverageData.totalUnits ?? 0}
                             </Text>
                           </div>
+                          {(() => {
+                            const deepRate = deepCaliberRate(coverageData.depthDist);
+                            if (deepRate == null) return null;
+                            const deepPercent = Math.round(deepRate * 100);
+                            return (
+                              <>
+                                <Progress
+                                  type="circle"
+                                  percent={deepPercent}
+                                  size={56}
+                                  strokeColor="#1677ff"
+                                  style={{ marginLeft: 8 }}
+                                />
+                                <div style={{ marginTop: 2 }}>
+                                  <Text type="secondary" style={{ fontSize: 11, color: '#1677ff' }}>
+                                    DEEP 口径：{coverageData.depthDist?.DEEP?.audited ?? 0}/{coverageData.depthDist?.DEEP?.total ?? 0}
+                                  </Text>
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
                       </Col>
                       <Col xs={24} md={6}>

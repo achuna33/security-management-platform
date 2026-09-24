@@ -82,6 +82,13 @@ export function mandatoryGapText(missing: number): string {
   return `mandatory 单元未处置 ${missing} 项（INV-1）——批不置完成`;
 }
 
+export interface DepthBucket {
+  total: number;
+  audited: number;
+  skipped: number;
+  rate: number;
+}
+
 export interface CoverageReport {
   totalUnits?: number;
   audited?: number;
@@ -91,6 +98,7 @@ export interface CoverageReport {
   coverageRate?: number;
   skipReasons?: Record<string, number> | null;
   cost?: { llmCalls?: number; durationMs?: number } | null;
+  depthDist?: Record<string, DepthBucket> | null;
   uncoveredUnits?: {
     unitKey: string;
     origins?: string | null;
@@ -117,6 +125,19 @@ export function formatDuration(ms?: number | null): string {
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
   return `${(ms / 60000).toFixed(1)}min`;
+}
+
+/** S7 双口径覆盖率：DEEP 口径 = DEEP 深度单元的 audited/total（含跳过） */
+export function deepCaliberRate(dist?: Record<string, DepthBucket> | null): number | null {
+  const deep = dist?.DEEP;
+  if (!deep || deep.total === 0) return null;
+  return deep.rate;
+}
+
+/** 全口径覆盖率（含所有深度单元） */
+export function allCaliberRate(audited?: number, skipped?: number, total?: number): number | null {
+  if (total == null || total === 0) return null;
+  return ((audited ?? 0) + (skipped ?? 0)) / total;
 }
 
 /** 来源分布饼图数据 */
