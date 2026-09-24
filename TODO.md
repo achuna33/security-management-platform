@@ -128,7 +128,11 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：枚举事实源切图为 GRAPH 模式（verdicts-only 输出）；等价类折叠（代表元判定+继承+类不丢）；coverage 硬义务透传报告；循环内 chainId 去重；前端折叠展示与 coverage 徽标。开关 `ai.audit.chain-enum-source` 默认 INJECT。
 - 验收标准：方案 §6——mock 模型空输出故障注入下构造保证仍成立；判定完备性 100%；成本增幅 ≤30%。
 - 依赖：TODO-070/071/072。后续：S8。
-- 进度：核心已落地（2026-09-24）：EquivalenceClassifier（代表元全序选择/类覆盖保守标注/类不丢）+ VerdictsCompletenessVerifier（判定完备性 + 未知链转修边通道），6/6 全绿。残留：GRAPH 切源开关、verdicts-only 输出契约接线、前端折叠展示。
+- 进度：
+  - [x] 核心（2026-09-24，30c49dd）：EquivalenceClassifier + VerdictsCompletenessVerifier，6/6。
+  - [x] 深接线（2026-09-24）：chain-enum-source=INJECT|GRAPH 切源（resolveExpectedChains 统一链源：GRAPH 走 GraphChainSource 枚举+折叠，存量链末节点 logicalId 键做 sink 桥接，邻接缺席自动降级 INJECT）；GRAPH 判定侧切 verdicts-only 完备性（verdicts[] 解析 + effectiveDispositions 优先级）；前端等价类折叠展示（eqClassKey 透出 + foldChainDispositions + 抽屉折叠渲染 +N 展开）。验证：GraphChainSourceTest 5/5（构造保证含降级语义）+ backend 51/51 + scan-orch 18/18 + 前端 build ✓。
+  - [ ] GRAPH 试点烘焙（环境门槛）：测试服务器按项目试点切 GRAPH，对照 INJECT 的链契约通过率/成本增幅 ≤30% 验收（方案 05 §6）；INJECT 模式回归基线已由现有测试保证。
+  - [ ] 判定继承落库字段（verdictInherited/representativeOf）随 S2 判定表扩展。
 
 ### TODO-074 [~] S6 审计计划器（范围定义权移交）
 - 负责人：本轮开发
