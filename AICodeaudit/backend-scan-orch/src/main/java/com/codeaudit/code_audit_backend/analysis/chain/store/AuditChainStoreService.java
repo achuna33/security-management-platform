@@ -189,6 +189,25 @@ public class AuditChainStoreService {
         return verdicts;
     }
 
+    /** 按链身份查全部判定（写入序，取尾即最新）——S2 只读端点用。 */
+    public List<ChainVerdict> findVerdictsByChainId(String chainId) {
+        List<ChainVerdict> verdicts = new ArrayList<ChainVerdict>();
+        if (chainId == null || chainId.trim().isEmpty()) {
+            return verdicts;
+        }
+        for (AuditChainVerdictEntity entity : verdictRepository.findByChainIdOrderByIdAsc(chainId)) {
+            ChainVerdict verdict = new ChainVerdict();
+            verdict.setChainId(entity.getChainId());
+            verdict.setVerdict(enumValue(ChainVerdict.Verdict.class, entity.getVerdict()));
+            verdict.setRefuteReason(enumValue(ChainVerdict.RefuteReason.class, entity.getRefuteReason()));
+            verdict.setEvidenceRefs(fromJsonList(entity.getEvidenceRefsJson(), EvidenceRef.class));
+            verdict.setNote(entity.getNote());
+            verdict.setModel(entity.getModel());
+            verdicts.add(verdict);
+        }
+        return verdicts;
+    }
+
     // ------------------------------------------------------------------
     // 内部：幂等 upsert 与模型映射
     // ------------------------------------------------------------------

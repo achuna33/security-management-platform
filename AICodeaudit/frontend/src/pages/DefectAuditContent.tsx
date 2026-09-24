@@ -9,6 +9,14 @@ import {
   type CallGraphRecord,
 } from '../utils/callGraphPaths';
 import {
+  CHAIN_VERDICT_META,
+  REFUTE_REASON_LABELS,
+  chainEvidenceText,
+  matchChainDisposition,
+  summarizeChainDispositions,
+  type ChainDispositionView,
+} from '../utils/chainDispositions';
+import {
   Card,
   Tabs,
   Table,
@@ -754,6 +762,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   ) => {
     const nodeOrder = callGraph.relationship.split('->');
     const compact = options?.compact === true;
+    // S2：本路径的链级处置（节点 logicalId 序列一致才匹配，不强猜）
+    const chainMatch = matchChainDisposition(
+      nodeOrder.map((key) => {
+        const node = callGraph[key] as { properties?: { logicalId?: unknown } } | undefined;
+        return node?.properties?.logicalId ?? '';
+      }),
+      selectedChainDispositions,
+    );
     return (
       <div>
         {options?.pathLabel && (
@@ -769,6 +785,42 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           >
             {options.pathLabel}
           </Text>
+        )}
+        {chainMatch?.verdict && CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META] && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
+            <Tag
+              color={CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].color}
+              style={{ margin: 0 }}
+            >
+              链级处置：{CHAIN_VERDICT_META[chainMatch.verdict as keyof typeof CHAIN_VERDICT_META].label}
+            </Tag>
+            {chainMatch.verdict === 'REFUTED' && (
+              <>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {REFUTE_REASON_LABELS[chainMatch.refuteReason ?? ''] ?? '已否决'}
+                </Text>
+                {(chainMatch.evidenceRefs ?? []).map((ref, i) => {
+                  const text = chainEvidenceText(ref);
+                  if (!text) return null;
+                  return (
+                    <Text
+                      key={`${chainMatch.chainId}-ev-${i}`}
+                      code
+                      style={{ fontSize: 11, cursor: 'pointer' }}
+                      onClick={() => {
+                        navigator.clipboard.writeText(text).then(() => message.success('已复制证据位置')).catch(() => message.error('复制失败'));
+                      }}
+                    >
+                      {text}
+                    </Text>
+                  );
+                })}
+              </>
+            )}
+            {chainMatch.verdict === 'INCONCLUSIVE' && chainMatch.note && (
+              <Text type="secondary" style={{ fontSize: 11 }}>{chainMatch.note}</Text>
+            )}
+          </div>
         )}
         {nodeOrder.map((nodeKey: string, index: number) => {
           const isEndpoint = index === 0 || index === nodeOrder.length - 1;
@@ -963,6 +1015,25 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     totalDefects,
     setDefects,
   } = props;
+  // S2/TODO-070 PR-3：选中漏洞的链级处置（拉取失败/无链不渲染——与现状一致）
+  const [selectedChainDispositions, setSelectedChainDispositions] = useState<ChainDispositionView[] | null>(null);
+  useEffect(() => {
+    setSelectedChainDispositions(null);
+    const defectId = selectedVulnerability?.id;
+    if (!defectId) return;
+    let cancelled = false;
+    get<{ chains?: ChainDispositionView[] | null }>(`/api/ai-audit/defects/${defectId}/chains`)
+      .then((data) => {
+        if (!cancelled && data?.chains?.length) setSelectedChainDispositions(data.chains);
+      })
+      .catch(() => {
+        // 链级处置不可用时不渲染（存量/开关关闭等价现状）
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedVulnerability?.id]);
 
   const projectId = searchParams.get('projectId');
   const preferenceScope = projectId ? `defect-audit:${projectId}` : null;
@@ -1771,6 +1842,17 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               style={{ borderBottom: `1px solid ${tokens.color.border.divider}`, padding: '12px 16px' }}
             >
               <SectionTitle tokens={tokens} accentColor={tokens.color.accent.warning}>漏洞细节分析</SectionTitle>
+              {selectedChainDispositions && selectedChainDispositions.length > 0 && (() => {
+                const summary = summarizeChainDispositions(selectedChainDispositions);
+                return (
+                  <span style={{ marginLeft: 12, display: 'inline-flex', gap: 4 }}>
+                    <Tag color={CHAIN_VERDICT_META.CONFIRMED.color} style={{ margin: 0 }}>链确认 {summary.CONFIRMED}</Tag>
+                    <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>链否决 {summary.REFUTED}</Tag>
+                    <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>链存疑 {summary.INCONCLUSIVE}</Tag>
+                    {summary.undisposed > 0 && <Tag style={{ margin: 0 }}>未处置 {summary.undisposed}</Tag>}
+                  </span>
+                );
+              })()}
             </div>
             <div className="defect-audit-call-chain-body" style={{ padding: 16 }}>
             {selectedVulnerability ? (
