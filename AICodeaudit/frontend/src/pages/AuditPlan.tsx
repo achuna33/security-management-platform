@@ -10,11 +10,14 @@ import {
   Card,
   Col,
   Descriptions,
+  Drawer,
   Empty,
+  Progress,
   Row,
   Space,
   Spin,
   Table,
+  Tabs,
   Tag,
   Typography,
   message,
@@ -24,6 +27,8 @@ import { useSearchParams } from 'react-router-dom';
 import { get } from '../utils/api';
 import {
   coverageText,
+  formatDuration,
+  skipReasonLabel,
   mandatoryGapText,
   originLabel,
   originPieData,
@@ -31,7 +36,7 @@ import {
   unitStatusLabel,
   PLAN_ORIGIN_META,
 } from '../utils/auditPlan';
-import type { AuditPlanSummary, AuditPlanUnitView, PlansResponse, PlanUnitsResponse } from '../utils/auditPlan';
+import type { AuditPlanSummary, AuditPlanUnitView, CoverageReport, PlansResponse, PlanUnitsResponse } from '../utils/auditPlan';
 
 const { Text, Title } = Typography;
 
@@ -68,6 +73,9 @@ const AuditPlan: React.FC = () => {
   const [unitsLoading, setUnitsLoading] = useState(false);
   const [originFilter, setOriginFilter] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [coverageData, setCoverageData] = useState<CoverageReport | null>(null);
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const fetchPlans = useCallback(async () => {
     if (!projectId) return;
@@ -96,6 +104,16 @@ const AuditPlan: React.FC = () => {
       setUnits([]);
     } finally {
       setUnitsLoading(false);
+    }
+    // S7：同时拉覆盖台账
+    setCoverageLoading(true);
+    try {
+      const cov = await get<CoverageReport>(`/api/ai-audit/plans/${planId}/coverage`);
+      setCoverageData(cov);
+    } catch {
+      setCoverageData(null);
+    } finally {
+      setCoverageLoading(false);
     }
   }, []);
 
@@ -162,6 +180,9 @@ const AuditPlan: React.FC = () => {
 
   const latestPlan = plans[0];
   const gapText = mandatoryGapText(latestPlan?.mandatoryMissing ?? 0);
+
+  const uncoveredCount = coverageData?.uncoveredUnits?.length ?? 0;
+  const coveragePercent = Math.round((coverageData?.coverageRate ?? 0) * 100);
 
   return (
     <div style={{ padding: '0 4px' }}>
@@ -329,6 +350,122 @@ const AuditPlan: React.FC = () => {
           />
         )}
       </Card>
+
+      {/* S7：执行台账（叠加在计划页同一视图） */}
+      <Card size="small" style={{ marginTop: 12 }}>
+        <Tabs
+          items={[
+            {
+              key: 'ledger',
+              label: '执行台账',
+              children: (
+                <div>
+                  {coverageLoading ? (
+                    <Spin tip="加载台账…" />
+                  ) : coverageData ? (
+                    <Row gutter={[12, 12]}>
+                      <Col xs={24} md={6}>
+                        {/* 覆盖率进度环 */}
+                        <div style={{ textAlign: 'center', padding: '12px 0' }}>
+                          <Progress
+                            type="circle"
+                            percent={coveragePercent}
+                            size={100}
+                            strokeColor={coveragePercent >= 80 ? '#52c41a' : coveragePercent >= 50 ? '#faad14' : '#ff4d4f'}
+                          />
+                          <div style={{ marginTop: 8 }}>
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              覆盖率（含跳过）：{coverageData.audited ?? 0} 已审 /{' '}
+                              {coverageData.skipped ?? 0} 已跳 / {coverageData.totalUnits ?? 0} 总
+                            </Text>
+                          </div>
+                        </div>
+                      </Col>
+                      <Col xs={24} md={6}>
+                        {/* 跳过原因分布 */}
+                        <Text strong style={{ fontSize: 12 }}>跳过原因分布</Text>
+                        <div style={{ marginTop: 8 }}>
+                          {coverageData.skipReasons && Object.keys(coverageData.skipReasons).length > 0 ? (
+                            Object.entries(coverageData.skipReasons).map(([reason, count]) => (
+                              <Tag key={reason} color="warning" style={{ margin: 4 }}>
+                                {skipReasonLabel(reason)}: {count}
+                              </Tag>
+                            ))
+                          ) : (
+                            <Text type="secondary" style={{ fontSize: 12 }}>无跳过</Text>
+                          )}
+                        </div>
+                      </Col>
+                      <Col xs={24} md={6}>
+                        {/* 成本汇总 */}
+                        <Text strong style={{ fontSize: 12 }}>成本汇总</Text>
+                        <Descriptions column={1} size="small" style={{ marginTop: 8 }}>
+                          <Descriptions.Item label="LLM 调用">
+                            {coverageData.cost?.llmCalls ?? 0} 次
+                          </Descriptions.Item>
+                          <Descriptions.Item label="累计时延">
+                            {formatDuration(coverageData.cost?.durationMs)}
+                          </Descriptions.Item>
+                        </Descriptions>
+                      </Col>
+                      <Col xs={24} md={6}>
+                        {/* 未覆盖单元入口 */}
+                        <Text strong style={{ fontSize: 12 }}>未覆盖单元</Text>
+                        <div style={{ marginTop: 8 }}>
+                          <Button
+                            type={uncoveredCount > 0 ? 'primary' : 'default'}
+                            danger={uncoveredCount > 0}
+                            size="small"
+                            onClick={() => setDrawerOpen(true)}
+                          >
+                            {uncoveredCount > 0 ? `${uncoveredCount} 项未覆盖` : '全部覆盖'}
+                          </Button>
+                        </div>
+                      </Col>
+                    </Row>
+                  ) : (
+                    <Empty description="暂无台账数据（开关未开启或批次未启用计划）" />
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      {/* S7：未覆盖单元清单抽屉（响亮失败的前端形态） */}
+      <Drawer
+        title={`未覆盖单元（${uncoveredCount} 项）——响亮失败`}
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        width={520}
+      >
+        {coverageData?.uncoveredUnits && coverageData.uncoveredUnits.length > 0 ? (
+          <Table
+            size="small"
+            dataSource={coverageData.uncoveredUnits}
+            rowKey="unitKey"
+            pagination={false}
+            columns={[
+              {
+                title: '单元',
+                dataIndex: 'unitKey',
+                key: 'unitKey',
+                ellipsis: true,
+                render: (key: string, unit) => (
+                  <Space>
+                    {unit.mandatory && <Tag color="red" style={{ margin: 0 }}>*</Tag>}
+                    <Text code style={{ fontSize: 11 }}>{key}</Text>
+                  </Space>
+                ),
+              },
+              { title: '状态', dataIndex: 'status', key: 'status', width: 80 },
+            ]}
+          />
+        ) : (
+          <Empty description="全部单元已处置" />
+        )}
+      </Drawer>
     </div>
   );
 };

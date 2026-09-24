@@ -124,6 +124,106 @@ public class AuditPlanViewController {
         return ResponseEntity.ok(body);
     }
 
+    /**
+     * S7/TODO-075 前端台账视图数据源：计划单元状态聚合为覆盖报告
+     * {coverageRate, statusDist, skipReasons（SKIPPED 单元的 evidenceJson 内 reason）,
+     * cost{llmCalls 从 evidenceJson 汇总}, uncoveredUnits[非终态单元]}。
+     */
+    @GetMapping("/plans/{planId}/coverage")
+    public ResponseEntity<Map<String, Object>> planCoverage(@PathVariable("planId") Long planId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        try {
+            if (unitRepository == null) {
+                body.put("coverageRate", Double.valueOf(0));
+                return ResponseEntity.ok(body);
+            }
+            List<AuditPlanUnitEntity> units = unitRepository.findByPlanIdOrderByIdAsc(planId);
+            int total = units.size();
+            int audited = 0;
+            int skipped = 0;
+            int dispatched = 0;
+            int pending = 0;
+            long llmCalls = 0;
+            long durationMs = 0;
+            Map<String, Integer> skipReasons = new LinkedHashMap<String, Integer>();
+            List<Map<String, Object>> uncovered = new ArrayList<Map<String, Object>>();
+            for (AuditPlanUnitEntity unit : units) {
+                String status = unit.getStatus();
+                if ("AUDITED".equals(status)) {
+                    audited++;
+                } else if ("SKIPPED".equals(status)) {
+                    skipped++;
+                    String reason = extractSkipReason(unit.getEvidenceJson());
+                    if (reason != null) {
+                        Integer count = skipReasons.get(reason);
+                        skipReasons.put(reason, count == null ? Integer.valueOf(1) : Integer.valueOf(count + 1));
+                    }
+                } else if ("DISPATCHED".equals(status)) {
+                    dispatched++;
+                } else {
+                    pending++;
+                }
+                if (!"AUDITED".equals(status) && !"SKIPPED".equals(status)) {
+                    Map<String, Object> u = new LinkedHashMap<String, Object>();
+                    u.put("unitKey", unit.getUnitKey());
+                    u.put("origins", unit.getOrigins());
+                    u.put("mandatory", Boolean.valueOf(unit.isMandatory()));
+                    u.put("status", status);
+                    u.put("depth", unit.getDepth());
+                    uncovered.add(u);
+                }
+                // 成本：evidenceJson 中的 llmCalls/durationMs（AuditBatchPlanCoordinator 记账）
+                long[] cost = extractCost(unit.getEvidenceJson());
+                llmCalls += cost[0];
+                durationMs += cost[1];
+            }
+            body.put("totalUnits", Integer.valueOf(total));
+            body.put("audited", Integer.valueOf(audited));
+            body.put("skipped", Integer.valueOf(skipped));
+            body.put("dispatched", Integer.valueOf(dispatched));
+            body.put("pending", Integer.valueOf(pending));
+            body.put("coverageRate", Double.valueOf(total == 0 ? 0 : (audited + skipped) / (double) total));
+            body.put("skipReasons", skipReasons);
+            java.util.Map<String, Long> cost = new LinkedHashMap<String, Long>();
+            cost.put("llmCalls", Long.valueOf(llmCalls));
+            cost.put("durationMs", Long.valueOf(durationMs));
+            body.put("cost", cost);
+            body.put("uncoveredUnits", uncovered);
+        } catch (Exception e) {
+            log.warn("覆盖报告查询失败 planId={}: {}", planId, e.getMessage());
+            body.put("coverageRate", Double.valueOf(0));
+        }
+        return ResponseEntity.ok(body);
+    }
+
+    /** SKIPPED 单元的跳过原因（evidenceJson 中的 skipReason 字段）。 */
+    private static String extractSkipReason(String evidenceJson) {
+        if (evidenceJson == null || evidenceJson.isEmpty()) {
+            return null;
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(evidenceJson);
+            return node.path("skipReason").asText(null);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** evidenceJson 中的 [llmCalls, durationMs]。 */
+    private static long[] extractCost(String evidenceJson) {
+        if (evidenceJson == null || evidenceJson.isEmpty()) {
+            return new long[] { 0, 0 };
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(evidenceJson);
+            return new long[] { node.path("llmCalls").asLong(0), node.path("durationMs").asLong(0) };
+        } catch (Exception e) {
+            return new long[] { 0, 0 };
+        }
+    }
+
     private static int countNonTerminal(List<AuditPlanUnitEntity> units) {
         int count = 0;
         for (AuditPlanUnitEntity unit : units) {

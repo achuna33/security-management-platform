@@ -82,6 +82,43 @@ export function mandatoryGapText(missing: number): string {
   return `mandatory 单元未处置 ${missing} 项（INV-1）——批不置完成`;
 }
 
+export interface CoverageReport {
+  totalUnits?: number;
+  audited?: number;
+  skipped?: number;
+  dispatched?: number;
+  pending?: number;
+  coverageRate?: number;
+  skipReasons?: Record<string, number> | null;
+  cost?: { llmCalls?: number; durationMs?: number } | null;
+  uncoveredUnits?: {
+    unitKey: string;
+    origins?: string | null;
+    mandatory?: boolean;
+    status?: string | null;
+    depth?: string | null;
+  }[] | null;
+}
+
+export const SKIP_REASON_LABELS: Record<string, string> = {
+  BUDGET_SAMPLE_UNSELECTED: '预算抽样未选中',
+  BUDGET_DIFF_ONLY: '仅增量变更',
+  CONTEXT_OVERFLOW: '上下文溢出',
+  ENGINE_ERROR: '引擎错误',
+  SUPERSET_VIOLATION_HOLD: '超集违规暂扣',
+};
+
+export function skipReasonLabel(reason: string): string {
+  return SKIP_REASON_LABELS[reason] ?? reason;
+}
+
+export function formatDuration(ms?: number | null): string {
+  if (ms == null || ms <= 0) return '--';
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${(ms / 60000).toFixed(1)}min`;
+}
+
 /** 来源分布饼图数据 */
 export function originPieData(dist: Record<string, number> | null | undefined): {
   name: string;
