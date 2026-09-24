@@ -54,7 +54,33 @@ public final class ChainContractAnswerParser {
             }
             answer.getChains().add(disposition);
         }
+        parseProposedEdges(root, answer);
         return answer;
+    }
+
+    /** S4/TODO-072：proposed_edges[]（断链修边提议，带 file:line 证据）。 */
+    private static void parseProposedEdges(JSONObject root, ChainContractAnswer answer) {
+        JSONArray edges = root.getJSONArray("proposed_edges");
+        if (edges == null) {
+            return;
+        }
+        for (int i = 0; i < edges.size(); i++) {
+            JSONObject edge = edges.getJSONObject(i);
+            if (edge == null) {
+                continue;
+            }
+            ChainContractAnswer.EdgeProposalItem item = new ChainContractAnswer.EdgeProposalItem();
+            item.setFrom(trimToNull(edge.getString("from")));
+            item.setTo(trimToNull(edge.getString("to")));
+            item.setKind(trimToNull(edge.getString("kind")));
+            item.setFile(trimToNull(edge.getString("file")));
+            item.setLineStart(edge.getInteger("lineStart"));
+            item.setLineEnd(edge.getInteger("lineEnd"));
+            item.setSnippet(trimToNull(edge.getString("snippet")));
+            if (item.getFrom() != null && item.getTo() != null) {
+                answer.getProposedEdges().add(item);
+            }
+        }
     }
 
     private static String normalizeVerdict(String raw) {

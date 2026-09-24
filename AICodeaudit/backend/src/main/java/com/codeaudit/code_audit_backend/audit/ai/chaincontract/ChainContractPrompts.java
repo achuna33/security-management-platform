@@ -3,8 +3,10 @@ package com.codeaudit.code_audit_backend.audit.ai.chaincontract;
 import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
+import com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -54,6 +56,54 @@ public final class ChainContractPrompts {
             sb.append("（链数超注入上限，已截断至 ").append(limit)
                     .append(" 条；未注入链请在 note 中说明而非编造处置。）\n");
         }
+        return sb.toString();
+    }
+
+    /**
+     * S4/TODO-072：断点前沿注入段——入口为 UNKNOWN/INTERNAL 的链（图上够不到真实入口）
+     * 即断链断点；给出三种合法动作（问图 / 带证据修边 / 存疑说明），不强迫修边。
+     */
+    public static String buildFrontierSection(List<AuditChain> chains, int maxFrontierNodes) {
+        if (chains == null || chains.isEmpty()) {
+            return "";
+        }
+        List<AuditChain> frontiers = new ArrayList<>();
+        for (AuditChain chain : chains) {
+            if (chain.getEntry() == null
+                    || chain.getEntry().getType() == EntryPointType.INTERNAL
+                    || chain.getEntry().getType() == EntryPointType.UNKNOWN) {
+                frontiers.add(chain);
+            }
+        }
+        if (frontiers.isEmpty()) {
+            return "";
+        }
+        int limit = maxFrontierNodes > 0 ? maxFrontierNodes : 6;
+        StringBuilder sb = new StringBuilder();
+        sb.append("\n\n## 待修前沿（断链断点）\n");
+        sb.append("下列链的起点未连到真实入口（图上 INTERNAL/UNKNOWN）——这是调用图断链处。对每个断点，")
+                .append("你有三种合法动作，**不得编造连接**：\n");
+        sb.append("1. `expand_frontier`（工具）：查询断点节点的直接调用者，基于图事实判断；\n");
+        sb.append("2. `proposed_edges`（输出字段）：给出你依据代码证据提议的新边，每条必须携带")
+                .append("`from`/`to`/`kind`/`file`/`lineStart`/`snippet`——证据将机械复验，")
+                .append("通过才入图；\n");
+        sb.append("3. 判定 `INCONCLUSIVE` 并说明缺少什么信息。\n");
+        sb.append("<broken_frontiers count=\"").append(Math.min(frontiers.size(), limit)).append("\"");
+        if (frontiers.size() > limit) {
+            sb.append(" truncated=\"true\" total=\"").append(frontiers.size()).append("\"");
+        }
+        sb.append(">\n");
+        int index = 1;
+        for (AuditChain chain : frontiers) {
+            if (index > limit) {
+                break;
+            }
+            sb.append(index++).append(". 断点节点=")
+                    .append(chain.getEdges() != null && !chain.getEdges().isEmpty()
+                            ? nodeText(chain.getEdges().get(0).getFrom()) : "(no-edges)")
+                    .append(" 链=").append(shortId(chain.getChainId())).append('\n');
+        }
+        sb.append("</broken_frontiers>\n");
         return sb.toString();
     }
 

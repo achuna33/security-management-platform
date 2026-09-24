@@ -18,6 +18,20 @@ public class ChainContractAnswer {
     /** 是否解析出了 chains 数组（老模型/老格式可能没有）。 */
     private boolean chainsPresent;
 
+    /** S4/TODO-072：模型提议的修边（断链修复），经 EdgeProposalIntake 守门后入图。 */
+    private java.util.List<EdgeProposalItem> proposedEdges = new java.util.ArrayList<>();
+
+    @Data
+    public static class EdgeProposalItem {
+        private String from;
+        private String to;
+        private String kind;
+        private String file;
+        private Integer lineStart;
+        private Integer lineEnd;
+        private String snippet;
+    }
+
     @Data
     public static class ChainDisposition {
         private String chainId;

@@ -60,6 +60,46 @@ public class UnionGraphEdgeWriter {
                 EdgeSpec.of(fromKey, toKey, kind, engine, ruleVersion, heuristic)));
     }
 
+    /**
+     * S4/TODO-072：LLM 提议边入图——origin=LLM_PROPOSED 携带证据 JSON（file:line + 片段哈希），
+     * 仅在 EdgeEvidenceVerifier 判 VERIFIED 后调用；证据有值时刷新（coalesce 方向：新值优先）。
+     */
+    public void writeProposedEdge(String fromKey, String toKey, String kind,
+                                   String engine, String ruleVersion, String evidenceJson) {
+        if (!StringUtils.hasText(fromKey) || !StringUtils.hasText(toKey) || neo4jService == null) {
+            return;
+        }
+        Map<String, Object> params = new LinkedHashMap<String, Object>();
+        params.put("toKey", toKey);
+        params.put("fromKey", fromKey);
+        params.put("origin", "LLM_PROPOSED");
+        params.put("engine", engine);
+        params.put("ruleVersion", ruleVersion);
+        params.put("heuristic", Boolean.FALSE);
+        params.put("kind", StringUtils.hasText(kind) ? kind : "UNKNOWN");
+        params.put("evidenceJson", StringUtils.hasText(evidenceJson) ? evidenceJson : null);
+        try {
+            neo4jService.executeQuery(
+                    "MERGE (to:Method {logicalId: $toKey}) "
+                            + "ON CREATE SET to.key = $toKey "
+                            + "ON MATCH SET to.key = coalesce(to.key, $toKey) "
+                            + "MERGE (from:Method {logicalId: $fromKey}) "
+                            + "ON CREATE SET from.key = $fromKey "
+                            + "ON MATCH SET from.key = coalesce(from.key, $fromKey) "
+                            + "MERGE (from)-[r:CALLS]->(to) "
+                            + "ON CREATE SET r.origin = $origin, r.engine = $engine, "
+                            + "r.ruleVersion = $ruleVersion, r.kind = $kind, "
+                            + "r.heuristic = $heuristic, r.evidenceJson = $evidenceJson, "
+                            + "r.createdAt = timestamp() "
+                            + "ON MATCH SET r.origin = CASE WHEN r.origin = 'SAST_SEEDED' THEN r.origin ELSE $origin END, "
+                            + "r.evidenceJson = coalesce($evidenceJson, r.evidenceJson), "
+                            + "r.kind = coalesce(r.kind, $kind)",
+                    params);
+        } catch (Exception e) {
+            log.warn("LLM 提议边入图失败（跳过）{}->{}: {}", fromKey, toKey, e.getMessage());
+        }
+    }
+
     public void writeEdges(List<EdgeSpec> specs) {
         if (specs == null || specs.isEmpty() || neo4jService == null) {
             return;

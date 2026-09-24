@@ -165,6 +165,14 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService auditChainStoreService;
 
+    /** S4/TODO-072：边提议收口服务（VERIFIED 入图 / REJECTED 留痕；缺席时提议仅忽略）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService edgeProposalIntakeService;
+
+    /** S4 断点前沿注入上限。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-frontier-max:6}")
+    private int chainFrontierMax;
+
     private final ExecutorService batchExecutor = new ThreadPoolExecutor(
             2,
             16,
@@ -1572,7 +1580,9 @@ public class HitDefectAuditOrchestrator {
                 return prompt;
             }
             String section = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
-                    .buildInjectionSection(chains, chainInjectMax);
+                    .buildInjectionSection(chains, chainInjectMax)
+                    + com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
+                    .buildFrontierSection(chains, chainFrontierMax);
             return section.isEmpty() ? prompt : prompt + section;
         } catch (Exception e) {
             log.warn("链清单注入失败（跳过，不影响审计）defectId={}：{}", defectId, e.getMessage());
@@ -1606,6 +1616,8 @@ public class HitDefectAuditOrchestrator {
                             .verify(expected, answer);
             // S2 PR-3：合规判定落链表（不合规 REFUTED 由映射器跳过，违规另行标记）
             persistChainVerdicts(defectId, answer, modelSnapshot);
+            // S4/TODO-072：proposed_edges 提交守门（VERIFIED 入图 / REJECTED 留痕）
+            submitEdgeProposals(defectId, findingProjectId(defectId), answer, modelSnapshot);
             if (violations.isEmpty()) {
                 log.info("链级输出契约通过 defectId={} expectedChains={} disposedChains={}",
                         defectId, expected.size(), answer.getChains().size());
@@ -1725,6 +1737,47 @@ public class HitDefectAuditOrchestrator {
                         ? outcome.fullThinking : null,
                 modelSnapshot);
         return outcome.fullAnswer;
+    }
+
+    /** S4/TODO-072：把模型输出的 proposed_edges 提交收口服务（守门→入图/留痕）。 */
+    private void submitEdgeProposals(Long defectId, Long projectId,
+                                     com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer,
+                                     HitDefectAuditModelSnapshot modelSnapshot) {
+        if (edgeProposalIntakeService == null || answer == null
+                || answer.getProposedEdges() == null || answer.getProposedEdges().isEmpty()) {
+            return;
+        }
+        try {
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal> proposals =
+                    new java.util.ArrayList<>();
+            for (com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer.EdgeProposalItem item
+                    : answer.getProposedEdges()) {
+                proposals.add(com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal
+                        .builder()
+                        .fromKey(item.getFrom())
+                        .toKey(item.getTo())
+                        .kind(item.getKind())
+                        .evidenceFile(item.getFile())
+                        .evidenceLineStart(item.getLineStart())
+                        .evidenceLineEnd(item.getLineEnd())
+                        .evidenceSnippet(item.getSnippet())
+                        .build());
+            }
+            String model = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
+            edgeProposalIntakeService.submit(projectId, defectId, model, proposals, null);
+        } catch (Exception e) {
+            log.warn("边提议提交失败（不阻塞主流程）defectId={}：{}", defectId, e.getMessage());
+        }
+    }
+
+    private Long findingProjectId(Long defectId) {
+        try {
+            com.codeaudit.code_audit_backend.dto.VulnerabilityDTO dto =
+                    vulnerabilityService.getVulnerabilityById(defectId);
+            return dto != null ? dto.getProjectId() : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** S2 PR-3：模型判定（清洗后）落链表；逐条容错，不阻塞主流程。 */
