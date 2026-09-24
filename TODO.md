@@ -134,7 +134,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，30c49dd）：EquivalenceClassifier + VerdictsCompletenessVerifier，6/6。
   - [x] 深接线（2026-09-24）：chain-enum-source=INJECT|GRAPH 切源（resolveExpectedChains 统一链源：GRAPH 走 GraphChainSource 枚举+折叠，存量链末节点 logicalId 键做 sink 桥接，邻接缺席自动降级 INJECT）；GRAPH 判定侧切 verdicts-only 完备性（verdicts[] 解析 + effectiveDispositions 优先级）；前端等价类折叠展示（eqClassKey 透出 + foldChainDispositions + 抽屉折叠渲染 +N 展开）。验证：GraphChainSourceTest 5/5（构造保证含降级语义）+ backend 51/51 + scan-orch 18/18 + 前端 build ✓。
   - [ ] GRAPH 试点烘焙（环境门槛）：测试服务器按项目试点切 GRAPH，对照 INJECT 的链契约通过率/成本增幅 ≤30% 验收（方案 05 §6）；INJECT 模式回归基线已由现有测试保证。
-  - [ ] 判定继承落库字段（verdictInherited/representativeOf）随 S2 判定表扩展。
+  - [x] verdictInherited/representativeOf 落库（2026-09-24）：模型+实体两列+服务全链路往返，VerdictInheritanceTest 2/2 + StoreService 10/10。
 
 ### TODO-074 [~] S6 审计计划器（范围定义权移交）
 - 负责人：本轮开发
