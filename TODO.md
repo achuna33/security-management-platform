@@ -68,6 +68,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 完成内容：Agent 事件持久化/脱敏/分页 API、AI_MEM 运行记录页、证据 HTTP 请求安全投影、契约 fixture/schema、Java/PHP 审计 profile、任务页 Agent 记录入口与覆盖摘要字段。
 - 验证：协作者侧 JDK 8 定向回归 146+11 项、前端 25 项与 `npm run build` 通过；本地合入保留 worker 日志与术语整改。
 - 残留：ONE_SHOT 跨配置页持久化续跑仍显示 `PARTIAL`（独立后续任务）。
+- 合入提交：c11d131（2026-09-24）
 
 ### TODO-067 [x] 系统日志历史日期查询为空修复（设置-系统日志「暂无」）
 - 负责人：本轮开发
