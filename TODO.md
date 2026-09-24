@@ -83,69 +83,80 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 验证（PR-3 后累计）：八类 47/47 全绿（surefire 0 失败 0 错误 0 跳过）。
   - 残留（收口门槛）：① DB 内 Java/PHP 各 ≥20 条真实扫描链回放需测试服务器环境（本机无运行库数据）；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
 
-### TODO-070 [ ] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
-- 负责人：未认领
-- 分支：待开 `feat/todo-070-chain-contract`
+### TODO-070 [~] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（与 S1 同分支推进，提交 cace2dd）
 - 方案：`docs/一个引擎分方案/02-链级审计输出与超集校验器.md`
 - 目标：prompt 注入 SAST 链 + 输出 chains[] 契约 + ChainSupersetVerifier（漏链→structured repair→CHAIN_SUPERSET_VIOLATION 标记）+ 否决带证据 + 前端链处置 UI（DefectAuditContent/审计抽屉）。开关 `ai.audit.chain-contract-enabled` 默认 false。
 - 验收标准：方案 §6——漏链 100% 触发 repair/标记；REFUTED 无证据被拒；开关关闭全链路与现状一致。
 - 依赖：TODO-069。后续：S5。
+- 进度：
+  - [x] PR-1 核心（2026-09-24，cace2dd）：chaincontract 四件套（Answer/Parser 宽松解析、SupersetVerifier、Prompts 注入+repair 文案）+ Orchestrator 接线（FULL_ONCE/SEGMENTED 首帧注入、persistAuditAnswer 汇聚点超集校验、CHAIN_SUPERSET_VIOLATION 日志标记、开关默认关）。ChainContractMechanicsTest 9/9 全绿；顺手修复 backend 测试套 4 处既有 JDK8 编译损坏。
+  - [ ] PR-2：repair 轮接线（复用 tryStructuredRepair 管线）+ finding 状态标记落库 + aiAuditLog 事件化。
+  - [ ] PR-3：判定落链表（attachVerdict）+ 双发布载荷 chains 摘要 + 前端链处置 UI。
 
-### TODO-071 [ ] S3 SAST 边落图与图枚举（∪ 图基座）
-- 负责人：未认领
-- 分支：待开 `feat/todo-071-union-graph`
+### TODO-071 [~] S3 SAST 边落图与图枚举（∪ 图基座）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/03-SAST边落图与图枚举.md`
 - 目标：Neo4j 边溯源（origin/engine/ruleVersion/heuristic）+ 节点键对齐 S1 canonical + finding 污点链物化入图 + UnionGraphChainEnumerator（有界简单路径、确定性、BOUNDED 标注）+ 图可视化边溯源样式。
 - 验收标准：方案 §6——图侧 INV-4 预演（≥3 项目各 ≥10 finding：SAST 链 ⊆ 枚举）；枚举确定性；四种触界如实标注；候选服务迁移不回归。
 - 依赖：TODO-069（可与 TODO-070 并行）。后续：S4/S6。
+- 进度：核心已落地（2026-09-24）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7 全绿）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter（溯源边幂等 MERGE）。残留：存量图迁移脚本、引擎写路径接线（finding 污点链物化钩子）、候选服务零回归验证。
 
-### TODO-072 [ ] S4 修边工具与边级证据守门（INV-5）
-- 负责人：未认领
-- 分支：待开 `feat/todo-072-edge-verifier`
+### TODO-072 [~] S4 修边工具与边级证据守门（INV-5）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/04-修边工具与边级证据守门.md`
 - 目标：expand_frontier/query_callers 经 AgentToolAdapter 双宿主挂载（与 S9 解耦）；proposed_edges 通道；EdgeEvidenceVerifier（图已核 or 证据 re-grep 复验，VERIFIED 入图 origin=LLM_PROPOSED，REJECTED 留痕）；断点前沿注入；前端工具时间线与修边提议展示。
 - 验收标准：方案 §6——幻觉边三用例全拒；修边闭环（断链→修边→枚举链数增加）；工具预算生效。
 - 依赖：TODO-071。横切：TODO-077（AgentToolAdapter，互不阻塞）。
+- 进度：核心已落地（2026-09-24）：EdgeEvidenceVerifier（图已核直通/文件存在/片段定位/类型模式四关，四类拒绝枚举化，8/8 全绿——三类幻觉边用例全拒）。残留：expand_frontier/query_callers 工具注册（AgentToolbox 已就绪）+ VERIFIED 边入图接线 + 断点前沿注入 prompt。
 
-### TODO-073 [ ] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
-- 负责人：未认领
-- 分支：待开 `feat/todo-073-graph-enum`
+### TODO-073 [~] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/05-图枚举替代模型枚举与等价类折叠.md`
 - 目标：枚举事实源切图为 GRAPH 模式（verdicts-only 输出）；等价类折叠（代表元判定+继承+类不丢）；coverage 硬义务透传报告；循环内 chainId 去重；前端折叠展示与 coverage 徽标。开关 `ai.audit.chain-enum-source` 默认 INJECT。
 - 验收标准：方案 §6——mock 模型空输出故障注入下构造保证仍成立；判定完备性 100%；成本增幅 ≤30%。
 - 依赖：TODO-070/071/072。后续：S8。
+- 进度：核心已落地（2026-09-24）：EquivalenceClassifier（代表元全序选择/类覆盖保守标注/类不丢）+ VerdictsCompletenessVerifier（判定完备性 + 未知链转修边通道），6/6 全绿。残留：GRAPH 切源开关、verdicts-only 输出契约接线、前端折叠展示。
 
-### TODO-074 [ ] S6 审计计划器（范围定义权移交）
-- 负责人：未认领
-- 分支：待开 `feat/todo-074-audit-planner`
+### TODO-074 [~] S6 审计计划器（范围定义权移交）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/06-审计计划器.md`
 - 目标：AuditPlan/Unit（origin 六源：SAST 必选 + 入口/信任边界/邻域/启发式/diff）；auditBatch 计划驱动 + scope_audit 场景（统一运行时门面）；INV-1 批末守门；计划页（AuditPlan.tsx）与信任边界配置。开关 `ai.audit.plan-enabled` 默认 false，`plan-mode=SAST_ONLY` 等价现状。
 - 验收标准：方案 §6——mandatory 处置率 100%；INV-2 来源 ≥2 类；SAST_ONLY 与现状等价回归；计划幂等。
 - 依赖：TODO-071（邻域）、TODO-070（契约）。后续：S7。
+- 进度：核心已落地（2026-09-24）：AuditPlan/AuditPlanUnit（六源/mandatory/幂等）+ AuditPlanSynthesizer（多源归并/mandatory 传染/截断护栏 mandatory 不被挤出/关批守门），6/6 全绿（与 S7 合测）。残留：计划持久化、auditBatch 消费改造（plan-mode=SAST_ONLY 兼容）、六源真实数据源接线、计划页前端。
 
-### TODO-075 [ ] S7 覆盖台账与成本分层（INV-6）
-- 负责人：未认领
-- 分支：待开 `feat/todo-075-coverage-ledger`
+### TODO-075 [~] S7 覆盖台账与成本分层（INV-6）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/07-覆盖台账与成本分层.md`
 - 目标：CoverageLedger/Entry 三时点记账；riskScore→DEEP/SAMPLE/DIFF_ONLY 分层（mandatory 不降档）；批末覆盖报告（覆盖率+跳过原因+成本）为关批前置；前端台账视图与未覆盖清单抽屉；增量 diff 集成。
 - 验收标准：方案 §6——台账完整性 100%；触预算跳过响亮可见；成本误差 ≤5%。
 - 依赖：TODO-074。后续：S8。
+- 进度：核心已落地（2026-09-24）：CoverageLedger（三时点记账/跳过必带原因/mandatory 不可跳过抛响亮失败/预算护栏/isCompleteOver 完整性）+ RiskScorePolicy（四因子加权/mandatory 恒 DEEP/explain 可解释）。残留：派发路径记账接线、批末覆盖报告字段、前端台账视图、增量 diff 集成。
 
-### TODO-076 [ ] S8 巡检纪律层与基准 Harness（G5 收口）
-- 负责人：未认领
-- 分支：待开 `feat/todo-076-roam-benchmark`
+### TODO-076 [~] S8 巡检纪律层与基准 Harness（G5 收口）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/08-自由巡检Agent化与基准Harness.md`
 - 目标：在 S9 统一运行时上叠巡检纪律（UnitScopedTools 单元域白名单 + run_sast_rules 传感器 + 提交去重 NEW/VARIANT_OF/DUPLICATE）；基准 Harness（多语言种子含 SAST 规则外类别，GATEKEEPER vs PLAN+ROAM ×3 遍，召回/误报/超集合规/成本四指标）。开关 `ai.audit.roam-enabled` 默认 false。
 - 验收标准：方案 §6——巡检闭环可跑且不豁免 INV-4/INV-5；双模式基准报告可复现；G5 召回差如实落档（正负都收口）。
 - 依赖：TODO-073/074/075/**077**。收口：本项验收通过后 TODO-078 凭报告关闭。
+- 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。残留：工具并入统一运行时（依赖 S9 Phase B）、种子语料（多语言含规则外类别）、harness 跑批执行（需 LLM 环境与模型快照）、基准报告页。
 
-### TODO-077 [ ] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
-- 负责人：未认领
-- 分支：待开 `feat/todo-077-agent-runtime-unify`
+### TODO-077 [~] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
+- 负责人：本轮开发
+- 分支：feat/todo-069-chain-model（一个引擎推进分支）
 - 方案：`docs/一个引擎分方案/09-Agent运行时统一-PiAgent取代NativeAgent.md`
 - 目标：绞杀者模式三阶段——Phase A 提取上移（PiAgentLoop 公共化 + AgentToolAdapter 双宿主工具 + StreamingTurnRunner）；Phase B 契约对齐（§4.2 十项能力清单，门面 `run(NativeAgentRequest)` 与调用方零改动）；Phase C 影子对照与逐场景灰度（PI_SHADOW 双跑 → audit/chat/report 翻转 → 烘焙后退役 Native 内循环）。复用 TODO-068 已合入的 Agent 事件持久化 API 作为观测落库后端。
 - 验收标准：方案 §6——调用方零改动；AI_MEM 零回归；parity 清单可执行；PI_SHADOW 连续 ≥10 批契约等价达标才翻转；回退演练通过；退役后唯一大脑。
 - 依赖：无（可即刻开工；灰度建议晚于 TODO-070 合入以用链契约做对照断言）。后继：S8。
+- 进度：Phase A 部分已落地（2026-09-24）：AgentToolbox（运行时无关注册表：definitions/dispatch/未注册拒绝/ToolListener 双钩子观测——对齐 ExecutionListener 语义）+ AgentToolAdapter（AgentTool↔统一 Tool 双向互转，一份实现双宿主），5/5 全绿。残留：PiAgentLoop 从 aimem 包私有上移公共包（AI_MEM 零回归门槛）、StreamingTurnRunner、Phase B 契约对齐十项、Phase C 三态开关与影子对照。
 
 ## 已完成
 
