@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const AuditPlan = lazy(() => import('./pages/AuditPlan'));
+const BenchmarkReport = lazy(() => import('./pages/BenchmarkReport'));
 const Projects = lazy(() => import('./pages/Projects'));
 const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
 const AuditTasks = lazy(() => import('./pages/AuditTasks'));
@@ -140,6 +141,16 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="audit_tasks">
               <Layout>
                 <AuditPlan />
+              </Layout>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/benchmark-report"
+          element={
+            <ProtectedRoute requiredMenu="audit_tasks">
+              <Layout>
+                <BenchmarkReport />
               </Layout>
             </ProtectedRoute>
           }
