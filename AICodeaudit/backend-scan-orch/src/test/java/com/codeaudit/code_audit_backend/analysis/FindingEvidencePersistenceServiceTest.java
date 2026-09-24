@@ -14,6 +14,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
+import com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -65,6 +67,57 @@ class FindingEvidencePersistenceServiceTest {
 
         verify(auditChainStoreService).storeFromSnapshots(eq(7L), eq(5L), any(), eq(finding.getChains()),
                 any(MethodRef.class), eq("DEFAULT-11"), eq("rule-v2"));
+    }
+
+    @Test
+    void chainMaterializationWritesSastSeededEdgesIntoUnionGraph() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setVulnerabilityId(5L);
+        Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
+        snapshot.put("sourceKind", "http-param");
+        finding.setChains(Collections.singletonList(snapshot));
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        UnionGraphEdgeWriter writer = org.mockito.Mockito.mock(UnionGraphEdgeWriter.class);
+        ReflectionTestUtils.setField(service, "unionGraphEdgeWriter", writer);
+        ReflectionTestUtils.setField(service, "unionGraphMaterializeEnabled", Boolean.TRUE);
+
+        service.persist("run-1", finding, "{}", false);
+
+        org.mockito.ArgumentCaptor<java.util.List<UnionGraphEdgeWriter.EdgeSpec>> specsCaptor =
+                org.mockito.ArgumentCaptor.forClass(java.util.List.class);
+        org.mockito.Mockito.verify(writer).writeEdges(specsCaptor.capture());
+        java.util.List<UnionGraphEdgeWriter.EdgeSpec> specs = specsCaptor.getValue();
+        org.junit.jupiter.api.Assertions.assertEquals(1, specs.size());
+        UnionGraphEdgeWriter.EdgeSpec spec = specs.get(0);
+        org.junit.jupiter.api.Assertions.assertEquals("com.foo.A.a()V", spec.getFromKey());
+        org.junit.jupiter.api.Assertions.assertEquals("com.foo.B.b()V", spec.getToKey());
+        org.junit.jupiter.api.Assertions.assertEquals("UNKNOWN", spec.getKind());
+        org.junit.jupiter.api.Assertions.assertEquals("INTERNAL_FAST", spec.getEngine());
+        org.junit.jupiter.api.Assertions.assertEquals("rule-v2", spec.getRuleVersion());
+        org.junit.jupiter.api.Assertions.assertFalse(spec.isHeuristic());
+        // http-param 入口（HTTP_ROUTE）→ EXPOSES 写入
+        org.mockito.Mockito.verify(writer).writeEntry("com.foo.A.a()V", "HTTP_ROUTE", "http-param");
+    }
+
+    @Test
+    void chainMaterializationSkippedWhenWriterAbsentOrFlagOff() {
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
+        finding.setChains(Collections.singletonList(snapshot));
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        // writer 为 null（单测构造）→ 图物化零路径；链落库不受影响（storeFromSnapshots 照常）
+        service.persist("run-1", finding, "{}", false);
+        org.mockito.Mockito.verify(auditChainStoreService).storeFromSnapshots(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
     }
 
     @Test

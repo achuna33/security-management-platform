@@ -21,9 +21,19 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class UnionGraphEdgeWriter {
 
+    /**
+     * 节点合并策略（零重复保证）：按 logicalId 合并——与存量图（:Method {id, logicalId}）
+     * 同一节点命中，绝不产生平行节点（候选服务零回归的结构前提）；key（S1 canonical，
+     * logicalId 形态与存量完全一致）在命中时回填、新建时写入。边按节点对 MERGE，
+     * 存量边会被溯源属性补齐（只补不覆盖）。
+     */
     private static final String MERGE_EDGE_CYPHER =
-            "MERGE (to:Method {key: $toKey}) "
-                    + "MERGE (from:Method {key: $fromKey}) "
+            "MERGE (to:Method {logicalId: $toKey}) "
+                    + "ON CREATE SET to.key = $toKey "
+                    + "ON MATCH SET to.key = coalesce(to.key, $toKey) "
+                    + "MERGE (from:Method {logicalId: $fromKey}) "
+                    + "ON CREATE SET from.key = $fromKey "
+                    + "ON MATCH SET from.key = coalesce(from.key, $fromKey) "
                     + "MERGE (from)-[r:CALLS]->(to) "
                     + "ON CREATE SET r.origin = $origin, r.engine = $engine, "
                     + "r.ruleVersion = $ruleVersion, r.heuristic = $heuristic, "
@@ -35,7 +45,9 @@ public class UnionGraphEdgeWriter {
                     + "r.kind = coalesce(r.kind, $kind)";
 
     private static final String MERGE_ENTRY_CYPHER =
-            "MERGE (m:Method {key: $key}) "
+            "MERGE (m:Method {logicalId: $key}) "
+                    + "ON CREATE SET m.key = $key "
+                    + "ON MATCH SET m.key = coalesce(m.key, $key) "
                     + "MERGE (e:EntryPoint {type: $type, ref: $ref}) "
                     + "MERGE (e)-[:EXPOSES]->(m)";
 

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis;
 
 import com.codeaudit.common.security.HttpRequestSanitizer;
+import com.codeaudit.code_audit_backend.analysis.chain.adapter.ChainSnapshotAdapter;
 import com.codeaudit.code_audit_backend.analysis.chain.adapter.PhpMapperChainAdapter;
 import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
@@ -31,6 +32,14 @@ public class FindingEvidencePersistenceService {
     private final FindingEvidenceRepository findingEvidenceRepository;
     private final ObjectMapper objectMapper;
     private final AuditChainStoreService auditChainStoreService;
+
+    /** S3/TODO-071：∪ 图物化写入器（Neo4j 缺席时为 null，跳过——零影响）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter unionGraphEdgeWriter;
+
+    /** S3：finding 污点链物化开关（增量 MERGE、失败容错；关=false 时行为与现状一致）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.union-graph-materialize-enabled:true}")
+    private boolean unionGraphMaterializeEnabled;
 
     @Transactional
     public Long persist(String analysisRunId,
@@ -79,6 +88,57 @@ public class FindingEvidencePersistenceService {
     }
 
     /**
+     * S3/TODO-071：finding 污点链物化入 ∪ 图——逐边 origin=SAST_SEEDED 写入（logicalId 合并、
+     * key 回填，与存量图零重复）；非 UNKNOWN 入口写 EXPOSES。失败只告警不阻塞链落库。
+     */
+    private void materializeIntoUnionGraph(
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains,
+            UnifiedFinding finding) {
+        if (!unionGraphMaterializeEnabled || unionGraphEdgeWriter == null
+                || chains == null || chains.isEmpty()) {
+            return;
+        }
+        try {
+            String engine = defaultText(finding.getEngine(), "UNKNOWN");
+            String ruleVersion = finding.getRuleVersion();
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter.EdgeSpec> specs =
+                    new java.util.ArrayList<com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter.EdgeSpec>();
+            for (com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain chain : chains) {
+                if (chain.getEdges() == null || chain.getEdges().isEmpty()) {
+                    continue;
+                }
+                for (com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge edge : chain.getEdges()) {
+                    specs.add(com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter.EdgeSpec.of(
+                            canonicalKey(edge.getFrom()), canonicalKey(edge.getTo()),
+                            edge.getKind() == null ? "UNKNOWN" : edge.getKind().name(),
+                            engine, ruleVersion, false));
+                }
+                if (chain.getEntry() != null && chain.getEntry().getType() != null
+                        && chain.getEntry().getType() != com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType.INTERNAL
+                        && chain.getEntry().getType() != com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType.UNKNOWN) {
+                    unionGraphEdgeWriter.writeEntry(canonicalKey(chain.getEdges().get(0).getFrom()),
+                            chain.getEntry().getType().name(), chain.getEntry().getRef());
+                }
+            }
+            unionGraphEdgeWriter.writeEdges(specs);
+        } catch (Exception graphError) {
+            log.warn("∪ 图物化失败（不阻塞链落库）ruleCode={}: {}", finding.getRuleCode(), graphError.getMessage());
+        }
+    }
+
+    private static String canonicalKey(
+            com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef ref) {
+        if (ref == null) {
+            return null;
+        }
+        try {
+            return com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer.canonicalMethodKey(ref);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
      * S1/TODO-069：链落库统一挂载点。优先 finding.chains（Java Neo4j SAST / 制品检测器通道）；
      * 为空且 callGraphJson 携带 mapperCallerGraph 时走 PHP 适配器（PHP 链在 callGraph 包络内，
      * 不设 finding.chains）。两条路都为空则零写入（存量行为等价）；失败只告警不抛。
@@ -98,14 +158,20 @@ public class FindingEvidencePersistenceService {
                     .method(defaultText(finding.getMethodName(), "unknown-sink"))
                     .line(finding.getLine())
                     .build();
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> materialized;
             if (hasSnapshots) {
                 auditChainStoreService.storeFromSnapshots(finding.getProjectId(), vulnerabilityId,
                         findingEvidenceId, snapshots, sink, finding.getRuleCode(), finding.getRuleVersion());
+                materialized = ChainSnapshotAdapter.fromSnapshots(snapshots, sink,
+                        finding.getRuleCode(), finding.getRuleVersion());
             } else {
+                materialized = PhpMapperChainAdapter.fromCallGraphJson(callGraphJson, sink,
+                        finding.getRuleCode(), finding.getRuleVersion());
                 auditChainStoreService.storeChains(finding.getProjectId(), vulnerabilityId, findingEvidenceId,
-                        PhpMapperChainAdapter.fromCallGraphJson(callGraphJson, sink,
-                                finding.getRuleCode(), finding.getRuleVersion()));
+                        materialized);
             }
+            // S3/TODO-071：finding 污点链以 origin=SAST_SEEDED 物化入 ∪ 图（节点键 S1 canonical 对齐）
+            materializeIntoUnionGraph(materialized, finding);
         } catch (Exception chainError) {
             log.error("audit chain 落库失败（不阻塞 finding 主流程）ruleCode={} sink={}: {}",
                     finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);
