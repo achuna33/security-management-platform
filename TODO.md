@@ -169,7 +169,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：在 S9 统一运行时上叠巡检纪律（UnitScopedTools 单元域白名单 + run_sast_rules 传感器 + 提交去重 NEW/VARIANT_OF/DUPLICATE）；基准 Harness（多语言种子含 SAST 规则外类别，GATEKEEPER vs PLAN+ROAM ×3 遍，召回/误报/超集合规/成本四指标）。开关 `ai.audit.roam-enabled` 默认 false。
 - 验收标准：方案 §6——巡检闭环可跑且不豁免 INV-4/INV-5；双模式基准报告可复现；G5 召回差如实落档（正负都收口）。
 - 依赖：TODO-073/074/075/**077**。收口：本项验收通过后 TODO-078 凭报告关闭。
-- 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。残留：工具并入统一运行时（依赖 S9 Phase B）、种子语料（多语言含规则外类别）、harness 跑批执行（需 LLM 环境与模型快照）、基准报告页。
+- 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。工具并入统一运行时与基准报告页已完成（2026-09-24：PI 路径 AgentGraphRunner→AgentToolbox ✓；BenchmarkReport.tsx 双模式对比表+四组指标+G5 结论数字 ✓）。残留：多语言种子语料（需人工构建标注）与 harness 真跑（需 LLM 环境与模型快照——环境门槛）。
 
 ### TODO-077 [x] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
 - 负责人：本轮开发
