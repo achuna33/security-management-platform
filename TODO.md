@@ -141,7 +141,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：AuditPlan/Unit（origin 六源：SAST 必选 + 入口/信任边界/邻域/启发式/diff）；auditBatch 计划驱动 + scope_audit 场景（统一运行时门面）；INV-1 批末守门；计划页（AuditPlan.tsx）与信任边界配置。开关 `ai.audit.plan-enabled` 默认 false，`plan-mode=SAST_ONLY` 等价现状。
 - 验收标准：方案 §6——mandatory 处置率 100%；INV-2 来源 ≥2 类；SAST_ONLY 与现状等价回归；计划幂等。
 - 依赖：TODO-071（邻域）、TODO-070（契约）。后续：S7。
-- 进度：核心已落地（2026-09-24）：AuditPlan/AuditPlanUnit（六源/mandatory/幂等）+ AuditPlanSynthesizer（多源归并/mandatory 传染/截断护栏 mandatory 不被挤出/关批守门），6/6 全绿（与 S7 合测）。残留：计划持久化、auditBatch 消费改造（plan-mode=SAST_ONLY 兼容）、六源真实数据源接线、计划页前端。
+- 进度：
+  - [x] 核心（2026-09-24，6a7be59）：AuditPlan/AuditPlanUnit + AuditPlanSynthesizer，6/6（与 S7 合测）。
+  - [x] 深接线（2026-09-24）：计划持久化（audit_plan/audit_plan_unit，origins 多源并记）+ AuditPlanService（loadOrMerge：沿用未完结计划增量合并、既有状态保留；守门口径 PENDING 与 DISPATCHED 均算缺处置；ENTRYPOINT 源，无图降级）+ AuditBatchPlanCoordinator + auditBatch 三点接线（candidates 后建计划 / auditOne 后推进单元，skipped 也算处置 / 主成功出口 INV-1 守门 PLAN_MANDATORY_INCOMPLETE 批不置完成，取消与失败出口计划保持 RUNNING 供续批合并）。开关 plan-enabled 默认 false、plan-mode 默认 SAST_ONLY（单元与清单一一对应 → 守门恒过 = 兼容等价构造保证）。验证：PlanService 5/5 + Coordinator 4/4 + 编排器回归 26/26 零破坏。
+  - [ ] 残留：STRUCTURED 模式 scope_audit 场景消费（非 SAST 单元派发进运行时）、TRUST_BOUNDARY/HIGH_RISK/INCREMENTAL_DIFF 三源接线（需配置入口与增量 diff 数据）、计划页前端（AuditPlan.tsx + 批详情 INV-1 告警）、SAST_ONLY 真批等价冒烟（测试服务器）。
 
 ### TODO-075 [~] S7 覆盖台账与成本分层（INV-6）
 - 负责人：本轮开发
