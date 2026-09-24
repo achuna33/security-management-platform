@@ -93,7 +93,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] PR-1 核心（2026-09-24，cace2dd）：chaincontract 四件套（Answer/Parser 宽松解析、SupersetVerifier、Prompts 注入+repair 文案）+ Orchestrator 接线（FULL_ONCE/SEGMENTED 首帧注入、persistAuditAnswer 汇聚点超集校验、CHAIN_SUPERSET_VIOLATION 日志标记、开关默认关）。ChainContractMechanicsTest 9/9 全绿；顺手修复 backend 测试套 4 处既有 JDK8 编译损坏。
   - [x] PR-2（2026-09-24）：ChainContractEnforcement 执法核（违规必触发 repair：补齐 REPAIRED/仍脏 VIOLATED/轮数上限，repair 输出不回写结论）+ tryChainContractRepair 管线接入 FULL_ONCE/SEGMENTED 主收尾（chain-contract-repair-rounds 默认 1）+ 落库闸标记（ChainContractMarker 机器可读追加进 aiAuditResult，幂等）+ AiAuditLog 三事件（PASSED/REPAIRED/VIOLATION，违规单点记录）。EnforcementTest 6/6 + Mechanics 回归 9/9 + 编排器三测 26/26 全绿——「漏链 100% 触发 repair/标记」验收达成（机制级）。
-  - [ ] PR-3：判定落链表（attachVerdict）+ 双发布载荷 chains 摘要 + 前端链处置 UI。
+  - [x] PR-3 后端侧（2026-09-24）：attachVerdictByChainId + verdictSummary（每链最新判定计数）+ ChainContractVerdicts 清洗映射（不合规 REFUTED 跳过）+ 落库闸/repair 轮判定落链表 + 双发布 chainSummary 扩展载荷（向后兼容）。StoreService 10/10 + backend 49/49 全绿。
+  - [ ] PR-3 前端：DefectAuditContent 链处置列 + 审计抽屉逐链判定明细表 + repair 痕迹时间线 + VerdictLegend 扩展（AICodeaudit/frontend，方案 02 §4.4）。
 
 ### TODO-071 [~] S3 SAST 边落图与图枚举（∪ 图基座）
 - 负责人：本轮开发
