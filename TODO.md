@@ -104,7 +104,10 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：Neo4j 边溯源（origin/engine/ruleVersion/heuristic）+ 节点键对齐 S1 canonical + finding 污点链物化入图 + UnionGraphChainEnumerator（有界简单路径、确定性、BOUNDED 标注）+ 图可视化边溯源样式。
 - 验收标准：方案 §6——图侧 INV-4 预演（≥3 项目各 ≥10 finding：SAST 链 ⊆ 枚举）；枚举确定性；四种触界如实标注；候选服务迁移不回归。
 - 依赖：TODO-069（可与 TODO-070 并行）。后续：S4/S6。
-- 进度：核心已落地（2026-09-24）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7 全绿）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter（溯源边幂等 MERGE）。残留：存量图迁移脚本、引擎写路径接线（finding 污点链物化钩子）、候选服务零回归验证。
+- 进度：
+  - [x] 核心（2026-09-24，c68fdef）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter。
+  - [x] 深接线（2026-09-24）：finding 污点链物化入 ∪ 图——两条链构建路径统一 materializeIntoUnionGraph（origin=SAST_SEEDED + engine/ruleVersion 溯源，非 UNKNOWN 入口写 EXPOSES，失败只告警；开关 union-graph-materialize-enabled 默认 true）；写入器按 logicalId 合并 + key 回填（与存量图零平行节点）；scripts/neo4j/migrate-union-graph-v1.cypher 存量迁移（key 对齐/溯源回填/索引，幂等）+ 执行器。验证：物化 2 例 + FindingEvidence 9/9 + 候选服务零回归（Php/Csharp）+ 链/图 67/67 + backend 回归 15/15 全绿。
+  - [ ] 真机验收（环境门槛）：迁移脚本在测试库执行并留档校验查询（key 覆盖率/溯源率/零重复）；≥3 个真实项目重扫后图侧 INV-4 预演（SAST 链 ⊆ enumerate(sink)）。
 
 ### TODO-072 [~] S4 修边工具与边级证据守门（INV-5）
 - 负责人：本轮开发
