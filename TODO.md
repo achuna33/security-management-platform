@@ -119,7 +119,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] 核心（2026-09-24，ebcca7）：EdgeEvidenceVerifier 四关校验，8/8（三类幻觉边全拒）。
   - [x] 深接线（2026-09-24）：GraphTools（expand_frontier/query_callers）经 AuditAgentToolboxConfig 注册进统一 AgentToolbox（supplement_methods 同箱，AgentToolAdapter 双宿主）；EdgeProposalIntakeService 收口——VERIFIED→writeProposedEdge(origin=LLM_PROPOSED, 证据 JSON 挂边、SAST_SEEDED 优先级保护)、图已核留痕不重写、REJECTED_<reason> 留痕不入图（audit_edge_proposal 全量记录）、图设施缺席 SKIPPED 降级；断点前沿注入段（三合法动作/不得编造/截断标注）+ proposed_edges 解析 + 编排器落库闸后提交。验证：intake 5/5 + verifier 8/8 + backend 41/41。
-  - [ ] 残留：① 生产 CodeSource 接 codestore（现文件类证据诚实拒绝并留痕，图已核路径不受影响）；② 运行时实际调用工具箱（NativeAgentRuntime/PiAgentLoop 消费 AgentToolbox Bean）归 S9 Phase B；③ 前端工具时间线消费 ToolListener 数据（数据源已就绪）。
+  - [x] 生产 CodeSource（2026-09-24）：CodeStoreCodeSource（codestore 底层适配为 CodeSource 接口）+ CodeStoreContextLookup（ThreadLocal projectId+fileUuid）+ 编排器接线（submitEdgeProposals 传真实源，文件类证据从诚实拒绝升级为 re-grep 复验）。回归 42/42。
+  - [x] 运行时消费 AgentToolbox（2026-09-24，随 S9 Phase B）：NativeAgentRuntime PI 路径经 AgentGraphRunner→AgentToolbox 分发工具。
+  - [ ] 前端工具时间线消费 ToolListener 数据（数据源已就绪，AIThinkingPanel 扩展为后续增强）。
 
 ### TODO-073 [~] S5 图枚举替代模型枚举与等价类折叠（INV-4 终态）
 - 负责人：本轮开发
