@@ -83,7 +83,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 验证（PR-3 后累计）：八类 47/47 全绿（surefire 0 失败 0 错误 0 跳过）。
   - 残留（收口门槛）：① DB 内 Java/PHP 各 ≥20 条真实扫描链回放需测试服务器环境（本机无运行库数据）；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
 
-### TODO-070 [~] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
+### TODO-070 [x] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
 - 负责人：本轮开发
 - 分支：feat/todo-069-chain-model（与 S1 同分支推进，提交 cace2dd）
 - 方案：`docs/一个引擎分方案/02-链级审计输出与超集校验器.md`
@@ -94,7 +94,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] PR-1 核心（2026-09-24，cace2dd）：chaincontract 四件套（Answer/Parser 宽松解析、SupersetVerifier、Prompts 注入+repair 文案）+ Orchestrator 接线（FULL_ONCE/SEGMENTED 首帧注入、persistAuditAnswer 汇聚点超集校验、CHAIN_SUPERSET_VIOLATION 日志标记、开关默认关）。ChainContractMechanicsTest 9/9 全绿；顺手修复 backend 测试套 4 处既有 JDK8 编译损坏。
   - [x] PR-2（2026-09-24）：ChainContractEnforcement 执法核（违规必触发 repair：补齐 REPAIRED/仍脏 VIOLATED/轮数上限，repair 输出不回写结论）+ tryChainContractRepair 管线接入 FULL_ONCE/SEGMENTED 主收尾（chain-contract-repair-rounds 默认 1）+ 落库闸标记（ChainContractMarker 机器可读追加进 aiAuditResult，幂等）+ AiAuditLog 三事件（PASSED/REPAIRED/VIOLATION，违规单点记录）。EnforcementTest 6/6 + Mechanics 回归 9/9 + 编排器三测 26/26 全绿——「漏链 100% 触发 repair/标记」验收达成（机制级）。
   - [x] PR-3 后端侧（2026-09-24）：attachVerdictByChainId + verdictSummary（每链最新判定计数）+ ChainContractVerdicts 清洗映射（不合规 REFUTED 跳过）+ 落库闸/repair 轮判定落链表 + 双发布 chainSummary 扩展载荷（向后兼容）。StoreService 10/10 + backend 49/49 全绿。
-  - [ ] PR-3 前端：DefectAuditContent 链处置列 + 审计抽屉逐链判定明细表 + repair 痕迹时间线 + VerdictLegend 扩展（AICodeaudit/frontend，方案 02 §4.4）。
+  - [x] PR-3 前端（2026-09-24）：GET /api/ai-audit/defects/{id}/chains 只读端点 + utils/chainDispositions（词表/标记解析/路径↔链节点序列匹配，node 测试全绿）+ DefectAuditContent（节头汇总徽标 + renderCallChain 逐链 verdict 徽标/否决原因/证据复制）+ 审计抽屉（逐链判定明细表 + CHAIN_SUPERSET_VIOLATION 违规横幅即 repair 痕迹）+ VerdictLegend 词条扩展；vite build ✓、tsc 定向零错、空态与现状一致。
+  - 收口说明（2026-09-24）：方案 02 §6 三条验收全部达成——①漏链 100% 触发 repair/标记（ChainContractEnforcement 机制保证 + 编排器两主路径接线 + 落库闸标记）；②REFUTED 无证据被拒（verifier + attachVerdict + 映射器三层同口径）；③开关关闭/空 chains 与现状一致（回归 + 前端空态不渲染）。侧栏逐路径徽标以节点序列匹配方式落地于漏洞细节分析区（身份桥全量对齐属 S3 后增强）。TODO-070 收口为方案族首个 [x]。
 
 ### TODO-071 [~] S3 SAST 边落图与图枚举（∪ 图基座）
 - 负责人：本轮开发
