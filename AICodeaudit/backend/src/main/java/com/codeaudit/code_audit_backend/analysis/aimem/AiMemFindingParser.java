@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-final class AiMemFindingParser {
+public final class AiMemFindingParser {
 
     private static final int MAX_EVIDENCE_STEPS = 32;
     private static final int MAX_STRUCTURED_ROWS = 32;
@@ -55,7 +55,7 @@ final class AiMemFindingParser {
      * payloads, while submit_findings/one-shot AI output must satisfy the Web
      * display contract before it can be persisted.
      */
-    static List<UnifiedFinding> parseStrict(String raw, int maxFindings) {
+    public static List<UnifiedFinding> parseStrict(String raw, int maxFindings) {
         return parseStrict(raw, maxFindings, true);
     }
 
@@ -92,7 +92,7 @@ final class AiMemFindingParser {
     }
 
     /** Return the optional coverage summary for the platform Web handoff. */
-    static Map<String, Object> extractAuditSummary(String raw) {
+    public static Map<String, Object> extractAuditSummary(String raw) {
         try {
             return AuditSummaryValidator.copy(extractStrictEnvelope(raw).auditSummary);
         } catch (IllegalArgumentException ignored) {
@@ -507,7 +507,7 @@ final class AiMemFindingParser {
         return result;
     }
 
-    static JSONArray extractArray(String raw) {
+    public static JSONArray extractArray(String raw) {
         if (!StringUtils.hasText(raw)) {
             return null;
         }

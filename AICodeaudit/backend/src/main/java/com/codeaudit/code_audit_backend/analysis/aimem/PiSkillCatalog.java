@@ -18,7 +18,7 @@ import java.util.Scanner;
 /**
  * Pi 风格技能目录：系统提示只放 name+description，正文按路径 on-demand 读取。
  */
-final class PiSkillCatalog {
+public final class PiSkillCatalog {
 
     private static final String[][] PACKED = new String[][]{
             {"security-audit", "上传源码/WAR/JAR 的证据化安全审计，输出严格 Web finding 契约，扫描开始时加载。",
@@ -99,7 +99,7 @@ final class PiSkillCatalog {
         return Collections.unmodifiableList(skills);
     }
 
-    String toXml() {
+    public String toXml() {
         StringBuilder xml = new StringBuilder();
         xml.append("<available_skills>\n");
         for (SkillEntry skill : skills) {
@@ -139,7 +139,7 @@ final class PiSkillCatalog {
         return null;
     }
 
-    static boolean isSkillPath(String path) {
+    public static boolean isSkillPath(String path) {
         return normalizeSkillPath(path) != null;
     }
 

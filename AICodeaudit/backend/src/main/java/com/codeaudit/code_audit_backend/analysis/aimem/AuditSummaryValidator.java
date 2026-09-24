@@ -12,7 +12,7 @@ import java.util.Map;
  * to evolve the Web finding contract without silently accepting a false
  * "clean" result.
  */
-final class AuditSummaryValidator {
+public final class AuditSummaryValidator {
 
     private static final String[] INVENTORY_COUNTS = {
             "filesDiscovered", "filesReviewed", "filesPartial", "filesSkipped", "filesUnread",
@@ -156,7 +156,7 @@ final class AuditSummaryValidator {
         return null;
     }
 
-    static boolean isComplete(Object value) {
+    public static boolean isComplete(Object value) {
         return validate(value) == null
                 && value instanceof Map
                 && "COMPLETE".equalsIgnoreCase(String.valueOf(((Map<?, ?>) value).get("status")).trim());

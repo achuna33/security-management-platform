@@ -1,8 +1,12 @@
-package com.codeaudit.code_audit_backend.analysis.aimem;
+package com.codeaudit.code_audit_backend.audit.ai.agentloop;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.analysis.aimem.PiAgentTools;
+import com.codeaudit.code_audit_backend.analysis.aimem.AiMemFindingParser;
+import com.codeaudit.code_audit_backend.analysis.aimem.AuditSummaryValidator;
+import com.codeaudit.code_audit_backend.analysis.aimem.PiSkillCatalog;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
@@ -19,22 +23,24 @@ import java.util.List;
 import java.util.Map;
 
 /**
+ * S9/TODO-077 Phase A：自 aimem 包私有上移为公共运行时（AI_MEM 调用方改引本类；
+ * 工具定义默认仍由 PiAgentTools 供给，Phase B 经 AgentToolbox 统一注册）。
  * Pi 风格 agent 循环：系统提示只放 skill 目录 → 模型用 read 加载 SKILL/playbook →
  * grep/find/read 目标 → submit_findings 结束。
  */
 @Slf4j
-final class PiAgentLoop {
+public final class PiAgentLoop {
 
     /** Tool-message clip for source/search output; search pages are sized below this. */
     private static final int MAX_TOOL_OUTPUT_CHARS = 12000;
     /** Skill/reference documents are contracts and must retain their tail. */
     private static final int MAX_SKILL_TOOL_OUTPUT_CHARS = 32768;
 
-    interface TurnRunner {
+    public interface TurnRunner {
         AuditLlmResult complete(List<AuditLlmMessage> messages, JSONArray tools);
     }
 
-    interface ExecutionListener {
+    public interface ExecutionListener {
         default void checkAbort() { }
         default void message(int turn, AuditLlmMessage message, AuditLlmResult result) { }
         default void toolStarted(int turn, AuditLlmToolCall call) { }
@@ -46,11 +52,11 @@ final class PiAgentLoop {
     private final int maxTurns;
     private final ExecutionListener executionListener;
 
-    PiAgentLoop(TurnRunner turnRunner, int maxTurns) {
+    public PiAgentLoop(TurnRunner turnRunner, int maxTurns) {
         this(turnRunner, maxTurns, new ExecutionListener() { });
     }
 
-    PiAgentLoop(TurnRunner turnRunner, int maxTurns, ExecutionListener executionListener) {
+    public PiAgentLoop(TurnRunner turnRunner, int maxTurns, ExecutionListener executionListener) {
         this.turnRunner = turnRunner;
         // A fixed 16/24-turn ceiling is too small for the required inventory
         // plus eight independent review passes.  Keep a hard safety bound,
@@ -59,17 +65,17 @@ final class PiAgentLoop {
         this.executionListener = executionListener;
     }
 
-    List<UnifiedFinding> run(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
+    public List<UnifiedFinding> run(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
                              ScanProgressReporter reporter) {
         return run(request, catalog, tools, reporter, new ArrayList<AuditLlmMessage>());
     }
 
-    List<UnifiedFinding> run(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
+    public List<UnifiedFinding> run(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
                              ScanProgressReporter reporter, List<AuditLlmMessage> messages) {
         return runWithSummary(request, catalog, tools, reporter, messages).getFindings();
     }
 
-    RunResult runWithSummary(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
+    public RunResult runWithSummary(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
                              ScanProgressReporter reporter, List<AuditLlmMessage> messages) {
         JSONArray toolDefs = PiAgentTools.definitions();
         appendMessage(messages, 0, AuditLlmMessage.system(systemPrompt(catalog)), null);
@@ -237,7 +243,7 @@ final class PiAgentLoop {
         return new RunResult(Collections.<UnifiedFinding>emptyList(), tools.auditSummary(), false);
     }
 
-    static final class RunResult {
+    public static final class RunResult {
         private final List<UnifiedFinding> findings;
         private final Map<String, Object> auditSummary;
         private final boolean submitted;
@@ -248,15 +254,15 @@ final class PiAgentLoop {
             this.submitted = submitted;
         }
 
-        List<UnifiedFinding> getFindings() {
+        public List<UnifiedFinding> getFindings() {
             return findings;
         }
 
-        Map<String, Object> getAuditSummary() {
+        public Map<String, Object> getAuditSummary() {
             return auditSummary;
         }
 
-        boolean isSubmitted() {
+        public boolean isSubmitted() {
             return submitted;
         }
     }
@@ -344,7 +350,7 @@ final class PiAgentLoop {
         return StringUtils.hasText(value) ? value : fallback;
     }
 
-    static String readableModelError(String raw) {
+    public static String readableModelError(String raw) {
         String human = LlmErrorClassifier.humanize(raw);
         if (!StringUtils.hasText(human)) {
             human = raw;

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis.aimem;
 
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiAgentLoop;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;

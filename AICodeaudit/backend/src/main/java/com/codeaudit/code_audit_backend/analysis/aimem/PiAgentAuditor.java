@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.codeaudit.code_audit_backend.agent.record.AgentExecutionEventRecord;
 import com.codeaudit.code_audit_backend.agent.record.AgentExecutionEventService;
 import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiAgentLoop;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;

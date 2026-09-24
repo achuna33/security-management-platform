@@ -33,13 +33,13 @@ import java.util.zip.ZipInputStream;
 /**
  * Pi 风格只读工具：read / grep / find / submit_findings。无 bash、无写盘。
  */
-final class PiAgentTools {
+public final class PiAgentTools {
 
-    static final String READ = "read";
-    static final String GREP = "grep";
-    static final String FIND = "find";
+    public static final String READ = "read";
+    public static final String GREP = "grep";
+    public static final String FIND = "find";
     static final String AUDIT_PASS = "audit_pass";
-    static final String SUBMIT = "submit_findings";
+    public static final String SUBMIT = "submit_findings";
 
     /** Stable pass identifiers shared by the skill, tool schema and Web contract. */
     private static final String[] AUDIT_PASS_IDS = {
@@ -138,7 +138,7 @@ final class PiAgentTools {
         this.maxFindings = maxFindings;
     }
 
-    static JSONArray definitions() {
+    public static JSONArray definitions() {
         JSONArray tools = new JSONArray();
         tools.add(function(READ, "Read a skill file or a bounded target-file range. Continue when nextLine/nextOffset is returned.",
                 objectProps(new String[]{"path"},
@@ -174,19 +174,19 @@ final class PiAgentTools {
         return tools;
     }
 
-    boolean submitted() {
+    public boolean submitted() {
         return submitted != null;
     }
 
-    int maxFindings() {
+    public int maxFindings() {
         return Math.max(1, maxFindings);
     }
 
-    List<UnifiedFinding> findings() {
+    public List<UnifiedFinding> findings() {
         return submitted;
     }
 
-    Map<String, Object> auditSummary() {
+    public Map<String, Object> auditSummary() {
         return auditSummary;
     }
 
@@ -196,15 +196,15 @@ final class PiAgentTools {
      * coverage is fed back into the conversation so it gets a chance to keep
      * reading instead of ending the scan after the first sink.
      */
-    void setFinalTurn(boolean value) {
+    public void setFinalTurn(boolean value) {
         finalTurn = value;
     }
 
-    boolean submissionNeedsContinuation() {
+    public boolean submissionNeedsContinuation() {
         return submissionNeedsContinuation && !finalTurn;
     }
 
-    boolean hasCheckpoint() {
+    public boolean hasCheckpoint() {
         return !checkpointFindings.isEmpty() || checkpointSummary != null;
     }
 
@@ -212,7 +212,7 @@ final class PiAgentTools {
      * Turn-budget fallback: expose the best checkpoint as an honest PARTIAL
      * result instead of sending a bounded one-shot scan over the same artifact.
      */
-    void finalizeCheckpoint(String reason) {
+    public void finalizeCheckpoint(String reason) {
         if (!hasCheckpoint()) {
             return;
         }
@@ -228,7 +228,7 @@ final class PiAgentTools {
         submissionNeedsContinuation = false;
     }
 
-    void clearSubmissionForContinuation() {
+    public void clearSubmissionForContinuation() {
         submitted = null;
         auditSummary = null;
         submissionNeedsContinuation = false;
@@ -241,7 +241,7 @@ final class PiAgentTools {
      * audit before its own sibling coverage was observed.  Preserve the
      * already submitted rows as a checkpoint before asking for another turn.
      */
-    void reopenSubmittedForContinuation(String reason) {
+    public void reopenSubmittedForContinuation(String reason) {
         if (submitted != null) {
             List<UnifiedFinding> merged = mergeFindings(checkpointFindings, submitted);
             checkpointFindings.clear();
@@ -253,7 +253,7 @@ final class PiAgentTools {
         submissionNeedsContinuation = true;
     }
 
-    String coverageContinuationMessage() {
+    public String coverageContinuationMessage() {
         List<String> debt = new ArrayList<String>();
         if (!rootFindComplete) {
             debt.add("page an unfiltered find /target until no nextOffset remains");
@@ -286,11 +286,11 @@ final class PiAgentTools {
                 + join(debt, "; ");
     }
 
-    boolean runtimeCoverageComplete() {
+    public boolean runtimeCoverageComplete() {
         return isRuntimeCoverageComplete();
     }
 
-    Map<String, Object> reconcileSummaryForRuntime(Map<String, Object> rawSummary) {
+    public Map<String, Object> reconcileSummaryForRuntime(Map<String, Object> rawSummary) {
         JSONObject summary = new JSONObject();
         if (rawSummary != null) {
             summary.putAll(rawSummary);
@@ -301,7 +301,7 @@ final class PiAgentTools {
         return AuditSummaryValidator.copy(summary);
     }
 
-    String execute(String name, String argumentsJson) {
+    public String execute(String name, String argumentsJson) {
         JSONObject args = parseArgs(argumentsJson);
         if (READ.equals(name)) {
             return read(args.getString("path"), args);
