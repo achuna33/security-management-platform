@@ -177,7 +177,9 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 进度：
   - [x] Phase A 部分（2026-09-24，c226ebe）：AgentToolbox + AgentToolAdapter，5/5。
   - [x] Phase A 主体（2026-09-24，77f54cf）：PiAgentLoop 上移公共 audit.ai.agentloop（类/SPI/构造器全公开；aimem 协作类连带公开可见性，纯可见性零行为变更；Auditor/Test 改引）+ SkillEngineStreamingTurnRunner（complete/completeStream 直通 completeTurn SSE delta 通道，非流式 listener=null 与既有一致）。AI_MEM 零回归门槛：71/71 全绿；agentloop 回归 57/57。
-  - [ ] Phase B：契约对齐十项（PiScenePolicy 单轮零工具/OutcomeAdapter/会话种子/预算统一/取消桥等）+ NativeAgentRuntime 内脏替换为 PiAgentLoop。
+    - [x] Phase B 核心（2026-09-24）：PiScenePolicy（AUDIT 多轮+工具/CHAT·REPORT 单轮零工具）+ OutcomeAdapter（emit_answer 双通道+final-turn 收割→NativeAgentOutcome 门面）+ AgentGraphRunner 公共循环驱动器（同构 PiAgentLoop 架构、工具经 AgentToolbox、GraphListener 观测缝）。PhaseBContractTest 9/9 + agentloop 回归 40/40。
+  - [ ] Phase B 残留：agent-runtime 开关路由（NativeAgentRuntime.run 的 PI 路径切换）+ 会话种子（AuditChatHistoryReplayer→消息列表）+ 取消桥（checkAbort→编排器取消登记）。
+  - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照 + 逐场景翻转 + 烘焙后退役。
   - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
 ## 已完成
