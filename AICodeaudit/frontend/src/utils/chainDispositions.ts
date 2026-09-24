@@ -58,6 +58,8 @@ export interface ChainDispositionView {
   entryRef?: string | null;
   /** 入口→sink 的节点键序列（logicalId 或 file#method 键），与前端调用链路径节点同构 */
   nodeKeys?: string[] | null;
+  /** S5：等价类键（折叠分组维度；空键各自成类） */
+  eqClassKey?: string | null;
   source?: string | null;
   verdict?: ChainVerdictKey | string | null;
   refuteReason?: string | null;
@@ -134,6 +136,37 @@ export function matchChainDisposition(
     if (equal) return chain;
   }
   return null;
+}
+
+/** 等价类折叠分组（S5/TODO-073）：同 eqClassKey 归一类，无键各自成类；类不丢。 */
+export interface FoldedChainClass {
+  eqClassKey: string;
+  representative: ChainDispositionView;
+  members: ChainDispositionView[];
+}
+
+export function foldChainDispositions(
+  chains: ChainDispositionView[] | null | undefined,
+): FoldedChainClass[] {
+  const byKey = new Map<string, FoldedChainClass>();
+  const order: string[] = [];
+  for (const chain of chains || []) {
+    const key = chain.eqClassKey || chain.chainId;
+    let group = byKey.get(key);
+    if (!group) {
+      group = { eqClassKey: key, representative: chain, members: [] };
+      byKey.set(key, group);
+      order.push(key);
+    }
+    group.members.push(chain);
+  }
+  return order.map((key) => {
+    const group = byKey.get(key)!;
+    // 代表元：有判定者优先（判定继承自代表元），同类取首个有判定者
+    const judged = group.members.find((m) => Boolean(m.verdict));
+    if (judged) group.representative = judged;
+    return group;
+  });
 }
 
 /** 链级处置计数文案（确认 n / 已否决 m / 存疑 k），供区块标题汇总 */

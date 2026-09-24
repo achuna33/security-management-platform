@@ -21,6 +21,14 @@ public class ChainContractAnswer {
     /** S4/TODO-072：模型提议的修边（断链修复），经 EdgeProposalIntake 守门后入图。 */
     private java.util.List<EdgeProposalItem> proposedEdges = new java.util.ArrayList<>();
 
+    /** S5/TODO-073：GRAPH 模式 verdicts-only 判定数组（同 chains 元素形态，免回填边序列）。 */
+    private java.util.List<ChainDisposition> verdicts = new java.util.ArrayList<>();
+
+    /** 判定源优先级：verdicts（GRAPH）→ chains（INJECT/兼容）。 */
+    public java.util.List<ChainDisposition> effectiveDispositions() {
+        return verdicts != null && !verdicts.isEmpty() ? verdicts : chains;
+    }
+
     @Data
     public static class EdgeProposalItem {
         private String from;

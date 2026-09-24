@@ -24,12 +24,22 @@ public final class ChainContractAnswerParser {
             return answer;
         }
         JSONArray chains = root.getJSONArray("chains");
-        if (chains == null) {
-            return answer;
+        if (chains != null) {
+            answer.setChainsPresent(true);
+            parseDispositionsInto(chains, answer.getChains());
         }
-        answer.setChainsPresent(true);
-        for (int i = 0; i < chains.size(); i++) {
-            JSONObject chain = chains.getJSONObject(i);
+        parseDispositionsInto(root.getJSONArray("verdicts"), answer.getVerdicts());
+        parseProposedEdges(root, answer);
+        return answer;
+    }
+
+    /** disposition 数组解析（chains 与 verdicts 共用形态）。 */
+    private static void parseDispositionsInto(JSONArray array, java.util.List<ChainContractAnswer.ChainDisposition> target) {
+        if (array == null) {
+            return;
+        }
+        for (int i = 0; i < array.size(); i++) {
+            JSONObject chain = array.getJSONObject(i);
             if (chain == null) {
                 continue;
             }
@@ -52,10 +62,8 @@ public final class ChainContractAnswerParser {
                     disposition.getEvidenceRefs().add(line);
                 }
             }
-            answer.getChains().add(disposition);
+            target.add(disposition);
         }
-        parseProposedEdges(root, answer);
-        return answer;
     }
 
     /** S4/TODO-072：proposed_edges[]（断链修边提议，带 file:line 证据）。 */

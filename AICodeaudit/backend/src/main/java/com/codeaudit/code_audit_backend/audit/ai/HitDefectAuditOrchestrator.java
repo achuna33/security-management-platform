@@ -173,6 +173,14 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-frontier-max:6}")
     private int chainFrontierMax;
 
+    /** S5/TODO-073：链枚举来源——INJECT（存量链清单保底）/ GRAPH（图枚举构造保证）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-enum-source:INJECT}")
+    private String chainEnumSource;
+
+    /** S5：图邻接（GRAPH 模式枚举源；缺席时 GRAPH 自动降级 INJECT）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider graphAdjacencyProvider;
+
     private final ExecutorService batchExecutor = new ThreadPoolExecutor(
             2,
             16,
@@ -1575,7 +1583,7 @@ public class HitDefectAuditOrchestrator {
         }
         try {
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains =
-                    auditChainStoreService.findByVulnerabilityId(defectId);
+                    resolveExpectedChains(defectId);
             if (chains == null || chains.isEmpty()) {
                 return prompt;
             }
@@ -1604,27 +1612,32 @@ public class HitDefectAuditOrchestrator {
         }
         try {
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
-                    auditChainStoreService.findByVulnerabilityId(defectId);
+                    resolveExpectedChains(defectId);
             if (expected == null || expected.isEmpty()) {
                 return toSave;
             }
+            final boolean graphMode = com.codeaudit.code_audit_backend.audit.ai.chaincontract.GraphChainSource
+                    .isGraphMode(chainEnumSource);
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer =
                     com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswerParser
                             .parse(fullAnswer);
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations violations =
-                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier
-                            .verify(expected, answer);
+                    graphMode
+                            ? verifyCompleteness(expected, answer)
+                            : com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier
+                                    .verify(expected, answer);
             // S2 PR-3：合规判定落链表（不合规 REFUTED 由映射器跳过，违规另行标记）
             persistChainVerdicts(defectId, answer, modelSnapshot);
             // S4/TODO-072：proposed_edges 提交守门（VERIFIED 入图 / REJECTED 留痕）
             submitEdgeProposals(defectId, findingProjectId(defectId), answer, modelSnapshot);
             if (violations.isEmpty()) {
-                log.info("链级输出契约通过 defectId={} expectedChains={} disposedChains={}",
-                        defectId, expected.size(), answer.getChains().size());
+                log.info("链级输出契约通过 defectId={} mode={} expectedChains={} disposedChains={}",
+                        defectId, graphMode ? "GRAPH" : "INJECT", expected.size(),
+                        answer.effectiveDispositions().size());
                 return toSave;
             }
-            log.warn("CHAIN_SUPERSET_VIOLATION defectId={} expectedChains={} violations=[{}]",
-                    defectId, expected.size(), violations.summary());
+            log.warn("CHAIN_SUPERSET_VIOLATION defectId={} mode={} expectedChains={} violations=[{}]",
+                    defectId, graphMode ? "GRAPH" : "INJECT", expected.size(), violations.summary());
             recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_VIOLATION,
                     AiAuditLogEventType.STATUS_FAILED, defectId,
                     "violations", violations.summary(),
@@ -1737,6 +1750,61 @@ public class HitDefectAuditOrchestrator {
                         ? outcome.fullThinking : null,
                 modelSnapshot);
         return outcome.fullAnswer;
+    }
+
+    /**
+     * S5/TODO-073：期望链源统一入口——GRAPH 模式图枚举+折叠（构造保证 ⊇ 存量链），
+     * 邻接缺席或无存量链时自动降级 INJECT（存量链清单）。
+     */
+    private java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> resolveExpectedChains(
+            Long defectId) {
+        java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> stored =
+                auditChainStoreService.findByVulnerabilityId(defectId);
+        if (com.codeaudit.code_audit_backend.audit.ai.chaincontract.GraphChainSource
+                .isGraphMode(chainEnumSource)
+                && graphAdjacencyProvider != null && stored != null && !stored.isEmpty()) {
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> enumerated =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.GraphChainSource
+                            .enumerateAndFold(graphAdjacencyProvider, stored, "graph", null, 8);
+            if (!enumerated.isEmpty()) {
+                return enumerated;
+            }
+        }
+        return stored;
+    }
+
+    /**
+     * S5：GRAPH 模式判定完备性（verdicts-only）——枚举代表元 100% 须有 verdict、
+     * REFUTED 带原因与证据；未知 chainId 分流修边通道（不计违规）。
+     * 映射回 Violations 形态以复用标记/事件/repair 路径。
+     */
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations verifyCompleteness(
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected,
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer answer) {
+        java.util.Set<String> expectedIds = new java.util.HashSet<String>();
+        for (com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain chain : expected) {
+            expectedIds.add(chain.getChainId());
+        }
+        java.util.List<com.codeaudit.code_audit_backend.analysis.chain.fold.VerdictsCompletenessVerifier.Disposition> dispositions =
+                new java.util.ArrayList<>();
+        for (com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractAnswer.ChainDisposition d
+                : answer.effectiveDispositions()) {
+            dispositions.add(com.codeaudit.code_audit_backend.analysis.chain.fold.VerdictsCompletenessVerifier.Disposition
+                    .builder()
+                    .chainId(d.getChainId())
+                    .verdict(d.getVerdict())
+                    .refuteReason(d.getRefuteReason())
+                    .evidenceCount(d.getEvidenceRefs() == null ? 0 : d.getEvidenceRefs().size())
+                    .build());
+        }
+        com.codeaudit.code_audit_backend.analysis.chain.fold.VerdictsCompletenessVerifier.Result result =
+                com.codeaudit.code_audit_backend.analysis.chain.fold.VerdictsCompletenessVerifier
+                        .verify(expectedIds, dispositions);
+        com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations violations =
+                new com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainSupersetVerifier.Violations();
+        violations.missingChainIds.addAll(result.missingVerdicts);
+        violations.refutedWithoutEvidence.addAll(result.refutedWithoutEvidence);
+        return violations;
     }
 
     /** S4/TODO-072：把模型输出的 proposed_edges 提交收口服务（守门→入图/留痕）。 */

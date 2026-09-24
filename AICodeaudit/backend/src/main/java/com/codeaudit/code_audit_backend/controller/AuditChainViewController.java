@@ -53,6 +53,8 @@ public class AuditChainViewController {
                 }
                 view.put("nodeKeys", nodeKeys);
                 view.put("source", chain.getSource() != null ? chain.getSource().name() : null);
+                // S5/TODO-073：等价类键（前端折叠分组维度；空键各自成类）
+                view.put("eqClassKey", chain.getEqClassKey());
                 view.putAll(verdictView(auditChainStoreService.findVerdictsByChainId(chain.getChainId())));
                 chainViews.add(view);
             }

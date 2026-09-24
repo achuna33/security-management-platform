@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {
+import { foldChainDispositions, 
   chainEvidenceText,
   hasSupersetViolationMarker,
   matchChainDisposition,
@@ -65,5 +65,21 @@ assert.deepEqual(summarizeChainDispositions(null), {
   INCONCLUSIVE: 0,
   undisposed: 0,
 });
+
+// 折叠分组：同 eqClassKey 归类，无键各自成类，有判定者优先当代表元
+const foldable = [
+  { chainId: 'a', eqClassKey: 'eq-1', verdict: null },
+  { chainId: 'b', eqClassKey: 'eq-1', verdict: 'CONFIRMED' },
+  { chainId: 'c', eqClassKey: null, verdict: 'REFUTED' },
+  { chainId: 'd', eqClassKey: null, verdict: null },
+];
+const folded = foldChainDispositions(foldable);
+assert.equal(folded.length, 3);
+assert.equal(folded[0].eqClassKey, 'eq-1');
+assert.equal(folded[0].members.length, 2);
+assert.equal(folded[0].representative.chainId, 'b'); // 有判定者优先
+assert.equal(folded[1].eqClassKey, 'c');
+assert.equal(folded[2].eqClassKey, 'd');
+assert.equal(foldChainDispositions(null).length, 0);
 
 console.log('chainDispositions.test.mjs: all assertions passed');
