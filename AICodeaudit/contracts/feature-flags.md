@@ -53,6 +53,8 @@
 | `ai.audit.native-inner-supplement` | 路由（点名补码内循环归属 NativeAgent） | `true` | 全局 | properties | 自建 Agent 加深 | ZCode | Runtime 内循环稳定后可去掉 false 回滚枝 | 下一大版本 |
 | `ai.audit.code-store-enabled` | 灰度（补码内容库查询层：内容库优先/归档兜底，docs/supplement-code-store-design.md v2.1） | `false` | 全局；true 时见下行白名单 | properties | TODO-014 批次保留性合入 | ZCode | `CodeStoreParityGateTest` 对拍连续达标后固化 true 或删除 | M2 末 |
 | `ai.audit.code-store-project-ids` | 灰度（按项目启用内容库查询） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
+| `ai.audit.sibling-verdict-digest-enabled` | 增强（11-跨缺陷上下文：同文件既有判定摘要有界注入，仅供参照须独立复核） | `true` | 全局 | properties | 跨缺陷上下文方案 | ZCode | 注入段随链契约注入口径评估，稳定一个版本后转固定行为删开关 | 下一大版本 |
+| `ai.audit.prior-verdict-seed-enabled` | 增强（11-跨缺陷上下文：重审注入上轮判定参考+独立复核指令） | `true` | 全局 | properties | 同上 | ZCode | 同上 | 下一大版本 |
 | `ai.audit.code-store-import-enabled` | 行为开关（扫描完成后旁路导入内容库，失败不影响扫描；非灰度） | `true` | 全局 | properties | 同上 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
 | `ai.audit.code-store-redis-l2-enabled` | 行为开关（内容库 Redis L2 缓存） | `false` | 全局 | properties | 同上 | ZCode | 不适用（性能开关，登记仅为完整性） | — |
 

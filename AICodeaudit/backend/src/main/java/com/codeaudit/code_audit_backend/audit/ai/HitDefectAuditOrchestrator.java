@@ -149,6 +149,14 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.evidence-guard-enabled:false}")
     private boolean evidenceGuardEnabled;
 
+    /** 11-跨缺陷上下文：同文件既有判定摘要注入（有界，仅供参照）。 */
+    @Value("${ai.audit.sibling-verdict-digest-enabled:true}")
+    private boolean siblingVerdictDigestEnabled;
+
+    /** 11-跨缺陷上下文：重审注入上轮判定参考（须独立复核指令）。 */
+    @Value("${ai.audit.prior-verdict-seed-enabled:true}")
+    private boolean priorVerdictSeedEnabled;
+
     /** S2/TODO-070 链级输出契约开关（默认关闭，关闭时行为与现状一致）。 */
     @Value("${ai.audit.chain-contract-enabled:false}")
     private boolean chainContractEnabled;
@@ -710,6 +718,8 @@ public class HitDefectAuditOrchestrator {
                     ? auditPromptBuilder.buildPrompt(ctx)
                     : buildDeltaSupplementPrompt(iteration, pendingDeltaChunk);
             prompt = appendChainContractSection(prompt, defectId);
+            prompt = appendSiblingDigestSection(prompt, vuln, projectId);
+            prompt = appendPriorVerdictSection(prompt, vuln);
             String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
             if (skillEngine) {
                 inputs.put(INPUT_KEY_CONTEXT_MODE, "FULL_ONCE");
@@ -929,6 +939,8 @@ public class HitDefectAuditOrchestrator {
                 syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 prompt = auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan);
                 prompt = appendChainContractSection(prompt, defectId);
+            prompt = appendSiblingDigestSection(prompt, vuln, projectId);
+            prompt = appendPriorVerdictSection(prompt, vuln);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
                 List<CallChainFrame> batch = filterSupplementedFrames(
@@ -1660,6 +1672,64 @@ public class HitDefectAuditOrchestrator {
      * S2/TODO-070：链清单注入（INJECT 模式）。开关关闭、链服务缺失、无链或失败时原样返回——
      * 存量行为逐字节等价。
      */
+    /** 11-跨缺陷上下文：同文件既有判定摘要（≤5 条，排除自身；异常跳过不影响审计）。 */
+    private String appendSiblingDigestSection(String prompt, VulnerabilityDTO vuln, Long projectId) {
+        if (!siblingVerdictDigestEnabled || !StringUtils.hasText(prompt)
+                || vuln == null || !StringUtils.hasText(vuln.getFile()) || projectId == null) {
+            return prompt;
+        }
+        try {
+            List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+            if (all == null || all.isEmpty()) {
+                return prompt;
+            }
+            java.util.List<com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts.SiblingVerdict> siblings =
+                    new java.util.ArrayList<com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts.SiblingVerdict>();
+            for (VulnerabilityDTO other : all) {
+                if (other == null || other.getId() == null
+                        || other.getId().equals(vuln.getId())
+                        || !StringUtils.hasText(other.getFile())
+                        || !other.getFile().trim().equals(vuln.getFile().trim())) {
+                    continue;
+                }
+                siblings.add(new com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts.SiblingVerdict(
+                        other.getId(), other.getType(),
+                        other.getMethodName() != null ? other.getMethodName() : other.getSlink(),
+                        other.getAiAuditConclusion()));
+            }
+            String section = com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
+                    .buildSiblingDigestSection(siblings, 5, 80);
+            return section.isEmpty() ? prompt : prompt + section;
+        } catch (Exception e) {
+            log.warn("同文件判定摘要注入失败（跳过）defectId={}：{}", vuln.getId(), e.getMessage());
+            return prompt;
+        }
+    }
+
+    /** 11-跨缺陷上下文：重审时注入上轮判定参考（独立复核指令）。 */
+    private String appendPriorVerdictSection(String prompt, VulnerabilityDTO vuln) {
+        if (!priorVerdictSeedEnabled || !StringUtils.hasText(prompt) || vuln == null) {
+            return prompt;
+        }
+        try {
+            String section = com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
+                    .buildPriorVerdictSection(vuln.getAiAuditConclusion(), digestOf(vuln.getAiAuditResult()));
+            return section.isEmpty() ? prompt : prompt + section;
+        } catch (Exception e) {
+            log.warn("上轮判定参考注入失败（跳过）defectId={}：{}", vuln.getId(), e.getMessage());
+            return prompt;
+        }
+    }
+
+    /** 上轮审计原文的紧凑摘要（结论段优先，去空白截断）。 */
+    private static String digestOf(String aiAuditResult) {
+        if (!StringUtils.hasText(aiAuditResult)) {
+            return null;
+        }
+        String compact = aiAuditResult.replaceAll("\\s+", " ").trim();
+        return compact.length() > 200 ? compact.substring(0, 200) : compact;
+    }
+
     private String appendChainContractSection(String prompt, Long defectId) {
         if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(prompt)) {
             return prompt;

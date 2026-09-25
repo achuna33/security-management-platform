@@ -64,6 +64,9 @@ public final class AiAuditLogEventType {
     /** 审计结果双写发布（主平台台账 + 扫描编排；details 记发布路径） */
     public static final String AUDIT_PUBLISHED = "AUDIT_PUBLISHED";
 
+    /** 11-跨缺陷复盘 Agent 完成（details 记 defectCount/patternCount；失败必记） */
+    public static final String DEBRIEF_COMPLETED = "DEBRIEF_COMPLETED";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

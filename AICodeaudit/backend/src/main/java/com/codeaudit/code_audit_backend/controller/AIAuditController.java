@@ -69,6 +69,10 @@ public class AIAuditController {
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
     private final NativeAgentReadinessService projectDifyWorkflowService;
+
+    /** 11-跨缺陷复盘 Agent（可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.debrief.AuditDebriefService auditDebriefService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
@@ -122,6 +126,31 @@ public class AIAuditController {
      * 审计会话按漏洞自动管理：{@code scene=defect_audit:{vulnerabilityId}}，
      * {@code user=project-{projectId}}。参数 {@code conversationId} 已废弃，传入将被忽略。
      */
+    /** 11-跨缺陷复盘：通读项目全部已审判定，二阶审视系统性模式（同根因/误报簇）。 */
+    @PostMapping("/projects/{projectId}/debrief")
+    public ResponseEntity<Map<String, Object>> debrief(@PathVariable("projectId") Long projectId) {
+        if (auditDebriefService == null) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(errorBody("复盘服务未装配"));
+        }
+        try {
+            return ResponseEntity.ok(auditDebriefService.debrief(projectId));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(errorBody(e.getMessage()));
+        } catch (Exception e) {
+            logger.warn("跨缺陷复盘失败 projectId={}: {}", projectId, e.getMessage());
+            return ResponseEntity.status(org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(errorBody("复盘失败：" + e.getMessage()));
+        }
+    }
+
+    private static Map<String, Object> errorBody(String message) {
+        Map<String, Object> body = new java.util.LinkedHashMap<String, Object>();
+        body.put("success", Boolean.FALSE);
+        body.put("message", message);
+        return body;
+    }
+
     @GetMapping(value = "/hit-defects", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter getHitDefects(@RequestParam Long projectId,
                                     @RequestParam(required = false) String userId,
