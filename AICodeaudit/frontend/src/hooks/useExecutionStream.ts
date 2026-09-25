@@ -8,7 +8,7 @@ import { useEffect } from 'react';
 import { createAuthEventSource } from '../utils/api';
 import type { ExecutionStreamEvent } from '../utils/executionSteps';
 
-const SSE_EVENT_NAMES = ['hello', 'turn_start', 'tool_executed', 'turn_end', 'phase', 'done'] as const;
+const SSE_EVENT_NAMES = ['hello', 'turn_start', 'tool_executed', 'turn_end', 'phase', 'done', 'conversation'] as const;
 
 export function useExecutionStream(
   defectId: number | string | null | undefined,

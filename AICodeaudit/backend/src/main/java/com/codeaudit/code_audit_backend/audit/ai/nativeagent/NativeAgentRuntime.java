@@ -197,20 +197,37 @@ public class NativeAgentRuntime {
                     ctx != null ? ctx.getMaxInnerRounds() : 3);
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
-            // 对话日志：逐轮逐消息写入
-            if (conversationLogService != null) {
-                final Long projId = request.getProjectId();
-                final NativeAgentAuditContext ctxRef = ctx;
-                runner.setMessageListener((turn, message, result) ->
-                        conversationLogService.logMessage(projId,
-                                ctxRef != null ? ctxRef.getDefectId() : null,
-                                request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null, turn, message, result));
-            }
-            // 执行事件：工具/轮次观测落 agent_execution_events（带 defectId，驱动执行黑板）
+            // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
             final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =
                     com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder.start(
                             executionEventService, executionEventBroadcaster,
                             request.getProjectId(), ctx != null ? ctx.getDefectId() : null);
+            runner.setRunId(execRecorder.getRunId());
+            // 对话日志：逐轮逐消息写入（v2 带 runId/耗时，落库成功经 SSE conversation 通知）
+            if (conversationLogService != null) {
+                final Long projId = request.getProjectId();
+                final NativeAgentAuditContext ctxRef = ctx;
+                final String convSessionId =
+                        request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null;
+                runner.setMessageListener(new AgentGraphRunner.MessageListener() {
+                    @Override
+                    public void onMessage(int turn, com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
+                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result) {
+                        conversationLogService.logMessage(projId,
+                                ctxRef != null ? ctxRef.getDefectId() : null, convSessionId, turn, message, result);
+                    }
+
+                    @Override
+                    public void onMessage(String runId, int turn,
+                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage message,
+                                          com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult result,
+                                          Long durationMs) {
+                        conversationLogService.logMessage(runId, projId,
+                                ctxRef != null ? ctxRef.getDefectId() : null, convSessionId,
+                                turn, message, result, durationMs);
+                    }
+                });
+            }
             NativeAgentOutcome outcome = runner.run(
                     request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型

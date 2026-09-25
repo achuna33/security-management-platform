@@ -68,6 +68,11 @@ public final class AuditExecutionEventRecorder {
         return service != null;
     }
 
+    /** 审计运行 id（与执行事件/对话日志共用；NO_OP 返回 null）。 */
+    public String getRunId() {
+        return runId;
+    }
+
     public void turnStart(int turn) {
         record(EV_TURN_START, "RUNNING", Integer.valueOf(turn), null, null, null);
         Map<String, Object> event = new HashMap<String, Object>();

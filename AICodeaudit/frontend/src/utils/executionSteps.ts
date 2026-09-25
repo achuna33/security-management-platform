@@ -143,7 +143,7 @@ export function normalizeScanStage(stage?: string | null): string | null {
 
 /** SSE/轮询增量事件（与后端 /execution/stream 事件形状对齐） */
 export interface ExecutionStreamEvent {
-  type: 'turn_start' | 'tool_executed' | 'turn_end' | 'phase' | 'done';
+  type: 'turn_start' | 'tool_executed' | 'turn_end' | 'phase' | 'done' | 'conversation';
   toolName?: string;
   durationMs?: number;
   success?: boolean;

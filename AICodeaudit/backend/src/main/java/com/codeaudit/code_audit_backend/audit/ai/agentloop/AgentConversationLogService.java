@@ -21,6 +21,14 @@ public class AgentConversationLogService {
 
     private final com.codeaudit.code_audit_backend.repository.AgentConversationLogRepository repository;
 
+    /** v2：对话日志总开关（容量紧张时可关闭——零写入不阻塞审计）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.conversation-log-enabled:true}")
+    private boolean enabled;
+
+    /** v2：落库成功后的 SSE 通知（执行事件通道复用；可选注入）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ExecutionEventBroadcaster broadcaster;
+
     public AgentConversationLogService(
             @Autowired(required = false)
             com.codeaudit.code_audit_backend.repository.AgentConversationLogRepository repository) {
@@ -33,34 +41,108 @@ public class AgentConversationLogService {
      */
     public void logMessage(Long projectId, Long defectId, String sessionId,
                            int turnNumber, AuditLlmMessage message, AuditLlmResult result) {
-        if (repository == null || message == null) {
+        logMessage(null, projectId, defectId, sessionId, turnNumber, message, result, null);
+    }
+
+    /**
+     * v2：带审计运行 id 与逐消息耗时的记录。
+     * 增量内容：thinking（result.fullThinking）、toolArgs（message.toolCalls 原文 JSON）、
+     * 截断标记、落库成功后 SSE conversation 通知（轻量元数据，正文由前端增量拉取）。
+     */
+    public void logMessage(String runId, Long projectId, Long defectId, String sessionId,
+                           int turnNumber, AuditLlmMessage message, AuditLlmResult result,
+                           Long durationMs) {
+        if (repository == null || message == null || !enabled) {
             return;
         }
         try {
             com.codeaudit.code_audit_backend.model.AgentConversationLogEntity entity =
                     new com.codeaudit.code_audit_backend.model.AgentConversationLogEntity();
+            entity.setRunId(runId);
             entity.setProjectId(projectId);
             entity.setDefectId(defectId);
             entity.setSessionId(sessionId);
             entity.setTurnNumber(Integer.valueOf(turnNumber));
             entity.setRole(message.getRole());
-            entity.setContent(truncate(message.getContent(), 60_000)); // MEDIUMTEXT 上限
+            boolean contentTruncated = false;
+            String content = truncate(message.getContent(), 60_000); // MEDIUMTEXT 上限
+            if (content != null && message.getContent() != null && content.length() < message.getContent().length()) {
+                contentTruncated = true;
+            }
+            entity.setContent(content);
             // tool 消息的元数据
             if (AuditLlmMessage.ROLE_TOOL.equals(message.getRole())) {
                 entity.setToolCallId(message.getToolCallId());
                 entity.setToolName(message.getName());
             }
-            // assistant 消息的模型用量
-            if (AuditLlmMessage.ROLE_ASSISTANT.equals(message.getRole()) && result != null) {
-                entity.setPromptTokens(result.getPromptTokens());
-                entity.setCompletionTokens(result.getCompletionTokens());
-                entity.setModel(result.getModel());
+            // assistant 消息：模型用量 + thinking + 工具调用参数 + 耗时
+            if (AuditLlmMessage.ROLE_ASSISTANT.equals(message.getRole())) {
+                if (result != null) {
+                    entity.setPromptTokens(result.getPromptTokens());
+                    entity.setCompletionTokens(result.getCompletionTokens());
+                    entity.setModel(result.getModel());
+                    String thinking = truncate(result.getFullThinking(), 60_000);
+                    if (thinking != null && result.getFullThinking() != null
+                            && thinking.length() < result.getFullThinking().length()) {
+                        contentTruncated = true;
+                    }
+                    entity.setThinking(StringUtils.hasText(thinking) ? thinking : null);
+                }
+                if (message.hasToolCalls()) {
+                    entity.setToolArgs(truncate(toolCallsJson(message), 16_000));
+                }
+                entity.setDurationMs(durationMs);
             }
-            repository.save(entity);
+            entity.setTruncated(contentTruncated);
+            com.codeaudit.code_audit_backend.model.AgentConversationLogEntity saved =
+                    repository.save(entity);
+            notifyConversation(defectId, saved);
         } catch (Exception e) {
             log.warn("对话日志写入失败（不阻塞）turn={} role={}: {}",
                     turnNumber, message.getRole(), e.getMessage());
         }
+    }
+
+    /** SSE conversation 通知：只推元数据 + 2k 预览（正文由前端 afterId 增量拉取）。 */
+    private void notifyConversation(Long defectId,
+                                    com.codeaudit.code_audit_backend.model.AgentConversationLogEntity saved) {
+        if (broadcaster == null || defectId == null) {
+            return;
+        }
+        try {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<String, Object>();
+            payload.put("id", saved.getId());
+            payload.put("runId", saved.getRunId());
+            payload.put("turn", saved.getTurnNumber());
+            payload.put("role", saved.getRole());
+            payload.put("toolName", saved.getToolName());
+            payload.put("thinking", StringUtils.hasText(saved.getThinking()));
+            payload.put("tokensIn", saved.getPromptTokens());
+            payload.put("tokensOut", saved.getCompletionTokens());
+            String content = saved.getContent();
+            payload.put("preview", content != null && content.length() > 2_000
+                    ? content.substring(0, 2_000) : content);
+            broadcaster.broadcast(defectId, "conversation", payload);
+        } catch (Exception e) {
+            // 通知失败不影响记录
+        }
+    }
+
+    private static String toolCallsJson(AuditLlmMessage message) {
+        com.alibaba.fastjson2.JSONArray array = new com.alibaba.fastjson2.JSONArray();
+        if (message.getToolCalls() != null) {
+            for (com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall call : message.getToolCalls()) {
+                if (call == null) {
+                    continue;
+                }
+                com.alibaba.fastjson2.JSONObject obj = new com.alibaba.fastjson2.JSONObject();
+                obj.put("id", call.getId());
+                obj.put("name", call.getName());
+                obj.put("arguments", call.getArguments());
+                array.add(obj);
+            }
+        }
+        return array.toJSONString();
     }
 
     /** 按缺陷查完整对话。 */
@@ -77,6 +159,39 @@ public class AgentConversationLogService {
             return java.util.Collections.emptyList();
         }
         return repository.findBySessionIdOrderByTurnNumberAscIdAsc(sessionId);
+    }
+
+    /** v2：最新一条消息所在运行（无记录返回 null；run_id 为 null 表示 v1 存量）。 */
+    public com.codeaudit.code_audit_backend.model.AgentConversationLogEntity findLatest(Long defectId) {
+        if (repository == null || defectId == null) {
+            return null;
+        }
+        return repository.findTopByDefectIdOrderByIdDesc(defectId);
+    }
+
+    /** v2：按运行查完整对话。 */
+    public List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> findByRun(Long defectId, String runId) {
+        if (repository == null || defectId == null || !StringUtils.hasText(runId)) {
+            return java.util.Collections.emptyList();
+        }
+        return repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(defectId, runId);
+    }
+
+    /** v2：运行内增量（id > afterId）。 */
+    public List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> findByRunAfterId(
+            Long defectId, String runId, Long afterId) {
+        if (repository == null || defectId == null || !StringUtils.hasText(runId) || afterId == null) {
+            return java.util.Collections.emptyList();
+        }
+        return repository.findByDefectIdAndRunIdAndIdGreaterThanOrderByTurnNumberAscIdAsc(defectId, runId, afterId);
+    }
+
+    /** v2：该缺陷全部对话运行元数据聚合（时间倒序）。 */
+    public java.util.List<Object[]> aggregateRuns(Long defectId) {
+        if (repository == null || defectId == null) {
+            return java.util.Collections.emptyList();
+        }
+        return repository.aggregateRunsByDefect(defectId);
     }
 
     /** 项目级最近对话。 */

@@ -41,11 +41,22 @@ public class AgentGraphRunner {
     /** 对话日志监听——逐轮逐消息回调（AgentConversationLogService 消费）。 */
     public interface MessageListener {
         void onMessage(int turn, AuditLlmMessage message, AuditLlmResult result);
+
+        /**
+         * v2：携带审计运行 id 与逐消息耗时（对话日志按 run 分组）。
+         * 默认委托旧签名——存量实现零改动。
+         */
+        default void onMessage(String runId, int turn, AuditLlmMessage message,
+                               AuditLlmResult result, Long durationMs) {
+            onMessage(turn, message, result);
+        }
     }
 
     private final PiAgentLoop.TurnRunner turnRunner;
     private final AgentToolbox toolbox;
     private MessageListener messageListener;
+    /** v2：审计运行 id（与 AuditExecutionEventRecorder 同源）——透传给 MessageListener。 */
+    private String runId;
 
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
@@ -57,10 +68,19 @@ public class AgentGraphRunner {
         return this;
     }
 
+    public AgentGraphRunner setRunId(String runId) {
+        this.runId = runId;
+        return this;
+    }
+
     private void emitMessage(int turn, AuditLlmMessage message, AuditLlmResult result) {
+        emitMessage(turn, message, result, null);
+    }
+
+    private void emitMessage(int turn, AuditLlmMessage message, AuditLlmResult result, Long durationMs) {
         if (messageListener != null) {
             try {
-                messageListener.onMessage(turn, message, result);
+                messageListener.onMessage(runId, turn, message, result, durationMs);
             } catch (Exception e) {
                 // 日志失败不阻塞
             }
@@ -103,8 +123,10 @@ public class AgentGraphRunner {
             if (graphListener != null) {
                 graphListener.onTurnStarted(turn);
             }
+            long turnStart = System.currentTimeMillis();
             AuditLlmResult result = executeTurn(messages, toolDefs, listener,
                     turn == policy.getMaxTurns());
+            Long turnElapsed = Long.valueOf(System.currentTimeMillis() - turnStart);
             llmCalls++;
             lastResult = result;
             tokensInTotal += result.getPromptTokens() != null ? result.getPromptTokens().longValue() : 0;
@@ -125,12 +147,12 @@ public class AgentGraphRunner {
             boolean hasToolCalls = result.getToolCalls() != null && !result.getToolCalls().isEmpty();
             if (!hasToolCalls || policy.singleTurn()) {
                 messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
-                emitMessage(turn, messages.get(messages.size() - 1), result);
+                emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
                 break;
             }
             // assistant 轮（含 toolCalls）入列，然后逐个执行工具
             messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
-                emitMessage(turn, messages.get(messages.size() - 1), result);
+                emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
             boolean emitted = false;
             for (AuditLlmToolCall call : result.getToolCalls()) {
                 if (call == null || call.getName() == null) {

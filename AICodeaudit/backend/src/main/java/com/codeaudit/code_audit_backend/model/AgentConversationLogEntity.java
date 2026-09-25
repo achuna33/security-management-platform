@@ -23,7 +23,8 @@ import java.time.LocalDateTime;
 @Table(name = "agent_conversation_log", indexes = {
         @Index(name = "idx_conv_log_defect", columnList = "defect_id,turn_number"),
         @Index(name = "idx_conv_log_session", columnList = "session_id"),
-        @Index(name = "idx_conv_log_project", columnList = "project_id")
+        @Index(name = "idx_conv_log_project", columnList = "project_id"),
+        @Index(name = "idx_conv_run", columnList = "run_id,id")
 })
 public class AgentConversationLogEntity {
 
@@ -75,6 +76,22 @@ public class AgentConversationLogEntity {
     /** 本轮时延 ms（仅 assistant 消息有值） */
     @Column(name = "duration_ms")
     private Long durationMs;
+
+    /** v2：审计运行 id——与 agent_execution_events.run_id 同源，重审分组不混排 */
+    @Column(name = "run_id", length = 128)
+    private String runId;
+
+    /** v2：assistant 推理链 */
+    @Column(name = "thinking", columnDefinition = "MEDIUMTEXT")
+    private String thinking;
+
+    /** v2：assistant 工具调用参数（JSON 数组原文） */
+    @Column(name = "tool_args", columnDefinition = "TEXT")
+    private String toolArgs;
+
+    /** v2：content/thinking 超限截断标记 */
+    @Column(name = "truncated", nullable = false)
+    private boolean truncated;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
