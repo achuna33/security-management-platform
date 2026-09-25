@@ -139,3 +139,13 @@ export function agentRecordsQuery(filters: Record<string, string | number | null
   }
   return query.toString();
 }
+
+
+/** 会话 provider 术语映射——Dify 已退役，历史会话如实标注（数据不清洗）。 */
+export const providerLabel = (provider?: string | null): string => {
+  const key = (provider ?? '').trim().toLowerCase();
+  if (key === 'dify') return 'Dify（已退役）';
+  if (key === 'native') return '自建 Agent';
+  if (key === 'pi') return '自建 Agent（PI 循环）';
+  return provider || '—';
+};

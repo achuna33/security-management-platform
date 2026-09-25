@@ -10,7 +10,7 @@ import { useAgentRecordsQuery } from '../hooks/useAgentRecordsQuery';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
 import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
 import {
-  AGENT_EVENT_LABELS, AGENT_ROLE_LABELS, agentEventMessage, agentRecordStatus, agentRecordsQuery, formatAgentValue,
+  AGENT_EVENT_LABELS, AGENT_ROLE_LABELS, agentEventMessage, agentRecordStatus, providerLabel, agentRecordsQuery, formatAgentValue,
   type AgentEventRecord, type AgentHistoryMessage, type AgentRecordPage, type AgentRunRecord, type AgentSessionRecord,
 } from '../utils/agentRecords';
 
@@ -170,7 +170,7 @@ function SessionDetail({ sessionId, autoRefresh }: { sessionId: string; autoRefr
       { key: 'scene', label: '场景', children: record.scene || '—' },
       { key: 'project', label: '项目', children: record.projectId ?? '—' },
       { key: 'user', label: '用户', children: record.userId ?? '—' },
-      { key: 'provider', label: '模型服务', children: record.provider || '—' },
+      { key: 'provider', label: '模型服务', children: providerLabel(record.provider) },
       { key: 'updated', label: '最近消息', children: timeLabel(record.lastMessageAt) },
     ]} />}
     <Alert type="info" showIcon title="历史会话按项目与场景保存，不代表某次扫描的完整执行记录。" style={{ marginBottom: 16 }} />
@@ -246,7 +246,7 @@ const AgentRecords: React.FC = () => {
     { title: '项目', dataIndex: 'projectId', width: 90, render: (value?: number) => value ?? '—' },
     { title: '场景', dataIndex: 'scene', width: 150 },
     { title: '用户', dataIndex: 'userId', width: 150, ellipsis: true },
-    { title: '模型服务', dataIndex: 'provider', ellipsis: true },
+    { title: '模型服务', dataIndex: 'provider', ellipsis: true, render: (value?: string | null) => providerLabel(value) },
     { title: '状态', dataIndex: 'status', width: 110, render: (value?: string) => value || '—' },
     { title: '操作', width: 100, fixed: 'right', render: (_, row) => <Button type="link" onClick={() => changeSelection(String(row.sessionId))}>查看对话</Button> },
   ];
