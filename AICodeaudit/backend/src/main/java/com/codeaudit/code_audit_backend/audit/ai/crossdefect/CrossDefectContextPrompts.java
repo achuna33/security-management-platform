@@ -131,6 +131,11 @@ public final class CrossDefectContextPrompts {
         }
     }
 
+    /** 聚合判定码 → 中文释义（报告等外部消费方复用）。 */
+    public static String decisionZhPublic(String decision) {
+        return decisionZh(decision);
+    }
+
     /** 聚合判定码 → 中文释义（VulnerabilityAuditPathService 聚合器词表）。 */
     private static String decisionZh(String decision) {
         String key = decision.trim().toUpperCase();

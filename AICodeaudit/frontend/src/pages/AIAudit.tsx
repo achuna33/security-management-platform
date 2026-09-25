@@ -1,5 +1,6 @@
 import BlackboardModal from '../components/BlackboardModal';
 import DebriefModal from '../components/DebriefModal';
+import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
@@ -2016,6 +2017,7 @@ const AIAudit: React.FC = () => {
                   </button>
                   <BlackboardModal projectId={selectedProjectId || null} />
                   <DebriefModal projectId={selectedProjectId || null} />
+                  <BatchReportModal projectId={selectedProjectId || null} />
                   {quickPrompts.map((prompt) => (
                     <button
                       key={`chip-${prompt}`}

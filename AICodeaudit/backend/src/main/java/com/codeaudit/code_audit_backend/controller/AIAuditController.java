@@ -73,6 +73,10 @@ public class AIAuditController {
     /** 11-跨缺陷复盘 Agent（可选装配）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.ai.debrief.AuditDebriefService auditDebriefService;
+
+    /** 12-批次审计报告（可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService batchAuditReportService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
@@ -126,6 +130,18 @@ public class AIAuditController {
      * 审计会话按漏洞自动管理：{@code scene=defect_audit:{vulnerabilityId}}，
      * {@code user=project-{projectId}}。参数 {@code conversationId} 已废弃，传入将被忽略。
      */
+    /** 12-批次审计报告（?withDebrief=false 跳过复盘叙述段，零 LLM 成本）。 */
+    @GetMapping("/projects/{projectId}/report")
+    public ResponseEntity<Map<String, Object>> batchReport(
+            @PathVariable("projectId") Long projectId,
+            @RequestParam(value = "withDebrief", defaultValue = "true") boolean withDebrief) {
+        if (batchAuditReportService == null) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(errorBody("报告服务未装配"));
+        }
+        return ResponseEntity.ok(batchAuditReportService.buildReport(projectId, withDebrief));
+    }
+
     /** 11-跨缺陷复盘：通读项目全部已审判定，二阶审视系统性模式（同根因/误报簇）。 */
     @PostMapping("/projects/{projectId}/debrief")
     public ResponseEntity<Map<String, Object>> debrief(@PathVariable("projectId") Long projectId) {
