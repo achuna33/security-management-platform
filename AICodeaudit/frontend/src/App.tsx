@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const AuditPlan = lazy(() => import('./pages/AuditPlan'));
+const BlackboardDemo = lazy(() => import('./pages/BlackboardDemo'));
 const BenchmarkReport = lazy(() => import('./pages/BenchmarkReport'));
 const Projects = lazy(() => import('./pages/Projects'));
 const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
@@ -81,7 +82,8 @@ const App: React.FC = () => {
       <Routes>
         <Route path="/license" element={<LicenseActivation />} />
         {/* 登录页面，不需要认证 */}
-        <Route path="/login" element={<Login onLoginSuccess={handleLoginSuccess} />} />
+        <Route path="/demo/blackboard" element={<BlackboardDemo />} />
+          <Route path="/login" element={<Login onLoginSuccess={handleLoginSuccess} />} />
 
         {/* 受保护路由，需要认证 */}
         <Route
