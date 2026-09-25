@@ -8,6 +8,9 @@ import React, { useState } from 'react';
 import { Alert, Button, Modal, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import { FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
+import TaintChainCanvas from './TaintChainCanvas';
+import { toTaintChainModel } from '../utils/taintChain';
+import type { ChainDispositionView } from '../utils/chainDispositions';
 
 const { Text, Paragraph } = Typography;
 
@@ -91,6 +94,14 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
   };
 
   const defects = report?.defects ?? [];
+  // 13-污点链画布：展开行懒加载该缺陷的链处置
+  const [canvasChains, setCanvasChains] = useState<Record<number, ChainDispositionView[]>>({});
+  const loadChains = (defectId?: number) => {
+    if (defectId == null || canvasChains[defectId]) return;
+    get<{ chains?: ChainDispositionView[] | null }>(`/api/ai-audit/defects/${defectId}/chains`)
+      .then((d) => setCanvasChains((prev) => ({ ...prev, [defectId]: d?.chains ?? [] })))
+      .catch(() => setCanvasChains((prev) => ({ ...prev, [defectId]: [] })));
+  };
   const patterns = report?.debrief?.patterns ?? [];
   const suspects = report?.debrief?.falsePositiveSuspects ?? [];
   const events = report?.coverage?.events ?? {};
@@ -211,6 +222,26 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
                   columns={columns}
                   pagination={false}
                   scroll={{ x: 940 }}
+                  expandable={{
+                    onExpand: (expanded, record) => {
+                      if (expanded) loadChains(record.defectId ?? undefined);
+                    },
+                    expandedRowRender: (record) => {
+                      const chains = canvasChains[record.defectId ?? 0];
+                      if (chains === undefined) return <Spin size="small" />;
+                      if (!chains.length) return <Text type="secondary" style={{ fontSize: 12 }}>该缺陷暂无链级数据</Text>;
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                          {chains.slice(0, 3).map((c) => (
+                            <TaintChainCanvas key={c.chainId} chain={toTaintChainModel(c)} />
+                          ))}
+                          {chains.length > 3 && (
+                            <Text type="secondary" style={{ fontSize: 11 }}>另有 {chains.length - 3} 条链，详见审计抽屉</Text>
+                          )}
+                        </div>
+                      );
+                    },
+                  }}
                 />
               </>
             ) : (
