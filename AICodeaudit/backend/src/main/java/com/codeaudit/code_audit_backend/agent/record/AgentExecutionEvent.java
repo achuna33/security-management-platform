@@ -8,7 +8,8 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "agent_execution_events", indexes = {
         @Index(name = "idx_agent_events_run_id", columnList = "run_id,id"),
-        @Index(name = "idx_agent_events_run_type", columnList = "run_id,event_type,id")
+        @Index(name = "idx_agent_events_run_type", columnList = "run_id,event_type,id"),
+        @Index(name = "idx_agent_events_defect", columnList = "defect_id,id")
 })
 public class AgentExecutionEvent {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -19,6 +20,9 @@ public class AgentExecutionEvent {
     private Long projectId;
     @Column(name = "task_id")
     private Long taskId;
+    /** 漏洞审计链路（PI Agent）关联的缺陷 id；AI_MEM 扫描路径为 null。 */
+    @Column(name = "defect_id")
+    private Long defectId;
     @Column(name = "event_type", nullable = false, length = 32)
     private String eventType;
     @Column(length = 32)

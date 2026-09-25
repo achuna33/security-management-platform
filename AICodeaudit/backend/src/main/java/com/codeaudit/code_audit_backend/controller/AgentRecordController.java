@@ -37,6 +37,12 @@ public class AgentRecordController {
         return projectId == null ? service.getRun(runId) : service.getRun(runId, projectId);
     }
 
+    /** PR-5（黑板对接）：AI_MEM 扫描运行的执行黑板（相位脊柱 + 工具 + token 统计）。 */
+    @GetMapping("/runs/{runId}/execution")
+    public Map<String, Object> execution(@PathVariable String runId) {
+        return service.execution(runId);
+    }
+
     @GetMapping("/runs/{runId}/events")
     public Map<String, Object> events(@PathVariable String runId,
                                      @RequestParam(required = false) Long projectId,

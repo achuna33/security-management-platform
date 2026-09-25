@@ -11,6 +11,7 @@ public class AgentExecutionEventRecord {
     private String runId;
     private Long projectId;
     private Long taskId;
+    private Long defectId;
     private String eventType;
     private String status;
     private Integer turn;

@@ -92,15 +92,52 @@ export function buildPipeline(auditPhase?: string | null): ExecutionStep[] {
   return steps;
 }
 
-/** 从 GraphListener 事件流追加/更新步骤 */
-export function applyToolEvent(steps: ExecutionStep[], event: {
-  type: 'turn_start' | 'tool_executed' | 'turn_end';
+/**
+ * 扫描任务大写 stage（ScanStage：QUEUED/PREPARE/PARSE_CALLGRAPH/SAST_SCAN/
+ * AI_AUDIT/…/COMPLETED）→ AI 审计黑板相位。扫描流水线未到 AI 审计时返回 null
+ * （黑板全 pending），进入 AI_AUDIT 后按审计相位推进。
+ */
+export function normalizeScanStage(stage?: string | null): string | null {
+  const s = (stage ?? '').trim().toUpperCase();
+  switch (s) {
+    case 'PREPARE':
+    case 'PARSE_CALLGRAPH':
+      return 'prepare';
+    case 'SAST_SCAN':
+    case 'COMPONENT_SCAN':
+      // 尚未进入 AI 审计——黑板保持待执行
+      return null;
+    case 'AI_AUDIT':
+      return 'llm';
+    case 'PERSIST':
+      return 'saving';
+    case 'COMPLETED':
+      return 'complete';
+    case 'FAILED':
+    case 'TIMEOUT':
+    case 'CANCELLED':
+      return 'complete';
+    default:
+      // QUEUED/PENDING/INITIALIZING/RETRY_SCHEDULED 等
+      return null;
+  }
+}
+
+/** SSE/轮询增量事件（与后端 /execution/stream 事件形状对齐） */
+export interface ExecutionStreamEvent {
+  type: 'turn_start' | 'tool_executed' | 'turn_end' | 'phase' | 'done';
   toolName?: string;
   durationMs?: number;
   success?: boolean;
   turn?: number;
   totalTurns?: number;
-}): ExecutionStep[] {
+  phase?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
+/** 从 GraphListener/SSE 事件流追加/更新步骤 */
+export function applyToolEvent(steps: ExecutionStep[], event: ExecutionStreamEvent): ExecutionStep[] {
   const next = [...steps];
   switch (event.type) {
     case 'turn_start': {
@@ -148,6 +185,29 @@ export function applyToolEvent(steps: ExecutionStep[], event: {
       const idx = next.findIndex(s => s.key === 'llm');
       if (idx >= 0) {
         next[idx] = { ...next[idx], status: 'done', detail: `${event.turn} 轮完成` };
+      }
+      break;
+    }
+    case 'phase': {
+      // 相位推进：之前 active 置 done，目标相位置 active
+      const target = event.phase;
+      if (!target) break;
+      const idx = next.findIndex(s => s.key === target);
+      if (idx >= 0) {
+        for (let i = 0; i < next.length; i++) {
+          if (next[i].status === 'active') {
+            next[i] = { ...next[i], status: 'done' };
+          }
+        }
+        next[idx] = { ...next[idx], status: 'active' };
+      }
+      break;
+    }
+    case 'done': {
+      // 本轮 Agent 运行收束——llm 置 done
+      const idx = next.findIndex(s => s.key === 'llm');
+      if (idx >= 0 && next[idx].status === 'active') {
+        next[idx] = { ...next[idx], status: 'done' };
       }
       break;
     }

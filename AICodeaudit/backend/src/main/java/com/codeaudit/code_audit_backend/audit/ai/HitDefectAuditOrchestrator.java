@@ -527,6 +527,15 @@ public class HitDefectAuditOrchestrator {
                 log.warn("PLAN_MANDATORY_INCOMPLETE projectId={} planId={} missing={} —— 批不置完成",
                         projectId, planCoordinator.planId(), planMissing);
                 aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.PLAN_GATE_FAILED, AiAuditLogEventType.STATUS_FAILED)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene)
+                        .detail("missingMandatory", planMissing.size())
+                        .detail("missingSample", planMissing.subList(0, Math.min(5, planMissing.size()))));
+                aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_FAILED)
                         .operator(operator)
                         .projectId(projectId)
@@ -542,6 +551,18 @@ public class HitDefectAuditOrchestrator {
                 return;
             }
             planCoordinator.complete();
+            // S6：INV-1 守门通过留痕（执行黑板 plan_gate 相位数据源）
+            try {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.PLAN_GATE_PASSED, AiAuditLogEventType.STATUS_SUCCESS)
+                        .operator(operator)
+                        .projectId(projectId)
+                        .systemId(batchSystemId)
+                        .sessionId(sessionId)
+                        .scene(scene));
+            } catch (Exception e) {
+                log.warn("PLAN_GATE_PASSED 事件记录失败：{}", e.getMessage());
+            }
 
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
@@ -661,6 +682,8 @@ public class HitDefectAuditOrchestrator {
 
         try {
             int llmCalls = 0;
+            long tokensIn = 0;
+            long tokensOut = 0;
             Set<String> supplementedSignatures = new HashSet<>();
             // 初始 prompt 已嵌入方法体的帧视为「已提供」：模型重复索要时按 ALREADY_SENT 处理，
             // 避免为初始上下文里已有的实现再消耗一整轮补码（如 RewardServiceImpl.getList 场景）
@@ -708,6 +731,8 @@ public class HitDefectAuditOrchestrator {
                         Math.max(0, maxIterations - 1));
                 outcome = toStreamOutcome(agentOut);
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
+                tokensIn += agentOut.getTokensIn();
+                tokensOut += agentOut.getTokensOut();
                 if (agentOut.getParsed() != null) {
                     lastParsed = agentOut.getParsed();
                 }
@@ -715,6 +740,8 @@ public class HitDefectAuditOrchestrator {
                 outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
                         conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
                 llmCalls++;
+                tokensIn += outcome.tokensIn;
+                tokensOut += outcome.tokensOut;
             }
             if (outcome.error == null
                     && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
@@ -808,14 +835,14 @@ public class HitDefectAuditOrchestrator {
                     lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
                     parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls)
-                    .withSendMeta(sendPlan);
+                    .withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
 
         if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
             log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} llmCalls={}",
                     defectId, llmCalls);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
+                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "达到最大补码轮次仍未得到可落库结论")
@@ -868,6 +895,8 @@ public class HitDefectAuditOrchestrator {
 
         try {
             int llmCalls = 0;
+            long tokensIn = 0;
+            long tokensOut = 0;
             int nextBatchIndex = 0;
             int maxRounds = Math.max(batches.size() + 1, segmentMaxRounds);
             String lastFullAnswer = null;
@@ -937,6 +966,8 @@ public class HitDefectAuditOrchestrator {
                         supplementedSignatures, chatSession, reporter, 1);
                 outcome = toStreamOutcome(agentOut);
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
+                tokensIn += agentOut.getTokensIn();
+                tokensOut += agentOut.getTokensOut();
                 if (agentOut.getParsed() != null) {
                     lastParsed = agentOut.getParsed();
                 }
@@ -944,6 +975,8 @@ public class HitDefectAuditOrchestrator {
                 outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
                         conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
                 llmCalls++;
+                tokensIn += outcome.tokensIn;
+                tokensOut += outcome.tokensOut;
             }
             if (outcome.error == null
                     && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
@@ -1005,7 +1038,7 @@ public class HitDefectAuditOrchestrator {
                     lastFullAnswer = repaired.fullAnswer;
                     lastParsed = repaired.parsed;
                     return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                            reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
+                            reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                 }
             }
 
@@ -1070,7 +1103,7 @@ public class HitDefectAuditOrchestrator {
                                     }
                                 }
                                 return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
+                                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                             }
                         }
                 }
@@ -1095,7 +1128,7 @@ public class HitDefectAuditOrchestrator {
                     }
                 }
                 return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, modelSnapshot,
-                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
+                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
             }
 
             // 还不确定 / processing：还有未发批次则继续；否则进入收束轮（下一轮 conclude）
@@ -1126,7 +1159,7 @@ public class HitDefectAuditOrchestrator {
             llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastFullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan);
+                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "分段审计达到最大轮次仍未得到可落库结论")
@@ -1885,11 +1918,47 @@ public class HitDefectAuditOrchestrator {
                         .build());
             }
             String model = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
-            edgeProposalIntakeService.submit(projectId, defectId, model, proposals, codeStoreCodeSource);
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult> intakeResults =
+                    edgeProposalIntakeService.submit(projectId, defectId, model, proposals, codeStoreCodeSource);
+            recordEdgeIntakeEvent(defectId, projectId, proposals.size(), intakeResults);
         } catch (Exception e) {
             log.warn("边提议提交失败（不阻塞主流程）defectId={}：{}", defectId, e.getMessage());
         } finally {
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.clear();
+        }
+    }
+
+    /** S4/TODO-072 边提议守门结果留痕（执行黑板 edge_intake 相位数据源）。 */
+    private void recordEdgeIntakeEvent(Long defectId, Long projectId, int proposed,
+                                       java.util.List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult> results) {
+        if (results == null || results.isEmpty()) {
+            return;
+        }
+        try {
+            int injected = 0;
+            int corroborated = 0;
+            int rejected = 0;
+            for (com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult r : results) {
+                if (r.injected) {
+                    injected++;
+                } else if (r.status != null && r.status.startsWith(
+                        com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.STATUS_REJECTED_PREFIX)) {
+                    rejected++;
+                } else {
+                    corroborated++;
+                }
+            }
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.EDGE_INTAKE, AiAuditLogEventType.STATUS_SUCCESS)
+                    .operator(LogUtils.resolveUsername())
+                    .projectId(projectId)
+                    .defectId(defectId)
+                    .detail("proposed", Integer.valueOf(proposed))
+                    .detail("injected", Integer.valueOf(injected))
+                    .detail("corroborated", Integer.valueOf(corroborated))
+                    .detail("rejected", Integer.valueOf(rejected)));
+        } catch (Exception e) {
+            log.warn("边提议守门事件记录失败 defectId={}：{}", defectId, e.getMessage());
         }
     }
 
@@ -2048,6 +2117,16 @@ public class HitDefectAuditOrchestrator {
                 auditCompletedDualPublisher.publishIfEnabled(defectId,
                         () -> saved != null ? saved.getFindingId() : null,
                         savedConclusion, chainContractSummaryPayload(defectId));
+            }
+            // 双写发布完成留痕（执行黑板 publish 相位数据源；失败不影响返回）
+            try {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.AUDIT_PUBLISHED, AiAuditLogEventType.STATUS_SUCCESS)
+                        .operator(LogUtils.resolveUsername())
+                        .defectId(defectId)
+                        .detail("path", path != null ? "multi" : "single"));
+            } catch (Exception e) {
+                log.warn("AUDIT_PUBLISHED 事件记录失败 defectId={}：{}", defectId, e.getMessage());
             }
             return AuditOneResult.ok(llmCalls);
         } catch (Exception e) {
@@ -2508,6 +2587,8 @@ public class HitDefectAuditOrchestrator {
         outcome.fullThinking = agentOut.getFullThinking();
         outcome.error = agentOut.getError();
         outcome.errorCode = agentOut.getErrorCode();
+        outcome.tokensIn = agentOut.getTokensIn();
+        outcome.tokensOut = agentOut.getTokensOut();
         return outcome;
     }
 
@@ -2569,6 +2650,8 @@ public class HitDefectAuditOrchestrator {
         outcome.fullThinking = engineOutcome.getFullThinking();
         outcome.error = engineOutcome.getError();
         outcome.errorCode = engineOutcome.getErrorCode();
+        outcome.tokensIn = engineOutcome.getTokensIn();
+        outcome.tokensOut = engineOutcome.getTokensOut();
         log.info("漏洞 AI 审计 NativeAgent defectId={} projectId={} model={} llmCalls={} answerChars={} error={}",
                 defectId, projectId, engineOutcome.getModel(), engineOutcome.getLlmCalls(),
                 engineOutcome.getFullAnswer() != null ? engineOutcome.getFullAnswer().length() : 0,
@@ -3204,6 +3287,8 @@ public class HitDefectAuditOrchestrator {
         String fullThinking;
         String error;
         String errorCode;
+        long tokensIn;
+        long tokensOut;
     }
 
     private static final class AuditTarget {
@@ -3297,6 +3382,11 @@ public class HitDefectAuditOrchestrator {
         AuditOneResult withLlmCalls(int calls) {
             return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, calls,
                     sendMode, sendReason, segmentBatches, frameCount, totalCodeChars, tokensIn, tokensOut);
+        }
+
+        AuditOneResult withTokens(long in, long out) {
+            return new AuditOneResult(skipped, failed, skipCode, skipMessage, errorCode, errorMessage, llmCalls,
+                    sendMode, sendReason, segmentBatches, frameCount, totalCodeChars, in, out);
         }
     }
 }

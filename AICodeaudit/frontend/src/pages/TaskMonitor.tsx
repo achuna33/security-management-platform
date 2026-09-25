@@ -1,6 +1,6 @@
 import { summarizeChainDispositions, type ChainDispositionView } from '../utils/chainDispositions';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
-import { buildPipeline, type ExecutionStep } from '../utils/executionSteps';
+import { buildPipeline, normalizeScanStage, type ExecutionStep } from '../utils/executionSteps';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -235,7 +235,7 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
               return (
                 <div style={{ padding: '8px 16px', background: '#fafafa', borderRadius: 6 }}>
                   <ExecutionBlackboard
-                    steps={buildPipeline(record.progressStage)}
+                    steps={buildPipeline(normalizeScanStage(record.progressStage))}
                     horizontal
                     stats={{
                       durationMs:

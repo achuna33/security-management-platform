@@ -28,11 +28,16 @@ interface ExecApiResponse {
   stats?: {
     totalDefects?: number;
     completedDefects?: number;
+    failedDefects?: number;
+    skippedDefects?: number;
     llmCalls?: number;
     toolCalls?: number;
     durationMs?: number;
+    tokensIn?: number;
+    tokensOut?: number;
     chainContractPassed?: number;
     chainContractViolations?: number;
+    chainContractRepaired?: number;
   };
 }
 
@@ -108,7 +113,7 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
         }
         open={open}
         onClose={() => setOpen(false)}
-        width={420}
+        width={640}
       >
         {steps.length > 0 ? (
           <>
@@ -120,6 +125,8 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
                       llmCalls: stats.llmCalls,
                       toolCalls: stats.toolCalls,
                       durationMs: stats.durationMs,
+                      tokensIn: stats.tokensIn,
+                      tokensOut: stats.tokensOut,
                     }
                   : undefined
               }
@@ -137,7 +144,9 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
                 <div>
                   🔗 链契约：通过 {stats.chainContractPassed}
                   {(stats.chainContractViolations ?? 0) > 0 &&
-                    ` · 违规 ${stats.chainContractViolations}`}
+                    ` · 漏链 ${stats.chainContractViolations}`}
+                  {(stats.chainContractRepaired ?? 0) > 0 &&
+                    ` · 修复 ${stats.chainContractRepaired}`}
                 </div>
               </div>
             )}

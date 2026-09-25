@@ -83,6 +83,108 @@ public class AgentRecordQueryService {
         return page(found.map(run -> runView(run, recorded.contains(run.getAnalysisRunId()), models.get(run.getAnalysisRunId()))));
     }
 
+    /**
+     * PR-5（黑板对接）：AI_MEM 扫描运行的执行黑板——agent_execution_events
+     * （RUN_START 与 MODEL、TOOL、RUN_END 各类事件）组装为相位脊柱 + 工具步骤 + token 统计。
+     */
+    public Map<String, Object> execution(String runId) {
+        AnalysisRun run = requireRun(runId);
+        requireResourceScope(null, run.getProjectId());
+        List<AgentExecutionEvent> rows = events.findByRunIdOrderByIdAsc(run.getAnalysisRunId());
+        List<Map<String, Object>> steps = new ArrayList<>();
+        Map<String, Object> stats = new LinkedHashMap<>();
+
+        boolean hasAny = !rows.isEmpty();
+        boolean runEnded = false;
+        boolean runFailed = false;
+        boolean runCancelled = false;
+        int turns = 0;
+        int toolCalls = 0;
+        long tokensIn = 0;
+        long tokensOut = 0;
+        long durationMs = 0;
+        Map<String, long[]> toolAgg = new LinkedHashMap<>();
+        for (AgentExecutionEvent row : rows) {
+            String type = row.getEventType();
+            if ("MODEL_RESPONSE".equals(type)) {
+                turns++;
+                com.alibaba.fastjson2.JSONObject payload = parsePayload(row.getPayloadJson());
+                if (payload != null) {
+                    tokensIn += payload.getLongValue("promptTokens");
+                    tokensOut += payload.getLongValue("completionTokens");
+                }
+            } else if ("TOOL_RESULT".equals(type)) {
+                toolCalls++;
+                String name = row.getToolName() != null ? row.getToolName() : "unknown";
+                long ms = row.getDurationMs() != null ? row.getDurationMs() : 0;
+                boolean failed = "FAILED".equals(row.getStatus());
+                long[] agg = toolAgg.computeIfAbsent(name, k -> new long[]{0, 0, 0});
+                agg[0]++;
+                agg[1] += ms;
+                if (failed) {
+                    agg[2]++;
+                }
+                durationMs += ms;
+            } else if ("RUN_END".equals(type)) {
+                runEnded = true;
+                String status = row.getStatus();
+                runFailed = "FAILED".equals(status) || "INCOMPLETE".equals(status);
+                runCancelled = "CANCELLED".equals(status);
+                if (row.getDurationMs() != null) {
+                    durationMs = row.getDurationMs();
+                }
+            }
+        }
+
+        steps.add(step("prepare", hasAny ? "done" : "pending", null));
+        steps.add(step("workflow_sync", hasAny ? "done" : "pending", null));
+        String llmStatus = !hasAny ? "pending"
+                : runEnded ? (runFailed ? "error" : "done")
+                : "active";
+        steps.add(step("llm", llmStatus, turns > 0 ? turns + " 轮" : null));
+        for (Map.Entry<String, long[]> e : toolAgg.entrySet()) {
+            long[] agg = e.getValue();
+            steps.add(step("tool:" + e.getKey(),
+                    agg[2] > 0 && agg[0] == agg[2] ? "error" : "done",
+                    agg[0] > 1 ? "×" + agg[0] : null));
+        }
+        steps.add(step("complete",
+                !runEnded ? "pending" : runCancelled ? "skipped" : runFailed ? "error" : "done", null));
+
+        stats.put("llmCalls", turns);
+        stats.put("toolCalls", toolCalls);
+        stats.put("tokensIn", tokensIn);
+        stats.put("tokensOut", tokensOut);
+        stats.put("durationMs", durationMs);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("steps", steps);
+        body.put("stats", stats);
+        return body;
+    }
+
+    private static com.alibaba.fastjson2.JSONObject parsePayload(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return com.alibaba.fastjson2.JSON.parseObject(json);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static Map<String, Object> step(String key, String status, String detail) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("key", key);
+        map.put("status", status);
+        map.put("durationMs", 0L);
+        if (detail != null) {
+            map.put("detail", detail);
+        }
+        return map;
+    }
+
     public Map<String, Object> getRun(String runId) {
         AnalysisRun run = requireRun(runId);
         requireResourceScope(null, run.getProjectId());

@@ -55,6 +55,15 @@ public final class AiAuditLogEventType {
     /** S2 链级输出契约：repair 后仍违规，落 CHAIN_SUPERSET_VIOLATION 标记（details 记违规明细） */
     public static final String CHAIN_CONTRACT_VIOLATION = "CHAIN_CONTRACT_VIOLATION";
 
+    /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
+    public static final String EDGE_INTAKE = "EDGE_INTAKE";
+    /** S6/TODO-074 INV-1 批末守门通过（mandatory 单元全部处置） */
+    public static final String PLAN_GATE_PASSED = "PLAN_GATE_PASSED";
+    /** S6 INV-1 批末守门未过（mandatory 单元缺处置，批不置完成；details 记 missing 计数） */
+    public static final String PLAN_GATE_FAILED = "PLAN_GATE_FAILED";
+    /** 审计结果双写发布（主平台台账 + 扫描编排；details 记发布路径） */
+    public static final String AUDIT_PUBLISHED = "AUDIT_PUBLISHED";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

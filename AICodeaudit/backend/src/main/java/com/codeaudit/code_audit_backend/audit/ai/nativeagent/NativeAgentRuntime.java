@@ -51,6 +51,14 @@ public class NativeAgentRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentConversationLogService conversationLogService;
 
+    /** 执行事件留痕（工具/轮次写 agent_execution_events，带 defectId，驱动执行黑板）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.agent.record.AgentExecutionEventService executionEventService;
+
+    /** 执行事件 SSE 广播（按缺陷推送 turn/tool/done，黑板实时轨；缺席仅落库）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.ExecutionEventBroadcaster executionEventBroadcaster;
+
     /** S9 Phase C：场景级翻转——audit 场景是否走 PI（三态开关的场景级覆盖）。 */
     @Value("${ai.audit.agent-runtime-pi-audit:true}")
     private boolean piEnabledForAudit;
@@ -198,6 +206,11 @@ public class NativeAgentRuntime {
                                 ctxRef != null ? ctxRef.getDefectId() : null,
                                 request.getSessionId() != null ? String.valueOf(request.getSessionId()) : null, turn, message, result));
             }
+            // 执行事件：工具/轮次观测落 agent_execution_events（带 defectId，驱动执行黑板）
+            final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =
+                    com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder.start(
+                            executionEventService, executionEventBroadcaster,
+                            request.getProjectId(), ctx != null ? ctx.getDefectId() : null);
             NativeAgentOutcome outcome = runner.run(
                     request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型
@@ -210,6 +223,7 @@ public class NativeAgentRuntime {
                                     && request.getAuditContext().isCancelled()) {
                                 throw new RuntimeException("AUDIT_CANCELLED");
                             }
+                            execRecorder.turnStart(turn);
                         }
 
                         @Override
@@ -217,8 +231,16 @@ public class NativeAgentRuntime {
                             if (metrics != null) {
                                 metrics.supplementRound();
                             }
+                            execRecorder.toolResult(turn, toolName, durationMs, success);
+                        }
+
+                        @Override
+                        public void onTurnCompleted(int turn, int promptTokens, int completionTokens) {
+                            execRecorder.turnEnd(turn, promptTokens, completionTokens);
                         }
                     }, null);
+            execRecorder.runEnd(outcome.getError() == null, outcome.getLlmCalls(),
+                    outcome.getTokensIn(), outcome.getTokensOut());
             log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={}",
                     request.getScene(), outcome.getLlmCalls(), ctx != null ? ctx.getDefectId() : null);
             return outcome;

@@ -7,6 +7,8 @@ import dayjs from 'dayjs';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useAgentRecordsQuery } from '../hooks/useAgentRecordsQuery';
+import ExecutionBlackboard from '../components/ExecutionBlackboard';
+import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
 import {
   AGENT_EVENT_LABELS, AGENT_ROLE_LABELS, agentEventMessage, agentRecordStatus, agentRecordsQuery, formatAgentValue,
   type AgentEventRecord, type AgentHistoryMessage, type AgentRecordPage, type AgentRunRecord, type AgentSessionRecord,
@@ -80,6 +82,26 @@ function EventStep({ event }: { event: AgentEventRecord }) {
   </Card>;
 }
 
+/** PR-5（黑板对接）：AI_MEM 运行执行黑板——/runs/{runId}/execution 蛇形画布。 */
+function RunBlackboard({ runId, active, autoRefresh }: { runId: string; active: boolean; autoRefresh: boolean }) {
+  const data = useAgentRecordsQuery<{
+    steps?: Array<{ key: string; status: string; durationMs?: number; detail?: string }>;
+    stats?: { llmCalls?: number; toolCalls?: number; durationMs?: number; tokensIn?: number; tokensOut?: number };
+  }>(`${runPath(runId)}/execution`, autoRefresh && active ? 4000 : 0);
+  const steps: ExecutionStep[] = (data.data?.steps ?? []).map((s) => ({
+    key: s.key,
+    label: s.key.startsWith('tool:') ? s.key.replace('tool:', '') : PHASE_META[s.key]?.label ?? s.key,
+    status: s.status as ExecutionStep['status'],
+    durationMs: s.durationMs,
+    detail: s.detail,
+    icon: s.key.startsWith('tool:') ? '🔧' : PHASE_META[s.key]?.icon ?? '⚙️',
+  }));
+  if (!data.data || steps.length === 0) return null;
+  return <div style={{ marginBottom: 16 }}>
+    <ExecutionBlackboard steps={steps} stats={data.data.stats} />
+  </div>;
+}
+
 function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean }) {
   const [tab, setTab] = useState('steps');
   const [page, setPage] = useState(0);
@@ -114,6 +136,7 @@ function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean
       {record.metrics && Object.keys(record.metrics).length > 0 && <Collapse size="small" style={{ marginBottom: 12 }} items={[{
         key: 'metrics', label: '运行统计', children: <RecordedText text={formatAgentValue(record.metrics)} />,
       }]} />}
+      <RunBlackboard runId={runId} active={active} autoRefresh={autoRefresh} />
     </>}
     <Tabs activeKey={tab} onChange={(value) => { setTab(value); setPage(0); }} items={[
       { key: 'steps', label: '执行步骤' }, { key: 'messages', label: '对话内容' },

@@ -23,6 +23,7 @@ public class AgentExecutionEventService {
             event.setRunId(AgentRecordSanitizer.clip(record.getRunId(), 128));
             event.setProjectId(record.getProjectId());
             event.setTaskId(record.getTaskId());
+            event.setDefectId(record.getDefectId());
             event.setEventType(AgentRecordSanitizer.clip(record.getEventType(), 32));
             event.setStatus(AgentRecordSanitizer.clip(record.getStatus(), 32));
             event.setTurn(record.getTurn());

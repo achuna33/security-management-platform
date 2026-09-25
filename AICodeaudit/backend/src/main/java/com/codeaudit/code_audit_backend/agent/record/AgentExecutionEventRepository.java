@@ -14,6 +14,8 @@ public interface AgentExecutionEventRepository extends JpaRepository<AgentExecut
     Page<AgentExecutionEvent> findByRunIdAndProjectId(String runId, Long projectId, Pageable pageable);
     Page<AgentExecutionEvent> findByRunIdAndProjectIdAndEventType(
             String runId, Long projectId, String eventType, Pageable pageable);
+    List<AgentExecutionEvent> findByRunIdOrderByIdAsc(String runId);
+
     @Query("select distinct e.runId from AgentExecutionEvent e where e.runId in :runIds")
     List<String> findRecordedRunIds(@Param("runIds") Collection<String> runIds);
     @Query("select e.runId, e.model from AgentExecutionEvent e where e.runId in :runIds and e.model is not null "
