@@ -78,7 +78,12 @@ class BatchAuditReportServiceTest {
     @Test
     void defectRowsCarryPathAndChainSummary() {
         VulnerabilityDTO v = vuln(9L, "不是漏洞！", "中危",
-                "{\"decision\":\"ALL_PATHS_NOT_VULNERABLE\",\"pathResults\":[{\"relationship\":\"a->b->c\"}]}");
+                "{\"decision\":\"ALL_PATHS_NOT_VULNERABLE\",\"pathResults\":[{"
+                        + "\"relationship\":\"a->b\","
+                        + "\"callGraphJson\":\"{\\\"relationship\\\":\\\"a->b\\\","
+                        + "\\\"a\\\":{\\\"properties\\\":{\\\"className\\\":\\\"com.foo.Entry\\\",\\\"name\\\":\\\"run\\\"}},"
+                        + "\\\"b\\\":{\\\"properties\\\":{\\\"className\\\":\\\"javax.xml.parsers.DocumentBuilder\\\",\\\"name\\\":\\\"parse\\\"}}}"
+                        + "\"}]}");
         when(vulnerabilityService.getVulnerabilitiesByProjectId(7L))
                 .thenReturn(new ArrayList<VulnerabilityDTO>(Arrays.asList(v)));
         when(jdbc.queryForList(anyString(), eq(Object.class.cast(7L)))).thenReturn(new ArrayList<Map<String, Object>>());
@@ -95,12 +100,12 @@ class BatchAuditReportServiceTest {
         assertEquals(1, defects.size());
         Map<?, ?> row = (Map<?, ?>) defects.get(0);
         assertEquals("所有路径均判定非漏洞", row.get("decision"));
-        assertEquals("a->b->c", row.get("path"));
+        assertEquals("Entry.run → DocumentBuilder.parse", row.get("path"));
         assertEquals(chainSummary, row.get("chainSummary"));
         // Markdown 与页面字段一致
         String md = String.valueOf(report.get("markdown"));
         assertTrue(md.contains("# 批次审计报告"));
-        assertTrue(md.contains("a->b->c"));
+        assertTrue(md.contains("Entry.run → DocumentBuilder.parse"));
         assertTrue(md.contains("否决 2"));
     }
 

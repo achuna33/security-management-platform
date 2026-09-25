@@ -237,12 +237,14 @@ public class BatchAuditReportService {
                     if (!(item instanceof JSONObject)) {
                         continue;
                     }
-                    String rel = ((JSONObject) item).getString("relationship");
-                    if (StringUtils.hasText(rel)) {
+                    String real = realChainOf(((JSONObject) item).getString("callGraphJson"));
+                    String shown = real != null ? real
+                            : ((JSONObject) item).getString("relationship");
+                    if (StringUtils.hasText(shown)) {
                         if (path.length() > 0) {
                             path.append(" ｜ ");
                         }
-                        path.append(clip(rel, 80));
+                        path.append(shown);
                     }
                 }
                 if (pathResults.size() > 3) {
@@ -254,6 +256,60 @@ public class BatchAuditReportService {
             // 解析失败留空
         }
         return out;
+    }
+
+    /**
+     * callGraphJson → 真实调用链文本。
+     * 结构：{"relationship":"a->b->c","a":{"properties":{"className":…,"name":…}},…}
+     * 按 relationship 顺序取各节点 短类名.方法名，" → " 连接；解析失败返回 null（回退占位形态）。
+     */
+    private static String realChainOf(String callGraphJson) {
+        if (!StringUtils.hasText(callGraphJson)) {
+            return null;
+        }
+        try {
+            JSONObject inner = JSON.parseObject(callGraphJson.trim());
+            String rel = inner.getString("relationship");
+            if (!StringUtils.hasText(rel)) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (String key : rel.split("->")) {
+                JSONObject node = inner.getJSONObject(key.trim());
+                if (node == null) {
+                    continue;
+                }
+                JSONObject props = node.getJSONObject("properties");
+                String className = props != null ? props.getString("className") : null;
+                String method = props != null ? props.getString("name") : null;
+                if (!StringUtils.hasText(method)) {
+                    method = node.getString("name");
+                }
+                if (!StringUtils.hasText(method)) {
+                    continue;
+                }
+                String label = StringUtils.hasText(className)
+                        ? shortClass(className) + "." + method
+                        : method;
+                if (sb.length() > 0) {
+                    sb.append(" → ");
+                }
+                sb.append(clip(label, 48));
+            }
+            return sb.length() > 0 ? clip(sb.toString(), 200) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 全限定类名 → 短类名（末段；内部类保留 $ 段）。 */
+    private static String shortClass(String className) {
+        if (className == null) {
+            return null;
+        }
+        String trimmed = className.trim();
+        int dot = trimmed.lastIndexOf('.');
+        return dot >= 0 && dot < trimmed.length() - 1 ? trimmed.substring(dot + 1) : trimmed;
     }
 
     // ------------------------------------------------------------------
