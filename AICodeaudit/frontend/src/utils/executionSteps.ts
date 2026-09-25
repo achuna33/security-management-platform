@@ -92,6 +92,24 @@ export function buildPipeline(auditPhase?: string | null): ExecutionStep[] {
   return steps;
 }
 
+/** 后端审计 phase（HitDefectAuditOrchestrator reporter：workflow_sync/extracting/llm/supplement_round/sca_prompt/saving）→ 黑板相位 */
+export function normalizeAuditPhase(phase?: string | null): string | null {
+  switch (phase) {
+    case 'workflow_sync':
+      return 'workflow_sync';
+    case 'extracting':
+      return 'prepare';
+    case 'llm':
+    case 'supplement_round':
+    case 'sca_prompt':
+      return 'llm';
+    case 'saving':
+      return 'saving';
+    default:
+      return null;
+  }
+}
+
 /**
  * 扫描任务大写 stage（ScanStage：QUEUED/PREPARE/PARSE_CALLGRAPH/SAST_SCAN/
  * AI_AUDIT/…/COMPLETED）→ AI 审计黑板相位。扫描流水线未到 AI 审计时返回 null
