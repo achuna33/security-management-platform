@@ -9,6 +9,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -72,6 +73,44 @@ class CrossDefectContextPromptsTest {
         assertTrue(section.contains("【上一轮审计判定（参考——请独立重新判定，不要默认沿用）】"));
         assertTrue(section.contains("上轮结论：需要人工复核"));
         assertTrue(section.contains("上轮理由摘要：上轮认为净化不完整"));
+    }
+
+    @Test
+    void priorResultDigestTurnsAggregateJsonIntoNaturalLanguage() {
+        String aggregate = "{\"is_vulnerable\":\"不是漏洞！\",\"decision\":\"ALL_PATHS_NOT_VULNERABLE\","
+                + "\"status\":\"success\",\"pathCount\":1,\"aggregatedAt\":\"2026-09-25T17:56:50\","
+                + "\"pathResults\":[{\"pathIndex\":1,\"status\":\"success\",\"aiAuditConclusion\":\"不是漏洞！污点在入口净化\"}]}";
+        String digest = CrossDefectContextPrompts.buildPriorResultDigest(aggregate);
+        assertTrue(digest.contains("所有路径均判定非漏洞"));
+        assertTrue(digest.contains("共 1 条路径"));
+        assertTrue(digest.contains("路径1[success]→不是漏洞"));
+        assertFalse(digest.contains("{"));
+        assertFalse(digest.contains("aggregatedAt"));
+    }
+
+    @Test
+    void priorResultDigestFoldsManyPathsAndClips() {
+        StringBuilder paths = new StringBuilder();
+        for (int i = 1; i <= 5; i++) {
+            if (i > 1) {
+                paths.append(',');
+            }
+            paths.append("{\"pathIndex\":").append(i)
+                    .append(",\"status\":\"success\",\"aiAuditConclusion\":\"需要人工复核——证据不充分需要更多上下文\"}");
+        }
+        String aggregate = "{\"decision\":\"PATH_REVIEW_REQUIRED\",\"pathCount\":5,"
+                + "\"pathResults\":[" + paths + "]}";
+        String digest = CrossDefectContextPrompts.buildPriorResultDigest(aggregate);
+        assertTrue(digest.contains("需逐路径人工复核"));
+        assertTrue(digest.contains("等 5 条"));
+        assertTrue(digest.length() <= 240);
+    }
+
+    @Test
+    void priorResultDigestFallsBackOnNonJson() {
+        String digest = CrossDefectContextPrompts.buildPriorResultDigest("自由  文本   结论");
+        assertEquals("自由 文本 结论", digest);
+        assertNull(CrossDefectContextPrompts.buildPriorResultDigest(null));
     }
 
     @Test

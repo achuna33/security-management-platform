@@ -1721,13 +1721,10 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
-    /** 上轮审计原文的紧凑摘要（结论段优先，去空白截断）。 */
+    /** 上轮审计原文摘要（11 方案：聚合 JSON → 自然语言压缩）。 */
     private static String digestOf(String aiAuditResult) {
-        if (!StringUtils.hasText(aiAuditResult)) {
-            return null;
-        }
-        String compact = aiAuditResult.replaceAll("\\s+", " ").trim();
-        return compact.length() > 200 ? compact.substring(0, 200) : compact;
+        return com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
+                .buildPriorResultDigest(aiAuditResult);
     }
 
     private String appendChainContractSection(String prompt, Long defectId) {

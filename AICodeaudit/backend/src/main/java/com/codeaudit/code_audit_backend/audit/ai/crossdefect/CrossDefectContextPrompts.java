@@ -1,5 +1,9 @@
 package com.codeaudit.code_audit_backend.audit.ai.crossdefect;
 
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -72,6 +76,77 @@ public final class CrossDefectContextPrompts {
             sb.append("上轮理由摘要：").append(clip(priorResultDigest.trim(), 200)).append('\n');
         }
         return sb.toString();
+    }
+
+    /**
+     * 上轮审计聚合结果 → 自然语言摘要（11 方案：JSON→可读压缩）。
+     * 结构：判定码中文释义 + 路径数 + 各路径结论（≤3 条展开，超出折叠为「等 N 条」）。
+     * 解析失败回退空白压缩截断（旧行为），总体 ≤240 字。
+     */
+    public static String buildPriorResultDigest(String aiAuditResultJson) {
+        if (isBlank(aiAuditResultJson)) {
+            return null;
+        }
+        try {
+            JSONObject root = JSON.parseObject(aiAuditResultJson.trim());
+            StringBuilder sb = new StringBuilder();
+            String decision = root.getString("decision");
+            sb.append(decision != null ? decisionZh(decision) : "判定码未记录");
+            Integer pathCount = root.getInteger("pathCount");
+            JSONArray paths = root.getJSONArray("pathResults");
+            int total = pathCount != null ? pathCount.intValue()
+                    : (paths != null ? paths.size() : 0);
+            sb.append("；共 ").append(total).append(" 条路径");
+            if (paths != null && !paths.isEmpty()) {
+                sb.append("：");
+                int shown = 0;
+                for (int i = 0; i < paths.size() && shown < 3; i++) {
+                    JSONObject pr = paths.getJSONObject(i);
+                    if (pr == null) {
+                        continue;
+                    }
+                    if (shown > 0) {
+                        sb.append("；");
+                    }
+                    Integer idx = pr.getInteger("pathIndex");
+                    sb.append("路径").append(idx != null ? idx.intValue() : (i + 1));
+                    String status = pr.getString("status");
+                    if (status != null && !status.trim().isEmpty()) {
+                        sb.append('[').append(clip(status.trim(), 12)).append(']');
+                    }
+                    String conclusion = pr.getString("aiAuditConclusion");
+                    if (notBlank(conclusion)) {
+                        sb.append("→").append(clip(conclusion.trim(), 30));
+                    }
+                    shown++;
+                }
+                if (paths.size() > 3) {
+                    sb.append("；等 ").append(paths.size()).append(" 条");
+                }
+            }
+            return clip(sb.toString(), 240);
+        } catch (Exception e) {
+            String compact = aiAuditResultJson.replaceAll("\\s+", " ").trim();
+            return clip(compact, 200);
+        }
+    }
+
+    /** 聚合判定码 → 中文释义（VulnerabilityAuditPathService 聚合器词表）。 */
+    private static String decisionZh(String decision) {
+        String key = decision.trim().toUpperCase();
+        if ("ALL_PATHS_NOT_VULNERABLE".equals(key)) {
+            return "所有路径均判定非漏洞";
+        }
+        if ("PATH_REVIEW_REQUIRED".equals(key)) {
+            return "需逐路径人工复核";
+        }
+        if ("NEEDS_REVIEW".equals(key)) {
+            return "需人工复核";
+        }
+        if ("WAITING_FOR_PATHS".equals(key)) {
+            return "路径未全部完成";
+        }
+        return "判定码 " + decision;
     }
 
     private static boolean isBlank(String text) {
