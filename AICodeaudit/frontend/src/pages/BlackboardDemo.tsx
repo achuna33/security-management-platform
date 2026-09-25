@@ -137,10 +137,10 @@ export default function BlackboardDemo() {
   };
 
   return (
-    <div style={{ padding: 24, maxWidth: 760, margin: '0 auto' }}>
+    <div style={{ padding: 24, maxWidth: 1060, margin: '0 auto' }}>
       <Title level={4}>🧲 执行过程黑板（画布流程图）</Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        模拟 PI Agent 审计全流程——主干垂直推进，工具节点挂模型推理右侧，
+        模拟 PI Agent 审计全流程——主干蛇形推进一屏尽收，工具节点挂模型推理右侧，
         链契约漏链触发「修复 → 回炉重审」回环边；活跃节点脉冲 + 连线流动。
       </Text>
       <Space style={{ marginBottom: 12 }}>

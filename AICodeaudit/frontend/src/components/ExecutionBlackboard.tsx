@@ -1,7 +1,7 @@
 /**
- * 执行过程黑板——Agent 执行管线的画布式流程图（类 Dify/n8n 节点编排）。
- * 默认渲染点阵网格画布：卡片节点（状态色顶条 + 分类标签）+ 贝塞尔虚线连线，
- * 主干垂直推进、工具挂模型右侧、契约修复走回环边；活跃节点脉冲 + 出边流动虚线。
+ * 执行过程黑板——Agent 执行管线的画布式流程图（类 Dify/n8n 节点编排，蛇形布局）。
+ * 主干 3 列 S 型推进、工具挂附件列、契约修复走右侧回环；
+ * 画布按容器宽度自动缩放，一屏看全流程无需滚动。
  * horizontal=true 时退回紧凑横条（表格展开行等窄容器用）。
  */
 import React from 'react';
@@ -170,24 +170,11 @@ const ExecutionBlackboard: React.FC<ExecutionBlackboardProps> = ({
   }
 
   const { nodes, edges } = pipelineToFlow(steps);
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const activeKey = steps.find((s) => s.status === 'active')?.key ?? '';
-
-  // 活跃节点自动滚动到可视区（黑板"镜头跟随"效果）
-  React.useEffect(() => {
-    if (!activeKey || !containerRef.current) return;
-    const el = containerRef.current.querySelector(`[data-flow-active="true"]`);
-    if (el) {
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-  }, [activeKey]);
 
   return (
     <div>
       {statsBar}
-      <div ref={containerRef} style={{ maxHeight: 620, overflowY: 'auto', borderRadius: 10 }}>
-        <FlowCanvas nodes={nodes} edges={edges} />
-      </div>
+      <FlowCanvas nodes={nodes} edges={edges} />
     </div>
   );
 };
