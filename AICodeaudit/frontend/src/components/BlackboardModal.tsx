@@ -1,16 +1,16 @@
 /**
- * 自包含执行黑板 Drawer——按钮 + Drawer + 轮询 + 黑板渲染一体化。
- * 使用方式：在任意页面放 <BlackboardDrawer projectId={projectId} />。
- * 按钮自动出现在其所在位置，点击弹出项目级执行过程黑板。
+ * 自包含执行黑板弹窗——按钮 + 居中 Modal + 轮询 + 画布黑板一体化。
+ * 使用方式：在任意页面放 <BlackboardModal projectId={projectId} />。
+ * 按钮自动出现在其所在位置，点击弹出居中悬浮窗（不覆盖整个页面）。
  */
 import React, { useEffect, useState } from 'react';
-import { Button, Drawer, Tooltip } from 'antd';
+import { Button, Modal, Tooltip } from 'antd';
 import { FundViewOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import ExecutionBlackboard from './ExecutionBlackboard';
 import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
 
-export interface BlackboardDrawerProps {
+export interface BlackboardModalProps {
   projectId: string | null;
   /** 按钮尺寸 */
   size?: 'small' | 'middle' | 'large';
@@ -41,7 +41,7 @@ interface ExecApiResponse {
   };
 }
 
-const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
+const BlackboardModal: React.FC<BlackboardModalProps> = ({
   projectId,
   size = 'small',
   buttonText = '执行黑板',
@@ -88,7 +88,7 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
 
   return (
     <>
-      <Tooltip title="查看 Agent 执行过程的实时黑板（步骤/工具/时延/token）">
+      <Tooltip title="弹窗查看 Agent 执行过程的实时黑板（步骤/工具/时延/token）">
         <Button
           size={size}
           icon={<FundViewOutlined />}
@@ -100,20 +100,25 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
         </Button>
       </Tooltip>
 
-      <Drawer
+      <Modal
         title={
           <span>
             📋 项目执行黑板
             {stats && stats.totalDefects != null && stats.totalDefects > 0 && (
               <span style={{ marginLeft: 12, fontSize: 13, color: '#8c8c8c' }}>
                 {stats.completedDefects ?? 0}/{stats.totalDefects} 缺陷
+                {(stats.failedDefects ?? 0) > 0 && ` · 失败 ${stats.failedDefects}`}
+                {(stats.skippedDefects ?? 0) > 0 && ` · 跳过 ${stats.skippedDefects}`}
               </span>
             )}
           </span>
         }
         open={open}
-        onClose={() => setOpen(false)}
-        width={640}
+        onCancel={() => setOpen(false)}
+        footer={null}
+        width={1060}
+        centered
+        styles={{ body: { paddingTop: 12 } }}
       >
         {steps.length > 0 ? (
           <>
@@ -131,7 +136,7 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
                   : undefined
               }
             />
-            {stats && (stats.chainContractPassed ?? 0) > 0 && (
+            {stats && (stats.chainContractPassed ?? 0) + (stats.chainContractViolations ?? 0) > 0 && (
               <div
                 style={{
                   marginTop: 12,
@@ -165,9 +170,9 @@ const BlackboardDrawer: React.FC<BlackboardDrawerProps> = ({
               : '请先选择项目'}
           </div>
         )}
-      </Drawer>
+      </Modal>
     </>
   );
 };
 
-export default BlackboardDrawer;
+export default BlackboardModal;

@@ -1,4 +1,4 @@
-import BlackboardDrawer from '../components/BlackboardDrawer';
+import BlackboardModal from '../components/BlackboardModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
@@ -2013,7 +2013,7 @@ const AIAudit: React.FC = () => {
                       ? `分析漏洞 ${hitDefectsProgress.current}/${hitDefectsProgress.total}`
                       : '分析漏洞'}
                   </button>
-                  <BlackboardDrawer projectId={selectedProjectId || null} />
+                  <BlackboardModal projectId={selectedProjectId || null} />
                   {quickPrompts.map((prompt) => (
                     <button
                       key={`chip-${prompt}`}
