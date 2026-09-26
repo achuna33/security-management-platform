@@ -4,6 +4,7 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
   Descriptions,
   Divider,
   Form,
@@ -25,6 +26,11 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { get, post, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
+import {
+  toastSettingsError,
+  toastSettingsSuccess,
+  toastSettingsWarning,
+} from '../../utils/settingsUsage';
 
 const { Text, Paragraph } = Typography;
 
@@ -172,13 +178,17 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
       );
       applySettings(result);
       if (result.sidecarStatus?.state === 'UNAVAILABLE') {
-        message.warning('配置已安全保存，但 Sidecar 当前不可用，后台会自动重试同步');
+        toastSettingsWarning(
+          'security-agent-model',
+          'save',
+          '配置已安全保存，但 Sidecar 当前不可用，后台会自动重试同步',
+        );
       } else {
-        message.success('Security Agent 模型设置已保存并同步');
+        toastSettingsSuccess('security-agent-model', 'save', 'Security Agent 模型设置已保存并同步');
       }
     } catch (error) {
       if (error && typeof error === 'object' && 'errorFields' in error) return;
-      message.error(error instanceof Error ? error.message : '保存失败');
+      toastSettingsError('security-agent-model', 'save', error instanceof Error ? error.message : '保存失败');
     } finally {
       setSaving(false);
     }
@@ -193,13 +203,13 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
         payload,
       );
       if (result.success) {
-        message.success(result.message || '模型连接成功');
+        toastSettingsSuccess('security-agent-model', 'test', result.message || '模型连接成功');
       } else {
-        message.error(result.message || '模型连接失败');
+        toastSettingsError('security-agent-model', 'test', result.message || '模型连接失败');
       }
     } catch (error) {
       if (error && typeof error === 'object' && 'errorFields' in error) return;
-      message.error(error instanceof Error ? error.message : '模型连接测试失败');
+      toastSettingsError('security-agent-model', 'test', error instanceof Error ? error.message : '模型连接测试失败');
     } finally {
       setTesting(false);
     }
@@ -214,12 +224,12 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
       );
       setStatus(result);
       if (result.state === 'UNAVAILABLE') {
-        message.error(result.message || 'Sidecar 同步失败');
+        toastSettingsError('security-agent-model', 'sync', result.message || 'Sidecar 同步失败');
       } else {
-        message.success(result.message || 'Sidecar 配置已同步');
+        toastSettingsSuccess('security-agent-model', 'sync', result.message || 'Sidecar 配置已同步');
       }
     } catch (error) {
-      message.error(error instanceof Error ? error.message : 'Sidecar 同步失败');
+      toastSettingsError('security-agent-model', 'sync', error instanceof Error ? error.message : 'Sidecar 同步失败');
     } finally {
       setSyncing(false);
     }
@@ -313,51 +323,82 @@ const SecurityAgentModelSettingsPanel: React.FC = () => {
 
         <Row gutter={16}>
           <Col xs={24} sm={12} lg={6}>
-            <Form.Item name="modelEnabled" label="启用模型复核" valuePropName="checked">
+            <Form.Item
+              name="modelEnabled"
+              label="启用模型复核"
+              valuePropName="checked"
+              tooltip="开启后，静态分析命中的缺陷会再交给模型复核一遍，用于压低误报"
+            >
               <Switch checkedChildren="启用" unCheckedChildren="关闭" />
             </Form.Item>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Form.Item name="failOpen" label="失败时保留静态结果" valuePropName="checked">
+            <Form.Item
+              name="failOpen"
+              label="失败时保留静态结果"
+              valuePropName="checked"
+              tooltip="模型复核失败时的兜底：保留＝沿用静态分析结果继续出报告；阻断＝该缺陷标记复核失败"
+            >
               <Switch checkedChildren="保留" unCheckedChildren="阻断" />
             </Form.Item>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Form.Item name="includeEvidence" label="向模型提供脱敏证据" valuePropName="checked">
+            <Form.Item
+              name="includeEvidence"
+              label="向模型提供脱敏证据"
+              valuePropName="checked"
+              tooltip="向模型提供脱敏后的代码片段等证据，帮助模型判断，通常能提升复核准确性"
+            >
               <Switch checkedChildren="提供" unCheckedChildren="关闭" />
             </Form.Item>
           </Col>
         </Row>
 
-        <Row gutter={16}>
-          <Col xs={24} sm={8}>
-            <Form.Item
-              name="temperature"
-              label="Temperature"
-              rules={[{ required: true, message: '请输入 Temperature' }]}
-            >
-              <InputNumber min={0} max={2} step={0.05} style={{ width: '100%' }} />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={8}>
-            <Form.Item
-              name="maxCandidates"
-              label="单次最大候选数"
-              rules={[{ required: true, message: '请输入候选数' }]}
-            >
-              <InputNumber min={1} max={200} step={1} style={{ width: '100%' }} />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={8}>
-            <Form.Item
-              name="minConfidence"
-              label="模型复核最低置信度"
-              rules={[{ required: true, message: '请输入置信度阈值' }]}
-            >
-              <InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} />
-            </Form.Item>
-          </Col>
-        </Row>
+        <Collapse
+          ghost
+          size="small"
+          items={[
+            {
+              key: 'advanced',
+              label: '高级参数（Temperature / 候选数 / 置信度阈值）',
+              forceRender: true,
+              children: (
+                <Row gutter={16}>
+                  <Col xs={24} sm={8}>
+                    <Form.Item
+                      name="temperature"
+                      label="Temperature"
+                      tooltip="采样随机性：越低越确定。复核场景建议 0.1~0.3"
+                      rules={[{ required: true, message: '请输入 Temperature' }]}
+                    >
+                      <InputNumber min={0} max={2} step={0.05} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Form.Item
+                      name="maxCandidates"
+                      label="单次最大候选数"
+                      tooltip="单次复核任务最多送入模型的候选缺陷数量，防止长任务超时"
+                      rules={[{ required: true, message: '请输入候选数' }]}
+                    >
+                      <InputNumber min={1} max={200} step={1} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={8}>
+                    <Form.Item
+                      name="minConfidence"
+                      label="模型复核最低置信度"
+                      tooltip="模型给出的置信度低于该阈值时，不采纳模型复核结论"
+                      rules={[{ required: true, message: '请输入置信度阈值' }]}
+                    >
+                      <InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              ),
+            },
+          ]}
+        />
 
         <Space wrap>
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>

@@ -14,7 +14,6 @@ import {
   Table,
   Tag,
   Typography,
-  message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -26,6 +25,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { del, get, post, put } from '../../utils/api';
+import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Paragraph, Text } = Typography;
 
@@ -158,37 +158,42 @@ const AiProviderRegistryPanel: React.FC = () => {
   );
 
   const submitEntry = useCallback(async () => {
-    const values = await form.validateFields();
-    const payload: Record<string, unknown> = {
-      entryName: values.entryName,
-      protocol: values.protocol,
-      providerAlias: values.providerAlias || '',
-      endpoint: values.endpoint,
-    };
-    if (values.apiKey && values.apiKey.trim()) {
-      payload.apiKey = values.apiKey.trim();
+    try {
+      const values = await form.validateFields();
+      const payload: Record<string, unknown> = {
+        entryName: values.entryName,
+        protocol: values.protocol,
+        providerAlias: values.providerAlias || '',
+        endpoint: values.endpoint,
+      };
+      if (values.apiKey && values.apiKey.trim()) {
+        payload.apiKey = values.apiKey.trim();
+      }
+      if (editing) {
+        if (values.clearApiKey) payload.clearApiKey = true;
+        payload.enabled = editing.enabled;
+        await put<ProviderEntry>(`/api/system/ai-providers/${editing.id}`, payload);
+        toastSettingsSuccess('ai-providers', 'save', '条目已更新');
+      } else {
+        await post<ProviderEntry>('/api/system/ai-providers', payload);
+        toastSettingsSuccess('ai-providers', 'save', '条目已创建');
+      }
+      setModalOpen(false);
+      await load();
+    } catch (error) {
+      if (error && typeof error === 'object' && 'errorFields' in error) return;
+      toastSettingsError('ai-providers', 'save', error instanceof Error ? error.message : '保存失败');
     }
-    if (editing) {
-      if (values.clearApiKey) payload.clearApiKey = true;
-      payload.enabled = editing.enabled;
-      await put<ProviderEntry>(`/api/system/ai-providers/${editing.id}`, payload);
-      message.success('条目已更新');
-    } else {
-      await post<ProviderEntry>('/api/system/ai-providers', payload);
-      message.success('条目已创建');
-    }
-    setModalOpen(false);
-    await load();
   }, [editing, form, load]);
 
   const removeEntry = useCallback(
     async (entry: ProviderEntry) => {
       try {
         await del(`/api/system/ai-providers/${entry.id}`);
-        message.success('条目已删除');
+        toastSettingsSuccess('ai-providers', 'delete', '条目已删除');
         await load();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '删除失败');
+        toastSettingsError('ai-providers', 'delete', error instanceof Error ? error.message : '删除失败');
       }
     },
     [load],
@@ -203,13 +208,13 @@ const AiProviderRegistryPanel: React.FC = () => {
           {},
         );
         if (result?.success) {
-          message.success(`连接成功（${result.latencyMs ?? '-'}ms）`);
+          toastSettingsSuccess('ai-providers', 'test', `连接成功（${result.latencyMs ?? '-'}ms）`);
         } else {
-          message.error(result?.message || '连接失败');
+          toastSettingsError('ai-providers', 'test', result?.message || '连接失败');
         }
         await load();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '测试失败');
+        toastSettingsError('ai-providers', 'test', error instanceof Error ? error.message : '测试失败');
       } finally {
         setTesting(null);
       }
@@ -221,9 +226,10 @@ const AiProviderRegistryPanel: React.FC = () => {
     async (entry: ProviderEntry, enabled: boolean) => {
       try {
         await put<ProviderEntry>(`/api/system/ai-providers/${entry.id}`, { enabled });
+        toastSettingsSuccess('ai-providers', 'toggle', enabled ? '条目已启用' : '条目已停用');
         await load();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '操作失败');
+        toastSettingsError('ai-providers', 'toggle', error instanceof Error ? error.message : '操作失败');
       }
     },
     [load],
@@ -237,10 +243,10 @@ const AiProviderRegistryPanel: React.FC = () => {
           modelName,
           enabled: true,
         });
-        message.success('用途绑定已保存');
+        toastSettingsSuccess('ai-providers', 'save', '用途绑定已保存');
         await load();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '绑定失败');
+        toastSettingsError('ai-providers', 'save', error instanceof Error ? error.message : '绑定失败');
       }
     },
     [load],
@@ -250,10 +256,10 @@ const AiProviderRegistryPanel: React.FC = () => {
     async (purpose: string) => {
       try {
         await del(`/api/system/ai-providers/purpose-bindings/${purpose}`);
-        message.success('已解除绑定');
+        toastSettingsSuccess('ai-providers', 'clear-binding', '已解除绑定');
         await load();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '解除失败');
+        toastSettingsError('ai-providers', 'clear-binding', error instanceof Error ? error.message : '解除失败');
       }
     },
     [load],

@@ -32,6 +32,7 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 import { del, get, post, postForm, put } from '../../utils/api';
+import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Text, Paragraph } = Typography;
 
@@ -250,10 +251,14 @@ const AuditSkillSettings: React.FC = () => {
         projectId,
         enabled,
       });
-      message.success(enabled === null ? `已还原 ${skillId} 默认开关` : `已${enabled ? '启用' : '停用'} ${skillId}`);
+      toastSettingsSuccess(
+        'audit-skills',
+        'toggle',
+        enabled === null ? `已还原 ${skillId} 默认开关` : `已${enabled ? '启用' : '停用'} ${skillId}`,
+      );
       loadSkills();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '更新技能开关失败');
+      toastSettingsError('audit-skills', 'toggle', err instanceof Error ? err.message : '更新技能开关失败');
     }
   };
 
@@ -274,10 +279,10 @@ const AuditSkillSettings: React.FC = () => {
         skillIds: targets,
         enabled,
       });
-      message.success(`已批量${enabled ? '启用' : '停用'} ${targets.length} 个技能`);
+      toastSettingsSuccess('audit-skills', 'batch-toggle', `已批量${enabled ? '启用' : '停用'} ${targets.length} 个技能`);
       loadSkills();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '批量操作失败');
+      toastSettingsError('audit-skills', 'batch-toggle', err instanceof Error ? err.message : '批量操作失败');
     } finally {
       setBatching(false);
     }
@@ -314,13 +319,13 @@ const AuditSkillSettings: React.FC = () => {
         formData,
       );
       if (resp.success) {
-        message.success(resp.message ?? '技能包导入成功');
+        toastSettingsSuccess('audit-skills', 'import', resp.message ?? '技能包导入成功');
         loadSkills();
       } else {
-        message.error(resp.message ?? '技能包导入失败');
+        toastSettingsError('audit-skills', 'import', resp.message ?? '技能包导入失败');
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '技能包导入失败');
+      toastSettingsError('audit-skills', 'import', err instanceof Error ? err.message : '技能包导入失败');
     } finally {
       setImporting(false);
     }
@@ -329,10 +334,10 @@ const AuditSkillSettings: React.FC = () => {
   const uninstallSkill = async (skillId: string) => {
     try {
       await del(`/api/ai-audit/skills/${encodeURIComponent(skillId)}/import`);
-      message.success(`技能包已卸载: ${skillId}`);
+      toastSettingsSuccess('audit-skills', 'uninstall', `技能包已卸载: ${skillId}`);
       loadSkills();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '卸载失败');
+      toastSettingsError('audit-skills', 'uninstall', err instanceof Error ? err.message : '卸载失败');
     }
   };
 

@@ -6,8 +6,8 @@ import {
   Col,
   Descriptions,
   Form,
+  Input,
   InputNumber,
-  Radio,
   Row,
   Space,
   Tag,
@@ -17,6 +17,11 @@ import {
 import { CloudUploadOutlined, ReloadOutlined, SafetyOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { get, post, put } from '../../utils/api';
+import {
+  toastSettingsError,
+  toastSettingsSuccess,
+  toastSettingsWarning,
+} from '../../utils/settingsUsage';
 
 const { Text, Paragraph } = Typography;
 
@@ -156,15 +161,15 @@ const SkillEngineSettings: React.FC = () => {
         body,
       );
       if (resp.success) {
-        message.success('技能引擎配置已保存');
+        toastSettingsSuccess('skill-engine', 'save', '技能引擎配置已保存');
         form.setFieldValue('apiKey', undefined);
         loadConfig();
         loadResolved();
       } else {
-        message.error(resp.message ?? '保存失败');
+        toastSettingsError('skill-engine', 'save', resp.message ?? '保存失败');
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      toastSettingsError('skill-engine', 'save', err instanceof Error ? err.message : '保存失败');
     } finally {
       setSaving(false);
     }
@@ -190,20 +195,19 @@ const SkillEngineSettings: React.FC = () => {
         body,
       );
       if (resp.success) {
-        message.success(resp.message ?? '连通成功');
+        toastSettingsSuccess('skill-engine', 'test', resp.message ?? '连通成功');
       } else {
-        message.warning(resp.message ?? '连通失败');
+        toastSettingsWarning('skill-engine', 'test', resp.message ?? '连通失败');
       }
       loadConfig();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '测试失败');
+      toastSettingsError('skill-engine', 'test', err instanceof Error ? err.message : '测试失败');
     } finally {
       setTesting(false);
     }
   };
 
 
-  const skillMode = Form.useWatch('skillMode', form) ?? 'DIFY';
   const modelSource = Form.useWatch('skillModelSource', form) ?? 'SHARED';
 
   return (
@@ -253,46 +257,34 @@ const SkillEngineSettings: React.FC = () => {
       ) : null}
 
       <Form form={form} layout="vertical">
+        {/* skillMode 恒为 SKILL（Dify 已拆除），保留隐藏字段随保存透传，不再作为可切换项展示 */}
+        <Form.Item name="skillMode" hidden>
+          <Input />
+        </Form.Item>
         <Row gutter={16}>
           <Col span={24}>
-            <Form.Item
-              name="skillMode"
-              label="执行模式（skillMode）"
-              rules={[{ required: true }]}
-              extra="仅 SKILL 直连 Provider；补码与多轮循环由 NativeAgent 驱动"
-            >
-              <Radio.Group
-                options={[
-                  { value: 'SKILL', label: 'SKILL — 独立技能引擎（直连 Provider）' },
-                ]}
-              />
-            </Form.Item>
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="模型来源已收敛到「模型与密钥」"
+              description={
+                <span>
+                  Provider 条目、Endpoint、API Key 与模型在 设置→模型与密钥 → 用途分配（技能检测引擎模型）中绑定；
+                  本页保留采样参数（温度 / max_tokens）与灰度项目。原有 DEDICATED 独立配置已自动迁移为绑定条目。
+                </span>
+              }
+              action={
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => navigate('/settings?tab=ai-providers')}
+                >
+                  前往
+                </Button>
+              }
+            />
           </Col>
-          {skillMode === 'SKILL' ? (
-            <Col span={24}>
-              <Alert
-                type="info"
-                showIcon
-                style={{ marginBottom: 12 }}
-                message="模型来源已收敛到「模型与密钥」"
-                description={
-                  <span>
-                    Provider 条目、Endpoint、API Key 与模型在 设置→模型与密钥 → 用途分配（技能检测引擎模型）中绑定；
-                    本页保留采样参数（温度 / max_tokens）与灰度项目。原有 DEDICATED 独立配置已自动迁移为绑定条目。
-                  </span>
-                }
-                action={
-                  <Button
-                    type="link"
-                    size="small"
-                    onClick={() => navigate('/settings?tab=ai-providers')}
-                  >
-                    前往
-                  </Button>
-                }
-              />
-            </Col>
-          ) : null}
 
           <Col span={6}>
             <Form.Item

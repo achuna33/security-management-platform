@@ -25,6 +25,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { get, getToken, post, postForm, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
+import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -110,10 +111,10 @@ const AiMemDocumentSettings: React.FC = () => {
       );
       setDetail(resp.document);
       setDraft(resp.document?.content || draft);
-      message.success(resp.message || '已保存');
+      toastSettingsSuccess('ai-mem-docs', 'save', resp.message || '已保存');
       await loadList(selectedId);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '保存失败');
+      toastSettingsError('ai-mem-docs', 'save', err instanceof Error ? err.message : '保存失败');
     } finally {
       setSaving(false);
     }
@@ -129,10 +130,10 @@ const AiMemDocumentSettings: React.FC = () => {
       );
       setDetail(resp.document);
       setDraft(resp.document?.content || '');
-      message.success(resp.message || '已还原内置');
+      toastSettingsSuccess('ai-mem-docs', 'restore-default', resp.message || '已还原内置');
       await loadList(selectedId);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '还原失败');
+      toastSettingsError('ai-mem-docs', 'restore-default', err instanceof Error ? err.message : '还原失败');
     } finally {
       setSaving(false);
     }
@@ -169,14 +170,14 @@ const AiMemDocumentSettings: React.FC = () => {
         formData,
       );
       if (resp.success) {
-        message.success(resp.message || '导入成功');
+        toastSettingsSuccess('ai-mem-docs', 'import', resp.message || '导入成功');
         await loadList(selectedId);
         await loadDetail(selectedId);
       } else {
-        message.error(resp.message || '导入失败');
+        toastSettingsError('ai-mem-docs', 'import', resp.message || '导入失败');
       }
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '导入失败');
+      toastSettingsError('ai-mem-docs', 'import', err instanceof Error ? err.message : '导入失败');
     }
   };
 

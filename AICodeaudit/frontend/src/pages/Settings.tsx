@@ -52,12 +52,12 @@ import {
   HistoryOutlined,
   InfoCircleOutlined,
   KeyOutlined,
-  RobotOutlined,
   SafetyCertificateOutlined,
   ScanOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
+import { reportSettingsPanelView } from '../utils/settingsUsage';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 
@@ -111,7 +111,8 @@ interface DangerOperation {
   action: () => Promise<void>;
 }
 
-// 系统设置：设置项按职能分组挂在左侧导航，?tab=<key> 深链保持兼容
+// 系统设置：设置项按用户任务分组挂在左侧导航，?tab=<key> 深链保持兼容。
+// 「ai-model」已从导航移除（收敛为迁移说明页），tab key 保留以兼容老书签深链。
 const SETTINGS_TAB_KEYS = [
   'system-info',
   'appearance',
@@ -162,13 +163,22 @@ const SETTINGS_NAV_GROUPS: {
   {
     label: 'AI 审计',
     children: [
-      { key: 'ai-providers', label: '模型与密钥', icon: <KeyOutlined /> },
       { key: 'ai-config-overview', label: 'AI 配置总览', icon: <UnorderedListOutlined /> },
-      { key: 'ai-model', label: 'AI 模型配置', icon: <RobotOutlined /> },
+      { key: 'ai-providers', label: '模型与密钥', icon: <KeyOutlined /> },
       { key: 'security-agent-model', label: 'Security Agent 模型', icon: <AimOutlined /> },
+    ],
+  },
+  {
+    label: '审计能力',
+    children: [
       { key: 'audit-skills', label: '审计技能', icon: <ThunderboltOutlined /> },
       { key: 'skill-engine', label: '技能检测引擎', icon: <ThunderboltOutlined /> },
       { key: 'ai-mem-docs', label: 'AI 技能文档', icon: <FileTextOutlined /> },
+    ],
+  },
+  {
+    label: '运维与存储',
+    children: [
       { key: 'code-store', label: '补码内容库存储', icon: <DatabaseOutlined /> },
     ],
   },
@@ -338,6 +348,8 @@ const Settings: React.FC = () => {
       next.add(activeTab);
       return next;
     });
+    // 面板访问埋点（T0）：进入设置页与每次切换 tab 各报一次
+    reportSettingsPanelView(activeTab);
   }, [activeTab]);
 
   useEffect(() => {

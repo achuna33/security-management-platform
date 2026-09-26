@@ -13,6 +13,7 @@ import {
 import { CloudServerOutlined, DatabaseOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { get, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
+import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Paragraph, Text } = Typography;
 
@@ -90,9 +91,9 @@ const CodeStoreSettingsPanel: React.FC = () => {
           [SETTING_KEYS.accessKey]: values.accessKey.trim(),
           [SETTING_KEYS.secretKey]: values.secretKey.trim(),
         });
-        message.success('已保存:约 3 秒内自动生效,无需重启后端');
+        toastSettingsSuccess('code-store', 'save', '已保存');
       } catch (error) {
-        message.error('保存失败,请检查后端服务状态');
+        toastSettingsError('code-store', 'save', '保存失败,请检查后端服务状态');
       } finally {
         setSaving(false);
       }
