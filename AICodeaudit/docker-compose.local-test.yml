@@ -1,0 +1,9 @@
+# 本地测试编排：新代码镜像 + PI 运行时 + 链契约开启 + 主机端口（显式 -f 使用，不入默认栈）
+services:
+  backend:
+    image: aicodeaudit-backend:newcode
+    ports:
+      - "18082:8082"
+    environment:
+      AI_AUDIT_AGENT_RUNTIME: "PI"
+      AI_AUDIT_CHAIN_CONTRACT_ENABLED: "true"

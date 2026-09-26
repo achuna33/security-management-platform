@@ -226,9 +226,11 @@ public class AuditChainStoreService {
         if (!existing.isPresent()) {
             entity.setChainId(chain.getChainId());
             entity.setProjectId(projectId);
-            entity.setVulnerabilityId(vulnerabilityId);
-            entity.setFindingEvidenceId(findingEvidenceId);
         }
+        // 2026-09-26 修复：作用域字段始终回填——旧行可能挂在已删除漏洞/异证据上
+        // （重扫新建漏洞、evidence 行按 runId 幂等复用），命中旧链行时重指向当前作用域
+        entity.setVulnerabilityId(vulnerabilityId);
+        entity.setFindingEvidenceId(findingEvidenceId);
         entity.setSinkRef(sinkRef(chain));
         entity.setSinkFile(chain.getSink() == null ? null : chain.getSink().getFile());
         entity.setSinkMethod(chain.getSink() == null ? null : chain.getSink().getMethod());
@@ -271,7 +273,15 @@ public class AuditChainStoreService {
             }
         }
         if (vulnerabilityId != null) {
-            return chainRepository.findByVulnerabilityIdAndChainId(vulnerabilityId, chainId);
+            Optional<AuditChainEntity> byVuln =
+                    chainRepository.findByVulnerabilityIdAndChainId(vulnerabilityId, chainId);
+            if (byVuln.isPresent()) {
+                return byVuln;
+            }
+            // 2026-09-26 修复：不得按 chainId 全局兜底——链内容寻址（chainId 稳定）而漏洞
+            // 每次重扫新建，全局命中会把新漏洞的链写进已删除/异漏洞的旧行（vuln 永不回填），
+            // 新漏洞 thus 永远无链。作用域查不到即 miss → 为当前 (vuln, evidence) 新建行。
+            return Optional.empty();
         }
         List<AuditChainEntity> globals = chainRepository.findByChainIdOrderByIdAsc(chainId);
         return globals.isEmpty() ? Optional.<AuditChainEntity>empty() : Optional.of(globals.get(0));
