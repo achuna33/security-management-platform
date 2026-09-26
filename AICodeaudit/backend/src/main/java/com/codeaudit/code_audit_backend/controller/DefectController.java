@@ -88,6 +88,7 @@ public class DefectController {
             defect.put("pathSinkConfirmed", vulnerability.getPathSinkConfirmed());
             defect.put("pathChains", vulnerability.getPathChains());
             defect.put("engine", vulnerability.getEngine());
+            defect.put("discoverySource", vulnerability.getDiscoverySource() != null ? vulnerability.getDiscoverySource() : "SAST");
             defect.put("degradationReason", vulnerability.getDegradationReason());
             defect.put("entryReach", vulnerability.getEntryReach());
             return defect;

@@ -229,6 +229,8 @@ public class FindingEvidencePersistenceService {
         dto.setConfidenceScore(finding.getConfidenceScore());
         dto.setFindingFingerprint(defaultText(finding.getFindingKey(), UnifiedFindingFingerprint.compute(finding)));
         dto.setSlink(defaultText(finding.getRulePattern(), finding.getRuleCode()));
+        // 发现来源：Agent 巡检引擎（AI_MEM）产出标记 LLM，其余（SAST 规则引擎）标记 SAST
+        dto.setDiscoverySource("AI_MEM".equals(finding.getEngine()) ? "LLM" : "SAST");
         dto.setCallGraph(callGraphJson != null ? callGraphJson : toEvidenceJson(finding, null));
         return dto;
     }

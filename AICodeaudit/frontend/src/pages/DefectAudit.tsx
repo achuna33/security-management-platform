@@ -434,6 +434,7 @@ const DefectAudit: React.FC = () => {
           aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
           aiAuditModelRag: item.aiAuditModelRag,
           aiAuditModelRagProvider: item.aiAuditModelRagProvider,
+          discoverySource: item.discoverySource,
           findingId: item.findingId,
           aiSuggestedStatus: item.aiSuggestedStatus,
           diffStatus: item.diffStatus,
@@ -863,6 +864,24 @@ const DefectAudit: React.FC = () => {
           {vulnNo || (record.findingId ? `#${record.findingId}` : `#${record.id}`)}
         </Text>
       )
+    },
+    {
+      title: '来源',
+      dataIndex: 'discoverySource',
+      key: 'discoverySource',
+      width: 74,
+      render: (source: string | null | undefined) => {
+        const isLlm = (source ?? 'SAST').toUpperCase() === 'LLM';
+        return (
+          <Tag
+            color={isLlm ? 'purple' : 'blue'}
+            style={{ fontSize: 10, padding: '0 5px', margin: 0 }}
+            title={isLlm ? 'LLM Agent 巡检发现' : 'SAST 规则引擎发现'}
+          >
+            {isLlm ? 'LLM' : 'SAST'}
+          </Tag>
+        );
+      }
     },
     {
       title: '漏洞类型',
