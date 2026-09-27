@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Alert, Card, Typography, Table, Button, Modal, Form, Input, Select, message, Space, Dropdown, Empty, Segmented, Tooltip } from 'antd';
 import BatchReportModal from '../components/BatchReportModal';
-import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, BugOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, BugOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import type { TableColumnsType } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { get, post, put, del } from '../utils/api';
@@ -165,6 +165,7 @@ const Projects: React.FC = () => {
         <Space size={8}>
           <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(`/file-upload?projectId=${project.id}`)} disabled={deletingId === project.id}>上传扫描</Button>
           <Tooltip title="查看漏洞结果"><Button type="text" size="small" aria-label={`查看 ${project.name} 的漏洞结果`} icon={<BugOutlined />} onClick={() => navigate(`/projects/${project.id}/vulnerabilities`)} /></Tooltip>
+          <Tooltip title="全量审计（AI 审计开启时执行 LLM 全量判定）"><Button type="text" size="small" aria-label={`进入 ${project.name} 的全量审计`} icon={<ThunderboltOutlined />} onClick={() => navigate(`/batch-audit?projectId=${project.id}`)} disabled={deletingId === project.id} /></Tooltip>
           <BatchReportModal projectId={String(project.id)} />
           <Dropdown
             trigger={['click']}

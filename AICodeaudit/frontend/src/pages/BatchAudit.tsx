@@ -16,6 +16,9 @@ import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import BatchReportModal from '../components/BatchReportModal';
+import ExecutionBlackboard from '../components/ExecutionBlackboard';
+import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 
 const { Text } = Typography;
 
@@ -65,11 +68,18 @@ const BatchAudit: React.FC = () => {
   const ps = usePageStyles();
   const tokens = useThemeTokens();
   const [tab, setTab] = useState('launch');
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
 
   const [systems, setSystems] = useState<SystemOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [systemId, setSystemId] = useState<number | null>(null);
   const [projectId, setProjectId] = useState<number | null>(null);
+  // URL 带参进入（「开始审计」/「全量审计」入口）：自动定位项目，跳过手选
+  const urlProjectId = searchParams.get('projectId');
+  const urlSystemName = searchParams.get('systemName');
+  const urlProjectName = searchParams.get('projectName');
+  const fromUrlRef = useRef<number | null>(null);
 
   const [overview, setOverview] = useState<{ total: number; audited: number; pending: number; high: number; medium: number; low: number } | null>(null);
   const [configLite, setConfigLite] = useState<ProjectConfigLite | null>(null);
@@ -85,16 +95,32 @@ const BatchAudit: React.FC = () => {
   const [batchesLoading, setBatchesLoading] = useState(false);
   const [reportProjectId, setReportProjectId] = useState<string | null>(null);
 
+  // URL 带参自动定位（入口跳转）：projectId 生效一次；菜单无参进入走手选
+  useEffect(() => {
+    const parsed = urlProjectId != null ? Number(urlProjectId) : NaN;
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    if (fromUrlRef.current === parsed) return;
+    fromUrlRef.current = parsed;
+    setProjectId(parsed);
+  }, [urlProjectId]);
+
   // 系统/项目选择器数据
   useEffect(() => {
     get<SystemOption[]>('/api/systems').then((data) => setSystems(Array.isArray(data) ? data : [])).catch(() => {});
   }, []);
   useEffect(() => {
-    if (systemId == null) { setProjects([]); setProjectId(null); return; }
+    // URL 带参模式下 projectId 归 URL 定位 effect 管，这里不清空（避免竞态覆盖）
+    if (systemId == null) {
+      setProjects([]);
+      if (urlProjectId == null) {
+        setProjectId(null);
+      }
+      return;
+    }
     get<ProjectOption[]>(`/api/projects/system/${systemId}`)
       .then((data) => setProjects(Array.isArray(data) ? data : []))
       .catch(() => setProjects([]));
-  }, [systemId]);
+  }, [systemId, urlProjectId]);
 
   // 预检概览：漏洞总数/已审/严重度分布 + AI 审计开关状态
   const loadOverview = useCallback(() => {
@@ -118,6 +144,47 @@ const BatchAudit: React.FC = () => {
       .catch(() => setConfigLite(null));
   }, [projectId]);
   useEffect(() => { loadOverview(); }, [loadOverview]);
+
+  // 执行黑板内联数据（批次 running 时轮询，终态停止）——LLM 审计过程透明可追
+  const [execSteps, setExecSteps] = useState<ExecutionStep[]>([]);
+  const [execStats, setExecStats] = useState<{ llmCalls?: number; toolCalls?: number; durationMs?: number } | null>(null);
+  const runningNow = jobStatus != null && !isTerminalJobStatus(jobStatus.status);
+  useEffect(() => {
+    if (!runningNow || projectId == null) {
+      setExecSteps([]);
+      setExecStats(null);
+      return;
+    }
+    let cancelled = false;
+    const fetchExec = () => {
+      get<{
+        steps?: Array<{ key: string; status: string; durationMs?: number; detail?: string }>;
+        stats?: { llmCalls?: number; toolCalls?: number; durationMs?: number };
+      }>(`/api/ai-audit/projects/${projectId}/execution`)
+        .then((data) => {
+          if (cancelled || !data?.steps) return;
+          setExecSteps(data.steps.map((s) => ({
+            key: s.key,
+            label: s.key.startsWith('tool:')
+              ? s.key.replace('tool:', '')
+              : PHASE_META[s.key]?.label ?? s.key,
+            status: s.status as ExecutionStep['status'],
+            durationMs: s.durationMs,
+            detail: s.detail,
+            icon: s.key.startsWith('tool:') ? '🔧' : PHASE_META[s.key]?.icon ?? '⚙️',
+            description: PHASE_META[s.key]?.description,
+          })));
+          setExecStats(data.stats ?? null);
+        })
+        .catch(() => {});
+    };
+    fetchExec();
+    const timer = window.setInterval(fetchExec, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [runningNow, projectId]);
 
   const loadBatches = useCallback(() => {
     if (projectId == null) { setBatches([]); return; }
@@ -274,8 +341,8 @@ const BatchAudit: React.FC = () => {
     <div className="workbench-page">
       <WorkbenchPageHeader
         eyebrow="BATCH AUDIT"
-        title="全量审计"
-        description="对项目全部符合准入的漏洞批量执行 LLM 判定——与单条审计（缺陷行「审计」抽屉）互补，结果沉淀为批次报告。"
+        title={urlProjectName ? `全量审计 · ${urlProjectName}${urlSystemName ? `（${urlSystemName}）` : ''}` : '全量审计'}
+        description="项目配置开启 AI 审计（LLM 能力）后，「开始审计」进入本页执行全量 LLM 判定；未开启时走纯 SAST 流程。与单条审计（缺陷行「审计」抽屉）互补，结果沉淀为批次报告。"
         actions={<Button icon={<ReloadOutlined />} onClick={() => { loadOverview(); loadBatches(); }}>刷新</Button>}
       />
 
@@ -291,30 +358,44 @@ const BatchAudit: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                   <div style={sectionCard}>
                     <Text strong style={{ display: 'block', marginBottom: 12 }}>范围</Text>
-                    <Space size={12} wrap>
-                      <Select
-                        style={{ width: 220 }}
-                        placeholder="选择系统"
-                        value={systemId ?? undefined}
-                        onChange={(v) => { setSystemId(v); setProjectId(null); }}
-                        options={systems.map((s) => ({ value: s.id, label: s.systemName || `系统 ${s.id}` }))}
-                        showSearch
-                        optionFilterProp="label"
-                      />
-                      <Select
-                        style={{ width: 260 }}
-                        placeholder="选择项目"
-                        value={projectId ?? undefined}
-                        onChange={setProjectId}
-                        disabled={systemId == null}
-                        options={projects.map((p) => ({ value: p.id, label: p.name || `项目 ${p.id}` }))}
-                        showSearch
-                        optionFilterProp="label"
-                      />
-                      {configLite?.engine && (
-                        <Tag color="blue" style={{ margin: 0 }}>引擎随语言自动匹配</Tag>
-                      )}
-                    </Space>
+                    {urlProjectId != null ? (
+                      <Space size={12} wrap>
+                        <Tag color="blue" style={{ margin: 0 }}>
+                          {urlProjectName || `项目 ${urlProjectId}`}
+                        </Tag>
+                        {urlSystemName && <Text type="secondary">{urlSystemName}</Text>}
+                        <Tag style={{ margin: 0 }}>#{urlProjectId}</Tag>
+                        {configLite?.engine && (
+                          <Tag color="blue" style={{ margin: 0 }}>引擎随语言自动匹配</Tag>
+                        )}
+                        <Button size="small" type="link" onClick={() => navigate('/projects')}>切换项目</Button>
+                      </Space>
+                    ) : (
+                      <Space size={12} wrap>
+                        <Select
+                          style={{ width: 220 }}
+                          placeholder="选择系统"
+                          value={systemId ?? undefined}
+                          onChange={(v) => { setSystemId(v); setProjectId(null); }}
+                          options={systems.map((s) => ({ value: s.id, label: s.systemName || `系统 ${s.id}` }))}
+                          showSearch
+                          optionFilterProp="label"
+                        />
+                        <Select
+                          style={{ width: 260 }}
+                          placeholder="选择项目"
+                          value={projectId ?? undefined}
+                          onChange={setProjectId}
+                          disabled={systemId == null}
+                          options={projects.map((p) => ({ value: p.id, label: p.name || `项目 ${p.id}` }))}
+                          showSearch
+                          optionFilterProp="label"
+                        />
+                        {configLite?.engine && (
+                          <Tag color="blue" style={{ margin: 0 }}>引擎随语言自动匹配</Tag>
+                        )}
+                      </Space>
+                    )}
                   </div>
 
                   {aiAuditDisabled && (
@@ -402,10 +483,21 @@ const BatchAudit: React.FC = () => {
                       {jobStatus.errorMessage && (
                         <Alert type="error" showIcon title={jobStatus.errorMessage} style={{ marginTop: 8 }} />
                       )}
+                      {runningNow && execSteps.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <Text type="secondary" style={{ display: 'block', marginBottom: 8, fontSize: 12 }}>
+                            Agent 实时执行黑板（LLM 调用 / 工具 / 链契约步骤）
+                          </Text>
+                          <ExecutionBlackboard
+                            steps={execSteps}
+                            stats={execStats ?? undefined}
+                          />
+                        </div>
+                      )}
                       {isTerminalJobStatus(jobStatus.status) && jobStatus.status === 'success' && (
-                        <Space style={{ marginTop: 8 }}>
-                          <BatchReportModal projectId={String(projectId ?? '')} />
-                          <Button icon={<ReloadOutlined />} onClick={loadOverview}>刷新概览</Button>
+                        <Space style={{ marginTop: 12 }}>
+                          <BatchReportModal projectId={String(projectId ?? '')} size="middle" />
+                          <Button icon={<ReloadOutlined />} onClick={() => { loadOverview(); loadBatches(); }}>刷新概览</Button>
                         </Space>
                       )}
                     </div>

@@ -141,10 +141,13 @@ const SystemProjects: React.FC = () => {
 
   const handleStartAudit = async (project: Project) => {
     try {
-      const configData = await get<{ fileUuid?: string | null; detectionMethod?: string }>(`/api/project-configs/project/${project.id}`);
+      const configData = await get<{ fileUuid?: string | null; detectionMethod?: string; aiAuditEnabled?: boolean }>(`/api/project-configs/project/${project.id}`);
       if (configData?.fileUuid) {
+        // TODO-083 重设计：AI 审计（LLM 能力）开启时，「开始审计」进入全量审计执行页；
+        // 关闭时维持纯 SAST 流程（缺陷审计页）。
+        const target = configData.aiAuditEnabled !== false ? '/batch-audit' : '/defect-audit';
         navigate(
-          `/defect-audit?projectId=${project.id}&fileUuid=${configData.fileUuid}` +
+          `${target}?projectId=${project.id}&fileUuid=${configData.fileUuid}` +
             `&systemName=${encodeURIComponent(system?.systemName || '')}` +
             `&projectName=${encodeURIComponent(project.name || '')}` +
             `&systemId=${systemId || ''}`
