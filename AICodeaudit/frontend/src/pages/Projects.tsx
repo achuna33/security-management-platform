@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Alert, Card, Typography, Table, Button, Modal, Form, Input, Select, message, Space, Dropdown, Empty, Segmented, Tooltip } from 'antd';
+import BatchReportModal from '../components/BatchReportModal';
 import { PlusOutlined, EditOutlined, DeleteOutlined, AppstoreOutlined, UploadOutlined, BugOutlined, SearchOutlined, ReloadOutlined, MoreOutlined, CodeOutlined, ArrowRightOutlined, SafetyCertificateOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import type { TableColumnsType } from 'antd';
 import { useNavigate } from 'react-router-dom';
@@ -159,11 +160,12 @@ const Projects: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 250,
+      width: 330,
       render: (_, project: Project) => (
         <Space size={8}>
           <Button size="small" icon={<UploadOutlined />} onClick={() => navigate(`/file-upload?projectId=${project.id}`)} disabled={deletingId === project.id}>上传扫描</Button>
           <Tooltip title="查看漏洞结果"><Button type="text" size="small" aria-label={`查看 ${project.name} 的漏洞结果`} icon={<BugOutlined />} onClick={() => navigate(`/projects/${project.id}/vulnerabilities`)} /></Tooltip>
+          <BatchReportModal projectId={String(project.id)} />
           <Dropdown
             trigger={['click']}
             disabled={deletingId === project.id}
