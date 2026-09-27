@@ -227,6 +227,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证（2026-09-27 Docker 实测）：tsc + JDK 8 双模块编译通过；薄镜像重建后 MySQL `ai_audit_enabled` 列以 DEFAULT 1 加列、存量 5 行（项目 51-60）全部回填开启；API 关→SSE 批量审计被拒（文案精确）→ai_audit_logs 留痕 BATCH_START/failed/ai_audit_disabled→恢复开启；浏览器实测配置页：引擎 Tag 随语言联动（JAVA源码→默认引擎 / Go→Go AST 引擎）、开关关闭态滑块 aria-disabled、AI_MEM 警示逻辑；未点保存（库配置未动）。
 - 残留：SystemManagement 批量扫描模板的引擎选择（含 AI 技能引擎）为管理面本期有意保留；defect-audit 页 URL `engine=` 参数仅作兼容未清理。
 - 追加（2026-09-27 第二批）：配置页 Security Agent 区块整体下线（10 控件 + reviewer 状态/模型设置两处拉取 + 派生提示链全删，formData 六字段保留回传防存量值被覆盖抹掉）；自动派发挂靠——`SecurityAgentRunService.enqueueAfterAuditTask` 增加 `aiAuditEnabled=false` 跳过（AI 增强行为统一受总开关约束，手动 Controller 入口不受限）；`project_configs.security_agent_*` 列保留按存量默认。模块/模式/阈值的管理面入口本期不建（如需再开独立项）。
+- 追加（2026-09-27 第三批）：配置页「可信度 ≥ X 进入 AI 审计」滑块下线——入场券阈值属引擎内部策略（污点贯通/入口基准），不作为用户决策暴露；后端 selectCandidates 逻辑不动（默认 0.5，列保留，formData 回传防抹值）；管理面 SystemManagement 批量模板的同款输入保留。AI 审计块收敛为：开关 + 两行说明（新增「入场券由引擎按内置策略决定」提示）。至此配置页用户面只剩：接入方式 / 语言（引擎派生只读）/ 安全级别 / 扫描模式 / AI 审计开关 / 依赖与源码 / 解压黑名单 / 发送邮件。
 
 ## 已完成
 

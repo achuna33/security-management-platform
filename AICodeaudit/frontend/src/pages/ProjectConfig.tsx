@@ -1006,32 +1006,11 @@ const ProjectConfig: React.FC = () => {
                     ? 'SAST 扫描产出的漏洞候选由 LLM 逐缺陷复核（判定/证据/修复建议），审计结论回写漏洞台账。'
                     : '关闭后 SAST 扫描结论直接进入漏洞台账，不调用 LLM 判定；单条与批量审计入口将一并拒绝。'}
                 </Text>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                    opacity: formData.aiAuditEnabled ? 1 : 0.45,
-                  }}
-                >
-                  <Text strong>
-                    可信度 ≥ {formData.aiAuditConfidenceThreshold.toFixed(2)} 的漏洞进入 AI 审计
-                  </Text>
-                  <Slider
-                    min={0.5}
-                    max={1}
-                    step={0.05}
-                    disabled={!formData.aiAuditEnabled}
-                    value={formData.aiAuditConfidenceThreshold}
-                    onChange={(value) => setFormData((prev) => ({
-                      ...prev,
-                      aiAuditConfidenceThreshold: value,
-                    }))}
-                  />
+                {formData.aiAuditEnabled && (
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；手动勾选与 SCA 组件漏洞不受此阈值限制。
+                    入场券由引擎按内置策略决定（污点贯通确认、Web 入口基准可信度等）；手动勾选的漏洞不受限制，可随时进入审计。
                   </Text>
-                </div>
+                )}
               </div>
             </div>
 
