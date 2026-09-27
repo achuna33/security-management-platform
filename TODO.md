@@ -208,6 +208,25 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 依赖：TODO-077（PI 运行时）、11 号方案已合入；diff 来源需明确（git 提交对比或重新上传制品对比）。
 - 附带小项（可并入或拆分）：批次报告补「环境卡」（本次审计的模型/引擎/图版本/prompt 上下文模式汇总，对应流程图"测试环境搭建（含工具与环境参数）"步骤的可复现性要求）。
 
+### TODO-080 [x] Security Agent 复核收编进程内（Reviewer Sidecar 退役，PI agent 唯一 AI 执行体）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（提交待打；注意远端已有同名分支承载 TODO-068 历史，推送前需对齐）
+- 背景与决策：平台有两个调 LLM 的执行体（技能引擎 + reviewer Sidecar:18082），双轨维护成本高且 Sidecar 的 Spring AI Alibaba 约束带来 DashScope-only 限制。决策：PI agent 作为唯一 AI agent，复核迁移进程内，Sidecar 整体退役；verifier（:18084，不调 LLM）不动。
+- 方案与落点：`docs/security-agent-integration.md` V2.3 变更记录（新增 InProcessSecurityAgentReviewer、删 Http 复核器/配置推送/60s 对账、六参数进程内消费、AiPurpose.SECURITY_AGENT 放开三协议、模块与 compose/properties/env/install 清理、ai_audit_logs 新增 SECURITY_AGENT_REVIEW 事件）。
+- 追加（2026-09-27）：「Security Agent 模型」设置页整页退役——复核策略收敛为「模型与密钥」页内 SecurityAgentPolicyCard（后端 API 不变），旧深链 ?tab=security-agent-model 经别名跳转 ai-providers；导航 AI 审计组仅剩 配置总览＋模型与密钥。
+- 验收：STATIC_AI 全程无 :18082 调用且 LLM 走进程内三协议客户端（AI 日志可见）；SECURITY_AGENT 用途可绑任意协议；REJECTED 不进台账语义不变；Sidecar 未部署时无 UNAVAILABLE 误报。
+- 验证记录（2026-09-26）：InProcessSecurityAgentReviewerTest 9/9 + SecurityAgentModelSettingsServiceTest 3/3 全绿；backend JDK 8 `mvn compile` 通过；前端 `tsc --noEmit` + `vite build` 通过；两份 compose `config` 校验通过。
+
+### TODO-081 [x] 配置页引擎收口：一语言一引擎 + AI 审计总开关
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`；提交：a1bcaf0（2026-09-27）
+- 背景与决策：项目配置页的「引擎选择」是多引擎时代残留（用户截图评审结论）——引擎事实上由语言决定，选错只会制造混乱；LLM 是判定层而非引擎。收口为：用户面一语言一引擎（分析引擎随语言自动派生只读展示），LLM 降为增强能力（项目级 AI 审计总开关）；AI_MEM 巡检入口保留在系统管理批量模板（管理面）。
+- 完成内容：
+  - 后端：`ProjectConfig`/`ProjectConfigDTO` 新增 `aiAuditEnabled`（TINYINT(1) NOT NULL DEFAULT 1——ddl-auto 加列时存量行回填开启，避免无默认 NOT NULL 列被隐式填 0 静默关闭存量项目）；`HitDefectAuditOrchestrator.auditBatch` 顶部闸门（单条/批量/job 入口全汇聚于此，一处拦截），关闭时 SSE error + `ai_audit_disabled` 留痕 ai_audit_logs。
+  - 前端：引擎选择 Segmented → 只读 Tag 派生展示（`getDefaultEngineForLanguage` 与后端 `AnalysisEngineLanguageSupport.defaultEngineForLanguage` 同口径）；存量 AI_MEM 巡检配置加载时警示「保存后将切换为语言派生引擎，原巡检发现转入疑似已修复」；「AI 审计可信度准入」升级为「AI 审计」总开关块（关闭时滑块置灰 + 文案切换「仅 SAST 静态审计」）；保存 payload engine=语言派生值。
+- 验证（2026-09-27 Docker 实测）：tsc + JDK 8 双模块编译通过；薄镜像重建后 MySQL `ai_audit_enabled` 列以 DEFAULT 1 加列、存量 5 行（项目 51-60）全部回填开启；API 关→SSE 批量审计被拒（文案精确）→ai_audit_logs 留痕 BATCH_START/failed/ai_audit_disabled→恢复开启；浏览器实测配置页：引擎 Tag 随语言联动（JAVA源码→默认引擎 / Go→Go AST 引擎）、开关关闭态滑块 aria-disabled、AI_MEM 警示逻辑；未点保存（库配置未动）。
+- 残留：SystemManagement 批量扫描模板的引擎选择（含 AI 技能引擎）为管理面本期有意保留；defect-audit 页 URL `engine=` 参数仅作兼容未清理。
+
 ## 已完成
 
 ### TODO-068 [x] 合并 AI_MEM 审计链路与执行记录（协作者 audit-ux 分支）
