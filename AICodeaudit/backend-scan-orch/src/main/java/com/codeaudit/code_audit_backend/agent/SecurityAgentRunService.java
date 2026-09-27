@@ -76,7 +76,10 @@ public class SecurityAgentRunService {
         }
         Long projectId = task.getProject().getId();
         ProjectConfig config = projectConfigRepository.findByProjectId(projectId);
+        // 配置页已下线 Security Agent 独立开关：自动派发挂靠「AI 审计」总开关
+        // （AI 增强行为统一受其约束）；手动 Controller 入口不受此限。
         if (config == null
+                || Boolean.FALSE.equals(config.getAiAuditEnabled())
                 || !Boolean.TRUE.equals(config.getSecurityAgentEnabled())
                 || !Boolean.TRUE.equals(config.getSecurityAgentAutoRun())) {
             return Optional.empty();

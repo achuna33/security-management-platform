@@ -25,7 +25,6 @@ import {
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { get, post } from '../utils/api';
 import { sha256HexFromFile } from '../utils/fileContentHash';
-import { getStoredUser, hasPermission } from '../utils/authz';
 import {
   ENGINE_AI_MEM,
   ENGINE_INTERNAL,
@@ -104,24 +103,6 @@ interface CredentialOption {
   kind: string;
 }
 
-interface SecurityAgentReviewerStatus {
-  state: 'UP' | 'DEGRADED' | 'UNAVAILABLE' | 'DISABLED';
-  runMode: string;
-  configured: boolean;
-  reachable: boolean;
-  summary?: string;
-  capabilityGaps?: string[];
-  checkedAt?: string;
-}
-
-interface SecurityAgentModelSettings {
-  provider?: string;
-  endpoint?: string;
-  apiKeyConfigured?: boolean;
-  modelName?: string;
-  modelEnabled?: boolean;
-}
-
 const buildFallbackProject = (id: number, name: string, version: string, language = ''): Project => ({
   id,
   name,
@@ -184,9 +165,6 @@ const ProjectConfig: React.FC = () => {
   const [branchOptions, setBranchOptions] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState<boolean>(false);
   const [branchError, setBranchError] = useState<string | null>(null);
-  const [reviewerStatus, setReviewerStatus] = useState<SecurityAgentReviewerStatus | null>(null);
-  const [securityAgentModelSettings, setSecurityAgentModelSettings] =
-    useState<SecurityAgentModelSettings | null>(null);
   const branchSourceRef = useRef<{ url: string; credentialId: number | null } | null>(null);
 
   // 上传文件状态
@@ -563,58 +541,6 @@ const ProjectConfig: React.FC = () => {
   }, [loading, systemRepositoryUrl]);
 
   useEffect(() => {
-    const role = (getStoredUser().role || '').toLowerCase();
-    const canViewReviewerStatus = hasPermission('security-agent:view')
-      || role === 'super_admin'
-      || role === 'admin';
-    if (isNewProject || !canViewReviewerStatus) {
-      setReviewerStatus(null);
-      return;
-    }
-    let active = true;
-    get<SecurityAgentReviewerStatus>('/api/security-agent/reviewer/status')
-      .then((status) => {
-        if (active) setReviewerStatus(status);
-      })
-      .catch(() => {
-        if (active) {
-          setReviewerStatus({
-            state: 'UNAVAILABLE',
-            runMode: 'STATIC_AI',
-            configured: false,
-            reachable: false,
-            summary: 'Reviewer 状态检查失败',
-          });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [isNewProject]);
-
-  useEffect(() => {
-    const role = (getStoredUser().role || '').toLowerCase();
-    const canManageModel = hasPermission('system:security-agent-model:manage')
-      || role === 'super_admin'
-      || role === 'admin';
-    if (!canManageModel) {
-      setSecurityAgentModelSettings(null);
-      return;
-    }
-    let active = true;
-    get<SecurityAgentModelSettings>('/api/system/security-agent-model/settings')
-      .then((settings) => {
-        if (active) setSecurityAgentModelSettings(settings);
-      })
-      .catch(() => {
-        if (active) setSecurityAgentModelSettings(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  useEffect(() => {
     const fetchCredentials = async () => {
       try {
         const data = await get('/api/credentials') as CredentialOption[];
@@ -837,27 +763,6 @@ const ProjectConfig: React.FC = () => {
         ? '输入关键字可模糊匹配分支，支持手动输入'
         : '点击下拉自动获取远程分支列表')
       : '请先输入Git仓库地址');
-  const securityAgentAiModeSelected =
-    formData.securityAgentEnabled && formData.securityAgentRunMode === 'STATIC_AI';
-  const securityAgentModelKnownReady = Boolean(
-    securityAgentModelSettings?.modelEnabled
-      && securityAgentModelSettings?.apiKeyConfigured
-      && securityAgentModelSettings?.modelName?.trim()
-  );
-  const reviewerReady = reviewerStatus?.state === 'UP' && reviewerStatus.configured && reviewerStatus.reachable;
-  const shouldShowSecurityAgentModelHint =
-    securityAgentAiModeSelected && (!securityAgentModelKnownReady || !reviewerReady);
-  const securityAgentModelHintDescription = !securityAgentModelSettings
-    ? '未能读取 Security Agent 模型配置，请确认当前账号具备系统模型配置权限，或联系管理员完成配置。'
-    : !securityAgentModelSettings.modelEnabled
-      ? 'Security Agent 模型未启用，静态 + AI 模式会降级为静态分析并记录能力缺口。'
-      : !securityAgentModelSettings.apiKeyConfigured
-        ? 'Security Agent 模型 API Key 尚未配置，静态 + AI 模式无法调用模型复核。'
-        : !securityAgentModelSettings.modelName?.trim()
-          ? 'Security Agent 模型名称尚未配置，静态 + AI 模式无法确定要调用的模型。'
-          : reviewerStatus && !reviewerReady
-            ? (reviewerStatus.summary || reviewerStatus.capabilityGaps?.[0] || 'Security Agent 复核服务当前不可用。')
-            : 'Security Agent 智能复核尚未就绪，请检查模型绑定与复核配置。';
 
   return (
     <div className="workbench-page project-config-workbench">
@@ -1127,162 +1032,6 @@ const ProjectConfig: React.FC = () => {
                     取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；手动勾选与 SCA 组件漏洞不受此阈值限制。
                   </Text>
                 </div>
-              </div>
-            </div>
-
-            <Divider style={{ margin: '16px 0' }} />
-
-            <div style={formRowStyle}>
-              <Text style={labelStyle}>Security Agent</Text>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {reviewerStatus && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Tag
-                      color={
-                        reviewerStatus.state === 'UP'
-                          ? 'success'
-                          : reviewerStatus.state === 'DEGRADED'
-                            ? 'warning'
-                            : 'error'
-                      }
-                      style={{ margin: 0 }}
-                    >
-                      {reviewerStatus.state === 'UP'
-                        ? 'AI Reviewer 可用'
-                        : reviewerStatus.state === 'DEGRADED'
-                          ? 'AI Reviewer 降级'
-                          : reviewerStatus.state === 'DISABLED'
-                            ? 'AI Reviewer 未启用'
-                            : 'AI Reviewer 不可用'}
-                    </Tag>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {reviewerStatus.capabilityGaps?.[0] || reviewerStatus.summary}
-                    </Text>
-                  </div>
-                )}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <Switch
-                    checked={formData.securityAgentEnabled}
-                    checkedChildren="开启"
-                    unCheckedChildren="关闭"
-                    onChange={(checked) => setFormData((prev) => ({
-                      ...prev,
-                      securityAgentEnabled: checked,
-                    }))}
-                  />
-                  <Text strong>
-                    {formData.securityAgentEnabled ? '已启用' : '未启用'}
-                  </Text>
-                </div>
-
-                <Checkbox.Group
-                  value={formData.securityAgentModules}
-                  disabled={!formData.securityAgentEnabled}
-                  options={[
-                    { label: '越权审计', value: 'AUTHZ' },
-                    { label: '配置风险', value: 'CONFIG' },
-                    { label: '加密与脱敏', value: 'CRYPTO_PRIVACY' },
-                  ]}
-                  onChange={(values) => setFormData((prev) => ({
-                    ...prev,
-                    securityAgentModules: values.length > 0
-                      ? values.map(String)
-                      : ['CONFIG'],
-                  }))}
-                />
-
-                <Segmented
-                  value={formData.securityAgentRunMode}
-                  disabled={!formData.securityAgentEnabled}
-                  options={[
-                    { label: '静态分析', value: 'STATIC_ONLY' },
-                    { label: '静态 + AI', value: 'STATIC_AI' },
-                    { label: '动态验证', value: 'VERIFY' },
-                  ]}
-                  onChange={(value) => setFormData((prev) => ({
-                    ...prev,
-                    securityAgentRunMode:
-                      value as 'STATIC_ONLY' | 'STATIC_AI' | 'VERIFY',
-                  }))}
-                />
-
-                {formData.securityAgentEnabled && (
-                  <Alert
-                    type={shouldShowSecurityAgentModelHint ? 'warning' : 'info'}
-                    showIcon
-                    message={
-                      formData.securityAgentRunMode === 'STATIC_AI'
-                        ? (shouldShowSecurityAgentModelHint
-                          ? '静态 + AI 需要先配置 Security Agent 模型'
-                          : 'Security Agent 模型已就绪')
-                        : formData.securityAgentRunMode === 'VERIFY'
-                          ? '动态验证优先使用验证器，AI 复核仍取决于模型配置'
-                          : '静态分析无需模型配置'
-                    }
-                    description={
-                      formData.securityAgentRunMode === 'STATIC_AI'
-                        ? (shouldShowSecurityAgentModelHint
-                          ? securityAgentModelHintDescription
-                          : `当前将使用 ${securityAgentModelSettings?.modelName || '已配置模型'} 进行候选复核。`)
-                        : formData.securityAgentRunMode === 'VERIFY'
-                          ? '未配置模型不会阻塞静态验证；需要 AI 复核时请先完成 Security Agent 模型配置。'
-                          : '该模式只运行确定性规则，适合模型未配置或需要稳定离线运行的场景。'
-                    }
-                    action={
-                      shouldShowSecurityAgentModelHint ? (
-                        <Button
-                          size="small"
-                          type="link"
-                          onClick={() => navigate('/settings?tab=ai-providers')}
-                        >
-                          去配置
-                        </Button>
-                      ) : undefined
-                    }
-                    style={{ borderRadius: tokens.radius.sm }}
-                  />
-                )}
-
-                <div>
-                  <Text type="secondary">
-                    入台账可信度：{formData.securityAgentConfidenceThreshold.toFixed(2)}
-                  </Text>
-                  <Slider
-                    min={0.5}
-                    max={1}
-                    step={0.05}
-                    disabled={!formData.securityAgentEnabled}
-                    value={formData.securityAgentConfidenceThreshold}
-                    onChange={(value) => setFormData((prev) => ({
-                      ...prev,
-                      securityAgentConfidenceThreshold: value,
-                    }))}
-                  />
-                </div>
-
-                <Checkbox
-                  checked={formData.securityAgentAutoRun}
-                  disabled={!formData.securityAgentEnabled}
-                  onChange={(event) => setFormData((prev) => ({
-                    ...prev,
-                    securityAgentAutoRun: event.target.checked,
-                  }))}
-                >
-                  基础扫描完成后自动运行
-                </Checkbox>
-                <Checkbox
-                  checked={formData.securityAgentSyncToVulnOps}
-                  disabled={!formData.securityAgentEnabled}
-                  onChange={(event) => setFormData((prev) => ({
-                    ...prev,
-                    securityAgentSyncToVulnOps: event.target.checked,
-                  }))}
-                >
-                  沿用现有流程同步到漏洞运营
-                </Checkbox>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  当前已接入越权审计、配置风险、加密与脱敏的静态分析，配置风险包含 Swagger/OpenAPI/Knife4j 暴露检测。静态 + AI 依赖 Security Agent 模型配置；动态验证模式会在结果中标记验证能力缺口。
-                </Text>
               </div>
             </div>
 
