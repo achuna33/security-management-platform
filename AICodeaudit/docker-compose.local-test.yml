@@ -1,4 +1,7 @@
-# 本地测试编排：新代码镜像 + PI 运行时 + 链契约开启 + 主机端口（显式 -f 使用，不入默认栈）
+# 本地测试覆盖层：新代码镜像 + PI 运行时 + 链契约开启 + 主机端口。
+# ⚠️ 必须叠加在默认 compose 之上使用（单独 -f 会丢挂载/env，uploads 卷不挂载导致
+#    制品"消失"、扫描报「上传制品不存在或已被删除」）：
+#   docker compose -f docker-compose.yml -f docker-compose.local-test.yml up -d --no-deps backend
 services:
   backend:
     image: aicodeaudit-backend:newcode
