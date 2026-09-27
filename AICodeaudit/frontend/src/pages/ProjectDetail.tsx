@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Card, Typography, Button, Modal, Form, Input, Select, message, Space, Table, Tag } from 'antd';
-import { PlusOutlined, LeftOutlined, DeleteOutlined } from '@ant-design/icons';
+import { PlusOutlined, LeftOutlined, DeleteOutlined, FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
 import { get, post, del } from '../utils/api';
+import BatchReportModal, { downloadMarkdown } from '../components/BatchReportModal';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -31,6 +32,19 @@ interface AuditTask {
   projectId: number;
 }
 
+// 批次审计报告摘要（withDebrief=false 快速取事实段，复盘段在弹窗内生成）
+interface ReportSummary {
+  header?: {
+    verdictLine?: string | null;
+    confirmed?: number;
+    falsePositive?: number;
+    needsReview?: number;
+    batch?: { model?: string | null; completedAt?: string | null } | null;
+  } | null;
+  defects?: Array<{ defectId?: number }> | null;
+  markdown?: string | null;
+}
+
 // 项目详情页面组件
 const ProjectDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -40,6 +54,10 @@ const ProjectDetail: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isModalVisible, setIsModalVisible] = useState<boolean>(false);
   const [form] = Form.useForm();
+  // 批次审计报告摘要卡（详情页显著入口）
+  const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null);
+  const [reportLoaded, setReportLoaded] = useState<boolean>(false);
+  const [reportOpen, setReportOpen] = useState<boolean>(false);
 
   // 获取项目详情
   const fetchProjectDetail = async () => {
@@ -77,6 +95,25 @@ const ProjectDetail: React.FC = () => {
   useEffect(() => {
     fetchProjectDetail();
     fetchAuditTasks();
+  }, [id]);
+
+  // 摘要用 withDebrief=false（事实段模板秒出；复盘段点开弹窗时再生成）
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    get<ReportSummary>(`/api/ai-audit/projects/${id}/report?withDebrief=false`)
+      .then((data) => {
+        if (active) setReportSummary(data ?? null);
+      })
+      .catch(() => {
+        if (active) setReportSummary(null);
+      })
+      .finally(() => {
+        if (active) setReportLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   // 返回项目列表
@@ -215,6 +252,9 @@ const ProjectDetail: React.FC = () => {
     }
   ];
 
+  // 摘要卡的「已审计」判定：有已审缺陷才亮卡
+  const hasReport = (reportSummary?.defects?.length ?? 0) > 0;
+
   return (
     <div style={{ padding: '20px' }}>
       {/* 页面标题和返回按钮 */}
@@ -265,6 +305,58 @@ const ProjectDetail: React.FC = () => {
             </Space>
           </Card>
 
+          {/* 批次审计报告卡——点开项目即可见结论（TODO-081 系列入口前移） */}
+          <Card
+            style={{
+              borderRadius: '8px',
+              marginBottom: '24px',
+              borderColor: hasReport ? '#1677ff' : undefined,
+              background: hasReport ? '#f0f7ff' : undefined,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                <FileTextOutlined style={{ fontSize: 22, color: hasReport ? '#1677ff' : '#bfbfbf' }} />
+                <div style={{ minWidth: 0 }}>
+                  <Text strong style={{ fontSize: 14 }}>最新批次审计报告</Text>
+                  {hasReport ? (
+                    <div style={{ marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Tag color="red" style={{ margin: 0 }}>确认 {reportSummary?.header?.confirmed ?? 0}</Tag>
+                      <Tag color="green" style={{ margin: 0 }}>误报 {reportSummary?.header?.falsePositive ?? 0}</Tag>
+                      <Tag color="orange" style={{ margin: 0 }}>待人工复核 {reportSummary?.header?.needsReview ?? 0}</Tag>
+                      {reportSummary?.header?.batch?.model && (
+                        <Text type="secondary" style={{ fontSize: 12 }}>{reportSummary.header.batch.model}</Text>
+                      )}
+                      {reportSummary?.header?.batch?.completedAt && (
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {String(reportSummary.header.batch.completedAt).replace('T', ' ').slice(0, 16)} 完成
+                        </Text>
+                      )}
+                    </div>
+                  ) : (
+                    <Text type="secondary" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+                      {reportLoaded ? '尚无 AI 审计报告——完成漏洞审计后自动生成' : '正在检查审计报告…'}
+                    </Text>
+                  )}
+                </div>
+              </div>
+              {hasReport && (
+                <Space>
+                  <Button type="primary" icon={<FileTextOutlined />} onClick={() => setReportOpen(true)}>
+                    查看完整报告
+                  </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    disabled={!reportSummary?.markdown}
+                    onClick={() => reportSummary?.markdown && downloadMarkdown(reportSummary.markdown, id ?? '')}
+                  >
+                    下载 Markdown
+                  </Button>
+                </Space>
+              )}
+            </div>
+          </Card>
+
           {/* 审计任务列表卡片 */}
           <Card 
             hoverable 
@@ -292,6 +384,9 @@ const ProjectDetail: React.FC = () => {
           </Card>
         </>
       )}
+
+      {/* 批次审计报告弹窗（受控：由摘要卡「查看完整报告」触发） */}
+      <BatchReportModal projectId={id ?? null} hideTrigger open={reportOpen} onClose={() => setReportOpen(false)} />
 
       {/* 创建审计任务模态框 */}
       <Modal

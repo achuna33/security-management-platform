@@ -62,13 +62,26 @@ function downloadMarkdown(markdown: string, projectId: string) {
   URL.revokeObjectURL(url);
 }
 
+export { downloadMarkdown };
+
 export interface BatchReportModalProps {
   projectId: string | null;
   size?: 'small' | 'middle' | 'large';
+  /** 受控模式：隐藏内置按钮，由外部通过 open 控制弹窗 */
+  hideTrigger?: boolean;
+  open?: boolean;
+  onClose?: () => void;
 }
 
-const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = 'small' }) => {
-  const [open, setOpen] = useState(false);
+const BatchReportModal: React.FC<BatchReportModalProps> = ({
+  projectId,
+  size = 'small',
+  hideTrigger = false,
+  open,
+  onClose,
+}) => {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const actualOpen = open ?? internalOpen;
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<ReportModel | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +89,6 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
 
   const fetchReport = (includeDebrief: boolean) => {
     if (!projectId) return;
-    setOpen(true);
     setLoading(true);
     setError(null);
     setReport(null);
@@ -92,6 +104,14 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
       .catch((e) => setError(String(e?.message ?? e)))
       .finally(() => setLoading(false));
   };
+
+  // 受控模式：外部 open 置 true 时拉取报告
+  React.useEffect(() => {
+    if (open === true) {
+      fetchReport(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, projectId]);
 
   const defects = report?.defects ?? [];
   // 13-污点链画布：展开行懒加载该缺陷的链处置
@@ -149,11 +169,13 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
 
   return (
     <>
-      <Tooltip title="本次扫描的批次审计报告（风险明细 / 系统性发现 / 覆盖与质量）">
-        <Button size={size} icon={<FileTextOutlined />} onClick={() => fetchReport(true)}>
-          批次报告
-        </Button>
-      </Tooltip>
+      {!hideTrigger && (
+        <Tooltip title="本次扫描的批次审计报告（风险明细 / 系统性发现 / 覆盖与质量）">
+          <Button size={size} icon={<FileTextOutlined />} onClick={() => { setInternalOpen(true); fetchReport(true); }}>
+            批次报告
+          </Button>
+        </Tooltip>
+      )}
 
       <Modal
         title={
@@ -166,8 +188,8 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({ projectId, size = '
             )}
           </span>
         }
-        open={open}
-        onCancel={() => setOpen(false)}
+        open={actualOpen}
+        onCancel={() => (onClose ? onClose() : setInternalOpen(false))}
         width={1020}
         centered
         footer={

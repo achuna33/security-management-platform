@@ -55,6 +55,7 @@ import {
   type DefectFilterState,
 } from '../utils/defectFilters';
 import { get } from '../utils/api';
+import BatchReportModal from '../components/BatchReportModal';
 import { extractAiAuditConclusion, hasAiAuditContent } from '../utils/aiAuditContent';
 import { buildDefectAuditUserQuestion } from '../utils/defectPanelHistory';
 import {
@@ -1097,17 +1098,21 @@ const DefectAudit: React.FC = () => {
               </Space>
             </div>
           </div>
-          {hasVulnOpsMenu && (
-            <Button
-              type="primary"
-              icon={<FileProtectOutlined />}
-              disabled={!canOpenVulnOps}
-              title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
-              onClick={handleOpenVulnOps}
-            >
-              进入漏洞运营
-            </Button>
-          )}
+          <Space size={8}>
+            {/* 审计完成后当场回看总结 MD（TODO-081 系列入口前移） */}
+            <BatchReportModal projectId={searchParams.get('projectId')} />
+            {hasVulnOpsMenu && (
+              <Button
+                type="primary"
+                icon={<FileProtectOutlined />}
+                disabled={!canOpenVulnOps}
+                title={canOpenVulnOps ? undefined : VULN_OPS_INTEGRATION_REQUIRED_TIP}
+                onClick={handleOpenVulnOps}
+              >
+                进入漏洞运营
+              </Button>
+            )}
+          </Space>
         </div>
       </div>
 
