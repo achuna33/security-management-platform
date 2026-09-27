@@ -35,11 +35,10 @@ import {
   LANGUAGE_PHP,
   LANGUAGE_JAVASCRIPT,
   LANGUAGE_CSHARP,
-  getEnginesByLanguage,
-  normalizeEngineForLanguage,
+  analysisEngineLabel,
+  getDefaultEngineForLanguage,
   normalizeEngineLabel,
 } from '../utils/analysisEngine';
-import AiMemScanStrategyPanel from '../components/AiMemScanStrategyPanel';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
@@ -78,6 +77,8 @@ interface ProjectConfigResponse {
   scanComponentVulnerabilities?: boolean;
   /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
   aiAuditConfidenceThreshold?: number;
+  /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（缺省视为开启） */
+  aiAuditEnabled?: boolean;
   securityAgentEnabled?: boolean;
   securityAgentAutoRun?: boolean;
   securityAgentModules?: string;
@@ -169,6 +170,7 @@ const ProjectConfig: React.FC = () => {
     forceGitRefresh: false,
     scanComponentVulnerabilities: false,
     aiAuditConfidenceThreshold: 0.5,
+    aiAuditEnabled: true,
     securityAgentEnabled: false,
     securityAgentAutoRun: true,
     securityAgentModules: ['CONFIG'] as string[],
@@ -195,18 +197,10 @@ const ProjectConfig: React.FC = () => {
   } | null>(null);
 
   const [languageError, setLanguageError] = useState<boolean>(false);
-  const availableEngineOptions = getEnginesByLanguage(formData.language);
-  const isAiMemEngine = normalizeEngineLabel(formData.engine) === ENGINE_AI_MEM;
-
-  useEffect(() => {
-    const normalizedEngine = normalizeEngineForLanguage(formData.engine, formData.language);
-    if (normalizedEngine !== formData.engine) {
-      setFormData((prev) => ({
-        ...prev,
-        engine: normalizedEngine,
-      }));
-    }
-  }, [formData.language, formData.engine]);
+  // 一语言一引擎：分析引擎随编程语言自动派生，不再提供引擎选择
+  const derivedEngine = getDefaultEngineForLanguage(formData.language);
+  // 存量 AI 技能引擎（巡检模式）项目：保存后将切换为语言派生引擎，需要给出警示
+  const [legacyAiMem, setLegacyAiMem] = useState<boolean>(false);
 
   // 编程语言选项
   const languages = [
@@ -307,6 +301,7 @@ const ProjectConfig: React.FC = () => {
       if (isNewProject) {
         // 新增项目时，使用URL参数初始化表单
         setProject(buildFallbackProject(0, initialSystemName, initialVersion));
+        setLegacyAiMem(false);
 
         setFormData({
           systemName: initialSystemName,
@@ -326,6 +321,7 @@ const ProjectConfig: React.FC = () => {
           forceGitRefresh: false,
           scanComponentVulnerabilities: false,
           aiAuditConfidenceThreshold: 0.5,
+          aiAuditEnabled: true,
           securityAgentEnabled: false,
           securityAgentAutoRun: true,
           securityAgentModules: ['CONFIG'],
@@ -344,17 +340,14 @@ const ProjectConfig: React.FC = () => {
           // 从后端API获取项目配置信息
           const configData = await get<ProjectConfigResponse | null>(`/api/project-configs/project/${projectId}`);
           if (configData) {
-            // 使用配置数据初始化表单
+            // 使用配置数据初始化表单：引擎由语言派生（一语言一引擎），存量巡检配置给出切换警示
             const initialLanguage = configData.language || '';
-            const initialEngine = normalizeEngineForLanguage(
-              normalizeEngineLabel(configData.engine),
-              initialLanguage
-            );
+            setLegacyAiMem(normalizeEngineLabel(configData.engine) === ENGINE_AI_MEM);
             setFormData({
               systemName: configData.projectName || projectData.name,
               version: configData.version || 'v1.0',
               language: initialLanguage,
-              engine: initialEngine,
+              engine: getDefaultEngineForLanguage(initialLanguage),
               detectionMethod: configData.detectionMethod || '本地上传',
               securityLevel: configData.securityLevel || 1,
               sendEmail: configData.sendEmail || '否',
@@ -371,6 +364,7 @@ const ProjectConfig: React.FC = () => {
               aiAuditConfidenceThreshold: typeof configData.aiAuditConfidenceThreshold === 'number'
                 ? configData.aiAuditConfidenceThreshold
                 : 0.5,
+              aiAuditEnabled: configData.aiAuditEnabled !== false,
               securityAgentEnabled: Boolean(configData.securityAgentEnabled),
               securityAgentAutoRun: configData.securityAgentAutoRun !== false,
               securityAgentModules: (configData.securityAgentModules || 'CONFIG')
@@ -415,6 +409,7 @@ const ProjectConfig: React.FC = () => {
             }
           } else {
             // 如果没有配置信息，使用默认值
+            setLegacyAiMem(false);
             setFormData({
               systemName: projectData.name,
               version: projectData.version || 'v1.0',
@@ -433,6 +428,7 @@ const ProjectConfig: React.FC = () => {
               forceGitRefresh: false,
               scanComponentVulnerabilities: false,
               aiAuditConfidenceThreshold: 0.5,
+          aiAuditEnabled: true,
               securityAgentEnabled: false,
               securityAgentAutoRun: true,
               securityAgentModules: ['CONFIG'],
@@ -444,6 +440,7 @@ const ProjectConfig: React.FC = () => {
           }
         } else {
           // 如果项目信息为空，使用默认值
+          setLegacyAiMem(false);
           setProject(buildFallbackProject(Number.isFinite(numericProjectId) ? numericProjectId : 0, `项目${projectId}`, 'v1.0'));
 
           // 使用默认值初始化表单
@@ -465,6 +462,7 @@ const ProjectConfig: React.FC = () => {
             forceGitRefresh: false,
             scanComponentVulnerabilities: false,
             aiAuditConfidenceThreshold: 0.5,
+          aiAuditEnabled: true,
             securityAgentEnabled: false,
             securityAgentAutoRun: true,
             securityAgentModules: ['CONFIG'],
@@ -479,6 +477,7 @@ const ProjectConfig: React.FC = () => {
       setError(err instanceof Error ? err.message : '获取项目信息失败');
 
       // 出错时使用默认值
+      setLegacyAiMem(false);
       setProject(
         buildFallbackProject(
           Number.isFinite(numericProjectId) ? numericProjectId : 0,
@@ -646,18 +645,12 @@ const ProjectConfig: React.FC = () => {
   };
 
   const handleSegmentedChange = (
-    field: 'language' | 'detectionMethod' | 'engine'
+    field: 'detectionMethod'
   ) => (newValue: string) => {
     if (newValue === null || newValue === undefined) return;
-    if (field === 'language') {
-      setLanguageError(false);
-    }
     setFormData(prev => ({
       ...prev,
       [field]: newValue,
-      ...(field === 'language'
-        ? { engine: normalizeEngineForLanguage(prev.engine, newValue) }
-        : {}),
     }));
   };
 
@@ -750,7 +743,8 @@ const ProjectConfig: React.FC = () => {
       0
     );
     try {
-      const normalizedEngine = normalizeEngineForLanguage(formData.engine, formData.language);
+      // 一语言一引擎：保存值由语言派生（后端 resolveEngineForLanguage 同口径兜底）
+      const normalizedEngine = getDefaultEngineForLanguage(formData.language);
       let currentProjectId: number;
 
       // 检查是否是新增项目
@@ -799,6 +793,7 @@ const ProjectConfig: React.FC = () => {
         forceGitRefresh: formData.forceGitRefresh,
         scanComponentVulnerabilities: formData.scanComponentVulnerabilities,
         aiAuditConfidenceThreshold: formData.aiAuditConfidenceThreshold,
+        aiAuditEnabled: formData.aiAuditEnabled,
         securityAgentEnabled: formData.securityAgentEnabled,
         securityAgentAutoRun: formData.securityAgentAutoRun,
         securityAgentModules: formData.securityAgentModules.join(','),
@@ -861,15 +856,15 @@ const ProjectConfig: React.FC = () => {
         : !securityAgentModelSettings.modelName?.trim()
           ? 'Security Agent 模型名称尚未配置，静态 + AI 模式无法确定要调用的模型。'
           : reviewerStatus && !reviewerReady
-            ? (reviewerStatus.summary || reviewerStatus.capabilityGaps?.[0] || 'Security Agent Reviewer Sidecar 当前不可用。')
-            : 'Security Agent 智能复核尚未就绪，请检查模型配置与 Sidecar 状态。';
+            ? (reviewerStatus.summary || reviewerStatus.capabilityGaps?.[0] || 'Security Agent 复核服务当前不可用。')
+            : 'Security Agent 智能复核尚未就绪，请检查模型绑定与复核配置。';
 
   return (
     <div className="workbench-page project-config-workbench">
       <WorkbenchPageHeader
         eyebrow="PROJECT CONFIGURATION"
         title={project ? `${project.name} · 扫描配置` : '项目配置'}
-        description="配置代码接入方式、扫描引擎和审计策略。"
+        description="配置代码接入方式、分析引擎（随语言自动匹配）与 AI 审计策略。"
         actions={<Button type="text" icon={<ArrowLeftOutlined />} onClick={handleBack}>返回项目列表</Button>}
       />
 
@@ -970,14 +965,31 @@ const ProjectConfig: React.FC = () => {
                 />
               </div>
 
-              {/* 引擎选择 */}
+              {/* 分析引擎：一语言一引擎，随编程语言自动匹配（LLM 为增强能力，见扫描策略区 AI 审计开关） */}
               <div style={formRowStyle}>
-                <RequiredLabel required>引擎选择</RequiredLabel>
-                <Segmented
-                  value={formData.engine}
-                  onChange={handleSegmentedChange('engine')}
-                  options={availableEngineOptions.map((engine) => ({ label: engine.label, value: engine.value }))}
-                />
+                <Text style={labelStyle}>分析引擎</Text>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    {formData.language ? (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        {analysisEngineLabel(derivedEngine)}
+                      </Tag>
+                    ) : (
+                      <Text type="secondary">选择编程语言后自动匹配</Text>
+                    )}
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      随编程语言自动匹配，无需手动选择
+                    </Text>
+                  </div>
+                  {legacyAiMem && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="存量配置为 AI 技能引擎（巡检模式）"
+                      description={`保存后将切换为「${analysisEngineLabel(derivedEngine)}」，原巡检发现会转入疑似已修复；巡检记录仍可在 AI 记录页回溯。`}
+                    />
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -985,12 +997,6 @@ const ProjectConfig: React.FC = () => {
           <div style={sectionCardStyle}>
             <SectionTitle>扫描策略</SectionTitle>
             <Divider style={{ margin: '0 0 8px' }} />
-            {isAiMemEngine ? (
-              <>
-                <AiMemScanStrategyPanel />
-                <Divider style={{ margin: '16px 0' }} />
-              </>
-            ) : null}
             {/* 检测安全级别 */}
             <div
               style={{
@@ -1046,11 +1052,6 @@ const ProjectConfig: React.FC = () => {
                     自定义
                   </Text>
                 </div>
-                {isAiMemEngine ? (
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    安全级别只作用于默认污点引擎；当前已选 AI 技能引擎，此项不会改变 Pi Agent 的 skill/工具策略。
-                  </Text>
-                ) : null}
               </div>
             </div>
 
@@ -1071,9 +1072,7 @@ const ProjectConfig: React.FC = () => {
                   ]}
                 />
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  {isAiMemEngine
-                    ? 'AI 技能引擎仍走全量/增量制品规划，但始终跳过调用图；首次扫描自动全量。'
-                    : '项目级设置优先于系统全局默认；首次扫描将自动使用全量，完成后按此默认执行。'}
+                  项目级设置优先于系统全局默认；首次扫描将自动使用全量，完成后按此默认执行。
                 </Text>
               </div>
             </div>
@@ -1081,26 +1080,53 @@ const ProjectConfig: React.FC = () => {
             <Divider style={{ margin: '16px 0' }} />
 
             <div style={formRowStyle}>
-              <Text style={labelStyle}>AI 审计可信度准入</Text>
+              <Text style={labelStyle}>AI 审计</Text>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <Text strong>
-                  可信度 ≥ {formData.aiAuditConfidenceThreshold.toFixed(2)} 的漏洞进入 AI 审计
-                </Text>
-                <Slider
-                  min={0.5}
-                  max={1}
-                  step={0.05}
-                  value={formData.aiAuditConfidenceThreshold}
-                  onChange={(value) => setFormData((prev) => ({
-                    ...prev,
-                    aiAuditConfidenceThreshold: value,
-                  }))}
-                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <Switch
+                    checked={formData.aiAuditEnabled}
+                    checkedChildren="开启"
+                    unCheckedChildren="关闭"
+                    onChange={(checked) => setFormData((prev) => ({
+                      ...prev,
+                      aiAuditEnabled: checked,
+                    }))}
+                  />
+                  <Text strong>
+                    {formData.aiAuditEnabled ? 'LLM 增强判定' : '仅 SAST 静态审计'}
+                  </Text>
+                </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  {isAiMemEngine
-                    ? '可信度阈值只影响默认引擎扫描之后的 Agent 漏洞审计，不会改变 AI 技能引擎本身的 Pi Agent 策略。'
-                    : '取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；手动勾选与 SCA 组件漏洞不受此阈值限制。'}
+                  {formData.aiAuditEnabled
+                    ? 'SAST 扫描产出的漏洞候选由 LLM 逐缺陷复核（判定/证据/修复建议），审计结论回写漏洞台账。'
+                    : '关闭后 SAST 扫描结论直接进入漏洞台账，不调用 LLM 判定；单条与批量审计入口将一并拒绝。'}
                 </Text>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    opacity: formData.aiAuditEnabled ? 1 : 0.45,
+                  }}
+                >
+                  <Text strong>
+                    可信度 ≥ {formData.aiAuditConfidenceThreshold.toFixed(2)} 的漏洞进入 AI 审计
+                  </Text>
+                  <Slider
+                    min={0.5}
+                    max={1}
+                    step={0.05}
+                    disabled={!formData.aiAuditEnabled}
+                    value={formData.aiAuditConfidenceThreshold}
+                    onChange={(value) => setFormData((prev) => ({
+                      ...prev,
+                      aiAuditConfidenceThreshold: value,
+                    }))}
+                  />
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    取代原「AI全量漏洞审计」开关（Hit_faile_to_ai）。默认 0.5 = 确认为 Web 入口的基准可信度；污点贯通确认的漏洞为 100%。无污点可信度数据的历史漏洞按 0.5 参与判定；手动勾选与 SCA 组件漏洞不受此阈值限制。
+                  </Text>
+                </div>
               </div>
             </div>
 
@@ -1207,7 +1233,7 @@ const ProjectConfig: React.FC = () => {
                         <Button
                           size="small"
                           type="link"
-                          onClick={() => navigate('/settings?tab=security-agent-model')}
+                          onClick={() => navigate('/settings?tab=ai-providers')}
                         >
                           去配置
                         </Button>

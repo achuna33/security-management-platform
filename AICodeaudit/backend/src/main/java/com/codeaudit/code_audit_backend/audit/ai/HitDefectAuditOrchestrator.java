@@ -227,6 +227,19 @@ public class HitDefectAuditOrchestrator {
                 projectConfig != null ? projectConfig.getAiAuditConfidenceThreshold() : null);
 
         String scene = options.getScene() != null ? options.getScene() : SCENE_DEFECT_AUDIT;
+        // AI 审计总开关（LLM 增强判定层）：项目级关闭时统一拒绝——单条/批量/任务入口都汇聚于 auditBatch
+        if (projectConfig != null && Boolean.FALSE.equals(projectConfig.getAiAuditEnabled())) {
+            String disabledMsg = "项目已关闭 AI 审计：SAST 扫描结论直接进入台账；如需 LLM 判定，请在项目配置中开启 AI 审计";
+            log.info("aiAuditEnabled=false，拒绝审计批次 projectId={} scene={}", projectId, scene);
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.BATCH_START, AiAuditLogEventType.STATUS_FAILED)
+                    .operator(LogUtils.resolveUsername())
+                    .projectId(projectId)
+                    .scene(scene)
+                    .error("ai_audit_disabled", disabledMsg));
+            reporter.onError(disabledMsg);
+            return;
+        }
         reporter.onStart(sessionId, scene);
 
         Long systemId = options.getSystemId();

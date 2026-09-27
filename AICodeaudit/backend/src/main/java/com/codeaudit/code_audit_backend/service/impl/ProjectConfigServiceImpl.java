@@ -138,6 +138,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setForceGitRefresh(Boolean.TRUE.equals(projectConfig.getForceGitRefresh()));
         dto.setScanComponentVulnerabilities(Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities()));
         dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
+        dto.setAiAuditEnabled(!Boolean.FALSE.equals(projectConfig.getAiAuditEnabled()));
         dto.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfig.getSecurityAgentEnabled()));
         dto.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfig.getSecurityAgentAutoRun()));
         dto.setSecurityAgentModules(SecurityAgentModules.normalizeCsv(projectConfig.getSecurityAgentModules()));
@@ -210,6 +211,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         if (projectConfigDTO.getAiAuditConfidenceThreshold() != null) {
             projectConfig.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(
                     projectConfigDTO.getAiAuditConfidenceThreshold()));
+        }
+        if (projectConfigDTO.getAiAuditEnabled() != null) {
+            projectConfig.setAiAuditEnabled(Boolean.TRUE.equals(projectConfigDTO.getAiAuditEnabled()));
         }
         if (projectConfigDTO.getSecurityAgentEnabled() != null) {
             projectConfig.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentEnabled()));

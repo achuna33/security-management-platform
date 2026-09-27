@@ -102,6 +102,15 @@ public class ProjectConfig {
     @Column(name = "ai_audit_confidence_threshold", nullable = false)
     private Double aiAuditConfidenceThreshold = 0.5D;
 
+    /**
+     * AI 审计总开关：LLM 作为 SAST 之后的增强判定层。
+     * 关闭时 SAST 扫描结论直接进入台账，单条/批量审计入口统一拒绝；默认开启保持存量行为。
+     * columnDefinition 带 DEFAULT 1：ddl-auto=update 对已有表加列时存量行回填为开启，
+     * 避免 MySQL 无默认 NOT NULL 列被隐式填 0 把存量项目静默关闭。
+     */
+    @Column(name = "ai_audit_enabled", nullable = false, columnDefinition = "TINYINT(1) NOT NULL DEFAULT 1")
+    private Boolean aiAuditEnabled = true;
+
     /** 是否在基础扫描完成后启用 Security Agent 子任务。 */
     @Column(name = "security_agent_enabled", nullable = false)
     private Boolean securityAgentEnabled = false;

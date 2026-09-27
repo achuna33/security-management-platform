@@ -40,6 +40,9 @@ public class ProjectConfigDTO {
     /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
     private Double aiAuditConfidenceThreshold;
 
+    /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（null 视为开启） */
+    private Boolean aiAuditEnabled;
+
     private Boolean securityAgentEnabled;
 
     private Boolean securityAgentAutoRun;
