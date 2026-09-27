@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Form, Input, Button, Typography, Alert } from 'antd';
 import { UserOutlined, LockOutlined, EyeInvisibleOutlined, EyeTwoTone, UploadOutlined, ScanOutlined, BugOutlined, ArrowRightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { saveStoredUser, clearAuthContext } from '../utils/authz';
 import { redirectToLicenseIfRequired } from '../utils/licenseGuard';
+import { popLoginRedirect } from '../utils/authRedirect';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useUiBranding } from '../contexts/UiBrandingContext';
 import SkinSwitcher from '../components/SkinSwitcher';
@@ -21,13 +22,16 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const [form] = Form.useForm();
   const tokens = useThemeTokens();
   const { systemTitle, systemIconUrl } = useUiBranding();
+  // 回跳目标挂载时一次性捕获（闭包固化）——React 双执行 effect / 异步回调竞态下
+  // 不随后续地址变化重读，避免「第一次跳对、第二次读到空 search 又跳回首页」
+  const redirectToRef = useRef(popLoginRedirect());
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) return;
     fetch('/api/users/me', { headers: { Authorization: `Bearer ${token}` } })
       .then((res) => {
         if (res.ok) {
-          navigate('/');
+          navigate(redirectToRef.current);
         } else {
           clearAuthContext();
         }
@@ -50,7 +54,7 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
         saveStoredUser(data);
         window.dispatchEvent(new Event('auth-login'));
         onLoginSuccess?.();
-        navigate('/');
+        navigate(redirectToRef.current);
       } else {
         const body = await res.json().catch(() => ({}));
         if (res.status === 403 && redirectToLicenseIfRequired(body)) {

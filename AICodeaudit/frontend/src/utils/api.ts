@@ -64,7 +64,10 @@ export const parseApiErrorBody = (body: unknown, status: number): ApiError => {
   return new ApiError(`API请求失败: ${status}`, { status });
 };
 
-const handleHttpAuthFailure = async (response: Response): Promise<never> => {
+const handleHttpAuthFailure = async (
+  response: Response,
+  suppressAuthRedirect = false,
+): Promise<never> => {
   let body: unknown = null;
   try {
     body = await response.json();
@@ -78,7 +81,11 @@ const handleHttpAuthFailure = async (response: Response): Promise<never> => {
     });
   }
   if (response.status === 401 || response.status === 403) {
-    redirectToLoginOnUnauthorized();
+    // suppressAuthRedirect：长任务轮询（审计抽屉等）401 只抛错由调用方局部提示，
+    // 不整页跳登录——任务在服务端继续跑，页面保持可读
+    if (!suppressAuthRedirect) {
+      redirectToLoginOnUnauthorized();
+    }
     throw new ApiError('未授权，请重新登录', {
       status: response.status,
       errorCode: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
@@ -141,8 +148,11 @@ export const getPublic = async <T>(url: string): Promise<T> => {
   return parseResponseBody<T>(response);
 };
 
-// 通用GET请求
-export const get = async <T>(url: string): Promise<T> => {
+// 通用GET请求（opts.suppressAuthRedirect：401 抛错不整页跳转，调用方局部处理）
+export const get = async <T>(
+  url: string,
+  opts?: { suppressAuthRedirect?: boolean },
+): Promise<T> => {
   const response = await fetch(url, {
     method: 'GET',
     headers: createAuthHeaders()
@@ -150,7 +160,7 @@ export const get = async <T>(url: string): Promise<T> => {
   
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
-      return handleHttpAuthFailure(response);
+      return handleHttpAuthFailure(response, opts?.suppressAuthRedirect === true);
     }
     throw await parseApiErrorFromResponse(response);
   }
