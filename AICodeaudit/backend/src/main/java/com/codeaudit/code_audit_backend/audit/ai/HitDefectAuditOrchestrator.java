@@ -109,6 +109,8 @@ public class HitDefectAuditOrchestrator {
     private final AuditCompletedDualPublisher auditCompletedDualPublisher;
     private final LanguageSpecComposer languageSpecComposer;
     private final LanguageSlotPolicy languageSlotPolicy;
+    /** 复盘预生成：ObjectProvider 防止 report 侧未来反向依赖造成构造环 */
+    private final org.springframework.beans.factory.ObjectProvider<com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService> batchReportServiceProvider;
 
     /** 技能脚本上下文单字段字符上限（防脚本输入超长） */
     @Value("${ai.skill.script-context-max-chars:8000}")
@@ -610,6 +612,8 @@ public class HitDefectAuditOrchestrator {
                     .defects(defectMaps)
                     .status("done")
                     .build());
+            // 批次收尾异步预生成复盘缓存：用户打开批次报告时大概率直接命中（12 号方案两段式加载配套）
+            warmDebriefCacheAsync(projectId);
         } catch (Exception e) {
             log.error("批量审计归档会话异常 projectId={}: {}", projectId, e.getMessage(), e);
             aiAuditLogService.record(AiAuditLogRecord.of(
@@ -622,6 +626,36 @@ public class HitDefectAuditOrchestrator {
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
                     .error("batch_exception", e.getMessage()));
             reporter.onError(e.getMessage());
+        }
+    }
+
+    /** 复盘缓存预热：单线程、队列满即丢弃（已有预热在跑时无需重复）。 */
+    private final java.util.concurrent.ExecutorService debriefWarmExecutor = new ThreadPoolExecutor(
+            0, 1, 60L, TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<Runnable>(4),
+            new ThreadPoolExecutor.DiscardPolicy());
+
+    /** 批次收尾异步预热复盘缓存（12 号方案两段式加载配套）：失败静默，不阻塞批次主流程。 */
+    private void warmDebriefCacheAsync(Long projectId) {
+        final com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService reportService =
+                batchReportServiceProvider.getIfAvailable();
+        if (reportService == null) {
+            return;
+        }
+        try {
+            debriefWarmExecutor.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        reportService.buildDebriefSection(projectId, false);
+                        log.info("复盘缓存预热完成 projectId={}", projectId);
+                    } catch (Exception e) {
+                        log.warn("复盘缓存预热失败 projectId={}：{}", projectId, e.getMessage());
+                    }
+                }
+            });
+        } catch (Exception e) {
+            log.warn("复盘预热任务提交失败 projectId={}：{}", projectId, e.getMessage());
         }
     }
 

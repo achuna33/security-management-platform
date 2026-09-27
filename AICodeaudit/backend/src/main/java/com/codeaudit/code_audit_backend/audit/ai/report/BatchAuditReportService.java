@@ -57,13 +57,11 @@ public class BatchAuditReportService {
             report.put("defects", defects);
             report.put("coverage", buildCoverage(projectId));
             if (withDebrief && debriefService != null) {
-                try {
-                    Map<String, Object> debrief = debriefService.debrief(projectId);
-                    // rawAnswer 不入报告模型（页面用结构化字段渲染）
-                    debrief.remove("rawAnswer");
-                    report.put("debrief", debrief);
-                } catch (Exception e) {
-                    report.put("debriefError", e.getMessage());
+                Map<String, Object> section = buildDebriefSection(projectId, false);
+                if (Boolean.TRUE.equals(section.get("success"))) {
+                    report.put("debrief", section.get("debrief"));
+                } else {
+                    report.put("debriefError", String.valueOf(section.get("message")));
                 }
             }
             report.put("markdown", renderMarkdown(report));
@@ -93,6 +91,164 @@ public class BatchAuditReportService {
             }
         }
         return audited;
+    }
+
+    /**
+     * 复盘段独立组装（两段式加载的后半段）：带指纹缓存。
+     * 指纹 = 已审缺陷集合的 (id:结论:建议状态:严重度) 排序哈希——审计数据不变则直接命中缓存，
+     * 重审/新增/结论变化才触发 LLM 重推理。force=true 跳过读缓存（重新推理并回写）。
+     */
+    public Map<String, Object> buildDebriefSection(Long projectId, boolean force) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (debriefService == null) {
+            out.put("success", Boolean.FALSE);
+            out.put("message", "复盘服务未装配");
+            return out;
+        }
+        try {
+            String fingerprint = debriefFingerprint(projectId);
+            out.put("fingerprint", fingerprint);
+            if (!force) {
+                Map<String, Object> cached = readDebriefCache(projectId, fingerprint);
+                if (cached != null) {
+                    out.put("debrief", cached);
+                    out.put("cached", Boolean.TRUE);
+                    out.put("markdownSnippet", renderDebriefMarkdown(cached));
+                    out.put("success", Boolean.TRUE);
+                    return out;
+                }
+            }
+            Map<String, Object> debrief = debriefService.debrief(projectId);
+            // rawAnswer 不入报告模型（页面用结构化字段渲染）
+            debrief.remove("rawAnswer");
+            writeDebriefCache(projectId, fingerprint, debrief);
+            out.put("debrief", debrief);
+            out.put("cached", Boolean.FALSE);
+            out.put("markdownSnippet", renderDebriefMarkdown(debrief));
+            out.put("success", Boolean.TRUE);
+        } catch (Exception e) {
+            log.warn("复盘段组装失败 projectId={}：{}", projectId, e.getMessage());
+            out.put("success", Boolean.FALSE);
+            out.put("message", "复盘段生成失败：" + e.getMessage());
+        }
+        return out;
+    }
+
+    /** 缓存指纹：与复盘结论相关的判定字段集合摘要。 */
+    private String debriefFingerprint(Long projectId) {
+        List<VulnerabilityDTO> audited = collectAudited(projectId);
+        StringBuilder sb = new StringBuilder();
+        List<Long> ids = new ArrayList<Long>();
+        for (VulnerabilityDTO v : audited) {
+            ids.add(v.getId());
+        }
+        Collections.sort(ids);
+        for (Long id : ids) {
+            for (VulnerabilityDTO v : audited) {
+                if (id.equals(v.getId())) {
+                    sb.append(id).append('|')
+                            .append(safeFp(v.getAiAuditConclusion())).append('|')
+                            .append(safeFp(v.getAiSuggestedStatus())).append('|')
+                            .append(safeFp(v.getSeverity())).append(';');
+                    break;
+                }
+            }
+        }
+        return sha256Hex(sb.toString());
+    }
+
+    private String safeFp(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private String sha256Hex(String input) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : hash) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return "fp-err-" + Integer.toHexString(input.hashCode());
+        }
+    }
+
+    /** 惰性建缓存表（幂等；非 JPA 实体，ddl-auto 不会自动建）。 */
+    private void ensureDebriefCacheTable() {
+        if (jdbcTemplate == null) {
+            return;
+        }
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS report_debrief_cache ("
+                + "project_id BIGINT PRIMARY KEY,"
+                + "fingerprint VARCHAR(64) NOT NULL,"
+                + "payload_json MEDIUMTEXT,"
+                + "updated_at DATETIME"
+                + ") ");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readDebriefCache(Long projectId, String fingerprint) {
+        if (jdbcTemplate == null) {
+            return null;
+        }
+        try {
+            ensureDebriefCacheTable();
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT payload_json FROM report_debrief_cache WHERE project_id = ? AND fingerprint = ?",
+                    projectId, fingerprint);
+            if (rows.isEmpty()) {
+                return null;
+            }
+            Object payload = rows.get(0).get("payload_json");
+            if (payload == null) {
+                return null;
+            }
+            return JSON.parseObject(String.valueOf(payload), LinkedHashMap.class);
+        } catch (Exception e) {
+            log.warn("复盘缓存读取失败 projectId={}：{}", projectId, e.getMessage());
+            return null;
+        }
+    }
+
+    private void writeDebriefCache(Long projectId, String fingerprint, Map<String, Object> debrief) {
+        if (jdbcTemplate == null) {
+            return;
+        }
+        try {
+            ensureDebriefCacheTable();
+            jdbcTemplate.update(
+                    "INSERT INTO report_debrief_cache (project_id, fingerprint, payload_json, updated_at) "
+                            + "VALUES (?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE "
+                            + "fingerprint = VALUES(fingerprint), payload_json = VALUES(payload_json), "
+                            + "updated_at = NOW()",
+                    projectId, fingerprint, JSON.toJSONString(debrief));
+        } catch (Exception e) {
+            log.warn("复盘缓存写入失败 projectId={}：{}", projectId, e.getMessage());
+        }
+    }
+
+    /** 复盘段 Markdown 片段（两段式加载时与事实段拼接；含独立标题）。 */
+    private String renderDebriefMarkdown(Map<String, Object> debrief) {
+        StringBuilder md = new StringBuilder();
+        md.append("## 系统性发现（模型生成，供参考）\n\n");
+        if (debrief.get("summary") != null) {
+            md.append(debrief.get("summary")).append("\n\n");
+        }
+        List<Map<String, Object>> patterns = (List<Map<String, Object>>) debrief.get("patterns");
+        if (patterns != null) {
+            for (Map<String, Object> p : patterns) {
+                md.append("- **").append(safe(p.get("title"))).append("**（").append(safe(p.get("severity"))).append("）")
+                        .append("：").append(safe(p.get("analysis")));
+                if (p.get("suggestion") != null) {
+                    md.append(" → ").append(p.get("suggestion"));
+                }
+                md.append('\n');
+            }
+            md.append('\n');
+        }
+        return md.toString();
     }
 
     private Map<String, Object> buildHeader(Long projectId, List<VulnerabilityDTO> audited) {
@@ -425,22 +581,7 @@ public class BatchAuditReportService {
         }
         Map<String, Object> debrief = (Map<String, Object>) report.get("debrief");
         if (debrief != null) {
-            md.append("## 系统性发现（模型生成，供参考）\n\n");
-            if (debrief.get("summary") != null) {
-                md.append(debrief.get("summary")).append("\n\n");
-            }
-            List<Map<String, Object>> patterns = (List<Map<String, Object>>) debrief.get("patterns");
-            if (patterns != null) {
-                for (Map<String, Object> p : patterns) {
-                    md.append("- **").append(safe(p.get("title"))).append("**（").append(safe(p.get("severity"))).append("）")
-                            .append("：").append(safe(p.get("analysis")));
-                    if (p.get("suggestion") != null) {
-                        md.append(" → ").append(p.get("suggestion"));
-                    }
-                    md.append('\n');
-                }
-                md.append('\n');
-            }
+            md.append(renderDebriefMarkdown(debrief));
         }
         Map<String, Object> coverage = (Map<String, Object>) report.get("coverage");
         if (coverage != null && !coverage.isEmpty()) {

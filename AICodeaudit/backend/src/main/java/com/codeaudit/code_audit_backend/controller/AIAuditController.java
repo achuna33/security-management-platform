@@ -142,6 +142,21 @@ public class AIAuditController {
         return ResponseEntity.ok(batchAuditReportService.buildReport(projectId, withDebrief));
     }
 
+    /**
+     * 12-复盘段独立端点（两段式加载后半段）：按已审集合指纹缓存，
+     * 命中秒出；审计数据变化自动失效。?force=true 跳过缓存重新推理并回写。
+     */
+    @GetMapping("/projects/{projectId}/report/debrief")
+    public ResponseEntity<Map<String, Object>> reportDebrief(
+            @PathVariable("projectId") Long projectId,
+            @RequestParam(value = "force", defaultValue = "false") boolean force) {
+        if (batchAuditReportService == null) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(errorBody("报告服务未装配"));
+        }
+        return ResponseEntity.ok(batchAuditReportService.buildDebriefSection(projectId, force));
+    }
+
     /** 11-跨缺陷复盘：通读项目全部已审判定，二阶审视系统性模式（同根因/误报簇）。 */
     @PostMapping("/projects/{projectId}/debrief")
     public ResponseEntity<Map<String, Object>> debrief(@PathVariable("projectId") Long projectId) {

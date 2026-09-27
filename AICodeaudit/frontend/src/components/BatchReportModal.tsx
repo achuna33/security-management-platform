@@ -1,8 +1,8 @@
 /**
  * 批次审计报告弹窗——按钮 + 居中 Modal 一体。
- * GET /api/ai-audit/projects/{id}/report?withDebrief=：四章（报告头/风险明细/
- * 系统性发现/覆盖与质量），事实段模板生成，复盘段复用复盘 Agent（可跳过）。
- * 支持 Markdown 下载。
+ * 两段式加载：① /report?withDebrief=false 事实段（报告头/风险明细/覆盖质量，模板秒出）
+ * 先行渲染；② /report/debrief 复盘段独立请求（已审集合指纹缓存：命中秒出，
+ * 未命中 LLM 推理后补；批次审计收尾后台预热）。下载 Markdown 为两段拼接。
  */
 import React, { useState } from 'react';
 import { Alert, Button, Modal, Spin, Table, Tag, Tooltip, Typography } from 'antd';
@@ -85,30 +85,58 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<ReportModel | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [withDebrief, setWithDebrief] = useState(true);
+  // 两段式加载：事实段秒出，复盘段独立请求（指纹缓存命中秒出，否则 LLM 推理后补）
+  const [debriefLoading, setDebriefLoading] = useState(false);
+  const [debriefSnippet, setDebriefSnippet] = useState<string | null>(null);
+  const [debriefCached, setDebriefCached] = useState<boolean | null>(null);
 
-  const fetchReport = (includeDebrief: boolean) => {
+  const fetchReport = () => {
     if (!projectId) return;
     setLoading(true);
     setError(null);
     setReport(null);
-    setWithDebrief(includeDebrief);
-    get<ReportModel>(`/api/ai-audit/projects/${projectId}/report?withDebrief=${includeDebrief}`)
+    setDebriefSnippet(null);
+    setDebriefCached(null);
+    get<ReportModel>(`/api/ai-audit/projects/${projectId}/report?withDebrief=false`)
       .then((data) => {
         if (data?.success === false) {
           setError(data.message ?? '报告组装失败');
         } else {
           setReport(data);
+          fetchDebrief(false);
         }
       })
       .catch((e) => setError(String(e?.message ?? e)))
       .finally(() => setLoading(false));
   };
 
+  const fetchDebrief = (force: boolean) => {
+    if (!projectId) return;
+    setDebriefLoading(true);
+    get<{
+      success?: boolean;
+      message?: string;
+      cached?: boolean;
+      markdownSnippet?: string | null;
+      debrief?: ReportModel['debrief'];
+    }>(`/api/ai-audit/projects/${projectId}/report/debrief?force=${force}`)
+      .then((sec) => {
+        if (sec?.success === false) {
+          setReport((prev) => (prev ? { ...prev, debriefError: sec.message ?? '复盘段生成失败' } : prev));
+        } else {
+          setDebriefCached(Boolean(sec?.cached));
+          setDebriefSnippet(sec?.markdownSnippet ?? null);
+          setReport((prev) => (prev ? { ...prev, debrief: sec?.debrief ?? null, debriefError: undefined } : prev));
+        }
+      })
+      .catch((e) => setReport((prev) => (prev ? { ...prev, debriefError: String(e?.message ?? e) } : prev)))
+      .finally(() => setDebriefLoading(false));
+  };
+
   // 受控模式：外部 open 置 true 时拉取报告
   React.useEffect(() => {
     if (open === true) {
-      fetchReport(true);
+      fetchReport();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, projectId]);
@@ -127,6 +155,10 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
   const events = report?.coverage?.events ?? {};
   const edge = report?.coverage?.edgeIntake;
   const skipped = report?.coverage?.skippedRecent ?? [];
+  // 下载内容：事实段 + 复盘片段（复盘后补到达后自动包含）
+  const fullMarkdown = report?.markdown && debriefSnippet
+    ? `${report.markdown}\n${debriefSnippet}`
+    : report?.markdown;
 
   const columns = [
     { title: '#', dataIndex: 'defectId', width: 70, render: (v?: number) => v ?? '—' },
@@ -171,7 +203,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
     <>
       {!hideTrigger && (
         <Tooltip title="本次扫描的批次审计报告（风险明细 / 系统性发现 / 覆盖与质量）">
-          <Button size={size} icon={<FileTextOutlined />} onClick={() => { setInternalOpen(true); fetchReport(true); }}>
+          <Button size={size} icon={<FileTextOutlined />} onClick={() => { setInternalOpen(true); fetchReport(); }}>
             批次报告
           </Button>
         </Tooltip>
@@ -194,13 +226,13 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
         centered
         footer={
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <Button onClick={() => fetchReport(!withDebrief)}>
-              {withDebrief ? '不含复盘段重新生成（快）' : '含复盘段重新生成'}
+            <Button loading={debriefLoading} onClick={() => fetchDebrief(true)}>
+              重新推理复盘
             </Button>
             <Button
               icon={<DownloadOutlined />}
-              disabled={!report?.markdown}
-              onClick={() => report?.markdown && downloadMarkdown(report.markdown, projectId ?? '')}
+              disabled={!fullMarkdown}
+              onClick={() => fullMarkdown && downloadMarkdown(fullMarkdown, projectId ?? '')}
             >
               下载 Markdown
             </Button>
@@ -211,9 +243,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
         {loading && (
           <div style={{ textAlign: 'center', padding: '48px 0' }}>
             <Spin size="large" />
-            <div style={{ marginTop: 16, color: '#8c8c8c', fontSize: 13 }}>
-              {withDebrief ? '正在组装报告（含复盘推理，约 20-40 秒）…' : '正在组装报告…'}
-            </div>
+            <div style={{ marginTop: 16, color: '#8c8c8c', fontSize: 13 }}>正在组装报告…</div>
           </div>
         )}
 
@@ -270,10 +300,28 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
               <Alert type="info" showIcon title="暂无已审缺陷" style={{ marginBottom: 12 }} />
             )}
 
-            {/* 三、系统性发现 */}
+            {/* 三、系统性发现（两段式：事实段先行渲染，复盘段推理到达后插入） */}
+            {debriefLoading && !report.debrief && (
+              <div style={{ textAlign: 'center', padding: '28px 0' }}>
+                <Spin />
+                <div style={{ marginTop: 10, color: '#8c8c8c', fontSize: 12 }}>
+                  复盘推理中（首次约 20-40 秒，审计数据不变时下次缓存秒出）…
+                </div>
+              </div>
+            )}
+            {!debriefLoading && !report.debrief && !report.debriefError && defects.length > 0 && (
+              <div style={{ padding: '20px 0', color: '#8c8c8c', fontSize: 12, textAlign: 'center' }}>
+                复盘段未加载——可点右下角「重新推理复盘」生成
+              </div>
+            )}
             {report.debrief && (
               <>
-                <Text strong style={{ display: 'block', margin: '16px 0 8px' }}>系统性发现</Text>
+                <Text strong style={{ display: 'block', margin: '16px 0 8px' }}>
+                  系统性发现
+                  {debriefCached && (
+                    <Tag color="green" style={{ margin: '0 0 0 8px', fontSize: 11 }}>缓存命中</Tag>
+                  )}
+                </Text>
                 <Text type="secondary" italic style={{ fontSize: 11, display: 'block', marginBottom: 8 }}>
                   以下由复盘模型生成，供参考
                 </Text>
