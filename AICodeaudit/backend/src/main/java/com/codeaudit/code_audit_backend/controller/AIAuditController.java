@@ -68,6 +68,7 @@ public class AIAuditController {
     private final ProjectRepository projectRepository;
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
+    private final com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository aiAuditBatchJobRepository;
     private final NativeAgentReadinessService projectDifyWorkflowService;
 
     /** 11-跨缺陷复盘 Agent（可选装配）。 */
@@ -373,6 +374,46 @@ public class AIAuditController {
     @GetMapping("/hit-defects/jobs/{jobId}")
     public ResponseEntity<Map<String, Object>> getHitDefectsJob(@PathVariable Long jobId) {
         return ResponseEntity.ok(aiAuditBatchJobService.getJobStatus(jobId));
+    }
+
+    /** 全量审计页·批次历史：AiAuditBatchJob 持久化表最近 N 条（含进度/统计/结果摘要）。 */
+    @GetMapping("/projects/{projectId}/batch-jobs")
+    public ResponseEntity<Map<String, Object>> projectBatchJobs(
+            @PathVariable("projectId") Long projectId,
+            @RequestParam(value = "limit", defaultValue = "10") int limit) {
+        int effectiveLimit = Math.max(1, Math.min(limit, 50));
+        java.util.List<com.codeaudit.code_audit_backend.model.AiAuditBatchJob> jobs =
+                aiAuditBatchJobRepository.findByProjectIdOrderByCreatedAtDesc(projectId);
+        java.util.List<Map<String, Object>> rows = new java.util.ArrayList<Map<String, Object>>();
+        for (com.codeaudit.code_audit_backend.model.AiAuditBatchJob job : jobs) {
+            if (rows.size() >= effectiveLimit) {
+                break;
+            }
+            Map<String, Object> row = new HashMap<>();
+            row.put("jobId", job.getId());
+            row.put("status", job.getStatus() != null ? job.getStatus().name() : null);
+            row.put("progressPercent", job.getProgressPercent());
+            row.put("totalCount", job.getTotalCount());
+            row.put("processedCount", job.getProcessedCount());
+            row.put("skippedCount", job.getSkippedCount());
+            row.put("failedCount", job.getFailedCount());
+            row.put("chainNodesProcessed", job.getChainNodesProcessed());
+            row.put("cancelRequested", job.getCancelRequested());
+            row.put("errorMessage", job.getErrorMessage());
+            if (job.getResultSummary() != null) {
+                try {
+                    row.put("resultSummary", com.alibaba.fastjson2.JSON.parseObject(job.getResultSummary()));
+                } catch (Exception e) {
+                    row.put("resultSummary", null);
+                }
+            }
+            row.put("createdAt", job.getCreatedAt());
+            row.put("updatedAt", job.getUpdatedAt());
+            rows.add(row);
+        }
+        Map<String, Object> body = new HashMap<>();
+        body.put("batches", rows);
+        return ResponseEntity.ok(body);
     }
 
     @PostMapping("/hit-defects/jobs/{jobId}/cancel")

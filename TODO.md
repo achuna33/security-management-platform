@@ -194,6 +194,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 收口说明（2026-09-24）：Phase A（PiAgentLoop 上移+StreamingTurnRunner+AgentToolbox）、Phase B（PiScenePolicy+OutcomeAdapter+AgentGraphRunner+PI 路由）、Phase C（三态灰度+影子对照+种子+取消桥）全部落地。方案 09 §6 验收达成：①调用方零改动（门面不变）②AI_MEM 零回归（71/71）③parity 可执行（PhaseB/PhaseC 14 例+回归）④PI_SHADOW 契约等价比对机制就绪（连续 ≥10 批达标后翻转属运维动作）⑤回退=开关翻转秒级 ⑥退役清理（NATIVE 手卷内循环删除）待全场景 PI 稳定后独立 PR。TODO-077 收口为方案族第二个 [x]。
   - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
+### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
+- 背景：批量审计入口藏在 AIAudit 对话工作台右上角，与单条审计（缺陷抽屉）无清晰分界。新页面 `/batch-audit` 以"批次"为一等公民：范围选择 → 预检概览（总/已审/待审/严重度分布 + AI 审计开关拦截）→ 模式（增量跳过已审 / 全量重审=force）→ job 化发起（持久化，关页不中断、重进自动接续）→ 进度面板（percent/计数/取消）→ 批次历史 Tab（最近 10 批 + 批次报告直达）。
+- 落点：前端 `BatchAudit.tsx`（新）+ 路由（复用 ai_audit 菜单权限，无需 DB 菜单行）+ appMenuConfig「总览」组菜单项；后端 `AIAuditController` 新增 `GET /projects/{id}/batch-jobs`（直查 AiAuditBatchJob 持久化表，复用现成 job 端点族 create/status/cancel，零新增业务逻辑）。
+- 踩坑记录：后端 `skipAuditedDefault`（默认 true）会盖过 skipAudited=false——重审必须走 `force=true`；页面据此把「跳过已审计」勾选改为语义化模式切换（增量/全量重审）。
+- 验证（2026-09-28 Docker 实测）：菜单/路由/选择器/概览（1 已审 0 待审）正常；批次 #1 增量模式 0 条秒完成；批次 #2 全量重审 4/4 处理零失败（路径级判定单元、链节点 10）、进度 28%→100%、批次历史两行全渲染、报告按钮就位。tsc -b 全绿、vite build 通过。
+- 依赖：TODO-081（AI 审计开关/引擎派生口径在概览中体现）、12 号方案批次报告。
+
 ### TODO-082 [x] 前端类型债清理——tsc -b 归零（41 处）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
