@@ -9,7 +9,6 @@ import {
   Input,
   Segmented,
   Select,
-  Slider,
   Spin,
   Switch,
   Tag,
@@ -635,14 +634,6 @@ const ProjectConfig: React.FC = () => {
     }
   };
 
-  // 处理安全级别变化
-  const handleSecurityLevelChange = (newValue: number) => {
-    setFormData(prev => ({
-      ...prev,
-      securityLevel: newValue,
-    }));
-  };
-
   // 返回项目列表页面
   const handleBack = () => {
     navigate(`/system/${systemId}/projects`);
@@ -902,65 +893,6 @@ const ProjectConfig: React.FC = () => {
           <div style={sectionCardStyle}>
             <SectionTitle>扫描策略</SectionTitle>
             <Divider style={{ margin: '0 0 8px' }} />
-            {/* 检测安全级别 */}
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                marginLeft: 112,
-                padding: 16,
-                ...mutedPanelStyle,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                <Text style={{ fontWeight: 500, color: tokens.color.status.error }}>*</Text>
-                <Text style={{ fontWeight: 500 }}>检测安全级别</Text>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <Slider
-                  value={formData.securityLevel}
-                  onChange={handleSecurityLevelChange}
-                  step={1}
-                  min={0}
-                  max={2}
-                  marks={{ 0: '', 1: '', 2: '' }}
-                  trackStyle={{ background: tokens.color.primary }}
-                  railStyle={{ background: tokens.color.border.default, opacity: 0.4 }}
-                />
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0 4px' }}>
-                  <Text
-                    style={{
-                      color: formData.securityLevel === 0
-                        ? tokens.color.primary
-                        : tokens.color.text.secondary,
-                    }}
-                  >
-                    默认
-                  </Text>
-                  <Text
-                    style={{
-                      color: formData.securityLevel === 1
-                        ? tokens.color.status.error
-                        : tokens.color.text.secondary,
-                    }}
-                  >
-                    高风险
-                  </Text>
-                  <Text
-                    style={{
-                      color: formData.securityLevel === 2
-                        ? tokens.color.primary
-                        : tokens.color.text.secondary,
-                    }}
-                  >
-                    自定义
-                  </Text>
-                </div>
-              </div>
-            </div>
-
-            <Divider style={{ margin: '16px 0' }} />
 
             <div style={formRowStyle}>
               <Text style={labelStyle}>默认扫描模式</Text>
