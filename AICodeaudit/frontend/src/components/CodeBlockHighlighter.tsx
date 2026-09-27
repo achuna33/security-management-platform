@@ -36,7 +36,7 @@ const CodeBlockHighlighter: React.FC<CodeBlockProps> = ({
       startingLineNumber={startingLineNumber}
       lineNumberStyle={lineNumberStyle}
       lineProps={lineProps}
-      PreTag={PreTag}
+      PreTag={PreTag as React.ElementType}
       customStyle={{
         margin: 0,
         background: tokens.code.bg,

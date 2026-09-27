@@ -65,7 +65,7 @@ const ProjectDetail: React.FC = () => {
     
     setIsLoading(true);
     try {
-      const data = await get(`/api/projects/${id}`);
+      const data = await get<Project | null>(`/api/projects/${id}`);
       setProject(data);
     } catch (error) {
       message.error('获取项目详情失败');
@@ -81,8 +81,8 @@ const ProjectDetail: React.FC = () => {
     
     setIsLoading(true);
     try {
-      const data = await get(`/api/audit-tasks?projectId=${id}`);
-      setAuditTasks(data);
+      const data = await get<AuditTask[] | null>(`/api/audit-tasks?projectId=${id}`);
+      setAuditTasks(data ?? []);
     } catch (error) {
       message.error('获取审计任务列表失败');
       console.error('Error fetching audit tasks:', error);
@@ -239,9 +239,9 @@ const ProjectDetail: React.FC = () => {
       key: 'action',
       render: (_: any, record: AuditTask) => (
         <Space size="middle">
-          <Button 
-            type="danger" 
-            icon={<DeleteOutlined />} 
+          <Button
+            danger
+            icon={<DeleteOutlined />}
             size="small"
             onClick={() => handleDeleteTask(record.id)}
           >

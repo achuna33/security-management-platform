@@ -194,6 +194,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 收口说明（2026-09-24）：Phase A（PiAgentLoop 上移+StreamingTurnRunner+AgentToolbox）、Phase B（PiScenePolicy+OutcomeAdapter+AgentGraphRunner+PI 路由）、Phase C（三态灰度+影子对照+种子+取消桥）全部落地。方案 09 §6 验收达成：①调用方零改动（门面不变）②AI_MEM 零回归（71/71）③parity 可执行（PhaseB/PhaseC 14 例+回归）④PI_SHADOW 契约等价比对机制就绪（连续 ≥10 批达标后翻转属运维动作）⑤回退=开关翻转秒级 ⑥退役清理（NATIVE 手卷内循环删除）待全场景 PI 稳定后独立 PR。TODO-077 收口为方案族第二个 [x]。
   - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
+### TODO-082 [x] 前端类型债清理——tsc -b 归零（41 处）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
+- 背景：白屏修复（TODO-081 附）发现 `tsc --noEmit` 对 project-references 结构假阴性，改用 `tsc -b` 揭出 41 处历史类型错误。其中藏 1 处真实运行时 bug：DefectAudit 引擎下拉 `setSearchParams` 未解构（切换引擎即整页崩溃）——已优先修复并浏览器实测（URL 正确写入 engine 参数、切回恢复）。
+- 修复清单（41→0）：① unknown 断言族（CPG/SystemProjects/RelationGraph/ProjectDetail/UserManagement/ProjectConfig 的 get/post 补泛型）；② `createAuthHeaders` 返回类型 HeadersInit→Record<string,string>（一处源头修掉 Repositories 8 处 fetch/axios 类型冲突）；③ antd 6 API：Button type="danger"→danger prop、Modal styles.content 并入 body、Divider orientation→titlePlacement、UploadRequestOption 改从 @rc-component/upload 导入、ThemeTokens colorBgContainer→color.bg.muted；④ 杂项：render 参数顺序/类型（ComponentRisk/ProjectComponentVulnList）、JSX.IntrinsicElements→React.JSX（React 19 全局命名空间移除）、SSE error 监听 MessageEvent 标注、CodeStoreSettings 双重断言；⑤ 顺手补 ProjectConfig 错误分支缺失的 aiAuditEnabled 字段。
+- 验证：`tsc -b --force` 0 错误；`vite build` 生产构建通过；浏览器抽查缺陷审计页（引擎切换双向）、配置页、用户管理页均正常。
+- 惯例变更：本仓库前端类型验证命令统一为 `tsc -b`（--noEmit 假阴性，见 TODO-081 白屏教训）。
+
 ### TODO-079 [ ] S10 修复验证闭环（复测定向复审：上轮判定 + 修复 diff 注入 → 污点链贯通/截断对照）
 - 负责人：未认领
 - 分支：待开 `feat/todo-079-fix-verify-loop`

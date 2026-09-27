@@ -153,13 +153,16 @@ const RelationGraphQuery: React.FC = () => {
       setError(null);
       saveQueryToHistory(cypherQuery);
 
-      const data = await post('/api/neo4j/execute-query', { cypher: cypherQuery });
+      const data = await post<{ status?: string; message?: string; results?: any[] }>(
+        '/api/neo4j/execute-query',
+        { cypher: cypherQuery }
+      );
 
       if (data.status === 'ok') {
-        setResults(data.results);
+        setResults(data.results ?? []);
         setPhpGraphResults([]);
         setResultSource('cypher');
-        messageApi.success(`查询执行成功，返回 ${data.results.length} 条结果`);
+        messageApi.success(`查询执行成功，返回 ${(data.results ?? []).length} 条结果`);
       } else {
         const errorMessage = data.message || '查询执行失败';
         setError(errorMessage);

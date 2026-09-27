@@ -64,7 +64,7 @@ const CodeStoreSettingsPanel: React.FC = () => {
           const row = await get<SettingRow>(`/api/system-settings/key/${SETTING_KEYS[field]}`);
           const value = row?.settingValue?.trim();
           if (value) {
-            (values as Record<string, string>)[field] = value;
+            (values as unknown as Record<string, string>)[field] = value;
           }
         }),
       );
@@ -124,7 +124,7 @@ const CodeStoreSettingsPanel: React.FC = () => {
           </Button>
         </Space>
       }
-      style={{ background: tokens.colorBgContainer }}
+      style={{ background: tokens.color.bg.muted }}
     >
       <Paragraph type="secondary">
         AI 审计补码取码的正文存储后端。切换仅影响之后的导入与读取来源;正文为纯派生物,可随时重建。

@@ -104,8 +104,8 @@ const UserManagement: React.FC<UserManagementProps> = ({ embedded = false, view 
   const fetchUsers = async () => {
     try {
       setLoading(true);
-      const data = await get('/api/users');
-      setUsers(data);
+      const data = await get<User[] | null>('/api/users');
+      setUsers(data ?? []);
     } catch {
       message.error('获取用户列表失败');
     } finally {

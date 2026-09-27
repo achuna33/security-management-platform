@@ -367,7 +367,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
       dataIndex: 'vulnNo',
       key: 'vulnNo',
       width: 165,
-      render: (vulnNo?: string, record) => (
+      render: (vulnNo: string | undefined, record: Record<string, unknown>) => (
         <Text
           copyable={vulnNo ? { text: vulnNo } : undefined}
           style={{ fontFamily: 'monospace', fontSize: 11 }}

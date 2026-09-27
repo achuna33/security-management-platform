@@ -750,7 +750,7 @@ const ComponentRisk: React.FC = () => {
       dataIndex: 'componentVersion',
       key: 'componentVersion',
       width: 130,
-      render: (value?: string, row) => (
+      render: (value: string | undefined, row: ComponentSystemUsageRow) => (
         <Space direction="vertical" size={0}>
           <Text code>{value || '未解析'}</Text>
           {row.versionResolved === false && <Tag color="warning">版本未确认</Tag>}

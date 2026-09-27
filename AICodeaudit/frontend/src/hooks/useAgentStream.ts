@@ -67,7 +67,7 @@ export const useAgentStream = () => {
       }
     });
 
-    eventSource.addEventListener('error', (event) => {
+    eventSource.addEventListener('error', (event: MessageEvent) => {
       try {
         const data = JSON.parse(event.data) as StreamEvent;
         options.onError?.(data.error || 'Unknown error');

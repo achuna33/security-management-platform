@@ -21,7 +21,7 @@ import {
   Upload,
   message,
 } from 'antd';
-import type { UploadRequestOption } from 'antd/es/upload/interface';
+import type { UploadRequestOption } from '@rc-component/upload/lib/interface';
 import {
   CodeOutlined,
   DeleteOutlined,

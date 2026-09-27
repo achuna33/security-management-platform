@@ -107,7 +107,7 @@ const SystemProjects: React.FC = () => {
   const fetchSystem = async () => {
     if (!systemId) return;
     try {
-      const data = await get(`/api/systems/${systemId}`);
+      const data = await get<System>(`/api/systems/${systemId}`);
       setSystem(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : '获取系统信息失败');
@@ -141,7 +141,7 @@ const SystemProjects: React.FC = () => {
 
   const handleStartAudit = async (project: Project) => {
     try {
-      const configData = await get(`/api/project-configs/project/${project.id}`);
+      const configData = await get<{ fileUuid?: string | null; detectionMethod?: string }>(`/api/project-configs/project/${project.id}`);
       if (configData?.fileUuid) {
         navigate(
           `/defect-audit?projectId=${project.id}&fileUuid=${configData.fileUuid}` +

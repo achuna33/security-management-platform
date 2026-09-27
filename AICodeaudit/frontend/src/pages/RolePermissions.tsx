@@ -629,7 +629,7 @@ const RolePermissions: React.FC<RolePermissionsProps> = ({ embedded = false }) =
           Object.entries(permGroups).map(([group, items]) => (
             <div key={group}>
               <Divider
-                orientation="left"
+                titlePlacement="left"
                 orientationMargin={0}
                 style={{ fontSize: 11, color: tokens.color.text.tertiary, margin: '8px 0', letterSpacing: '0.04em' }}
               >

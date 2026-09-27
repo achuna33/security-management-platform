@@ -12,7 +12,7 @@ export interface CodeBlockProps {
   lineNumberStyle?: React.CSSProperties;
   lineProps?: (lineNumber: number) => React.HTMLAttributes<HTMLElement>;
   customStyle?: React.CSSProperties;
-  PreTag?: React.ComponentType | keyof JSX.IntrinsicElements;
+  PreTag?: React.ComponentType | keyof React.JSX.IntrinsicElements;
 }
 
 const CodeBlockFallback: React.FC<{ children: string; customStyle?: React.CSSProperties }> = ({

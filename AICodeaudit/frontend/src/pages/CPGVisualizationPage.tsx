@@ -130,11 +130,15 @@ const CPGVisualizationPage: React.FC = () => {
 
     try {
       // 获取项目配置信息
-      const configData = await get(`/api/project-configs/project/${projectId}`);
+      const configData = await get<{ fileUuid?: string | null }>(`/api/project-configs/project/${projectId}`);
 
       // 如果有fileUuid，获取文件信息
       if (configData?.fileUuid) {
-        const fileInfo = await get(`/api/files/info?fileUuid=${configData.fileUuid}`);
+        const fileInfo = await get<{
+          originalFilename?: string;
+          filePath?: string;
+          fileSize?: number;
+        }>(`/api/files/info?fileUuid=${configData.fileUuid}`);
 
         // 构建文件列表
         const files = [{
@@ -293,7 +297,7 @@ const CPGVisualizationPage: React.FC = () => {
     setError(null);
 
     try {
-      const data = await get(`/api/cpg/stats?projectId=${projectId}`);
+      const data = await get<CPGStats | null>(`/api/cpg/stats?projectId=${projectId}`);
       setStats(data);
       setSuccessMessage('获取统计信息成功');
     } catch (err) {
@@ -314,8 +318,8 @@ const CPGVisualizationPage: React.FC = () => {
     setError(null);
 
     try {
-      const data = await del(`/api/cpg/clear?projectId=${projectId}`);
-      setSuccessMessage(data);
+      await del(`/api/cpg/clear?projectId=${projectId}`);
+      setSuccessMessage('清理成功');
       setParseResult(null);
       setStats(null);
       setNodes([]);

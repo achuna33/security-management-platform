@@ -141,7 +141,7 @@ const DefectAudit: React.FC = () => {
   const tokens = useThemeTokens();
   // 获取URL参数
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [mainTab, setMainTab] = useState('defect');
   const [activeTab, setActiveTab] = useState('all');
   const [defects, setDefects] = useState<DefectAuditRecord[]>([]);

@@ -1635,8 +1635,7 @@ const SystemManagement: React.FC = () => {
           </div>
         }
         styles={{
-          content: { borderRadius: 12, boxShadow: '0 20px 40px rgba(0,0,0,0.12)' },
-          body: { padding: '20px 24px 8px' },
+          body: { borderRadius: 12, boxShadow: '0 20px 40px rgba(0,0,0,0.12)', padding: '20px 24px 8px' },
         }}
       >
         <Form layout="vertical" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1843,8 +1842,7 @@ const SystemManagement: React.FC = () => {
           </div>
         }
         styles={{
-          content: { borderRadius: 12, boxShadow: '0 16px 32px rgba(0,0,0,0.10)' },
-          body: { padding: '20px 24px 8px' },
+          body: { borderRadius: 12, boxShadow: '0 16px 32px rgba(0,0,0,0.10)', padding: '20px 24px 8px' },
         }}
       >
         <div

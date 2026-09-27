@@ -127,8 +127,8 @@ const parseResponseBody = async <T>(response: Response): Promise<T> => {
   return JSON.parse(text) as T;
 };
 
-// 创建带有认证头的请求选项
-export const createAuthHeaders = (): HeadersInit => {
+// 创建带有认证头的请求选项（fetch HeadersInit 与 axios headers 均兼容）
+export const createAuthHeaders = (): Record<string, string> => {
   const token = getToken();
   return {
     'Content-Type': 'application/json',
