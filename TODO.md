@@ -249,6 +249,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - **AI 结论跨轮保留**：新表 `vuln_ai_conclusion_backup` + `VulnerabilityAiConclusionBackupService`——全量删行前按（行原指纹+v3/v2/legacy 候选+位置签名）快照结论，新行落库同指纹回填（本轮已有判定不覆盖），收尾清理；两条全量删除路径（overwrite/scanMode=full）接线。
   - 列宽：`vulnerabilities.finding_fingerprint` varchar(64)→512（v3 位置指纹 >64 字符，旧值恰为 64 位 SHA-256 塞满；实体 length 同步）。
 - 踩坑（294 轮实测）：列宽 64 直接 DataException → 127 条落库失败被逐条 catch 吞掉（任务仍 success，只有 persistenceFailureCount=127 留痕）——列宽修复后 207/0。
+- 提交：655e9d0（2026-09-29）
 - 验证（2026-09-29 项目 61 连续 force 重扫 294→295→296 对比）：296 轮 **207/207 全 v3 指纹、0 NULL、0 落库失败；台账 linked=207/created=0（295 轮曾 created=63——位置签名兜底修复后归零）；人工种入 5 条结论跨重扫存活（audited=5）；备份表收尾清空**。相关测试 31 例全绿（新增 FindingFingerprintServiceTest 4 例：v3 格式/行号稳定/方法改名变指纹/三候选）。
 - 存量台账 136 条旧口径指纹不迁移（候选+位置签名可匹配），自然演进。
 - 展示口径确认：`/api/defects` 经 resolveScopedTask 已默认最新成功任务（增量多轮各存完整快照、展示永远本轮）——无需改动。
