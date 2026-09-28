@@ -415,7 +415,8 @@ public class SastCallChainQueryService {
                     + "WHERE sink.projectId = $projectId "
                     + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
                     + "AND coalesce(sink.logicalId, sink.id) IN $sinkKeys "
-                    + "MATCH path = (root:Method)-[:CALLS*0.." + maxDepth + "]->(sink) "
+                    // 反向模式：计划器从已锚定的 sink 小集合反向展开，避免 root 侧全图可变长组合爆炸
+                    + "MATCH path = (sink)<-[:CALLS*0.." + maxDepth + "]-(root:Method) "
                     + "WHERE root.projectId = $projectId "
                     + "AND coalesce(root.pendingGraphBuildNew, false) = false "
                     + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
@@ -595,7 +596,8 @@ public class SastCallChainQueryService {
                 + "WITH sink "
                 + "ORDER BY coalesce(sink.logicalId, sink.id), sink.id "
                 + "LIMIT $sinkScanLimit "
-                + "MATCH path = (root:Method)-[:CALLS*1.." + Math.max(1, maxDepth) + "]->(sink) "
+                // 反向模式：同上，从 sink 侧锚定反向展开（治超时组合爆炸）
+                + "MATCH path = (sink)<-[:CALLS*1.." + Math.max(1, maxDepth) + "]-(root:Method) "
                 + "WHERE root.projectId = $projectId "
                 + "AND coalesce(root.pendingGraphBuildNew, false) = false "
                 + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "

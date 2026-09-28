@@ -27,8 +27,12 @@ public class SastScanProperties {
     /** true=单条多跳 Cypher；false=回退逐跳扩展（兼容） */
     private boolean variableLengthPathEnabled = true;
 
-    /** Neo4j SAST 调用链查询超时（秒），防止大项目无限阻塞 */
-    private int neo4jQueryTimeoutSeconds = 120;
+    /**
+     * Neo4j SAST 调用链查询超时（秒），防止大项目无限阻塞。
+     * 默认 300：多轮扫描累积调用图后 variable-length 路径查询变慢，
+     * 120s 时实测出现规则事务超时（失败规则静默跳过＝漏检风险）。
+     */
+    private int neo4jQueryTimeoutSeconds = 300;
 
     public int resolvedRuleParallelism() {
         int configured = ruleParallelism > 0 ? ruleParallelism : 1;

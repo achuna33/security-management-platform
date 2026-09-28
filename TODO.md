@@ -194,6 +194,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 收口说明（2026-09-24）：Phase A（PiAgentLoop 上移+StreamingTurnRunner+AgentToolbox）、Phase B（PiScenePolicy+OutcomeAdapter+AgentGraphRunner+PI 路由）、Phase C（三态灰度+影子对照+种子+取消桥）全部落地。方案 09 §6 验收达成：①调用方零改动（门面不变）②AI_MEM 零回归（71/71）③parity 可执行（PhaseB/PhaseC 14 例+回归）④PI_SHADOW 契约等价比对机制就绪（连续 ≥10 批达标后翻转属运维动作）⑤回退=开关翻转秒级 ⑥退役清理（NATIVE 手卷内循环删除）待全场景 PI 稳定后独立 PR。TODO-077 收口为方案族第二个 [x]。
   - [ ] Phase C：agent-runtime 三态开关 + PI_SHADOW 影子对照（契约等价指标）+ audit→chat→report 逐场景翻转 + 烘焙后退役。
 
+### TODO-084 [x] Neo4j SAST 规则查询超时治理——反向锚定改写 + 超时调大（静默漏检实证与修复）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
+- 背景：项目 38 全量扫描实测 SAST 阶段 6 条规则 Neo4j 事务超时（variable-length 调用链查询 >120s），引擎跳过失败规则继续——任务 success 但规则静默漏检。
+- **漏检实证**：仅把超时 120→300s（`scan.sast.neo4j-query-timeout-seconds` + SastScanProperties 默认值）后重扫，检出从 1 条涨到 11 条（新命中 2 条高危 XXE + 8 条中危开放重定向）——之前判断"失败规则 0 命中"错误，**漏检真实发生且连续多轮**。
+- **治本**：SastCallChainQueryService 两处 var-length path 由 `(root)-[:CALLS*..N]->(sink)` 改写为 `(sink)<-[:CALLS*..N]-(root)`（语义等价：nodes(path) 不变；计划器从已按 sinkKeys/sinkPattern 锚定过滤的小集合反向展开，避免 root 侧全图可变长组合爆炸）。
+- 验证（项目 38 连续三轮对比）：#288（120s+正向）6 规则失败/307s/1 条 → #289（300s+正向）4 失败/544s/11 条 → **#290（300s+反向）0 失败/74s/91 条**（30 高危 XXE + 61 中危；增量来自曾超时的 DocumentBuilder-XXE/路径遍历/XXE/弱加密规则族真实命中，量级与 war 内 XML 解析点分布吻合）。规则失败已有 AnalysisWarning（SAST_RULE_QUERY_TIMEOUT 带 ruleId）汇总进扫描警告，可见性完备。
+- 遗留观察：91 条中 XXE/重定量大的合理性可后续人工抽检（AI 审计判定层正好覆盖）。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
