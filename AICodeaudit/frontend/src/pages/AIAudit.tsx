@@ -16,9 +16,11 @@ import {
   ProjectOutlined,
   RobotOutlined,
   ThunderboltOutlined,
+  ArrowLeftOutlined,
 } from '@ant-design/icons';
 import { get, del, post, createAuthEventSource } from '../utils/api';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
+import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
 
@@ -225,6 +227,8 @@ const AIAudit: React.FC = () => {
   const [selectedSystemId, setSelectedSystemId] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [selectorCollapsed, setSelectorCollapsed] = useState(false);
+  // TODO-083 方案 B：页内主视图切换（chat ⇄ execution）——全量审计执行视图，DOM 保留不丢对话状态
+  const [auditView, setAuditView] = useState<'chat' | 'execution'>('chat');
   const [selectorActionAt, setSelectorActionAt] = useState(Date.now());
   const [selectedSastSummary, setSelectedSastSummary] = useState<{ total: number; high: number; medium: number; low: number } | null>(null);
   const [sidebarActiveKeys, setSidebarActiveKeys] = useState<string[]>(['target', 'summary', 'display']);
@@ -1851,24 +1855,38 @@ const AIAudit: React.FC = () => {
               </div>
             </div>
             <Space size={8} wrap>
-              <Button
-                icon={<RobotOutlined />}
-                type="primary"
-                loading={hitDefectsRunning}
-                disabled={!resolvedProjectId || hitDefectsRunning || isSending || chatSceneView !== 'audit_chat'}
-                onClick={handleAnalyzeVulnerabilities}
-              >
-                {hitDefectsRunning && hitDefectsProgress.total > 0
-                  ? `分析漏洞 ${hitDefectsProgress.current}/${hitDefectsProgress.total}`
-                  : '分析漏洞'}
-              </Button>
-              <Button icon={<ClearOutlined />} onClick={handleClear} disabled={isSending}>
+              {auditView === 'chat' ? (
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  type="primary"
+                  disabled={!resolvedProjectId}
+                  onClick={() => setAuditView('execution')}
+                >
+                  全量审计
+                </Button>
+              ) : (
+                <Button icon={<ArrowLeftOutlined />} onClick={() => setAuditView('chat')}>
+                  返回对话
+                </Button>
+              )}
+              <Button icon={<ClearOutlined />} onClick={handleClear} disabled={isSending || auditView === 'execution'}>
                 清空
               </Button>
             </Space>
           </header>
 
-          <div className="audit-content">
+          {/* 方案 B：execution 视图主体（job 化，任务持久化不中断） */}
+          {auditView === 'execution' && (
+            <div className="audit-content">
+              <BatchExecutionPanel
+                projectId={resolvedProjectId ? Number(resolvedProjectId) : null}
+                projectName={resolvedProjectName ?? undefined}
+                onBack={() => setAuditView('chat')}
+              />
+            </div>
+          )}
+
+          <div className="audit-content" style={{ display: auditView === 'execution' ? 'none' : undefined }}>
             <div className="audit-chat-stage">
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
@@ -1877,8 +1895,8 @@ const AIAudit: React.FC = () => {
                       <div className="audit-intro-title">准备就绪</div>
                       <div className="audit-intro-subtitle">
                         {resolvedProjectId
-                          ? '当前项目可直接审计：点击右上角「分析漏洞」批量研判，或先从下面的快捷问题开始。'
-                          : '第一步在左侧选择项目，然后点击右上角「分析漏洞」开始批量研判；也可以先从快捷问题进入对话。'}
+                          ? '当前项目可直接审计：点击右上角「全量审计」进入执行视图批量研判，或先从下面的快捷问题开始。'
+                          : '第一步在左侧选择项目，然后点击右上角「全量审计」进入执行视图；也可以先从快捷问题进入对话。'}
                       </div>
                     </div>
                     {ragBuildState.running && (
@@ -1973,7 +1991,7 @@ const AIAudit: React.FC = () => {
             </div>
           </div>
 
-          <div className="audit-input-shell">
+          <div className="audit-input-shell" style={{ display: auditView === 'execution' ? 'none' : undefined }}>
             <div className="audit-input-panel">
               <Input.TextArea
                 ref={(el) => { inputRef.current = el?.resizableTextArea?.textArea ?? null; }}
@@ -2001,19 +2019,17 @@ const AIAudit: React.FC = () => {
                 <div className="audit-action-row" style={{ alignItems: 'center' }}>
                   <button
                     type="button"
-                    onClick={handleAnalyzeVulnerabilities}
-                    disabled={!resolvedProjectId || hitDefectsRunning || isSending || chatSceneView !== 'audit_chat'}
+                    onClick={() => setAuditView('execution')}
+                    disabled={!resolvedProjectId}
                     className="audit-action-chip"
                     style={{
-                      borderColor: hitDefectsRunning ? T.accent : T.border,
-                      background: hitDefectsRunning ? T.blueDim : T.bgSurface,
-                      color: hitDefectsRunning ? T.accent : T.textSub,
+                      borderColor: T.border,
+                      background: T.bgSurface,
+                      color: T.textSub,
                     }}
                   >
                     <ThunderboltOutlined />{' '}
-                    {hitDefectsRunning && hitDefectsProgress.total > 0
-                      ? `分析漏洞 ${hitDefectsProgress.current}/${hitDefectsProgress.total}`
-                      : '分析漏洞'}
+                    全量审计
                   </button>
                   <BlackboardModal projectId={selectedProjectId || null} />
                   <DebriefModal projectId={selectedProjectId || null} />

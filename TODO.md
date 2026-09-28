@@ -204,6 +204,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 依赖：TODO-081（AI 审计开关/引擎派生口径在概览中体现）、12 号方案批次报告。
 - 重新设计（2026-09-28 第二轮，用户澄清定位，c74bd2d）：本页定位为「配置勾选 AI 审计（LLM 能力）后，点击全量审计时展示的 LLM 审计页面」——SystemProjects「开始审计」读 aiAuditEnabled 分流跳本页、项目工作台加「全量审计」入口、URL 带参自动定位（修复 systemId 清空 effect 竞态）、执行过程内联实时执行黑板、完成态报告主按钮。实测批次 #3 全量重审 4/4 零失败、黑板内联渲染。
 - **移除（2026-09-28 用户决策）**：用户先撤销二轮改动，后确认整体移除本页——删除 BatchAudit.tsx + /batch-audit 路由 + 菜单项；验证菜单消失、路由重定向首页、tsc -b 全绿。保留资产：后端 job 端点族（create/status/cancel + GET /projects/{id}/batch-jobs 查询）为通用 API 保留；AiAuditBatchJob 持久化表不受影响。经验：独立"全量审计页"与 defect-audit 一键流程/AIAudit 工作台职责重叠，批量审计入口回归既有页面体系。
+- **第三轮·方案 B（2026-09-28）**：用户痛点"发起全量审计只看到对话页"——独立页面已移除，改为 **AIAudit 页内主视图切换（chat ⇄ execution，DOM 保留不丢对话状态）**：新增 `BatchExecutionPanel` 组件（job 化发起 POST /hit-defects/jobs 任务持久化；SSE `?jobId=` 订阅实时逐条明细；2s 轮询 jobs/{id} 兜底；进入视图自动从 batch-jobs 恢复进行中批次；终态用 resultSummary.defects 回填明细——接续订阅会错过早期事件；完成态批次报告/再次发起/返回对话）。进入/返回按钮：顶栏「全量审计」⇄「返回对话」+ 面板内返回 + 输入区 chip；原「分析漏洞」SSE 直发路径退役（按钮改进入执行视图，对话 hook 单条分析流保留）。实测批次 #4：发起→返回对话→再进入自动接续 50%→完成 4/4 零失败、任务全程不中断。
 
 ### TODO-082 [x] 前端类型债清理——tsc -b 归零（41 处）
 - 负责人：本轮开发（ZCode 会话）
