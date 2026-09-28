@@ -202,7 +202,8 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 踩坑记录：后端 `skipAuditedDefault`（默认 true）会盖过 skipAudited=false——重审必须走 `force=true`；页面据此把「跳过已审计」勾选改为语义化模式切换（增量/全量重审）。
 - 验证（2026-09-28 Docker 实测）：菜单/路由/选择器/概览（1 已审 0 待审）正常；批次 #1 增量模式 0 条秒完成；批次 #2 全量重审 4/4 处理零失败（路径级判定单元、链节点 10）、进度 28%→100%、批次历史两行全渲染、报告按钮就位。tsc -b 全绿、vite build 通过。
 - 依赖：TODO-081（AI 审计开关/引擎派生口径在概览中体现）、12 号方案批次报告。
-- 重新设计（2026-09-28 第二轮，用户澄清定位）：本页是「配置勾选 AI 审计（LLM 能力）后，点击全量审计时展示的 LLM 审计页面」——① SystemProjects「开始审计」读 aiAuditEnabled 分流：开启→带参跳 /batch-audit、关闭→原 defect-audit；② 项目工作台行操作加「全量审计」入口；③ 页面 URL 带参自动定位项目（范围卡显示项目 Tag 上下文，菜单无参进入保留手选），修复 systemId 清空 effect 与 URL 定位的竞态；④ 执行过程内联实时执行黑板（ExecutionBlackboard，running 时 3s 轮询 /execution，LLM/工具/链契约步骤透明可见）；⑤ 完成态「批次报告」提为主按钮。实测：项目 38 分流跳转、概览自动加载、批次 #3 全量重审 4/4 零失败、黑板内联渲染 5 步、完成态按钮就位。
+- 重新设计（2026-09-28 第二轮，用户澄清定位，c74bd2d）：本页定位为「配置勾选 AI 审计（LLM 能力）后，点击全量审计时展示的 LLM 审计页面」——SystemProjects「开始审计」读 aiAuditEnabled 分流跳本页、项目工作台加「全量审计」入口、URL 带参自动定位（修复 systemId 清空 effect 竞态）、执行过程内联实时执行黑板、完成态报告主按钮。实测批次 #3 全量重审 4/4 零失败、黑板内联渲染。
+- **移除（2026-09-28 用户决策）**：用户先撤销二轮改动，后确认整体移除本页——删除 BatchAudit.tsx + /batch-audit 路由 + 菜单项；验证菜单消失、路由重定向首页、tsc -b 全绿。保留资产：后端 job 端点族（create/status/cancel + GET /projects/{id}/batch-jobs 查询）为通用 API 保留；AiAuditBatchJob 持久化表不受影响。经验：独立"全量审计页"与 defect-audit 一键流程/AIAudit 工作台职责重叠，批量审计入口回归既有页面体系。
 
 ### TODO-082 [x] 前端类型债清理——tsc -b 归零（41 处）
 - 负责人：本轮开发（ZCode 会话）

@@ -56,7 +56,6 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     items: [
       { path: '/', menuKey: 'dashboard', label: '仪表盘', icon: 'DashboardOutlined' },
       { path: '/ai-audit', menuKey: 'ai_audit', label: 'AI 审计', icon: 'ThunderboltOutlined' },
-      { path: '/batch-audit', menuKey: 'ai_audit', label: '全量审计', icon: 'ThunderboltOutlined' },
     ],
   },
   {

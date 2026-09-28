@@ -31,7 +31,6 @@ const ProjectVulnerabilityList = lazy(() => import('./pages/ProjectVulnerability
 const OpsMonitor = lazy(() => import('./pages/OpsMonitor'));
 const Profile = lazy(() => import('./pages/Profile'));
 const AIAudit = lazy(() => import('./pages/AIAudit'));
-const BatchAudit = lazy(() => import('./pages/BatchAudit'));
 const DocsPage = lazy(() => import('./pages/DocsPage'));
 const VulnOpsEmbed = lazy(() => import('./pages/VulnOpsEmbed'));
 const Forbidden = lazy(() => import('./pages/Forbidden'));
@@ -172,16 +171,6 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="ai_audit">
               <Layout>
                 <AIAudit />
-              </Layout>
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/batch-audit"
-          element={
-            <ProtectedRoute requiredMenu="ai_audit">
-              <Layout>
-                <BatchAudit />
               </Layout>
             </ProtectedRoute>
           }
