@@ -214,6 +214,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证（2026-09-28 Docker 重扫 task 292 + 浏览器实测）：链 `SynHostSystemThread.run → … → DocumentBuilder.parse`，节点 1 标「来源」、节点 5 标「污点源」；漏洞信息表出现「发现来源 SAST」；tsc -b 全绿。检出 91→33 条为去重恢复设计语义的诚实计数（非丢检：吞并掉的子路径均被更长根链覆盖）。
 - 注：用户所述"LLM 发现的漏洞"经查为 SAST 发现（详情页现已可辨别——正是问题②的价值）；LLM（AI_MEM）产出链经 FindingEvidencePersistenceService 传入 callGraphJson=null 不受本反向序影响。
 
+### TODO-086 [x] 批次审计收尾 result_summary 溢出修复（36 条批次"全部完成"被标 failed）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`
+- 现象：批次 #5（force 全量重审 36 项）36/36 处理、0 失败 0 跳过，任务终态却 failed——收尾 `onDone` 把整个 HitDefectAuditBatchResult（含 defects 明细）JSON.toJSONString 写入 `ai_audit_batch_jobs.result_summary`（TEXT 64KB），36 条即超限 → MysqlDataTruncation → onError 兜底把批次标 failed。逐条审计结论本身已落库，未损失。
+- 修复：① 实体列 `columnDefinition` TEXT→MEDIUMTEXT（`AiAuditBatchJob`）；② `JobHitDefectAuditProgressReporter.safeSummaryJson` 降级底线——超 1MB 先丢 defects 明细（计数/状态保真）再截断，收尾留痕不得因摘要超长把"全部完成"标成 failed；`onError` 的 errorMessage 按 utf8mb4 最坏 4 字节/字符截 15k 字符（TEXT 绝对安全）；③ 已部署库 ALTER + 批次 #5 按行内计数如实回填 success/100%（摘要注明事后回填）。
+- 验证：批次 #5 结论 33/33 回填（存在漏洞/误报/需人工复核分布 16/14/3），前端「未审查」归零；重建部署后库列 mediumtext。
+- 关联：TODO-085 重扫后的全量重审批次即本批 #5。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）

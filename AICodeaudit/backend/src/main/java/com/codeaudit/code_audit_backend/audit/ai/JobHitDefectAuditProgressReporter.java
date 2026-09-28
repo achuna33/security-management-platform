@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Slf4j
 public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgressReporter {
 
+    /** 摘要降级阈值：超过则丢 defects 明细再截断（MEDIUMTEXT 16MB 的防御性底线）。 */
+    private static final int SUMMARY_SAFE_LIMIT = 1_000_000;
+
     private final Long jobId;
     private final AiAuditBatchJobRepository jobRepository;
     private final AtomicBoolean cancelled;
@@ -153,7 +156,7 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
             j.setSkippedCount(result.getSkippedCount());
             j.setFailedCount(result.getFailedCount());
             j.setChainNodesProcessed(result.getChainNodesProcessed());
-            j.setResultSummary(JSON.toJSONString(result));
+            j.setResultSummary(safeSummaryJson(result));
         });
         broadcast(r -> r.onDone(result));
     }
@@ -162,7 +165,7 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
     public void onError(String message) {
         updateJob(j -> {
             j.setStatus(AiAuditBatchJob.JobStatus.failed);
-            j.setErrorMessage(message);
+            j.setErrorMessage(truncateForText(message));
         });
         broadcast(r -> r.onError(message));
     }
@@ -182,6 +185,37 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
             updater.accept(j);
             jobRepository.save(j);
         });
+    }
+
+    /**
+     * 摘要序列化的降级底线：超长时先丢 defects 明细（计数与状态保真），仍超长再截断——
+     * 收尾留痕不得因摘要写库失败而把"全部完成"的批次标成 failed。
+     */
+    private static String safeSummaryJson(HitDefectAuditBatchResult result) {
+        String json = JSON.toJSONString(result);
+        if (json.length() <= SUMMARY_SAFE_LIMIT) {
+            return json;
+        }
+        String slimJson = JSON.toJSONString(HitDefectAuditBatchResult.builder()
+                .sessionId(result.getSessionId())
+                .total(result.getTotal())
+                .processed(result.getProcessed())
+                .skippedCount(result.getSkippedCount())
+                .failedCount(result.getFailedCount())
+                .chainNodesProcessed(result.getChainNodesProcessed())
+                .status(result.getStatus())
+                .build());
+        return slimJson.length() <= SUMMARY_SAFE_LIMIT
+                ? slimJson
+                : slimJson.substring(0, SUMMARY_SAFE_LIMIT) + "…(truncated)";
+    }
+
+    /** TEXT 列（64KB）utf8mb4 最坏 4 字节/字符的绝对安全截断。 */
+    private static String truncateForText(String value) {
+        if (value == null || value.length() <= 15_000) {
+            return value;
+        }
+        return value.substring(0, 15_000) + "…(truncated)";
     }
 
     private static int safe(Integer v) {

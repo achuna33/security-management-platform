@@ -42,7 +42,7 @@ public class AiAuditBatchJob {
     @Column(name = "options_json", columnDefinition = "TEXT")
     private String optionsJson;
 
-    @Column(name = "result_summary", columnDefinition = "TEXT")
+    @Column(name = "result_summary", columnDefinition = "MEDIUMTEXT")
     private String resultSummary;
 
     @Column(name = "cancel_requested", nullable = false)
