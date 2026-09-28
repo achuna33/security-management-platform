@@ -104,8 +104,8 @@ export function toTaintChainModel(chain: {
   }
 
   if (nodes.length === 1) {
-    // 单节点链：source 即 sink 语义不明——标 SOURCE
-    nodes[0].role = 'SOURCE';
+    // 单节点链：SAST 深度 0 路径仅含 sink 方法本身——标 SINK（不假装有入口）
+    nodes[0].role = 'SINK';
   }
   if (nodes.length > 0) {
     nodes[0].entryType = chain.entryType ?? null;

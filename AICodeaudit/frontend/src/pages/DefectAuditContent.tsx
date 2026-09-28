@@ -824,8 +824,9 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         )}
         {nodeOrder.map((nodeKey: string, index: number) => {
           const isEndpoint = index === 0 || index === nodeOrder.length - 1;
+          // 链序为 入口→sink；单节点链即 sink 本身（深度 0 路径），先判尾再判首
           const tagLabel =
-            index === 0 ? '来源' : index === nodeOrder.length - 1 ? '污点源' : '跟踪';
+            index === nodeOrder.length - 1 ? '污点源' : index === 0 ? '来源' : '跟踪';
           const node = callGraph[nodeKey] as {
             properties?: Record<string, unknown>;
             name?: string;
@@ -2281,6 +2282,22 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                             tokens={tokens}
                             label="漏洞类型"
                             value={formatVulnerabilityType(selectedVulnerability.type, { includeCategory: true })}
+                          />
+                          <InfoRow
+                            tokens={tokens}
+                            label="发现来源"
+                            value={(() => {
+                              const isLlm = String(selectedVulnerability.discoverySource ?? 'SAST').toUpperCase() === 'LLM';
+                              return (
+                                <Tag
+                                  color={isLlm ? 'purple' : 'blue'}
+                                  style={{ margin: 0 }}
+                                  title={isLlm ? 'LLM Agent 巡检发现' : 'SAST 规则引擎发现'}
+                                >
+                                  {isLlm ? 'LLM' : 'SAST'}
+                                </Tag>
+                              );
+                            })()}
                           />
                           <InfoRow
                             tokens={tokens}

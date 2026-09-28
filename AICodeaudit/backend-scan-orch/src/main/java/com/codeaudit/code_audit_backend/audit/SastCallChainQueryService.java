@@ -423,7 +423,8 @@ public class SastCallChainQueryService {
                     + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
                     + "AND all(rel IN relationships(path) "
                     + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                    + "WITH nodes(path) AS pathNodes "
+                    // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序
+                    + "WITH reverse(nodes(path)) AS pathNodes "
                     + "ORDER BY size(pathNodes) DESC, "
                     + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
                     + "RETURN pathNodes LIMIT $queryLimit";
@@ -604,7 +605,8 @@ public class SastCallChainQueryService {
                 + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
                 + "AND all(rel IN relationships(path) "
                 + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                + "WITH sink, nodes(path) AS pathNodes "
+                // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序
+                + "WITH sink, reverse(nodes(path)) AS pathNodes "
                 + "ORDER BY coalesce(sink.logicalId, sink.id), size(pathNodes) DESC, "
                 + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
                 + "RETURN sink, pathNodes LIMIT $queryLimit";

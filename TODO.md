@@ -202,6 +202,17 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - **治本**：SastCallChainQueryService 两处 var-length path 由 `(root)-[:CALLS*..N]->(sink)` 改写为 `(sink)<-[:CALLS*..N]-(root)`（语义等价：nodes(path) 不变；计划器从已按 sinkKeys/sinkPattern 锚定过滤的小集合反向展开，避免 root 侧全图可变长组合爆炸）。
 - 验证（项目 38 连续三轮对比）：#288（120s+正向）6 规则失败/307s/1 条 → #289（300s+正向）4 失败/544s/11 条 → **#290（300s+反向）0 失败/74s/91 条**（30 高危 XXE + 61 中危；增量来自曾超时的 DocumentBuilder-XXE/路径遍历/XXE/弱加密规则族真实命中，量级与 war 内 XML 解析点分布吻合）。规则失败已有 AnalysisWarning（SAST_RULE_QUERY_TIMEOUT 带 ruleId）汇总进扫描警告，可见性完备。
 - 遗留观察：91 条中 XXE/重定量大的合理性可后续人工抽检（AI 审计判定层正好覆盖）。
+- **勘误（2026-09-28，TODO-085）**：上文"语义等价：nodes(path) 不变"表述错误——反向遍历的 `nodes(path)` 顺序为 sink→root，导致链存储反向、下游"最深根"后缀去重失效（91 条含大量同 sink 子路径重复）。修正见 TODO-085，修正后重扫为 33 条。
+
+### TODO-085 [x] SAST 调用链方向回归修复（反向锚定的 nodes(path) 序）+ 漏洞详情「发现来源」标记
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`
+- 用户反馈两问题：①漏洞细节分析链路卡「来源/污点源」标反（如 DocumentBuilder.parse 标「来源」）②漏洞详情缺 LLM/SAST 发现来源标记。
+- 根因（①）：TODO-084 反向锚定改写后，Cypher `nodes(path)` 按**遍历序**返回 sink→root（原正向查询是 root→sink），`pathNodesToRow` 原样序列化——漏洞表 80 条多节点链全部 sink 在前；前端 `DefectAuditContent` 首=「来源」/尾=「污点源」与 `taintChain.ts` 首=SOURCE 的假设随之颠倒。连带：`deduplicateAndKeepDeepestRoots` 的 `endsWith("->"+key)` 后缀吞并（为正向链设计）失效，同 sink 子路径不被吞并，task 291 检出 91 条实际含大量重复。
+- 修复：`SastCallChainQueryService` 两处查询 `WITH nodes(path)` → `WITH reverse(nodes(path))`（sinkKeys 分页 + sinkPattern 两处，恢复 root→sink 语义序）；前端单节点链角色改判 SINK（深度 0 路径仅含 sink 本身，`taintChain.ts` + `DefectAuditContent` 标签先判尾）。
+- 修复（②）：`DefectAuditContent` 漏洞信息表「漏洞类型」后新增「发现来源」行（SAST 蓝 / LLM 紫 Tag，沿用列表列惯例；后端 discoverySource 已有，空值视为 SAST）。
+- 验证（2026-09-28 Docker 重扫 task 292 + 浏览器实测）：链 `SynHostSystemThread.run → … → DocumentBuilder.parse`，节点 1 标「来源」、节点 5 标「污点源」；漏洞信息表出现「发现来源 SAST」；tsc -b 全绿。检出 91→33 条为去重恢复设计语义的诚实计数（非丢检：吞并掉的子路径均被更长根链覆盖）。
+- 注：用户所述"LLM 发现的漏洞"经查为 SAST 发现（详情页现已可辨别——正是问题②的价值）；LLM（AI_MEM）产出链经 FindingEvidencePersistenceService 传入 callGraphJson=null 不受本反向序影响。
 
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
