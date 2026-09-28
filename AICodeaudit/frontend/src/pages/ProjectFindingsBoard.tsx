@@ -52,6 +52,7 @@ import {
   vulnerabilityStatusTagColor,
 } from '../utils/vulnerabilityStatus';
 import { analysisEngineLabel } from '../utils/analysisEngine';
+import { AI_CONCLUSION_FILTER_OPTIONS, classifyAiConclusion } from '../utils/defectFilters';
 
 const { Text, Title } = Typography;
 
@@ -71,6 +72,8 @@ type ProjectFinding = {
   assigneeUserId?: number;
   dueDate?: string;
   remark?: string;
+  aiAuditResult?: string | null;
+  aiAuditConclusion?: string | null;
   aiSuggestedStatus?: string;
   firstSeenAt?: string;
   lastSeenAt?: string;
@@ -676,6 +679,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
   const [keyword, setKeyword] = useState('');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [kindFilter, setKindFilter] = useState<string>('all');
+  const [aiConclusionFilter, setAiConclusionFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [showEmptyColumns, setShowEmptyColumns] = useState(false);
@@ -809,6 +813,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
       if (statusFilter !== 'all' && (f.status || 'open') !== statusFilter) return false;
       if (severityFilter !== 'all' && (f.severity || '').toUpperCase() !== severityFilter) return false;
       if (kindFilter !== 'all' && (f.kind || '').toLowerCase() !== kindFilter) return false;
+      if (aiConclusionFilter !== 'all' && classifyAiConclusion(f) !== aiConclusionFilter) return false;
       if (!kw) return true;
       const haystack = [f.title, f.remark, f.fingerprint, String(f.id), f.kind, f.severity]
         .filter(Boolean)
@@ -816,7 +821,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
         .toLowerCase();
       return haystack.includes(kw);
     });
-  }, [findings, keyword, severityFilter, kindFilter, statusFilter]);
+  }, [findings, keyword, severityFilter, kindFilter, statusFilter, aiConclusionFilter]);
 
   const grouped = useMemo(() => {
     const map: Record<string, ProjectFinding[]> = {};
@@ -1262,6 +1267,15 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                 { value: 'sast', label: '代码' },
                 { value: 'sca', label: '组件' },
                 { value: 'agent', label: '智能审计' },
+              ]}
+            />
+            <Select
+              value={aiConclusionFilter}
+              onChange={setAiConclusionFilter}
+              style={{ width: 140 }}
+              options={[
+                { value: 'all', label: '全部 AI 结论' },
+                ...AI_CONCLUSION_FILTER_OPTIONS,
               ]}
             />
             <Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>

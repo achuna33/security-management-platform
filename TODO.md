@@ -222,6 +222,13 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：批次 #5 结论 33/33 回填（存在漏洞/误报/需人工复核分布 16/14/3），前端「未审查」归零；重建部署后库列 mediumtext。
 - 关联：TODO-085 重扫后的全量重审批次即本批 #5。
 
+### TODO-087 [x] 漏洞运营台账筛选区补「AI 结论」筛选
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`
+- 需求：用户要求在漏洞运营 Tab 筛选区（搜索漏洞/全部等级/全部类型）与漏洞列表筛选中加入 AI 结论筛选。核实：缺陷审计「漏洞审计」Tab 与「漏洞列表」Tab 的高级筛选**已有** AI 结论下拉（defectFilters.aiConclusions，默认显示）；缺的是漏洞运营 Tab 的台账筛选区。
+- 改动：仅前端 `ProjectFindingsBoard.tsx`——ProjectFinding 类型补 aiAuditConclusion/aiAuditResult（后端 DTO 本就返回）；筛选行新增「全部 AI 结论」下拉（复用 defectFilters 的 classifyAiConclusion 归一化 + AI_CONCLUSION_FILTER_OPTIONS 五态：存在漏洞/不是漏洞/需人工复核·不确定/结论待解析/未审查）。
+- 验证（2026-09-28 浏览器实测）：项目 38 台账 198 条，选「存在漏洞」→4、「不是漏洞」→12（含 1 条结论文本被污的记录，includes 归一化正确兜住）、「未审查」→173——与 project_findings 表分布逐项对账一致。tsc -b 全绿。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）
