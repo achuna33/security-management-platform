@@ -303,7 +303,7 @@ public class FindingTriageService {
         if (projectId == null) {
             throw new FindingTriageException(400, "漏洞缺少项目信息");
         }
-        String fp = fingerprintService.sastFingerprint(projectId, vulnerability);
+        String fp = fingerprintService.sastFingerprintV3(projectId, vulnerability);
         ProjectFinding existing = resolveExistingSastFinding(projectId, vulnerability);
         if (existing != null) {
             return changeFindingStatus(existing.getId(), status, operator, null);

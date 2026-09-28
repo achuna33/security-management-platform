@@ -117,6 +117,7 @@ public class ScanPipelineWorker {
     private final ProjectComponentRepository projectComponentRepository;
     private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+    private final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService aiConclusionBackupService;
     private final FindingFingerprintService findingFingerprintService;
 
     /** 附加 SQL 注入结果在污点引擎中的合成 ruleId（与内置 SAST 规则 ID 空间隔离）。 */
@@ -210,6 +211,8 @@ public class ScanPipelineWorker {
 
         if (shouldForceCallGraphRebuild(executionCtx.isOverwrite())) {
             reporter.update(3, ScanStage.PREPARE, "覆盖扫描清理旧漏洞快照、组件快照与图数据...");
+            // TODO-089：清空前按指纹快照 AI 结论，新一轮同指纹落库时回填（全量重审不丢已审判定）
+            aiConclusionBackupService.backupProject(executionCtx.getProjectId());
             sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
             sastRuleNeo4jEngine.prepareProjectRescan(executionCtx.getProjectId());
@@ -217,6 +220,7 @@ public class ScanPipelineWorker {
             incrementalPlan = IncrementalScanPlan.fullScan("overwrite=true 强制全量");
         } else if (incrementalPlan.isFullScan()) {
             reporter.update(3, ScanStage.PREPARE, "全量扫描清理旧漏洞与组件快照，保留可复用调用图...");
+            aiConclusionBackupService.backupProject(executionCtx.getProjectId());
             sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
         }
@@ -437,6 +441,8 @@ public class ScanPipelineWorker {
 
         ScanResultSnapshot resultSnapshot = buildResultSnapshot(
                 executionCtx, incrementalPlan, componentScanResult, result, mergeStats.removedCount);
+        // TODO-089：扫描成功收尾，AI 结论快照使命完成（失败路径留给下一轮覆盖重备）
+        aiConclusionBackupService.cleanupProject(executionCtx.getProjectId());
         if (analysisResult != null) {
             if (!pipelineWarnings.isEmpty()) {
                 mergePipelineWarnings(analysisResult, pipelineWarnings);
@@ -962,6 +968,11 @@ public class ScanPipelineWorker {
         int evidenceFailureCount = 0;
         for (VulnerabilityDTO dto : findings) {
             try {
+                // TODO-089：制品检测器通道统一位置指纹（v3）——消除该通道 finding_fingerprint NULL
+                if (!org.springframework.util.StringUtils.hasText(dto.getFindingFingerprint())) {
+                    dto.setFindingFingerprint(findingFingerprintService.sastFingerprintV3(ctx.getProjectId(), dto));
+                }
+                aiConclusionBackupService.restoreInto(ctx.getProjectId(), dto.getFindingFingerprint(), dto);
                 Long vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, ctx.getTaskId());
                 persistedCount++;
                 try {
@@ -1173,7 +1184,7 @@ public class ScanPipelineWorker {
         finding.setLine(parseIntegerOrNull(dto.getLine()));
         finding.setMethodName(dto.getMethodName());
         finding.setVulnerabilityId(vulnerabilityId);
-        finding.setFindingKey(findingFingerprintService.sastFingerprint(ctx.getProjectId(), dto));
+        finding.setFindingKey(findingFingerprintService.sastFingerprintV3(ctx.getProjectId(), dto));
         // 逐链污点轨迹：与主通道（SastRuleNeo4jEngine）同口径落库，
         // 修复检测器通道 chains 缺失导致前端路径卡片无状态/置信度徽章的问题
         if (report != null && StringUtils.hasText(vulnKey)) {

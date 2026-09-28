@@ -100,7 +100,7 @@ class FindingMergeServiceTest {
         when(vulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.singletonList(vuln));
         when(componentVulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.emptyList());
 
-        String fp = fingerprintService.sastFingerprint(PROJECT_ID, vuln);
+        String fp = fingerprintService.sastFingerprintV3(PROJECT_ID, vuln);
         ProjectFinding existing = new ProjectFinding();
         existing.setId(501L);
         existing.setProject(project);
@@ -133,7 +133,7 @@ class FindingMergeServiceTest {
         when(vulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.singletonList(vuln));
         when(componentVulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.emptyList());
 
-        String fp = fingerprintService.sastFingerprint(PROJECT_ID, vuln);
+        String fp = fingerprintService.sastFingerprintV3(PROJECT_ID, vuln);
         ProjectFinding existing = new ProjectFinding();
         existing.setId(502L);
         existing.setProject(project);
@@ -340,8 +340,11 @@ class FindingMergeServiceTest {
         when(vulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.singletonList(current));
         when(componentVulnerabilityRepository.findByAuditTaskId(TASK_ID)).thenReturn(Collections.emptyList());
 
-        String currentFp = fingerprintService.sastFingerprint(PROJECT_ID, current);
+        String currentFp = fingerprintService.sastFingerprintV3(PROJECT_ID, current);
         when(projectFindingRepository.findByProject_IdAndFingerprint(PROJECT_ID, currentFp))
+                .thenReturn(Optional.empty());
+        String v2Fp = fingerprintService.sastFingerprint(PROJECT_ID, current);
+        when(projectFindingRepository.findByProject_IdAndFingerprint(PROJECT_ID, v2Fp))
                 .thenReturn(Optional.empty());
         String legacyFp = fingerprintService.legacySastFingerprint(PROJECT_ID, current);
         when(projectFindingRepository.findByProject_IdAndFingerprint(PROJECT_ID, legacyFp))

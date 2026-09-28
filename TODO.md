@@ -238,6 +238,21 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证（2026-09-28 浏览器实测，项目 61）：配置页开关开启 → 「开始审计」直达 /ai-audit?projectId=61 → 自动定位系统/版本（SAST 摘要 207 条）→ 全量审计按钮解除禁用 → 发起批次 #6（总数 221，增量模式）→ 75 秒判定 19/221、0 失败——LLM 逐条判定确认被调用。
 - 注：批次为持久化 job，断线/切页不中断，重进自动接续（TODO-083 机制）。
 
+### TODO-089 [x] 漏洞唯一指纹 v3 体系 + AI 结论跨全量重扫保留（重复扫描治理三件套）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`
+- 背景：用户确认方向"每条漏洞要有唯一指纹"。诊断出三个真实缺陷：① 两套指纹口径并存（漏洞表用引擎内容指纹→72 条 NULL，台账用位置指纹）；② 指纹规则段用 pattern 正则——规则升级即全量洗牌（旧行集体消失+同行集体新增，台账统计失真）；③ 全量重扫清空把 AI 审计结论一并清掉（用户实际遭遇：重扫后 33 条全部「未审查」）。
+- 改动：
+  - **指纹 v3**（`FindingFingerprintService`）：`sast|v3|proj|file|anchor|TYPE|ruleCode`——规则键从 pattern 换稳定 ruleCode（落库 slink 改 ruleCode 优先）；行号变动不改指纹（方法名锚）；`sastFingerprintCandidates` 三候选 [v3,v2,legacy] 兼容存量；新增**位置签名** `loc|proj|file|anchor|TYPE`（跨规则键口径不变的"同一位置"标识）+ `locationSignatureOfFingerprint` 解析存量指纹。
+  - **口径统一**：全部计算点切 V3（merge/triage/diff/incrementalMerger/pipeline/类型目录迁移）；`FindingEvidencePersistenceService.toVulnerabilityDto` 与制品检测器通道（ScanPipelineWorker）落库统一位置指纹——72 条 NULL 消除。
+  - **位置签名兜底**：`FindingMergeService.resolveSastFinding` 精确候选 miss 后按位置签名匹配同位置台账（规则键口径切换期不洗牌）；备份回填同款兜底。
+  - **AI 结论跨轮保留**：新表 `vuln_ai_conclusion_backup` + `VulnerabilityAiConclusionBackupService`——全量删行前按（行原指纹+v3/v2/legacy 候选+位置签名）快照结论，新行落库同指纹回填（本轮已有判定不覆盖），收尾清理；两条全量删除路径（overwrite/scanMode=full）接线。
+  - 列宽：`vulnerabilities.finding_fingerprint` varchar(64)→512（v3 位置指纹 >64 字符，旧值恰为 64 位 SHA-256 塞满；实体 length 同步）。
+- 踩坑（294 轮实测）：列宽 64 直接 DataException → 127 条落库失败被逐条 catch 吞掉（任务仍 success，只有 persistenceFailureCount=127 留痕）——列宽修复后 207/0。
+- 验证（2026-09-29 项目 61 连续 force 重扫 294→295→296 对比）：296 轮 **207/207 全 v3 指纹、0 NULL、0 落库失败；台账 linked=207/created=0（295 轮曾 created=63——位置签名兜底修复后归零）；人工种入 5 条结论跨重扫存活（audited=5）；备份表收尾清空**。相关测试 31 例全绿（新增 FindingFingerprintServiceTest 4 例：v3 格式/行号稳定/方法改名变指纹/三候选）。
+- 存量台账 136 条旧口径指纹不迁移（候选+位置签名可匹配），自然演进。
+- 展示口径确认：`/api/defects` 经 resolveScopedTask 已默认最新成功任务（增量多轮各存完整快照、展示永远本轮）——无需改动。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）

@@ -50,7 +50,9 @@ class JavaDeepEvidenceAiContractTest {
 
         FindingEvidencePersistenceService canonical = new FindingEvidencePersistenceService(
                 vulnerabilityService, evidenceRepository, new ObjectMapper(),
-                mock(com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService.class));
+                mock(com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService.class),
+                mock(com.codeaudit.code_audit_backend.finding.FindingFingerprintService.class),
+                mock(com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.class));
         JavaDeepFindingPersistenceService persistence = new JavaDeepFindingPersistenceService(
                 sastRuleService, canonical);
 

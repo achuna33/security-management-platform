@@ -72,7 +72,7 @@ public class FindingMergeService {
 
         List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(auditTaskId);
         for (Vulnerability row : sastRows) {
-            String fp = fingerprintService.sastFingerprint(projectId, row);
+            String fp = fingerprintService.sastFingerprintV3(projectId, row);
             ProjectFinding existing = resolveSastFinding(projectId, row);
             MergeOutcome outcome = mergeRow(project, "sast", fp, row.getSeverity(), row.getName(),
                     currentTask, auditTaskId, now, row.getStatus(), existing);
@@ -167,7 +167,7 @@ public class FindingMergeService {
             if (row == null || "SCA".equalsIgnoreCase(row.getType())) {
                 continue;
             }
-            String fp = fingerprintService.sastFingerprint(projectId, row);
+            String fp = fingerprintService.sastFingerprintV3(projectId, row);
             ProjectFinding existing = resolveSastFinding(projectId, row);
             MergeOutcome outcome = mergeRow(project, "sast", fp, row.getSeverity(), row.getName(),
                     latestTask, latestTaskId, now, row.getStatus(), existing);
@@ -311,6 +311,24 @@ public class FindingMergeService {
                 .build();
     }
 
+    /** 位置签名兜底：拉取项目 sast 台账（量级百条），解析存量指纹为位置签名匹配。 */
+    private ProjectFinding resolveByLocationSignature(Long projectId, Vulnerability row) {
+        try {
+            String signature = fingerprintService.sastLocationSignature(projectId, row);
+            if (!StringUtils.hasText(signature)) {
+                return null;
+            }
+            for (ProjectFinding finding : projectFindingRepository.findByProject_IdAndKind(projectId, "sast")) {
+                if (signature.equals(fingerprintService.locationSignatureOfFingerprint(finding.getFingerprint()))) {
+                    return finding;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("按位置签名匹配台账失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        return null;
+    }
+
     private MergeOutcome mergeRow(Project project,
                                   String kind,
                                   String fingerprint,
@@ -396,6 +414,12 @@ public class FindingMergeService {
                 return exact;
             }
         }
+        // TODO-089：规则键口径切换/规则升级后（存量 pattern ↔ 新 ruleCode），精确指纹对不上——
+        // 按位置签名（proj|file|anchor|TYPE）兜底匹配同位置台账，命中即同一漏洞
+        ProjectFinding byLocation = resolveByLocationSignature(projectId, row);
+        if (byLocation != null) {
+            return byLocation;
+        }
         if (!StringUtils.hasText(row.getFile())
                 || !StringUtils.hasText(row.getMethodName())
                 || !StringUtils.hasText(row.getType())) {
@@ -474,7 +498,7 @@ public class FindingMergeService {
         }
         Set<String> currentFingerprints = new HashSet<String>();
         for (Vulnerability v : vulnerabilityRepository.findByAuditTaskId(auditTaskId)) {
-            currentFingerprints.add(fingerprintService.sastFingerprint(projectId, v));
+            currentFingerprints.add(fingerprintService.sastFingerprintV3(projectId, v));
         }
         for (ComponentVulnerability cv : componentVulnerabilityRepository.findByAuditTaskId(auditTaskId)) {
             currentFingerprints.add(fingerprintService.scaFingerprint(projectId, cv));

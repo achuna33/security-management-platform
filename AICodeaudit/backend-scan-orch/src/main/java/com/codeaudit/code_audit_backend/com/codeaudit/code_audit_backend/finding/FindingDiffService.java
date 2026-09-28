@@ -373,7 +373,7 @@ public class FindingDiffService {
     private Map<String, Map<String, Object>> indexTask(Long projectId, Long taskId) {
         Map<String, Map<String, Object>> indexed = new LinkedHashMap<String, Map<String, Object>>();
         for (Vulnerability v : vulnerabilityRepository.findByAuditTaskId(taskId)) {
-            String key = fingerprintService.sastFingerprint(projectId, v);
+            String key = fingerprintService.sastFingerprintV3(projectId, v);
             indexed.put(key, toSastRow(v, key));
         }
         for (ComponentVulnerability cv : componentVulnerabilityRepository.findByAuditTaskId(taskId)) {

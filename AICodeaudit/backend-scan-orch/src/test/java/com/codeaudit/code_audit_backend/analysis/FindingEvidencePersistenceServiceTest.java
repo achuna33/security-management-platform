@@ -43,13 +43,18 @@ class FindingEvidencePersistenceServiceTest {
     private FindingEvidenceRepository findingEvidenceRepository;
     @Mock
     private AuditChainStoreService auditChainStoreService;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.FindingFingerprintService fingerprintService;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService aiConclusionBackupService;
 
     private FindingEvidencePersistenceService service;
 
     @BeforeEach
     void setUp() {
         service = new FindingEvidencePersistenceService(
-                vulnerabilityService, findingEvidenceRepository, new ObjectMapper(), auditChainStoreService);
+                vulnerabilityService, findingEvidenceRepository, new ObjectMapper(), auditChainStoreService,
+                fingerprintService, aiConclusionBackupService);
     }
 
     @Test

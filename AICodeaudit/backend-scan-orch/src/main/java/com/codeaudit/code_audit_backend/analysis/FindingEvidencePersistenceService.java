@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.chain.adapter.PhpMapperChainAda
 import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
+import com.codeaudit.code_audit_backend.finding.FindingFingerprintService;
 import com.codeaudit.code_audit_backend.model.FindingEvidence;
 import com.codeaudit.code_audit_backend.repository.FindingEvidenceRepository;
 import com.codeaudit.code_audit_backend.service.VulnerabilityService;
@@ -32,6 +33,8 @@ public class FindingEvidencePersistenceService {
     private final FindingEvidenceRepository findingEvidenceRepository;
     private final ObjectMapper objectMapper;
     private final AuditChainStoreService auditChainStoreService;
+    private final FindingFingerprintService fingerprintService;
+    private final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService aiConclusionBackupService;
 
     /** S3/TODO-071：∪ 图物化写入器（Neo4j 缺席时为 null，跳过——零影响）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -57,6 +60,8 @@ public class FindingEvidencePersistenceService {
         Long vulnerabilityId = finding.getVulnerabilityId();
         if (persistVulnerability) {
             VulnerabilityDTO dto = toVulnerabilityDto(finding, verdict, callGraphJson);
+            // TODO-089：全量重扫场景——同指纹回填上一轮 AI 结论（本轮已有新判定时不覆盖）
+            aiConclusionBackupService.restoreInto(finding.getProjectId(), dto.getFindingFingerprint(), dto);
             vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, finding.getAuditTaskId());
             finding.setVulnerabilityId(vulnerabilityId);
         }
@@ -227,8 +232,14 @@ public class FindingEvidencePersistenceService {
         dto.setHit(verdict.toLegacyHit());
         dto.setProofStatus(verdict.name());
         dto.setConfidenceScore(finding.getConfidenceScore());
-        dto.setFindingFingerprint(defaultText(finding.getFindingKey(), UnifiedFindingFingerprint.compute(finding)));
-        dto.setSlink(defaultText(finding.getRulePattern(), finding.getRuleCode()));
+        // TODO-089：slink 取 ruleCode 优先（稳定规则键，pattern 仅兜底）——指纹与台账的规则锚
+        // 不随规则中心 pattern 升级而变；finding_fingerprint 统一走位置指纹（v3），
+        // 覆盖制品检测器等不产引擎 findingKey 的通道（消除 NULL 指纹行）。
+        String slink = defaultText(finding.getRuleCode(), finding.getRulePattern());
+        dto.setSlink(slink);
+        dto.setFindingFingerprint(fingerprintService.sastFingerprintV3(
+                finding.getProjectId(), dto.getFile(), dto.getLine(),
+                dto.getMethodName(), dto.getType(), slink));
         // 发现来源：Agent 巡检引擎（AI_MEM）产出标记 LLM，其余（SAST 规则引擎）标记 SAST
         dto.setDiscoverySource("AI_MEM".equals(finding.getEngine()) ? "LLM" : "SAST");
         dto.setCallGraph(callGraphJson != null ? callGraphJson : toEvidenceJson(finding, null));

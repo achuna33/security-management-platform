@@ -119,7 +119,7 @@ public class IncrementalScanResultMerger {
                 removedCount++;
                 continue;
             }
-            String fingerprint = fingerprintService.sastFingerprint(projectId, baseline);
+            String fingerprint = fingerprintService.sastFingerprintV3(projectId, baseline);
             if (currentFingerprints.contains(fingerprint)) {
                 continue;
             }
@@ -226,7 +226,7 @@ public class IncrementalScanResultMerger {
     private Set<String> loadSastFingerprints(Long projectId, Long taskId) {
         Set<String> fingerprints = new HashSet<String>();
         for (Vulnerability row : vulnerabilityRepository.findByAuditTaskId(taskId)) {
-            fingerprints.add(fingerprintService.sastFingerprint(projectId, row));
+            fingerprints.add(fingerprintService.sastFingerprintV3(projectId, row));
         }
         return fingerprints;
     }

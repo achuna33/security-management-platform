@@ -201,7 +201,7 @@ class IncrementalScanResultMergerTest {
                 .thenReturn(true);
         when(incrementalSastFilter.vulnerabilityInImpactZone(kept.getFile(), plan))
                 .thenReturn(false);
-        when(fingerprintService.sastFingerprint(7L, kept)).thenReturn("keep");
+        when(fingerprintService.sastFingerprintV3(7L, kept)).thenReturn("keep");
         when(batchWriter.insertSast(any())).thenReturn(1);
 
         IncrementalScanResultMerger.MergeStats stats = merger.mergeBaselineResultsDetailed(7L, 20L, plan);
