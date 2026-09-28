@@ -229,6 +229,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 改动：仅前端 `ProjectFindingsBoard.tsx`——ProjectFinding 类型补 aiAuditConclusion/aiAuditResult（后端 DTO 本就返回）；筛选行新增「全部 AI 结论」下拉（复用 defectFilters 的 classifyAiConclusion 归一化 + AI_CONCLUSION_FILTER_OPTIONS 五态：存在漏洞/不是漏洞/需人工复核·不确定/结论待解析/未审查）。
 - 验证（2026-09-28 浏览器实测）：项目 38 台账 198 条，选「存在漏洞」→4、「不是漏洞」→12（含 1 条结论文本被污的记录，includes 归一化正确兜住）、「未审查」→173——与 project_findings 表分布逐项对账一致。tsc -b 全绿。
 
+### TODO-088 [x] 「开始审计」AI 分流断层修复——AIAudit 页 URL 直达定位
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`
+- 现象：项目 61 配置已开 AI 审计（ai_audit_enabled=1），用户点「开始审计」后全量审计从未调用 AI——批次表零记录。
+- 根因（入口断层，两层）：① SystemProjects「开始审计」无论 AI 开关一律只跳 defect-audit（TODO-083 第二轮的 aiAuditEnabled 分流随 /batch-audit 页撤销一起消失）；② AIAudit 页只认路由 state.systemInfo、不读 URL 查询参数——带 `?projectId=61` 直达也是「未选择项目」+ 全量审计按钮 disabled。
+- 修复（纯前端）：① SystemProjects.handleStartAudit 读配置 aiAuditEnabled：true → `/ai-audit?projectId&systemId&systemName&projectName` 带参直达；false/空 → 现状 defect-audit；② AIAudit 新增 urlSystemInfo（?projectId 必需，systemId 缺失时 GET /api/projects/{id} 反查），systemInfo（state）优先、URL 兜底；引导 effect 填充侧栏系统/版本选择器与 SAST 摘要；抽 AiAuditIncomingSystemInfo 共享类型。
+- 验证（2026-09-28 浏览器实测，项目 61）：配置页开关开启 → 「开始审计」直达 /ai-audit?projectId=61 → 自动定位系统/版本（SAST 摘要 207 条）→ 全量审计按钮解除禁用 → 发起批次 #6（总数 221，增量模式）→ 75 秒判定 19/221、0 失败——LLM 逐条判定确认被调用。
+- 注：批次为持久化 job，断线/切页不中断，重进自动接续（TODO-083 机制）。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）

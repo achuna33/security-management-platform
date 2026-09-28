@@ -2,7 +2,7 @@ import BlackboardModal from '../components/BlackboardModal';
 import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
 import {
   AuditOutlined,
@@ -52,6 +52,14 @@ function isModelFailureText(text: string | null | undefined): boolean {
 // ── 타입 ─────────────────────────────────────────────────────────────────────
 type SystemOption = { id: number; systemName: string };
 type ProjectOption = { id: number; name: string; version: string };
+/** 外部进入本页的定位信息：路由 state（缺陷审计页跳转）或 URL 查询参数（开始审计分流） */
+type AiAuditIncomingSystemInfo = {
+  systemId?: string; systemName?: string; projectId?: string; projectName?: string;
+  userId?: string | number; username?: string; totalDefects?: number;
+  currentDefectCount?: number; selectedDefectId?: string | number;
+  selectedDefectType?: string;
+  sastSummary?: { total?: number; high?: number; medium?: number; low?: number };
+};
 type DefectsApiResponse = { total: number; defects: Array<{ severity?: string }> };
 type ChatMessage = {
   id: string;
@@ -209,17 +217,26 @@ const AIAudit: React.FC = () => {
   const location = useLocation();
   const state = location.state as {
     from?: string;
-    systemInfo?: {
-      systemId?: string; systemName?: string; projectId?: string; projectName?: string;
-      userId?: string | number; username?: string; totalDefects?: number;
-      currentDefectCount?: number; selectedDefectId?: string | number;
-      selectedDefectType?: string;
-      sastSummary?: { total?: number; high?: number; medium?: number; low?: number };
-    };
+    systemInfo?: AiAuditIncomingSystemInfo;
   } | undefined;
 
   const systemInfo = state?.systemInfo;
-  const hasIncomingProjectId = Boolean(systemInfo?.projectId);
+  // URL 直达定位（TODO-088）：?projectId=xx[&systemId=&systemName=&projectName=]——
+  // 「开始审计」按 aiAuditEnabled 分流与缺陷审计页「全量审计」入口都以此带参进入，
+  // 不再要求用户手动重选系统/版本。systemInfo（路由 state）优先，URL 兜底。
+  const [searchParams] = useSearchParams();
+  const urlSystemInfo: AiAuditIncomingSystemInfo | undefined = useMemo(() => {
+    const projectId = searchParams.get('projectId');
+    if (!projectId) return undefined;
+    return {
+      systemId: searchParams.get('systemId') || undefined,
+      systemName: searchParams.get('systemName') || undefined,
+      projectId,
+      projectName: searchParams.get('projectName') || undefined,
+    };
+  }, [searchParams]);
+  const effectiveSystemInfo = systemInfo || urlSystemInfo;
+  const hasIncomingProjectId = Boolean(effectiveSystemInfo?.projectId);
 
   // ── 시스템 / 프로젝트 ─────────────────────────────────────────────────────
   const [systems, setSystems] = useState<SystemOption[]>([]);
@@ -235,15 +252,44 @@ const AIAudit: React.FC = () => {
   const modelConfigRef = useRef<ModelConfig>(EMPTY_MODEL_CONFIG);
 
   useEffect(() => {
-    if (hasIncomingProjectId) return;
+    if (systemInfo) return;
     get<unknown>('/api/systems').then((d) => setSystems(normalizeSystems(d))).catch(console.error);
-  }, [hasIncomingProjectId]);
+  }, [systemInfo]);
 
   useEffect(() => {
     if (!selectedSystemId) { setProjects([]); setSelectedProjectId(''); setSelectedSastSummary(null); return; }
     get<ProjectOption[]>(`/api/projects/system/${selectedSystemId}`)
       .then((d) => setProjects(Array.isArray(d) ? d : [])).catch(console.error);
   }, [selectedSystemId]);
+
+  // URL 直达引导：反查/采用 systemId 填充侧栏选择器（路由 state 模式不需要）
+  useEffect(() => {
+    if (!urlSystemInfo || systemInfo || selectedProjectId) return;
+    let cancelled = false;
+    (async () => {
+      let sysId = urlSystemInfo.systemId || '';
+      if (!sysId) {
+        try {
+          const p = await get<{ systemId?: number | string }>(`/api/projects/${encodeURIComponent(urlSystemInfo.projectId)}`);
+          sysId = p?.systemId != null ? String(p.systemId) : '';
+        } catch {
+          sysId = '';
+        }
+      }
+      if (!cancelled && sysId) {
+        setSelectedSystemId((prev) => (prev ? prev : sysId));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [urlSystemInfo, systemInfo, selectedProjectId]);
+
+  // URL 定位：项目列表就绪后选中目标版本（侧栏选择器与 SAST 摘要随之就位）
+  useEffect(() => {
+    if (!urlSystemInfo || systemInfo || selectedProjectId) return;
+    if (projects.some((p) => String(p.id) === urlSystemInfo.projectId)) {
+      setSelectedProjectId(urlSystemInfo.projectId);
+    }
+  }, [urlSystemInfo, systemInfo, selectedProjectId, projects]);
 
   useEffect(() => {
     if (!selectedProjectId) { setSelectedSastSummary(null); return; }
@@ -272,11 +318,11 @@ const AIAudit: React.FC = () => {
   const selectedSystem = useMemo(() => systems.find((s) => String(s.id) === selectedSystemId), [systems, selectedSystemId]);
   const selectedProject = useMemo(() => projects.find((p) => String(p.id) === selectedProjectId), [projects, selectedProjectId]);
 
-  const resolvedProjectId   = systemInfo?.projectId   || selectedProjectId;
-  const resolvedProjectName = systemInfo?.projectName  || selectedProject?.name;
-  const resolvedSystemName  = systemInfo?.systemName   || selectedSystem?.systemName;
-  const resolvedSystemId    = systemInfo?.systemId     || selectedSystemId;
-  const resolvedSastSummary = systemInfo?.sastSummary  || selectedSastSummary;
+  const resolvedProjectId   = effectiveSystemInfo?.projectId   || selectedProjectId;
+  const resolvedProjectName = effectiveSystemInfo?.projectName  || selectedProject?.name;
+  const resolvedSystemName  = effectiveSystemInfo?.systemName   || selectedSystem?.systemName;
+  const resolvedSystemId    = effectiveSystemInfo?.systemId     || selectedSystemId;
+  const resolvedSastSummary = effectiveSystemInfo?.sastSummary  || selectedSastSummary;
 
   // ── AI 대화 ───────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MSG]);

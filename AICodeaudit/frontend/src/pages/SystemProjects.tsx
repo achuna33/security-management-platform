@@ -141,14 +141,20 @@ const SystemProjects: React.FC = () => {
 
   const handleStartAudit = async (project: Project) => {
     try {
-      const configData = await get<{ fileUuid?: string | null; detectionMethod?: string }>(`/api/project-configs/project/${project.id}`);
+      const configData = await get<{ fileUuid?: string | null; detectionMethod?: string; aiAuditEnabled?: boolean | null }>(`/api/project-configs/project/${project.id}`);
       if (configData?.fileUuid) {
-        navigate(
-          `/defect-audit?projectId=${project.id}&fileUuid=${configData.fileUuid}` +
-            `&systemName=${encodeURIComponent(system?.systemName || '')}` +
-            `&projectName=${encodeURIComponent(project.name || '')}` +
-            `&systemId=${systemId || ''}`
-        );
+        const targetParams =
+          `projectId=${project.id}` +
+          `&systemName=${encodeURIComponent(system?.systemName || '')}` +
+          `&projectName=${encodeURIComponent(project.name || '')}` +
+          `&systemId=${systemId || ''}`;
+        // 配置开启 AI 审计（LLM 增强判定）→ 直达 AI 审计工作台（URL 定位，全量审计入口就位）；
+        // 未开启 → 纯 SAST 结果页
+        if (configData.aiAuditEnabled === true) {
+          navigate(`/ai-audit?${targetParams}`);
+        } else {
+          navigate(`/defect-audit?${targetParams}&fileUuid=${configData.fileUuid}`);
+        }
       } else {
         if (configData?.detectionMethod === 'Git拉取') {
           const tasks = await get<AuditTaskLite[]>(`/api/audit-tasks?projectId=${project.id}`).catch(() => []);
