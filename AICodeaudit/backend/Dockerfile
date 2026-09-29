@@ -3,15 +3,23 @@ WORKDIR /build
 COPY backend-common backend-common
 COPY backend-scan-orch backend-scan-orch
 COPY backend backend
-RUN mvn -B -q -f backend-common/pom.xml -DskipTests install \
- && mvn -B -q -f backend-scan-orch/pom.xml -DskipTests install \
- && mvn -B -q -f backend/pom.xml -DskipTests package
+# 构建健壮性（代理/弱网实测）：
+# - --mount=type=cache /root/.m2：依赖缓存跨构建复用，弱网重试可增量推进；
+# - aether.connector.http.retryHandler.count：代理偶发截断（Premature end of Content-Length）自动重试；
+# - maven.test.skip：跳过测试编译（与 scripts/build-release.sh 同口径，避免本地未提交的测试改动阻断镜像构建）。
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -q -Daether.connector.http.retryHandler.count=8 -Daether.connector.request.retryHandler.count=8 \
+        -f backend-common/pom.xml -Dmaven.test.skip=true install \
+ && mvn -B -q -Daether.connector.http.retryHandler.count=8 \
+        -f backend-scan-orch/pom.xml -Dmaven.test.skip=true install \
+ && mvn -B -q -Daether.connector.http.retryHandler.count=8 \
+        -f backend/pom.xml -Dmaven.test.skip=true package
 
 FROM eclipse-temurin:8-jre-jammy AS runtime
 WORKDIR /app
 
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=10 update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y --no-install-recommends \
         git \
         ca-certificates \
         curl \

@@ -31,8 +31,15 @@ task_plan.md
 !docs/**/*.md
 
 # Optional large binaries (mount at runtime if needed)
+third-party
 third-party/*.zip
+tools
 tools/codeql
+Releases
+.pnpm-store
+*.tar.gz
+*.tar.gz.sha256
+*.tar.gz.partial
 
 # Misc
 .DS_Store
