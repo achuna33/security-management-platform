@@ -2,7 +2,7 @@ import BlackboardModal from '../components/BlackboardModal';
 import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
 import {
   AuditOutlined,
@@ -215,6 +215,7 @@ const AIAudit: React.FC = () => {
   const globalCss = useMemo(() => buildAiAuditGlobalCss(T), [T]);
 
   const location = useLocation();
+  const navigate = useNavigate();
   const state = location.state as {
     from?: string;
     systemInfo?: AiAuditIncomingSystemInfo;
@@ -248,6 +249,8 @@ const AIAudit: React.FC = () => {
   const [auditView, setAuditView] = useState<'chat' | 'execution'>('chat');
   const [selectorActionAt, setSelectorActionAt] = useState(Date.now());
   const [selectedSastSummary, setSelectedSastSummary] = useState<{ total: number; high: number; medium: number; low: number } | null>(null);
+  // TODO-088 增强：当前定位项目未启用 AI 审计（LLM 增强判定）时提示并引导去配置页开启
+  const [aiAuditDisabled, setAiAuditDisabled] = useState(false);
   const [sidebarActiveKeys, setSidebarActiveKeys] = useState<string[]>(['target', 'summary', 'display']);
   const modelConfigRef = useRef<ModelConfig>(EMPTY_MODEL_CONFIG);
 
@@ -323,6 +326,23 @@ const AIAudit: React.FC = () => {
   const resolvedSystemName  = effectiveSystemInfo?.systemName   || selectedSystem?.systemName;
   const resolvedSystemId    = effectiveSystemInfo?.systemId     || selectedSystemId;
   const resolvedSastSummary = effectiveSystemInfo?.sastSummary  || selectedSastSummary;
+
+  // TODO-088 增强：探测当前项目 AI 审计开关——未开启时提示并引导配置（手动进本页的反向路径）
+  useEffect(() => {
+    if (!resolvedProjectId) {
+      setAiAuditDisabled(false);
+      return;
+    }
+    let cancelled = false;
+    get<{ aiAuditEnabled?: boolean | null }>(`/api/project-configs/project/${encodeURIComponent(resolvedProjectId)}`)
+      .then((config) => {
+        if (!cancelled) setAiAuditDisabled(config?.aiAuditEnabled !== true);
+      })
+      .catch(() => {
+        if (!cancelled) setAiAuditDisabled(false);
+      });
+    return () => { cancelled = true; };
+  }, [resolvedProjectId]);
 
   // ── AI 대화 ───────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MSG]);
@@ -1905,7 +1925,7 @@ const AIAudit: React.FC = () => {
                 <Button
                   icon={<ThunderboltOutlined />}
                   type="primary"
-                  disabled={!resolvedProjectId}
+                  disabled={!resolvedProjectId || aiAuditDisabled}
                   onClick={() => setAuditView('execution')}
                 >
                   全量审计
@@ -1933,6 +1953,26 @@ const AIAudit: React.FC = () => {
           )}
 
           <div className="audit-content" style={{ display: auditView === 'execution' ? 'none' : undefined }}>
+            {aiAuditDisabled && resolvedProjectId && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message={`项目 #${resolvedProjectId} 未启用 AI 审计（LLM 增强判定）`}
+                description="对话问答与全量审计依赖 LLM 能力，当前不可用；开启后 SAST 候选将由 LLM 逐缺陷复核，结论回写漏洞台账。"
+                action={
+                  resolvedSystemId ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={() => navigate(`/system/${resolvedSystemId}/projects/${resolvedProjectId}/config`)}
+                    >
+                      去配置页开启
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )}
             <div className="audit-chat-stage">
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
