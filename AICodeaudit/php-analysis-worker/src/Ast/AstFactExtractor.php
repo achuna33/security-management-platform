@@ -93,7 +93,14 @@ final class FactVisitor extends NodeVisitorAbstract
     /** @var array<string, string> 类属性类型表：'fqcn\prop'（小写）=> FQCN（构造注入 $this->x = new X） */
     private array $classPropTypes = [];
 
-    /** @var list<array{varTypes: array<string, string>, literals: array<string, string>}> 作用域栈 */
+    /**
+     * 当前作用域：'$var'（小写）=> 赋值来源调用（返回类型推断用，图侧二段解析）。
+     * target 形态：'FQCN::method'（static/实例已知接收类型）/ '->method'（动态接收）/ 函数 fqcn。
+     * @var array<string, array{target: string, receiverType: ?string}>
+     */
+    private array $varReturnOf = [];
+
+    /** @var list<array{varTypes: array<string, string>, literals: array<string, string>, returnOf: array<string, array{target: string, receiverType: ?string}>}> 作用域栈 */
     private array $scopeStack = [];
 
     public function __construct(
@@ -141,6 +148,8 @@ final class FactVisitor extends NodeVisitorAbstract
             $fqcn = $this->qualify($name);
             $this->classStack[] = $fqcn;
             $this->classTraits[$fqcn] = [];
+            // 类级 docblock @property（IDE helper 形态）：属性类型登记（原生类型不可用时主要来源）
+            $this->registerDocblockProperties($node, $fqcn);
             // trait 列表在 Class_ leave 时才完整：符号延迟到 leaveNode 落档
             $this->classSymbolStack[] = [
                 'kind' => 'class',
@@ -223,6 +232,29 @@ final class FactVisitor extends NodeVisitorAbstract
             }
             return null;
         }
+        if ($node instanceof Node\Stmt\Property) {
+            // 属性声明类型（P1）：docblock @var/@phpstan-var 优先（原生 object/mixed/数组等
+            // 泛型形态拿不到真实类），原生 Name 类型兜底。登记 classPropTypes 供
+            // $this->prop->method() 接收类型解析（receiverTypeHint 消费）。
+            $class = $this->currentClass();
+            if ($class !== null) {
+                $docType = $this->docblockPropertyType($node->getDocComment());
+                $nativeTypeName = $node->type instanceof Node\NullableType ? $node->type->type : $node->type;
+                $nativeType = $nativeTypeName instanceof Node\Name
+                    && !$nativeTypeName->isSpecialClassName()
+                    ? $this->qualifyName($nativeTypeName)
+                    : null;
+                $type = $docType ?? $nativeType;
+                if ($type !== null) {
+                    foreach ($node->props as $prop) {
+                        if ($prop instanceof Node\PropertyItem || $prop instanceof Node\Stmt\PropertyProperty) {
+                            $this->classPropTypes[strtolower($class) . '\\' . strtolower($prop->name->toString())] = $type;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
         if ($node instanceof Node\Stmt\Function_) {
             $name = $node->name->toString();
             $fqfn = $this->qualify($name);
@@ -234,6 +266,7 @@ final class FactVisitor extends NodeVisitorAbstract
                 'fqcn' => $fqfn,
                 'namespace' => $this->namespace,
                 'params' => $this->params($node->params),
+                'returnTypes' => $this->returnTypeHints($node->returnType, $node->getDocComment()),
                 'file' => $this->file,
                 'startLine' => $node->getStartLine(),
                 'endLine' => $node->getEndLine(),
@@ -270,6 +303,7 @@ final class FactVisitor extends NodeVisitorAbstract
                 'visibility' => $this->visibility($node),
                 'static' => $node->isStatic(),
                 'params' => $this->params($node->params),
+                'returnTypes' => $this->returnTypeHints($node->returnType, $node->getDocComment()),
                 'file' => $this->file,
                 'startLine' => $node->getStartLine(),
                 'endLine' => $node->getEndLine(),
@@ -405,9 +439,11 @@ final class FactVisitor extends NodeVisitorAbstract
     /** 进入新 callable 作用域：保存现场，按形参类型声明初始化 varTypes。 */
     private function pushScope(array $params): void
     {
-        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals];
+        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals,
+            'returnOf' => $this->varReturnOf];
         $this->varTypes = [];
         $this->stringLiterals = [];
+        $this->varReturnOf = [];
         foreach ($params as $param) {
             if ($param instanceof Node\Param
                 && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
@@ -423,6 +459,7 @@ final class FactVisitor extends NodeVisitorAbstract
         if ($saved !== null) {
             $this->varTypes = $saved['varTypes'];
             $this->stringLiterals = $saved['literals'];
+            $this->varReturnOf = $saved['returnOf'] ?? [];
         }
     }
 
@@ -436,7 +473,8 @@ final class FactVisitor extends NodeVisitorAbstract
      */
     private function pushClosureScope(array $params): void
     {
-        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals];
+        $this->scopeStack[] = ['varTypes' => $this->varTypes, 'literals' => $this->stringLiterals,
+            'returnOf' => $this->varReturnOf];
         foreach ($params as $param) {
             if ($param instanceof Node\Param
                 && $param->var instanceof Node\Expr\Variable && is_string($param->var->name)
@@ -458,6 +496,10 @@ final class FactVisitor extends NodeVisitorAbstract
             } elseif (($containerClass = $this->containerMakeClass($node->expr)) !== null) {
                 // Q2 服务容器构造点（图侧提示同构）：app(X::class)/App::make/Container::get
                 $this->varTypes[$key] = $containerClass;
+            } elseif (($returnOf = $this->callReturnOfHint($node->expr)) !== null) {
+                // P1 返回类型推断：$var = <调用>（new/容器之外的调用赋值）——记录来源调用，
+                // 由 SymbolIndexer 按全局返回类型表二段解析（extractor 单文件视角拿不到被调方类型）
+                $this->varReturnOf[$key] = $returnOf;
             }
             return;
         }
@@ -487,6 +529,10 @@ final class FactVisitor extends NodeVisitorAbstract
             if ($type !== null) {
                 return ['receiverType' => $type];
             }
+            $returnOf = $this->varReturnOf['$' . strtolower($receiver->name)] ?? null;
+            if ($returnOf !== null) {
+                return ['receiverReturnOf' => $returnOf];
+            }
             return [];
         }
         if ($receiver instanceof Node\Expr\PropertyFetch
@@ -502,8 +548,49 @@ final class FactVisitor extends NodeVisitorAbstract
                     }
                 }
             }
+            return [];
+        }
+        // P1 链式调用：接收者是调用表达式（$typed->factory()->handle()）——内层调用的
+        // 返回类型提示透传给外层（extractor 侧只给「来源调用」，类型由 SymbolIndexer 查表）
+        if ($receiver instanceof Node\Expr\MethodCall || $receiver instanceof Node\Expr\NullsafeMethodCall) {
+            $hint = $this->callReturnOfHint($receiver);
+            return $hint !== null ? ['receiverReturnOf' => $hint] : [];
         }
         return [];
+    }
+
+    /**
+     * 调用表达式的「返回来源」提示：静态类名/已知接收类型 + 方法名。
+     * 接收类型未知时 target 用 '->method' 动态形态（receiverType=null）。
+     * @return array{target: string, receiverType: ?string}|null
+     */
+    private function callReturnOfHint(Node\Expr $expr): ?array
+    {
+        if ($expr instanceof Node\Expr\StaticCall && $expr->class instanceof Node\Name) {
+            $method = $expr->name instanceof Node\Identifier ? $expr->name->toString() : '';
+            if ($method === '') {
+                return null;
+            }
+            return ['target' => $this->qualifyName($expr->class) . '::' . $method, 'receiverType' => null];
+        }
+        if ($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\NullsafeMethodCall) {
+            if (!$expr->name instanceof Node\Identifier) {
+                return null;
+            }
+            $method = $expr->name->toString();
+            $receiverHint = $this->receiverTypeHint($expr->var);
+            $receiverType = $receiverHint['receiverType'] ?? null;
+            if ($receiverType !== null) {
+                return ['target' => $receiverType . '::' . $method, 'receiverType' => $receiverType];
+            }
+            // 接收类型未知：保持动态形态（'->method'），类内 $this->method() 可由 indexer
+            // 按 caller 类补全（resolveCalleeTargets 的 from 上下文）
+            return ['target' => '->' . $method, 'receiverType' => null];
+        }
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
+            return ['target' => $this->qualifyFunctionName($expr->name), 'receiverType' => null];
+        }
+        return null;
     }
 
     /**
@@ -800,6 +887,121 @@ final class FactVisitor extends NodeVisitorAbstract
             return 'protected';
         }
         return 'public';
+    }
+
+    /**
+     * 类级 docblock @property（含 @property-read/@property-write）：IDE helper 主形态，
+     * 框架注入属性（$request/$app 等）或懒加载属性的权威类型来源。
+     */
+    private function registerDocblockProperties(Node\Stmt\Class_ $node, string $fqcn): void
+    {
+        $doc = $node->getDocComment();
+        if ($doc === null) {
+            return;
+        }
+        if (preg_match_all(
+            '/^\s*\*?\s*@(?:phpstan-)?property(?:-read|-write)?\s+([A-Za-z\\][A-Za-z0-9_\\|<>\[\]]*)\s+\$(\w+)/im',
+            $doc->getText(),
+            $matches,
+            PREG_SET_ORDER
+        ) === 0) {
+            return;
+        }
+        foreach ($matches as $match) {
+            $type = $this->cleanDocType($match[1]);
+            if ($type === null) {
+                continue;
+            }
+            $this->classPropTypes[strtolower($fqcn) . '\\' . strtolower($match[2])] = $type;
+        }
+    }
+
+    /** 属性声明 docblock：@phpstan-var 优先于 @var（更精确的泛型标注惯例）。 */
+    private function docblockPropertyType(?\PhpParser\Comment\Doc $doc): ?string
+    {
+        if ($doc === null) {
+            return null;
+        }
+        foreach ($this->docblockTagTypes($doc->getText(), 'var') as $candidate) {
+            $clean = $this->cleanDocType($candidate);
+            if ($clean !== null) {
+                return $clean;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * docblock 行锚定标签解析：@tag 必须位于注释行首段（剥 * 前缀后），类型限定
+     * 类型形态字符集——防散文中提及 @var/@return（"真实类型在 @return docblock。"）
+     * 被误当注解（cleanDocType 兜底剔除标点/中文，但首个候选即返回会短路真注解）。
+     * @return list<string>
+     */
+    private function docblockTagTypes(string $text, string $tag): array
+    {
+        $out = [];
+        if (preg_match_all(
+            '/^\s*\*?\s*@(?:phpstan-)?' . $tag . '(?:-read|-write)?\s+([A-Za-z\\][A-Za-z0-9_\\|<>\[\]]*)/im',
+            $text,
+            $matches,
+            PREG_SET_ORDER
+        ) !== false) {
+            foreach ($matches as $match) {
+                $out[] = $match[1];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * 方法/函数返回类型（P1 返回类型推断的权威表）：
+     * 原生返回类型声明 + docblock @return 的类类型（并集保留，数组/标量剔除）。
+     * @return list<string>
+     */
+    private function returnTypeHints(Node\Name|Node\Identifier|Node\NullableType|Node\IntersectionType|Node\UnionType|null $returnType, ?\PhpParser\Comment\Doc $doc): array
+    {
+        $types = [];
+        $typeName = $returnType instanceof Node\NullableType ? $returnType->type : $returnType;
+        // UnionType（A|B）/IntersectionType 取首个 Name 段（返回类型推断取主形态）
+        if ($typeName instanceof Node\UnionType || $typeName instanceof Node\IntersectionType) {
+            foreach ($typeName->types as $part) {
+                if ($part instanceof Node\Name && !$part->isSpecialClassName()) {
+                    $types[] = $this->qualifyName($part);
+                    break;
+                }
+            }
+            $typeName = null;
+        }
+        if ($typeName instanceof Node\Name && !$typeName->isSpecialClassName()) {
+            $types[] = $this->qualifyName($typeName);
+        }
+        if ($doc !== null) {
+            foreach ($this->docblockTagTypes($doc->getText(), 'return') as $union) {
+                foreach (explode('|', $union) as $candidate) {
+                    $clean = $this->cleanDocType($candidate);
+                    if ($clean !== null && !in_array($clean, $types, true)) {
+                        $types[] = $clean;
+                    }
+                }
+            }
+        }
+        return $types;
+    }
+
+    /** docblock 类型清洗：剔 null/mixed/标量/数组/泛型容器；首段大写或含命名空间视为类并限定。 */
+    private function cleanDocType(string $raw): ?string
+    {
+        $raw = trim($raw, " \t");
+        if ($raw === '' || str_ends_with($raw, '[]')) {
+            return null;
+        }
+        if (str_contains($raw, '<')) {
+            $raw = substr($raw, 0, (int) strpos($raw, '<'));
+        }
+        if ($raw === '' || !preg_match('/^(?:\\\\?[A-Za-z_][A-Za-z0-9_]*\\\\)+[A-Za-z_][A-Za-z0-9_]*$|^[A-Z][A-Za-z0-9_]*$/', $raw)) {
+            return null;
+        }
+        return $this->qualifyName($raw);
     }
 
     private function nodeName(mixed $node): string

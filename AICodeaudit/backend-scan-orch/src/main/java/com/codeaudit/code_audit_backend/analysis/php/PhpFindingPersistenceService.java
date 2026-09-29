@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * PHP UnifiedFinding 落库（verdict 闸门 + php-call-graph/v1 证据 envelope，镜像 GoDeep）。
@@ -124,10 +125,16 @@ public class PhpFindingPersistenceService {
 
     private static final String MAPPER_CALLER_GRAPH_SCHEMA = "mapper-caller-graph/v1";
     private static final int ENTRY_REACH_CAP = 8;
+    /** P3 存储瘦身：workerGraph 子图边数帽（entryReach 链闭包内正常远低于此）。 */
+    private static final int SUBGRAPH_EDGE_CAP = 400;
 
     /**
      * Worker 原始 nodes/edges + 按 entryReach 投影 relationship / mapperCallerGraph.chains。
      * 权威源是 entryReach.nodes，不是 evidence logicalId 序列。
+     *
+     * <p>P3 存储瘦身：全图（数千节点/边 × 每条漏洞一份）改为 per-finding 子图——
+     * entryReach 链 + 证据步节点闭包内的节点与边；全图真身在 Neo4j（graphBuildId 隔离），
+     * 字段结构与 schema 不变（workerGraph={nodes,edges}），消费方零改动。
      */
     String toFindingCallGraphJson(Map<String, Object> callGraph, UnifiedFinding finding) {
         if (callGraph == null || callGraph.isEmpty()) {
@@ -136,7 +143,8 @@ public class PhpFindingPersistenceService {
         Map<String, Object> envelope = new LinkedHashMap<String, Object>();
         envelope.put("schemaVersion", PHP_CALL_GRAPH_SCHEMA);
         envelope.put("language", "php");
-        envelope.put("workerGraph", callGraph);
+        Map<String, Object> subgraph = findingSubgraph(callGraph, finding);
+        envelope.put("workerGraph", subgraph);
         // §15.2 Sanitizer 判断：名单 + 生效状态（SANITIZED=该名单截断了污点；其余 verdict=链上遇到但未覆盖该 Sink 档）
         if (finding != null && finding.getSanitizers() != null && !finding.getSanitizers().isEmpty()) {
             envelope.put("sanitizers", finding.getSanitizers());
@@ -238,6 +246,93 @@ public class PhpFindingPersistenceService {
         } catch (JsonProcessingException e) {
             log.warn("[PHP_SAST] 调用图证据序列化失败: {}", e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * P3 存储瘦身：全图 → per-finding 子图。
+     * 种子节点 = entryReach 链节点 ∪ sink 证据节点；边 = 种子闭包内的 caller→callee 边
+     *（边帽 {@link #SUBGRAPH_EDGE_CAP}）；节点 = 种子 ∪ 保留边端点（保证边端点闭包）。
+     * 附 workerGraphStats 保留全图规模可观测性。
+     */
+    private Map<String, Object> findingSubgraph(Map<String, Object> callGraph, UnifiedFinding finding) {
+        List<Map<String, Object>> nodes = graphNodes(callGraph.get("nodes"));
+        Set<String> seeds = new java.util.HashSet<String>();
+        if (finding != null) {
+            if (finding.getEntryReach() != null) {
+                for (Map<String, Object> reach : finding.getEntryReach()) {
+                    if (reach == null) {
+                        continue;
+                    }
+                    addAllText(seeds, reach.get("nodes"));
+                    addTextIfPresent(seeds, reach.get("entryLogicalId"));
+                    addTextIfPresent(seeds, reach.get("sinkLogicalId"));
+                }
+            }
+            if (finding.getEvidence() != null) {
+                for (EvidenceStep step : finding.getEvidence()) {
+                    if (step != null) {
+                        addTextIfPresent(seeds, step.getLogicalId());
+                    }
+                }
+            }
+        }
+        Map<String, Map<String, Object>> nodeByLogicalId = new HashMap<String, Map<String, Object>>();
+        for (Map<String, Object> node : nodes) {
+            String logicalId = text(node.get("logicalId"));
+            if (StringUtils.hasText(logicalId)) {
+                nodeByLogicalId.put(logicalId, node);
+            }
+        }
+        Set<String> keep = new java.util.HashSet<String>(seeds);
+        List<Map<String, Object>> keptEdges = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> edges = graphNodes(callGraph.get("edges"));
+        for (Map<String, Object> edge : edges) {
+            if (keptEdges.size() >= SUBGRAPH_EDGE_CAP) {
+                break;
+            }
+            String caller = text(edge.get("callerId"));
+            String callee = text(edge.get("calleeId"));
+            if (keep.contains(caller) && keep.contains(callee)) {
+                keptEdges.add(edge);
+            }
+        }
+        // 边端点闭包：保留边引用但不在种子中的端点（如扇出 extraNodes）一并保留
+        for (Map<String, Object> edge : keptEdges) {
+            addTextIfPresent(keep, edge.get("callerId"));
+            addTextIfPresent(keep, edge.get("calleeId"));
+        }
+        List<Map<String, Object>> keptNodes = new ArrayList<Map<String, Object>>();
+        for (Map<String, Object> node : nodes) {
+            String logicalId = text(node.get("logicalId"));
+            if (logicalId != null && keep.contains(logicalId)) {
+                keptNodes.add(node);
+            }
+        }
+        Map<String, Object> subgraph = new LinkedHashMap<String, Object>();
+        subgraph.put("nodes", keptNodes);
+        subgraph.put("edges", keptEdges);
+        Map<String, Object> stats = new LinkedHashMap<String, Object>();
+        stats.put("totalNodes", Integer.valueOf(nodes.size()));
+        stats.put("totalEdges", Integer.valueOf(edges.size()));
+        stats.put("subgraphNodes", Integer.valueOf(keptNodes.size()));
+        stats.put("subgraphEdges", Integer.valueOf(keptEdges.size()));
+        subgraph.put("workerGraphStats", stats);
+        return subgraph;
+    }
+
+    private static void addTextIfPresent(Set<String> target, Object value) {
+        if (value != null && StringUtils.hasText(String.valueOf(value))) {
+            target.add(String.valueOf(value));
+        }
+    }
+
+    private static void addAllText(Set<String> target, Object values) {
+        if (!(values instanceof Iterable)) {
+            return;
+        }
+        for (Object value : (Iterable<?>) values) {
+            addTextIfPresent(target, value);
         }
     }
 

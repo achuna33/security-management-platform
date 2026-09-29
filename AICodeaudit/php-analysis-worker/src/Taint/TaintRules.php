@@ -196,7 +196,21 @@ final class TaintRules
     public static function sinkFor(string $target): ?array
     {
         $key = strtolower($target);
-        return self::SINKS[$key] ?? self::$overlaySinks[$key] ?? null;
+        $rule = self::SINKS[$key] ?? self::$overlaySinks[$key] ?? null;
+        if ($rule !== null) {
+            return $rule;
+        }
+        // P2 召回修正：全限定门面/类静态调用（\think\facade\Db::query）按短类名回退——
+        // SINKS 键以 'db::query' 短形态登记（use 导入主形态），FQCN 形态此前静默漏检
+        $sep = strpos($key, '::');
+        if ($sep !== false) {
+            $classPart = substr($key, 0, $sep);
+            if (str_contains($classPart, '\\')) {
+                $short = substr($classPart, (int) strrpos($classPart, '\\') + 1) . '::' . substr($key, $sep + 2);
+                return self::SINKS[$short] ?? self::$overlaySinks[$short] ?? null;
+            }
+        }
+        return null;
     }
 
     /** @return string|null 上下文类型（numeric/xss/cmd/file/...）或 null（非 sanitizer） */

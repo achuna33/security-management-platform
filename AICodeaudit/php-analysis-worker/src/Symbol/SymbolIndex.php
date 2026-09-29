@@ -50,6 +50,9 @@ final class SymbolIndex
     /** @var array<string, list<string>> 父类 fqcn 小写 => 子类 fqcn 小写（抽象父类多态分发用） */
     public array $childrenOf = [];
 
+    /** @var array<string, list<string>> key: method symbol fqcn（FQCN::method 小写）=> returnTypes */
+    public array $returnTypesByMethod = [];
+
     public function methodLogicalId(string $file, string $name, ?string $classShort = null): string
     {
         // classShort 非空 = 同文件同名碰撞限定（Class::method）；惯例形态不变
@@ -284,6 +287,60 @@ final class SymbolIndex
             }
         }
         return $hint;
+    }
+
+    /**
+     * P1 返回类型索引：方法/函数符号的 returnTypes（原生声明 + docblock @return）
+     * 归一为小写 'FQCN::method' 键，供 receiverReturnOf 二段解析查表。
+     */
+    public function buildReturnTypesIndex(): void
+    {
+        foreach ($this->methodsByFqcn as $fqcnLower => $symbol) {
+            $types = $symbol['returnTypes'] ?? [];
+            if (is_array($types) && $types !== []) {
+                $this->returnTypesByMethod[$fqcnLower] = $types;
+            }
+        }
+    }
+
+    /**
+     * 来源调用 → 返回类型并集（P1 二段解析）。
+     * target 形态：'FQCN::method'（小写化后查表）/ '->method'（类内 $this->method()，
+     * 按 caller 类回退）/ 函数 fqcn（函数返回类型）。
+     * @return list<string>
+     */
+    public function returnTypesOfCall(string $target, ?string $callerClassFqcn): array
+    {
+        $targetLower = strtolower(ltrim($target, '\\'));
+        if ($targetLower === '') {
+            return [];
+        }
+        if (isset($this->returnTypesByMethod[$targetLower])) {
+            return $this->returnTypesByMethod[$targetLower];
+        }
+        if (str_starts_with($targetLower, '->') && $callerClassFqcn !== null) {
+            // 类内 $this->method()：沿祖先链查返回类型
+            foreach ($this->ancestorClassFqcnChain($callerClassFqcn) as $classLower) {
+                $key = $classLower . '::' . substr($targetLower, 2);
+                if (isset($this->returnTypesByMethod[$key])) {
+                    return $this->returnTypesByMethod[$key];
+                }
+            }
+            return [];
+        }
+        // 短名类静态（use 导入后 FQCN::method 已在 extractor 侧限定；此处兜底唯一短名）
+        $sep = strpos($targetLower, '::');
+        if ($sep !== false) {
+            $classShort = strtolower(substr($targetLower, 0, $sep));
+            $fqcn = $this->classByShortName[$classShort] ?? null;
+            if ($fqcn !== null && $fqcn !== '') {
+                $key = $fqcn . '::' . substr($targetLower, $sep + 2);
+                if (isset($this->returnTypesByMethod[$key])) {
+                    return $this->returnTypesByMethod[$key];
+                }
+            }
+        }
+        return [];
     }
 
     public function resolveStaticTarget(string $class, string $method): ?string

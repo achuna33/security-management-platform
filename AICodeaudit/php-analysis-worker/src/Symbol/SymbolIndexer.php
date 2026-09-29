@@ -21,6 +21,7 @@ final class SymbolIndexer
         $this->registerSymbols($index, $symbols);
         $this->mergeTraitMethods($index);
         $index->buildHierarchyIndexes();
+        $index->buildReturnTypesIndex();
         $facts->replaceSymbols($symbols);
 
         $calls = $facts->calls();
@@ -222,12 +223,34 @@ final class SymbolIndexer
             }
             $receiverType = (string) ($call['receiverType'] ?? '');
             if ($receiverType === '') {
+                // P1 二段解析：接收者来自「调用赋值」（$var = $obj->method(); $var->other()）
+                // 或链式调用（$typed->factory()->handle()）——按全局返回类型表取类型并集
+                $returnOf = $call['receiverReturnOf'] ?? null;
+                if (is_array($returnOf) && isset($returnOf['target'])) {
+                    $callerClass = $this->classOfCaller($index, $from);
+                    $methodLower = strtolower((string) ($call['methodNameLiteral'] ?? ''));
+                    if ($methodLower === '' && preg_match('/->(\$?\w+)$/i', $to, $m) === 1 && $m[1][0] !== '$') {
+                        $methodLower = strtolower($m[1]);
+                    }
+                    if ($methodLower !== '') {
+                        foreach ($index->returnTypesOfCall((string) $returnOf['target'], $callerClass) as $type) {
+                            $targets = $index->resolveInstanceTargets($type, $methodLower);
+                            if ($targets !== []) {
+                                return $targets;
+                            }
+                        }
+                    }
+                }
                 return [];
             }
             $methodName = (string) ($call['methodNameLiteral'] ?? '');
             if ($methodName === '') {
                 if ($to !== '' && preg_match('/->(\$?\w+)$/i', $to, $m) === 1 && $m[1][0] !== '$') {
                     $methodName = $m[1];
+                } elseif ($to !== '' && preg_match('/^\w+$/', $to) === 1) {
+                    // 链式调用的 to 是裸方法名（接收者为调用表达式时 extractor 无接收者文本），
+                    // 有 receiverType/receiverReturnOf 提示时不落入动态名扇出（假多态边）
+                    $methodName = $to;
                 }
             }
             if ($methodName !== '') {

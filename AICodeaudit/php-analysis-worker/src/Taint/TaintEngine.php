@@ -2600,13 +2600,42 @@ final class TaintEngine
         if ($expr instanceof Node\Expr\BinaryOp) {
             return $this->exprOriginTrace($expr->left, $state) ?: $this->exprOriginTrace($expr->right, $state);
         }
-        if ($expr instanceof Node\Scalar\Encapsed) {
+        if ($expr instanceof Node\Expr\Encapsed) {
             foreach ($expr->parts as $part) {
                 if ($part instanceof Node\Expr) {
                     $found = $this->exprOriginTrace($part, $state);
                     if ($found !== []) {
                         return $found;
                     }
+                }
+            }
+        }
+        if ($expr instanceof Node\Expr\Array_) {
+            // P2 值级证据：数组实参（Db::query($sql, [$table]) 主形态）逐项取来源链——
+            // 值流档位（evalExpr）已有数组粗粒度聚合，此处补 trace 递归防 sink-only 断链
+            foreach ($expr->items as $item) {
+                if ($item !== null) {
+                    $found = $this->exprOriginTrace($item->value, $state);
+                    if ($found !== []) {
+                        return $found;
+                    }
+                }
+            }
+        }
+        if ($expr instanceof Node\Expr\ArrayDimFetch) {
+            // $arr['k']：槽位键直查 + 整组聚合（与 evalExpr 数组粗粒度口径一致）
+            $found = $this->originTraceOf($expr, $state);
+            if ($found !== []) {
+                return $found;
+            }
+            return $this->exprOriginTrace($expr->var, $state);
+        }
+        if ($expr instanceof Node\Expr\CallLike) {
+            // 调用返回值污点（returnsTaint 通道）：实参链首条（返回值来源常为实参透传）
+            foreach (CallArgs::of($expr) as $arg) {
+                $found = $this->exprOriginTrace($arg->value, $state);
+                if ($found !== []) {
+                    return $found;
                 }
             }
         }
