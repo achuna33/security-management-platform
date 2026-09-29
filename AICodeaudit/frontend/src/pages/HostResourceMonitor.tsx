@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Progress, Spin, Typography } from 'antd';
+import { Progress, Spin, Typography } from 'antd';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 interface HostResourceData {
   systemCpuLoad?: number;
@@ -85,9 +86,8 @@ const HostResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
       {!embedded && <Title level={3}>主机资源</Title>}
 
       {errorText && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 14 }}
           message="主机资源数据获取异常"
           description={errorText}

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Badge,
   Button,
   Card,
@@ -21,13 +20,13 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
-  BellOutlined,
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
   PlusOutlined,
   SendOutlined,
 } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { del, get, post, put } from '../../utils/api';
 import {
   WEBHOOK_EVENT_OPTIONS,
@@ -241,10 +240,8 @@ const WebhookSettings: React.FC = () => {
 
   return (
     <Space direction="vertical" size={16} style={{ width: '100%' }}>
-      <Alert
+      <HoverExpandAlert
         type="success"
-        showIcon
-        icon={<BellOutlined />}
         message="Webhook 已启用"
         description="扫描完成、失败或门禁未通过时，平台会向已配置端点异步推送 JSON 事件（HMAC-SHA256 签名头 X-AICodeaudit-Signature）。"
       />

@@ -106,9 +106,25 @@ public class SkillEngineInvoker {
                                       String snapshotProvider, String snapshotBinding,
                                       StreamDeltaListener listener,
                                       boolean requireIntactContextChain) {
+        return stream(sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding,
+                listener, requireIntactContextChain, false);
+    }
+
+    /**
+     * @param chatModelScope true=聊天场景：SHARED 底座改用 RAG_LLM 绑定的完整配置
+     *                       （端点+密钥+模型一起切换，支持跨 Provider）；
+     *                       false=审计/报告：沿用 AUDIT_LLM 共享配置 + snapshotModel 仅覆盖模型名。
+     */
+    public EngineStreamOutcome stream(Long sessionId, String prompt, String snapshotModel,
+                                      String snapshotProvider, String snapshotBinding,
+                                      StreamDeltaListener listener,
+                                      boolean requireIntactContextChain,
+                                      boolean chatModelScope) {
         SkillEngineConfig config = configService.get();
         SharedModelConfig resolved = modelConfigResolver != null
-                ? modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding)
+                ? (chatModelScope
+                        ? modelConfigResolver.resolveForChat(snapshotModel, snapshotProvider, snapshotBinding)
+                        : modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding))
                 : legacyDedicatedResolve(config);
         if (!resolved.isOk()) {
             EngineStreamOutcome failed = new EngineStreamOutcome();

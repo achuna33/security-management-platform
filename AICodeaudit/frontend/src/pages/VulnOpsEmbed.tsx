@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Menu, Spin, Typography } from 'antd';
+import { Button, Menu, Spin, Typography } from 'antd';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   extractVulnOpsSubPath,
@@ -14,6 +14,7 @@ import { resolveVulnOpsMenuSelectedKey } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 const { Text } = Typography;
 
@@ -62,9 +63,8 @@ const VulnOpsEmbed: React.FC = () => {
 
   if (!integrationLoading && !configured) {
     return (
-      <Alert
+      <HoverExpandAlert
         type="warning"
-        showIcon
         message="漏洞运营集成尚未配置"
         description={(
           <div>
@@ -188,9 +188,8 @@ const VulnOpsEmbed: React.FC = () => {
       </div>
 
       {loadError && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 12 }}
           message="漏洞运营子系统未就绪"
           description="请确认漏洞管理平台前端 (3000) 与后端 (8881) 已启动，且主系统 dev 代理已配置 /vuln-ops-app → 3000。若 iframe 内出现嵌套的「代码审计系统」，说明代理未生效或集成地址配置错误。"

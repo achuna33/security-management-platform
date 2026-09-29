@@ -63,7 +63,6 @@ export const reportSettingsAction = (
  */
 export const SETTINGS_EFFECT_COPY: Record<string, string> = {
   'ai-providers': '后续审计任务立即按新绑定调用',
-  'security-agent-model': '保存后自动同步 Sidecar；失败可手动「同步 Sidecar」',
   'skill-engine': '采样参数对新发起的技能扫描生效',
   'audit-skills': '项目开关在下一次审计任务生效',
   'ai-mem-docs': '下一次审计任务生效',

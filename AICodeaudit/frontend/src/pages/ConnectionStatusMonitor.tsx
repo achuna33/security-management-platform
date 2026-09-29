@@ -3,6 +3,7 @@ import { Alert, Button, Spin, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 interface ConnectionServiceStatus {
   key?: string;
@@ -101,9 +102,8 @@ const ConnectionStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
       </div>
 
       {errorText && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 14 }}
           message="连接状态获取异常"
           description={errorText}

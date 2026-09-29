@@ -62,7 +62,6 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
     title: '审计与扫描',
     items: [
       { path: '/vulnerabilities', menuKey: 'vulnerabilities', label: '扫描漏洞', icon: 'SecurityScanOutlined' },
-      { path: '/agent-records', menuKey: 'agent_records', label: 'Agent 记录', icon: 'ProfileOutlined' },
       {
         path: toVulnOpsHostNavPath(VULN_OPS_NAV_ITEMS[0]),
         menuKey: 'vuln_ops',
@@ -119,6 +118,8 @@ export const APP_MENU_SECTIONS: AppMenuSection[] = [
         label: '运维监控',
         icon: 'MonitorOutlined',
       },
+      // Agent 执行观测/排障页：与业务流分组无关，归入运维侧
+      { path: '/agent-records', menuKey: 'agent_records', label: 'Agent 记录', icon: 'ProfileOutlined' },
       { path: '/settings', menuKey: 'settings', label: '平台设置', icon: 'SettingOutlined' },
       { path: '/env-variables', menuKey: 'env_variables', label: '环境变量', icon: 'EnvironmentOutlined' },
     ],

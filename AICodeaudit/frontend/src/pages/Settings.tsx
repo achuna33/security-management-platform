@@ -36,12 +36,10 @@ import AiModelSettingsPanel from './settings/AiModelSettings';
 import AuditSkillSettingsPanel from './settings/AuditSkillSettings';
 import SkillEngineSettingsPanel from './settings/SkillEngineSettings';
 import AiMemDocumentSettingsPanel from './settings/AiMemDocumentSettings';
-import SecurityAgentModelSettingsPanel from './settings/SecurityAgentModelSettings';
 import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
 import SystemAppearanceSettings from '../components/SystemAppearanceSettings';
 import SystemInfoSettings from '../components/SystemInfoSettings';
 import {
-  AimOutlined,
   ApiOutlined,
   AppstoreOutlined,
   BellOutlined,
@@ -112,7 +110,8 @@ interface DangerOperation {
 }
 
 // 系统设置：设置项按用户任务分组挂在左侧导航，?tab=<key> 深链保持兼容。
-// 「ai-model」已从导航移除（收敛为迁移说明页），tab key 保留以兼容老书签深链。
+// 「ai-model」已从导航移除（收敛为迁移说明页）；「security-agent-model」整页退役，
+// 复核策略卡已从前端移除（策略仍可经 /api/system/security-agent-model/* 调整），深链经别名跳转。
 const SETTINGS_TAB_KEYS = [
   'system-info',
   'appearance',
@@ -123,7 +122,6 @@ const SETTINGS_TAB_KEYS = [
   'ai-providers',
   'ai-config-overview',
   'ai-model',
-  'security-agent-model',
   'audit-skills',
   'skill-engine',
   'ai-mem-docs',
@@ -139,6 +137,17 @@ const SETTINGS_TAB_KEYS = [
 type SettingsTabKey = (typeof SETTINGS_TAB_KEYS)[number];
 
 const DEFAULT_SETTINGS_TAB: SettingsTabKey = 'system-info';
+
+/** 退役面板的深链别名：老书签/文档链接自动跳到收敛后的位置 */
+const LEGACY_TAB_ALIASES: Partial<Record<string, SettingsTabKey>> = {
+  'security-agent-model': 'ai-providers',
+};
+
+const resolveTabKey = (value: string | null): SettingsTabKey | null => {
+  if (!value) return null;
+  const aliased = LEGACY_TAB_ALIASES[value] ?? value;
+  return SETTINGS_TAB_KEYS.includes(aliased as SettingsTabKey) ? (aliased as SettingsTabKey) : null;
+};
 
 const SETTINGS_NAV_GROUPS: {
   label: string;
@@ -165,7 +174,6 @@ const SETTINGS_NAV_GROUPS: {
     children: [
       { key: 'ai-config-overview', label: 'AI 配置总览', icon: <UnorderedListOutlined /> },
       { key: 'ai-providers', label: '模型与密钥', icon: <KeyOutlined /> },
-      { key: 'security-agent-model', label: 'Security Agent 模型', icon: <AimOutlined /> },
     ],
   },
   {
@@ -214,9 +222,7 @@ const Settings: React.FC = () => {
   const tokens = useThemeTokens();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get('tab');
-  const initialTab = SETTINGS_TAB_KEYS.includes(tabFromUrl as SettingsTabKey)
-    ? (tabFromUrl as SettingsTabKey)
-    : DEFAULT_SETTINGS_TAB;
+  const initialTab = resolveTabKey(tabFromUrl) ?? DEFAULT_SETTINGS_TAB;
   const [loading, setLoading] = useState(false);
   const [credentialLoading, setCredentialLoading] = useState(false);
   const [messageApi, messageHolder] = useMessage();
@@ -336,8 +342,9 @@ const Settings: React.FC = () => {
   }, [logType, logDate, lineCount, messageApi]);
 
   useEffect(() => {
-    if (SETTINGS_TAB_KEYS.includes(tabFromUrl as SettingsTabKey)) {
-      setActiveTab(tabFromUrl as SettingsTabKey);
+    const resolved = resolveTabKey(tabFromUrl);
+    if (resolved) {
+      setActiveTab(resolved);
     }
   }, [tabFromUrl]);
 
@@ -939,10 +946,6 @@ const Settings: React.FC = () => {
           {
             key: 'code-store',
             content: <CodeStoreSettingsPanel />,
-          },
-          {
-            key: 'security-agent-model',
-            content: <SecurityAgentModelSettingsPanel />,
           },
           {
             key: 'webhooks',

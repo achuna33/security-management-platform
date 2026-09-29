@@ -373,6 +373,8 @@ public class NativeAgentRuntime {
     private SkillEngineInvoker.EngineStreamOutcome streamOnce(NativeAgentRequest request, String prompt,
                                                               StreamDeltaListener listener) {
         long t0 = System.currentTimeMillis();
+        // 聊天场景按 RAG_LLM 绑定的完整配置调用（跨 Provider 支持：模型/端点/密钥一起切换）
+        boolean chatModelScope = request.getScene() == NativeAgentRequest.Scene.CHAT;
         SkillEngineInvoker.EngineStreamOutcome outcome = skillEngineInvoker.stream(
                 request.getSessionId(),
                 prompt,
@@ -380,7 +382,8 @@ public class NativeAgentRuntime {
                 request.getSnapshotProvider(),
                 request.getSnapshotBinding(),
                 listener,
-                request.requireIntactContextChain());
+                request.requireIntactContextChain(),
+                chatModelScope);
         if (metrics != null) {
             metrics.llmCall(System.currentTimeMillis() - t0);
             if (outcome != null && "AUDIT_CONTEXT_INCOMPLETE".equals(outcome.getErrorCode())) {

@@ -26,6 +26,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadFile } from 'antd/es/upload/interface';
 import { ApartmentOutlined, CloudSyncOutlined, DatabaseOutlined, DownloadOutlined, FolderOpenOutlined, HistoryOutlined, LinkOutlined, ReloadOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { get, post, postForm, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 import { ecoFilesProcessed, stageLabel, useVulnIntelSync, vulnIntelProgressProps, type VulnIntelStatus, type VulnIntelSyncRun } from '../../contexts/VulnIntelSyncContext';
@@ -610,9 +611,8 @@ const ScaSettingsPanel: React.FC = () => {
           SAST 调用图 JAR 解包层数请见同页「SAST 设置」。
         </Paragraph>
 
-        <Alert
+        <HoverExpandAlert
           type="info"
-          showIcon
           style={{ marginBottom: 16 }}
           message="推荐默认策略"
           description={
@@ -966,18 +966,16 @@ const ScaSettingsPanel: React.FC = () => {
         }
       >
         {intelStale && !freshnessAlert && (
-          <Alert
+          <HoverExpandAlert
             type="warning"
-            showIcon
             style={{ marginBottom: 16 }}
             message="本地漏洞库可能已过期"
             description="建议在本页执行同步，以保证 SCA 匹配准确性。"
           />
         )}
         {intelEmpty && !intelStatus?.syncing && !freshnessAlert && (
-          <Alert
+          <HoverExpandAlert
             type="info"
-            showIcon
             style={{ marginBottom: 16 }}
             message="本地漏洞库为空"
             description={
@@ -1079,9 +1077,8 @@ const ScaSettingsPanel: React.FC = () => {
             </Text>
           }
         >
-          <Alert
+          <HoverExpandAlert
             type="info"
-            showIcon
             style={{ marginBottom: 16 }}
             message="网络说明"
             description="在线同步从 Google OSV 公开桶拉取各生态 all.zip。若出现 SSL 握手失败，请开启「忽略系统代理」；若需走 Clash 等工具，请开启自定义代理并填写地址。"
@@ -1248,9 +1245,8 @@ const ScaSettingsPanel: React.FC = () => {
 
               {folderScan && folderScan.matched.length > 0 && (
                 <>
-                  <Alert
+                  <HoverExpandAlert
                     type="success"
-                    showIcon
                     style={{ marginBottom: 12 }}
                     message={`已识别 ${folderScan.matched.length} 个生态更新包`}
                     description="确认无误后点击「批量导入」开始后台任务。"
@@ -1268,9 +1264,8 @@ const ScaSettingsPanel: React.FC = () => {
               )}
 
               {folderScan && folderScan.unmatched.length > 0 && (
-                <Alert
+                <HoverExpandAlert
                   type="warning"
-                  showIcon
                   style={{ marginBottom: 16 }}
                   message={`${folderScan.unmatched.length} 个 zip 未能识别生态`}
                   description={
@@ -1289,9 +1284,8 @@ const ScaSettingsPanel: React.FC = () => {
               )}
 
               {folderScan && folderScan.matched.length === 0 && (
-                <Alert
+                <HoverExpandAlert
                   type="info"
-                  showIcon
                   style={{ marginBottom: 16 }}
                   message="未识别到 OSV 更新包"
                   description="请确认文件夹内包含 Maven/all.zip、npm/all.zip 等标准结构，或使用单文件上传。"

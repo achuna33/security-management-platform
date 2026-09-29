@@ -3,15 +3,12 @@ import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Modal, Progress, Radio, Select, Slider, Space, Spin, Switch, Tag, Typography, message as antdMessage } from 'antd';
+import { Button, Input, Modal, Select, Space, Spin, Tag, Typography, message as antdMessage } from 'antd';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import {
   AuditOutlined,
   ClearOutlined,
   ClockCircleOutlined,
-  DatabaseOutlined,
-  EyeOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
   MessageOutlined,
   ProjectOutlined,
   RobotOutlined,
@@ -41,6 +38,7 @@ function isModelFailureText(text: string | null | undefined): boolean {
     t.includes('模型供应商 API Key') ||
     t.includes('模型供应商额度不足') ||
     t.includes('指定的模型不存在') ||
+    t.includes('模型不存在') ||
     t.includes('模型调用触发限流') ||
     t.includes('Dify 工作流执行失败') ||
     t.includes('模型未返回有效内容') ||
@@ -48,6 +46,9 @@ function isModelFailureText(text: string | null | undefined): boolean {
     /PluginInvokeError/i.test(t)
   );
 }
+
+/** 模型类错误对最终用户的指引（配置入口在项目配置页，本页无配置能力） */
+const MODEL_FAILURE_GUIDE = '请到「应用列表 → 目标系统 → 项目配置 → 扫描策略」检查审计/RAG 模型绑定后，在下方输入框重试。';
 
 // ── 타입 ─────────────────────────────────────────────────────────────────────
 type SystemOption = { id: number; systemName: string };
@@ -77,24 +78,6 @@ type ChatMessage = {
 };
 
 type ChatScene = 'audit_chat' | 'stream_chat' | 'defect_audit' | 'all';
-
-type ModelConfig = {
-  llmModelRag: string;
-  llmModelRagProvider: string;
-  llmModelAudit: string;
-  llmModelAuditProvider: string;
-  embeddingModel: string;
-  embeddingProvider: string;
-};
-
-const EMPTY_MODEL_CONFIG: ModelConfig = {
-  llmModelRag: '',
-  llmModelRagProvider: '',
-  llmModelAudit: '',
-  llmModelAuditProvider: '',
-  embeddingModel: '',
-  embeddingProvider: '',
-};
 
 // ── 유틸 ─────────────────────────────────────────────────────────────────────
 const normalizeSystems = (payload: unknown): SystemOption[] => {
@@ -160,19 +143,6 @@ const Dot = ({ color }: { color: string }) => (
   <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
 );
 
-const SectionTitle = ({ children }: { children: React.ReactNode }) => (
-  <div className="sidebar-section-title">{children}</div>
-);
-
-const MetaRow = ({ t, label, value, mono }: { t: AiAuditTokens; label: string; value: React.ReactNode; mono?: boolean }) => (
-  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, padding: '4px 0' }}>
-    <span style={{ fontSize: 11, color: t.textMuted, flexShrink: 0 }}>{label}</span>
-    <span style={{ fontSize: 12, color: t.textSub, textAlign: 'right', fontFamily: mono ? t.fontMono : t.fontSans, wordBreak: 'break-all' }}>
-      {value ?? '—'}
-    </span>
-  </div>
-);
-
 const Pill = ({
   className = '',
   children,
@@ -180,31 +150,6 @@ const Pill = ({
   className?: string;
   children: React.ReactNode;
 }) => <span className={`audit-pill ${className}`.trim()}>{children}</span>;
-
-const SummaryTile = ({
-  label,
-  value,
-  sub,
-  toneColor,
-}: {
-  label: string;
-  value: React.ReactNode;
-  sub?: React.ReactNode;
-  toneColor?: string;
-}) => (
-  <div className="audit-summary-card">
-    <div className="audit-summary-label">{label}</div>
-    <div
-      className="audit-summary-value"
-      style={{
-        color: toneColor ?? 'inherit',
-      }}
-    >
-      {value}
-    </div>
-    {sub ? <div className="audit-summary-sub">{sub}</div> : null}
-  </div>
-);
 
 const { Text, Title } = Typography;
 
@@ -223,7 +168,7 @@ const AIAudit: React.FC = () => {
 
   const systemInfo = state?.systemInfo;
   // URL 直达定位（TODO-088）：?projectId=xx[&systemId=&systemName=&projectName=]——
-  // 「开始审计」按 aiAuditEnabled 分流与缺陷审计页「全量审计」入口都以此带参进入，
+  // 「开始审计」按 aiAuditEnabled 分流与缺陷审计页「批量审计」入口都以此带参进入，
   // 不再要求用户手动重选系统/版本。systemInfo（路由 state）优先，URL 兜底。
   const [searchParams] = useSearchParams();
   const urlSystemInfo: AiAuditIncomingSystemInfo | undefined = useMemo(() => {
@@ -238,21 +183,29 @@ const AIAudit: React.FC = () => {
   }, [searchParams]);
   const effectiveSystemInfo = systemInfo || urlSystemInfo;
   const hasIncomingProjectId = Boolean(effectiveSystemInfo?.projectId);
+  // URL 直达时路由 state 为空、用户名缺失——兜底取当前登录用户，避免显示「用户 —」
+  const currentUsername = useMemo(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem('user') || '{}') as Record<string, unknown>;
+      const name = u.username ?? u.userId;
+      return name != null ? String(name) : '';
+    } catch {
+      return '';
+    }
+  }, []);
+  const resolvedUsername = systemInfo?.username || systemInfo?.userId || currentUsername || '当前登录用户';
 
   // ── 시스템 / 프로젝트 ─────────────────────────────────────────────────────
   const [systems, setSystems] = useState<SystemOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [selectedSystemId, setSelectedSystemId] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
-  const [selectorCollapsed, setSelectorCollapsed] = useState(false);
-  // TODO-083 方案 B：页内主视图切换（chat ⇄ execution）——全量审计执行视图，DOM 保留不丢对话状态
-  const [auditView, setAuditView] = useState<'chat' | 'execution'>('chat');
-  const [selectorActionAt, setSelectorActionAt] = useState(Date.now());
+  // TODO-083 方案 B（弹窗化改造）：批量审计不再整页切换视图，改为 Modal 覆盖层承载执行面板，
+  // 对话 DOM 全程保留；批次 job 化持久化，关闭弹窗 / 刷新均由后端续跑。
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [selectedSastSummary, setSelectedSastSummary] = useState<{ total: number; high: number; medium: number; low: number } | null>(null);
   // TODO-088 增强：当前定位项目未启用 AI 审计（LLM 增强判定）时提示并引导去配置页开启
   const [aiAuditDisabled, setAiAuditDisabled] = useState(false);
-  const [sidebarActiveKeys, setSidebarActiveKeys] = useState<string[]>(['target', 'summary', 'display']);
-  const modelConfigRef = useRef<ModelConfig>(EMPTY_MODEL_CONFIG);
 
   useEffect(() => {
     if (systemInfo) return;
@@ -312,12 +265,6 @@ const AIAudit: React.FC = () => {
       }).catch(() => setSelectedSastSummary(null));
   }, [selectedProjectId]);
 
-  useEffect(() => {
-    if (hasIncomingProjectId || selectorCollapsed || !selectedSystemId || !selectedProjectId) return;
-    const t = window.setTimeout(() => setSelectorCollapsed(true), 4000);
-    return () => window.clearTimeout(t);
-  }, [hasIncomingProjectId, selectedSystemId, selectedProjectId, selectorCollapsed, selectorActionAt]);
-
   const selectedSystem = useMemo(() => systems.find((s) => String(s.id) === selectedSystemId), [systems, selectedSystemId]);
   const selectedProject = useMemo(() => projects.find((p) => String(p.id) === selectedProjectId), [projects, selectedProjectId]);
 
@@ -326,6 +273,22 @@ const AIAudit: React.FC = () => {
   const resolvedSystemName  = effectiveSystemInfo?.systemName   || selectedSystem?.systemName;
   const resolvedSystemId    = effectiveSystemInfo?.systemId     || selectedSystemId;
   const resolvedSastSummary = effectiveSystemInfo?.sastSummary  || selectedSastSummary;
+
+  // 返回上一页：「开始审计」URL 分流进入 → 回该系统版本管理页；
+  // 缺陷审计页路由 state 跳入 → 回缺陷审计页；侧边栏直达无明确来路时不渲染返回按钮
+  const backTo = useMemo(() => {
+    if (state?.from === 'defect-audit' && resolvedProjectId) {
+      const params = new URLSearchParams({ projectId: String(resolvedProjectId) });
+      if (resolvedSystemId) params.set('systemId', String(resolvedSystemId));
+      if (resolvedSystemName) params.set('systemName', resolvedSystemName);
+      if (resolvedProjectName) params.set('projectName', resolvedProjectName);
+      return { label: '返回漏洞审计', path: `/defect-audit?${params.toString()}` };
+    }
+    if (hasIncomingProjectId && resolvedSystemId) {
+      return { label: '返回版本管理', path: `/system/${resolvedSystemId}/projects` };
+    }
+    return null;
+  }, [state, resolvedProjectId, resolvedSystemId, resolvedSystemName, resolvedProjectName, hasIncomingProjectId]);
 
   // TODO-088 增强：探测当前项目 AI 审计开关——未开启时提示并引导配置（手动进本页的反向路径）
   useEffect(() => {
@@ -346,6 +309,8 @@ const AIAudit: React.FC = () => {
 
   // ── AI 대화 ───────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MSG]);
+  /** 最近一次失败的用户提问：错误气泡的「重试」用它回填输入框 */
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState('');
   const [isSending, setIsSending] = useState(false);
   /** false 时右侧 you 仍显示每轮摘要，仅折叠正文；true 显示发给模型的完整提问 */
@@ -353,13 +318,12 @@ const AIAudit: React.FC = () => {
   const [coreOnlyMode, setCoreOnlyMode] = useState(false);
   const [streamingContent, setStreamingContent] = useState<string | null>(null);
   const [streamingThinking, setStreamingThinking] = useState<string | null>(null);
-  const [ragStreamingContent, setRagStreamingContent] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatSceneView, setChatSceneView] = useState<ChatScene>('audit_chat');
 
   const chatEsRef = useRef<EventSource | null>(null);
   const sendingRef = useRef(false);
-  const chatBusyRef = useRef({ hitDefects: false, rag: false });
+  const chatBusyRef = useRef({ hitDefects: false });
   const lastAssistantFingerprintRef = useRef<string>('');
   const chatHistoryReqSeqRef = useRef(0);
   const lastLocalMessageAtRef = useRef(0);
@@ -384,7 +348,7 @@ const AIAudit: React.FC = () => {
   useEffect(() => {
     const el = chatScrollRef.current;
     if (el && shouldAutoScrollRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages, streamingContent, streamingThinking, ragStreamingContent]);
+  }, [messages, streamingContent, streamingThinking]);
 
   const userId = useMemo(() => {
     const uid = systemInfo?.userId;
@@ -405,12 +369,16 @@ const AIAudit: React.FC = () => {
         }
       }
       const role: ChatMessage['role'] = item?.role === 'user' ? 'user' : 'assistant';
-      const category = typeof item?.category === 'string' ? (item.category as ChatMessage['category']) : undefined;
+      const content = typeof item?.content === 'string' ? stripWorkflowNoise(item.content) : '';
+      // 历史里落库的模型类错误没有 category 标记，按内容识别补上，保证错误样式/指引/重试一致
+      const category = typeof item?.category === 'string'
+        ? (item.category as ChatMessage['category'])
+        : (role === 'assistant' && isModelFailureText(content) ? 'error' : undefined);
       return {
         id: `h-${idx}-${String(item?.id ?? Date.now())}`,
         role,
         category,
-        content: typeof item?.content === 'string' ? stripWorkflowNoise(item.content) : '',
+        content,
         thinking: typeof item?.thinking === 'string' ? item.thinking : undefined,
         timestamp: ts,
         modelSnapshot:
@@ -427,7 +395,7 @@ const AIAudit: React.FC = () => {
     const reqSeq = ++chatHistoryReqSeqRef.current;
     const requestStartedAt = Date.now();
     const isBusy = () =>
-      sendingRef.current || chatBusyRef.current.hitDefects || chatBusyRef.current.rag;
+      sendingRef.current || chatBusyRef.current.hitDefects;
 
     const params = new URLSearchParams({ userId });
     if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
@@ -501,6 +469,7 @@ const AIAudit: React.FC = () => {
           const content = finalContent ?? '';
           const errText = opts?.errorText?.trim();
           if (errText) {
+            setLastFailedPrompt(text);
             setMessages((prev) => [...prev, {
               id: `err-${Date.now()}`,
               role: 'assistant',
@@ -512,6 +481,7 @@ const AIAudit: React.FC = () => {
             const thinkingText = finalThinking ?? '';
             const fingerprint = `${conversationId ?? ''}::${content}::${thinkingText}`;
             const isError = isModelFailureText(content);
+            if (isError) setLastFailedPrompt(text);
             const aiMsg: ChatMessage = {
               id: `a-${Date.now()}`,
               role: 'assistant',
@@ -809,7 +779,7 @@ const AIAudit: React.FC = () => {
       { id: `u-defect-${Date.now()}`, role: 'user', content: '分析漏洞', timestamp: nowHHMM() },
     ]);
     setStreamDetailExpanded(false);
-    const selectedModels = modelConfigRef.current;
+    // TODO-090：审计模型由后端按项目配置解析（项目覆盖 > 系统绑定），前端不再携带全局模型字段
     startHitDefectsAudit({
       projectId: String(resolvedProjectId),
       scene: 'defect_audit',
@@ -817,10 +787,6 @@ const AIAudit: React.FC = () => {
       userId,
       skipAudited: true,
       force: false,
-      llmModelAudit: selectedModels.llmModelAudit.trim() || undefined,
-      llmModelAuditProvider: selectedModels.llmModelAuditProvider.trim() || undefined,
-      llmModelRag: selectedModels.llmModelRag.trim() || undefined,
-      llmModelRagProvider: selectedModels.llmModelRagProvider.trim() || undefined,
     });
   }, [resolvedProjectId, resolvedSystemId, userId, hitDefectsRunning, isSending, startHitDefectsAudit]);
 
@@ -829,562 +795,7 @@ const AIAudit: React.FC = () => {
     [messages, coreOnlyMode]
   );
 
-  // ── RAG ──────────────────────────────────────────────────────────────────
-  const [ragStatus, setRagStatus] = useState<{
-    exists: boolean; documentCount?: number; updatedAt?: string;
-    sectionCoverage?: number; totalSections?: number; convergedSections?: number;
-    iterationRounds?: number; mdFileExists?: boolean; mdReady?: boolean;
-  } | null>(null);
-  const [ragLoading, setRagLoading] = useState(false);
-  const [ragBuildState, setRagBuildState] = useState<{
-    stage: string; percentage: number; sectionIndex?: number; round?: number;
-    message?: string; logs: string[]; running: boolean; error?: string;
-    hasCheckpoint?: boolean; checkpointRound?: number; checkpointErrorCode?: string;
-    waitingLlm?: boolean;
-  }>({ stage: 'idle', percentage: 0, logs: [], running: false });
-  useEffect(() => {
-    chatBusyRef.current.rag = ragBuildState.running;
-  }, [ragBuildState.running]);
-  const ragEsRef = useRef<EventSource | null>(null);
-  const [kbConfigModalOpen, setKbConfigModalOpen] = useState(false);
-  const [kbPreviewLoading, setKbPreviewLoading] = useState(false);
-  const [kbConfigSubmitting, setKbConfigSubmitting] = useState(false);
-  const [kbIndexingMode, setKbIndexingMode] = useState<'high_quality' | 'economy'>('high_quality');
-  const [kbChunkSeparator, setKbChunkSeparator] = useState('\\n\\n');
-  const [kbChunkSize, setKbChunkSize] = useState(1024);
-  const [kbChunkOverlap, setKbChunkOverlap] = useState(50);
-  const [kbCleanSpaces, setKbCleanSpaces] = useState(true);
-  const [kbRemoveUrls, setKbRemoveUrls] = useState(false);
-  const [kbTopK, setKbTopK] = useState(3);
-  const [kbScoreThreshold, setKbScoreThreshold] = useState(0.5);
-  const [kbScoreThresholdEnabled, setKbScoreThresholdEnabled] = useState(false);
-  const [kbSearchMethod, setKbSearchMethod] = useState<'semantic_search' | 'full_text_search' | 'hybrid_search'>('hybrid_search');
-  const [kbRerankEnabled, setKbRerankEnabled] = useState(false);
-  const [kbHybridRerankMode, setKbHybridRerankMode] = useState<'weighted_score' | 'reranking_model'>('weighted_score');
-  const [kbSemanticWeight, setKbSemanticWeight] = useState(0.7);
 
-  const syncKbUiFromProcessRule = useCallback((processRuleRaw: unknown) => {
-    const processRule = processRuleRaw && typeof processRuleRaw === 'object' ? processRuleRaw as Record<string, unknown> : {};
-    const mode = typeof processRule.mode === 'string' ? processRule.mode : 'automatic';
-    if (mode === 'custom') {
-      const rules = processRule.rules && typeof processRule.rules === 'object' ? processRule.rules as Record<string, unknown> : {};
-      const segmentation = rules.segmentation && typeof rules.segmentation === 'object'
-        ? rules.segmentation as Record<string, unknown>
-        : {};
-      const preRules = Array.isArray(rules.pre_processing_rules) ? rules.pre_processing_rules as Array<Record<string, unknown>> : [];
-      const removeExtra = preRules.find((x) => x && x.id === 'remove_extra_spaces');
-      const removeUrlEmail = preRules.find((x) => x && x.id === 'remove_urls_emails');
-      setKbChunkSeparator(typeof segmentation.separator === 'string' ? segmentation.separator : '\\n\\n');
-      setKbChunkSize(typeof segmentation.max_tokens === 'number' ? segmentation.max_tokens : 1024);
-      setKbChunkOverlap(typeof segmentation.chunk_overlap === 'number' ? segmentation.chunk_overlap : 50);
-      setKbCleanSpaces(Boolean(removeExtra?.enabled ?? true));
-      setKbRemoveUrls(Boolean(removeUrlEmail?.enabled ?? false));
-    } else {
-      setKbChunkSeparator('\\n\\n');
-      setKbChunkSize(1024);
-      setKbChunkOverlap(50);
-      setKbCleanSpaces(true);
-      setKbRemoveUrls(false);
-    }
-    const retrievalRaw = processRule.retrieval_model
-      ?? (processRule.rules && typeof processRule.rules === 'object'
-        ? (processRule.rules as Record<string, unknown>).retrieval_model
-        : undefined);
-    const rm = retrievalRaw && typeof retrievalRaw === 'object' ? retrievalRaw as Record<string, unknown> : null;
-    if (rm) {
-      const sm = rm.search_method;
-      if (sm === 'semantic_search' || sm === 'full_text_search' || sm === 'hybrid_search') {
-        setKbSearchMethod(sm);
-      }
-      if (typeof rm.top_k === 'number') setKbTopK(rm.top_k);
-      if (typeof rm.score_threshold === 'number') setKbScoreThreshold(rm.score_threshold);
-      if (typeof rm.score_threshold_enabled === 'boolean') setKbScoreThresholdEnabled(rm.score_threshold_enabled);
-      if (typeof rm.reranking_enable === 'boolean') setKbRerankEnabled(rm.reranking_enable);
-      const rMode = rm.reranking_mode;
-      if (rMode === 'weighted_score' || rMode === 'reranking_model') setKbHybridRerankMode(rMode);
-      const weights = rm.weights && typeof rm.weights === 'object' ? rm.weights as Record<string, unknown> : null;
-      const vectorSetting = weights?.vector_setting && typeof weights.vector_setting === 'object'
-        ? weights.vector_setting as Record<string, unknown>
-        : null;
-      if (typeof vectorSetting?.vector_weight === 'number') setKbSemanticWeight(vectorSetting.vector_weight);
-    }
-  }, []);
-
-  const buildRetrievalModelFromUi = useCallback((): Record<string, unknown> => {
-    const base: Record<string, unknown> = {
-      search_method: kbSearchMethod,
-      top_k: kbTopK,
-      score_threshold_enabled: kbScoreThresholdEnabled,
-      score_threshold: kbScoreThreshold,
-    };
-    if (kbSearchMethod === 'hybrid_search') {
-      const keywordWeight = Math.round((1 - kbSemanticWeight) * 100) / 100;
-      if (kbHybridRerankMode === 'weighted_score') {
-        return {
-          ...base,
-          reranking_enable: true,
-          reranking_mode: 'weighted_score',
-          weights: {
-            weight_type: 'customized',
-            vector_setting: { vector_weight: kbSemanticWeight },
-            keyword_setting: { keyword_weight: keywordWeight },
-          },
-        };
-      }
-      return {
-        ...base,
-        reranking_enable: true,
-        reranking_mode: 'reranking_model',
-      };
-    }
-    if (kbSearchMethod === 'semantic_search') {
-      return { ...base, reranking_enable: kbRerankEnabled };
-    }
-    return base;
-  }, [kbHybridRerankMode, kbRerankEnabled, kbScoreThreshold, kbScoreThresholdEnabled, kbSearchMethod, kbSemanticWeight, kbTopK]);
-
-  const buildProcessRuleFromUi = useCallback((): Record<string, unknown> => {
-    return {
-      mode: 'custom',
-      rules: {
-        segmentation: {
-          separator: kbChunkSeparator,
-          max_tokens: kbChunkSize,
-          chunk_overlap: kbChunkOverlap,
-        },
-        pre_processing_rules: [
-          { id: 'remove_extra_spaces', enabled: kbCleanSpaces },
-          { id: 'remove_urls_emails', enabled: kbRemoveUrls },
-        ],
-      },
-      retrieval_model: buildRetrievalModelFromUi(),
-    };
-  }, [buildRetrievalModelFromUi, kbChunkOverlap, kbChunkSeparator, kbChunkSize, kbCleanSpaces, kbRemoveUrls]);
-
-  const renderRetrievalAdvanced = () => {
-    const keywordWeight = Math.round((1 - kbSemanticWeight) * 100) / 100;
-    return (
-      <div
-        role="presentation"
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        style={{ marginTop: 12, borderTop: `1px solid ${T.borderSub}`, paddingTop: 12 }}
-      >
-        {kbSearchMethod === 'hybrid_search' && (
-          <>
-            <div style={{ fontSize: 12, color: T.textSub, marginBottom: 8, lineHeight: 1.5 }}>
-              同时执行全文检索和向量检索，并应用重排序；推荐使用权重设置。
-            </div>
-            <Radio.Group
-              value={kbHybridRerankMode}
-              onChange={(e) => setKbHybridRerankMode(e.target.value)}
-              style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}
-            >
-              <Radio value="weighted_score">
-                <span style={{ fontWeight: 600 }}>权重设置</span>
-                <span style={{ marginLeft: 6, fontSize: 11, color: T.textMuted }}>语义 / 关键词加权</span>
-              </Radio>
-              <Radio value="reranking_model">
-                <span style={{ fontWeight: 600 }}>Rerank 模型</span>
-                <span style={{ marginLeft: 6, fontSize: 11, color: T.textMuted }}>需在模型供应商中配置 Rerank 模型</span>
-              </Radio>
-            </Radio.Group>
-            {kbHybridRerankMode === 'weighted_score' && (
-              <div style={{ marginBottom: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: T.textMuted, marginBottom: 4 }}>
-                  <span>语义 {kbSemanticWeight.toFixed(1)}</span>
-                  <span>关键词 {keywordWeight.toFixed(1)}</span>
-                </div>
-                <Slider min={0} max={1} step={0.1} value={kbSemanticWeight} onChange={(v) => setKbSemanticWeight(Number(v))} />
-              </div>
-            )}
-          </>
-        )}
-        {kbSearchMethod === 'semantic_search' && (
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <span style={{ fontSize: 12, color: T.textSub }}>Rerank 模型</span>
-            <Switch size="small" checked={kbRerankEnabled} onChange={setKbRerankEnabled} />
-          </div>
-        )}
-        <div style={{ display: 'grid', gridTemplateColumns: '72px 1fr', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-          <span style={{ fontSize: 12, color: T.textSub }}>Top K</span>
-          <div style={{ display: 'grid', gridTemplateColumns: '72px 1fr', gap: 8, alignItems: 'center' }}>
-            <InputNumber min={1} max={20} value={kbTopK} onChange={(v) => setKbTopK(Number(v || 3))} style={{ width: '100%' }} />
-            <Slider min={1} max={20} value={kbTopK} onChange={(v) => setKbTopK(Number(v))} />
-          </div>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '72px 1fr', gap: 8, alignItems: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, color: T.textSub }}>Score 阈值</span>
-            <Switch size="small" checked={kbScoreThresholdEnabled} onChange={setKbScoreThresholdEnabled} />
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '72px 1fr', gap: 8, alignItems: 'center', opacity: kbScoreThresholdEnabled ? 1 : 0.45 }}>
-            <InputNumber min={0} max={1} step={0.05} disabled={!kbScoreThresholdEnabled} value={kbScoreThreshold} onChange={(v) => setKbScoreThreshold(Number(v || 0.5))} style={{ width: '100%' }} />
-            <Slider min={0} max={1} step={0.05} disabled={!kbScoreThresholdEnabled} value={kbScoreThreshold} onChange={(v) => setKbScoreThreshold(Number(v))} />
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  useEffect(() => { return () => { ragEsRef.current?.close(); }; }, []);
-
-  useEffect(() => {
-    if (!resolvedProjectId) { setRagStatus(null); return; }
-    get<typeof ragStatus>(`/api/ai-audit/rag/status?projectId=${resolvedProjectId}`)
-      .then((s) => setRagStatus(s as typeof ragStatus)).catch(() => setRagStatus(null));
-  }, [resolvedProjectId]);
-
-  const refreshRagStatus = useCallback(async () => {
-    if (!resolvedProjectId) return;
-    const s = await get<typeof ragStatus>(`/api/ai-audit/rag/status?projectId=${resolvedProjectId}`);
-    setRagStatus(s as typeof ragStatus);
-  }, [resolvedProjectId]);
-
-  const syncRagCheckpoint = useCallback(async () => {
-    if (!resolvedProjectId) {
-      setRagBuildState((prev) => ({ ...prev, hasCheckpoint: false, checkpointRound: undefined, checkpointErrorCode: '' }));
-      return;
-    }
-    try {
-      const token = localStorage.getItem('token') || '';
-      const r = await fetch(`/api/ai-audit/rag/checkpoint?projectId=${resolvedProjectId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const cp = await r.json() as { exists?: boolean; failedAtRound?: number; errorCode?: string; completedRounds?: number[] };
-      if (cp?.exists) {
-        // 使用 completedRounds.length 计算真实续建位置，failedAtRound 可能是历史残留值
-        const nextRound = Array.isArray(cp.completedRounds) && cp.completedRounds.length > 0
-          ? cp.completedRounds.length + 1
-          : (typeof cp.failedAtRound === 'number' && cp.failedAtRound >= 0 ? cp.failedAtRound + 1 : 1);
-        setRagBuildState((prev) => ({
-          ...prev,
-          hasCheckpoint: true,
-          checkpointRound: nextRound,
-          checkpointErrorCode: cp.errorCode ?? '',
-        }));
-      } else {
-        setRagBuildState((prev) => ({ ...prev, hasCheckpoint: false, checkpointRound: undefined, checkpointErrorCode: '' }));
-      }
-    } catch {
-      // 保持当前状态，避免因临时网络错误误清空断点提示
-    }
-  }, [resolvedProjectId]);
-
-  useEffect(() => {
-    syncRagCheckpoint();
-  }, [syncRagCheckpoint]);
-
-  const startRagBuildStream = useCallback((kind: 'create' | 'rebuild' | 'resume' | 'upload') => {
-    if (!resolvedProjectId) return;
-    ragEsRef.current?.close();
-    setRagLoading(true);
-    const buildName = kind === 'create' ? '创建知识库' : kind === 'resume' ? '断点续建' : kind === 'upload' ? '上传索引' : '重建索引';
-    setMessages((prev) => [...prev,
-      { id: `rag-user-${Date.now()}`, role: 'user', content: `${buildName} — ${resolvedProjectName || resolvedProjectId}`, timestamp: nowHHMM() },
-      { id: `rag-kickoff-${Date.now()}`, role: 'assistant', category: 'system', content: `${buildName} 已启动，正在建立连接...`, timestamp: nowHHMM() },
-    ]);
-    setRagStreamingContent(`[${buildName}] 连接中...\n`);
-    setRagBuildState({ stage: kind, percentage: 0, logs: [`启动 ${buildName}...`], running: true });
-    const params = new URLSearchParams({ projectId: String(resolvedProjectId), projectName: resolvedProjectName || '' });
-    const streamPath = kind === 'resume' ? '/api/ai-audit/rag/resume-stream' : kind === 'upload' ? '/api/ai-audit/rag/upload-stream' : `/api/ai-audit/rag/${kind}-stream`;
-    const es = createAuthEventSource(`${streamPath}?${params.toString()}`);
-    ragEsRef.current = es;
-    let streamFinalized = false;
-    const parseRagPayload = (e: Event): Record<string, unknown> | null => {
-      try { const raw = JSON.parse((e as MessageEvent).data) as Record<string, unknown>; return raw && typeof raw.payload === 'object' && raw.payload !== null ? (raw.payload as Record<string, unknown>) : raw; } catch { return null; }
-    };
-    const asString = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
-    const asNumber = (v: unknown, fallback = 0) => (typeof v === 'number' ? v : fallback);
-    const asStringArray = (v: unknown): string[] => (Array.isArray(v) ? v.map((i) => String(i)) : []);
-    es.addEventListener('status', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const status = asString(d.status, 'status'); const message = asString(d.message, '');
-      const isLlmWait = status === 'llm_wait';
-      const streamLine = isLlmWait ? `[LLM等待中] ${message}` : `[${status}] ${message}`;
-      setRagStreamingContent((prev) => `${prev ?? ''}${streamLine}\n`.slice(-5000));
-      setRagBuildState((prev) => ({
-        ...prev,
-        stage: status || prev.stage,
-        waitingLlm: isLlmWait,
-        message: message || prev.message,
-        logs: [...prev.logs.slice(-39), `${status}: ${message}`],
-      }));
-    });
-    es.addEventListener('progress', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const sectionIndex = typeof d.sectionIndex === 'number' ? d.sectionIndex : undefined;
-      const round = typeof d.round === 'number' ? d.round : undefined;
-      const message = asString(d.message, '');
-      setRagBuildState((prev) => ({ ...prev, percentage: typeof d.percentage === 'number' ? d.percentage : prev.percentage, sectionIndex: sectionIndex ?? prev.sectionIndex, round: round ?? prev.round, message: message || prev.message }));
-    });
-    es.addEventListener('section_prompt', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const promptText = typeof d.prompt === 'string' && d.prompt.trim() ? d.prompt.trim() : '';
-      if (!promptText) return;
-      const header = `[RAG] ${d.section || '-'} / 轮次 ${d.round ?? '--'}`;
-      const content = showRagPrompts
-        ? `${header}\n\n${promptText}`
-        : `${header}\n\n（本回合已发送 ${promptText.length} 字符至模型；侧边栏开启「RAG 提问全文」可查看完整内容）`;
-      setMessages((prev) => [...prev, { id: `rag-prompt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'user', category: 'prompt', content, timestamp: nowHHMM() }]);
-    });
-    es.addEventListener('section_token', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const rawChunk = (typeof d.chunk === 'string' && d.chunk) || (typeof d.content === 'string' && d.content) || (typeof d.token === 'string' && d.token) || (typeof d.answer === 'string' && d.answer) || '';
-      if (rawChunk) setRagStreamingContent((prev) => `${prev ?? ''}${rawChunk}`.slice(-12000));
-    });
-    es.addEventListener('section_done', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const line = `✓ ${d.section || '-'}`;
-      setRagStreamingContent((prev) => `${prev ?? ''}${line}\n`.slice(-8000));
-      setRagBuildState((prev) => ({ ...prev, logs: [...prev.logs.slice(-39), line] }));
-    });
-    es.addEventListener('file_manifest', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const summary = `[清单] 轮次 ${String(d.round ?? '--')} — ${String(d.manifestCount ?? '--')} 个候选文件`;
-      setRagStreamingContent((prev) => `${prev ?? ''}${summary}\n`.slice(-9000));
-      setMessages((prev) => [...prev, { id: `rag-manifest-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'assistant', category: 'system', content: summary, timestamp: nowHHMM() }]);
-    });
-    es.addEventListener('file_request', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const paths = asStringArray(d.requestedPaths);
-      const enoughCtx = Boolean(d.enough_context);
-      const text = enoughCtx ? `[信息足够] 轮次 ${String(d.round ?? '--')} — 进入写入阶段` : `[请求文件] 轮次 ${String(d.round ?? '--')}\n${paths.join('\n')}`;
-      setMessages((prev) => [...prev, { id: `rag-file-request-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'user', category: 'prompt', content: text, timestamp: nowHHMM() }]);
-    });
-    es.addEventListener('file_supplied', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      const paths = asStringArray(d.paths);
-      const text = `[回填] 轮次 ${String(d.round ?? '--')} — ${String(d.suppliedCount ?? 0)} 个文件\n${paths.join('\n')}`;
-      setMessages((prev) => [...prev, { id: `rag-file-supplied-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'assistant', category: 'response', content: text, timestamp: nowHHMM() }]);
-    });
-    es.addEventListener('md_generating', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      if (typeof d.progress === 'number') setRagBuildState((prev) => ({ ...prev, percentage: Math.max(prev.percentage, asNumber(d.progress, prev.percentage)) }));
-      setRagStreamingContent((prev) => `${prev ?? ''}[生成MD] ${String(d.progress ?? '--')}%${d.retry ? ' 重试中' : ''}\n`.slice(-9000));
-    });
-    es.addEventListener('done', async (e) => {
-      if (streamFinalized) return;
-      streamFinalized = true;
-      const d = parseRagPayload(e) ?? {};
-      const qualityStatus = asString(d.qualityStatus, 'COMPLETE');
-      const roundsUsed = typeof d.roundsUsed === 'number' ? d.roundsUsed : typeof d.iterationRounds === 'number' ? d.iterationRounds : '--';
-      try {
-        setRagStreamingContent((prev) => `${prev ?? ''}\n[完成] 轮次 ${String(roundsUsed)} — ${qualityStatus}\n`.slice(-9000));
-        await refreshRagStatus();
-      } finally {
-        setRagStreamingContent((finalContent) => {
-          if (finalContent?.trim()) setMessages((prev) => [...prev, { id: `rag-done-${Date.now()}`, role: 'assistant', category: qualityStatus === 'PARTIAL' ? 'error' : 'progress', content: finalContent.trim(), timestamp: nowHHMM() }]);
-          return null;
-        });
-        setRagBuildState((prev) => ({ ...prev, running: false, percentage: 100, stage: 'done', waitingLlm: false, message: `完成 (${qualityStatus})`, hasCheckpoint: false, checkpointRound: undefined, checkpointErrorCode: '' }));
-        setRagLoading(false); es.close();
-        syncRagCheckpoint();
-      }
-    });
-    es.addEventListener('error', (e) => {
-      if (streamFinalized) return;
-      streamFinalized = true;
-      const d = parseRagPayload(e) ?? {};
-      const errorText = asString(d.message, asString(d.error, '未知错误'));
-      const errorCode = asString(d.errorCode, '');
-      const checkpointRoundRaw = typeof d.checkpointRound === 'number' ? d.checkpointRound : undefined;
-      const checkpointRound = checkpointRoundRaw !== undefined ? checkpointRoundRaw + 1 : undefined;
-      const displayText = errorCode ? `[${errorCode}] ${errorText}` : errorText;
-      setRagBuildState((prev) => ({
-        ...prev,
-        running: false,
-        waitingLlm: false,
-        error: displayText,
-        hasCheckpoint: checkpointRound !== undefined ? true : prev.hasCheckpoint,
-        checkpointRound: checkpointRound ?? prev.checkpointRound,
-        checkpointErrorCode: errorCode || prev.checkpointErrorCode,
-      }));
-      setRagStreamingContent((finalContent) => {
-        if (finalContent?.trim()) setMessages((prev) => [...prev, { id: `rag-error-${Date.now()}`, role: 'assistant', category: 'error', content: finalContent.trim(), timestamp: nowHHMM() }]);
-        return null;
-      });
-      setRagLoading(false); es.close();
-      syncRagCheckpoint();
-    });
-    es.addEventListener('heartbeat', () => {});
-    es.onerror = () => {
-      if (streamFinalized) return;
-      if (es.readyState === EventSource.CONNECTING) return;
-      streamFinalized = true;
-      setRagBuildState((prev) => ({ ...prev, running: false, waitingLlm: false, error: 'SSE 连接中断' }));
-      syncRagCheckpoint();
-      setRagStreamingContent((finalContent) => {
-        if (finalContent?.trim()) setMessages((prev) => [...prev, { id: `rag-sse-error-${Date.now()}`, role: 'assistant', category: 'error', content: finalContent.trim(), timestamp: nowHHMM() }]);
-        return null;
-      });
-      setRagLoading(false); es.close();
-      syncRagCheckpoint();
-    };
-    es.addEventListener('message', (e) => {
-      const d = parseRagPayload(e); if (!d) return;
-      setRagBuildState((prev) => ({ ...prev, logs: [...prev.logs.slice(-39), `event: ${JSON.stringify(d).slice(0, 60)}`] }));
-    });
-  }, [resolvedProjectId, resolvedProjectName, refreshRagStatus, showRagPrompts, syncRagCheckpoint]);
-
-  const handleRagCreate = useCallback(async () => {
-    if (!resolvedProjectId || ragLoading) return;
-    setKbPreviewLoading(true);
-    try {
-      const preview = await get<{ text?: string; processRule?: unknown; embeddingModel?: string; embeddingProvider?: string }>(
-        `/api/ai-audit/rag/create-preview?projectId=${resolvedProjectId}&projectName=${encodeURIComponent(resolvedProjectName || '')}`
-      );
-      const processRuleObj = preview?.processRule && typeof preview.processRule === 'object'
-        ? preview.processRule
-        : { mode: 'automatic' };
-      setKbIndexingMode(typeof (preview as Record<string, unknown>)?.indexingTechnique === 'string' && (preview as Record<string, unknown>)?.indexingTechnique === 'economy'
-        ? 'economy'
-        : 'high_quality');
-      syncKbUiFromProcessRule(processRuleObj);
-      setModelConfig((prev) => ({
-        ...prev,
-        embeddingModel: typeof preview?.embeddingModel === 'string' ? preview.embeddingModel : (prev.embeddingModel || ''),
-        embeddingProvider: typeof preview?.embeddingProvider === 'string' ? preview.embeddingProvider : (prev.embeddingProvider || ''),
-      }));
-      setKbConfigModalOpen(true);
-    } catch (e) {
-      console.error(e);
-      antdMessage.error('获取知识库文本与清洗配置失败');
-    } finally {
-      setKbPreviewLoading(false);
-    }
-  }, [resolvedProjectId, resolvedProjectName, ragLoading, syncKbUiFromProcessRule]);
-
-  const confirmCreateWithConfig = useCallback(async () => {
-    if (!resolvedProjectId) return;
-    let processRule: Record<string, unknown>;
-    try {
-      const generatedRule = buildProcessRuleFromUi();
-      const parsed = JSON.parse(JSON.stringify(generatedRule)) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        antdMessage.warning('清洗配置必须是 JSON 对象');
-        return;
-      }
-      processRule = parsed as Record<string, unknown>;
-    } catch (e) {
-      console.error(e);
-      antdMessage.error('清洗配置 JSON 格式无效');
-      return;
-    }
-    setKbConfigSubmitting(true);
-    try {
-      await post('/api/ai-audit/rag/create-config', {
-        projectId: Number(resolvedProjectId),
-        projectName: resolvedProjectName || '',
-        indexingTechnique: kbIndexingMode,
-        embeddingModel: modelConfigRef.current.embeddingModel || '',
-        embeddingProvider: modelConfigRef.current.embeddingProvider || '',
-        processRule,
-      });
-      setKbConfigModalOpen(false);
-      startRagBuildStream('create');
-    } catch (e) {
-      console.error(e);
-      antdMessage.error('提交创建配置失败');
-    } finally {
-      setKbConfigSubmitting(false);
-    }
-  }, [buildProcessRuleFromUi, kbIndexingMode, resolvedProjectId, resolvedProjectName, startRagBuildStream]);
-  const handleRagRebuild = useCallback(() => startRagBuildStream('rebuild'), [startRagBuildStream]);
-  const resumeRagBuild = useCallback(() => {
-    const resumeFrom = ragBuildState.checkpointRound ?? 1;
-    setRagBuildState((prev) => ({
-      ...prev,
-      hasCheckpoint: false,
-      stage: 'resume',
-      message: `从第 ${resumeFrom} 轮继续构建`,
-      logs: [...prev.logs.slice(-39), `resume: 从第 ${resumeFrom} 轮继续构建`],
-    }));
-    setRagStreamingContent((prev) => `${prev ?? ''}[恢复创建] 从第 ${resumeFrom} 轮继续\n`.slice(-9000));
-    startRagBuildStream('resume');
-  }, [ragBuildState.checkpointRound, startRagBuildStream]);
-  const handleRagDelete = async () => {
-    if (!resolvedProjectId) return;
-    setRagLoading(true);
-    try { await del(`/api/ai-audit/rag/delete?projectId=${resolvedProjectId}`); setRagStatus({ exists: false }); }
-    catch (e) { console.error(e); } finally { setRagLoading(false); }
-  };
-
-  // ── 모델 설정 ──────────────────────────────────────────────────────────────
-  const [modelConfig, setModelConfig] = useState<ModelConfig>(EMPTY_MODEL_CONFIG);
-  const [modelConfigSaving, setModelConfigSaving] = useState(false);
-  type ModelOption = { value: string; label: string; provider: string };
-  const [llmOptions, setLlmOptions] = useState<ModelOption[]>([]);
-  const [embedOptions, setEmbedOptions] = useState<ModelOption[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsFetched, setModelsFetched] = useState(false);
-
-  useEffect(() => {
-    const token = localStorage.getItem('token') || '';
-    const headers = { Authorization: `Bearer ${token}` };
-    const fetchOpts = async (url: string): Promise<ModelOption[]> => {
-      const res = await fetch(url, { headers });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: unknown = await res.json();
-      if (!Array.isArray(data)) throw new Error('invalid');
-      return data as ModelOption[];
-    };
-    fetch('/api/ai-audit/model-config', { headers })
-      .then((r) => r.json())
-      .then((data: Partial<ModelConfig>) => setModelConfig((prev) => ({
-        ...prev,
-        ...data,
-        llmModelRagProvider: data.llmModelRagProvider ?? prev.llmModelRagProvider,
-        llmModelAuditProvider: data.llmModelAuditProvider ?? prev.llmModelAuditProvider,
-      })))
-      .catch(() => {});
-    setModelsLoading(true);
-    Promise.all([fetchOpts('/api/ai-audit/model-config/models?type=llm'), fetchOpts('/api/ai-audit/model-config/models?type=embedding')])
-      .then(([llm, emb]) => {
-        setLlmOptions(llm ?? []); setEmbedOptions(emb ?? []);
-        setModelsFetched(true);
-      }).catch(() => { setLlmOptions([]); setEmbedOptions([]); setModelsFetched(true); })
-      .finally(() => setModelsLoading(false));
-  }, []);
-
-  useEffect(() => {
-    modelConfigRef.current = modelConfig;
-  }, [modelConfig]);
-
-  useEffect(() => {
-    if (!llmOptions.length) return;
-    setModelConfig((prev) => {
-      const ragProvider = prev.llmModelRag
-        ? (llmOptions.find((option) => option.value === prev.llmModelRag)?.provider ?? prev.llmModelRagProvider)
-        : '';
-      const auditProvider = prev.llmModelAudit
-        ? (llmOptions.find((option) => option.value === prev.llmModelAudit)?.provider ?? prev.llmModelAuditProvider)
-        : '';
-      if (
-        ragProvider === prev.llmModelRagProvider
-        && auditProvider === prev.llmModelAuditProvider
-      ) {
-        return prev;
-      }
-      return {
-        ...prev,
-        llmModelRagProvider: ragProvider,
-        llmModelAuditProvider: auditProvider,
-      };
-    });
-  }, [llmOptions, modelConfig.llmModelRag, modelConfig.llmModelAudit]);
-
-  const saveModelConfig = useCallback(async () => {
-    setModelConfigSaving(true);
-    try {
-      const token = localStorage.getItem('token') || '';
-      const res = await fetch('/api/ai-audit/model-config', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(modelConfig) });
-      if (res.ok) antdMessage.success('已保存'); else antdMessage.error('保存失败');
-    } catch { antdMessage.error('保存失败'); } finally { setModelConfigSaving(false); }
-  }, [modelConfig]);
-
-
-  const noModelData = modelsFetched && !modelsLoading && llmOptions.length === 0 && embedOptions.length === 0;
   const sceneLabel = useMemo(() => {
     switch (chatSceneView) {
       case 'audit_chat':
@@ -1402,42 +813,31 @@ const AIAudit: React.FC = () => {
     ? '批量审计进行中'
     : isSending
       ? '主聊天进行中'
-      : ragBuildState.running
-        ? '知识库构建中'
-        : '当前空闲';
+      : '当前空闲';
   const liveStageTone = hitDefectsRunning
     ? 'warn'
     : isSending
       ? 'accent'
-      : ragBuildState.running
-        ? 'success'
-        : 'default';
+      : 'default';
   const liveProgressPercent = hitDefectsRunning
     ? (hitDefectsProgress.total > 0
       ? Math.round((Math.min(hitDefectsProgress.current, hitDefectsProgress.total) / hitDefectsProgress.total) * 100)
       : 0)
-    : ragBuildState.running
-      ? ragBuildState.percentage
-      : 0;
+    : 0;
   const liveProgressText = hitDefectsRunning
     ? hitDefectsProgress.total > 0
       ? `${Math.min(hitDefectsProgress.current, hitDefectsProgress.total)} / ${hitDefectsProgress.total}`
       : '等待任务总量'
-    : ragBuildState.running
-      ? `${ragBuildState.stage}${ragBuildState.round ? ` · 轮次 ${ragBuildState.round}` : ''}`
-      : '无后台任务';
+    : '无后台任务';
   const quickPrompts = [
     '梳理认证与鉴权链路',
     '分析 upload 接口的文件上传风险',
     '总结核心模块的依赖关系',
   ];
-  const showWorkspaceIntro = !hitDefectsRunning && !isSending && !ragBuildState.running && messages.length <= 1;
+  const showWorkspaceIntro = !hitDefectsRunning && !isSending && messages.length <= 1;
   const applyQuickPrompt = useCallback((prompt: string) => {
     setInputValue(prompt);
     window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
-  const toggleSidebarPanels = useCallback(() => {
-    setSidebarActiveKeys((prev) => (prev.length ? [] : ['target', 'summary', 'knowledge', 'model', 'display']));
   }, []);
 
   // ── 메시지 렌더링 ─────────────────────────────────────────────────────────
@@ -1453,6 +853,9 @@ const AIAudit: React.FC = () => {
       msg.category === 'response' ? T.green :
       msg.category === 'progress' ? T.orange :
       msg.category === 'system' ? T.textMuted : 'transparent';
+
+    const isErrorMsg = !isUser && msg.category === 'error';
+    const modelFailure = isErrorMsg && isModelFailureText(parsed.content);
 
     const roleLabel = isUser ? 'you' : 'audit';
     const modelMeta: string[] = [];
@@ -1564,8 +967,57 @@ const AIAudit: React.FC = () => {
                   {modelMeta.join('\n')}
                 </div>
               )}
-              {parsed.content}
-              {isStreaming && <span className="cursor-blink" />}
+              {isErrorMsg ? (
+                <>
+                  <div style={{ fontWeight: 700, color: T.red, marginBottom: 6 }}>
+                    {modelFailure ? 'AI 审计模型当前不可用' : '请求出错'}
+                  </div>
+                  {modelFailure && (
+                    <div style={{ fontSize: 12, color: T.textSub, marginBottom: 8, lineHeight: 1.7 }}>
+                      {MODEL_FAILURE_GUIDE}
+                    </div>
+                  )}
+                  <details style={{ marginBottom: 8 }}>
+                    <summary
+                      style={{
+                        fontSize: 10,
+                        color: T.textMuted,
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                        listStyle: 'none',
+                        fontFamily: T.fontMono,
+                        letterSpacing: '0.05em',
+                      }}
+                    >
+                      ▸ 技术详情
+                    </summary>
+                    <pre className="audit-message-thinking">{parsed.content}</pre>
+                  </details>
+                  {!isStreaming && (() => {
+                    // 本轮失败记住的原文优先；历史错误兜底取会话里最后一条用户提问
+                    const retryText = lastFailedPrompt
+                      ?? [...visibleMessages].reverse().find((m) => m.role === 'user' && m.content.trim())?.content;
+                    if (!retryText?.trim()) return null;
+                    return (
+                      <Button
+                        size="small"
+                        style={{ height: 26, fontSize: 12 }}
+                        onClick={() => {
+                          setInputValue(retryText);
+                          window.requestAnimationFrame(() => inputRef.current?.focus());
+                        }}
+                      >
+                        重试（回填输入框）
+                      </Button>
+                    );
+                  })()}
+                </>
+              ) : (
+                <>
+                  {parsed.content}
+                  {isStreaming && <span className="cursor-blink" />}
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -1573,335 +1025,27 @@ const AIAudit: React.FC = () => {
     );
   };
 
-  // ── RAG 상태 뱃지 ──────────────────────────────────────────────────────────
-  const ragStatusBadge = ragStatus?.exists
-    ? <><Dot color={T.green} /><span style={{ fontSize: 11, color: T.green }}>已创建</span></>
-    : ragStatus?.mdReady
-    ? <><Dot color={T.orange} /><span style={{ fontSize: 11, color: T.orange }}>MD就绪 待上传</span></>
-    : <><Dot color={T.textMuted} /><span style={{ fontSize: 11, color: T.textMuted }}>未创建</span></>;
-
   // ── JSX ──────────────────────────────────────────────────────────────────
   return (
     <div className="audit-root">
       <style>{globalCss}</style>
 
       <div className="audit-workbench">
-        <aside className="ai-audit-workbench-sidebar">
-          <div style={{ padding: '16px 14px 12px', borderBottom: `1px solid ${T.border}` }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontFamily: T.fontMono, fontSize: 10, color: T.textMuted, letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 4 }}>
-                  Code Audit
-                </div>
-                <div style={{ fontSize: 15, fontWeight: 700, color: T.text }}>
-                  AI 审计工作台
-                </div>
-              </div>
-              <Button
-                size="small"
-                icon={sidebarActiveKeys.length ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
-                onClick={toggleSidebarPanels}
-                style={{ flexShrink: 0 }}
-              >
-                {sidebarActiveKeys.length ? '收起' : '展开'}
-              </Button>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-              <Pill className={hitDefectsRunning ? 'audit-pill--warn' : 'audit-pill--success'}>
-                {hitDefectsRunning ? '审计进行中' : ragBuildState.running ? '知识库构建中' : 'ready'}
-              </Pill>
-              <Pill>{sceneLabel}</Pill>
-              {resolvedProjectId ? <Pill className="audit-pill--accent">proj / {resolvedProjectId}</Pill> : null}
-            </div>
-          </div>
-
-          <div className="ai-audit-workbench-sidebar-inner">
-            <Collapse
-              activeKey={sidebarActiveKeys}
-              onChange={(keys) => setSidebarActiveKeys(Array.isArray(keys) ? (keys as string[]) : [String(keys)])}
-              bordered={false}
-              ghost={false}
-              expandIconPosition="end"
-              items={[
-                {
-                  key: 'target',
-                  label: <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>审计目标</span>,
-                  children: hasIncomingProjectId ? (
-                    <div style={{ display: 'grid', gap: 2 }}>
-                      <MetaRow t={T} label="系统" value={resolvedSystemName || systemInfo?.systemId} />
-                      <MetaRow t={T} label="项目" value={resolvedProjectName || resolvedProjectId} />
-                      <MetaRow t={T} label="用户" value={systemInfo?.username || systemInfo?.userId} />
-                      {conversationId ? <MetaRow t={T} label="会话" value={`${conversationId.slice(0, 10)}...`} mono /> : null}
-                      <MetaRow t={T} label="来源" value={state?.from === 'defect-audit' ? '漏洞审计' : '直接进入'} />
-                    </div>
-                  ) : selectorCollapsed ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ fontSize: 12, color: T.textSub }}>
-                        {resolvedSystemName || '—'} / {selectedProject?.version || '—'}
-                      </div>
-                      <button
-                        onClick={() => { setSelectorCollapsed(false); setSelectorActionAt(Date.now()); }}
-                        style={{
-                          background: 'none',
-                          border: `1px solid ${T.border}`,
-                          borderRadius: T.radius,
-                          padding: '4px 10px',
-                          color: T.textMuted,
-                          fontSize: 11,
-                          fontFamily: T.fontMono,
-                          cursor: 'pointer',
-                          width: 'fit-content',
-                        }}
-                      >
-                        切换项目
-                      </button>
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <Select
-                        placeholder="选择系统"
-                        value={selectedSystemId || undefined}
-                        onChange={(v) => { setSelectedSystemId(String(v)); setSelectorActionAt(Date.now()); }}
-                        options={systems.map((s) => ({ label: s.systemName, value: String(s.id) }))}
-                        style={{ width: '100%' }}
-                        size="small"
-                        allowClear
-                        onClear={() => { setSelectedSystemId(''); setSelectorCollapsed(false); setSelectorActionAt(Date.now()); }}
-                      />
-                      <Select
-                        placeholder="选择版本"
-                        value={selectedProjectId || undefined}
-                        onChange={(v) => { setSelectedProjectId(String(v)); setSelectorActionAt(Date.now()); }}
-                        options={projects.map((p) => ({ label: `${p.version} · ${p.name}`, value: String(p.id) }))}
-                        style={{ width: '100%' }}
-                        size="small"
-                        disabled={!selectedSystemId}
-                        allowClear
-                        onClear={() => { setSelectedProjectId(''); setSelectorCollapsed(false); setSelectorActionAt(Date.now()); }}
-                      />
-                    </div>
-                  ),
-                },
-                {
-                  key: 'summary',
-                  label: <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>SAST 摘要</span>,
-                  children: (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-                      <SummaryTile label="总计" value={resolvedSastSummary?.total ?? systemInfo?.totalDefects ?? '—'} toneColor={T.text} />
-                      <SummaryTile label="当前" value={systemInfo?.currentDefectCount ?? '—'} toneColor={T.accent} />
-                      <SummaryTile label="高危" value={resolvedSastSummary?.high ?? '—'} toneColor={T.red} />
-                      <SummaryTile label="中危" value={resolvedSastSummary?.medium ?? '—'} toneColor={T.orange} />
-                    </div>
-                  ),
-                },
-                {
-                  key: 'knowledge',
-                  label: (
-                    <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>
-                      <DatabaseOutlined style={{ marginRight: 4 }} />
-                      系统知识库
-                    </span>
-                  ),
-                  children: (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      <Alert
-                        type="info"
-                        showIcon
-                        message="本地知识库"
-                        description="从项目制品分块建立本地索引（关键词 + 同源 embedding），不上传外部知识库。创建/重建即可检索。"
-                      />
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <div style={{ fontSize: 12, color: T.textSub, fontFamily: T.fontMono }}>RAG 状态</div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>{ragStatusBadge}</div>
-                      </div>
-
-                      {ragStatus?.exists && (
-                        <div style={{ display: 'grid', gap: 2 }}>
-                          <MetaRow t={T} label="文档数" value={ragStatus.documentCount} />
-                          <MetaRow t={T} label="更新" value={ragStatus.updatedAt?.slice(0, 10)} mono />
-                          <MetaRow t={T} label="覆盖率" value={ragStatus.sectionCoverage !== undefined ? `${Math.round(ragStatus.sectionCoverage * 100)}%` : undefined} />
-                          <MetaRow t={T} label="章节" value={ragStatus.convergedSections !== undefined ? `${ragStatus.convergedSections} / ${ragStatus.totalSections}` : undefined} />
-                        </div>
-                      )}
-
-                      {ragBuildState.running && (
-                        <div>
-                          <Progress
-                            percent={ragBuildState.percentage}
-                            size="small"
-                            strokeColor={T.accent}
-                            trailColor={T.bgSurface}
-                            showInfo={false}
-                            style={{ marginBottom: 6 }}
-                          />
-                          <div style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted }}>
-                            {ragBuildState.stage} · 轮次 {ragBuildState.round ?? '--'}
-                          </div>
-                          {ragBuildState.message && <div style={{ fontSize: 11, color: T.textSub, marginTop: 2 }}>{ragBuildState.message}</div>}
-                          {ragBuildState.waitingLlm && (
-                            <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, color: T.orange }}>
-                              <span style={{ width: 6, height: 6, borderRadius: '50%', background: T.orange, display: 'inline-block', flexShrink: 0 }} />
-                              <span style={{ fontSize: 11, fontFamily: T.fontMono, lineHeight: '16px' }}>模型思考中，持续等待返回...</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {ragBuildState.error && !ragBuildState.running && (
-                        <div style={{ fontSize: 11, color: T.red, background: T.redDim, border: `1px solid ${T.red}30`, borderRadius: T.radius, padding: '8px 10px', fontFamily: T.fontMono }}>
-                          {ragBuildState.error}
-                        </div>
-                      )}
-
-                      {ragBuildState.hasCheckpoint && !ragBuildState.running && (
-                        <div style={{ background: T.orangeDim, border: `1px solid ${T.orange}30`, borderRadius: T.radius, padding: '8px 10px' }}>
-                          <div style={{ fontSize: 11, color: T.orange, marginBottom: 6 }}>
-                            {(ragBuildState.checkpointRound ?? 0) > 0
-                              ? `中断断点：第 ${ragBuildState.checkpointRound} 轮（恢复将从该轮重试）`
-                              : '步骤中断（上传或初始化失败），点击恢复继续'}
-                          </div>
-                          {ragBuildState.checkpointErrorCode && (
-                            <div style={{ fontSize: 10, color: T.textMuted, marginBottom: 6, fontFamily: T.fontMono }}>
-                              错误码：{ragBuildState.checkpointErrorCode}
-                            </div>
-                          )}
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                            <Button size="small" onClick={resumeRagBuild} loading={ragLoading} style={{ fontSize: 11, height: 24 }}>
-                              恢复创建
-                            </Button>
-                            <Button
-                              size="small"
-                              onClick={() => {
-                                const token = localStorage.getItem('token') || '';
-                                fetch(`/api/ai-audit/rag/checkpoint?projectId=${resolvedProjectId}`, {
-                                  method: 'DELETE',
-                                  headers: { Authorization: `Bearer ${token}` },
-                                }).then(() => setRagBuildState((prev) => ({ ...prev, hasCheckpoint: false, checkpointRound: undefined, checkpointErrorCode: '' })));
-                              }}
-                              style={{ fontSize: 11, height: 24 }}
-                            >
-                              放弃
-                            </Button>
-                          </div>
-                        </div>
-                      )}
-
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {!ragStatus?.exists && (
-                          <Button size="small" onClick={handleRagCreate} disabled={!resolvedProjectId || ragLoading || kbPreviewLoading} loading={ragLoading || kbPreviewLoading} style={{ height: 26 }}>
-                            创建
-                          </Button>
-                        )}
-                        <Button size="small" onClick={handleRagRebuild} disabled={!resolvedProjectId || !ragStatus?.exists || ragLoading} loading={ragLoading} style={{ height: 26 }}>
-                          重建
-                        </Button>
-                        <Button size="small" danger onClick={handleRagDelete} disabled={!resolvedProjectId || !ragStatus?.exists || ragLoading} style={{ height: 26 }}>
-                          删除
-                        </Button>
-                      </div>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'model',
-                  label: <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>模型配置</span>,
-                  children: (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      {noModelData && <div style={{ fontSize: 11, color: T.textMuted, fontFamily: T.fontMono }}>未返回模型数据</div>}
-                      {[
-                        { label: 'RAG 生成', key: 'llmModelRag' },
-                        { label: '代码审计', key: 'llmModelAudit' },
-                      ].map((item) => (
-                        <div key={item.key}>
-                          <div style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted, marginBottom: 4 }}>{item.label}</div>
-                          <Select
-                            showSearch
-                            allowClear
-                            style={{ width: '100%' }}
-                            size="small"
-                            loading={modelsLoading}
-                            placeholder="使用默认"
-                            optionFilterProp="label"
-                            notFoundContent={modelsLoading ? '加载中...' : '无数据'}
-                            options={llmOptions}
-                            value={(modelConfig as Record<string, string>)[item.key] || undefined}
-                            onChange={(v) => {
-                              const option = llmOptions.find((candidate) => candidate.value === v);
-                              const providerKey = item.key === 'llmModelAudit'
-                                ? 'llmModelAuditProvider'
-                                : 'llmModelRagProvider';
-                              setModelConfig((prev) => ({
-                                ...prev,
-                                [item.key]: v ?? '',
-                                [providerKey]: v ? option?.provider ?? '' : '',
-                              }));
-                            }}
-                          />
-                        </div>
-                      ))}
-                      <Button size="small" loading={modelConfigSaving} onClick={saveModelConfig} style={{ alignSelf: 'flex-start', height: 24, fontSize: 11 }}>
-                        保存
-                      </Button>
-                    </div>
-                  ),
-                },
-                {
-                  key: 'display',
-                  label: (
-                    <span className="sidebar-section-title" style={{ margin: 0, padding: 0, border: 'none' }}>
-                      <EyeOutlined style={{ marginRight: 4 }} />
-                      显示选项
-                    </span>
-                  ),
-                  children: (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                      <div>
-                        <div style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted, marginBottom: 4 }}>会话场景</div>
-                        <Select
-                          size="small"
-                          value={chatSceneView}
-                          onChange={(v) => setChatSceneView(v as ChatScene)}
-                          style={{ width: '100%' }}
-                          options={[
-                            { value: 'audit_chat', label: '主聊天' },
-                            { value: 'stream_chat', label: '流式聊天' },
-                            { value: 'defect_audit', label: '漏洞审计' },
-                            { value: 'all', label: '全部场景' },
-                          ]}
-                        />
-                      </div>
-                      {[
-                        { label: 'RAG 提问全文', checked: showRagPrompts, onChange: setShowRagPrompts },
-                        { label: '仅看 Prompt/Response', checked: coreOnlyMode, onChange: setCoreOnlyMode },
-                      ].map((item) => (
-                        <div key={item.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <span style={{ fontSize: 11, color: T.textSub }}>{item.label}</span>
-                          <Switch size="small" checked={item.checked} onChange={item.onChange} />
-                        </div>
-                      ))}
-                    </div>
-                  ),
-                },
-              ]}
-            />
-          </div>
-
-          <div className="ai-audit-workbench-sidebar-footer">
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-              <div style={{ fontFamily: T.fontMono, fontSize: 10, color: T.textMuted }}>
-                {resolvedProjectId ? `proj/${resolvedProjectId}` : 'no project selected'}
-              </div>
-              <div style={{ fontFamily: T.fontMono, fontSize: 10, color: T.textMuted }}>
-                {resolvedSystemId ? `sys/${resolvedSystemId}` : 'no system'}
-              </div>
-            </div>
-          </div>
-        </aside>
-
         <main className="audit-main">
           <header className="audit-topbar">
             <div className="audit-topbar-title">
               <div className="audit-topbar-line">
+                {backTo && (
+                  <Button
+                    type="text"
+                    size="small"
+                    className="audit-back-btn"
+                    icon={<ArrowLeftOutlined />}
+                    onClick={() => navigate(backTo.path)}
+                  >
+                    {backTo.label}
+                  </Button>
+                )}
                 <AuditOutlined style={{ color: T.accent }} />
                 <span className="audit-topbar-title-text">AI 审计工作台</span>
                 <Pill className="audit-pill--accent">
@@ -1916,50 +1060,40 @@ const AIAudit: React.FC = () => {
               </div>
               <div className="audit-topbar-subtext">
                 {hasIncomingProjectId
-                  ? `从漏洞审计进入 · 用户 ${systemInfo?.username || systemInfo?.userId || '—'} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
+                  ? `${state?.from === 'defect-audit' ? '从漏洞审计进入' : '项目直达'} · 用户 ${resolvedUsername} · ${resolvedProjectId ? `项目 #${resolvedProjectId}` : '未选择项目'}`
                   : '选择项目后开始审计，或直接进入对话模式。'}
               </div>
             </div>
             <Space size={8} wrap>
-              {auditView === 'chat' ? (
-                <Button
-                  icon={<ThunderboltOutlined />}
-                  type="primary"
-                  disabled={!resolvedProjectId || aiAuditDisabled}
-                  onClick={() => setAuditView('execution')}
-                >
-                  全量审计
-                </Button>
-              ) : (
-                <Button icon={<ArrowLeftOutlined />} onClick={() => setAuditView('chat')}>
-                  返回对话
-                </Button>
-              )}
-              <Button icon={<ClearOutlined />} onClick={handleClear} disabled={isSending || auditView === 'execution'}>
+              <Button
+                icon={<ThunderboltOutlined />}
+                type="primary"
+                disabled={!resolvedProjectId || aiAuditDisabled}
+                onClick={() => setBatchModalOpen(true)}
+              >
+                批量审计
+              </Button>
+              <Button icon={<ClearOutlined />} onClick={handleClear} disabled={isSending}>
                 清空
               </Button>
             </Space>
           </header>
 
-          {/* 方案 B：execution 视图主体（job 化，任务持久化不中断） */}
-          {auditView === 'execution' && (
-            <div className="audit-content">
-              <BatchExecutionPanel
-                projectId={resolvedProjectId ? Number(resolvedProjectId) : null}
-                projectName={resolvedProjectName ?? undefined}
-                onBack={() => setAuditView('chat')}
-              />
-            </div>
-          )}
+          {/* 批量审计（job 化，任务持久化不中断）——自渲染确认弹窗，不离开对话页 */}
+          <BatchExecutionPanel
+            open={batchModalOpen}
+            projectId={resolvedProjectId ? Number(resolvedProjectId) : null}
+            projectName={resolvedProjectName ?? undefined}
+            onClose={() => setBatchModalOpen(false)}
+          />
 
-          <div className="audit-content" style={{ display: auditView === 'execution' ? 'none' : undefined }}>
+          <div className="audit-content">
             {aiAuditDisabled && resolvedProjectId && (
-              <Alert
+              <HoverExpandAlert
                 type="warning"
-                showIcon
                 style={{ marginBottom: 12 }}
                 message={`项目 #${resolvedProjectId} 未启用 AI 审计（LLM 增强判定）`}
-                description="对话问答与全量审计依赖 LLM 能力，当前不可用；开启后 SAST 候选将由 LLM 逐缺陷复核，结论回写漏洞台账。"
+                description="对话问答与批量审计依赖 LLM 能力，当前不可用；开启后 SAST 候选将由 LLM 逐缺陷复核，结论回写漏洞台账。"
                 action={
                   resolvedSystemId ? (
                     <Button
@@ -1977,24 +1111,24 @@ const AIAudit: React.FC = () => {
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
                   <div className="audit-intro-head">
-                    <div>
-                      <div className="audit-intro-title">准备就绪</div>
-                      <div className="audit-intro-subtitle">
-                        {resolvedProjectId
-                          ? '当前项目可直接审计：点击右上角「全量审计」进入执行视图批量研判，或先从下面的快捷问题开始。'
-                          : '第一步在左侧选择项目，然后点击右上角「全量审计」进入执行视图；也可以先从快捷问题进入对话。'}
-                      </div>
+                    <div className="audit-intro-title">
+                      准备就绪
+                      <span className="audit-intro-hint">悬停查看操作指引与快捷问题</span>
                     </div>
-                    {ragBuildState.running && (
-                      <Pill className="audit-pill--warn">知识库任务运行中</Pill>
-                    )}
                   </div>
-                  <div className="audit-action-row">
-                    {quickPrompts.map((prompt) => (
-                      <button key={prompt} type="button" className="audit-action-chip" onClick={() => applyQuickPrompt(prompt)}>
-                        {prompt}
-                      </button>
-                    ))}
+                  <div className="audit-intro-expand">
+                    <div className="audit-intro-subtitle">
+                      {resolvedProjectId
+                        ? '当前项目可直接审计：点击右上角「批量审计」进入执行视图批量研判，或先从下面的快捷问题开始。'
+                        : '第一步在左侧选择项目，然后点击右上角「批量审计」进入执行视图；也可以先从快捷问题进入对话。'}
+                    </div>
+                    <div className="audit-action-row">
+                      {quickPrompts.map((prompt) => (
+                        <button key={prompt} type="button" className="audit-action-chip" onClick={() => applyQuickPrompt(prompt)}>
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
@@ -2004,10 +1138,6 @@ const AIAudit: React.FC = () => {
 
                 {(streamingContent !== null || streamingThinking !== null) && renderBubble(
                   { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, timestamp: nowHHMM() },
-                  true
-                )}
-                {!coreOnlyMode && ragStreamingContent !== null && renderBubble(
-                  { id: 'rag-streaming', role: 'assistant', category: 'progress', content: ragStreamingContent, timestamp: nowHHMM() },
                   true
                 )}
                 {isSending && streamingContent === null && streamingThinking === null && (
@@ -2077,7 +1207,7 @@ const AIAudit: React.FC = () => {
             </div>
           </div>
 
-          <div className="audit-input-shell" style={{ display: auditView === 'execution' ? 'none' : undefined }}>
+          <div className="audit-input-shell">
             <div className="audit-input-panel">
               <Input.TextArea
                 ref={(el) => { inputRef.current = el?.resizableTextArea?.textArea ?? null; }}
@@ -2105,7 +1235,7 @@ const AIAudit: React.FC = () => {
                 <div className="audit-action-row" style={{ alignItems: 'center' }}>
                   <button
                     type="button"
-                    onClick={() => setAuditView('execution')}
+                    onClick={() => setBatchModalOpen(true)}
                     disabled={!resolvedProjectId}
                     className="audit-action-chip"
                     style={{
@@ -2115,7 +1245,7 @@ const AIAudit: React.FC = () => {
                     }}
                   >
                     <ThunderboltOutlined />{' '}
-                    全量审计
+                    批量审计
                   </button>
                   <BlackboardModal projectId={selectedProjectId || null} />
                   <DebriefModal projectId={selectedProjectId || null} />
@@ -2144,146 +1274,6 @@ const AIAudit: React.FC = () => {
           </div>
         </main>
 
-        <Modal
-          title="知识库文本与清洗配置"
-          open={kbConfigModalOpen}
-          onCancel={() => { if (!kbConfigSubmitting) setKbConfigModalOpen(false); }}
-          onOk={confirmCreateWithConfig}
-          okText="确认创建"
-          cancelText="取消"
-          confirmLoading={kbConfigSubmitting}
-          destroyOnClose={false}
-          width={860}
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontSize: 12, color: T.textMuted }}>选择并确认知识库处理参数，随后进入内容生成与本地索引构建流程。</div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              {[
-                { key: 'high_quality', title: '高质量', desc: '调用嵌入模型处理文档，实现更精准的检索和回答。' },
-                { key: 'economy', title: '经济', desc: '每个数据块使用关键词检索，成本更低但准确率受限。' },
-              ].map((item) => {
-                const active = kbIndexingMode === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    onClick={() => setKbIndexingMode(item.key as 'high_quality' | 'economy')}
-                    style={{
-                      textAlign: 'left',
-                      border: `2px solid ${active ? T.accent : T.border}`,
-                      background: active ? T.blueDim : T.bgSurface,
-                      borderRadius: 10,
-                      padding: '12px 14px',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                      <span style={{ fontSize: 16 }}>{item.key === 'high_quality' ? '🟠' : '🟣'}</span>
-                      <span style={{ fontSize: 16, fontWeight: 600, color: T.text }}>{item.title}</span>
-                    </div>
-                    <div style={{ fontSize: 12, color: T.textSub, lineHeight: 1.6 }}>{item.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ background: T.orangeDim, border: `1px solid ${T.orange}40`, borderRadius: 8, padding: '8px 10px', fontSize: 12, color: T.orange }}>
-              使用高质量模式进行嵌入后，无法切换回经济模式。
-            </div>
-
-            <div style={{ border: `1px solid ${T.accent}`, borderRadius: 10, overflow: 'hidden', background: T.bgSurface }}>
-              <div style={{ padding: '10px 12px', borderBottom: `1px solid ${T.borderSub}`, background: T.blueDim }}>
-                <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>分段设置</div>
-                <div style={{ fontSize: 12, color: T.textMuted, marginTop: 2 }}>通用文本分块模式，检索和召回的块是相同的</div>
-              </div>
-              <div style={{ padding: 12 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 160px 160px', gap: 10, marginBottom: 10 }}>
-                  <div>
-                    <div style={{ fontSize: 11, color: T.textMuted, marginBottom: 4 }}>分段标识符</div>
-                    <Input value={kbChunkSeparator} onChange={(e) => setKbChunkSeparator(e.target.value)} placeholder="\\n\\n" />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 11, color: T.textMuted, marginBottom: 4 }}>分段最大长度</div>
-                    <InputNumber min={100} max={8192} value={kbChunkSize} onChange={(v) => setKbChunkSize(Number(v || 1024))} style={{ width: '100%' }} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 11, color: T.textMuted, marginBottom: 4 }}>分段重叠长度</div>
-                    <InputNumber min={0} max={1024} value={kbChunkOverlap} onChange={(v) => setKbChunkOverlap(Number(v || 50))} style={{ width: '100%' }} />
-                  </div>
-                </div>
-                <div style={{ fontSize: 11, color: T.textMuted, marginBottom: 6 }}>文本预处理规则</div>
-                <div style={{ display: 'flex', gap: 16 }}>
-                  <Checkbox checked={kbCleanSpaces} onChange={(e) => setKbCleanSpaces(e.target.checked)}>替换掉连续空格、换行符和制表符</Checkbox>
-                  <Checkbox checked={kbRemoveUrls} onChange={(e) => setKbRemoveUrls(e.target.checked)}>删除所有 URL 和电子邮件地址</Checkbox>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ border: `1px solid ${T.border}`, borderRadius: 10, background: T.bgSurface }}>
-              <div style={{ padding: '10px 12px', borderBottom: `1px solid ${T.borderSub}` }}>
-                <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>Embedding 模型</div>
-                <div style={{ fontSize: 12, color: T.textMuted, marginTop: 2 }}>高质量索引模式下会使用该模型。</div>
-              </div>
-              <div style={{ padding: 12 }}>
-                <Select
-                  showSearch
-                  allowClear
-                  style={{ width: '100%' }}
-                  size="small"
-                  loading={modelsLoading}
-                  placeholder="选择 Embedding 模型"
-                  optionFilterProp="label"
-                  notFoundContent={modelsLoading ? '加载中...' : '无数据'}
-                  options={embedOptions}
-                  value={modelConfig.embeddingModel || undefined}
-                  onChange={(v) => {
-                    const opt = embedOptions.find((o) => o.value === v);
-                    setModelConfig((p) => ({ ...p, embeddingModel: v ?? '', embeddingProvider: opt?.provider ?? p.embeddingProvider }));
-                  }}
-                />
-                {modelsFetched && !modelsLoading && embedOptions.length === 0 && (
-                  <div style={{ marginTop: 6, fontSize: 11, color: T.textMuted, fontFamily: T.fontMono }}>
-                    未返回可用 Embedding 模型
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div style={{ border: `1px solid ${T.border}`, borderRadius: 10, background: T.bgSurface }}>
-              <div style={{ padding: '10px 12px', borderBottom: `1px solid ${T.borderSub}` }}>
-                <div style={{ fontSize: 14, fontWeight: 600, color: T.text }}>检索设置</div>
-                <div style={{ fontSize: 12, color: T.textMuted, marginTop: 2 }}>可在知识库设置中随时调整检索策略</div>
-              </div>
-              <div style={{ padding: 12, display: 'grid', gap: 10 }}>
-                {[
-                  { key: 'semantic_search', title: '向量检索', sub: '通过生成查询嵌入并查询与其最表示最相似的文本分段' },
-                  { key: 'full_text_search', title: '全文检索', sub: '索引文档中的所有词汇，从而允许用户查询任何词汇' },
-                  { key: 'hybrid_search', title: '混合检索', sub: '同时执行全文检索和向量检索，应用重排序步骤，从两类结果中选择最佳匹配（推荐）' },
-                ].map((m) => {
-                  const active = kbSearchMethod === m.key;
-                  return (
-                    <div
-                      key={m.key}
-                      onClick={() => setKbSearchMethod(m.key as 'semantic_search' | 'full_text_search' | 'hybrid_search')}
-                      style={{
-                        border: `2px solid ${active ? T.accent : T.border}`,
-                        background: active ? T.blueDim : T.bgHover,
-                        borderRadius: 10,
-                        padding: '10px 12px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <div style={{ fontSize: 13, fontWeight: 600, color: T.text, marginBottom: 4 }}>{m.title}</div>
-                      <div style={{ fontSize: 11, color: T.textMuted, lineHeight: 1.5 }}>{m.sub}</div>
-                      {active && renderRetrievalAdvanced()}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-          </div>
-        </Modal>
 
       </div>
     </div>

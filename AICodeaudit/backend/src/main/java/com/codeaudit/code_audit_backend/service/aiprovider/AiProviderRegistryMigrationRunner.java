@@ -1,18 +1,13 @@
 package com.codeaudit.code_audit_backend.service.aiprovider;
 
 import com.alibaba.fastjson2.JSONObject;
-import com.codeaudit.code_audit_backend.audit.ai.engine.LlmProtocol;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
 import com.codeaudit.code_audit_backend.entity.AiProviderEntry;
 import com.codeaudit.code_audit_backend.entity.AiPurposeBinding;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
-import com.codeaudit.code_audit_backend.entity.SkillEngineConfig;
-import com.codeaudit.code_audit_backend.model.SecurityAgentModelConfig;
 import com.codeaudit.code_audit_backend.repository.AiProviderEntryRepository;
 import com.codeaudit.code_audit_backend.repository.AiPurposeBindingRepository;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
-import com.codeaudit.code_audit_backend.repository.SecurityAgentModelConfigRepository;
-import com.codeaudit.code_audit_backend.repository.SkillEngineConfigRepository;
 import com.codeaudit.code_audit_backend.security.SecurityAgentSecretCipher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -28,9 +23,8 @@ import java.util.Date;
  * 注册表 V2 迁移（§3.4）：存量三处模型配置 → 注册表条目 + 用途绑定。幂等、带锁与版本标记、失败不阻断启动。
  * <ul>
  *   <li>① 共享中性键/Dify 键 → entry「共享模型配置（迁移）」+ AUDIT_LLM / RAG_LLM / RAG_EMBEDDING 绑定；</li>
- *   <li>② SecurityAgentModelConfig → entry（DASHSCOPE）+ SECURITY_AGENT 绑定；</li>
- *   <li>③ SkillEngineConfig DEDICATED 完整 → entry + SKILL_ENGINE 绑定，skillModelSource 切 SHARED（直连降级为逃生门）。</li>
  * </ul>
+ * ② SECURITY_AGENT、③ SKILL_ENGINE 两步已随用途退役移除：评审与技能引擎均复用 AUDIT_LLM 绑定。
  * 每步独立幂等（绑定已存在即跳过）。旧 LLM_PROVIDER_* 中性键仅置 disabled（保留值以支撑版本回滚，§5.4 红线①；
  * 密文彻底清理待稳定期单独执行——环境变量页已隐藏系统密文行）。
  */
@@ -46,12 +40,11 @@ public class AiProviderRegistryMigrationRunner implements ApplicationRunner {
     private final EnvVariableRepository envRepo;
     private final AiProviderEntryRepository entryRepository;
     private final AiPurposeBindingRepository bindingRepository;
-    private final SkillEngineConfigRepository skillEngineConfigRepository;
-    private final SecurityAgentModelConfigRepository securityAgentConfigRepository;
     private final SecurityAgentSecretCipher secretCipher;
 
     @Override
     public void run(ApplicationArguments args) {
+        purgeRetiredPurposes();
         try {
             if (!acquireLock()) {
                 log.info("模型注册表 V2 迁移：其它实例持有锁或已完成，跳过");
@@ -97,41 +90,6 @@ public class AiProviderRegistryMigrationRunner implements ApplicationRunner {
                 if (sharedEntry != null && StringUtils.hasText(embedModel)) {
                     upsertBinding(AiPurpose.RAG_EMBEDDING, sharedEntry.getId(), embedModel.trim());
                 }
-            }
-        }
-
-        // ② Security Agent 模型 → DASHSCOPE 条目 + SECURITY_AGENT 绑定（ADR-4）
-        SecurityAgentModelConfig agentConfig = securityAgentConfigRepository.findTopByOrderByIdAsc().orElse(null);
-        if (agentConfig != null && (StringUtils.hasText(agentConfig.getApiKeyEncrypted())
-                || StringUtils.hasText(agentConfig.getEndpoint()))) {
-            String agentEndpoint = StringUtils.hasText(agentConfig.getEndpoint())
-                    ? agentConfig.getEndpoint().trim()
-                    : "https://dashscope.aliyuncs.com";
-            AiProviderEntry agentEntry = findOrCreateEntry("Security Agent（迁移）",
-                    LlmProtocol.DASHSCOPE.name(), "dashscope", agentEndpoint,
-                    agentConfig.getApiKeyEncrypted());
-            if (agentEntry != null && StringUtils.hasText(agentConfig.getModelName())) {
-                upsertBinding(AiPurpose.SECURITY_AGENT, agentEntry.getId(),
-                        agentConfig.getModelName().trim());
-            }
-        }
-
-        // ③ 技能引擎 DEDICATED 完整 → 条目 + SKILL_ENGINE 绑定，来源切 SHARED（行为等价：同端点同模型）
-        SkillEngineConfig skillConfig = skillEngineConfigRepository
-                .findById(SkillEngineConfig.SINGLETON_ID).orElse(null);
-        if (skillConfig != null
-                && isDedicated(skillConfig)
-                && StringUtils.hasText(skillConfig.getSkillEndpoint())
-                && StringUtils.hasText(skillConfig.getSkillModel())) {
-            LlmProtocol protocol = LlmProtocol.parse(skillConfig.getSkillProtocol(),
-                    LlmProtocol.OPENAI_COMPATIBLE);
-            AiProviderEntry skillEntry = findOrCreateEntry("技能引擎直连（迁移）", protocol.name(), "",
-                    skillConfig.getSkillEndpoint().trim(), skillConfig.getSkillApiKeyEncrypted());
-            if (skillEntry != null) {
-                upsertBinding(AiPurpose.SKILL_ENGINE, skillEntry.getId(),
-                        skillConfig.getSkillModel().trim());
-                skillConfig.setSkillModelSource("SHARED");
-                skillEngineConfigRepository.save(skillConfig);
             }
         }
 
@@ -271,9 +229,22 @@ public class AiProviderRegistryMigrationRunner implements ApplicationRunner {
         return "";
     }
 
-    /** DEDICATED 判定（与 SkillEngineConfigService 语义一致，避免循环依赖）。 */
-    static boolean isDedicated(SkillEngineConfig config) {
-        return config != null && "DEDICATED".equalsIgnoreCase(
-                config.getSkillModelSource() == null ? "" : config.getSkillModelSource());
+    /** 清理已退役用途（如 SECURITY_AGENT / SKILL_ENGINE）的残留绑定行：幂等，失败不阻断。 */
+    private void purgeRetiredPurposes() {
+        try {
+            java.util.Set<String> valid = new java.util.HashSet<>();
+            for (AiPurpose purpose : AiPurpose.all()) {
+                valid.add(purpose.name());
+            }
+            for (AiPurposeBinding binding : bindingRepository.findAll()) {
+                if (!valid.contains(binding.getPurpose())) {
+                    bindingRepository.delete(binding);
+                    log.info("清理退役用途的残留绑定: purpose={} entryId={}",
+                            binding.getPurpose(), binding.getEntryId());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("退役用途绑定清理失败（不影响启动）: {}", e.getMessage());
+        }
     }
 }

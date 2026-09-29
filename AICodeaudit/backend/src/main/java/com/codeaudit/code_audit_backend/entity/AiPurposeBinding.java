@@ -23,7 +23,7 @@ import java.util.Date;
 })
 public class AiPurposeBinding {
 
-    /** AiPurpose 名称（AUDIT_LLM / RAG_LLM / RAG_EMBEDDING / SECURITY_AGENT / SKILL_ENGINE） */
+    /** AiPurpose 名称（AUDIT_LLM / RAG_LLM / RAG_EMBEDDING） */
     @Id
     @Column(name = "purpose", length = 32)
     private String purpose;

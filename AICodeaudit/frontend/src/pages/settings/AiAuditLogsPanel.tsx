@@ -75,6 +75,7 @@ const EVENT_OPTIONS = [
   { label: 'PI_AGENT_SCAN（技能引擎扫描）', value: 'PI_AGENT_SCAN' },
   { label: 'SETTINGS_PANEL_VIEW（设置面板访问）', value: 'SETTINGS_PANEL_VIEW' },
   { label: 'SETTINGS_ACTION（设置操作）', value: 'SETTINGS_ACTION' },
+  { label: 'SECURITY_AGENT_REVIEW（漏洞模型复核）', value: 'SECURITY_AGENT_REVIEW' },
 ];
 
 const STATUS_OPTIONS = [

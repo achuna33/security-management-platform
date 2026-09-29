@@ -21,9 +21,11 @@ import {
   DownloadOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { get, post } from '../utils/api';
 import { sha256HexFromFile } from '../utils/fileContentHash';
+import RagKnowledgeBaseSection from '../components/RagKnowledgeBaseSection';
 import {
   ENGINE_AI_MEM,
   ENGINE_INTERNAL,
@@ -77,6 +79,12 @@ interface ProjectConfigResponse {
   aiAuditConfidenceThreshold?: number;
   /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（缺省视为开启） */
   aiAuditEnabled?: boolean;
+  /** 项目级代码审计模型覆盖；空 = 跟随系统绑定（设置→模型与密钥） */
+  aiAuditModel?: string | null;
+  /** 项目级 RAG 生成模型覆盖；空 = 跟随系统绑定 */
+  aiRagModel?: string | null;
+  /** 项目级嵌入模型覆盖；空 = 跟随系统绑定；变更后需重建知识库索引 */
+  aiEmbeddingModel?: string | null;
   securityAgentEnabled?: boolean;
   securityAgentAutoRun?: boolean;
   securityAgentModules?: string;
@@ -100,6 +108,24 @@ interface CredentialOption {
   id: number;
   purpose: string;
   kind: string;
+}
+
+/** 模型候选（/api/ai-audit/model-config/model-options）：仅模型名与条目名，不含密钥 */
+interface ModelOptionRow {
+  model: string;
+  entryName: string;
+  label: string;
+}
+
+interface ModelOptionSlot {
+  defaultModel: string;
+  options: ModelOptionRow[];
+}
+
+interface ModelOptionsResponse {
+  audit: ModelOptionSlot;
+  rag: ModelOptionSlot;
+  embedding: ModelOptionSlot;
 }
 
 const buildFallbackProject = (id: number, name: string, version: string, language = ''): Project => ({
@@ -151,6 +177,9 @@ const ProjectConfig: React.FC = () => {
     scanComponentVulnerabilities: false,
     aiAuditConfidenceThreshold: 0.5,
     aiAuditEnabled: true,
+    aiAuditModel: '',
+    aiRagModel: '',
+    aiEmbeddingModel: '',
     securityAgentEnabled: false,
     securityAgentAutoRun: true,
     securityAgentModules: ['CONFIG'] as string[],
@@ -160,6 +189,8 @@ const ProjectConfig: React.FC = () => {
     unzipFileBlacklist: '',
   });
   const [credentials, setCredentials] = useState<CredentialOption[]>([]);
+  // 项目级 AI 模型覆盖候选（TODO-090）：系统已保存模型 + 各槽位当前系统默认
+  const [modelOptions, setModelOptions] = useState<ModelOptionsResponse | null>(null);
   const [systemRepositoryUrl, setSystemRepositoryUrl] = useState<string>('');
   const [branchOptions, setBranchOptions] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState<boolean>(false);
@@ -299,6 +330,9 @@ const ProjectConfig: React.FC = () => {
           scanComponentVulnerabilities: false,
           aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditModel: '',
+          aiRagModel: '',
+          aiEmbeddingModel: '',
           securityAgentEnabled: false,
           securityAgentAutoRun: true,
           securityAgentModules: ['CONFIG'],
@@ -342,6 +376,9 @@ const ProjectConfig: React.FC = () => {
                 ? configData.aiAuditConfidenceThreshold
                 : 0.5,
               aiAuditEnabled: configData.aiAuditEnabled !== false,
+              aiAuditModel: configData.aiAuditModel || '',
+              aiRagModel: configData.aiRagModel || '',
+              aiEmbeddingModel: configData.aiEmbeddingModel || '',
               securityAgentEnabled: Boolean(configData.securityAgentEnabled),
               securityAgentAutoRun: configData.securityAgentAutoRun !== false,
               securityAgentModules: (configData.securityAgentModules || 'CONFIG')
@@ -406,6 +443,9 @@ const ProjectConfig: React.FC = () => {
               scanComponentVulnerabilities: false,
               aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditModel: '',
+          aiRagModel: '',
+          aiEmbeddingModel: '',
               securityAgentEnabled: false,
               securityAgentAutoRun: true,
               securityAgentModules: ['CONFIG'],
@@ -440,6 +480,9 @@ const ProjectConfig: React.FC = () => {
             scanComponentVulnerabilities: false,
             aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
+          aiAuditModel: '',
+          aiRagModel: '',
+          aiEmbeddingModel: '',
             securityAgentEnabled: false,
             securityAgentAutoRun: true,
             securityAgentModules: ['CONFIG'],
@@ -482,6 +525,9 @@ const ProjectConfig: React.FC = () => {
         scanComponentVulnerabilities: false,
         aiAuditConfidenceThreshold: 0.5,
         aiAuditEnabled: true,
+        aiAuditModel: '',
+        aiRagModel: '',
+        aiEmbeddingModel: '',
         securityAgentEnabled: false,
         securityAgentAutoRun: true,
         securityAgentModules: ['CONFIG'],
@@ -550,6 +596,12 @@ const ProjectConfig: React.FC = () => {
       }
     };
     fetchCredentials();
+  }, []);
+
+  useEffect(() => {
+    get<ModelOptionsResponse>('/api/ai-audit/model-config/model-options')
+      .then((data) => setModelOptions(data))
+      .catch((err) => console.error('获取模型候选列表失败:', err));
   }, []);
 
   useEffect(() => {
@@ -712,6 +764,9 @@ const ProjectConfig: React.FC = () => {
         scanComponentVulnerabilities: formData.scanComponentVulnerabilities,
         aiAuditConfidenceThreshold: formData.aiAuditConfidenceThreshold,
         aiAuditEnabled: formData.aiAuditEnabled,
+        aiAuditModel: formData.aiAuditModel || '',
+        aiRagModel: formData.aiRagModel || '',
+        aiEmbeddingModel: formData.aiEmbeddingModel || '',
         securityAgentEnabled: formData.securityAgentEnabled,
         securityAgentAutoRun: formData.securityAgentAutoRun,
         securityAgentModules: formData.securityAgentModules.join(','),
@@ -879,9 +934,8 @@ const ProjectConfig: React.FC = () => {
                     </Text>
                   </div>
                   {legacyAiMem && (
-                    <Alert
+                    <HoverExpandAlert
                       type="warning"
-                      showIcon
                       message="存量配置为 AI 技能引擎（巡检模式）"
                       description={`保存后将切换为「${analysisEngineLabel(derivedEngine)}」，原巡检发现会转入疑似已修复；巡检记录仍可在 AI 记录页回溯。`}
                     />
@@ -940,9 +994,41 @@ const ProjectConfig: React.FC = () => {
                     : '关闭后 SAST 扫描结论直接进入漏洞台账，不调用 LLM 判定；单条与批量审计入口将一并拒绝。'}
                 </Text>
                 {formData.aiAuditEnabled && (
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    入场券由引擎按内置策略决定（污点贯通确认、Web 入口基准可信度等）；手动勾选的漏洞不受限制，可随时进入审计。
-                  </Text>
+                  <>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      入场券由引擎按内置策略决定（污点贯通确认、Web 入口基准可信度等）；手动勾选的漏洞不受限制，可随时进入审计。
+                    </Text>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginTop: 4 }}>
+                      {([
+                        { key: 'aiAuditModel', label: '代码审计模型', slot: modelOptions?.audit },
+                        { key: 'aiRagModel', label: 'RAG 生成模型', slot: modelOptions?.rag },
+                        { key: 'aiEmbeddingModel', label: '嵌入模型', slot: modelOptions?.embedding },
+                      ] as const).map((item) => (
+                        <div key={item.key} style={{ minWidth: 0 }}>
+                          <Text style={{ fontSize: 12, color: tokens.color.text.secondary, display: 'block', marginBottom: 4 }}>
+                            {item.label}
+                            {item.slot?.defaultModel
+                              ? `（系统默认：${item.slot.defaultModel}）`
+                              : '（系统默认：未配置）'}
+                          </Text>
+                          <Select
+                            allowClear
+                            showSearch
+                            optionFilterProp="label"
+                            style={{ width: '100%', borderRadius: tokens.radius.sm }}
+                            placeholder="跟随系统默认"
+                            value={formData[item.key] || undefined}
+                            onChange={(value) => setFormData((prev) => ({ ...prev, [item.key]: value ?? '' }))}
+                            options={(item.slot?.options ?? []).map((opt) => ({ value: opt.model, label: opt.label }))}
+                            notFoundContent={modelOptions ? '暂无已保存模型' : '加载中...'}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      覆盖仅对本项目生效，凭据沿用系统绑定的模型条目；清空即回到跟随系统默认。嵌入模型变更后需重建知识库索引。
+                    </Text>
+                  </>
                 )}
               </div>
             </div>
@@ -1033,6 +1119,20 @@ const ProjectConfig: React.FC = () => {
                 placeholder={'对外网关|REST API 对外入口\n管理后台|内部管理界面\n消息队列|Kafka 消费者入口'}
               />
             </Form.Item>
+          </div>
+
+          {/* TODO-090 配置收敛：系统知识库（RAG）生命周期与构建参数在此配置；
+              AI 审计工作台只消费知识库，不再承载配置入口 */}
+          <div style={sectionCardStyle}>
+            <SectionTitle>系统知识库</SectionTitle>
+            <Divider style={{ margin: '0 0 12px' }} />
+            {isNewProject ? (
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                保存项目后即可在此创建知识库（分段规则、索引方式、Embedding 模型、检索策略）。
+              </Text>
+            ) : (
+              <RagKnowledgeBaseSection projectId={String(projectId)} projectName={project?.name} />
+            )}
           </div>
 
           <div style={sectionCardStyle}>

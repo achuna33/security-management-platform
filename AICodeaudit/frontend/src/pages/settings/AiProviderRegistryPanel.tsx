@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Alert,
+  AutoComplete,
   Button,
   Card,
+  Divider,
   Form,
   Input,
   Modal,
@@ -17,7 +18,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  ApiOutlined,
+  CloudDownloadOutlined,
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
@@ -29,7 +30,7 @@ import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUs
 
 const { Paragraph, Text } = Typography;
 
-/** 后端 LlmProtocol；SECURITY_AGENT 用途仅允许 DASHSCOPE（ADR-4） */
+/** 后端 LlmProtocol */
 const PROTOCOL_OPTIONS = [
   { value: 'OPENAI_COMPATIBLE', label: 'OpenAI 兼容（DeepSeek/GLM/vLLM 等）' },
   { value: 'DASHSCOPE', label: 'DashScope 原生（通义千问）' },
@@ -43,17 +44,6 @@ const PURPOSE_LABELS: Record<string, string> = {
   AUDIT_LLM: '代码审计模型',
   RAG_LLM: 'RAG 生成模型',
   RAG_EMBEDDING: 'RAG 嵌入模型',
-  SECURITY_AGENT: 'Security Agent 评审模型',
-  SKILL_ENGINE: '技能检测引擎模型',
-};
-
-/** 各用途允许的条目协议（与后端 AiPurpose 一致） */
-const PURPOSE_PROTOCOLS: Record<string, string[]> = {
-  AUDIT_LLM: ['OPENAI_COMPATIBLE', 'DASHSCOPE', 'ANTHROPIC'],
-  RAG_LLM: ['OPENAI_COMPATIBLE', 'DASHSCOPE', 'ANTHROPIC'],
-  RAG_EMBEDDING: ['OPENAI_COMPATIBLE', 'DASHSCOPE', 'ANTHROPIC'],
-  SECURITY_AGENT: ['DASHSCOPE'],
-  SKILL_ENGINE: ['OPENAI_COMPATIBLE', 'DASHSCOPE', 'ANTHROPIC'],
 };
 
 interface ProviderEntry {
@@ -72,18 +62,6 @@ interface ProviderEntry {
   boundPurposes?: string[];
 }
 
-interface PurposeBinding {
-  purpose: string;
-  purposeLabel: string;
-  entryId?: number | null;
-  entryName?: string | null;
-  entryProtocol?: string | null;
-  entryEnabled?: boolean;
-  modelName: string;
-  enabled: boolean;
-  protocolSupported?: boolean;
-}
-
 /** 本地时区时间（修复走查发现的 UTC+毫秒问题） */
 const formatLocalTime = (value?: string | null) => {
   if (!value) return '-';
@@ -99,29 +77,42 @@ interface EntryFormValues {
   endpoint: string;
   apiKey?: string;
   clearApiKey?: boolean;
+  /** 仅用于弹窗内「连接测试」，不随保存提交 */
+  testModel?: string;
+}
+
+interface PurposeBindingLite {
+  purpose: string;
+  entryId?: number;
+  modelName?: string;
+  enabled?: boolean;
+}
+
+interface DraftTestResult {
+  success: boolean;
+  message: string;
+  latencyMs?: number;
 }
 
 const AiProviderRegistryPanel: React.FC = () => {
-  const navigate = useNavigate();
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
-  const [bindings, setBindings] = useState<PurposeBinding[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderEntry | null>(null);
   const [testing, setTesting] = useState<number | null>(null);
+  const [draftTesting, setDraftTesting] = useState(false);
+  const [draftTestResult, setDraftTestResult] = useState<DraftTestResult | null>(null);
+  const [draftModels, setDraftModels] = useState<{ value: string }[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
   const [form] = Form.useForm<EntryFormValues>();
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [entryList, bindingList] = await Promise.all([
-        get<ProviderEntry[]>('/api/system/ai-providers'),
-        get<PurposeBinding[]>('/api/system/ai-providers/purpose-bindings'),
-      ]);
+      const entryList = await get<ProviderEntry[]>('/api/system/ai-providers');
       setEntries(entryList || []);
-      setBindings(bindingList || []);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : '加载模型注册表失败');
     } finally {
@@ -137,6 +128,8 @@ const AiProviderRegistryPanel: React.FC = () => {
     setEditing(null);
     form.resetFields();
     form.setFieldsValue({ protocol: 'OPENAI_COMPATIBLE', endpoint: '' });
+    setDraftTestResult(null);
+    setDraftModels([]);
     setModalOpen(true);
   }, [form]);
 
@@ -151,8 +144,22 @@ const AiProviderRegistryPanel: React.FC = () => {
         endpoint: entry.endpoint,
         apiKey: '',
         clearApiKey: false,
+        testModel: '',
       });
+      setDraftTestResult(null);
+      setDraftModels([]);
       setModalOpen(true);
+      // 预填该条目已绑定的模型名，免得用户手输
+      get<PurposeBindingLite[]>('/api/system/ai-providers/purpose-bindings')
+        .then((bindings) => {
+          const hit = (bindings || []).find(
+            (b) => b.entryId === entry.id && b.enabled && b.modelName,
+          );
+          if (hit && !form.getFieldValue('testModel')) {
+            form.setFieldsValue({ testModel: hit.modelName });
+          }
+        })
+        .catch(() => {});
     },
     [form],
   );
@@ -222,6 +229,80 @@ const AiProviderRegistryPanel: React.FC = () => {
     [load],
   );
 
+  /** 弹窗内草稿试连：不保存条目，直接用表单当前值发起一次最小对话探测。 */
+  const runDraftTest = useCallback(async () => {
+    try {
+      await form.validateFields(['protocol', 'endpoint']);
+    } catch {
+      return;
+    }
+    const testModel = (form.getFieldValue('testModel') as string | undefined)?.trim();
+    if (!testModel) {
+      form.setFields([{ name: 'testModel', errors: ['测试前请填写模型名'] }]);
+      return;
+    }
+    const values = form.getFieldsValue();
+    setDraftTesting(true);
+    setDraftTestResult(null);
+    try {
+      const result = await post<{ success: boolean; message?: string; latencyMs?: number }>(
+        '/api/system/ai-providers/test-draft',
+        {
+          // 勾选「清除 Key」时不回退已存密钥，测试口径与保存后一致
+          entryId: values.clearApiKey ? undefined : editing?.id,
+          protocol: values.protocol,
+          endpoint: values.endpoint.trim(),
+          apiKey: values.apiKey?.trim() || undefined,
+          model: testModel,
+        },
+      );
+      setDraftTestResult({
+        success: Boolean(result?.success),
+        message: result?.message || (result?.success ? '连接成功' : '连接失败'),
+        latencyMs: result?.latencyMs,
+      });
+    } catch (error) {
+      setDraftTestResult({
+        success: false,
+        message: error instanceof Error ? error.message : '测试失败',
+      });
+    } finally {
+      setDraftTesting(false);
+    }
+  }, [editing, form]);
+
+  /** 弹窗内拉取供应商模型列表：用表单当前值调 GET /models，填充「测试用模型名」下拉。 */
+  const fetchDraftModels = useCallback(async () => {
+    try {
+      await form.validateFields(['protocol', 'endpoint']);
+    } catch {
+      return;
+    }
+    const values = form.getFieldsValue();
+    setFetchingModels(true);
+    try {
+      const result = await post<{ success: boolean; message?: string; models?: string[] }>(
+        '/api/system/ai-providers/draft-models',
+        {
+          entryId: values.clearApiKey ? undefined : editing?.id,
+          protocol: values.protocol,
+          endpoint: values.endpoint.trim(),
+          apiKey: values.apiKey?.trim() || undefined,
+        },
+      );
+      if (result?.success && result.models?.length) {
+        setDraftModels(result.models.map((m) => ({ value: m })));
+        toastSettingsSuccess('ai-providers', 'test', `已获取 ${result.models.length} 个模型，点击输入框选择`);
+      } else {
+        toastSettingsError('ai-providers', 'test', result?.message || '未获取到模型列表');
+      }
+    } catch (error) {
+      toastSettingsError('ai-providers', 'test', error instanceof Error ? error.message : '获取模型列表失败');
+    } finally {
+      setFetchingModels(false);
+    }
+  }, [editing, form]);
+
   const toggleEnabled = useCallback(
     async (entry: ProviderEntry, enabled: boolean) => {
       try {
@@ -230,36 +311,6 @@ const AiProviderRegistryPanel: React.FC = () => {
         await load();
       } catch (error) {
         toastSettingsError('ai-providers', 'toggle', error instanceof Error ? error.message : '操作失败');
-      }
-    },
-    [load],
-  );
-
-  const saveBinding = useCallback(
-    async (purpose: string, entryId: number, modelName: string) => {
-      try {
-        await put<PurposeBinding>(`/api/system/ai-providers/purpose-bindings/${purpose}`, {
-          entryId,
-          modelName,
-          enabled: true,
-        });
-        toastSettingsSuccess('ai-providers', 'save', '用途绑定已保存');
-        await load();
-      } catch (error) {
-        toastSettingsError('ai-providers', 'save', error instanceof Error ? error.message : '绑定失败');
-      }
-    },
-    [load],
-  );
-
-  const clearBinding = useCallback(
-    async (purpose: string) => {
-      try {
-        await del(`/api/system/ai-providers/purpose-bindings/${purpose}`);
-        toastSettingsSuccess('ai-providers', 'clear-binding', '已解除绑定');
-        await load();
-      } catch (error) {
-        toastSettingsError('ai-providers', 'clear-binding', error instanceof Error ? error.message : '解除失败');
       }
     },
     [load],
@@ -405,7 +456,7 @@ const AiProviderRegistryPanel: React.FC = () => {
       >
         <Paragraph type="secondary" style={{ marginBottom: 12 }}>
           每个条目是一份供应商凭据（协议 + Endpoint + API Key，密钥加密存储、仅显示脱敏摘要）。
-          在下方「用途分配」中把各用途绑定到条目并选择模型——密钥只录一次，处处指派。
+          「被用途引用」列显示当前哪些用途在使用该条目，绑定关系可在「AI 配置总览」查看。
         </Paragraph>
         {loadError ? (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} message={loadError} />
@@ -421,35 +472,6 @@ const AiProviderRegistryPanel: React.FC = () => {
         />
       </Card>
 
-      <Card style={{ borderRadius: 8 }} title={<Text strong>用途分配</Text>}>
-        <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-          每个消费场景绑定一个条目并指定该用途使用的模型名。Security Agent 当前仅支持 DashScope 协议条目。
-        </Paragraph>
-        <Space direction="vertical" size={12} style={{ width: '100%' }}>
-          {bindings.map((binding) => (
-            <PurposeBindingRow
-              key={`${binding.purpose}:${binding.entryId ?? 0}:${binding.modelName || ''}`}
-              binding={binding}
-              entries={entries}
-              onSave={(entryId, modelName) => void saveBinding(binding.purpose, entryId, modelName)}
-              onClear={() => void clearBinding(binding.purpose)}
-            />
-          ))}
-        </Space>
-        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0, fontSize: 12 }}>
-          各用途的历史配置入口仍可用：
-          <Button type="link" size="small" onClick={() => navigate('/settings?tab=ai-model')}>
-            AI 模型配置
-          </Button>
-          <Button type="link" size="small" onClick={() => navigate('/settings?tab=security-agent-model')}>
-            Security Agent
-          </Button>
-          <Button type="link" size="small" onClick={() => navigate('/settings?tab=skill-engine')}>
-            技能检测引擎
-          </Button>
-        </Paragraph>
-      </Card>
-
       <Modal
         title={editing ? `编辑条目：${editing.entryName}` : '新建模型供应商条目'}
         open={modalOpen}
@@ -459,7 +481,18 @@ const AiProviderRegistryPanel: React.FC = () => {
         cancelText="取消"
         destroyOnClose
       >
-        <Form form={form} layout="vertical">
+        <Form
+          form={form}
+          layout="vertical"
+          onValuesChange={(changed) => {
+            if (['protocol', 'endpoint', 'apiKey', 'testModel'].some((k) => k in changed)) {
+              setDraftTestResult(null);
+            }
+            if (['protocol', 'endpoint', 'apiKey'].some((k) => k in changed)) {
+              setDraftModels([]);
+            }
+          }}
+        >
           <Form.Item
             name="entryName"
             label="条目名称"
@@ -497,90 +530,59 @@ const AiProviderRegistryPanel: React.FC = () => {
               <Switch checkedChildren="清除 Key" unCheckedChildren="保留 Key" />
             </Form.Item>
           ) : null}
+          <Divider plain orientationMargin={0} style={{ margin: '4px 0 16px' }}>
+            连接测试
+          </Divider>
+          <Form.Item
+            label="测试用模型名"
+            extra={
+              editing
+                ? '「获取列表」从供应商拉取可选模型；Key 留空时使用已保存密钥，勾选「清除 Key」则不带密钥'
+                : '「获取列表」从供应商拉取可选模型；也可直接输入模型名'
+            }
+            style={{ marginBottom: draftTestResult ? 12 : 0 }}
+          >
+            <Space.Compact style={{ width: '100%' }}>
+              <Form.Item name="testModel" noStyle>
+                <AutoComplete
+                  options={draftModels}
+                  placeholder="如 deepseek-chat / qwen-plus"
+                  style={{ flex: 1, minWidth: 120 }}
+                  onChange={() => setDraftTestResult(null)}
+                  onPressEnter={() => void runDraftTest()}
+                />
+              </Form.Item>
+              <Button
+                icon={<CloudDownloadOutlined />}
+                loading={fetchingModels}
+                onClick={() => void fetchDraftModels()}
+              >
+                获取列表
+              </Button>
+              <Button
+                icon={<ExperimentOutlined />}
+                loading={draftTesting}
+                onClick={() => void runDraftTest()}
+              >
+                测试连接
+              </Button>
+            </Space.Compact>
+          </Form.Item>
+          {draftTestResult ? (
+            <Alert
+              type={draftTestResult.success ? 'success' : 'error'}
+              showIcon
+              message={
+                draftTestResult.success
+                  ? `连接成功（${draftTestResult.latencyMs ?? '-'}ms）`
+                  : `连接失败：${draftTestResult.message}`
+              }
+            />
+          ) : null}
         </Form>
       </Modal>
     </Space>
   );
 };
-
-/** 单个用途的绑定行：条目选择（按协议过滤）+ 模型名 + 保存/解除 */
-const PurposeBindingRow: React.FC<{
-  binding: PurposeBinding;
-  entries: ProviderEntry[];
-  onSave: (entryId: number, modelName: string) => void;
-  onClear: () => void;
-}> = ({ binding, entries, onSave, onClear }) => {
-  const allowed = PURPOSE_PROTOCOLS[binding.purpose] || [];
-  const options = entries
-    .filter((entry) => allowed.includes(entry.protocol))
-    .map((entry) => ({
-      value: entry.id,
-      label: `${entry.entryName}（${protocolLabel(entry.protocol)}${entry.enabled ? '' : '，已停用'}）`,
-    }));
-  const [entryId, setEntryId] = useState<number | undefined>(
-    binding.entryId ?? undefined,
-  );
-  const [modelName, setModelName] = useState(binding.modelName || '');
-
-  const bound = bindingsActive(binding);
-  return (
-    <div
-      style={{
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: 8,
-        alignItems: 'center',
-        padding: '8px 12px',
-        border: '1px solid #f0f0f0',
-        borderRadius: 8,
-      }}
-    >
-      <Text strong style={{ minWidth: 150 }}>
-        {binding.purposeLabel}
-      </Text>
-      {bound ? (
-        <Tag color="green">
-          {binding.entryName} · {protocolLabel(binding.entryProtocol)}
-          {binding.entryEnabled === false ? '（条目停用）' : ''}
-        </Tag>
-      ) : (
-        <Tag color="warning">未绑定</Tag>
-      )}
-      <Select
-        style={{ minWidth: 240 }}
-        placeholder="选择供应商条目"
-        value={entryId}
-        options={options}
-        onChange={(value) => setEntryId(value)}
-        notFoundContent={allowed.length === 1 ? '暂无 DashScope 协议条目，请先在上方新建' : '暂无可用条目'}
-      />
-      <Input
-        style={{ minWidth: 200 }}
-        placeholder="该用途使用的模型名，如 qwen-plus"
-        value={modelName}
-        onChange={(e) => setModelName(e.target.value)}
-      />
-      <Space size={4}>
-        <Button
-          type="primary"
-          size="small"
-          icon={<ApiOutlined />}
-          disabled={!entryId || !modelName.trim()}
-          onClick={() => entryId && onSave(entryId, modelName.trim())}
-        >
-          保存
-        </Button>
-        {bound ? (
-          <Button size="small" onClick={onClear}>
-            解除
-          </Button>
-        ) : null}
-      </Space>
-    </div>
-  );
-};
-
-const bindingsActive = (binding: PurposeBinding) =>
-  Boolean(binding.entryId && binding.modelName);
 
 export default AiProviderRegistryPanel;

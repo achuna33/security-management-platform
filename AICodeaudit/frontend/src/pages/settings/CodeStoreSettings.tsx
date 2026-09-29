@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Button,
   Card,
   Form,
@@ -10,7 +9,8 @@ import {
   Typography,
   message,
 } from 'antd';
-import { CloudServerOutlined, DatabaseOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import { DatabaseOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { get, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
@@ -179,10 +179,8 @@ const CodeStoreSettingsPanel: React.FC = () => {
                 </Form.Item>
               </>
             ) : (
-              <Alert
+              <HoverExpandAlert
                 type="info"
-                showIcon
-                icon={<CloudServerOutlined />}
                 message="本地文件后端"
                 description={`正文存放于服务器上传目录的 code-store/ 下;切换到 object 后此处历史数据不会自动迁移,重新导入即可重建。`}
               />

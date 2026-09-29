@@ -31,6 +31,7 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { del, get, post, postForm, put } from '../../utils/api';
 import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
@@ -585,16 +586,14 @@ const AuditSkillSettings: React.FC = () => {
       </Space>
 
       {projectId ? (
-        <Alert
+        <HoverExpandAlert
           type="info"
-          showIcon
           style={{ marginBottom: 12 }}
           message="「命中」表示按当前试算语言/漏洞类型该技能会被注入审计；开关仅对所选项目生效，改动下一次审计即时生效。"
         />
       ) : (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 12 }}
           message="未选择项目：当前展示默认开关，可导入/卸载技能包、查看详情、预览注入与试运行脚本；选择项目后可进行插拔。"
         />

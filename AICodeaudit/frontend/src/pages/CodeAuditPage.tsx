@@ -9,11 +9,13 @@ import {
   Dropdown,
   Input,
   Progress,
+  Space,
   Switch,
   Tabs,
   Tree,
   Typography,
   message,
+  notification,
 } from 'antd';
 import CodeBlock from '../components/CodeBlock';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
@@ -73,6 +75,12 @@ import type { ThemeTokens } from '../themes';
 
 const { Title, Text } = Typography;
 const PARSE_MAX_WAIT_MS = 60 * 60 * 1000;
+
+const stripHtmlTags = (text: string) =>
+  text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+const truncateNoticeText = (text: string, maxLen = 240) =>
+  text.length > maxLen ? `${text.slice(0, maxLen)}…` : text;
 
 /** JAR 树 entry 路径 -> JVM 类全名，与构建 Flow Graph 逻辑一致（支持 .class / .java） */
 function entryNameToJvmClassName(entryName: string): string {
@@ -414,7 +422,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const [openFileTabs, setOpenFileTabs] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [scanFailure, setScanFailure] = useState<string | null>(null);
   /** 最近一次发起/恢复的扫描任务 id：失败态「查看 worker 日志」入口指向它 */
   const [lastTrackedTaskId, setLastTrackedTaskId] = useState<number | null>(null);
   const [workerLogOpen, setWorkerLogOpen] = useState<boolean>(false);
@@ -585,6 +592,66 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
   }, []);
 
+  const notifyScanFailure = useCallback(
+    (failMsg: string, opts?: { taskId?: number | null; engineKind?: ScanEngineKind }) => {
+      const kind = opts?.engineKind ?? scanEngineKind;
+      const taskId = opts?.taskId ?? lastTrackedTaskId;
+      const description = truncateNoticeText(stripHtmlTags(failMsg));
+      notification.error({
+        key: 'scan-failure',
+        message: kind === 'ai-mem' ? 'AI 技能引擎调用失败' : '扫描失败',
+        description,
+        placement: 'topRight',
+        duration: 6,
+        btn: (
+          <Space size={4} wrap>
+            {kind === 'ai-mem' && (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => {
+                  notification.destroy('scan-failure');
+                  navigate(
+                    `/settings?tab=ai-logs&eventType=PI_AGENT_TURN&status=failed${
+                      projectId != null ? `&projectId=${projectId}` : ''
+                    }`
+                  );
+                }}
+              >
+                查看 AI 调用日志
+              </Button>
+            )}
+            {taskId != null && (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => {
+                  notification.destroy('scan-failure');
+                  setWorkerLogOpen(true);
+                }}
+              >
+                查看 worker 日志
+              </Button>
+            )}
+          </Space>
+        ),
+      });
+    },
+    [lastTrackedTaskId, navigate, projectId, scanEngineKind]
+  );
+
+  const notifyScanSuccess = useCallback((text: string) => {
+    notification.success({
+      key: 'scan-success',
+      message: '扫描完成',
+      description: text,
+      placement: 'topRight',
+      duration: 5,
+    });
+  }, []);
+
   const showScanSuccessSummary = useCallback(async (taskId: number, targetProjectId: number) => {
     const taskDetail = await get<AuditTaskDetailResponse>(`/api/audit-tasks/${taskId}`);
     const summary = normalizeScanResultSummary(taskDetail?.resultSummary);
@@ -613,12 +680,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         : summary.completeness === 'PARTIAL'
           ? '（扫描不完整，未分析范围不能当作已扫干净）'
           : '';
-    setSuccessMessage(
+    notifyScanSuccess(
       incompleteReason
         ? `扫描部分完成：${sastPart}${componentPart}${incompleteReason}`
         : `扫描完成：${sastPart}${componentPart}`
     );
-    setTimeout(() => setSuccessMessage(null), 5000);
 
     const defaults = await fetchScanTaskDefaults(targetProjectId);
     setIsFirstScan(defaults.firstScan === true);
@@ -626,7 +692,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     if (mode === 'incremental' || mode === 'full') {
       setScanMode(mode);
     }
-  }, []);
+  }, [notifyScanSuccess]);
 
   const trackScanTaskUntilDone = useCallback(
     async (taskId: number, targetProjectId: number, engineKind: ScanEngineKind, restored = false) => {
@@ -644,7 +710,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             : '[1/3] 创建扫描任务…'
       );
       setError(null);
-      setScanFailure(null);
       setSuccessMessage(null);
 
       try {
@@ -674,9 +739,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             finalProgress.errorMessage || finalProgress.message || `扫描失败（${finalProgress.status}）`,
             engineKind
           );
-          setScanFailure(failMsg);
-          setError(failMsg);
-          message.error(failMsg);
+          notifyScanFailure(failMsg, { taskId, engineKind });
         }
         // 无论成败，任务终态后旧任务快照可能已被清理，通知父级重新解析扫描范围
         onScanTaskSettled?.();
@@ -686,21 +749,16 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           err instanceof Error ? err.message : '发起扫描失败',
           engineKind
         );
-        setScanFailure(msg);
-        setError(msg);
-        message.error(msg);
+        notifyScanFailure(msg, { taskId, engineKind });
       } finally {
         if (seq === scanPollSeqRef.current) {
-          setTimeout(() => {
-            if (seq !== scanPollSeqRef.current) return;
-            setIsScanning(false);
-            setScanProgress(0);
-            setScanStatus('');
-          }, 800);
+          setIsScanning(false);
+          setScanProgress(0);
+          setScanStatus('');
         }
       }
     },
-    [showScanSuccessSummary, onScanTaskSettled]
+    [notifyScanFailure, showScanSuccessSummary, onScanTaskSettled]
   );
 
   useEffect(() => {
@@ -1929,7 +1987,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       setScanStep(1);
       setScanProgress(0);
       setError(null);
-      setScanFailure(null);
       setSuccessMessage(null);
       setScanStatus(engineKind === 'ai-mem' ? '[1/2] 创建 AI 技能审计任务…' : '[1/3] 创建扫描任务…');
 
@@ -1946,8 +2003,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         if (overwrite) {
           throw new Error('覆盖扫描未能启动新任务，仍命中历史扫描缓存。请稍后再试。');
         }
-        setSuccessMessage('已复用最近一次扫描结果（未重新执行）。如需完整重扫，请确认覆盖扫描。');
-        setTimeout(() => setSuccessMessage(null), 5000);
+        notifyScanSuccess('已复用最近一次扫描结果（未重新执行）。如需完整重扫，请确认覆盖扫描。');
         return;
       }
 
@@ -1957,14 +2013,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         err instanceof Error ? err.message : '发起扫描失败',
         scanEngineKind
       );
-      setScanFailure(msg);
-      setError(msg);
+      notifyScanFailure(msg, { engineKind: scanEngineKind });
     } finally {
-      setTimeout(() => {
-        setIsScanning(false);
-        setScanProgress(0);
-        setScanStatus('');
-      }, 800);
+      setIsScanning(false);
+      setScanProgress(0);
+      setScanStatus('');
     }
   };
 
@@ -2029,58 +2082,6 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         </div>}
       />
 
-      {(scanFailure || error || successMessage) && (
-        <Alert
-          type={scanFailure || error ? 'error' : 'success'}
-          showIcon
-          closable
-          onClose={() => {
-            setScanFailure(null);
-            setError(null);
-            setSuccessMessage(null);
-          }}
-          message={
-            scanFailure || error
-              ? scanEngineKind === 'ai-mem'
-                ? 'AI 技能引擎调用失败'
-                : '扫描失败'
-              : '扫描完成'
-          }
-          description={
-            <div>
-              <div>{scanFailure || error || successMessage}</div>
-              {(scanFailure || error) && scanEngineKind === 'ai-mem' && (
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: 0, height: 'auto', marginTop: 8 }}
-                  onClick={() =>
-                    navigate(
-                      `/settings?tab=ai-logs&eventType=PI_AGENT_TURN&status=failed${
-                        projectId != null ? `&projectId=${projectId}` : ''
-                      }`
-                    )
-                  }
-                >
-                  查看 AI 调用日志
-                </Button>
-              )}
-              {(scanFailure || error) && lastTrackedTaskId != null && (
-                <Button
-                  type="link"
-                  size="small"
-                  style={{ padding: 0, height: 'auto', marginTop: 8 }}
-                  onClick={() => setWorkerLogOpen(true)}
-                >
-                  查看 worker 日志与阶段时间线（任务 #{lastTrackedTaskId}）
-                </Button>
-              )}
-            </div>
-          }
-          style={{ marginBottom: 16 }}
-        />
-      )}
-
       {isScanning && (
         <div className="scan-active-progress">
           <Text strong style={{ display: 'block', marginBottom: 4, fontSize: 13 }}>
@@ -2095,7 +2096,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
             strokeLinecap="round"
             size="small"
             status={
-              scanFailure || scanStatus.includes('失败') || scanStatus.includes('结束')
+              scanStatus.includes('失败') || scanStatus.includes('结束')
                 ? 'exception'
                 : undefined
             }

@@ -1,7 +1,8 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Card, Space, Typography } from 'antd';
-import { ArrowRightOutlined, KeyOutlined } from '@ant-design/icons';
+import { Button, Card, Space, Typography } from 'antd';
+import { ArrowRightOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 
 const { Paragraph, Text } = Typography;
 
@@ -14,10 +15,8 @@ const AiModelSettingsPanel: React.FC = () => {
   const navigate = useNavigate();
   return (
     <Card style={{ borderRadius: 8 }} title={<Text strong>AI 模型配置（已收敛）</Text>}>
-      <Alert
+      <HoverExpandAlert
         type="info"
-        showIcon
-        icon={<KeyOutlined />}
         message="模型配置已迁移到「模型与密钥」"
         description={
           <Space direction="vertical" size={8}>

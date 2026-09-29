@@ -69,6 +69,9 @@ class ProjectConfigServiceImplTest {
 
         ProjectConfigDTO request = baseConfig(projectId);
         request.setAiAuditConfidenceThreshold(0.8D);
+        request.setAiAuditModel("  deepseek-chat  ");
+        request.setAiRagModel("qwen-max");
+        request.setAiEmbeddingModel("text-embedding-3-large");
         request.setSecurityAgentEnabled(true);
         request.setSecurityAgentAutoRun(true);
         request.setSecurityAgentModules("AUTHZ,CONFIG");
@@ -85,6 +88,11 @@ class ProjectConfigServiceImplTest {
                 Double.valueOf(0.8D), captor.getValue().getAiAuditConfidenceThreshold());
         org.junit.jupiter.api.Assertions.assertEquals(
                 Double.valueOf(0.8D), result.getAiAuditConfidenceThreshold());
+        // 项目级模型覆盖：trim 后保存，roundtrip 不丢
+        org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", captor.getValue().getAiAuditModel());
+        org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", result.getAiAuditModel());
+        org.junit.jupiter.api.Assertions.assertEquals("qwen-max", result.getAiRagModel());
+        org.junit.jupiter.api.Assertions.assertEquals("text-embedding-3-large", result.getAiEmbeddingModel());
         assertTrue(Boolean.TRUE.equals(captor.getValue().getSecurityAgentEnabled()));
         assertTrue(Boolean.TRUE.equals(result.getSecurityAgentEnabled()));
         assertTrue(Boolean.FALSE.equals(captor.getValue().getForceGitRefresh()));
@@ -153,6 +161,9 @@ class ProjectConfigServiceImplTest {
         existing.setScanDependencies(true);
         existing.setScanComponentVulnerabilities(true);
         existing.setAiAuditConfidenceThreshold(0.6D);
+        existing.setAiAuditModel("deepseek-chat");
+        existing.setAiRagModel("qwen-max");
+        existing.setAiEmbeddingModel("text-embedding-3-large");
         existing.setSecurityAgentEnabled(true);
         existing.setSecurityAgentAutoRun(true);
         existing.setSecurityAgentModules("AUTHZ,CONFIG");
@@ -176,6 +187,11 @@ class ProjectConfigServiceImplTest {
                 Double.valueOf(0.6D), existing.getAiAuditConfidenceThreshold());
         org.junit.jupiter.api.Assertions.assertEquals(
                 Double.valueOf(0.6D), result.getAiAuditConfidenceThreshold());
+        // 请求未携带模型覆盖字段（null）时不重置已有配置
+        org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", existing.getAiAuditModel());
+        org.junit.jupiter.api.Assertions.assertEquals("qwen-max", existing.getAiRagModel());
+        org.junit.jupiter.api.Assertions.assertEquals("text-embedding-3-large", existing.getAiEmbeddingModel());
+        org.junit.jupiter.api.Assertions.assertEquals("deepseek-chat", result.getAiAuditModel());
         assertTrue(Boolean.TRUE.equals(existing.getSecurityAgentEnabled()));
         assertTrue(Boolean.FALSE.equals(existing.getForceGitRefresh()));
         assertTrue(Boolean.FALSE.equals(result.getForceGitRefresh()));
@@ -192,6 +208,43 @@ class ProjectConfigServiceImplTest {
         org.junit.jupiter.api.Assertions.assertEquals(0.5D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(0.5D), 1e-9);
         org.junit.jupiter.api.Assertions.assertEquals(0D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(-1D), 1e-9);
         org.junit.jupiter.api.Assertions.assertEquals(1D, ProjectConfigServiceImpl.normalizeAiAuditThreshold(2D), 1e-9);
+    }
+
+    @Test
+    void modelOverrideNormalizesBlankAndClearsExplicitly() {
+        // 归一化：空白 → null（跟随系统绑定）
+        org.junit.jupiter.api.Assertions.assertNull(ProjectConfigServiceImpl.normalizeModelOverride(null));
+        org.junit.jupiter.api.Assertions.assertNull(ProjectConfigServiceImpl.normalizeModelOverride("   "));
+        org.junit.jupiter.api.Assertions.assertEquals("m1", ProjectConfigServiceImpl.normalizeModelOverride(" m1 "));
+
+        // 显式传空串 = 清除覆盖（回到跟随系统），与「未携带字段不重置」区分
+        Long projectId = 46L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(12L);
+        existing.setProjectId(projectId);
+        existing.setAiAuditModel("deepseek-chat");
+        existing.setAiRagModel("qwen-max");
+        existing.setAiEmbeddingModel("text-embedding-3-large");
+
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProjectConfigDTO request = baseConfig(projectId);
+        request.setAiAuditModel("");
+        request.setAiRagModel("   ");
+        request.setAiEmbeddingModel("");
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiAuditModel());
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiRagModel());
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiEmbeddingModel());
+        org.junit.jupiter.api.Assertions.assertNull(result.getAiAuditModel());
+        org.junit.jupiter.api.Assertions.assertNull(result.getAiRagModel());
+        org.junit.jupiter.api.Assertions.assertNull(result.getAiEmbeddingModel());
     }
 
     private ProjectConfigDTO baseConfig(Long projectId) {

@@ -148,7 +148,7 @@ const SystemProjects: React.FC = () => {
           `&systemName=${encodeURIComponent(system?.systemName || '')}` +
           `&projectName=${encodeURIComponent(project.name || '')}` +
           `&systemId=${systemId || ''}`;
-        // 配置开启 AI 审计（LLM 增强判定）→ 直达 AI 审计工作台（URL 定位，全量审计入口就位）；
+        // 配置开启 AI 审计（LLM 增强判定）→ 直达 AI 审计工作台（URL 定位，批量审计入口就位）；
         // 未开启 → 纯 SAST 结果页
         if (configData.aiAuditEnabled === true) {
           navigate(`/ai-audit?${targetParams}`);
@@ -270,11 +270,13 @@ const SystemProjects: React.FC = () => {
       ),
     },
     {
-      title: '审计状态',
+      // auditCompleted 的真实语义是「最近一次扫描已成功完成」（扫描流水线置位，
+      // 重新扫描/清除漏洞时重置），展示为扫描状态才与事实相符
+      title: '扫描状态',
       key: 'auditCompleted',
       width: 120,
       render: (_: unknown, project: Project) => (
-        <StatusBadge ok={project.auditCompleted} okText="已完成" failText="未完成" />
+        <StatusBadge ok={project.auditCompleted} okText="已扫描" failText="未扫描" />
       ),
     },
     {

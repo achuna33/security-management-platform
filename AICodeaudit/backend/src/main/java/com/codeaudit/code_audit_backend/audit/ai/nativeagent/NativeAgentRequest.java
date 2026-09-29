@@ -52,7 +52,12 @@ public final class NativeAgentRequest {
     }
 
     public static NativeAgentRequest chat(Long sessionId, String prompt, Long projectId) {
-        return new NativeAgentRequest(Scene.CHAT, sessionId, prompt, null, null, null, null, projectId);
+        return chat(sessionId, prompt, projectId, null);
+    }
+
+    /** snapshotModel：项目级 RAG 模型覆盖/系统 RAG_LLM 绑定，仅覆盖模型名（凭据沿用系统绑定条目）。 */
+    public static NativeAgentRequest chat(Long sessionId, String prompt, Long projectId, String snapshotModel) {
+        return new NativeAgentRequest(Scene.CHAT, sessionId, prompt, snapshotModel, null, null, null, projectId);
     }
 
     public static NativeAgentRequest report(String prompt) {

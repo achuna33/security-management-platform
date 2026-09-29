@@ -1,3 +1,20 @@
 # 本地测试镜像：在既有镜像上叠新 jar（离线构建，不拉基础镜像）
 FROM aicodeaudit-backend:latest
+
+# 旧基础镜像的 runtime 层未装 git（后端 GitSourceServiceImpl 依赖 git ls-remote
+# 拉取分支/克隆，缺二进制会报 Cannot run program "git"）；完整构建链路
+# backend/Dockerfile 已含 git，此处为本地叠 jar 链路补齐。
+# 基础镜像固化了 HTTP(S)_PROXY=127.0.0.1:7891，代理未开时 apt 全挂——
+# 安装时清掉代理走直连（本机实测可用）。
+RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY \
+        sh -c 'apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*'
+
 COPY backend/target/code-audit-backend-0.0.1-SNAPSHOT.jar /app/app.jar
+
+# 基础镜像固化了指向本机 127.0.0.1:7891 的 HTTP(S)_PROXY；代理未开时容器内
+# git 的 HTTP(S) 出网全部 Connection refused（拉分支/克隆必挂）。覆盖为空串
+# （libcurl 将空串视为禁用代理）恢复直连；需要代理时在 compose 的
+# backend.environment 里重新赋值即可。
+ENV http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= no_proxy= NO_PROXY=

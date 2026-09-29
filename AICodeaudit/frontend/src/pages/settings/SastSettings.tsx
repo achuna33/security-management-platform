@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Button,
   Card,
   Descriptions,
@@ -18,6 +17,7 @@ import {
   message,
 } from 'antd';
 import { CodeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { get, post, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 
@@ -215,9 +215,8 @@ const SastSettingsPanel: React.FC = () => {
         <Text code>BOOT-INF/lib/*.jar</Text> 内的字节码。
       </Paragraph>
 
-      <Alert
+      <HoverExpandAlert
         type="info"
-        showIcon
         style={{ marginBottom: 16 }}
         message="推荐默认：2 层"
         description="第 1 层读取外层；第 2 层展开 BOOT-INF/lib 或 WEB-INF/lib 中的依赖 JAR。层数越大扫描越慢，上限 10 层。"
@@ -341,10 +340,9 @@ const SastSettingsPanel: React.FC = () => {
           </Descriptions>
 
           {diagnostics.recommendations && diagnostics.recommendations.length > 0 && (
-            <Alert
+            <HoverExpandAlert
               style={{ marginTop: 16 }}
               type={diagnostics.likelyLimited ? 'warning' : 'info'}
-              showIcon
               message="诊断建议"
               description={
                 <ul style={{ margin: 0, paddingLeft: 18 }}>

@@ -75,6 +75,20 @@ export function toAntdTheme(tokens: ThemeTokens): ThemeConfig {
       Tag: {
         borderRadiusSM: 4,
       },
+      Alert: {
+        // 通知条：中性底 + 发丝边框，语义色只保留在图标与左侧色条（见 global.css）
+        colorInfoBg: tokens.color.bg.muted,
+        colorInfoBorder: tokens.color.border.subtle,
+        colorSuccessBg: tokens.color.bg.muted,
+        colorSuccessBorder: tokens.color.border.subtle,
+        colorWarningBg: tokens.color.bg.muted,
+        colorWarningBorder: tokens.color.border.subtle,
+        colorErrorBg: tokens.color.bg.muted,
+        colorErrorBorder: tokens.color.border.subtle,
+        defaultPadding: '10px 14px',
+        withDescriptionPadding: '12px 16px',
+        withDescriptionIconSize: 16,
+      },
       Pagination: {
         itemSize: 30,
       },

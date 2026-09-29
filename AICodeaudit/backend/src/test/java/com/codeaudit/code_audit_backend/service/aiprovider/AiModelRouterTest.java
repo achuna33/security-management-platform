@@ -107,25 +107,6 @@ class AiModelRouterTest {
     }
 
     @Test
-    void securityAgentRejectsNonDashscopeProtocol() {
-        entry(1L, "OPENAI_COMPATIBLE", "https://e/v1", true, null);
-        bind(AiPurpose.SECURITY_AGENT, 1L, "qwen-plus", true);
-        AiModelRouter.Resolution resolution = router.resolve(AiPurpose.SECURITY_AGENT);
-        assertFalse(resolution.isOk());
-        assertEquals(ErrorCode.AI_PROVIDER_PROTOCOL_UNSUPPORTED, resolution.getErrorCode());
-    }
-
-    @Test
-    void securityAgentAcceptsDashscope() {
-        entry(1L, "DASHSCOPE", "https://dashscope.aliyuncs.com", true, cipher.encrypt("sk-x"));
-        bind(AiPurpose.SECURITY_AGENT, 1L, "qwen-plus", true);
-        AiModelRouter.Resolution resolution = router.resolve(AiPurpose.SECURITY_AGENT);
-        assertTrue(resolution.isOk());
-        assertEquals("qwen-plus", resolution.getBinding().getModelName());
-        assertEquals("sk-x", resolution.getApiKey());
-    }
-
-    @Test
     void missingEndpointFails() {
         entry(1L, "OPENAI_COMPATIBLE", "", true, null);
         bind(AiPurpose.AUDIT_LLM, 1L, "m", true);

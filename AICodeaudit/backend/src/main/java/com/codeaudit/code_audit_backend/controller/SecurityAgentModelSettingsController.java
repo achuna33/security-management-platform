@@ -2,7 +2,6 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.dto.SecurityAgentModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.SecurityAgentModelSettingsUpdateDTO;
-import com.codeaudit.code_audit_backend.dto.SecurityAgentReviewerConfigStatusDTO;
 import com.codeaudit.code_audit_backend.service.SecurityAgentModelSettingsService;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
@@ -53,13 +52,6 @@ public class SecurityAgentModelSettingsController {
         LogUtils.logAudit(
                 "SECURITY_AGENT_MODEL_CONNECTION_TEST",
                 "success=" + Boolean.TRUE.equals(result.get("success")));
-        return ResponseEntity.ok(result);
-    }
-
-    @PostMapping("/settings/sync")
-    public ResponseEntity<SecurityAgentReviewerConfigStatusDTO> sync() {
-        SecurityAgentReviewerConfigStatusDTO result = settingsService.sync();
-        LogUtils.logAudit("SECURITY_AGENT_MODEL_CONFIG_SYNC", "state=" + result.getState());
         return ResponseEntity.ok(result);
     }
 

@@ -43,6 +43,15 @@ public class ProjectConfigDTO {
     /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（null 视为开启） */
     private Boolean aiAuditEnabled;
 
+    /** 项目级 AI 审计模型覆盖；null/空 = 跟随系统 AUDIT_LLM 绑定 */
+    private String aiAuditModel;
+
+    /** 项目级 RAG 生成模型覆盖；null/空 = 跟随系统 RAG_LLM 绑定 */
+    private String aiRagModel;
+
+    /** 项目级嵌入模型覆盖；null/空 = 跟随系统 RAG_EMBEDDING 绑定 */
+    private String aiEmbeddingModel;
+
     private Boolean securityAgentEnabled;
 
     private Boolean securityAgentAutoRun;

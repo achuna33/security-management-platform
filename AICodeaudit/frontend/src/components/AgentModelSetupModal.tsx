@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Modal, Select, Space, Typography, message } from 'antd';
+import { Button, Modal, Select, Space, Typography, message } from 'antd';
+import HoverExpandAlert from './HoverExpandAlert';
 import { RobotOutlined } from '@ant-design/icons';
 import { get, post, put } from '../utils/api';
 
@@ -207,9 +208,8 @@ const AgentModelSetupModal: React.FC<Props> = ({
         ) : null}
 
         {needsWorkflowCreate ? (
-          <Alert
+          <HoverExpandAlert
             type="warning"
-            showIcon
             message="自建 Agent 尚未配置审计模型"
             description={
               readiness?.message ||
@@ -217,9 +217,8 @@ const AgentModelSetupModal: React.FC<Props> = ({
             }
           />
         ) : (
-          <Alert
+          <HoverExpandAlert
             type="info"
-            showIcon
             message="可更换本次审计使用的模型"
             description="保存后将写入代码审计模型配置，并立即用于本条漏洞审计。"
           />

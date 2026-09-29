@@ -110,7 +110,7 @@ const DebriefModal: React.FC<DebriefModalProps> = ({ projectId, size = 'small' }
         )}
 
         {!loading && error && (
-          <Alert type="error" showIcon title="复盘失败" description={error} />
+          <Alert type="error" showIcon message="复盘失败" description={error} />
         )}
 
         {!loading && report && (
@@ -123,7 +123,7 @@ const DebriefModal: React.FC<DebriefModalProps> = ({ projectId, size = 'small' }
               <Alert
                 type="warning"
                 showIcon
-                title="模型未按结构化契约返回，以下为原文"
+                message="模型未按结构化契约返回，以下为原文"
                 style={{ marginBottom: 12 }}
               />
             )}

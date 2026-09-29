@@ -83,6 +83,10 @@ public class AIAuditController {
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final VulnerabilityService vulnerabilityService;
     private final ObjectMapper objectMapper;
+    private final com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
+    private final com.codeaudit.code_audit_backend.scan.incremental.ProjectScanModeService projectScanModeService;
+    private final com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService aiModelRegistryCompat;
+    private final com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndexService localRagIndexService;
     @Value("${uploadFilePath}")
     private String uploadFilePath;
     @Value("${ai.audit.skip-audited-default:true}")
@@ -359,15 +363,24 @@ public class AIAuditController {
     @PostMapping("/hit-defects/jobs")
     public ResponseEntity<Map<String, Object>> createHitDefectsJob(
             @RequestParam Long projectId,
-            @RequestParam(required = false, defaultValue = "true") boolean skipAudited,
-            @RequestParam(required = false, defaultValue = "false") boolean force,
+            @RequestParam(required = false) Boolean skipAudited,
+            @RequestParam(required = false) Boolean force,
             @RequestParam(required = false) Integer concurrency) {
-        boolean effectiveSkip = force ? false : (skipAudited || skipAuditedDefault);
-        Long jobId = aiAuditBatchJobService.createAndStart(projectId, effectiveSkip, force,
+        boolean forceFlag = Boolean.TRUE.equals(force);
+        boolean skipFlag = Boolean.TRUE.equals(skipAudited);
+        if (skipAudited == null && force == null) {
+            // 调用方未显式选模式：跟随项目配置「默认扫描模式」（全量→全量重审，增量→跳过已审计）
+            forceFlag = com.codeaudit.code_audit_backend.scan.incremental.ScanOptions.MODE_FULL
+                    .equals(projectScanModeService.getProjectDefaultScanMode(projectId));
+            skipFlag = !forceFlag;
+        }
+        boolean effectiveSkip = forceFlag ? false : (skipFlag || skipAuditedDefault);
+        Long jobId = aiAuditBatchJobService.createAndStart(projectId, effectiveSkip, forceFlag,
                 concurrency != null ? concurrency : 0);
         Map<String, Object> body = new HashMap<>();
         body.put("jobId", jobId);
         body.put("status", "running");
+        body.put("mode", forceFlag ? "full" : "increment");
         return ResponseEntity.ok(body);
     }
 
@@ -712,7 +725,8 @@ public class AIAuditController {
             defectAuditExecutor.execute(() -> {
                 try {
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
-                            NativeAgentRequest.chat(streamSession.getId(), prompt, streamSession.getProjectId()),
+                            NativeAgentRequest.chat(streamSession.getId(), prompt, streamSession.getProjectId(),
+                                    resolveChatModelOverride(streamSession.getProjectId())),
                             new SkillEngineInvoker.StreamDeltaListener() {
                                 @Override
                                 public void onThinkingDelta(String delta) {
@@ -791,6 +805,115 @@ public class AIAuditController {
         return emitter;
     }
 
+    // ── RAG 本地知识库（TODO-090 配置收敛：管理入口移至项目配置页；索引为纯本地构建，无 LLM 依赖） ──
+
+    /** 每项目一次本地索引构建的运行状态（内存态；重启后可重新发起） */
+    private final java.util.concurrent.ConcurrentHashMap<Long, RagLocalBuildRun> ragLocalBuilds =
+            new java.util.concurrent.ConcurrentHashMap<Long, RagLocalBuildRun>();
+    private final java.util.concurrent.ExecutorService ragLocalBuildExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "rag-local-build");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static final class RagLocalBuildRun {
+        volatile boolean running;
+        volatile String stage = "idle";
+        volatile String message = "";
+        volatile int percentage;
+    }
+
+    @GetMapping("/rag/local/status")
+    public ResponseEntity<Map<String, Object>> ragLocalStatus(@RequestParam Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndex index = localRagIndexService.status(projectId);
+        body.put("exists", index != null);
+        if (index != null) {
+            body.put("fileCount", index.getFileCount());
+            body.put("chunkCount", index.getChunkCount());
+            body.put("updatedAt", index.getUpdatedAt());
+            body.put("embeddingSource", index.getEmbeddingSource());
+            body.put("embeddingModel", index.getEmbeddingModel());
+        }
+        body.put("previewFileCount", localRagIndexService.previewFileCount(projectId));
+        RagLocalBuildRun run = ragLocalBuilds.get(projectId);
+        if (run != null) {
+            body.put("building", run.running);
+            body.put("buildStage", run.stage);
+            body.put("buildMessage", run.message);
+            body.put("buildPercentage", run.percentage);
+        } else {
+            body.put("building", false);
+        }
+        return ResponseEntity.ok(body);
+    }
+
+    @PostMapping("/rag/local/build")
+    public ResponseEntity<Map<String, Object>> ragLocalBuild(@RequestParam Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        if (projectId == null || projectId <= 0) {
+            body.put("started", false);
+            body.put("message", "projectId 无效");
+            return ResponseEntity.badRequest().body(body);
+        }
+        final RagLocalBuildRun run = ragLocalBuilds.computeIfAbsent(projectId, k -> new RagLocalBuildRun());
+        if (run.running) {
+            body.put("started", false);
+            body.put("message", "该项目索引正在构建中");
+            return ResponseEntity.ok(body);
+        }
+        run.running = true;
+        run.stage = "starting";
+        run.message = "已提交构建任务";
+        run.percentage = 0;
+        ragLocalBuildExecutor.execute(() -> {
+            try {
+                localRagIndexService.build(projectId, new com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndexService.ProgressListener() {
+                    @Override
+                    public void status(String status, String message) {
+                        run.stage = status;
+                        run.message = message;
+                    }
+
+                    @Override
+                    public void progress(int percentage, String message) {
+                        run.percentage = percentage;
+                        if (message != null && !message.isEmpty()) {
+                            run.message = message;
+                        }
+                    }
+                });
+                run.stage = "done";
+                run.message = "本地索引完成";
+                run.percentage = 100;
+                logger.info("RAG 本地索引构建完成 projectId={}", projectId);
+            } catch (Exception e) {
+                run.stage = "failed";
+                run.message = e.getMessage() != null ? e.getMessage() : String.valueOf(e);
+                logger.warn("RAG 本地索引构建失败 projectId={}: {}", projectId, run.message);
+            } finally {
+                run.running = false;
+            }
+        });
+        body.put("started", true);
+        return ResponseEntity.ok(body);
+    }
+
+    @org.springframework.web.bind.annotation.DeleteMapping("/rag/local")
+    public ResponseEntity<Map<String, Object>> ragLocalDelete(@RequestParam Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        RagLocalBuildRun run = ragLocalBuilds.get(projectId);
+        if (run != null && run.running) {
+            body.put("deleted", false);
+            body.put("message", "索引正在构建中，请稍后再删除");
+            return ResponseEntity.ok(body);
+        }
+        boolean deleted = localRagIndexService.delete(projectId);
+        body.put("deleted", deleted);
+        return ResponseEntity.ok(body);
+    }
+
     @GetMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@RequestParam String message,
                            @RequestParam(required = false) String userId,
@@ -856,7 +979,8 @@ public class AIAuditController {
             defectAuditExecutor.execute(() -> {
                 try {
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
-                            NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId()),
+                            NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId(),
+                                    resolveChatModelOverride(chatSession.getProjectId())),
                             new SkillEngineInvoker.StreamDeltaListener() {
                                 @Override
                                 public void onThinkingDelta(String delta) {
@@ -1181,6 +1305,38 @@ public class AIAuditController {
         }
         // 主聊天、流式聊天、缺陷审计（含 defect_audit:{id}）均走代码审计模型。
         return readEnabledEnv("DIFY_LLM_MODEL_AUDIT");
+    }
+
+    /**
+     * 对话（chat/stream-chat）模型解析：项目级 RAG 覆盖 > 系统 RAG_LLM 注册表绑定
+     * > null（技能引擎复用 AUDIT_LLM 绑定解析）。
+     * 聊天场景 resolver 使用 RAG_LLM 绑定的完整配置（端点+密钥+模型一起切换，跨 Provider 生效），
+     * 因此仅当 RAG_LLM 存在注册表绑定时才返回模型名；旧 env 回退值不参与覆盖
+     * （无绑定时聊天复用 AUDIT_LLM 完整配置，避免模型名/端点错配）。
+     */
+    private String resolveChatModelOverride(Long projectId) {
+        if (projectId != null && projectId > 0) {
+            try {
+                com.codeaudit.code_audit_backend.dto.ProjectConfigDTO config =
+                        projectConfigService.getProjectConfigByProjectId(projectId);
+                String override = config != null
+                        ? com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl
+                                .normalizeModelOverride(config.getAiRagModel())
+                        : null;
+                if (override != null) {
+                    return override;
+                }
+            } catch (Exception e) {
+                logger.warn("读取项目 RAG 模型覆盖失败，回退系统绑定 projectId={}: {}", projectId, e.getMessage());
+            }
+        }
+        if (aiModelRegistryCompat.boundEndpointOrNull(
+                com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.RAG_LLM) == null) {
+            return null;
+        }
+        String bound = aiModelRegistryCompat.boundModelOrEnv(
+                com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose.RAG_LLM, "DIFY_LLM_MODEL_RAG");
+        return bound != null && !bound.isEmpty() ? bound : null;
     }
 
     private String readEnabledEnv(String key) {

@@ -8,6 +8,7 @@ import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useAgentRecordsQuery } from '../hooks/useAgentRecordsQuery';
 import ExecutionBlackboard from '../components/ExecutionBlackboard';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
 import {
   AGENT_EVENT_LABELS, AGENT_ROLE_LABELS, agentEventMessage, agentRecordStatus, providerLabel, agentRecordsQuery, formatAgentValue,
@@ -26,7 +27,7 @@ function StatusTag({ status }: { status?: string | null }) {
 }
 
 function LoadError({ error, retry }: { error?: string; retry: () => void }) {
-  return error ? <Alert type="error" showIcon title="记录加载失败" description={error}
+  return error ? <Alert type="error" showIcon message="记录加载失败" description={error}
     action={<Button size="small" onClick={retry}>重试</Button>} style={{ marginBottom: 12 }} /> : null;
 }
 
@@ -47,7 +48,7 @@ function EventMessage({ event }: { event: AgentEventRecord }) {
     <Text type="secondary">{timeLabel(event.createdAt)}</Text>
     {event.model && <Text>{event.model}</Text>}
   </Space>}>
-    {record.truncated && <Alert type="warning" showIcon title="该消息保存时已截断，以下不是完整内容" style={{ marginBottom: 12 }} />}
+    {record.truncated && <Alert type="warning" showIcon message="该消息保存时已截断，以下不是完整内容" style={{ marginBottom: 12 }} />}
     {record.toolName && <Paragraph>工具：{record.toolName}{record.toolCallId ? ` · 调用 ${record.toolCallId}` : ''}</Paragraph>}
     <RecordedText text={record.content} label="对话内容" />
     {record.thinking && <Collapse size="small" items={[{ key: 'thinking', label: '模型返回的思考内容', children: <RecordedText text={record.thinking} /> }]} style={{ marginBottom: 12 }} />}
@@ -73,8 +74,8 @@ function EventStep({ event }: { event: AgentEventRecord }) {
       {payload.messageCount != null && <Text>输入消息：{formatAgentValue(payload.messageCount)}</Text>}
       {payload.finishReason != null && <Text>结束原因：{formatAgentValue(payload.finishReason)}</Text>}
     </Space>
-    {failure && <Alert type="error" showIcon title={failure} style={{ marginBottom: 8 }} />}
-    {event.truncated && <Alert type="warning" showIcon title="此步骤内容保存时已截断" style={{ marginBottom: 8 }} />}
+    {failure && <Alert type="error" showIcon message={failure} style={{ marginBottom: 8 }} />}
+    {event.truncated && <Alert type="warning" showIcon message="此步骤内容保存时已截断" style={{ marginBottom: 8 }} />}
     <Collapse size="small" items={[{
       key: String(event.id), label: event.eventType === 'TOOL_CALL' ? '查看工具输入' : event.eventType === 'TOOL_RESULT' ? '查看工具输出' : '查看步骤详情',
       children: <RecordedText text={formatAgentValue(event.payload)} />,
@@ -130,8 +131,8 @@ function RunDetail({ runId, autoRefresh }: { runId: string; autoRefresh: boolean
         { key: 'start', label: '开始时间', children: timeLabel(record.startedAt || record.createdAt) },
         { key: 'end', label: '结束时间', children: timeLabel(record.completedAt) },
       ]} />
-      {record.errorMessage && <Alert type="error" showIcon title="执行失败原因" description={record.errorMessage} style={{ marginBottom: 12 }} />}
-      {record.recordingAvailable === false && <Alert type="info" showIcon title="此运行未保存 Agent 执行明细"
+      {record.errorMessage && <Alert type="error" showIcon message="执行失败原因" description={record.errorMessage} style={{ marginBottom: 12 }} />}
+      {record.recordingAvailable === false && <HoverExpandAlert type="info" message="此运行未保存 Agent 执行明细"
         description="历史版本或未启用 Agent 的扫描可能只有运行摘要，无法还原未保存的步骤与对话。" style={{ marginBottom: 12 }} />}
       {record.metrics && Object.keys(record.metrics).length > 0 && <Collapse size="small" style={{ marginBottom: 12 }} items={[{
         key: 'metrics', label: '运行统计', children: <RecordedText text={formatAgentValue(record.metrics)} />,
@@ -173,14 +174,14 @@ function SessionDetail({ sessionId, autoRefresh }: { sessionId: string; autoRefr
       { key: 'provider', label: '模型服务', children: providerLabel(record.provider) },
       { key: 'updated', label: '最近消息', children: timeLabel(record.lastMessageAt) },
     ]} />}
-    <Alert type="info" showIcon title="历史会话按项目与场景保存，不代表某次扫描的完整执行记录。" style={{ marginBottom: 16 }} />
+    <HoverExpandAlert type="info" message="历史会话按项目与场景保存，不代表某次扫描的完整执行记录。" style={{ marginBottom: 16 }} />
     <LoadError error={messages.error} retry={messages.refresh} />
     {messages.loading && !messages.data ? <Spin /> : messages.data?.content.length ? messages.data.content.map((item) => <Card key={item.id} size="small" style={{ marginBottom: 12 }} title={<Space wrap>
       <Tag>{AGENT_ROLE_LABELS[item.role || ''] || item.role || '未知角色'}</Tag>
       {item.category && <Text type="secondary">{item.category}</Text>}
       <Text type="secondary">{timeLabel(item.timestamp)}</Text>
     </Space>}>
-      {item.truncated && <Alert type="warning" showIcon title="该消息内容已截断" style={{ marginBottom: 12 }} />}
+      {item.truncated && <Alert type="warning" showIcon message="该消息内容已截断" style={{ marginBottom: 12 }} />}
       <RecordedText text={item.content} label="对话内容" />
       {item.thinking && <Collapse size="small" items={[{ key: 'thinking', label: '模型返回的思考内容', children: <RecordedText text={item.thinking} /> }]} />}
       {!item.content && !item.thinking && <Text type="secondary">该消息未保存正文。</Text>}
@@ -272,7 +273,7 @@ const AgentRecords: React.FC = () => {
         <Button type="primary" onClick={applyFilters}>查询</Button>
         <Button onClick={() => { setProjectInput(''); setTaskInput(''); setStatus(''); setScene(''); setPage(0); setParams(tab === 'sessions' ? { tab } : {}); }}>清除筛选</Button>
       </Space>
-      {tab === 'sessions' && taskId && <Alert type="info" showIcon title={`当前显示项目 ${projectId || '全部'} 的历史会话；历史会话没有扫描任务关联，不按任务 ${taskId} 筛选。`} style={{ marginBottom: 12 }} />}
+      {tab === 'sessions' && taskId && <HoverExpandAlert type="info" message={`当前显示项目 ${projectId || '全部'} 的历史会话；历史会话没有扫描任务关联，不按任务 ${taskId} 筛选。`} style={{ marginBottom: 12 }} />}
       <LoadError error={activeQuery.error} retry={activeQuery.refresh} />
       {tab === 'runs' ? <Table<AgentRunRecord> rowKey="runId" loading={runs.loading && !runs.data} dataSource={runs.data?.content || []} columns={runColumns} scroll={{ x: 1250 }}
         locale={{ emptyText: runs.error ? '加载失败，请重试。' : '没有匹配的 Agent 运行记录。开始一次 AI 技能审计后可在这里查看。' }}

@@ -1,6 +1,6 @@
 package com.codeaudit.code_audit_backend.controller;
 
-import com.codeaudit.code_audit_backend.agent.HttpSecurityAgentReviewer;
+import com.codeaudit.code_audit_backend.agent.InProcessSecurityAgentReviewer;
 import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class SecurityAgentReviewerStatusController {
 
-    private final HttpSecurityAgentReviewer reviewer;
+    private final InProcessSecurityAgentReviewer reviewer;
 
     @GetMapping("/status")
     public ResponseEntity<SecurityAgentReviewerStatus> status() {

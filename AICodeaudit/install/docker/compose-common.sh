@@ -365,7 +365,6 @@ ensure_worker_tokens() {
   ensure_named_secret PHP_ANALYSIS_WORKER_TOKEN "PHP worker HTTP"
   ensure_named_secret NODE_ANALYSIS_WORKER_TOKEN "Node worker HTTP"
   ensure_named_secret AI_MEM_WORKER_TOKEN "ai-audit-worker"
-  ensure_named_secret SECURITY_AGENT_REVIEWER_TOKEN "security-agent-reviewer"
   ensure_named_secret SECURITY_AGENT_VERIFIER_TOKEN "security-agent-verifier"
 }
 
@@ -498,7 +497,7 @@ json_escape_value() {
 # 引擎/验证 worker 容器状态检查（方案 S3/S4-4a：worker 已收敛为仅 compose 内网暴露，
 # 宿主机无法 HTTP 探活，改为检查容器运行/健康状态；仅告警不阻断——引擎侧有降级链兜底）
 check_worker_containers() {
-  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker security-agent-reviewer php-analysis-worker node-analysis-worker csharp-analysis-worker"
+  workers="security-agent-verifier ai-audit-worker go-analysis-worker java-analysis-worker php-analysis-worker node-analysis-worker csharp-analysis-worker"
   problems=""
   for svc in $workers; do
     cid="$(compose ps -q "$svc" 2>/dev/null || true)"

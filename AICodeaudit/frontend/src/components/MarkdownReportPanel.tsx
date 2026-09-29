@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Button, Card, Progress, Space, Tag, Typography } from 'antd';
+import { Button, Card, Progress, Space, Tag, Typography } from 'antd';
+import HoverExpandAlert from './HoverExpandAlert';
 import { CopyOutlined, DownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 
@@ -102,11 +103,10 @@ const MarkdownReportPanel: React.FC<Props> = ({
           )}
 
           {validationIssues && (
-            <Alert
+            <HoverExpandAlert
               type="warning"
               message="报告完整性提示"
               description={validationIssues}
-              showIcon
               style={{ fontSize: 12 }}
             />
           )}

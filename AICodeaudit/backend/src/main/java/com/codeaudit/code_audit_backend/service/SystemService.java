@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.code_audit_backend.dto.BatchSystemDeleteResponse;
 import com.codeaudit.code_audit_backend.entity.System;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -41,6 +42,13 @@ public interface SystemService {
      * @param id 系统ID
      */
     void deleteSystem(Long id);
+
+    /**
+     * 批量删除系统：逐系统级联删除（项目、漏洞、审计记录等），单个失败不影响其余系统
+     * @param systemIds 系统ID列表
+     * @return 逐系统删除结果
+     */
+    BatchSystemDeleteResponse deleteSystems(List<Long> systemIds);
 
     /**
      * 构建系统导入 Excel 模板

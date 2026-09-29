@@ -12,7 +12,6 @@ import {
   Tag,
   Space,
   Tooltip,
-  Alert,
   message,
   Empty,
 } from 'antd';
@@ -23,6 +22,7 @@ import {
   ReloadOutlined,
   FileTextOutlined,
 } from '@ant-design/icons';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import { get, post } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { canViewAgentRecords } from '../utils/authz';
@@ -792,10 +792,9 @@ const AuditTasks: React.FC = () => {
                           )}
                           {((task.resultSummary.analysis.auditSummary.unresolved?.length ?? 0) > 0
                             || (task.resultSummary.analysis.auditSummary.limitations?.length ?? 0) > 0) && (
-                            <Alert
+                            <HoverExpandAlert
                               style={{ marginTop: 6 }}
                               type="warning"
-                              showIcon
                               message="仍有未闭合覆盖债务"
                               description={[
                                 ...(task.resultSummary.analysis.auditSummary.unresolved || []).slice(0, 3)
@@ -809,19 +808,17 @@ const AuditTasks: React.FC = () => {
                       {task.resultSummary.analysis?.degradedReason
                         && task.resultSummary.analysis?.effectiveEngine
                         && task.resultSummary.analysis.effectiveEngine !== task.resultSummary.analysis.requestedEngine && (
-                        <Alert
+                        <HoverExpandAlert
                           style={{ marginTop: 8 }}
                           type="warning"
-                          showIcon
                           message="引擎降级"
                           description={`请求 ${task.resultSummary.analysis.requestedEngine}，实际 ${task.resultSummary.analysis.effectiveEngine}：${task.resultSummary.analysis.degradedReason}`}
                         />
                       )}
                       {task.resultSummary.completeness === 'PARTIAL' && (
-                        <Alert
+                        <HoverExpandAlert
                           style={{ marginTop: 8 }}
                           type="warning"
-                          showIcon
                           message={
                             (task.resultSummary.totalVulnerabilities ?? 0) === 0
                               ? '扫描不完整，未分析完的范围不能当作零漏洞'

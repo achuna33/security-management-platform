@@ -88,8 +88,27 @@ public class SharedModelConfigResolver {
         return resolveDedicated(preview, apiKeyOverride);
     }
 
+    /**
+     * 聊天（chat/stream-chat）用途解析：SHARED 来源下底座取 RAG_LLM 绑定的完整配置
+     * （端点+密钥+模型），跨 Provider 生效——平台设置中 RAG 条目测试通过即可使用；
+     * snapshotModel（项目级 RAG 覆盖）仅在底座上覆盖模型名。DEDICATED 与审计一致。
+     */
+    public SharedModelConfig resolveForChat(String snapshotModel, String snapshotProvider, String snapshotBinding) {
+        SkillEngineConfig config = configService.get();
+        boolean dedicated = SkillEngineConfigService.SOURCE_DEDICATED
+                .equalsIgnoreCase(config.getSkillModelSource() == null ? "" : config.getSkillModelSource());
+        if (dedicated) {
+            return resolveDedicated(config);
+        }
+        return resolveSharedBase(store.readSharedForChat(), snapshotModel, snapshotProvider, snapshotBinding);
+    }
+
     private SharedModelConfig resolveShared(String snapshotModel, String snapshotProvider, String snapshotBinding) {
-        SharedModelConfig shared = store.readSharedForSkill();
+        return resolveSharedBase(store.readSharedForSkill(), snapshotModel, snapshotProvider, snapshotBinding);
+    }
+
+    private SharedModelConfig resolveSharedBase(SharedModelConfig shared, String snapshotModel,
+                                                String snapshotProvider, String snapshotBinding) {
         if (shared.getProtocol() == null) {
             String alias = StringUtils.hasText(shared.getProviderAlias()) ? shared.getProviderAlias() : "未知";
             return SharedModelConfig.fail(ErrorCode.SHARED_PROVIDER_UNSUPPORTED,

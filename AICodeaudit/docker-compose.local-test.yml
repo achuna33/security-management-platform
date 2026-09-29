@@ -10,3 +10,12 @@ services:
     environment:
       AI_AUDIT_AGENT_RUNTIME: "PI"
       AI_AUDIT_CHAIN_CONTRACT_ENABLED: "true"
+      # ~/.docker/config.json 的 proxies.default 会在建容器时自动注入
+      # HTTP(S)_PROXY=127.0.0.1:7891；该代理未开时容器内 git 拉分支/克隆
+      # （GitSourceServiceImpl）与 AI 出网全部 Connection refused。
+      # 此处显式置空覆盖（service environment 优先于自动注入），恢复直连；
+      # 需要代理时改为指向宿主机，如 http://host.docker.internal:7891。
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""

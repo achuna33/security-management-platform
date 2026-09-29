@@ -1,8 +1,13 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
+import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
@@ -15,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +43,38 @@ public class ModelConfigController {
 
     private final EnvVariableRepository envRepo;
     private final AiModelRegistryCompatService registryCompat;
+    private final AiModelRouter aiModelRouter;
+    private final ProjectConfigService projectConfigService;
 
+    /**
+     * 模型选择读接口。带 projectId 时返回该项目的<b>生效值</b>（项目覆盖 ?? 系统绑定），
+     * 供审计抽屉/知识库弹窗做默认值；不带参数行为不变（全局值）。
+     */
     @GetMapping
-    public ResponseEntity<Map<String, String>> getConfig() {
-        return ResponseEntity.ok(registryCompat.readModelSelection());
+    public ResponseEntity<Map<String, String>> getConfig(@RequestParam(required = false) Long projectId) {
+        Map<String, String> cfg = registryCompat.readModelSelection();
+        if (projectId != null && projectId > 0) {
+            try {
+                ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
+                if (config != null) {
+                    String audit = ProjectConfigServiceImpl.normalizeModelOverride(config.getAiAuditModel());
+                    String rag = ProjectConfigServiceImpl.normalizeModelOverride(config.getAiRagModel());
+                    String embed = ProjectConfigServiceImpl.normalizeModelOverride(config.getAiEmbeddingModel());
+                    if (audit != null) {
+                        cfg.put("llmModelAudit", audit);
+                    }
+                    if (rag != null) {
+                        cfg.put("llmModelRag", rag);
+                    }
+                    if (embed != null) {
+                        cfg.put("embeddingModel", embed);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("读取项目模型覆盖失败，返回全局值 projectId={}: {}", projectId, e.getMessage());
+            }
+        }
+        return ResponseEntity.ok(cfg);
     }
 
     @PutMapping
@@ -81,6 +115,70 @@ public class ModelConfigController {
     public ResponseEntity<List<Map<String, String>>> getAvailableModels(
             @RequestParam(defaultValue = "llm") String type) {
         return ResponseEntity.ok(configuredModels(type));
+    }
+
+    /**
+     * 项目级模型覆盖的候选列表（扫描配置页数据源）：
+     * 三槽位（代码审计/RAG 生成/嵌入）各自的系统当前默认模型 + 已保存模型候选。
+     * 候选 = 各 LLM 用途绑定（或 RAG_EMBEDDING 绑定）上的模型名 + 旧 env 键回退；
+     * 仅暴露模型名与条目名，不含 endpoint/API Key（注册表敏感信息仍限 ADMIN 页）。
+     */
+    @GetMapping("/model-options")
+    public ResponseEntity<Map<String, Object>> getModelOptions() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("audit", slotOptions(
+                Arrays.asList(AiPurpose.AUDIT_LLM, AiPurpose.RAG_LLM),
+                Arrays.asList("DIFY_LLM_MODEL_AUDIT", "LLM_AUDIT_MODEL", "DIFY_LLM_MODEL_RAG", "LLM_RAG_MODEL"),
+                registryCompat.boundModelOrEnv(AiPurpose.AUDIT_LLM, "DIFY_LLM_MODEL_AUDIT")));
+        result.put("rag", slotOptions(
+                Arrays.asList(AiPurpose.RAG_LLM, AiPurpose.AUDIT_LLM),
+                Arrays.asList("DIFY_LLM_MODEL_RAG", "LLM_RAG_MODEL", "DIFY_LLM_MODEL_AUDIT", "LLM_AUDIT_MODEL"),
+                registryCompat.boundModelOrEnv(AiPurpose.RAG_LLM, "DIFY_LLM_MODEL_RAG")));
+        result.put("embedding", slotOptions(
+                Arrays.asList(AiPurpose.RAG_EMBEDDING),
+                Arrays.asList("DIFY_EMBEDDING_MODEL"),
+                registryCompat.boundModelOrEnv(AiPurpose.RAG_EMBEDDING, "DIFY_EMBEDDING_MODEL")));
+        return ResponseEntity.ok(result);
+    }
+
+    private Map<String, Object> slotOptions(List<AiPurpose> purposes, List<String> legacyEnvKeys,
+                                            String defaultModel) {
+        List<Map<String, String>> options = new ArrayList<>();
+        for (AiPurpose purpose : purposes) {
+            AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(purpose);
+            if (resolution == null || resolution.getBinding() == null) {
+                continue;
+            }
+            String model = resolution.getBinding().getModelName();
+            String entryName = resolution.getEntry() != null
+                    ? resolution.getEntry().getEntryName() : null;
+            addOptionRow(options, model, entryName);
+        }
+        for (String key : legacyEnvKeys) {
+            addOptionRow(options, read(key, ""), null);
+        }
+        Map<String, Object> slot = new LinkedHashMap<>();
+        slot.put("defaultModel", defaultModel == null ? "" : defaultModel);
+        slot.put("options", options);
+        return slot;
+    }
+
+    private void addOptionRow(List<Map<String, String>> options, String model, String entryName) {
+        if (model == null || model.trim().isEmpty()) {
+            return;
+        }
+        String value = model.trim();
+        for (Map<String, String> existing : options) {
+            if (value.equals(existing.get("model"))) {
+                return;
+            }
+        }
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("model", value);
+        row.put("entryName", entryName == null ? "" : entryName.trim());
+        row.put("label", entryName != null && !entryName.trim().isEmpty()
+                ? entryName.trim() + " · " + value : value);
+        options.add(row);
     }
 
     private List<Map<String, String>> configuredModels(String type) {

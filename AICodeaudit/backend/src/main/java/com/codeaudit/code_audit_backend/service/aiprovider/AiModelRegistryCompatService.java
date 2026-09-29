@@ -48,6 +48,16 @@ public class AiModelRegistryCompatService {
         return readEnv(legacyEnvKey);
     }
 
+    /** 用途绑定条目的端点（未绑定/未填返回 null；供跨 Provider 错配判断）。 */
+    public String boundEndpointOrNull(AiPurpose purpose) {
+        AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(purpose);
+        if (resolution == null || resolution.getEntry() == null) {
+            return null;
+        }
+        String endpoint = resolution.getEntry().getEndpoint();
+        return StringUtils.hasText(endpoint) ? endpoint.trim() : null;
+    }
+
     /** 审计页模型选择契约（/api/ai-audit/model-config）的读聚合。 */
     public Map<String, String> readModelSelection() {
         Map<String, String> cfg = new LinkedHashMap<>();

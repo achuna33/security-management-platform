@@ -1,5 +1,7 @@
 package com.codeaudit.code_audit_backend.service.impl;
 
+import com.codeaudit.code_audit_backend.dto.BatchSystemDeleteItemResult;
+import com.codeaudit.code_audit_backend.dto.BatchSystemDeleteResponse;
 import com.codeaudit.code_audit_backend.entity.BusinessLine;
 import com.codeaudit.code_audit_backend.entity.System;
 import com.codeaudit.code_audit_backend.model.Project;
@@ -22,15 +24,19 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Service
 public class SystemServiceImpl implements SystemService {
@@ -51,6 +57,9 @@ public class SystemServiceImpl implements SystemService {
 
     @Autowired(required = false)
     private VulnOpsSystemSyncService vulnOpsSystemSyncService;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Override
     public List<System> getAllSystems() {
@@ -124,6 +133,36 @@ public class SystemServiceImpl implements SystemService {
             codeRepositoryService.purgeRepositoriesBySystemName(existingSystem.getSystemName());
         }
         systemRepository.delete(existingSystem);
+    }
+
+    @Override
+    public BatchSystemDeleteResponse deleteSystems(List<Long> systemIds) {
+        BatchSystemDeleteResponse response = new BatchSystemDeleteResponse();
+        List<Long> distinctIds = systemIds == null ? Collections.emptyList() : systemIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        response.setTotal(distinctIds.size());
+        for (Long id : distinctIds) {
+            System system = systemRepository.findById(id).orElse(null);
+            if (system == null) {
+                response.getResults().add(BatchSystemDeleteItemResult.success(id, null, "系统不存在，视为已删除"));
+                response.setDeleted(response.getDeleted() + 1);
+                continue;
+            }
+            String systemName = system.getSystemName();
+            try {
+                // 逐系统独立事务：单个系统删除失败只回滚该系统，不影响其余系统
+                transactionTemplate.executeWithoutResult(status -> deleteSystem(id));
+                response.getResults().add(BatchSystemDeleteItemResult.success(id, systemName, "已删除"));
+                response.setDeleted(response.getDeleted() + 1);
+            } catch (Exception e) {
+                logger.warn("批量删除系统失败, systemId={}, systemName={}", id, systemName, e);
+                response.getResults().add(BatchSystemDeleteItemResult.failure(id, systemName, e.getMessage()));
+                response.setFailed(response.getFailed() + 1);
+            }
+        }
+        return response;
     }
 
     @Override

@@ -110,9 +110,9 @@ public class LocalRagIndexService {
         index.setUpdatedAt(Instant.now().toString());
         index.setFileCount(fileCount);
         index.setChunkCount(chunks.size());
-        applyProviderEmbeddings(chunks, progress);
+        applyProviderEmbeddings(chunks, progress, projectId);
         index.setEmbeddingSource(embeddingService != null ? embeddingService.preferredSource() : LocalRagEmbeddingService.SOURCE_HASH);
-        index.setEmbeddingModel(embeddingService != null ? embeddingService.embeddingModelName() : "hash");
+        index.setEmbeddingModel(embeddingService != null ? embeddingService.embeddingModelName(projectId) : "hash");
         index.setChunks(chunks);
         emit(progress, "writing", "写入本地索引 " + chunks.size() + " 块", 85);
         indexStore.save(index);
@@ -138,7 +138,7 @@ public class LocalRagIndexService {
         }
     }
 
-    private void applyProviderEmbeddings(List<LocalRagChunk> chunks, ProgressListener progress) {
+    private void applyProviderEmbeddings(List<LocalRagChunk> chunks, ProgressListener progress, Long projectId) {
         if (embeddingService == null || chunks == null || chunks.isEmpty()) {
             return;
         }
@@ -147,7 +147,7 @@ public class LocalRagIndexService {
         for (int i = 0; i < chunks.size(); i++) {
             texts.add(chunks.get(i).getText());
         }
-        List<float[]> vectors = embeddingService.embedTexts(texts);
+        List<float[]> vectors = embeddingService.embedTexts(texts, projectId);
         if (vectors == null || vectors.size() != chunks.size()) {
             return;
         }

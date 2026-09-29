@@ -1,20 +1,22 @@
 /**
- * 全量审计执行视图（TODO-083 第三轮·方案 B）——AIAudit 页内主视图切换的执行主体。
- * 与对话视图互补：发起（job 化持久化，刷新/切页不中断）→ 实时逐条明细（SSE 订阅
- * jobId，断线由 2s 轮询兜底）→ 完成态批次报告。
+ * 批量审计弹窗（TODO-083 第三轮·方案 B，弹窗化 + 极简化）——由 AIAudit 页以 Modal 覆盖层承载，
+ * 点击「批量审计」不切换页面，对话 DOM 全程保留。
+ * 发起前是标准确认弹窗（一句文案 + footer 取消/开始审计）；发起后变为进度 + 逐条明细。
+ * job 化持久化：关闭弹窗即后台运行，重新打开经 batch-jobs 自动接续。
  * 数据链：POST /hit-defects/jobs 发起；GET /hit-defects?jobId=X 订阅实时事件；
  * GET /hit-defects/jobs/{id} 轮询兜底；GET /projects/{id}/batch-jobs 断线恢复。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, Button, Descriptions, InputNumber, Progress, Segmented, Space,
+  Alert, Button, Descriptions, Modal, Progress, Space,
   Spin, Tag, Typography, message,
 } from 'antd';
-import { ArrowLeftOutlined, PlayCircleOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons';
+import HoverExpandAlert from './HoverExpandAlert';
 import { createAuthEventSource, get, post } from '../utils/api';
+import { fetchScanTaskDefaults } from '../utils/scanTaskProgress';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import BatchReportModal from './BatchReportModal';
-import BlackboardModal from './BlackboardModal';
 
 const { Text } = Typography;
 
@@ -68,21 +70,22 @@ const conclusionText = (raw?: string | null): string | null => {
 };
 
 export interface BatchExecutionPanelProps {
+  open: boolean;
   projectId: number | null;
   projectName?: string;
-  onBack: () => void;
+  onClose: () => void;
 }
 
-const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, projectName, onBack }) => {
+const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, projectId, projectName, onClose }) => {
   const tokens = useThemeTokens();
-  const [auditMode, setAuditMode] = useState<'increment' | 'retro'>('increment');
-  const [concurrency, setConcurrency] = useState<number>(2);
+  // 执行模式不由用户选择：跟随项目配置「默认扫描模式」；并发由后端按系统配置自动分配
+  const [configMode, setConfigMode] = useState<'full' | 'incremental' | null>(null);
   const [launching, setLaunching] = useState(false);
 
   const [jobId, setJobId] = useState<number | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatusInfo | null>(null);
   const [items, setItems] = useState<DetailItem[]>([]);
-  const [restoring, setRestoring] = useState(projectId != null);
+  const [restoring, setRestoring] = useState(false);
 
   const pollRef = useRef<number | null>(null);
   const esRef = useRef<EventSource | null>(null);
@@ -100,6 +103,11 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
     esRef.current = null;
   }, []);
   useEffect(() => () => { stopPolling(); closeSse(); }, [stopPolling, closeSse]);
+
+  // 弹窗关闭即停本地轮询/SSE（job 在后端继续跑，重开时由恢复逻辑接续）
+  useEffect(() => {
+    if (!open) { stopPolling(); closeSse(); }
+  }, [open, stopPolling, closeSse]);
 
   const upsertItem = useCallback((item: DetailItem, replaceAuditing = true) => {
     setItems((prev) => {
@@ -144,7 +152,14 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
                 conclusion: conclusionText(String(d.aiAuditConclusion ?? '')),
               })));
             }
-            if (st.status === 'success') message.success('全量审计批次完成');
+            if (st.status === 'success') {
+              // total=0 的"成功"批次对用户是反直觉的，必须明说原因，不能只弹"完成"
+              if ((st.totalCount ?? 0) === 0) {
+                message.info('本批次没有待审计的缺陷（无 SAST 命中缺陷，或当前模式下没有新内容）');
+              } else {
+                message.success('批量审计已完成');
+              }
+            }
           }
         })
         .catch(() => { /* 单次失败忽略 */ });
@@ -154,7 +169,8 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
   // SSE 实时逐条明细（jobId 订阅模式；断线只丢实时性，job 由轮询兜底）
   const subscribeJob = useCallback((id: number) => {
     closeSse();
-    const es = createAuthEventSource(`/api/ai-audit/hit-defects?jobId=${id}`);
+    // 后端 /hit-defects 的 projectId 为必填参数，仅带 jobId 会 400（实时明细静默失效）
+    const es = createAuthEventSource(`/api/ai-audit/hit-defects?jobId=${id}&projectId=${projectId ?? ''}`);
     esRef.current = es;
     const parse = (e: MessageEvent): Record<string, unknown> | null => {
       try { return JSON.parse(e.data); } catch { return null; }
@@ -196,7 +212,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
     es.addEventListener('audit_done', () => { closeSse(); });
     es.addEventListener('complete', () => { closeSse(); });
     es.addEventListener('error', () => { /* SSE 断开：轮询兜底，任务不受影响 */ });
-  }, [closeSse, upsertItem]);
+  }, [closeSse, upsertItem, projectId]);
 
   const attachJob = useCallback((id: number) => {
     setJobId(id);
@@ -205,9 +221,9 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
     subscribeJob(id);
   }, [pollJob, subscribeJob]);
 
-  // 断线恢复：进入视图时找回该项目进行中的批次（刷新/切页不中断的关键）
+  // 断线恢复：弹窗打开时找回该项目进行中的批次（关闭再开 / 刷新页面均自动接续）
   useEffect(() => {
-    if (projectId == null) { setRestoring(false); return; }
+    if (!open || projectId == null) { setRestoring(false); return; }
     let active = true;
     setRestoring(true);
     get<{ batches?: Array<JobStatusInfo & { jobId: number }> }>(`/api/ai-audit/projects/${projectId}/batch-jobs?limit=5`)
@@ -221,21 +237,38 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
       .catch(() => {})
       .finally(() => { if (active) setRestoring(false); });
     return () => { active = false; };
-  }, [projectId, attachJob]);
+  }, [open, projectId, attachJob]);
+
+  // 只读展示项目配置的默认扫描模式（发起时后端按同一配置解析，此处仅提示）
+  useEffect(() => {
+    if (projectId == null) { setConfigMode(null); return; }
+    let active = true;
+    fetchScanTaskDefaults(projectId)
+      .then((d) => { if (active) setConfigMode(d.defaultScanMode === 'full' ? 'full' : 'incremental'); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [projectId]);
+
+  // 切换项目不残留上一个项目的批次视图（组件常驻，弹窗开合不卸载）
+  useEffect(() => {
+    setJobId(null);
+    setJobStatus(null);
+    setItems([]);
+  }, [projectId]);
 
   const handleLaunch = async () => {
     if (projectId == null) return;
     setLaunching(true);
     try {
-      const modeQuery = auditMode === 'retro' ? 'force=true' : 'skipAudited=true';
-      const res = await post<{ jobId?: number }>(
-        `/api/ai-audit/hit-defects/jobs?projectId=${projectId}&${modeQuery}&concurrency=${concurrency}`,
+      // 不传模式与并发：模式由后端按项目配置「默认扫描模式」解析，并发取系统配置（默认 4）
+      const res = await post<{ jobId?: number; mode?: string }>(
+        `/api/ai-audit/hit-defects/jobs?projectId=${projectId}`,
         {}
       );
       if (res?.jobId) {
         setItems([]);
         attachJob(res.jobId);
-        message.success('全量审计已发起（任务已持久化，切换视图或刷新均不中断）');
+        message.success('批量审计已开始，弹窗可随时关闭，任务后台继续');
       }
     } catch (e) {
       message.error('发起失败：' + (e instanceof Error ? e.message : String(e)));
@@ -255,68 +288,66 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
   };
 
   const sectionCard: React.CSSProperties = {
-    padding: 20,
+    padding: 16,
     borderRadius: tokens.radius.md,
     border: `1px solid ${tokens.color.border.subtle}`,
     background: tokens.color.bg.surface,
-    marginBottom: 16,
+    marginBottom: 12,
   };
   const statusMeta = JOB_STATUS_META[jobStatus?.status ?? ''] ?? { color: 'default', label: jobStatus?.status ?? '—' };
+  const titleSuffix = projectName ? ` · ${projectName}` : '';
+
+  // footer 随阶段变化：确认（取消/开始审计）→ 执行中（后台运行）→ 终态（关闭）
+  let footer: React.ReactNode = null;
+  if (!restoring && jobStatus == null) {
+    footer = [
+      <Button key="cancel" onClick={onClose}>取消</Button>,
+      <Button
+        key="launch"
+        type="primary"
+        icon={<PlayCircleOutlined />}
+        loading={launching}
+        disabled={projectId == null}
+        onClick={handleLaunch}
+      >
+        开始审计
+      </Button>,
+    ];
+  } else if (running) {
+    footer = <Button key="background" onClick={onClose}>后台运行</Button>;
+  } else if (jobStatus != null) {
+    footer = <Button key="close" type="primary" onClick={onClose}>关闭</Button>;
+  }
 
   return (
-    <div>
-      {/* 顶栏：返回对话 + 标题 + 执行黑板入口 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
-        <Space size={12}>
-          <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回对话</Button>
-          <ThunderboltOutlined style={{ color: tokens.color.primary, fontSize: 18 }} />
-          <Text strong style={{ fontSize: 15 }}>
-            全量审计{projectName ? ` · ${projectName}` : ''}
-          </Text>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            任务已持久化：切换视图 / 刷新页面均不中断，重新进入自动接续
-          </Text>
-        </Space>
-        {projectId != null && <BlackboardModal projectId={String(projectId)} buttonText="执行黑板" />}
-      </div>
-
+    <Modal
+      open={open}
+      onCancel={onClose}
+      footer={footer}
+      width={jobStatus == null ? 520 : 880}
+      title={`${jobStatus == null ? '发起批量审计' : '批量审计'}${titleSuffix}`}
+      styles={{ body: { paddingTop: 16 } }}
+    >
       {restoring && (
         <div style={{ textAlign: 'center', padding: '24px 0' }}>
           <Spin /><Text type="secondary" style={{ marginLeft: 10, fontSize: 12 }}>正在检查进行中的批次…</Text>
         </div>
       )}
 
+      {/* 发起前：极简确认 */}
       {!restoring && jobStatus == null && (
-        /* 发起表单 */
-        <div style={sectionCard}>
-          <Text strong style={{ display: 'block', marginBottom: 12 }}>发起全量审计</Text>
-          <Space size={20} wrap style={{ marginBottom: 16 }}>
-            <Space size={8}>
-              <Text type="secondary">模式</Text>
-              <Segmented
-                value={auditMode}
-                onChange={(v) => setAuditMode(v as 'increment' | 'retro')}
-                options={[
-                  { label: '增量（跳过已审计）', value: 'increment' },
-                  { label: '全量重审（忽略已审状态）', value: 'retro' },
-                ]}
-              />
-            </Space>
-            <Space size={8}>
-              <Text type="secondary">并发</Text>
-              <InputNumber min={1} max={8} value={concurrency} onChange={(v) => setConcurrency(v ?? 2)} />
-            </Space>
+        <div>
+          <Text style={{ fontSize: 14, display: 'block' }}>
+            将对该项目的全部 SAST 命中缺陷执行 AI 批量审计。
+          </Text>
+          <Space size={8} wrap style={{ marginTop: 12 }}>
+            <Tag style={{ margin: 0 }}>
+              {configMode === 'full' ? '全量重审' : '增量（跳过已审计）'}
+            </Tag>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              模式跟随项目配置 · 并发由系统自动分配 · 任务后台持久化，可随时关闭弹窗
+            </Text>
           </Space>
-          <Button
-            type="primary"
-            icon={<PlayCircleOutlined />}
-            size="large"
-            loading={launching}
-            disabled={projectId == null}
-            onClick={handleLaunch}
-          >
-            发起全量审计
-          </Button>
         </div>
       )}
 
@@ -342,8 +373,21 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
               <Descriptions.Item label="跳过">{jobStatus.skippedCount ?? 0}</Descriptions.Item>
               <Descriptions.Item label="失败">{jobStatus.failedCount ?? 0}</Descriptions.Item>
             </Descriptions>
+            {running && (
+              <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
+                任务已持久化：关闭弹窗后台继续，重新打开自动接续
+              </Text>
+            )}
             {jobStatus.errorMessage && (
-              <Alert type="error" showIcon title={jobStatus.errorMessage} style={{ marginTop: 8 }} />
+              <Alert type="error" showIcon message="批次执行失败" description={jobStatus.errorMessage} style={{ marginTop: 8 }} />
+            )}
+            {!running && jobStatus.status === 'success' && (jobStatus.totalCount ?? 0) === 0 && (
+              <HoverExpandAlert
+                type="info"
+                style={{ marginTop: 8 }}
+                message="本批次没有待审计的缺陷"
+                description="该批次未纳入任何缺陷候选：项目可能尚无 SAST 命中缺陷（AI 审计只处理「命中且含调用链」的缺陷），或增量模式下均已有审计结论。请先在「扫描漏洞」页完成 SAST 扫描，或在项目配置中将「默认扫描模式」改为全量扫描后重新发起。"
+              />
             )}
             {!running && (
               <Space style={{ marginTop: 12 }}>
@@ -351,7 +395,6 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
                 <Button onClick={() => { setJobStatus(null); setJobId(null); setItems([]); }}>
                   再次发起
                 </Button>
-                <Button onClick={onBack}>返回对话</Button>
               </Space>
             )}
           </div>
@@ -369,7 +412,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
                 {running ? '等待第一条判定事件…' : '本批次无明细事件'}
               </Text>
             ) : (
-              <div style={{ maxHeight: 360, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ maxHeight: 300, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {items.map((item, i) => {
                   const meta = ITEM_STATUS_META[item.status];
                   return (
@@ -404,7 +447,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ projectId, pr
           </div>
         </>
       )}
-    </div>
+    </Modal>
   );
 };
 

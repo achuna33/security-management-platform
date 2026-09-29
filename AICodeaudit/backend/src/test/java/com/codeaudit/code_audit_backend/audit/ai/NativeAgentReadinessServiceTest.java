@@ -39,6 +39,12 @@ class NativeAgentReadinessServiceTest {
     @Mock
     private SharedModelConfigResolver modelConfigResolver;
 
+    @Mock
+    private com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService registryCompat;
+
+    @Mock
+    private com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
+
     @InjectMocks
     private NativeAgentReadinessService projectDifyWorkflowService;
 

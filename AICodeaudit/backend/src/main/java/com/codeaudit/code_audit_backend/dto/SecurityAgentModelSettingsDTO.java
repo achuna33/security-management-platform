@@ -18,5 +18,5 @@ public class SecurityAgentModelSettingsDTO {
     private double minConfidence;
     private boolean includeEvidence;
     private LocalDateTime updatedAt;
-    private SecurityAgentReviewerConfigStatusDTO sidecarStatus;
+    private SecurityAgentReviewerConfigStatusDTO reviewerStatus;
 }

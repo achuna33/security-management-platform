@@ -255,7 +255,7 @@ public class HitDefectAuditOrchestrator {
         log.info("批量漏洞审计 projectId={} scene={} difyUser={} perDefectSession=true",
                 projectId, scene, difyUserId);
 
-        HitDefectAuditModelSnapshot modelSnapshot = resolveModelSnapshot(options);
+        HitDefectAuditModelSnapshot modelSnapshot = resolveModelSnapshot(options, projectConfig);
         aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_START, AiAuditLogEventType.STATUS_RUNNING)
                 .operator(operator)
                 .projectId(projectId)
@@ -3274,11 +3274,18 @@ public class HitDefectAuditOrchestrator {
         auditSupplementRuntimeStore.remove(session.getTokenId());
     }
 
-    private HitDefectAuditModelSnapshot resolveModelSnapshot(HitDefectAuditOptions options) {
+    private HitDefectAuditModelSnapshot resolveModelSnapshot(HitDefectAuditOptions options,
+                                                             ProjectConfigDTO projectConfig) {
         HitDefectAuditModelSnapshot provided = options.getModelSnapshot();
+        // 项目级模型覆盖（扫描配置页）：优先于旧 env 键，低于请求显式参数；凭据仍沿用系统绑定条目
+        String projectAuditModel = projectConfig != null
+                ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiAuditModel()) : null;
+        String projectRagModel = projectConfig != null
+                ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiRagModel()) : null;
         return HitDefectAuditModelSnapshot.builder()
                 .llmModelAudit(firstNonBlank(
                         provided != null ? provided.getLlmModelAudit() : null,
+                        projectAuditModel,
                         readEnabledEnv("DIFY_LLM_MODEL_AUDIT")))
                 .llmModelAuditProvider(provided != null ? provided.getLlmModelAuditProvider() : null)
                 .llmModelAuditProviderBinding(firstNonBlank(
@@ -3286,6 +3293,7 @@ public class HitDefectAuditOrchestrator {
                         sharedProviderBindingSafe()))
                 .llmModelRag(firstNonBlank(
                         provided != null ? provided.getLlmModelRag() : null,
+                        projectRagModel,
                         readEnabledEnv("DIFY_LLM_MODEL_RAG")))
                 .llmModelRagProvider(provided != null ? provided.getLlmModelRagProvider() : null)
                 .build();

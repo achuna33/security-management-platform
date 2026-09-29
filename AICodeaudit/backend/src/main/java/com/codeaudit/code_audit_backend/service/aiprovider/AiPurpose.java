@@ -12,16 +12,12 @@ import java.util.Set;
  */
 public enum AiPurpose {
 
-    /** 代码审计主模型（NativeAgent 直连 + SKILL 引擎共享默认） */
+    /** 代码审计主模型（NativeAgent 直连 + SKILL 引擎与 Security Agent 复核共享同一绑定） */
     AUDIT_LLM("代码审计模型"),
     /** RAG 生成模型 */
     RAG_LLM("RAG 生成模型"),
     /** RAG 嵌入模型（OpenAI 兼容 /embeddings；不支持时消费方回退哈希向量） */
-    RAG_EMBEDDING("RAG 嵌入模型"),
-    /** Security Agent 评审模型（Sidecar 运行时当前仅实现 DASHSCOPE，ADR-4） */
-    SECURITY_AGENT("Security Agent 评审模型", EnumSet.of(LlmProtocol.DASHSCOPE)),
-    /** 技能检测引擎模型（SHARED 模式的显式绑定；未绑定时回退 AUDIT_LLM） */
-    SKILL_ENGINE("技能检测引擎模型");
+    RAG_EMBEDDING("RAG 嵌入模型");
 
     private final String label;
     private final Set<LlmProtocol> supportedProtocols;

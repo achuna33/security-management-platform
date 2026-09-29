@@ -1,10 +1,10 @@
 # Security Agent 详细设计与实施方案
 
-> 文档版本：V2.2  
-> 更新日期：2026-07-24  
-> 文档状态：阶段 5.2 静态语义 Verify 已完成 AUTHZ / CONFIG / TOKEN / CRYPTO_PRIVACY 的 V0 结构化验证、VerifyJob 持久化/API 和 Neo4j 调用图事实增强首版；阶段 5.3 已落地 Verify Worker 骨架与首批静态模板，AUTHZ 进一步补齐了依赖来源和多语言 Web 路由入口级权限风险检测，整体设计初衷验收为“有条件通过”  
+> 文档版本：V2.3  
+> 更新日期：2026-09-26  
+> 文档状态：V2.3 起 Reviewer Sidecar 退役，模型复核收编主平台进程内（PI agent 唯一 AI 执行体）；此前阶段状态见 V2.2 及文末变更记录  
 > 适用范围：AICodeaudit 配置风险、越权、加密、Token、签名和隐私脱敏审计  
-> 技术边界：主平台 JDK 8 / Spring Boot 2.7；Reviewer Sidecar JDK 17 / Spring Boot 3.5 / Spring AI Alibaba  
+> 技术边界：主平台 JDK 8 / Spring Boot 2.7；复核进程内执行（技能引擎三协议 LLM 客户端）；Verify Worker JDK 17 / :18084 维持不变  
 > 目标读者：架构师、安全研发、后端研发、前端研发、测试、运维和安全运营人员
 
 Security Agent 复用现有扫描制品、审计任务和项目漏洞台账，不创建独立业务门户。
@@ -2452,3 +2452,28 @@ security-agent-testbed/
 - API Key、密码、Token、密钥和个人敏感字段不会出现在测试快照；
 - Reviewer 继续兼容现有输入；
 - 文档中的状态、字段和实际 API 保持一致。
+
+---
+
+## V2.3 变更记录（2026-09-26）：复核收编进程内，Reviewer Sidecar 退役
+
+### 背景与决策
+
+平台此前存在两个调 LLM 的执行体：技能引擎（PI agent，直连 Provider）与 Security Agent Reviewer Sidecar（JDK 17 / Spring AI Alibaba，:18082）。双轨维护成本高，且 Sidecar 的 DashScope-only 约束（Spring AI Alibaba 实现）束缚模型选型。决策：**PI agent 成为唯一 AI agent**，复核功能迁移至主平台进程内，Sidecar 整体退役。
+
+### 实现要点
+
+- 新增 `backend/.../agent/InProcessSecurityAgentReviewer.java`：`SecurityAgentReviewer` 接口的 STATIC_AI 唯一实现。模型四元组经 `AiModelRouter.resolve(AiPurpose.SECURITY_AGENT)` 解析，LLM 调用复用技能引擎三协议客户端（`SkillEngineInvoker.clientFor` → OpenAI 兼容 / DashScope / Anthropic）。复核编排（confidence 降序 + fingerprint 排序、maxCandidates 截断、启发式回落）、提示词（PROMPT_VERSION 2026.07.3 保持）与响应强校验（每候选恰一个 decision、未知/缺失 fingerprint 拒绝）逐条移植自 Sidecar，fail-open 不变量不变。
+- 删除 `HttpSecurityAgentReviewer`、`SecurityAgentReviewerConfigClient`、`SecurityAgentModelConfigReconciler`（60s 对账推送）、`SecurityAgentReviewerRuntimeConfig` 与 `POST /settings/sync` 端点。
+- 评审六参数（modelEnabled/failOpen/maxCandidates/minConfidence/includeEvidence/temperature）从 Sidecar 内消费改为进程内消费（`security_agent_model_configs` 单行）；`POST /settings/test` 改为进程内直连测试；`GET /api/security-agent/reviewer/status` 探针改本地判定（UP / DEGRADED / UNAVAILABLE / DISABLED，响应形状兼容）。
+- `AiPurpose.SECURITY_AGENT` 协议约束放开为三协议（DashScope-only 根因随 Sidecar 消失）；设置页与 AI 配置总览状态展示同步更新。
+- `security-agent-reviewer/` 模块删除（git 历史可找回）；两份 docker compose、properties、`.env.example`、安装脚本同步清理。**security-agent-verifier（:18084，不调 LLM）不受影响。**
+- 可观测性：每次复核写入 `ai_audit_logs`（事件 `SECURITY_AGENT_REVIEW`，含候选数/接受/驳回/耗时/模型），AI 日志页可筛。
+
+### 验收要点
+
+- STATIC_AI 复核全程无 :18082 网络调用，LLM 请求经进程内三协议客户端发出（AI 日志可见 `SECURITY_AGENT_REVIEW`）；
+- SECURITY_AGENT 用途可绑定任意协议条目，测试连接真实发出；
+- REJECTED 候选仍不进 `project_findings`（持久化语义不变）；
+- Sidecar 未部署时设置页/项目配置页无 UNAVAILABLE 误报；
+- `InProcessSecurityAgentReviewerTest`（9 例）+ `SecurityAgentModelSettingsServiceTest`（3 例）全绿；后端 JDK 8 编译、前端构建、compose config 通过。

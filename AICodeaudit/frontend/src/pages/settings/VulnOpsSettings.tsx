@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -13,6 +12,7 @@ import {
   notification,
 } from 'antd';
 import { ApiOutlined, LinkOutlined, SaveOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { get, post, put } from '../../utils/api';
 import { useThemeTokens } from '../../hooks/useThemeTokens';
 import { VULNERABILITY_STATUS_OPTIONS, vulnerabilityStatusLabel } from '../../utils/vulnerabilityStatus';
@@ -151,9 +151,8 @@ const VulnOpsSettingsPanel: React.FC = () => {
       </Paragraph>
 
       {!configured && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 16 }}
           message="集成尚未就绪"
           description="请填写 API 地址与同步令牌并启用保存；同时确保漏洞运营后端已启动并可访问。"

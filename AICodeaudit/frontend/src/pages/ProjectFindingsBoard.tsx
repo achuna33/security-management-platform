@@ -37,6 +37,7 @@ import {
 } from '@ant-design/icons';
 import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
 import { hasMenu } from '../utils/authz';
 import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
@@ -1288,9 +1289,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
           )}
 
           {pendingAutoClose.length > 0 && (
-            <Alert
+            <HoverExpandAlert
               type="warning"
-              showIcon
               message={`${pendingAutoClose.length} 条待复核自动关闭`}
               description={
                 <div
@@ -1551,9 +1551,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                       ]}
                     />
                     {evidence.reviewReason ? (
-                      <Alert
+                      <HoverExpandAlert
                         type={evidence.reviewStatus === 'REJECTED' ? 'warning' : 'info'}
-                        showIcon
                         style={{ marginTop: 12 }}
                         message="复核说明"
                         description={evidence.reviewReason}
@@ -1626,9 +1625,8 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                           />
                         ) : null}
                         {bundle.limitations.length > 0 ? (
-                          <Alert
+                          <HoverExpandAlert
                             type="warning"
-                            showIcon
                             style={{ marginTop: 10 }}
                             message="证据限制"
                             description={bundle.limitations.join('；')}

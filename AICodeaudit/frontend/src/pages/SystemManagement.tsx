@@ -23,6 +23,7 @@ import {
   Popover,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import {
   PlusOutlined,
   EditOutlined,
@@ -169,6 +170,20 @@ interface BatchScanResult {
   message?: string;
 }
 
+interface BatchSystemDeleteItemResult {
+  systemId: number;
+  systemName?: string;
+  success: boolean;
+  message?: string;
+}
+
+interface BatchSystemDeleteResponse {
+  total: number;
+  deleted: number;
+  failed: number;
+  results: BatchSystemDeleteItemResult[];
+}
+
 const defaultBatchTemplate = (): ScanConfigTemplate => ({
   name: '',
   language: 'java源码',
@@ -272,6 +287,9 @@ const SystemManagement: React.FC = () => {
   const [deleteSystemTarget, setDeleteSystemTarget] = useState<System | null>(null);
   const [deleteSystemConfirmText, setDeleteSystemConfirmText] = useState('');
   const [deletingSystemId, setDeletingSystemId] = useState<number | null>(null);
+  const [openBatchDeleteDialog, setOpenBatchDeleteDialog] = useState(false);
+  const [batchDeleteConfirmText, setBatchDeleteConfirmText] = useState('');
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   const fetchBusinessLines = async () => {
     try {
@@ -629,6 +647,48 @@ const SystemManagement: React.FC = () => {
     }
   };
 
+  const handleOpenBatchDelete = () => {
+    if (batchDeleteTargets.length === 0) {
+      message.warning('请先勾选要删除的系统');
+      return;
+    }
+    setBatchDeleteConfirmText('');
+    setOpenBatchDeleteDialog(true);
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    if (batchDeleteConfirmText.trim() !== '删除' || batchDeleteTargets.length === 0) {
+      return;
+    }
+    setBatchDeleting(true);
+    try {
+      const result = await post<BatchSystemDeleteResponse>('/api/systems/batch-delete', {
+        systemIds: batchDeleteTargets.map((system) => system.id),
+      });
+      setOpenBatchDeleteDialog(false);
+      setBatchDeleteConfirmText('');
+      const failedItems = (result.results || []).filter((item) => !item.success);
+      if (failedItems.length > 0) {
+        const detail = failedItems
+          .slice(0, 5)
+          .map((item) => `「${item.systemName || item.systemId}」${item.message || '删除失败'}`)
+          .join('；');
+        message.warning(
+          `批量删除完成：成功 ${result.deleted} 个，失败 ${result.failed} 个。${detail}` +
+            (failedItems.length > 5 ? ` 等 ${failedItems.length} 个失败` : '')
+        );
+      } else {
+        message.success(`已删除 ${result.deleted} 个系统及其关联数据`);
+      }
+      await fetchSystems();
+      await fetchMappings();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '批量删除失败');
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
   const handleEnterProjects = (system: System) => {
     navigate(`/system/${system.id}/projects`);
   };
@@ -902,14 +962,13 @@ const SystemManagement: React.FC = () => {
 
   const selectedSystemIdSet = useMemo(() => new Set(selectedSystemIds), [selectedSystemIds]);
   const filteredSystemIdSet = useMemo(() => new Set(filteredSystems.map((system) => system.id)), [filteredSystems]);
-  const selectableFilteredSystemIds = filteredSystems
-    .filter((system) => Boolean((system.repositoryUrl || '').trim()))
-    .map((system) => system.id);
-  const selectedFilteredGitCount = selectableFilteredSystemIds
+  // 批量选择面向所有系统（删除等操作不要求配置 Git 地址），可扫描目标再按 Git 地址过滤
+  const selectableFilteredSystemIds = filteredSystems.map((system) => system.id);
+  const selectedFilteredCount = selectableFilteredSystemIds
     .filter((id) => selectedSystemIdSet.has(id)).length;
-  const allFilteredGitSelected =
+  const allFilteredSelected =
     selectableFilteredSystemIds.length > 0 &&
-    selectedFilteredGitCount === selectableFilteredSystemIds.length;
+    selectedFilteredCount === selectableFilteredSystemIds.length;
   const selectedVisibleBatchScanTargets = filteredSystems.filter((system) =>
     selectedSystemIdSet.has(system.id) && Boolean((system.repositoryUrl || '').trim())
   );
@@ -926,6 +985,11 @@ const SystemManagement: React.FC = () => {
     ? selectedBatchScanTargets
     : selectedVisibleBatchScanTargets;
   const hiddenBatchTargetCount = selectedHiddenBatchScanTargets.length;
+  const batchDeleteTargets = systems.filter((system) => selectedSystemIdSet.has(system.id));
+  const batchDeleteProjectTotal = batchDeleteTargets.reduce(
+    (sum, system) => sum + (projectCountBySystem[system.id] || 0),
+    0
+  );
   const retryableBatchResultCount = (batchScanJob?.results || [])
     .filter((row) => row.skipped || !row.success).length;
   const batchProcessed =
@@ -982,7 +1046,7 @@ const SystemManagement: React.FC = () => {
     });
   };
 
-  const toggleFilteredGitSelection = (checked: boolean) => {
+  const toggleFilteredSelection = (checked: boolean) => {
     setSelectedSystemIds((prev) => {
       const next = new Set(prev);
       selectableFilteredSystemIds.forEach((id) => {
@@ -1047,25 +1111,21 @@ const SystemManagement: React.FC = () => {
     {
       title: (
         <Checkbox
-          checked={allFilteredGitSelected}
-          indeterminate={selectedFilteredGitCount > 0 && !allFilteredGitSelected}
+          checked={allFilteredSelected}
+          indeterminate={selectedFilteredCount > 0 && !allFilteredSelected}
           disabled={selectableFilteredSystemIds.length === 0}
-          onChange={(event) => toggleFilteredGitSelection(event.target.checked)}
+          onChange={(event) => toggleFilteredSelection(event.target.checked)}
         />
       ),
       key: 'selection',
       width: 52,
       fixed: 'left',
-      render: (_: unknown, record: System) => {
-        const hasGit = Boolean((record.repositoryUrl || '').trim());
-        return (
-          <Checkbox
-            checked={selectedSystemIdSet.has(record.id)}
-            disabled={!hasGit}
-            onChange={(event) => toggleSystemSelection(record.id, event.target.checked)}
-          />
-        );
-      },
+      render: (_: unknown, record: System) => (
+        <Checkbox
+          checked={selectedSystemIdSet.has(record.id)}
+          onChange={(event) => toggleSystemSelection(record.id, event.target.checked)}
+        />
+      ),
     },
     {
       title: '系统名称',
@@ -1346,19 +1406,19 @@ const SystemManagement: React.FC = () => {
                 margin: 0,
               }}
             >
-              已选 {selectedBatchScanTargets.length} 个可扫描系统
-              {hiddenBatchTargetCount > 0 ? `（隐藏 ${hiddenBatchTargetCount}）` : ''}
+              已选 {selectedSystemIds.length} 个系统（可扫描 {selectedBatchScanTargets.length}
+              {hiddenBatchTargetCount > 0 ? `，含隐藏 ${hiddenBatchTargetCount}` : ''}）
             </Tag>
           )}
         </Space>
         <Space size={8}>
           <Button
             size="small"
-            onClick={() => toggleFilteredGitSelection(!allFilteredGitSelected)}
+            onClick={() => toggleFilteredSelection(!allFilteredSelected)}
             disabled={selectableFilteredSystemIds.length === 0}
             style={outlineButtonStyle}
           >
-            {allFilteredGitSelected ? '取消全选' : '全选Git系统'}
+            {allFilteredSelected ? '取消全选' : '全选'}
           </Button>
           {selectedSystemIds.length > 0 && (
             <Button
@@ -1423,6 +1483,16 @@ const SystemManagement: React.FC = () => {
             style={outlineButtonStyle}
           >
             一键扫描
+          </Button>
+          <Button
+            size="small"
+            icon={<DeleteOutlined />}
+            onClick={handleOpenBatchDelete}
+            disabled={selectedSystemIds.length === 0}
+            loading={batchDeleting}
+            style={dangerOutlineButtonStyle}
+          >
+            批量删除
           </Button>
           <Button
             icon={<HistoryOutlined />}
@@ -1812,6 +1882,72 @@ const SystemManagement: React.FC = () => {
         )}
       </Modal>
 
+      <Modal
+        title="批量删除系统"
+        open={openBatchDeleteDialog}
+        onCancel={() => {
+          setOpenBatchDeleteDialog(false);
+          setBatchDeleteConfirmText('');
+        }}
+        onOk={handleConfirmBatchDelete}
+        okText="确认删除"
+        okType="danger"
+        confirmLoading={batchDeleting}
+        okButtonProps={{ disabled: batchDeleteConfirmText.trim() !== '删除' || batchDeleting }}
+        width={560}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Alert
+            type="error"
+            showIcon
+            message={`将删除 ${batchDeleteTargets.length} 个系统`}
+            description={`该操作会同时删除这些系统下共 ${batchDeleteProjectTotal} 个项目，以及项目对应的漏洞信息与关联审计数据（扫描记录、审计任务、SBOM 与组件信息等）。此操作不可恢复。`}
+          />
+          <div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              待删除系统（含各系统项目数）：
+            </Text>
+            <div
+              style={{
+                maxHeight: 180,
+                overflowY: 'auto',
+                marginTop: 6,
+                padding: '6px 12px',
+                border: `1px solid ${tokens.color.border.subtle}`,
+                borderRadius: tokens.radius.sm,
+                fontSize: 13,
+              }}
+            >
+              {batchDeleteTargets.map((system) => (
+                <div
+                  key={system.id}
+                  style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '2px 0' }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {system.systemName}
+                    {system.systemShortName ? `（${system.systemShortName}）` : ''}
+                  </span>
+                  <Text type="secondary" style={{ flexShrink: 0 }}>
+                    {projectCountBySystem[system.id] || 0} 个项目
+                  </Text>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div>
+            <Text type="secondary">
+              请输入 <Text code>删除</Text> 以确认批量删除 {batchDeleteTargets.length} 个系统。
+            </Text>
+            <Input
+              value={batchDeleteConfirmText}
+              onChange={(event) => setBatchDeleteConfirmText(event.target.value)}
+              placeholder="删除"
+              style={{ marginTop: 8 }}
+            />
+          </div>
+        </Space>
+      </Modal>
+
       {/* 筛选条件弹窗 */}
       <Modal
         open={openSearchDialog}
@@ -2053,17 +2189,15 @@ const SystemManagement: React.FC = () => {
         okButtonProps={{ disabled: batchScanTargets.length === 0 }}
         onOk={handleStartBatchScan}
       >
-        <Alert
+        <HoverExpandAlert
           type="info"
-          showIcon
           message={`将提交 ${batchScanTargets.length} 个 Git 系统`}
           description="作业会在后台按队列容量逐个拉取代码并创建扫描任务，队列余量不足或资源水位过高的系统不会提交，需要在结果中重试。"
           style={{ marginBottom: 16 }}
         />
         {hiddenBatchTargetCount > 0 && (
-          <Alert
+          <HoverExpandAlert
             type="warning"
-            showIcon
             message={`当前有 ${hiddenBatchTargetCount} 个已勾选的 Git 系统被筛选条件隐藏`}
             description={(
               <Space wrap size={12}>

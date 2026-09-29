@@ -254,6 +254,22 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 存量台账 136 条旧口径指纹不迁移（候选+位置签名可匹配），自然演进。
 - 展示口径确认：`/api/defects` 经 resolveScopedTask 已默认最新成功任务（增量多轮各存完整快照、展示永远本轮）——无需改动。
 
+### TODO-090 [x] 项目级 AI 模型覆盖——扫描配置页配置，AI 审计台生效（模型配置收敛的预留维度落地）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（提交号待提交后回填）
+- 背景：用户需求（已确认）——AI 审计台的模型应在扫描配置页（/system/:systemId/projects/:projectId/config）按项目配置：「AI 审计」开关勾选后默认跟随系统配置（设置→模型与密钥的用途绑定），并提供下拉从系统已保存的模型中选择本项目覆盖；同时移除 AI 审计台左栏的全局「模型配置」区，入口统一收敛。范围三槽位全做：代码审计 LLM、RAG 生成、嵌入。
+- 设计要点：覆盖只存**模型名**（凭据/端点沿用系统绑定条目，复用 snapshotModel 通道与 §7.1 跳过语义）；优先级 = 请求显式参数（单漏洞抽屉单次选择）> 项目覆盖 > 旧 env 键 > 系统绑定兜底。
+- 改动：
+  - **存储**：`ProjectConfig` 实体新增 `ai_audit_model`/`ai_rag_model`/`ai_embedding_model`（可空 String(128)，null=跟随系统；ddl-auto 自动加列）+ DTO + ServiceImpl 映射（null 不重置 / 空串清除）+ `normalizeModelOverride` 归一化。
+  - **审计链路**：`HitDefectAuditOrchestrator.resolveModelSnapshot` 在请求快照之后、env 回退之前插入项目覆盖（批量任务入口同样生效）。
+  - **RAG 问答**：`NativeAgentRequest.chat` 增 snapshotModel 重载；`/chat`、`/stream-chat` 解析 项目覆盖 > RAG_LLM 绑定 > 现有链 下传——顺带修正「chat 实际走 SKILL/AUDIT 绑定而 UI 宣称 RAG 模型」的偏差。
+  - **嵌入链路**：`LocalRagEmbeddingService` 增 projectId 重载（覆盖优先）；查询侧 `embedQuery` 改用**索引记录的模型**嵌入（修复换模型后查询/索引向量空间错配的潜在缺陷，覆盖变更后旧索引仍可检索）。
+  - **API**：`GET /api/ai-audit/model-config?projectId=` 返回项目生效值（不带参数行为不变）；新增 `GET /api/ai-audit/model-config/model-options`——三槽位 `{defaultModel, options:[{model,entryName,label}]}`，候选=已保存绑定模型+旧 env 回退，不暴露 endpoint/key（扫描配置页用户可为非 ADMIN）。
+  - **就绪检查**：`NativeAgentReadinessService` readiness/ensure 按项目生效模型校验与展示。
+  - **前端**：ProjectConfig「AI 审计」开关下新增三个模型下拉（allowClear=跟随系统，显示系统默认值，候选来自 model-options）；AIAudit 移除左栏「模型配置」区/全局保存，挂载 GET 改带 projectId，发起审计不再携带全局模型字段；VulnerabilityAiAuditDrawer 移除全局 PUT（保留单次快照优先），默认值与候选改项目生效/已保存模型。
+- 验证：后端受影响测试全绿（ProjectConfigServiceImplTest 新增 roundtrip/省略不重置/空串清除/归一化 4 组断言；ModelConfigControllerTest 新增生效值与 model-options 用例；NativeAgentReadinessServiceTest/LocalRagIndexServiceTest/AIAuditControllerChatHistoryTest 适配）+ 全量 `mvn test` 通过；前端 tsc 零错、触及文件 ESLint 零新增告警（AIAudit.tsx 10 个历史遗留与 HEAD 基线一致）、vite build 成功。
+- 已知边界：不做 (entryId+modelName) 成对覆盖（跨网关模型运行时快速失败指路）；嵌入模型变更需重建知识库索引；SECURITY_AGENT/SKILL_ENGINE 用途不在覆盖范围。
+
 ### TODO-083 [x] 全量审计工作台（区别于单条审计的批次级页面）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（2026-09-28 提交）

@@ -3,10 +3,14 @@ package com.codeaudit.code_audit_backend.service;
 import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResultMaps;
 
-import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerConfigClient;
-import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerRuntimeConfig;
-import com.codeaudit.code_audit_backend.dto.AiProviderEntryUpsertDTO;
-import com.codeaudit.code_audit_backend.dto.AiPurposeBindingUpsertDTO;
+import com.codeaudit.code_audit_backend.agent.InProcessSecurityAgentReviewer;
+import com.codeaudit.code_audit_backend.agent.SecurityAgentReviewerStatus;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmClient;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmRequest;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmResult;
+import com.codeaudit.code_audit_backend.audit.ai.engine.LlmProtocol;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.dto.SecurityAgentModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.SecurityAgentModelSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.dto.SecurityAgentReviewerConfigStatusDTO;
@@ -28,21 +32,23 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Security Agent 模型设置（T4 收编）：模型四元组（provider/endpoint/apiKey/modelName）
- * 在 SECURITY_AGENT 用途绑定存在时改读注册表（AiModelRouter），Agent 评审专属参数
- * （temperature/failOpen/maxCandidates/minConfidence/includeEvidence/modelEnabled）仍存本表；
- * Sidecar 推送与 Reconciler 语义不变（绑定存在但不可解析时跳过本轮并告警，不推送半配置）。
+ * Security Agent 模型设置（Sidecar 退役版）：复核在平台进程内执行
+ * （{@link InProcessSecurityAgentReviewer}），本服务只管参数与展示——
+ * SECURITY_AGENT 用途已退役：模型四元组（provider/endpoint/apiKey/modelName）跟随
+ * AUDIT_LLM（代码审计）用途绑定解析，评审参数（temperature/failOpen/maxCandidates/
+ * minConfidence/includeEvidence/modelEnabled）存本表；本表四元组仅作绑定不可用时的逃生门。
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class SecurityAgentModelSettingsService {
 
+    private static final int TEST_TIMEOUT_SECONDS = 30;
+
     private final SecurityAgentModelConfigRepository repository;
     private final SecurityAgentSecretCipher secretCipher;
-    private final SecurityAgentReviewerConfigClient sidecarClient;
     private final AiModelRouter aiModelRouter;
-    private final com.codeaudit.code_audit_backend.service.aiprovider.AiProviderRegistryService registryService;
+    private final InProcessSecurityAgentReviewer reviewer;
 
     /** 生效模型四元组：注册表绑定优先，未绑定时回退本表（迁移前/逃生门）。 */
     @lombok.Data
@@ -57,21 +63,17 @@ public class SecurityAgentModelSettingsService {
 
     private EffectiveModel effectiveModel(SecurityAgentModelConfig config) {
         EffectiveModel view = new EffectiveModel();
-        if (aiModelRouter.hasBinding(AiPurpose.SECURITY_AGENT)) {
-            AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(AiPurpose.SECURITY_AGENT);
-            if (resolution != null) {
-                view.setProvider(resolution.getProtocol() != null ? resolution.getProtocol().name() : "DASHSCOPE");
-                view.setEndpoint(resolution.getEntry().getEndpoint());
-                view.setApiKeyConfigured(resolution.isApiKeyConfigured());
-                view.setApiKey(resolution.getApiKey() != null ? resolution.getApiKey() : "");
-                view.setModelName(resolution.getBinding().getModelName());
-                view.setFromRegistry(true);
-                return view;
-            }
-            // 绑定存在但不可解析：返回空视图，由调用方决定跳过/报错
+        AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(AiPurpose.AUDIT_LLM);
+        if (resolution != null) {
+            view.setProvider(resolution.getProtocol() != null ? resolution.getProtocol().name() : "DASHSCOPE");
+            view.setEndpoint(resolution.getEntry().getEndpoint());
+            view.setApiKeyConfigured(resolution.isApiKeyConfigured());
+            view.setApiKey(resolution.getApiKey() != null ? resolution.getApiKey() : "");
+            view.setModelName(resolution.getBinding().getModelName());
             view.setFromRegistry(true);
             return view;
         }
+        // 代码审计绑定不可解析时回退本表（逃生门），由调用方决定跳过/报错
         view.setProvider(normalizeProvider(config.getProvider()));
         view.setEndpoint(value(config.getEndpoint()));
         view.setApiKeyConfigured(StringUtils.hasText(config.getApiKeyEncrypted()));
@@ -90,7 +92,7 @@ public class SecurityAgentModelSettingsService {
     public SecurityAgentModelSettingsDTO getSettings() {
         SecurityAgentModelConfig config = repository.findTopByOrderByIdAsc()
                 .orElseGet(this::defaults);
-        return toDto(config, effectiveModel(config), sidecarClient.status());
+        return toDto(config, effectiveModel(config), reviewerStatus(config));
     }
 
     @Transactional
@@ -102,28 +104,18 @@ public class SecurityAgentModelSettingsService {
                 .orElseGet(this::defaults);
         applyParamUpdate(config, update);
 
-        boolean useRegistry = aiModelRouter.hasBinding(AiPurpose.SECURITY_AGENT);
-        if (useRegistry) {
-            forwardModelUpdate(update);
-        } else {
-            applyModelUpdate(config, update);
-        }
-
         EffectiveModel effective = effectiveModel(config);
-        if (effective.isFromRegistry() && !StringUtils.hasText(effective.getModelName())) {
-            throw new IllegalArgumentException("Security Agent 用途绑定不可用，请到 设置→模型与密钥 检查条目与绑定");
+        if (!effective.isFromRegistry()) {
+            // 逃生门：代码审计绑定不可用时模型四元组写本表，评审直连使用
+            applyModelUpdate(config, update);
+            effective = effectiveModel(config);
         }
         validate(config, effective);
         SecurityAgentModelConfig saved = repository.save(config);
-        SecurityAgentReviewerConfigStatusDTO status;
-        try {
-            status = sidecarClient.update(toRuntime(saved, effective));
-        } catch (RuntimeException error) {
-            status = unavailable(error);
-        }
-        return toDto(saved, effectiveModel(saved), status);
+        return toDto(saved, effectiveModel(saved), reviewerStatus(saved));
     }
 
+    /** 连接测试：进程内直连（复用技能引擎三协议客户端），不再代理 Sidecar。 */
     public Map<String, Object> test(SecurityAgentModelSettingsUpdateDTO update) {
         SecurityAgentModelConfig preview = copyOf(
                 repository.findTopByOrderByIdAsc().orElseGet(this::defaults));
@@ -142,89 +134,43 @@ public class SecurityAgentModelSettingsService {
             }
         }
         validate(preview, effective);
+        if (!effective.isApiKeyConfigured()) {
+            Map<String, Object> result = new LinkedHashMap<String, Object>();
+            ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "API Key 未配置，请先在 设置→模型与密钥 配置");
+            return result;
+        }
+        LlmProtocol protocol = LlmProtocol.parse(effective.getProvider(), LlmProtocol.DASHSCOPE);
+        long startedAt = System.currentTimeMillis();
         try {
-            return sidecarClient.test(toRuntime(preview, effective));
+            List<AuditLlmMessage> messages = new ArrayList<AuditLlmMessage>();
+            messages.add(AuditLlmMessage.user("请仅回答 OK。"));
+            AuditLlmRequest request = AuditLlmRequest.builder()
+                    .messages(messages)
+                    .model(effective.getModelName())
+                    .timeoutSeconds(TEST_TIMEOUT_SECONDS)
+                    .endpoint(effective.getEndpoint())
+                    .apiKey(effective.getApiKey())
+                    .userId("security-agent-model-test")
+                    .build();
+            AuditLlmResult result = SkillEngineInvoker.clientFor(protocol).sendBlocking(request, null);
+            long latencyMs = System.currentTimeMillis() - startedAt;
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            if (result != null && result.hasAnswer()
+                    && !StringUtils.hasText(result.getError()) && !result.isTimedOut()) {
+                body.put("success", true);
+                body.put("message", "连接成功（" + protocol.getLabel() + " · " + effective.getModelName() + "）");
+                body.put("latencyMs", latencyMs);
+            } else {
+                body.put("success", false);
+                body.put("message", result != null && StringUtils.hasText(result.getError())
+                        ? result.getError() : "模型返回空结果");
+                body.put("latencyMs", latencyMs);
+            }
+            return body;
         } catch (RuntimeException error) {
             Map<String, Object> result = new LinkedHashMap<String, Object>();
             ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, "模型连接测试失败: " + safeMessage(error));
             return result;
-        }
-    }
-
-    public SecurityAgentReviewerConfigStatusDTO sync() {
-        SecurityAgentModelConfig config = repository.findTopByOrderByIdAsc()
-                .orElseGet(this::defaults);
-        EffectiveModel effective = effectiveModel(config);
-        validate(config, effective);
-        try {
-            return sidecarClient.update(toRuntime(config, effective));
-        } catch (RuntimeException error) {
-            return unavailable(error);
-        }
-    }
-
-    /** 定时对账：绑定存在但不可解析时跳过本轮（不推送半配置），日志告警。 */
-    public void reconcileIfNeeded() {
-        SecurityAgentModelConfig config = repository.findTopByOrderByIdAsc().orElse(null);
-        if (config == null) {
-            return;
-        }
-        EffectiveModel effective = effectiveModel(config);
-        if (effective.isFromRegistry() && !StringUtils.hasText(effective.getModelName())) {
-            log.warn("Security Agent 用途绑定不可解析，跳过本轮 Sidecar 对账（请到 设置→模型与密钥 修复）");
-            return;
-        }
-        SecurityAgentReviewerConfigStatusDTO status = sidecarClient.status();
-        if (needsSync(config, effective, status)) {
-            try {
-                sidecarClient.update(toRuntime(config, effective));
-                log.info("Security Agent Sidecar runtime model configuration reconciled");
-            } catch (RuntimeException error) {
-                log.warn("Security Agent Sidecar configuration reconciliation failed: {}",
-                        safeMessage(error));
-            }
-        }
-    }
-
-    /** 写转发（T4）：模型名 → SECURITY_AGENT 绑定；端点/Key → 绑定条目。 */
-    private void forwardModelUpdate(SecurityAgentModelSettingsUpdateDTO update) {
-        AiModelRouter.Resolution current = aiModelRouter.resolveQuietly(AiPurpose.SECURITY_AGENT);
-        Long entryId = current != null && current.getBinding() != null
-                ? current.getBinding().getEntryId() : null;
-        if (entryId == null) {
-            throw new IllegalArgumentException("Security Agent 用途绑定不可用，请到 设置→模型与密钥 修复条目与绑定");
-        }
-        if (StringUtils.hasText(update.getEndpoint()) || StringUtils.hasText(update.getApiKey())
-                || Boolean.TRUE.equals(update.getClearApiKey())) {
-            AiProviderEntryUpsertDTO entryUpsert = new AiProviderEntryUpsertDTO();
-            if (StringUtils.hasText(update.getEndpoint())) {
-                entryUpsert.setEndpoint(update.getEndpoint().trim());
-            }
-            if (StringUtils.hasText(update.getApiKey())) {
-                entryUpsert.setApiKey(update.getApiKey().trim());
-            }
-            entryUpsert.setClearApiKey(Boolean.TRUE.equals(update.getClearApiKey()) ? Boolean.TRUE : null);
-            try {
-                registryService.updateEntry(entryId, entryUpsert);
-            } catch (Exception e) {
-                throw new IllegalArgumentException("Security Agent 条目更新失败: " + e.getMessage());
-            }
-        }
-        if (StringUtils.hasText(update.getModelName())) {
-            AiPurposeBindingUpsertDTO bindingUpsert = new AiPurposeBindingUpsertDTO();
-            bindingUpsert.setEntryId(entryId);
-            bindingUpsert.setModelName(update.getModelName().trim());
-            bindingUpsert.setEnabled(Boolean.TRUE);
-            try {
-                registryService.updateBinding(AiPurpose.SECURITY_AGENT.name(), bindingUpsert);
-            } catch (Exception e) {
-                throw new IllegalArgumentException("Security Agent 绑定更新失败: " + e.getMessage());
-            }
-        }
-        if (StringUtils.hasText(update.getProvider())
-                && !"DASHSCOPE".equalsIgnoreCase(update.getProvider().trim())) {
-            throw new IllegalArgumentException("Security Agent 当前仅支持 DASHSCOPE Provider（ADR-4），"
-                    + "模型四元组请在 设置→模型与密钥 管理");
         }
     }
 
@@ -251,7 +197,7 @@ public class SecurityAgentModelSettingsService {
         }
     }
 
-    /** 旧路径：四元组写本表（无 SECURITY_AGENT 绑定时）。 */
+    /** 逃生门路径：代码审计绑定不可用时四元组写本表。 */
     private void applyModelUpdate(SecurityAgentModelConfig config,
                                   SecurityAgentModelSettingsUpdateDTO update) {
         if (update.getProvider() != null) {
@@ -271,11 +217,11 @@ public class SecurityAgentModelSettingsService {
     }
 
     private void validate(SecurityAgentModelConfig config, EffectiveModel effective) {
-        if (!"DASHSCOPE".equals(normalizeProvider(effective.getProvider()))) {
-            throw new IllegalArgumentException("当前仅支持 DASHSCOPE Provider");
-        }
         if (!StringUtils.hasText(effective.getModelName())) {
             throw new IllegalArgumentException("模型名称不能为空");
+        }
+        if (!StringUtils.hasText(effective.getEndpoint())) {
+            throw new IllegalArgumentException("模型服务端点不能为空");
         }
         if (config.getTemperature() == null
                 || config.getTemperature() < 0D
@@ -293,42 +239,31 @@ public class SecurityAgentModelSettingsService {
             throw new IllegalArgumentException("minConfidence 必须在 0 到 1 之间");
         }
         if (Boolean.TRUE.equals(config.getModelEnabled()) && !effective.isApiKeyConfigured()) {
-            throw new IllegalArgumentException("启用模型前必须配置 DashScope API Key");
+            throw new IllegalArgumentException("启用模型前必须配置 API Key");
         }
     }
 
-    private boolean needsSync(SecurityAgentModelConfig config, EffectiveModel effective,
-                              SecurityAgentReviewerConfigStatusDTO status) {
-        if (status == null || "UNAVAILABLE".equals(status.getState())) {
-            return false;
+    /** 复核就绪状态：复用进程内复核器本地探针（UP/DEGRADED/UNAVAILABLE/DISABLED）。 */
+    private SecurityAgentReviewerConfigStatusDTO reviewerStatus(SecurityAgentModelConfig config) {
+        EffectiveModel effective = effectiveModel(config);
+        SecurityAgentReviewerStatus probe = reviewer.probe();
+        SecurityAgentReviewerConfigStatusDTO status = new SecurityAgentReviewerConfigStatusDTO();
+        status.setState(probe.getState());
+        status.setMessage(probe.getSummary());
+        status.setProvider(effective.getProvider());
+        status.setModelName(effective.getModelName());
+        status.setApiKeyConfigured(effective.isApiKeyConfigured());
+        status.setModelEnabled(Boolean.TRUE.equals(config.getModelEnabled()));
+        status.setTemperature(config.getTemperature());
+        status.setFailOpen(Boolean.TRUE.equals(config.getFailOpen()));
+        status.setMaxCandidates(config.getMaxCandidates());
+        status.setMinConfidence(config.getMinConfidence());
+        status.setIncludeEvidence(Boolean.TRUE.equals(config.getIncludeEvidence()));
+        if (config.getUpdatedAt() != null) {
+            status.setUpdatedAt(config.getUpdatedAt()
+                    .atZone(java.time.ZoneId.systemDefault()).toInstant());
         }
-        return !same(effective.getProvider(), status.getProvider())
-                || !same(effective.getEndpoint(), status.getEndpoint())
-                || !same(effective.getModelName(), status.getModelName())
-                || Boolean.TRUE.equals(config.getModelEnabled()) != status.isModelEnabled()
-                || Math.abs(config.getTemperature() - status.getTemperature()) > 0.0001D
-                || Boolean.TRUE.equals(config.getFailOpen()) != status.isFailOpen()
-                || config.getMaxCandidates().intValue() != status.getMaxCandidates()
-                || Math.abs(config.getMinConfidence() - status.getMinConfidence()) > 0.0001D
-                || Boolean.TRUE.equals(config.getIncludeEvidence()) != status.isIncludeEvidence()
-                || effective.isApiKeyConfigured() != status.isApiKeyConfigured();
-    }
-
-    private SecurityAgentReviewerRuntimeConfig toRuntime(SecurityAgentModelConfig config,
-                                                         EffectiveModel effective) {
-        return SecurityAgentReviewerRuntimeConfig.builder()
-                .provider(normalizeProvider(effective.getProvider()))
-                .endpoint(value(effective.getEndpoint()))
-                .apiKey(effective.getApiKey())
-                .clearApiKey(!effective.isApiKeyConfigured())
-                .modelName(effective.getModelName())
-                .modelEnabled(Boolean.TRUE.equals(config.getModelEnabled()))
-                .temperature(config.getTemperature())
-                .failOpen(Boolean.TRUE.equals(config.getFailOpen()))
-                .maxCandidates(config.getMaxCandidates())
-                .minConfidence(config.getMinConfidence())
-                .includeEvidence(Boolean.TRUE.equals(config.getIncludeEvidence()))
-                .build();
+        return status;
     }
 
     public List<Map<String, String>> listModels() {
@@ -359,7 +294,7 @@ public class SecurityAgentModelSettingsService {
         dto.setMinConfidence(config.getMinConfidence());
         dto.setIncludeEvidence(Boolean.TRUE.equals(config.getIncludeEvidence()));
         dto.setUpdatedAt(config.getUpdatedAt());
-        dto.setSidecarStatus(status);
+        dto.setReviewerStatus(status);
         return dto;
     }
 
@@ -385,13 +320,6 @@ public class SecurityAgentModelSettingsService {
         return target;
     }
 
-    private SecurityAgentReviewerConfigStatusDTO unavailable(RuntimeException error) {
-        SecurityAgentReviewerConfigStatusDTO status = new SecurityAgentReviewerConfigStatusDTO();
-        status.setState("UNAVAILABLE");
-        status.setMessage("Sidecar 配置同步失败: " + safeMessage(error));
-        return status;
-    }
-
     private void addModel(List<Map<String, String>> models, String value, String label) {
         if (!StringUtils.hasText(value)) {
             return;
@@ -415,10 +343,6 @@ public class SecurityAgentModelSettingsService {
 
     private String value(String value) {
         return value == null ? "" : value.trim();
-    }
-
-    private boolean same(String left, String right) {
-        return value(left).equals(value(right));
     }
 
     private String safeMessage(Exception error) {

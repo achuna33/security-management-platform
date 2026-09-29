@@ -1020,3 +1020,51 @@ body {
     margin-top: 6px;
   }
 }
+
+/* ============================================================
+   通知条（antd Alert 全局重塑）
+   原则：语义色是信号，不是墙纸——中性底 + 发丝边框 + 左侧 3px
+   语义色条；标题回到正文主色，描述用次级色；三套皮肤共用
+   CSS 变量驱动，无需逐处改调用方。
+   ============================================================ */
+.ant-alert {
+  border-inline-start-width: 3px !important;
+  border-start-start-radius: 0 !important;
+  border-end-start-radius: 0 !important;
+}
+
+.ant-alert-info {
+  border-inline-start-color: var(--color-status-info) !important;
+}
+
+.ant-alert-success {
+  border-inline-start-color: var(--color-status-success) !important;
+}
+
+.ant-alert-warning {
+  border-inline-start-color: var(--color-status-warning) !important;
+}
+
+.ant-alert-error {
+  border-inline-start-color: var(--color-status-error) !important;
+}
+
+.ant-alert .ant-alert-title {
+  color: var(--color-text-primary) !important;
+  font-weight: 500;
+}
+
+.ant-alert .ant-alert-description {
+  color: var(--color-text-secondary) !important;
+  font-size: 13px;
+}
+
+.ant-alert-with-description .ant-alert-icon {
+  margin-top: 2px;
+}
+
+/* AI 配置总览：未绑定用途的行高亮，随皮肤语义色走，避免硬编码黄色 */
+.ai-config-row-not-ready > td {
+  background: color-mix(in srgb, var(--color-status-warning) 5%, transparent);
+}
+

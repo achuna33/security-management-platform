@@ -229,16 +229,26 @@ public class SharedModelConfigStore {
         return readSharedLegacy();
     }
 
-    /** 技能引擎 SHARED 读路径：SKILL_ENGINE 显式绑定优先 → AUDIT_LLM → 旧中性键。 */
+    /** 技能引擎 SHARED 读路径：与代码审计共用 AUDIT_LLM 绑定 → 旧中性键。 */
     public SharedModelConfig readSharedForSkill() {
-        SharedModelConfig fromRegistry = readFromRegistry(AiPurpose.SKILL_ENGINE);
-        if (fromRegistry == null) {
-            fromRegistry = readFromRegistry(AiPurpose.AUDIT_LLM);
-        }
+        SharedModelConfig fromRegistry = readFromRegistry(AiPurpose.AUDIT_LLM);
         if (fromRegistry != null) {
             return fromRegistry;
         }
         return readSharedLegacy();
+    }
+
+    /**
+     * 聊天（chat/stream-chat）SHARED 读路径：RAG_LLM 绑定的完整配置（端点+密钥+模型）优先，
+     * 实现跨 Provider 支持——平台设置中 RAG 条目测试通过，聊天即可直接使用该 Provider；
+     * RAG 未绑定（含仅旧 env 回退）时回退 AUDIT_LLM 共享配置。
+     */
+    public SharedModelConfig readSharedForChat() {
+        SharedModelConfig rag = readFromRegistry(AiPurpose.RAG_LLM);
+        if (rag != null) {
+            return rag;
+        }
+        return readSharedForSkill();
     }
 
     /** 注册表路径：绑定可解析时映射为共享视图；不可解析（未迁移/未绑定）返回 null 走旧键。 */

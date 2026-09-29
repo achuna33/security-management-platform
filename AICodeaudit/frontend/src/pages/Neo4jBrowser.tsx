@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Typography, Form, Input, Button, Alert, Card, Space } from 'antd';
 import { DatabaseOutlined, LoginOutlined, LinkOutlined } from '@ant-design/icons';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 const { Title, Text } = Typography;
 const { Password } = Input;
@@ -82,12 +83,11 @@ const Neo4jBrowser: React.FC = () => {
 
         {/* 成功提示 */}
         {success && (
-          <Alert 
-            message="连接成功" 
-            description={success} 
-            type="success" 
-            showIcon 
-            style={{ marginBottom: '20px' }} 
+          <HoverExpandAlert
+            message="连接成功"
+            description={success}
+            type="success"
+            style={{ marginBottom: '20px' }}
           />
         )}
 

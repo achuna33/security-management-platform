@@ -46,7 +46,7 @@ public class LocalKeywordRagRetriever implements RagRetriever {
         }
         String source = index.getEmbeddingSource();
         float[] queryVec = embeddingService != null
-                ? embeddingService.embedQuery(query.getQuery(), source)
+                ? embeddingService.embedQuery(query.getQuery(), source, index.getEmbeddingModel())
                 : HashedEmbedding.embed(query.getQuery());
         List<RagHit> hits = new ArrayList<RagHit>();
         for (LocalRagChunk chunk : index.getChunks()) {

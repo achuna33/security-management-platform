@@ -1,9 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, Card, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
+import {
+  Alert,
+  AutoComplete,
+  Button,
+  Card,
+  Form,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { ReloadOutlined } from '@ant-design/icons';
-import { get } from '../../utils/api';
+import { CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons';
+import HoverExpandAlert from '../../components/HoverExpandAlert';
+import { del, get, post, put } from '../../utils/api';
 
 const { Paragraph, Text } = Typography;
 
@@ -11,6 +27,7 @@ interface ProviderEntry {
   id: number;
   entryName: string;
   protocol: string;
+  protocolLabel?: string | null;
   endpoint: string;
   apiKeyConfigured: boolean;
   apiKeyMasked?: string | null;
@@ -37,12 +54,9 @@ const formatLocalTime = (value?: string | null) => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
 };
 
-interface SecurityAgentSettingsView {
-  sidecarStatus?: {
-    state?: string;
-    message?: string;
-    updatedAt?: string;
-  } | null;
+interface BindingFormValues {
+  entryId: number;
+  modelName: string;
 }
 
 /** 单个用途的就绪判定：绑定 → 条目启用 → 密钥 → 最近测试，逐层给出未就绪原因 */
@@ -70,14 +84,12 @@ const AiConfigOverviewPanel: React.FC = () => {
   const [entries, setEntries] = useState<ProviderEntry[]>([]);
   const [bindings, setBindings] = useState<PurposeBinding[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [sidecarState, setSidecarState] = useState<string | null>(null);
-
-  // Security Agent Sidecar 同步状态（只读展示，配置在「Security Agent 模型」页）
-  useEffect(() => {
-    get<SecurityAgentSettingsView>('/api/system/security-agent-model/settings')
-      .then((settings) => setSidecarState(settings?.sidecarStatus?.state ?? null))
-      .catch(() => setSidecarState(null));
-  }, []);
+  const [bindingModal, setBindingModal] = useState<PurposeBinding | null>(null);
+  const [bindingSaving, setBindingSaving] = useState(false);
+  const [bindingModels, setBindingModels] = useState<{ value: string }[]>([]);
+  const [bindingFetching, setBindingFetching] = useState(false);
+  const [testingPurpose, setTestingPurpose] = useState<string | null>(null);
+  const [bindingForm] = Form.useForm<BindingFormValues>();
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -107,6 +119,105 @@ const AiConfigOverviewPanel: React.FC = () => {
     return map;
   }, [entries]);
 
+  const openBindingModal = useCallback(
+    (record: PurposeBinding) => {
+      setBindingModal(record);
+      setBindingModels([]);
+      bindingForm.setFieldsValue({
+        entryId: record.entryId ?? undefined,
+        modelName: record.modelName || '',
+      });
+    },
+    [bindingForm],
+  );
+
+  /** 从已选条目实时拉取可用模型，填充下拉（密钥由服务端用条目已存值解析）。 */
+  const fetchBindingModels = useCallback(async () => {
+    const entryId = bindingForm.getFieldValue('entryId') as number | undefined;
+    if (!entryId) {
+      message.warning('请先选择供应商条目');
+      return;
+    }
+    setBindingFetching(true);
+    try {
+      const result = await get<{ success: boolean; message?: string; models?: string[] }>(
+        `/api/system/ai-providers/${entryId}/models`,
+      );
+      if (result?.success && result.models?.length) {
+        setBindingModels(result.models.map((m) => ({ value: m })));
+        message.success(`已获取 ${result.models.length} 个模型，点击输入框选择`);
+      } else {
+        message.error(result?.message || '未获取到模型列表');
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '获取模型列表失败');
+    } finally {
+      setBindingFetching(false);
+    }
+  }, [bindingForm]);
+
+  const saveBinding = useCallback(async () => {
+    if (!bindingModal) return;
+    let values: BindingFormValues;
+    try {
+      values = await bindingForm.validateFields();
+    } catch {
+      return;
+    }
+    setBindingSaving(true);
+    try {
+      await put(`/api/system/ai-providers/purpose-bindings/${bindingModal.purpose}`, {
+        entryId: values.entryId,
+        modelName: values.modelName.trim(),
+      });
+      message.success(`「${bindingModal.purposeLabel}」绑定已保存`);
+      setBindingModal(null);
+      await loadOverview();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '保存绑定失败');
+    } finally {
+      setBindingSaving(false);
+    }
+  }, [bindingForm, bindingModal, loadOverview]);
+
+  /** 行内测试：用该用途绑定的条目 + 模型发起一次最小对话探测，成功即刷新就绪状态。 */
+  const testBinding = useCallback(
+    async (record: PurposeBinding) => {
+      if (!record.entryId) return;
+      setTestingPurpose(record.purpose);
+      try {
+        const result = await post<{ success: boolean; message?: string; latencyMs?: number }>(
+          `/api/system/ai-providers/${record.entryId}/test?model=${encodeURIComponent(record.modelName)}`,
+          {},
+        );
+        if (result?.success) {
+          message.success(`「${record.purposeLabel}」连接成功（${result.latencyMs ?? '-'}ms）`);
+        } else {
+          message.error(result?.message || '连接失败');
+        }
+        await loadOverview();
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '测试失败');
+      } finally {
+        setTestingPurpose(null);
+      }
+    },
+    [loadOverview],
+  );
+
+  const unbindRow = useCallback(
+    async (record: PurposeBinding) => {
+      try {
+        await del(`/api/system/ai-providers/purpose-bindings/${record.purpose}`);
+        message.success(`「${record.purposeLabel}」已解除绑定`);
+        await loadOverview();
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '解除绑定失败');
+      }
+    },
+    [loadOverview],
+  );
+
   const columns: ColumnsType<PurposeBinding> = useMemo(
     () => [
       {
@@ -121,11 +232,27 @@ const AiConfigOverviewPanel: React.FC = () => {
         width: 100,
         render: (_: unknown, record) => {
           const { ready, reason } = readinessOf(record, entryById);
-          return ready ? (
-            <Tag color="success">就绪</Tag>
-          ) : (
-            <Tooltip title={reason}>
-              <Tag color="warning">未就绪</Tag>
+          const entry = record.entryId ? entryById.get(record.entryId) : undefined;
+          const lastTest = entry?.lastTestStatus
+            ? entry.lastTestStatus === 'SUCCESS'
+              ? `成功（${formatLocalTime(entry.lastTestAt)}）`
+              : `失败（${formatLocalTime(entry.lastTestAt)}）`
+            : '未测试';
+          const detail = (
+            <div>
+              {!ready && reason ? <div>原因：{reason}</div> : null}
+              {entry ? (
+                <>
+                  <div>协议：{entry.protocolLabel || entry.protocol}</div>
+                  <div>最近测试：{lastTest}</div>
+                  <div>Key：{entry.apiKeyConfigured ? entry.apiKeyMasked || '已配置' : '未配置'}</div>
+                </>
+              ) : null}
+            </div>
+          );
+          return (
+            <Tooltip title={detail} placement="right">
+              <Tag color={ready ? 'success' : 'warning'}>{ready ? '就绪' : '未就绪'}</Tag>
             </Tooltip>
           );
         },
@@ -145,12 +272,6 @@ const AiConfigOverviewPanel: React.FC = () => {
         },
       },
       {
-        title: '协议',
-        dataIndex: 'entryProtocol',
-        width: 130,
-        render: (v: string | null) => (v ? <Tag color="blue">{v}</Tag> : '-'),
-      },
-      {
         title: 'Endpoint',
         dataIndex: 'entryId',
         ellipsis: true,
@@ -168,60 +289,43 @@ const AiConfigOverviewPanel: React.FC = () => {
           ),
       },
       {
-        title: 'Key 摘要',
-        key: 'keyMasked',
-        width: 150,
-        render: (_: unknown, record) => {
-          if (!record.entryId) return '-';
-          const entry = entryById.get(record.entryId);
-          if (!entry) return '-';
-          if (!entry.apiKeyConfigured) return <Tag>未配置</Tag>;
-          return (
-            <Text style={{ userSelect: 'none', fontFamily: 'ui-monospace, Menlo, monospace' }}>
-              {entry.apiKeyMasked || '已配置'}
-            </Text>
-          );
-        },
-      },
-      {
-        title: '最近测试',
-        key: 'lastTest',
-        width: 90,
-        render: (_: unknown, record) => {
-          if (!record.entryId) return '-';
-          const entry = entryById.get(record.entryId);
-          if (!entry?.lastTestStatus) return '-';
-          return entry.lastTestStatus === 'SUCCESS' ? (
-            <Tag color="success">成功</Tag>
-          ) : (
-            <Tag color="error">失败</Tag>
-          );
-        },
-      },
-      {
-        title: '测试时间',
-        key: 'lastTestAt',
-        width: 160,
-        render: (_: unknown, record) =>
-          record.entryId ? formatLocalTime(entryById.get(record.entryId)?.lastTestAt) : '-',
-      },
-      {
         title: '操作',
         key: 'action',
-        width: 100,
+        width: 190,
         fixed: 'right',
         render: (_: unknown, record) => (
-          <Button
-            type="link"
-            size="small"
-            onClick={() => navigate('/settings?tab=ai-providers')}
-          >
-            {record.entryId ? '去配置' : '前往修复'}
-          </Button>
+          <Space size={4}>
+            {record.entryId ? (
+              <Button
+                type="link"
+                size="small"
+                loading={testingPurpose === record.purpose}
+                onClick={() => void testBinding(record)}
+              >
+                测试
+              </Button>
+            ) : null}
+            <Button type="link" size="small" onClick={() => openBindingModal(record)}>
+              配置
+            </Button>
+            {record.entryId ? (
+              <Popconfirm
+                title={`解除「${record.purposeLabel}」的绑定？`}
+                okText="解绑"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                onConfirm={() => void unbindRow(record)}
+              >
+                <Button type="link" size="small" danger>
+                  解绑
+                </Button>
+              </Popconfirm>
+            ) : null}
+          </Space>
         ),
       },
     ],
-    [entryById, navigate],
+    [entryById, navigate, openBindingModal, testBinding, testingPurpose, unbindRow],
   );
 
   const disabledEntryCount = entries.filter((e) => !e.enabled).length;
@@ -230,6 +334,7 @@ const AiConfigOverviewPanel: React.FC = () => {
     .filter((item) => !item.ready);
 
   return (
+    <>
     <Card
       hoverable
       style={{ borderRadius: 8 }}
@@ -264,9 +369,8 @@ const AiConfigOverviewPanel: React.FC = () => {
           message={`全部 ${bindings.length} 个用途已就绪，AI 审计链路可正常调用模型`}
         />
       ) : notReady.length > 0 ? (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           style={{ marginBottom: 16 }}
           message={`有 ${notReady.length} 个用途未就绪，对应功能将无法调用模型`}
           description={
@@ -282,38 +386,86 @@ const AiConfigOverviewPanel: React.FC = () => {
       ) : null}
       {disabledEntryCount > 0 ? (
         <Alert
-          type="warning"
+          type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message={`有 ${disabledEntryCount} 个条目已停用，绑定它的用途不可用`}
+          message={`另有 ${disabledEntryCount} 个条目已停用，绑定它的用途不可用`}
         />
       ) : null}
-      <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        <Space size={8}>
-          <span>Security Agent Sidecar 同步：</span>
-          {sidecarState === 'READY' ? (
-            <Tag color="success">READY（已同步）</Tag>
-          ) : sidecarState ? (
-            <Tooltip title="在「Security Agent 模型」页可查看详情并手动同步">
-              <Tag color="warning">{sidecarState}</Tag>
-            </Tooltip>
-          ) : (
-            <Tag>未知</Tag>
-          )}
-        </Space>
-      </Paragraph>
       <Table<PurposeBinding>
         rowKey="purpose"
         loading={loading}
         dataSource={bindings}
         columns={columns}
         pagination={false}
-        scroll={{ x: 1200 }}
+          scroll={{ x: 860 }}
         onRow={(record) => ({
-          style: !record.entryId ? { background: 'rgba(250, 173, 20, 0.06)' } : undefined,
+          className: !record.entryId ? 'ai-config-row-not-ready' : undefined,
         })}
       />
     </Card>
+
+    <Modal
+      title={bindingModal ? `配置用途：${bindingModal.purposeLabel}` : ''}
+      open={!!bindingModal}
+      onOk={() => void saveBinding()}
+      onCancel={() => setBindingModal(null)}
+      okText="保存绑定"
+      cancelText="取消"
+      confirmLoading={bindingSaving}
+      destroyOnClose
+    >
+      <Form form={bindingForm} layout="vertical">
+        <Form.Item
+          name="entryId"
+          label="供应商条目"
+          rules={[{ required: true, message: '请选择供应商条目' }]}
+          extra="仅列出启用中的条目；条目的协议、Endpoint 与密钥在「模型与密钥」维护"
+        >
+          <Select
+            placeholder="选择一个已配置密钥的条目"
+            options={entries
+              .filter((e) => e.enabled)
+              .map((e) => ({
+                value: e.id,
+                label: `${e.entryName}（${e.protocolLabel || e.protocol}）`,
+              }))}
+            onChange={() => setBindingModels([])}
+          />
+        </Form.Item>
+        <Form.Item
+          label="模型"
+          extra={
+            bindingModal?.purpose === 'RAG_EMBEDDING'
+              ? '嵌入用途需条目支持 /embeddings（OpenAI 兼容）；不支持时检索回退哈希向量'
+              : '「获取列表」从所选条目的供应商实时拉取；列表不全时可直接输入模型名'
+          }
+          style={{ marginBottom: 0 }}
+        >
+          <Space.Compact style={{ width: '100%' }}>
+            <Form.Item
+              name="modelName"
+              noStyle
+              rules={[{ required: true, message: '请填写模型名' }]}
+            >
+              <AutoComplete
+                options={bindingModels}
+                placeholder="点击「获取列表」或手动输入模型名"
+                style={{ flex: 1, minWidth: 120 }}
+              />
+            </Form.Item>
+            <Button
+              icon={<CloudDownloadOutlined />}
+              loading={bindingFetching}
+              onClick={() => void fetchBindingModels()}
+            >
+              获取列表
+            </Button>
+          </Space.Compact>
+        </Form.Item>
+      </Form>
+    </Modal>
+    </>
   );
 };
 

@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.dto.AiProviderEntryDTO;
 import com.codeaudit.code_audit_backend.dto.AiProviderEntryUpsertDTO;
+import com.codeaudit.code_audit_backend.dto.AiProviderTestDraftDTO;
 import com.codeaudit.code_audit_backend.dto.AiPurposeBindingDTO;
 import com.codeaudit.code_audit_backend.dto.AiPurposeBindingUpsertDTO;
 import com.codeaudit.code_audit_backend.entity.AiProviderEntry;
@@ -178,6 +179,219 @@ public class AiProviderRegistryService {
         LogUtils.logAudit("AI_PROVIDER_ENTRY_TEST",
                 "entryId=" + id + " success=" + success + " model=" + model + " latencyMs=" + latencyMs);
         return result;
+    }
+
+    /** 配置草稿试连（不落库、不改写已存条目的最近测试状态）：
+     *  密钥取草稿值，为空且带 entryId 时回退已存密钥（对应编辑弹窗「留空不修改」语义）。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> testDraft(AiProviderTestDraftDTO draft) {
+        if (draft == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        LlmProtocol protocol = requireProtocol(draft.getProtocol());
+        String endpoint = requireEndpoint(draft.getEndpoint());
+        String model = StringUtils.hasText(draft.getModel()) ? draft.getModel().trim() : null;
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (model == null) {
+            result.put("success", false);
+            result.put("message", "请提供测试用模型名");
+            return result;
+        }
+        String apiKey = resolveDraftApiKey(draft);
+        SharedModelConfig probe = new SharedModelConfig();
+        probe.setOk(true);
+        probe.setSource("DRAFT_TEST");
+        probe.setProtocol(protocol);
+        probe.setEndpoint(endpoint);
+        probe.setModel(model);
+        probe.setApiKey(apiKey);
+        probe.setApiKeyConfigured(StringUtils.hasText(apiKey));
+        long startedAt = System.currentTimeMillis();
+        SkillEngineInvoker.EngineStreamOutcome outcome = skillEngineInvoker.testConnection(probe);
+        long latencyMs = System.currentTimeMillis() - startedAt;
+        boolean success = outcome != null && outcome.getError() == null;
+        result.put("success", success);
+        result.put("message", success ? "连接成功" : (outcome != null && outcome.getError() != null
+                ? outcome.getError() : "探测无响应"));
+        result.put("latencyMs", latencyMs);
+        result.put("model", model);
+        LogUtils.logAudit("AI_PROVIDER_DRAFT_TEST",
+                "entryId=" + draft.getEntryId() + " protocol=" + protocol.name()
+                        + " success=" + success + " model=" + model + " latencyMs=" + latencyMs);
+        return result;
+    }
+
+    /** 配置草稿拉取模型列表（不落库）：OpenAI 兼容/Anthropic 走各自 GET models，
+     *  DashScope 原生 endpoint 推导 compatible-mode 地址；密钥解析口径与 testDraft 一致。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> listDraftModels(AiProviderTestDraftDTO draft) {
+        if (draft == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        LlmProtocol protocol = requireProtocol(draft.getProtocol());
+        String endpoint = requireEndpoint(draft.getEndpoint());
+        return fetchModelsResult(protocol, endpoint, resolveDraftApiKey(draft),
+                "AI_PROVIDER_DRAFT_MODELS", "entryId=" + draft.getEntryId());
+    }
+
+    /** 按已存条目拉取模型列表（总览页用途绑定弹窗用）：协议/Endpoint/密钥全部服务端解析，不落库。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> listEntryModels(Long id) {
+        AiProviderEntry entry = requireEntry(id);
+        LlmProtocol protocol = LlmProtocol.parse(entry.getProtocol(), LlmProtocol.OPENAI_COMPATIBLE);
+        String apiKey = "";
+        if (StringUtils.hasText(entry.getApiKeyEncrypted())) {
+            try {
+                apiKey = secretCipher.decrypt(entry.getApiKeyEncrypted());
+            } catch (Exception e) {
+                apiKey = "";
+            }
+        }
+        return fetchModelsResult(protocol, entry.getEndpoint(), apiKey,
+                "AI_PROVIDER_ENTRY_MODELS", "entryId=" + id);
+    }
+
+    /** 拉取并组装模型列表结果（draft/entry 两个入口共用）。 */
+    private Map<String, Object> fetchModelsResult(LlmProtocol protocol, String endpoint,
+                                                  String apiKey, String auditAction, String auditSubject) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        String modelsUrl = draftModelsUrl(protocol, endpoint);
+        if (modelsUrl == null) {
+            result.put("success", false);
+            result.put("message", "该协议暂不支持自动拉取模型列表，请手动填写模型名");
+            return result;
+        }
+        List<String> models = new ArrayList<>();
+        Exception failure = null;
+        try {
+            models = fetchModelsViaHttp(modelsUrl, protocol, apiKey);
+        } catch (Exception e) {
+            failure = e;
+        }
+        result.put("success", failure == null);
+        if (failure == null) {
+            result.put("models", models);
+            result.put("count", models.size());
+        } else {
+            result.put("message", "拉取模型列表失败：" + failure.getMessage());
+        }
+        LogUtils.logAudit(auditAction, auditSubject + " protocol=" + protocol.name()
+                + " success=" + (failure == null) + " count=" + models.size());
+        return result;
+    }
+
+    /** GET {modelsUrl} 并解析 OpenAI 形态的 data[].id；失败时抛带原因的异常。 */
+    private List<String> fetchModelsViaHttp(String modelsUrl, LlmProtocol protocol, String apiKey) throws Exception {
+        java.net.HttpURLConnection connection =
+                (java.net.HttpURLConnection) new java.net.URL(modelsUrl).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setConnectTimeout(10_000);
+        connection.setReadTimeout(15_000);
+        connection.setRequestProperty("Accept", "application/json");
+        if (protocol == LlmProtocol.ANTHROPIC) {
+            if (StringUtils.hasText(apiKey)) {
+                connection.setRequestProperty("x-api-key", apiKey);
+            }
+            connection.setRequestProperty("anthropic-version", "2023-06-01");
+        } else if (StringUtils.hasText(apiKey)) {
+            connection.setRequestProperty("Authorization", "Bearer " + apiKey);
+        }
+        int status = connection.getResponseCode();
+        String body = status >= 200 && status < 300
+                ? readAll(connection.getInputStream())
+                : readAll(connection.getErrorStream());
+        if (status < 200 || status >= 300) {
+            throw new IllegalStateException("HTTP " + status + " " + abbreviate(body, 200));
+        }
+        com.alibaba.fastjson2.JSONObject json = com.alibaba.fastjson2.JSON.parseObject(body);
+        com.alibaba.fastjson2.JSONArray data = json != null ? json.getJSONArray("data") : null;
+        List<String> models = new ArrayList<>();
+        if (data != null) {
+            for (Object item : data) {
+                if (item instanceof com.alibaba.fastjson2.JSONObject) {
+                    String id = ((com.alibaba.fastjson2.JSONObject) item).getString("id");
+                    if (StringUtils.hasText(id)) {
+                        models.add(id.trim());
+                    }
+                }
+            }
+        }
+        if (models.isEmpty()) {
+            throw new IllegalStateException("响应中没有可识别的模型条目");
+        }
+        return models;
+    }
+
+    /** 密钥解析：草稿值优先，为空且带 entryId 时回退已存密钥（与 testDraft 同口径）。 */
+    private String resolveDraftApiKey(AiProviderTestDraftDTO draft) {
+        if (StringUtils.hasText(draft.getApiKey())) {
+            return draft.getApiKey().trim();
+        }
+        if (draft.getEntryId() != null) {
+            AiProviderEntry entry = entryRepository.findById(draft.getEntryId()).orElse(null);
+            if (entry != null && StringUtils.hasText(entry.getApiKeyEncrypted())) {
+                try {
+                    return secretCipher.decrypt(entry.getApiKeyEncrypted());
+                } catch (Exception e) {
+                    return "";
+                }
+            }
+        }
+        return "";
+    }
+
+    private String draftModelsUrl(LlmProtocol protocol, String endpoint) {
+        try {
+            switch (protocol) {
+                case OPENAI_COMPATIBLE:
+                    return com.codeaudit.code_audit_backend.audit.ai.engine.client
+                            .LlmEndpointResolver.modelsUrl(endpoint);
+                case ANTHROPIC: {
+                    String messagesUrl = com.codeaudit.code_audit_backend.audit.ai.engine.client
+                            .LlmEndpointResolver.resolve(protocol, endpoint);
+                    return messagesUrl.endsWith("/messages")
+                            ? messagesUrl.substring(0, messagesUrl.length() - "/messages".length()) + "/models"
+                            : null;
+                }
+                case DASHSCOPE: {
+                    java.net.URI uri = java.net.URI.create(endpoint.trim());
+                    String host = uri.getHost();
+                    if (!StringUtils.hasText(host)) {
+                        return null;
+                    }
+                    return (uri.getScheme() != null ? uri.getScheme() : "https") + "://" + host
+                            + "/compatible-mode/v1/models";
+                }
+                default:
+                    return null;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String readAll(java.io.InputStream stream) throws java.io.IOException {
+        if (stream == null) {
+            return "";
+        }
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int read;
+        while ((read = stream.read(chunk)) >= 0) {
+            buffer.write(chunk, 0, read);
+            if (buffer.size() > 1_000_000) {
+                break;
+            }
+        }
+        return new String(buffer.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private String abbreviate(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String compact = text.replaceAll("\\s+", " ").trim();
+        return compact.length() <= max ? compact : compact.substring(0, max) + "…";
     }
 
     // -------------------- 绑定 --------------------

@@ -6,6 +6,7 @@
  */
 import React, { useState } from 'react';
 import { Alert, Button, Modal, Spin, Table, Tag, Tooltip, Typography } from 'antd';
+import HoverExpandAlert from './HoverExpandAlert';
 import { FileTextOutlined, DownloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import TaintChainCanvas from './TaintChainCanvas';
@@ -247,7 +248,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
           </div>
         )}
 
-        {!loading && error && <Alert type="error" showIcon title="报告生成失败" description={error} />}
+        {!loading && error && <Alert type="error" showIcon message="报告生成失败" description={error} />}
 
         {!loading && report && (
           <div>
@@ -297,7 +298,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
                 />
               </>
             ) : (
-              <Alert type="info" showIcon title="暂无已审缺陷" style={{ marginBottom: 12 }} />
+              <Alert type="info" showIcon message="暂无已审缺陷" style={{ marginBottom: 12 }} />
             )}
 
             {/* 三、系统性发现（两段式：事实段先行渲染，复盘段推理到达后插入） */}
@@ -357,7 +358,7 @@ const BatchReportModal: React.FC<BatchReportModalProps> = ({
               </>
             )}
             {report.debriefError && (
-              <Alert type="warning" showIcon title={`复盘段生成失败：${report.debriefError}`} style={{ marginTop: 12 }} />
+              <HoverExpandAlert type="warning" message="复盘段生成失败" description={report.debriefError} style={{ marginTop: 12 }} />
             )}
 
             {/* 四、覆盖与质量 */}

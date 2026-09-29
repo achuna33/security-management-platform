@@ -45,7 +45,7 @@
 | AI_MEM 引擎 | `analysis/aimem/AiMemStaticAnalysisEngine.java` | **backend JVM 内**（Temurin 8），三种执行模式：PI_AGENT（默认）/ ONE_SHOT / CLI 子进程 | 在用，随引擎码 `AI_MEM` 选择启用 |
 | 技能 LLM 调用链 | `audit/ai/engine/SkillEngineInvoker.java` → OpenAI 兼容 / DashScope / Anthropic SSE client | backend JVM 内，`sendBlocking` 同步阻塞 | 在用 |
 | security-agent-verifier | `security-agent-verifier/`（独立 Spring Boot，JDK 17） | **独立进程 :18084**，compose 已纳管，只读挂 `uploads_data` | 已外置，`security-agent.verifier.enabled=false` 默认关 |
-| reviewer sidecar | Spring AI Alibaba 复核 | 独立进程 :18082 | 已外置（本方案不动） |
+| ~~reviewer sidecar~~ | Spring AI Alibaba 复核 | 已退役（2026-09-26 复核收编主平台进程内，见 security-agent-integration.md V2.3） | 不复存在 |
 
 ### 1.2 AI_MEM 执行模型实证（问题清单）
 
@@ -96,7 +96,7 @@
 **非目标（明确不做）**：
 
 1. **不改 LLM 供应商协议族**：`SkillEngineInvoker` 的 OpenAI 兼容 / DashScope / Anthropic 编解码、限流退避策略原样搬迁或原样保留，不做重写；
-2. **不动 reviewer sidecar**（:18082）：职责单一已外置，仅做端口收敛复查；
+2. **reviewer sidecar 已退役**（2026-09-26）：复核收编主平台进程内（InProcessSecurityAgentReviewer，复用技能引擎 LLM 客户端），:18082 不复存在；
 3. **不为 AI_MEM 引入 MQ**：异步化沿用前案"worker 契约 + DB 状态 + 轮询兜底"；
 4. **不改前端与对外 API**：`StaticAnalysisEngine` 接缝之下对 Controller 透明（`AiMemScanStrategyService` 的策略展示字段保持不变）；
 5. **不合并 verifier 与 ai-audit-worker**：一个做确定性模板验证（无 LLM）、一个做 LLM 审计，资源画像与密钥边界完全不同；合并议题仅作开放问题记录（§9 Q3）；

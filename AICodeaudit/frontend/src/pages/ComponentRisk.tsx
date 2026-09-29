@@ -32,6 +32,7 @@ import type { ColumnsType } from 'antd/es/table';
 import { get, getToken } from '../utils/api';
 import { VULN_INTEL_ECOSYSTEMS } from '../constants/vulnIntelEcosystems';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 const { Title, Text, Paragraph } = Typography;
 const { Option } = Select;
@@ -827,9 +828,8 @@ const ComponentRisk: React.FC = () => {
     >
       <Spin spinning={systemUsageLoading}>
         {systemUsage?.truncated ? (
-          <Alert
+          <HoverExpandAlert
             type="warning"
-            showIcon
             style={{ marginBottom: 12 }}
             message={`结果较多，当前仅展示前 ${systemUsage.resultLimit || systemUsage.rows.length} 条；可选择系统后缩小范围再导出。`}
           />
@@ -949,10 +949,9 @@ const ComponentRisk: React.FC = () => {
           </Col>
         </Row>
         {vulnIdInComponentMode && (
-          <Alert
+          <HoverExpandAlert
             style={{ marginTop: 16 }}
             type="info"
-            showIcon
             message={`检测到漏洞编号「${keyword.trim()}」`}
             description="当前为「组件名称」模式。点击「查询」将自动切换为「CVE / 漏洞编号」模式，直接查询该漏洞及受影响组件。"
           />

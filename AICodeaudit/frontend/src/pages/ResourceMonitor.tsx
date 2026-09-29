@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Spin, Table, Tag, Typography } from 'antd';
+import { Spin, Table, Tag, Typography } from 'antd';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 interface MetricsResponse {
   pendingCount?: number;
@@ -208,9 +209,8 @@ const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
       {!embedded && <Title level={3}>服务资源</Title>}
 
       {error && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           message="监控数据加载异常"
           description={error}
           style={{ marginBottom: 14 }}

@@ -6,11 +6,14 @@ import com.codeaudit.common.error.ErrorResultMaps;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.config.EnvConfig;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiPurpose;
+import com.codeaudit.code_audit_backend.service.impl.ProjectConfigServiceImpl;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.env.Environment;
@@ -36,6 +39,7 @@ public class NativeAgentReadinessService {
     private final Environment environment;
     private final SharedModelConfigResolver modelConfigResolver;
     private final AiModelRegistryCompatService registryCompat;
+    private final ProjectConfigService projectConfigService;
 
     public boolean hasProjectApiKey(Long projectId) {
         return isNativeAgentReady(null);
@@ -67,10 +71,16 @@ public class NativeAgentReadinessService {
             status.put("message", "项目不存在");
             return status;
         }
-        SharedModelConfig resolved = resolveModel(null);
+        // 项目级模型覆盖（扫描配置页）：就绪检查与展示均按项目生效模型（覆盖 > 系统绑定）
+        ProjectConfigDTO projectConfig = projectConfigOf(projectId);
+        String auditOverride = projectConfig != null
+                ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiAuditModel()) : null;
+        String ragOverride = projectConfig != null
+                ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiRagModel()) : null;
+        SharedModelConfig resolved = resolveModel(auditOverride);
         boolean ready = resolved != null && resolved.isOk();
         String auditModel = firstNonBlank(resolved != null ? resolved.getModel() : null, readAuditModel());
-        String ragModel = readRagModel();
+        String ragModel = firstNonBlank(ragOverride, readRagModel());
         boolean hasAuditModel = StringUtils.hasText(auditModel);
         status.put("hasApiKey", ready);
         status.put("hasAuditModel", hasAuditModel);
@@ -114,6 +124,12 @@ public class NativeAgentReadinessService {
         }
         String snapshotModel = modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null;
         String snapshotProvider = modelSnapshot != null ? modelSnapshot.getLlmModelAuditProvider() : null;
+        // 无显式快照时按项目生效模型校验（覆盖 > 系统绑定），与 auditBatch 实际解析口径一致
+        if (!StringUtils.hasText(snapshotModel)) {
+            ProjectConfigDTO projectConfig = projectConfigOf(projectId);
+            snapshotModel = projectConfig != null
+                    ? ProjectConfigServiceImpl.normalizeModelOverride(projectConfig.getAiAuditModel()) : null;
+        }
         SharedModelConfig resolved = resolveModel(snapshotModel, snapshotProvider);
         if (resolved != null && resolved.isOk()) {
             return null;
@@ -163,6 +179,18 @@ public class NativeAgentReadinessService {
 
     private String readEnvValue(String key, String defaultValue) {
         return EnvConfig.readValue(environment, envVariableRepository, key, defaultValue);
+    }
+
+    private ProjectConfigDTO projectConfigOf(Long projectId) {
+        if (projectId == null || projectId <= 0 || projectConfigService == null) {
+            return null;
+        }
+        try {
+            return projectConfigService.getProjectConfigByProjectId(projectId);
+        } catch (Exception e) {
+            log.warn("读取项目模型覆盖失败，按系统绑定处理 projectId={}: {}", projectId, e.getMessage());
+            return null;
+        }
     }
 
     private String firstNonBlank(String... values) {

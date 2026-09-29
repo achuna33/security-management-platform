@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Descriptions, Space, Tag, Typography } from 'antd';
+import HoverExpandAlert from './HoverExpandAlert';
 import { ReloadOutlined, SettingOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { get } from '../utils/api';
@@ -117,9 +118,8 @@ const AiMemScanStrategyPanel: React.FC<AiMemScanStrategyPanelProps> = ({ compact
       {error ? <Alert type="error" showIcon message={error} /> : null}
 
       {model && !model.ready ? (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           message="技能引擎模型未就绪"
           description={model.message || '请先在设置中配置技能引擎模型（OpenAI 兼容 / DashScope / Anthropic 等），否则扫描会失败。'}
         />

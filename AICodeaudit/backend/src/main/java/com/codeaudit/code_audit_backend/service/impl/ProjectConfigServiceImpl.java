@@ -139,6 +139,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setScanComponentVulnerabilities(Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities()));
         dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
         dto.setAiAuditEnabled(!Boolean.FALSE.equals(projectConfig.getAiAuditEnabled()));
+        dto.setAiAuditModel(projectConfig.getAiAuditModel());
+        dto.setAiRagModel(projectConfig.getAiRagModel());
+        dto.setAiEmbeddingModel(projectConfig.getAiEmbeddingModel());
         dto.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfig.getSecurityAgentEnabled()));
         dto.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfig.getSecurityAgentAutoRun()));
         dto.setSecurityAgentModules(SecurityAgentModules.normalizeCsv(projectConfig.getSecurityAgentModules()));
@@ -214,6 +217,16 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         }
         if (projectConfigDTO.getAiAuditEnabled() != null) {
             projectConfig.setAiAuditEnabled(Boolean.TRUE.equals(projectConfigDTO.getAiAuditEnabled()));
+        }
+        // null = 请求未携带该字段（不重置）；空串 = 显式清除覆盖（回到跟随系统）
+        if (projectConfigDTO.getAiAuditModel() != null) {
+            projectConfig.setAiAuditModel(normalizeModelOverride(projectConfigDTO.getAiAuditModel()));
+        }
+        if (projectConfigDTO.getAiRagModel() != null) {
+            projectConfig.setAiRagModel(normalizeModelOverride(projectConfigDTO.getAiRagModel()));
+        }
+        if (projectConfigDTO.getAiEmbeddingModel() != null) {
+            projectConfig.setAiEmbeddingModel(normalizeModelOverride(projectConfigDTO.getAiEmbeddingModel()));
         }
         if (projectConfigDTO.getSecurityAgentEnabled() != null) {
             projectConfig.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentEnabled()));
@@ -328,5 +341,13 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
     public static double normalizeAiAuditThreshold(Double value) {
         double threshold = value != null ? value.doubleValue() : 0.5D;
         return Math.max(0D, Math.min(1D, threshold));
+    }
+
+    /** 项目级模型覆盖归一化：trim 后空白视为 null（跟随系统绑定）。 */
+    public static String normalizeModelOverride(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        return value.trim();
     }
 }

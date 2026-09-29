@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.dto.AiProviderEntryDTO;
 import com.codeaudit.code_audit_backend.dto.AiProviderEntryUpsertDTO;
+import com.codeaudit.code_audit_backend.dto.AiProviderTestDraftDTO;
 import com.codeaudit.code_audit_backend.dto.AiPurposeBindingDTO;
 import com.codeaudit.code_audit_backend.dto.AiPurposeBindingUpsertDTO;
 import com.codeaudit.code_audit_backend.service.aiprovider.AiProviderRegistryService;
@@ -66,6 +67,24 @@ public class AiProviderRegistryController {
             @PathVariable Long id,
             @RequestParam(required = false) String model) {
         return ResponseEntity.ok(registryService.testEntry(id, model));
+    }
+
+    /** 配置草稿试连：不落库，供新建/编辑弹窗内「测试连接」使用。 */
+    @PostMapping("/test-draft")
+    public ResponseEntity<Map<String, Object>> testDraft(@RequestBody AiProviderTestDraftDTO draft) {
+        return ResponseEntity.ok(registryService.testDraft(draft));
+    }
+
+    /** 配置草稿拉取模型列表：不落库，供弹窗内「获取列表」填充模型下拉。 */
+    @PostMapping("/draft-models")
+    public ResponseEntity<Map<String, Object>> listDraftModels(@RequestBody AiProviderTestDraftDTO draft) {
+        return ResponseEntity.ok(registryService.listDraftModels(draft));
+    }
+
+    /** 按已存条目拉取模型列表：供「AI 配置总览」用途绑定弹窗填充模型下拉。 */
+    @GetMapping("/{id}/models")
+    public ResponseEntity<Map<String, Object>> listEntryModels(@PathVariable Long id) {
+        return ResponseEntity.ok(registryService.listEntryModels(id));
     }
 
     // -------------------- 用途绑定 --------------------

@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.dto.SystemOverviewDto;
 import com.codeaudit.code_audit_backend.dto.SystemScanHealthDto;
+import com.codeaudit.code_audit_backend.dto.BatchSystemDeleteRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanResponse;
 import com.codeaudit.code_audit_backend.entity.System;
@@ -201,6 +202,23 @@ public class SystemController {
     public ResponseEntity<Void> deleteSystem(@PathVariable Long id) {
         systemService.deleteSystem(id);
         return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+    }
+
+    /**
+     * 批量删除系统：逐系统级联删除项目、漏洞、审计记录等关联数据，单个失败不影响其余系统
+     */
+    @PostMapping("/batch-delete")
+    public ResponseEntity<?> batchDeleteSystems(@RequestBody BatchSystemDeleteRequest request) {
+        if (request == null || request.getSystemIds() == null || request.getSystemIds().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "请至少选择一个要删除的系统", null));
+        }
+        try {
+            return ResponseEntity.ok(systemService.deleteSystems(request.getSystemIds()));
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "批量删除系统失败: " + e.getMessage(), null));
+        }
     }
 
     @PostMapping("/batch-scan")

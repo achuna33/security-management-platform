@@ -3,6 +3,7 @@ import { Alert, Badge, Button, Empty, Spin, Table, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 
 type EngineStatus = 'ONLINE' | 'OFFLINE';
 type OfflineReason = 'HEARTBEAT_TIMEOUT' | 'GRACEFUL_SHUTDOWN' | string | null;
@@ -128,7 +129,7 @@ const EngineStatusMonitor: React.FC<Props> = ({ embedded = false }) => {
       </div>
 
       {errorText && (
-        <Alert type="warning" showIcon style={{ marginBottom: 14 }} message="扫描引擎状态获取异常" description={errorText} />
+        <HoverExpandAlert type="warning" style={{ marginBottom: 14 }} message="扫描引擎状态获取异常" description={errorText} />
       )}
 
       {allOffline && !errorText && (

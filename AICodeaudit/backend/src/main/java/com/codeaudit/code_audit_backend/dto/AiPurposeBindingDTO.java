@@ -8,7 +8,7 @@ import java.util.Date;
 @Data
 public class AiPurposeBindingDTO {
 
-    /** AUDIT_LLM / RAG_LLM / RAG_EMBEDDING / SECURITY_AGENT / SKILL_ENGINE */
+    /** AUDIT_LLM / RAG_LLM / RAG_EMBEDDING */
     private String purpose;
     private String purposeLabel;
     private Long entryId;
@@ -19,7 +19,7 @@ public class AiPurposeBindingDTO {
     /** 该用途实际使用的模型名 */
     private String modelName;
     private boolean enabled;
-    /** 条目协议是否被该用途支持（SECURITY_AGENT 仅 DASHSCOPE，ADR-4） */
+    /** 条目协议是否被该用途支持 */
     private boolean protocolSupported;
     private Date updatedAt;
     private String updatedBy;

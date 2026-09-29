@@ -111,6 +111,22 @@ public class ProjectConfig {
     @Column(name = "ai_audit_enabled", nullable = false, columnDefinition = "TINYINT(1) NOT NULL DEFAULT 1")
     private Boolean aiAuditEnabled = true;
 
+    /**
+     * 项目级 AI 审计模型覆盖：仅覆盖模型名，凭据/端点沿用系统用途绑定的条目。
+     * null/空 = 跟随系统配置（设置→模型与密钥 的 AUDIT_LLM 绑定）。
+     * 模型须能被该条目网关提供服务，无效模型名在调用时快速失败。
+     */
+    @Column(name = "ai_audit_model", length = 128)
+    private String aiAuditModel;
+
+    /** 项目级 RAG 生成模型覆盖；null/空 = 跟随系统 RAG_LLM 绑定。 */
+    @Column(name = "ai_rag_model", length = 128)
+    private String aiRagModel;
+
+    /** 项目级嵌入模型覆盖；null/空 = 跟随系统 RAG_EMBEDDING 绑定。变更后需重建知识库索引。 */
+    @Column(name = "ai_embedding_model", length = 128)
+    private String aiEmbeddingModel;
+
     /** 是否在基础扫描完成后启用 Security Agent 子任务。 */
     @Column(name = "security_agent_enabled", nullable = false)
     private Boolean securityAgentEnabled = false;

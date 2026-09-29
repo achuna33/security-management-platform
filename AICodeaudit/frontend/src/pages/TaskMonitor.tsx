@@ -3,7 +3,6 @@ import ExecutionBlackboard from '../components/ExecutionBlackboard';
 import { buildPipeline, normalizeScanStage, type ExecutionStep } from '../utils/executionSteps';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   Button,
   Progress,
   Select,
@@ -16,6 +15,7 @@ import {
 import { ReloadOutlined, FileTextOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
+import HoverExpandAlert from '../components/HoverExpandAlert';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { formatStageForTaskList } from '../utils/scanTaskProgress';
 
@@ -209,9 +209,8 @@ const TaskMonitor: React.FC<Props> = ({ embedded = false }) => {
       </div>
 
       {errorText && (
-        <Alert
+        <HoverExpandAlert
           type="warning"
-          showIcon
           message="部分监控数据加载失败"
           description={errorText}
           style={{ marginBottom: 14 }}
