@@ -149,6 +149,56 @@ class SkillPackageServiceTest {
     }
 
     @Test
+    void importLandsPendingUntilManualConfirm() throws Exception {
+        byte[] zip = zipOf("skill.yml", MANIFEST_YML, "scripts/enrich.py", PY_SCRIPT);
+        service.importZip(new MockMultipartFile("file", "demo.zip", "application/zip", zip), false);
+
+        // 导入即待审核——无论清单如何声明
+        assertEquals(SkillPackageService.ImportMeta.REVIEW_PENDING,
+                service.readMeta("demo-pkg").getReviewStatus());
+        assertTrue(service.loadPendingReviewIds().contains("demo-pkg"));
+
+        // 人工确认放行
+        SkillPackageService.ImportMeta reviewed = service.markReviewed("demo-pkg", "admin");
+        assertEquals(SkillPackageService.ImportMeta.REVIEW_CONFIRMED, reviewed.getReviewStatus());
+        assertEquals("admin", reviewed.getReviewedBy());
+        assertTrue(service.loadPendingReviewIds().isEmpty());
+    }
+
+    @Test
+    void markReviewedRejectsUnknownOrMissingMeta() {
+        assertThrows(IllegalArgumentException.class, () -> service.markReviewed("ghost", "admin"));
+    }
+
+    @Test
+    void forceOverwriteSameContentKeepsConfirmation() throws Exception {
+        byte[] zip = zipOf("skill.yml", MANIFEST_YML, "scripts/enrich.py", PY_SCRIPT);
+        MockMultipartFile file = new MockMultipartFile("file", "demo.zip", "application/zip", zip);
+        service.importZip(file, false);
+        service.markReviewed("demo-pkg", "admin");
+
+        service.importZip(file, true);
+        SkillPackageService.ImportMeta meta = service.readMeta("demo-pkg");
+        assertEquals(SkillPackageService.ImportMeta.REVIEW_CONFIRMED, meta.getReviewStatus());
+        assertEquals("admin", meta.getReviewedBy());
+    }
+
+    @Test
+    void forceOverwriteChangedContentResetsToPending() throws Exception {
+        byte[] zip1 = zipOf("skill.yml", MANIFEST_YML, "scripts/enrich.py", PY_SCRIPT);
+        service.importZip(new MockMultipartFile("file", "demo.zip", "application/zip", zip1), false);
+        service.markReviewed("demo-pkg", "admin");
+
+        // 内容变化（新增条目 → sha256 不同）的覆盖导入：旧确认作废
+        byte[] zip2 = zipOf("skill.yml", MANIFEST_YML.replace("示例导入技能", "示例导入技能v2"),
+                "scripts/enrich.py", PY_SCRIPT);
+        service.importZip(new MockMultipartFile("file", "demo-v2.zip", "application/zip", zip2), true);
+        SkillPackageService.ImportMeta meta = service.readMeta("demo-pkg");
+        assertEquals(SkillPackageService.ImportMeta.REVIEW_PENDING, meta.getReviewStatus());
+        assertTrue(service.loadPendingReviewIds().contains("demo-pkg"));
+    }
+
+    @Test
     void uninstallRejectsPathTraversalAndKeepsSiblingFiles() throws Exception {
         Path sentinel = tempDir.resolveSibling("skill-uninstall-sentinel.txt");
         Files.write(sentinel, "keep".getBytes(StandardCharsets.UTF_8));

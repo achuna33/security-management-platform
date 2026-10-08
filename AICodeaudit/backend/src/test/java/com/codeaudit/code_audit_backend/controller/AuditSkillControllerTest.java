@@ -1,8 +1,9 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
 import com.codeaudit.code_audit_backend.audit.ai.skill.AuditSkillRegistry;
 import com.codeaudit.code_audit_backend.audit.ai.skill.BuiltinSkillLoader;
-import com.codeaudit.code_audit_backend.audit.ai.skill.ProjectSkillConfigService;
+import com.codeaudit.code_audit_backend.audit.ai.skill.SkillGlobalConfigService;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillManifest;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillPackageService;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillPromptComposer;
@@ -11,6 +12,7 @@ import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptRunner;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillTier;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillTriggers;
+import com.codeaudit.code_audit_backend.service.AiAuditLogService;
 import com.codeaudit.code_audit_backend.controller.AuditSkillController.SkillConfigBatchRequest;
 import com.codeaudit.code_audit_backend.controller.AuditSkillController.SkillConfigRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,9 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -43,13 +44,16 @@ import static org.mockito.Mockito.when;
 class AuditSkillControllerTest {
 
     @Mock
-    private ProjectSkillConfigService configService;
+    private SkillGlobalConfigService configService;
 
     @Mock
     private SkillPackageService skillPackageService;
 
     @Mock
     private SkillScriptRunner skillScriptRunner;
+
+    @Mock
+    private AiAuditLogService aiAuditLogService;
 
     private AuditSkillController controller;
 
@@ -77,26 +81,61 @@ class AuditSkillControllerTest {
                                 null, Collections.singletonList("SCA")))),
                 configService);
         controller = new AuditSkillController(registry, configService, new SkillPromptComposer(),
-                skillPackageService, skillScriptRunner);
+                skillPackageService, skillScriptRunner, aiAuditLogService);
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void listSkillsIncludesPromptSectionAndResolvedFlag() {
-        when(configService.resolveOverrides(anyLong())).thenReturn(Collections.emptyMap());
-        ResponseEntity<Map<String, Object>> entity = controller.listSkills(1L, "java", "SQL注入", null);
+    void listSkillsIncludesPromptSectionResolvedFlagAndReviewFields() {
+        // 含一个未声明任何触发条件的提示词技能（通配警示用例）
+        AuditSkillRegistry registry = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Arrays.asList(
+                        manifest("lang-java-rules", "PROMPT",
+                                Collections.singletonList("java"), null),
+                        manifest("sca-component-rules", "PROMPT",
+                                null, Collections.singletonList("SCA")),
+                        manifest("wild-prompt", "PROMPT", null, null))),
+                configService);
+        AuditSkillController listed = new AuditSkillController(registry, configService,
+                new SkillPromptComposer(), skillPackageService, skillScriptRunner, aiAuditLogService);
+
+        when(configService.resolveOverrides()).thenReturn(Collections.emptyMap());
+        ResponseEntity<Map<String, Object>> entity = listed.listSkills("java", "SQL注入", null);
         Map<String, Object> resp = entity.getBody();
         assertNotNull(resp);
         assertEquals(Boolean.TRUE, resp.get("success"));
         List<Map<String, Object>> skills = (List<Map<String, Object>>) resp.get("skills");
-        assertEquals(2, skills.size());
+        assertEquals(3, skills.size());
         Map<String, Object> javaSkill = skills.get(0);
         assertEquals("lang-java-rules", javaSkill.get("id"));
         assertEquals("规则-lang-java-rules", javaSkill.get("promptSection"));
         assertEquals(Boolean.TRUE, javaSkill.get("resolved"));
+        assertEquals("BUILTIN", javaSkill.get("reviewStatus"));
+        assertEquals(Boolean.FALSE, javaSkill.get("wildcardWarn"));
         // SCA 技能语言通配但缺陷类型不命中 → 未命中
         Map<String, Object> scaSkill = skills.get(1);
         assertEquals(Boolean.FALSE, scaSkill.get("resolved"));
+        // 未声明任何触发条件的提示词技能 → 通配警示
+        Map<String, Object> wildSkill = skills.get(2);
+        assertEquals(Boolean.TRUE, wildSkill.get("wildcardWarn"));
+        assertEquals(Boolean.TRUE, wildSkill.get("resolved"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listSkillsMarksGlobalOverrideAndEffectiveEnabled() {
+        when(configService.resolveOverrides())
+                .thenReturn(Collections.singletonMap("lang-java-rules", Boolean.FALSE));
+        ResponseEntity<Map<String, Object>> entity = controller.listSkills(null, null, null);
+        Map<String, Object> resp = entity.getBody();
+        assertNotNull(resp);
+        List<Map<String, Object>> skills = (List<Map<String, Object>>) resp.get("skills");
+        Map<String, Object> javaSkill = skills.get(0);
+        assertEquals(Boolean.TRUE, javaSkill.get("globalOverride"));
+        assertEquals(Boolean.FALSE, javaSkill.get("effectiveEnabled"));
+        Map<String, Object> scaSkill = skills.get(1);
+        assertEquals(Boolean.FALSE, scaSkill.get("globalOverride"));
+        assertEquals(Boolean.TRUE, scaSkill.get("effectiveEnabled"));
     }
 
     @Test
@@ -106,37 +145,35 @@ class AuditSkillControllerTest {
     }
 
     @Test
-    void updateConfigRejectsMissingProject() {
-        SkillConfigRequest body = new SkillConfigRequest();
-        ResponseEntity<Map<String, Object>> entity = controller.updateConfig("lang-java-rules", body);
-        assertFalse((Boolean) entity.getBody().get("success"));
-        verify(configService, never()).setEnabled(anyLong(), anyString(), any());
-    }
-
-    @Test
     void updateConfigRejectsUnknownSkill() {
         SkillConfigRequest body = new SkillConfigRequest();
-        body.setProjectId(1L);
         body.setEnabled(true);
         ResponseEntity<Map<String, Object>> entity = controller.updateConfig("no-such-skill", body);
         assertFalse((Boolean) entity.getBody().get("success"));
-        verify(configService, never()).setEnabled(anyLong(), anyString(), any());
+        verify(configService, never()).setEnabled(anyString(), any());
     }
 
     @Test
     void updateConfigDelegatesToConfigService() {
         SkillConfigRequest body = new SkillConfigRequest();
-        body.setProjectId(1L);
         body.setEnabled(false);
         ResponseEntity<Map<String, Object>> entity = controller.updateConfig("lang-java-rules", body);
         assertEquals(Boolean.TRUE, entity.getBody().get("success"));
-        verify(configService).setEnabled(1L, "lang-java-rules", Boolean.FALSE);
+        verify(configService).setEnabled("lang-java-rules", Boolean.FALSE);
+    }
+
+    @Test
+    void updateConfigNullEnabledRestoresDefault() {
+        SkillConfigRequest body = new SkillConfigRequest();
+        ResponseEntity<Map<String, Object>> entity = controller.updateConfig("lang-java-rules", body);
+        assertEquals(Boolean.TRUE, entity.getBody().get("success"));
+        verify(configService).setEnabled("lang-java-rules", null);
     }
 
     @Test
     void previewInjectionReturnsComposedSection() {
-        when(configService.resolveOverrides(anyLong())).thenReturn(Collections.emptyMap());
-        ResponseEntity<Map<String, Object>> entity = controller.previewInjection(1L, "java源码", null, null);
+        when(configService.resolveOverrides()).thenReturn(Collections.emptyMap());
+        ResponseEntity<Map<String, Object>> entity = controller.previewInjection("java源码", null, null);
         Map<String, Object> resp = entity.getBody();
         assertNotNull(resp);
         assertEquals(Boolean.TRUE, resp.get("success"));
@@ -147,8 +184,8 @@ class AuditSkillControllerTest {
 
     @Test
     void previewInjectionWithNoMatchReturnsEmptySection() {
-        when(configService.resolveOverrides(anyLong())).thenReturn(Collections.emptyMap());
-        ResponseEntity<Map<String, Object>> entity = controller.previewInjection(1L, "php", "XSS", null);
+        when(configService.resolveOverrides()).thenReturn(Collections.emptyMap());
+        ResponseEntity<Map<String, Object>> entity = controller.previewInjection("php", "XSS", null);
         Map<String, Object> resp = entity.getBody();
         assertNotNull(resp);
         assertEquals(0, resp.get("resolvedCount"));
@@ -159,27 +196,25 @@ class AuditSkillControllerTest {
     @Test
     void batchConfigRejectsEmptyAndUnknownSkills() {
         SkillConfigBatchRequest body = new SkillConfigBatchRequest();
-        body.setProjectId(1L);
         body.setSkillIds(Collections.<String>emptyList());
         assertFalse((Boolean) controller.updateConfigsBatch(body).getBody().get("success"));
 
         body.setSkillIds(Arrays.asList("lang-java-rules", "ghost"));
         assertFalse((Boolean) controller.updateConfigsBatch(body).getBody().get("success"));
-        verify(configService, never()).setEnabled(anyLong(), anyString(), any());
+        verify(configService, never()).setEnabled(anyString(), any());
     }
 
     @Test
     void batchConfigUpdatesAllKnownSkills() {
         SkillConfigBatchRequest body = new SkillConfigBatchRequest();
-        body.setProjectId(7L);
         body.setSkillIds(Arrays.asList("lang-java-rules", "sca-component-rules"));
         body.setEnabled(true);
         ResponseEntity<Map<String, Object>> entity = controller.updateConfigsBatch(body);
         Map<String, Object> resp = entity.getBody();
         assertEquals(Boolean.TRUE, resp.get("success"));
         assertEquals(2, resp.get("updated"));
-        verify(configService).setEnabled(7L, "lang-java-rules", Boolean.TRUE);
-        verify(configService).setEnabled(7L, "sca-component-rules", Boolean.TRUE);
+        verify(configService).setEnabled("lang-java-rules", Boolean.TRUE);
+        verify(configService).setEnabled("sca-component-rules", Boolean.TRUE);
     }
 
     @Test
@@ -220,10 +255,72 @@ class AuditSkillControllerTest {
     }
 
     @Test
-    void uninstallDelegatesAndReloads() throws Exception {
+    void uninstallDelegatesReloadsAndCleansUpSwitch() throws Exception {
         when(skillPackageService.uninstall("demo-imported")).thenReturn(true);
         ResponseEntity<Map<String, Object>> entity = controller.uninstallSkillPackage("demo-imported");
         assertEquals(Boolean.TRUE, entity.getBody().get("success"));
+        verify(configService).deleteForSkill("demo-imported");
+    }
+
+    @Test
+    void reviewRejectsUnknownSkill() {
+        ResponseEntity<Map<String, Object>> entity = controller.reviewSkill("no-such-skill");
+        assertFalse((Boolean) entity.getBody().get("success"));
+        assertTrue(entity.getStatusCode().is4xxClientError());
+    }
+
+    @Test
+    void reviewRejectsBuiltinSkill() {
+        ResponseEntity<Map<String, Object>> entity = controller.reviewSkill("lang-java-rules");
+        assertFalse((Boolean) entity.getBody().get("success"));
+        assertTrue(entity.getStatusCode().is4xxClientError());
+        verify(configService, never()).setEnabled(anyString(), any());
+    }
+
+    @Test
+    void reviewConfirmsPendingImportedSkillAndEnablesIt() throws Exception {
+        SkillManifest imported = manifest("demo-imported", "PROMPT", null, null);
+        when(skillPackageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(skillPackageService.loadPendingReviewIds()).thenReturn(Collections.singleton("demo-imported"));
+        SkillPackageService.ImportMeta meta = new SkillPackageService.ImportMeta();
+        meta.setSkillId("demo-imported");
+        meta.setVersion("1.0.0");
+        meta.setZipSha256("abc123");
+        when(skillPackageService.markReviewed(eq("demo-imported"), anyString())).thenReturn(meta);
+        AuditSkillRegistry registry = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Collections.<SkillManifest>emptyList()), configService,
+                skillPackageService);
+        AuditSkillController reviewed = new AuditSkillController(registry, configService,
+                new SkillPromptComposer(), skillPackageService, skillScriptRunner, aiAuditLogService);
+
+        ResponseEntity<Map<String, Object>> entity = reviewed.reviewSkill("demo-imported");
+        Map<String, Object> resp = entity.getBody();
+        assertEquals(Boolean.TRUE, resp.get("success"));
+        assertEquals("CONFIRMED", resp.get("reviewStatus"));
+        assertEquals(Boolean.TRUE, resp.get("enabled"));
+        // 确认即启用：平台级开关同时打开
+        verify(configService).setEnabled("demo-imported", Boolean.TRUE);
+        verify(aiAuditLogService).record(any(AiAuditLogRecord.class));
+    }
+
+    @Test
+    void reviewIsIdempotentForConfirmedSkill() throws Exception {
+        SkillManifest imported = manifest("demo-imported", "PROMPT", null, null);
+        when(skillPackageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(skillPackageService.loadPendingReviewIds()).thenReturn(Collections.<String>emptySet());
+        AuditSkillRegistry registry = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Collections.<SkillManifest>emptyList()), configService,
+                skillPackageService);
+        AuditSkillController reviewed = new AuditSkillController(registry, configService,
+                new SkillPromptComposer(), skillPackageService, skillScriptRunner, aiAuditLogService);
+
+        ResponseEntity<Map<String, Object>> entity = reviewed.reviewSkill("demo-imported");
+        Map<String, Object> resp = entity.getBody();
+        assertEquals(Boolean.TRUE, resp.get("success"));
+        assertEquals("CONFIRMED", resp.get("reviewStatus"));
+        // 已确认不重复盖章：不动开关、不重写审核人与时间
+        verify(configService, never()).setEnabled(anyString(), any());
+        verify(skillPackageService, never()).markReviewed(anyString(), anyString());
     }
 
     @Test
@@ -247,7 +344,7 @@ class AuditSkillControllerTest {
         AuditSkillRegistry registry = new AuditSkillRegistry(
                 new BuiltinSkillLoader(Collections.singletonList(withScript)), configService);
         AuditSkillController scripted = new AuditSkillController(registry, configService,
-                new SkillPromptComposer(), skillPackageService, skillScriptRunner);
+                new SkillPromptComposer(), skillPackageService, skillScriptRunner, aiAuditLogService);
         SkillScriptOutcome outcome = new SkillScriptOutcome();
         outcome.setStatus(SkillScriptOutcome.STATUS_SUCCESS);
         outcome.getHints().add("发现拼接式 SQL");

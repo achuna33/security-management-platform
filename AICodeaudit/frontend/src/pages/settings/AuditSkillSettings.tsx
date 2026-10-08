@@ -17,12 +17,14 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
 } from 'antd';
 import type { UploadRequestOption } from '@rc-component/upload/lib/interface';
 import {
+  CheckCircleOutlined,
   CodeOutlined,
   DeleteOutlined,
   EyeOutlined,
@@ -30,17 +32,13 @@ import {
   ReloadOutlined,
   ThunderboltOutlined,
   UploadOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import HoverExpandAlert from '../../components/HoverExpandAlert';
 import { del, get, post, postForm, put } from '../../utils/api';
 import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Text, Paragraph } = Typography;
-
-interface ProjectOption {
-  id: number;
-  name: string;
-}
 
 interface SkillToolView {
   name: string;
@@ -65,6 +63,8 @@ interface ImportedMetaView {
   originalFilename?: string;
 }
 
+type SkillReviewStatus = 'BUILTIN' | 'PENDING' | 'CONFIRMED';
+
 interface SkillView {
   id: string;
   name: string;
@@ -84,9 +84,13 @@ interface SkillView {
   tools: SkillToolView[];
   scripts: ScriptDeclView[];
   importedMeta?: ImportedMetaView;
-  projectOverride: boolean;
+  globalOverride: boolean;
   effectiveEnabled: boolean;
   resolved: boolean;
+  reviewStatus?: SkillReviewStatus;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  wildcardWarn?: boolean;
 }
 
 interface ScriptRuntimeView {
@@ -134,6 +138,10 @@ const TIER_COLORS: Record<string, string> = {
   FLOW: 'purple',
 };
 
+/** 审核状态兜底：内置技能恒为 BUILTIN；导入技能后端未返回（旧版本）时按待审核处理 */
+const reviewStatusOf = (skill: SkillView): SkillReviewStatus =>
+  skill.source === 'BUILTIN' ? 'BUILTIN' : (skill.reviewStatus ?? 'PENDING');
+
 const preStyle: React.CSSProperties = {
   margin: 0,
   padding: 12,
@@ -159,17 +167,17 @@ const DEFAULT_SCRIPT_INPUT = `{
  * 审计技能（可插拔能力包）管理面板：
  * - 技能清单查看（层级/触发条件/工具/规则全文/脚本声明）
  * - ZIP 技能包导入与卸载（含 Python 脚本，pre_audit 钩子自动注入审计）
- * - 项目级插拔：单个开关 + 批量启停 + 还原默认
+ * - 人工审核闸门：导入一律待审核（不参与审计解析），管理员确认放行（确认即启用）；内置技能随平台发布即受信
+ * - 平台级开关：单个开关 + 批量启停 + 还原默认（全项目统一生效，适用范围由触发条件自动匹配）
  * - 命中试算、注入预览、脚本试运行
  * 详见 docs/ai-skill-framework-design.md。
  */
 const AuditSkillSettings: React.FC = () => {
   const [loading, setLoading] = useState(false);
-  const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [projectId, setProjectId] = useState<number | undefined>();
   const [language, setLanguage] = useState<string>('java');
   const [defectType, setDefectType] = useState<string>('');
   const [tierFilter, setTierFilter] = useState<string>('ALL');
+  const [reviewFilter, setReviewFilter] = useState<string>('ALL');
   const [keyword, setKeyword] = useState<string>('');
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [scriptRuntime, setScriptRuntime] = useState<ScriptRuntimeView | null>(null);
@@ -189,7 +197,6 @@ const AuditSkillSettings: React.FC = () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (projectId) params.set('projectId', String(projectId));
       if (language) params.set('language', language);
       if (defectType.trim()) params.set('defectType', defectType.trim());
       const query = params.toString();
@@ -201,18 +208,7 @@ const AuditSkillSettings: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [projectId, language, defectType]);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const projectList = await get<ProjectOption[]>('/api/projects');
-        setProjects(projectList ?? []);
-      } catch {
-        // 项目列表加载失败不阻断技能查看
-      }
-    })();
-  }, []);
+  }, [language, defectType]);
 
   useEffect(() => {
     loadSkills();
@@ -222,6 +218,7 @@ const AuditSkillSettings: React.FC = () => {
     () =>
       skills.filter((skill) => {
         if (tierFilter !== 'ALL' && skill.tier !== tierFilter) return false;
+        if (reviewFilter !== 'ALL' && reviewStatusOf(skill) !== reviewFilter) return false;
         if (keyword.trim()) {
           const kw = keyword.trim().toLowerCase();
           if (!skill.id.toLowerCase().includes(kw) && !skill.name.toLowerCase().includes(kw)) {
@@ -230,28 +227,22 @@ const AuditSkillSettings: React.FC = () => {
         }
         return true;
       }),
-    [skills, tierFilter, keyword],
+    [skills, tierFilter, reviewFilter, keyword],
   );
 
   const stats = useMemo(
     () => ({
       total: skills.length,
       effectiveEnabled: skills.filter((skill) => skill.effectiveEnabled).length,
+      pendingReview: skills.filter((skill) => reviewStatusOf(skill) === 'PENDING').length,
       resolved: skills.filter((skill) => skill.resolved).length,
     }),
     [skills],
   );
 
   const updateConfig = async (skillId: string, enabled: boolean | null) => {
-    if (!projectId) {
-      message.warning('请先选择项目');
-      return;
-    }
     try {
-      await put(`/api/ai-audit/skills/${encodeURIComponent(skillId)}/config`, {
-        projectId,
-        enabled,
-      });
+      await put(`/api/ai-audit/skills/${encodeURIComponent(skillId)}/config`, { enabled });
       toastSettingsSuccess(
         'audit-skills',
         'toggle',
@@ -264,11 +255,10 @@ const AuditSkillSettings: React.FC = () => {
   };
 
   const batchUpdate = async (enabled: boolean) => {
-    if (!projectId) {
-      message.warning('请先选择项目');
-      return;
-    }
-    const targets = filteredSkills.map((skill) => skill.id);
+    // 待审核技能不参与批量开关：其生效与否由人工确认决定，开关写了也不会生效
+    const targets = filteredSkills
+      .filter((skill) => !((skill.reviewStatus ?? 'PENDING') === 'PENDING' && skill.source === 'IMPORTED'))
+      .map((skill) => skill.id);
     if (!targets.length) {
       message.warning('当前筛选下没有可操作的技能');
       return;
@@ -276,7 +266,6 @@ const AuditSkillSettings: React.FC = () => {
     setBatching(true);
     try {
       await put('/api/ai-audit/skills/configs/batch', {
-        projectId,
         skillIds: targets,
         enabled,
       });
@@ -294,7 +283,6 @@ const AuditSkillSettings: React.FC = () => {
     setPreviewLoading(true);
     try {
       const params = new URLSearchParams();
-      if (projectId) params.set('projectId', String(projectId));
       if (language) params.set('language', language);
       if (defectType.trim()) params.set('defectType', defectType.trim());
       const query = params.toString();
@@ -329,6 +317,16 @@ const AuditSkillSettings: React.FC = () => {
       toastSettingsError('audit-skills', 'import', err instanceof Error ? err.message : '技能包导入失败');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const reviewSkill = async (skillId: string) => {
+    try {
+      await put(`/api/ai-audit/skills/${encodeURIComponent(skillId)}/review`, {});
+      toastSettingsSuccess('audit-skills', 'review', `已确认并启用 ${skillId}`);
+      loadSkills();
+    } catch (err) {
+      toastSettingsError('audit-skills', 'review', err instanceof Error ? err.message : '确认技能失败');
     }
   };
 
@@ -373,6 +371,19 @@ const AuditSkillSettings: React.FC = () => {
     }
   };
 
+  const reviewBadge = (record: SkillView) => {
+    const status = reviewStatusOf(record);
+    if (status === 'BUILTIN') return <Tag>内置·已审核</Tag>;
+    if (status === 'CONFIRMED') {
+      return (
+        <Tag color="green" icon={<CheckCircleOutlined />} title={record.reviewedBy ? `审核人: ${record.reviewedBy}` : undefined}>
+          已确认
+        </Tag>
+      );
+    }
+    return <Tag color="orange">待审核</Tag>;
+  };
+
   const columns = [
     {
       title: '技能',
@@ -383,10 +394,15 @@ const AuditSkillSettings: React.FC = () => {
           <Space size={6} wrap>
             <Text strong>{record.name}</Text>
             <Tag color={TIER_COLORS[record.tier] ?? 'default'}>{record.tierLabel}</Tag>
-            <Tag color={record.source === 'IMPORTED' ? 'geekblue' : 'default'}>
-              {record.source === 'IMPORTED' ? '导入' : '内置'}
-            </Tag>
-            {record.resolved && projectId ? (
+            {reviewBadge(record)}
+            {record.wildcardWarn ? (
+              <Tooltip title="提示词技能未声明任何触发条件（语言/类型/引擎），确认后将对所有审计注入——请重点核对规则内容">
+                <Tag color="red" icon={<WarningOutlined />}>
+                  全通配
+                </Tag>
+              </Tooltip>
+            ) : null}
+            {record.resolved ? (
               <Tag color="green" icon={<ThunderboltOutlined />}>
                 命中
               </Tag>
@@ -440,46 +456,54 @@ const AuditSkillSettings: React.FC = () => {
       },
     },
     {
-      title: '默认开关',
-      dataIndex: 'enabledByDefault',
-      key: 'enabledByDefault',
-      width: 92,
-      render: (value: boolean) => (value ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
-    },
-    {
-      title: '项目插拔 / 操作',
+      title: '开关 / 操作',
       key: 'actions',
       width: 300,
-      render: (_: unknown, record: SkillView) => (
-        <Space size={8} wrap>
-          {projectId ? (
-            <>
+      render: (_: unknown, record: SkillView) => {
+        const pending = reviewStatusOf(record) === 'PENDING' && record.source === 'IMPORTED';
+        return (
+          <Space size={8} wrap>
+            <Tooltip title={pending ? '待人工确认后才能启用' : undefined}>
               <Switch
                 size="small"
-                checked={record.effectiveEnabled}
+                checked={pending ? false : record.effectiveEnabled}
+                disabled={pending}
                 onChange={(checked) => updateConfig(record.id, checked)}
               />
-              {record.projectOverride ? (
-                <Popconfirm title="还原为默认开关？" onConfirm={() => updateConfig(record.id, null)}>
-                  <Button type="link" size="small">
-                    还原默认
-                  </Button>
-                </Popconfirm>
-              ) : null}
-            </>
-          ) : null}
-          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setDetailSkill(record)}>
-            详情
-          </Button>
-          {record.source === 'IMPORTED' ? (
-            <Popconfirm title={`卸载导入技能 ${record.id}？`} onConfirm={() => uninstallSkill(record.id)}>
-              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-                卸载
-              </Button>
-            </Popconfirm>
-          ) : null}
-        </Space>
-      ),
+            </Tooltip>
+            {pending ? (
+              <Popconfirm
+                title="确认放行该技能？"
+                description="确认即启用（全项目生效）；请先在详情中核对规则内容与脚本。"
+                okText="确认启用"
+                cancelText="再看看"
+                onConfirm={() => reviewSkill(record.id)}
+              >
+                <Button type="primary" size="small">
+                  确认启用
+                </Button>
+              </Popconfirm>
+            ) : null}
+            {record.globalOverride ? (
+              <Popconfirm title="还原为默认开关？" onConfirm={() => updateConfig(record.id, null)}>
+                <Button type="link" size="small">
+                  还原默认
+                </Button>
+              </Popconfirm>
+            ) : null}
+            <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setDetailSkill(record)}>
+              详情
+            </Button>
+            {record.source === 'IMPORTED' ? (
+              <Popconfirm title={`卸载导入技能 ${record.id}？`} onConfirm={() => uninstallSkill(record.id)}>
+                <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                  卸载
+                </Button>
+              </Popconfirm>
+            ) : null}
+          </Space>
+        );
+      },
     },
   ];
 
@@ -508,28 +532,21 @@ const AuditSkillSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        以 NativeAgent 审计图为主干，技能包为可插拔能力：L1 提示词技能注入首轮审计提示词；导入技能包可携带 Python 脚本，
+        代码审计以技能（SKILL）驱动、AI 模型为执行器，技能包即审计能力的载体：L1 提示词技能注入首轮审计提示词；导入技能包可携带 Python 脚本，
         声明 pre_audit 钩子后在审计首轮自动执行，确定性结果（hints/data）一并注入提示词。
-        未命中技能时审计行为与主干完全一致。示例包见 docs/skill-package-example/。
+        导入包一律待人工确认放行（确认即启用）后方可参与审计；开关为平台级（全项目统一生效），
+        技能是否参与某次审计由触发条件自动匹配；未命中技能时按引擎基线执行，审计行为不变。
+        示例包见 docs/skill-package-example/。
       </Paragraph>
 
       <Row gutter={16} style={{ marginBottom: 12 }}>
         <Col><Statistic title="技能总数" value={stats.total} /></Col>
         <Col><Statistic title="生效启用" value={stats.effectiveEnabled} /></Col>
+        <Col><Statistic title="待审核" value={stats.pendingReview} valueStyle={stats.pendingReview > 0 ? { color: '#fa8c16' } : undefined} /></Col>
         <Col><Statistic title="当前试算命中" value={stats.resolved} /></Col>
       </Row>
 
       <Space wrap style={{ marginBottom: 12 }}>
-        <Select
-          style={{ minWidth: 220 }}
-          placeholder="选择项目（按项目插拔）"
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          value={projectId}
-          onChange={(value) => setProjectId(value)}
-          options={projects.map((project) => ({ value: project.id, label: project.name }))}
-        />
         <Select
           style={{ width: 130 }}
           placeholder="试算语言"
@@ -561,6 +578,17 @@ const AuditSkillSettings: React.FC = () => {
             { value: 'FLOW', label: 'L3 流程' },
           ]}
         />
+        <Select
+          style={{ width: 130 }}
+          value={reviewFilter}
+          onChange={setReviewFilter}
+          options={[
+            { value: 'ALL', label: '全部审核状态' },
+            { value: 'PENDING', label: '待审核' },
+            { value: 'CONFIRMED', label: '已确认' },
+            { value: 'BUILTIN', label: '内置' },
+          ]}
+        />
         <Input.Search
           style={{ width: 180 }}
           placeholder="搜索名称/ID"
@@ -568,36 +596,24 @@ const AuditSkillSettings: React.FC = () => {
           onSearch={setKeyword}
           onChange={(event) => setKeyword(event.target.value)}
         />
-        {projectId ? (
-          <>
-            <Button size="small" type="primary" loading={batching} onClick={() => batchUpdate(true)}>
-              批量启用（当前筛选）
-            </Button>
-            <Popconfirm title={`批量停用当前筛选的 ${filteredSkills.length} 个技能？`} onConfirm={() => batchUpdate(false)}>
-              <Button size="small" danger loading={batching}>
-                批量停用
-              </Button>
-            </Popconfirm>
-          </>
-        ) : null}
+        <Button size="small" type="primary" loading={batching} onClick={() => batchUpdate(true)}>
+          批量启用（当前筛选）
+        </Button>
+        <Popconfirm title={`批量停用当前筛选的 ${filteredSkills.length} 个技能？`} onConfirm={() => batchUpdate(false)}>
+          <Button size="small" danger loading={batching}>
+            批量停用
+          </Button>
+        </Popconfirm>
         <Checkbox checked={importForce} onChange={(event) => setImportForce(event.target.checked)}>
           导入覆盖同 ID
         </Checkbox>
       </Space>
 
-      {projectId ? (
-        <HoverExpandAlert
-          type="info"
-          style={{ marginBottom: 12 }}
-          message="「命中」表示按当前试算语言/漏洞类型该技能会被注入审计；开关仅对所选项目生效，改动下一次审计即时生效。"
-        />
-      ) : (
-        <HoverExpandAlert
-          type="warning"
-          style={{ marginBottom: 12 }}
-          message="未选择项目：当前展示默认开关，可导入/卸载技能包、查看详情、预览注入与试运行脚本；选择项目后可进行插拔。"
-        />
-      )}
+      <HoverExpandAlert
+        type="info"
+        style={{ marginBottom: 12 }}
+        message="开关为平台级，全项目统一生效；「命中」按当前试算语言/漏洞类型标注该技能是否会被注入审计，改动下一次审计即时生效。"
+      />
 
       <Table
         rowKey="id"
@@ -633,8 +649,19 @@ const AuditSkillSettings: React.FC = () => {
               <Descriptions.Item label="版本">v{detailSkill.version}</Descriptions.Item>
               <Descriptions.Item label="层级">{detailSkill.tierLabel}（{detailSkill.tier}）</Descriptions.Item>
               <Descriptions.Item label="排序">{detailSkill.order}</Descriptions.Item>
-              <Descriptions.Item label="默认开关" span={2}>
-                {detailSkill.enabledByDefault ? '启用' : '停用'}
+              <Descriptions.Item label="生效开关" span={2}>
+                {detailSkill.effectiveEnabled ? '启用' : '停用'}
+                {detailSkill.globalOverride ? '（平台级覆盖，非清单默认）' : '（清单默认）'}
+              </Descriptions.Item>
+              <Descriptions.Item label="审核状态" span={2}>
+                {(() => {
+                  const status = reviewStatusOf(detailSkill);
+                  if (status === 'BUILTIN') return '内置·已审核（随平台发布即受信）';
+                  if (status === 'CONFIRMED') {
+                    return `已确认${detailSkill.reviewedBy ? `（审核人: ${detailSkill.reviewedBy}）` : ''}`;
+                  }
+                  return '待审核（确认前不参与任何审计）';
+                })()}
               </Descriptions.Item>
               <Descriptions.Item label="适用语言" span={2}>
                 {detailSkill.triggersLanguages?.length ? detailSkill.triggersLanguages.join('、') : '全部'}
@@ -740,8 +767,7 @@ const AuditSkillSettings: React.FC = () => {
         width={720}
       >
         <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-          按当前试算条件（语言 {language || '-'} / 漏洞类型 {defectType.trim() || '-'}
-          {projectId ? ` / 项目 ${projectId}` : ''}）解析，下一次审计将注入以下内容；不落库、不触发审计。
+          按当前试算条件（语言 {language || '-'} / 漏洞类型 {defectType.trim() || '-'}）解析，下一次审计将注入以下内容；不落库、不触发审计。
         </Paragraph>
         {previewLoading ? (
           <Text type="secondary">加载中…</Text>

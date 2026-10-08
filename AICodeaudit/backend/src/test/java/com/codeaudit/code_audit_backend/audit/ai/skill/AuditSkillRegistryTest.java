@@ -14,12 +14,11 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
 
 class AuditSkillRegistryTest {
 
-    private ProjectSkillConfigService configService;
+    private SkillGlobalConfigService configService;
     private AuditSkillRegistry registry;
 
     private static SkillManifest manifest(String id, boolean enabledByDefault, int order,
@@ -39,8 +38,8 @@ class AuditSkillRegistryTest {
 
     @BeforeEach
     void setUp() {
-        configService = Mockito.mock(ProjectSkillConfigService.class);
-        when(configService.resolveOverrides(anyLong())).thenReturn(Collections.emptyMap());
+        configService = Mockito.mock(SkillGlobalConfigService.class);
+        when(configService.resolveOverrides()).thenReturn(Collections.emptyMap());
         List<SkillManifest> manifests = Arrays.asList(
                 manifest("lang-java-rules", true, 100, Collections.singletonList("java"), null),
                 manifest("lang-php-rules", true, 100, Collections.singletonList("php"), null),
@@ -68,22 +67,22 @@ class AuditSkillRegistryTest {
     }
 
     @Test
-    void disabledByDefaultSkillExcludedUnlessProjectOverrides() {
+    void disabledByDefaultSkillExcludedUnlessGlobalSwitchEnables() {
         List<ResolvedSkill> skills = registry.resolve(SkillResolutionInput.of(1L, "java", "SQL注入"));
         assertTrue(ids(skills).isEmpty() || !ids(skills).contains("disabled-skill"));
 
         Map<String, Boolean> overrides = new HashMap<>();
         overrides.put("disabled-skill", true);
-        when(configService.resolveOverrides(1L)).thenReturn(overrides);
+        when(configService.resolveOverrides()).thenReturn(overrides);
         List<ResolvedSkill> overridden = registry.resolve(SkillResolutionInput.of(1L, "java", "SQL注入"));
         assertTrue(ids(overridden).contains("disabled-skill"));
     }
 
     @Test
-    void projectOverrideCanDisableDefaultSkill() {
+    void globalSwitchCanDisableDefaultSkill() {
         Map<String, Boolean> overrides = new HashMap<>();
         overrides.put("lang-java-rules", false);
-        when(configService.resolveOverrides(1L)).thenReturn(overrides);
+        when(configService.resolveOverrides()).thenReturn(overrides);
         List<ResolvedSkill> skills = registry.resolve(SkillResolutionInput.of(1L, "java", "SQL注入"));
         assertTrue(ids(skills).isEmpty());
     }
@@ -92,10 +91,10 @@ class AuditSkillRegistryTest {
     void resolvedSkillsCarryOverrideFlag() {
         Map<String, Boolean> overrides = new HashMap<>();
         overrides.put("lang-java-rules", true);
-        when(configService.resolveOverrides(1L)).thenReturn(overrides);
+        when(configService.resolveOverrides()).thenReturn(overrides);
         List<ResolvedSkill> skills = registry.resolve(SkillResolutionInput.of(1L, "java", "SQL注入"));
         assertEquals(1, skills.size());
-        assertTrue(skills.get(0).isProjectOverridden());
+        assertTrue(skills.get(0).isGlobalOverridden());
     }
 
     @Test
@@ -116,6 +115,7 @@ class AuditSkillRegistryTest {
         SkillManifest imported = manifest("demo-imported", true, 10, null, null);
         SkillPackageService packageService = Mockito.mock(SkillPackageService.class);
         when(packageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.<String>emptySet());
         AuditSkillRegistry merged = new AuditSkillRegistry(
                 new BuiltinSkillLoader(Arrays.asList(manifest("builtin-a", true, 100, null, null))),
                 configService, packageService);
@@ -133,16 +133,42 @@ class AuditSkillRegistryTest {
     }
 
     @Test
+    void pendingReviewExcludesImportedSkillUntilConfirmed() {
+        SkillManifest imported = manifest("demo-imported", true, 10, null, null);
+        SkillPackageService packageService = Mockito.mock(SkillPackageService.class);
+        when(packageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.singleton("demo-imported"));
+        AuditSkillRegistry merged = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Arrays.asList(manifest("builtin-a", true, 100, null, null))),
+                configService, packageService);
+
+        // 待审核硬性排除：enabledByDefault=true 也不参与解析
+        assertTrue(merged.isPendingReview("demo-imported"));
+        assertEquals(Collections.singletonList("builtin-a"),
+                ids(merged.resolve(SkillResolutionInput.of(1L, null, null))));
+
+        // 确认放行后热加载 → 生效
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.<String>emptySet());
+        merged.reloadImported();
+        assertFalse(merged.isPendingReview("demo-imported"));
+        assertEquals(Arrays.asList("demo-imported", "builtin-a"),
+                ids(merged.resolve(SkillResolutionInput.of(1L, null, null))));
+    }
+
+    @Test
     void importedIdConflictingWithBuiltinIsIgnored() {
         SkillManifest imported = manifest("builtin-a", true, 1, null, null);
         SkillPackageService packageService = Mockito.mock(SkillPackageService.class);
         when(packageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.singleton("builtin-a"));
         AuditSkillRegistry merged = new AuditSkillRegistry(
                 new BuiltinSkillLoader(Arrays.asList(manifest("builtin-a", true, 100, null, null))),
                 configService, packageService);
-        // 冲突导入包被忽略，内置版本仍在
+        // 冲突导入包被忽略，内置版本仍在；内置技能不受待审核集合影响
         assertFalse(merged.isImported("builtin-a"));
         assertTrue(merged.exists("builtin-a"));
+        assertEquals(Collections.singletonList("builtin-a"),
+                ids(merged.resolve(SkillResolutionInput.of(1L, null, null))));
     }
 
     @Test

@@ -18,6 +18,7 @@ export type SettingsUsageAction =
   | 'restore-default'
   | 'import'
   | 'uninstall'
+  | 'review'
   | 'export'
   | 'sync'
   | 'clear-binding'

@@ -25,8 +25,26 @@ public final class AiAuditLogEventType {
     public static final String DIFY_STREAM_COMPLETE = "DIFY_STREAM_COMPLETE";
     public static final String DIFY_STREAM_FAILED = "DIFY_STREAM_FAILED";
 
-    /** 审计技能解析命中（details.skillIds 记录命中技能） */
+    /** 审计技能解析命中（details.skillIds 记录命中技能；details.skills 记逐技能明细、language/defectType 记触发上下文） */
     public static final String SKILL_RESOLVED = "SKILL_RESOLVED";
+
+    /** 技能 pre_audit 钩子脚本执行（details 记 skillId/script/durationMs/hintsCount/dataChars；失败记 stderr 摘要） */
+    public static final String SKILL_HOOK_EXECUTED = "SKILL_HOOK_EXECUTED";
+
+    /** 技能脚本试运行（管理界面手动触发，details 记 skillId/script/durationMs/hintsCount） */
+    public static final String SKILL_SCRIPT_RUN = "SKILL_SCRIPT_RUN";
+
+    /** 技能包导入（details 记 id/version/zipSha256；导入后待人工确认方可生效） */
+    public static final String SKILL_IMPORTED = "SKILL_IMPORTED";
+
+    /** 技能包人工确认放行（details 记 id/version/zipSha256；确认即启用） */
+    public static final String SKILL_REVIEWED = "SKILL_REVIEWED";
+
+    /** 技能包卸载（details 记 skillId） */
+    public static final String SKILL_UNINSTALLED = "SKILL_UNINSTALLED";
+
+    /** 技能平台级开关变更（details 记 skillId+enabled；批量开关记一行汇总 skillIds/count/enabled） */
+    public static final String SKILL_TOGGLED = "SKILL_TOGGLED";
 
     /** SKILL 引擎模型解析（details.engine/modelSource，modelName 记录实际模型） */
     public static final String MODEL_RESOLVED = "MODEL_RESOLVED";

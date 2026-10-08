@@ -79,7 +79,16 @@ detect_container_memory_limit() {
 
 if [ -z "${JAVA_OPTS}" ]; then
     if MEM_LIMIT=$(detect_container_memory_limit); then
-        JAVA_OPTS="-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=70"
+        # JDK 8 的 RAMPercentage 系列均不可用（实测 8u502 全部 Improperly specified
+        # 直接拒绝起服），按上限的 70% 在 shell 内换算固定 Xmx（128M 对齐，下限 512m）。
+        if java -version 2>&1 | grep -q 'version "1\.8'; then
+            XMX_MB=$(( MEM_LIMIT * 70 / 100 / 1048576 ))
+            [ "$XMX_MB" -lt 512 ] && XMX_MB=512
+            XMX_MB=$(( XMX_MB / 128 * 128 ))
+            JAVA_OPTS="-Xms256m -Xmx${XMX_MB}m"
+        else
+            JAVA_OPTS="-XX:InitialRAMPercentage=25 -XX:MaxRAMPercentage=70"
+        fi
         echo "[entrypoint] 检测到容器内存上限 ${MEM_LIMIT} 字节，堆按百分比自适应"
     else
         JAVA_OPTS="-Xms512m -Xmx2g"

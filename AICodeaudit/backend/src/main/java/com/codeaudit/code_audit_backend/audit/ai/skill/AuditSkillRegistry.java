@@ -17,8 +17,11 @@ import java.util.Set;
  * 审计技能注册中心（对标 StaticAnalysisEngineRegistry 的注册模式）：
  * 内置技能（classpath:skills）+ 导入技能（config/skills，ZIP 导入）启动期注册，
  * 导入/卸载后调用 {@link #reloadImported()} 热加载；
- * 运行期按「触发匹配 + 项目配置覆盖」解析出有序技能集。
+ * 运行期按「触发匹配 + 平台级开关覆盖」解析出有序技能集。
  * <p>
+ * 开关为平台级（全项目统一）；技能是否适用于某次审计由清单触发条件（语言/漏洞类型/引擎）决定。
+ * 导入技能须人工确认放行（review CONFIRMED）后方可参与解析——待审核技能硬性排除，
+ * 无论清单 enabledByDefault 与平台开关如何声明。
  * resolve 过程异常按空技能集放行（失败开放），不阻断审计主链路。
  */
 @Component
@@ -26,26 +29,27 @@ import java.util.Set;
 public class AuditSkillRegistry {
 
     private final BuiltinSkillLoader builtinSkillLoader;
-    private final ProjectSkillConfigService projectSkillConfigService;
+    private final SkillGlobalConfigService skillGlobalConfigService;
     private final SkillPackageService skillPackageService;
 
     private final Map<String, SkillManifest> manifests = new LinkedHashMap<>();
     private final Set<String> importedIds = new HashSet<>();
+    private final Set<String> pendingReviewIds = new HashSet<>();
 
     @Autowired
     public AuditSkillRegistry(BuiltinSkillLoader loader,
-                              ProjectSkillConfigService projectSkillConfigService,
+                              SkillGlobalConfigService skillGlobalConfigService,
                               SkillPackageService skillPackageService) {
         this.builtinSkillLoader = loader;
-        this.projectSkillConfigService = projectSkillConfigService;
+        this.skillGlobalConfigService = skillGlobalConfigService;
         this.skillPackageService = skillPackageService;
         reload();
     }
 
     /** 兼容无导入能力的测试构造（等价于无导入包）。 */
     public AuditSkillRegistry(BuiltinSkillLoader loader,
-                              ProjectSkillConfigService projectSkillConfigService) {
-        this(loader, projectSkillConfigService, null);
+                              SkillGlobalConfigService skillGlobalConfigService) {
+        this(loader, skillGlobalConfigService, null);
     }
 
     /** 全量重建注册表：内置 + 导入；导入 id 与内置冲突时导入包拒绝合并并告警。 */
@@ -73,8 +77,13 @@ public class AuditSkillRegistry {
         manifests.putAll(merged);
         importedIds.clear();
         importedIds.addAll(imported);
-        log.info("审计技能注册表加载完成 builtin={} imported={} total={}",
-                manifests.size() - importedIds.size(), importedIds.size(), manifests.size());
+        pendingReviewIds.clear();
+        if (skillPackageService != null) {
+            pendingReviewIds.addAll(skillPackageService.loadPendingReviewIds());
+        }
+        log.info("审计技能注册表加载完成 builtin={} imported={} total={} pendingReview={}",
+                manifests.size() - importedIds.size(), importedIds.size(), manifests.size(),
+                pendingReviewIds.size());
     }
 
     /** 导入/卸载技能包后调用：重建注册表。 */
@@ -84,6 +93,11 @@ public class AuditSkillRegistry {
 
     public boolean isImported(String skillId) {
         return skillId != null && importedIds.contains(skillId.trim());
+    }
+
+    /** 导入技能是否仍待人工确认（内置技能恒为 false）。 */
+    public boolean isPendingReview(String skillId) {
+        return skillId != null && pendingReviewIds.contains(skillId.trim());
     }
 
     /** 全部已注册技能，按 (order, id) 稳定排序。 */
@@ -112,7 +126,8 @@ public class AuditSkillRegistry {
     }
 
     /**
-     * 解析本次审计目标命中的技能集：触发匹配 ∩ 项目配置覆盖，按 (order, id) 排序。
+     * 解析本次审计目标命中的技能集：触发匹配 ∩ 平台级开关覆盖，按 (order, id) 排序。
+     * input.projectId 仅作日志上下文，不参与解析。
      */
     public List<ResolvedSkill> resolve(SkillResolutionInput input) {
         if (input == null) {
@@ -120,11 +135,15 @@ public class AuditSkillRegistry {
         }
         try {
             Map<String, Boolean> overrides =
-                    projectSkillConfigService != null
-                            ? projectSkillConfigService.resolveOverrides(input.getProjectId())
+                    skillGlobalConfigService != null
+                            ? skillGlobalConfigService.resolveOverrides()
                             : Collections.<String, Boolean>emptyMap();
             List<ResolvedSkill> resolved = new ArrayList<>();
             for (SkillManifest manifest : all()) {
+                // 待审核排除仅对已注册的导入技能生效：同 ID 内置技能不受残留导入目录影响
+                if (isImported(manifest.getId()) && isPendingReview(manifest.getId())) {
+                    continue;
+                }
                 Boolean override = overrides.get(manifest.getId());
                 boolean enabled = override != null ? override : manifest.isEnabledByDefault();
                 if (!enabled) {

@@ -166,6 +166,9 @@ const DefectAudit: React.FC = () => {
   /** 当前代码面板对应的类名/Go 文件路径（供「跳转到定义」等按当前文件解析） */
   const [currentSourceClass, setCurrentSourceClass] = useState<string | null>(null);
   const [projectConfig, setProjectConfig] = useState<ProjectConfigLite | null>(null);
+  // 页头项目身份：入口带参（AI 审计页跳转/版本管理）直接用；缺 projectName 的入口（代码扫描页/任务页）按 ID 反查，
+  // 保证落地后能看出当前审计的是哪个项目
+  const [projectIdentity, setProjectIdentity] = useState<{ name?: string; systemName?: string }>({});
   const [vulnerabilityTypes, setVulnerabilityTypes] = useState<SastRuleType[]>([]);
   const [byTypeStats, setByTypeStats] = useState<Record<string, number>>({});
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
@@ -207,6 +210,31 @@ const DefectAudit: React.FC = () => {
         if (!cancelled) {
           setProjectConfig(null);
         }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams]);
+
+  useEffect(() => {
+    const projectId = searchParams.get('projectId');
+    const projectNameParam = searchParams.get('projectName');
+    const systemNameParam = searchParams.get('systemName');
+    if (!projectId) {
+      setProjectIdentity({});
+      return;
+    }
+    if (projectNameParam) {
+      setProjectIdentity({ name: projectNameParam, systemName: systemNameParam ?? undefined });
+      return;
+    }
+    let cancelled = false;
+    get<{ name?: string }>(`/api/projects/${projectId}`)
+      .then((project) => {
+        if (!cancelled) setProjectIdentity({ name: project?.name || undefined, systemName: systemNameParam ?? undefined });
+      })
+      .catch(() => {
+        if (!cancelled) setProjectIdentity({ systemName: systemNameParam ?? undefined });
       });
     return () => {
       cancelled = true;
@@ -1061,6 +1089,19 @@ const DefectAudit: React.FC = () => {
               </Title>
               <Space size={6} wrap>
                 <Text type="secondary" style={{ fontSize: 12 }}>代码安全扫描与漏洞分析</Text>
+                {/* 项目身份：从 AI 审计页等工作流跳入时必须能看出当前审的是哪个项目（含 0 数据场景） */}
+                {(projectIdentity.name || projectId) && (
+                  <Tag
+                    color="geekblue"
+                    style={{ margin: 0 }}
+                    title={[
+                      projectId ? `项目 #${projectId}` : null,
+                      projectIdentity.systemName ? `系统 ${projectIdentity.systemName}` : null,
+                    ].filter(Boolean).join(' · ')}
+                  >
+                    {projectIdentity.name || `项目 #${projectId}`}
+                  </Tag>
+                )}
                 {/* 引擎标签可点选切换：改写 engine 查询参数后按新引擎重新解析任务（UX 整改 #15） */}
                 <Dropdown
                   trigger={['click']}

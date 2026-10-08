@@ -44,6 +44,10 @@ public class SkillPackageService {
     /** 导入技能溯源元数据。 */
     @lombok.Data
     public static class ImportMeta {
+        /** 审核状态常量：导入即待审核；人工确认放行后 CONFIRMED。 */
+        public static final String REVIEW_PENDING = "PENDING";
+        public static final String REVIEW_CONFIRMED = "CONFIRMED";
+
         private String skillId;
         private String version;
         private String author;
@@ -51,6 +55,10 @@ public class SkillPackageService {
         private String zipSha256;
         private int fileCount;
         private String originalFilename;
+        /** 审核状态：PENDING/CONFIRMED；缺失视为 PENDING（历史导入包同样走人工闸） */
+        private String reviewStatus;
+        private String reviewedBy;
+        private String reviewedAt;
     }
 
     /**
@@ -79,11 +87,19 @@ public class SkillPackageService {
 
             Path root = SkillPackagePaths.resolveRoot(packageDir);
             Path targetDir = SkillPackagePaths.skillDirIn(root, manifest.getId());
+            ImportMeta previousMeta = null;
+            boolean keepConfirmed = false;
             if (Files.exists(targetDir)) {
                 if (!force) {
                     throw new IllegalArgumentException("技能 ID 已存在: " + manifest.getId()
                             + "（如需覆盖请使用 force）");
                 }
+                // 内容未变的覆盖导入保留既有确认；内容变了旧确认作废，重新待审核
+                previousMeta = readMeta(manifest.getId());
+                keepConfirmed = previousMeta != null
+                        && ImportMeta.REVIEW_CONFIRMED.equals(previousMeta.getReviewStatus())
+                        && previousMeta.getZipSha256() != null
+                        && previousMeta.getZipSha256().equals(sha256(zipBytes));
                 deleteRecursively(targetDir);
             }
             Files.createDirectories(root);
@@ -97,10 +113,18 @@ public class SkillPackageService {
             meta.setZipSha256(sha256(zipBytes));
             meta.setFileCount(countFiles(targetDir));
             meta.setOriginalFilename(file.getOriginalFilename());
+            if (keepConfirmed) {
+                meta.setReviewStatus(ImportMeta.REVIEW_CONFIRMED);
+                meta.setReviewedBy(previousMeta.getReviewedBy());
+                meta.setReviewedAt(previousMeta.getReviewedAt());
+            } else {
+                meta.setReviewStatus(ImportMeta.REVIEW_PENDING);
+            }
             Files.write(SkillPackagePaths.skillDirIn(root, manifest.getId()).resolve(SkillPackagePaths.META_FILE_NAME),
                     JSON.toJSONString(meta).getBytes(StandardCharsets.UTF_8));
-            log.info("技能包导入成功 id={} version={} files={} sha256={}",
-                    manifest.getId(), manifest.getVersion(), meta.getFileCount(), meta.getZipSha256());
+            log.info("技能包导入成功 id={} version={} files={} sha256={} review={}",
+                    manifest.getId(), manifest.getVersion(), meta.getFileCount(), meta.getZipSha256(),
+                    meta.getReviewStatus());
             return manifest;
         } finally {
             deleteRecursively(staging);
@@ -166,6 +190,49 @@ public class SkillPackageService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 待人工确认放行的导入技能 ID 集合（元数据缺失/损坏的历史包同样视为待审核）。 */
+    public java.util.Set<String> loadPendingReviewIds() {
+        java.util.Set<String> pending = new java.util.HashSet<>();
+        Path root = SkillPackagePaths.resolveRoot(packageDir);
+        if (!Files.isDirectory(root)) {
+            return pending;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(root)) {
+            for (Path dir : stream) {
+                if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir)) {
+                    continue;
+                }
+                ImportMeta meta = readMeta(dir.getFileName().toString());
+                if (meta == null || !ImportMeta.REVIEW_CONFIRMED.equals(meta.getReviewStatus())) {
+                    pending.add(dir.getFileName().toString());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("待审核技能目录读取失败: {}", e.getMessage());
+        }
+        return pending;
+    }
+
+    /**
+     * 人工确认放行：置 CONFIRMED 并记录审核人与时间；随后调用方应 reload 注册表。
+     * 仅导入技能可确认（内置技能随平台发布即受信）。
+     */
+    public ImportMeta markReviewed(String skillId, String reviewer) throws IOException {
+        String safeSkillId = SkillPackagePaths.requireSafeSkillId(skillId);
+        ImportMeta meta = readMeta(safeSkillId);
+        if (meta == null) {
+            throw new IllegalArgumentException("仅导入技能可确认（未找到导入元数据）: " + safeSkillId);
+        }
+        meta.setReviewStatus(ImportMeta.REVIEW_CONFIRMED);
+        meta.setReviewedBy(reviewer != null && !reviewer.trim().isEmpty() ? reviewer.trim() : "unknown");
+        meta.setReviewedAt(java.time.OffsetDateTime.now().toString());
+        Files.write(SkillPackagePaths.skillDirIn(SkillPackagePaths.resolveRoot(packageDir), safeSkillId)
+                        .resolve(SkillPackagePaths.META_FILE_NAME),
+                JSON.toJSONString(meta).getBytes(StandardCharsets.UTF_8));
+        log.info("技能包人工确认放行 id={} reviewer={}", safeSkillId, meta.getReviewedBy());
+        return meta;
     }
 
     private String unzip(Path targetDir, byte[] zipBytes) throws IOException {

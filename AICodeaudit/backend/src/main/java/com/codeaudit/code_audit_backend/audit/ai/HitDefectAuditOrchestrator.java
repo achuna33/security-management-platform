@@ -175,6 +175,10 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService auditChainStoreService;
 
+    /** 入口保底观测（scan-orch 共享 Bean，单测可空）：空批次时区分「从未扫描」与「扫描后无命中」。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.scan.incremental.ProjectScanModeService projectScanModeService;
+
     /** S4/TODO-072：边提议收口服务（VERIFIED 入图 / REJECTED 留痕；缺席时提议仅忽略）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService edgeProposalIntakeService;
@@ -326,6 +330,12 @@ public class HitDefectAuditOrchestrator {
         reporter.onStats(auditTargets.size(), byType, candidates.size(), auditTargets.size());
 
         if (auditTargets.isEmpty()) {
+            // 入口保底观测：0 漏洞且从未成功扫描 = 输入缺失（Web 端批量审计会自动先补扫），
+            // 与「扫描过但无命中/全被跳过」区分留痕，避免空批次被误读为引擎漏报
+            boolean neverScanned = all.isEmpty() && neverScannedProject(projectId);
+            if (neverScanned) {
+                log.warn("项目从未执行 SAST 扫描，AI 审计 0 候选（SAST 底座缺失，Web 批量审计入口将自动补扫） projectId={}", projectId);
+            }
             aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
                     .operator(operator)
                     .projectId(projectId)
@@ -337,7 +347,8 @@ public class HitDefectAuditOrchestrator {
                     .detail("total", 0)
                     .detail("processed", 0)
                     .detail("skipped", 0)
-                    .detail("failed", 0));
+                    .detail("failed", 0)
+                    .detail("neverScanned", neverScanned));
             reporter.onDone(HitDefectAuditBatchResult.builder()
                     .sessionId(sessionId)
                     .total(0)
@@ -2987,15 +2998,32 @@ public class HitDefectAuditOrchestrator {
             String defectType = isScaVulnerability(vuln)
                     ? ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE
                     : vuln.getType();
+            long resolveStartedAt = System.currentTimeMillis();
             List<ResolvedSkill> skills = auditSkillRegistry.resolve(
                     SkillResolutionInput.of(projectId, language, defectType));
             if (!skills.isEmpty()) {
+                List<Map<String, Object>> skillViews = new ArrayList<>();
+                for (ResolvedSkill skill : skills) {
+                    SkillManifest m = skill.getManifest();
+                    Map<String, Object> view = new LinkedHashMap<>();
+                    view.put("id", skill.getId());
+                    view.put("version", m.getVersion());
+                    view.put("promptSection", m.hasPromptSection());
+                    view.put("tools", m.getTools() != null ? m.getTools().size() : 0);
+                    view.put("preAuditHook", m.hasScripts());
+                    view.put("globalOverridden", skill.isGlobalOverridden());
+                    skillViews.add(view);
+                }
                 aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.SKILL_RESOLVED, AiAuditLogEventType.STATUS_RUNNING)
                         .projectId(projectId)
                         .defectId(vuln.getId())
+                        .durationMs(System.currentTimeMillis() - resolveStartedAt)
+                        .detail("language", language)
+                        .detail("defectType", defectType)
                         .detail("skillIds", skills.stream()
-                                .map(ResolvedSkill::getId).collect(Collectors.toList())));
+                                .map(ResolvedSkill::getId).collect(Collectors.toList()))
+                        .detail("skills", skillViews));
                 log.info("审计技能命中 projectId={} defectId={} skills={}",
                         projectId, vuln.getId(),
                         skills.stream().map(ResolvedSkill::getId).collect(Collectors.toList()));
@@ -3065,15 +3093,43 @@ public class HitDefectAuditOrchestrator {
                     skill.setScriptName(script.getName());
                     skill.setScriptHints(outcome.getHints());
                     skill.setScriptDataJson(outcome.getDataJson());
+                    aiAuditLogService.record(AiAuditLogRecord.of(
+                                    AiAuditLogEventType.SKILL_HOOK_EXECUTED, AiAuditLogEventType.STATUS_SUCCESS)
+                            .projectId(projectId)
+                            .defectId(defectId)
+                            .durationMs(outcome.getDurationMs())
+                            .detail("skillId", manifest.getId())
+                            .detail("script", script.getName())
+                            .detail("hook", SkillScriptDecl.HOOK_PRE_AUDIT)
+                            .detail("hintsCount", outcome.getHints() != null ? outcome.getHints().size() : 0)
+                            .detail("dataChars", outcome.getDataJson() != null ? outcome.getDataJson().length() : 0));
                     log.info("技能脚本增强完成 skill={} script={} defectId={} hints={} durationMs={}",
                             manifest.getId(), script.getName(), defectId,
                             outcome.getHints().size(), outcome.getDurationMs());
                 } else {
+                    String stderrPreview = outcome.getStderrPreview();
+                    aiAuditLogService.record(AiAuditLogRecord.of(
+                                    AiAuditLogEventType.SKILL_HOOK_EXECUTED, AiAuditLogEventType.STATUS_FAILED)
+                            .projectId(projectId)
+                            .defectId(defectId)
+                            .durationMs(outcome.getDurationMs())
+                            .detail("skillId", manifest.getId())
+                            .detail("script", script.getName())
+                            .detail("hook", SkillScriptDecl.HOOK_PRE_AUDIT)
+                            .error("SKILL_HOOK_FAILED", joinHookError(outcome.getMessage(), stderrPreview)));
                     log.warn("技能脚本增强失败（已跳过）skill={} script={} defectId={} reason={} stderr={}",
                             manifest.getId(), script.getName(), defectId,
-                            outcome.getMessage(), outcome.getStderrPreview());
+                            outcome.getMessage(), stderrPreview);
                 }
             } catch (Exception e) {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.SKILL_HOOK_EXECUTED, AiAuditLogEventType.STATUS_FAILED)
+                        .projectId(projectId)
+                        .defectId(defectId)
+                        .detail("skillId", manifest.getId())
+                        .detail("script", script.getName())
+                        .detail("hook", SkillScriptDecl.HOOK_PRE_AUDIT)
+                        .error("SKILL_HOOK_EXCEPTION", e.getMessage()));
                 log.warn("技能脚本增强异常（已跳过）skill={} script={} defectId={}: {}",
                         manifest.getId(), script.getName(), defectId, e.getMessage());
             }
@@ -3086,6 +3142,19 @@ public class HitDefectAuditOrchestrator {
         }
         return value.length() <= skillScriptContextMaxChars ? value
                 : value.substring(0, skillScriptContextMaxChars) + "...(truncated)";
+    }
+
+    /** 钩子失败日志的 reason+stderr 拼接（stderr 截断到 500 字符，整条由日志服务再截 2000） */
+    private static String joinHookError(String message, String stderrPreview) {
+        String reason = message != null ? message : "";
+        if (stderrPreview == null || stderrPreview.trim().isEmpty()) {
+            return reason;
+        }
+        String stderr = stderrPreview.trim();
+        if (stderr.length() > 500) {
+            stderr = stderr.substring(0, 500) + "...(truncated)";
+        }
+        return reason.isEmpty() ? "stderr: " + stderr : reason + " | stderr: " + stderr;
     }
 
     /**
@@ -3156,6 +3225,19 @@ public class HitDefectAuditOrchestrator {
     /**
      * 读取项目配置语言（含 language-override），供上下文判定与技能匹配共用；失败返回 null。
      */
+    /** 空批次时判断项目是否从未成功扫描（scan-orch Bean 缺席或异常时按 false 处理，不影响批次语义）。 */
+    private boolean neverScannedProject(Long projectId) {
+        if (projectScanModeService == null || projectId == null) {
+            return false;
+        }
+        try {
+            return projectScanModeService.isFirstScan(projectId);
+        } catch (Exception ex) {
+            log.debug("neverScanned 判定失败 projectId={}: {}", projectId, ex.getMessage());
+            return false;
+        }
+    }
+
     private String resolveProjectLanguage(Long projectId) {
         if (projectId == null) {
             return null;
@@ -3326,6 +3408,15 @@ public class HitDefectAuditOrchestrator {
             if (!StringUtils.hasText(effective)) {
                 return snapshot;
             }
+            String modelSource = bindingObj != null ? "binding"
+                    : providerObj != null ? "provider" : "snapshot";
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.MODEL_RESOLVED, AiAuditLogEventType.STATUS_SUCCESS)
+                    .projectId(projectId)
+                    .modelName(effective)
+                    .detail("engine", "SKILL")
+                    .detail("modelSource", modelSource)
+                    .detail("snapshotModel", snapshotModel));
             return snapshot.toBuilder().llmModelAudit(effective).build();
         } catch (Exception e) {
             log.warn("SKILL 快照生效模型写回失败（按原快照继续）: {}", e.getMessage());

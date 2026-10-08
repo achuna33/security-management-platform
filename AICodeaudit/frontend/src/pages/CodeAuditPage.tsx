@@ -133,6 +133,8 @@ interface AuditTaskLite {
 
 interface ProjectConfigEngineResponse {
   engine?: string | null;
+  /** 项目配置绑定的制品（Git 打包/上传产物）；URL 未带 fileUuid 时按此回源 */
+  fileUuid?: string | null;
 }
 
 /** Server 聚合的交互能力（Inspect SPI） */
@@ -813,31 +815,52 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   useEffect(() => {
     const fileUuidParam = searchParams.get('fileUuid');
     const projectIdParam = searchParams.get('projectId');
-    
+
     // 保存fileUuid到状态
     setFileUuid(fileUuidParam);
-    
-    if (fileUuidParam) {
+
+    let cancelled = false;
+    const bootWith = (filename: string) => {
+      if (cancelled) return;
       // 自动分析文件
       setLoading(true);
       setError(null);
-      
+
       // 构建上传文件的响应数据
       const mockUploadedFile: UploadResponse = {
-        filename: fileUuidParam,
+        filename,
         originalFilename: `项目文件_${projectIdParam || '未知'}.jar`,
-        filePath: `/uploads/${fileUuidParam}`,
+        filePath: `/uploads/${filename}`,
         size: 0 // 未知大小
+      };
+
+      setUploadedFile(mockUploadedFile);
+
+      // 获取jar结构
+      fetchJarStructure(filename)
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     };
 
-    setUploadedFile(mockUploadedFile);
-    
-    // 获取jar结构
-      fetchJarStructure(fileUuidParam)
-        .finally(() => {
-          setLoading(false);
-        });
+    if (fileUuidParam) {
+      bootWith(fileUuidParam);
+    } else if (projectIdParam) {
+      // 入口未带 fileUuid（AI 审计页跳转/书签直达）：按项目配置回源已绑定的制品，
+      // 避免已扫描项目在此页显示为全空（制品与目录结构均从配置的 fileUuid 加载）
+      get<ProjectConfigEngineResponse>(`/api/project-configs/project/${projectIdParam}`)
+        .then((cfg) => {
+          if (!cancelled && cfg?.fileUuid) {
+            setFileUuid(cfg.fileUuid);
+            bootWith(cfg.fileUuid);
+          }
+        })
+        .catch(() => { /* 无配置或无制品：保持上传引导空态 */ });
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [searchParams]);
 
   // 文件选择处理

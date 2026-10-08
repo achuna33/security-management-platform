@@ -75,6 +75,7 @@ class AIAuditControllerChatHistoryTest {
                 mock(VulnerabilityService.class),
                 new ObjectMapper(),
                 mock(com.codeaudit.code_audit_backend.service.ProjectConfigService.class),
+                mock(com.codeaudit.code_audit_backend.scan.incremental.ProjectScanModeService.class),
                 mock(com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService.class),
                 mock(com.codeaudit.code_audit_backend.audit.ai.rag.LocalRagIndexService.class));
     }

@@ -10,6 +10,10 @@ services:
     environment:
       AI_AUDIT_AGENT_RUNTIME: "PI"
       AI_AUDIT_CHAIN_CONTRACT_ENABLED: "true"
+      # JSON 日志模式会触发 logstash-logback-encoder 7.4 调 ILoggingEvent.getInstant()
+      # （需 logback 1.3+，Boot 2.7 管理的是 1.2.12）→ 第一条日志即 NoSuchMethodError
+      # 拒绝起服。本地测试栈与历史部署一致用 text；修复 encoder/logback 版本配套后方可回 json。
+      APP_LOGGING_FORMAT: "text"
       # ~/.docker/config.json 的 proxies.default 会在建容器时自动注入
       # HTTP(S)_PROXY=127.0.0.1:7891；该代理未开时容器内 git 拉分支/克隆
       # （GitSourceServiceImpl）与 AI 出网全部 Connection refused。

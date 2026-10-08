@@ -8,6 +8,7 @@ import lombok.Data;
 @Data
 public class SkillResolutionInput {
 
+    /** 项目 ID（仅日志上下文；技能解析不区分项目，开关为平台级） */
     private Long projectId;
 
     /** 项目语言（ProjectConfigDTO.language 原值，可空） */

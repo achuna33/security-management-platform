@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/root/.m2 \
  && mvn -B -q -Daether.connector.http.retryHandler.count=8 \
         -f backend/pom.xml -Dmaven.test.skip=true package
 
-FROM eclipse-temurin:8-jre-jammy AS runtime
+FROM eclipse-temurin:17-jre-jammy AS runtime
 WORKDIR /app
 
 RUN apt-get -o Acquire::Retries=10 update \

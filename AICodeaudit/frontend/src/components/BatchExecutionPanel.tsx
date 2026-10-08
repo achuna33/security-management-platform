@@ -11,10 +11,15 @@ import {
   Alert, Button, Descriptions, Modal, Progress, Space,
   Spin, Tag, Typography, message,
 } from 'antd';
-import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, StopOutlined, FileSearchOutlined } from '@ant-design/icons';
 import HoverExpandAlert from './HoverExpandAlert';
 import { createAuthEventSource, get, post } from '../utils/api';
-import { fetchScanTaskDefaults } from '../utils/scanTaskProgress';
+import {
+  createScanTask,
+  fetchScanTaskDefaults,
+  formatScanStatusLabel,
+  pollScanTaskUntilDone,
+} from '../utils/scanTaskProgress';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import BatchReportModal from './BatchReportModal';
 
@@ -41,6 +46,13 @@ interface DetailItem {
   meta?: string;
   status: ItemStatus;
   conclusion?: string | null;
+}
+
+/** 前置 SAST 扫描状态（入口保底：未扫描项目先自动补扫，再进入审计批次） */
+interface PreScanState {
+  taskId?: number;
+  label?: string;
+  error?: string | null;
 }
 
 const JOB_STATUS_META: Record<string, { color: string; label: string }> = {
@@ -74,13 +86,16 @@ export interface BatchExecutionPanelProps {
   projectId: number | null;
   projectName?: string;
   onClose: () => void;
+  /** 终态「在漏洞审计页查看结果」入口：AI 结论已回写漏洞台账，由宿主页面构建跳转（含权限判断） */
+  onViewAuditResult?: () => void;
 }
 
-const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, projectId, projectName, onClose }) => {
+const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, projectId, projectName, onClose, onViewAuditResult }) => {
   const tokens = useThemeTokens();
   // 执行模式不由用户选择：跟随项目配置「默认扫描模式」；并发由后端按系统配置自动分配
   const [configMode, setConfigMode] = useState<'full' | 'incremental' | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [preScan, setPreScan] = useState<PreScanState | null>(null);
 
   const [jobId, setJobId] = useState<number | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatusInfo | null>(null);
@@ -157,7 +172,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
               if ((st.totalCount ?? 0) === 0) {
                 message.info('本批次没有待审计的缺陷（无 SAST 命中缺陷，或当前模式下没有新内容）');
               } else {
-                message.success('批量审计已完成');
+                message.success('批量审计已完成，结论已回写漏洞台账');
               }
             }
           }
@@ -254,22 +269,59 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
     setJobId(null);
     setJobStatus(null);
     setItems([]);
+    setPreScan(null);
   }, [projectId]);
+
+  // 创建审计批次（job 化）：发起后弹窗可关闭，任务后台持久化
+  const startBatchJob = async () => {
+    if (projectId == null) return;
+    // 不传模式与并发：模式由后端按项目配置「默认扫描模式」解析，并发取系统配置（默认 4）
+    const res = await post<{ jobId?: number; mode?: string }>(
+      `/api/ai-audit/hit-defects/jobs?projectId=${projectId}`,
+      {}
+    );
+    if (res?.jobId) {
+      setItems([]);
+      attachJob(res.jobId);
+      message.success('批量审计已开始，弹窗可随时关闭，任务后台继续');
+    }
+  };
 
   const handleLaunch = async () => {
     if (projectId == null) return;
     setLaunching(true);
     try {
-      // 不传模式与并发：模式由后端按项目配置「默认扫描模式」解析，并发取系统配置（默认 4）
-      const res = await post<{ jobId?: number; mode?: string }>(
-        `/api/ai-audit/hit-defects/jobs?projectId=${projectId}`,
-        {}
-      );
-      if (res?.jobId) {
-        setItems([]);
-        attachJob(res.jobId);
-        message.success('批量审计已开始，弹窗可随时关闭，任务后台继续');
+      // 入口保底：从未扫描的项目没有 SAST 命中缺陷，AI 审计会得到 0 条候选的空批次；
+      // 先自动发起全量 SAST 扫描并等待完成，再进入审计批次（SAST 底座语义）
+      let firstScan = false;
+      try {
+        const defaults = await fetchScanTaskDefaults(projectId);
+        firstScan = defaults?.firstScan === true;
+      } catch { /* 检查失败不阻断：按现状直接发起，空批次提示兜底 */ }
+      if (firstScan) {
+        const task = await createScanTask({
+          projectId,
+          revision: 'latest',
+          force: true,
+          triggerSource: 'ai-audit-prescan',
+          scanMode: 'full',
+        });
+        setPreScan({ taskId: task.id });
+        const final = await pollScanTaskUntilDone(
+          task.id,
+          (p) => setPreScan((prev) => (prev
+            ? { ...prev, label: formatScanStatusLabel(p.stage, 'sast', p.progressPercent, p.message) }
+            : prev)),
+          { maxWaitMs: 30 * 60 * 1000 }
+        );
+        if (String(final.status || '').toLowerCase() !== 'success') {
+          setPreScan({ taskId: task.id, error: final.errorMessage || `扫描未成功结束（${final.status}）` });
+          setLaunching(false);
+          return;
+        }
+        setPreScan({ taskId: task.id, label: 'SAST 扫描完成，正在发起审计批次…' });
       }
+      await startBatchJob();
     } catch (e) {
       message.error('发起失败：' + (e instanceof Error ? e.message : String(e)));
     } finally {
@@ -297,7 +349,10 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
   const statusMeta = JOB_STATUS_META[jobStatus?.status ?? ''] ?? { color: 'default', label: jobStatus?.status ?? '—' };
   const titleSuffix = projectName ? ` · ${projectName}` : '';
 
-  // footer 随阶段变化：确认（取消/开始审计）→ 执行中（后台运行）→ 终态（关闭）
+  // footer 随阶段变化：确认（取消/开始审计）→ 执行中（后台运行）→ 终态（查看结果/关闭）
+  // 终态主 CTA 指向漏洞审计页：AI 结论在那里逐条呈现；无结论产出（全跳过/失败/0 条）时不提供跳转
+  const hasAuditedResults = (jobStatus?.processedCount ?? 0) > 0;
+  const canViewAuditResult = onViewAuditResult != null && hasAuditedResults;
   let footer: React.ReactNode = null;
   if (!restoring && jobStatus == null) {
     footer = [
@@ -316,7 +371,21 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
   } else if (running) {
     footer = <Button key="background" onClick={onClose}>后台运行</Button>;
   } else if (jobStatus != null) {
-    footer = <Button key="close" type="primary" onClick={onClose}>关闭</Button>;
+    footer = [
+      <Button key="close" onClick={onClose} type={canViewAuditResult ? 'default' : 'primary'}>
+        关闭
+      </Button>,
+      ...(canViewAuditResult ? [
+        <Button
+          key="view-audit"
+          type="primary"
+          icon={<FileSearchOutlined />}
+          onClick={() => { onClose(); onViewAuditResult(); }}
+        >
+          在漏洞审计页查看结果
+        </Button>,
+      ] : []),
+    ];
   }
 
   return (
@@ -348,6 +417,41 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
               模式跟随项目配置 · 并发由系统自动分配 · 任务后台持久化，可随时关闭弹窗
             </Text>
           </Space>
+          {preScan?.error ? (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: 12 }}
+              message="前置 SAST 扫描未完成，审计批次未发起"
+              description={preScan.error}
+              action={(
+                <Space direction="vertical" size={4}>
+                  <Button size="small" type="primary" onClick={() => { setPreScan(null); handleLaunch(); }}>
+                    重试扫描
+                  </Button>
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setPreScan(null);
+                      startBatchJob().catch((err) => message.error(
+                        '发起失败：' + (err instanceof Error ? err.message : String(err))
+                      ));
+                    }}
+                  >
+                    跳过扫描直接审计
+                  </Button>
+                </Space>
+              )}
+            />
+          ) : preScan ? (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: 12 }}
+              message="项目尚未执行 SAST 扫描，正在自动补扫（AI 审计以 SAST 命中缺陷为输入）"
+              description={preScan.label || '正在创建扫描任务…'}
+            />
+          ) : null}
         </div>
       )}
 
@@ -386,7 +490,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({ open, project
                 type="info"
                 style={{ marginTop: 8 }}
                 message="本批次没有待审计的缺陷"
-                description="该批次未纳入任何缺陷候选：项目可能尚无 SAST 命中缺陷（AI 审计只处理「命中且含调用链」的缺陷），或增量模式下均已有审计结论。请先在「扫描漏洞」页完成 SAST 扫描，或在项目配置中将「默认扫描模式」改为全量扫描后重新发起。"
+                description="该批次未纳入任何缺陷候选：项目可能尚无 SAST 命中缺陷（AI 审计只处理「命中且含调用链」的缺陷），或增量模式下均已有审计结论。若项目从未扫描，点「再次发起」会自动先执行全量 SAST 扫描；或在项目配置中将「默认扫描模式」改为全量扫描后重新发起。"
               />
             )}
             {!running && (

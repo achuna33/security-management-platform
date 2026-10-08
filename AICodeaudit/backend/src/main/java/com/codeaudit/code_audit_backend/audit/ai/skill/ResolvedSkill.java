@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 技能解析结果：命中的技能清单 + 生效来源（默认开关或项目覆盖），供注入与展示复用。
+ * 技能解析结果：命中的技能清单 + 生效来源（清单默认开关或平台级开关覆盖），供注入与展示复用。
  * pre_audit 钩子脚本执行后由编排层回填脚本提示，随技能段一并注入提示词。
  */
 @Getter
@@ -18,8 +18,8 @@ public class ResolvedSkill {
 
     private final SkillManifest manifest;
 
-    /** true 表示项目配置覆盖了 enabledByDefault */
-    private final boolean projectOverridden;
+    /** true 表示平台级开关覆盖了 enabledByDefault */
+    private final boolean globalOverridden;
 
     /** pre_audit 钩子脚本执行成功后的提示行（失败时为空，审计不中断） */
     private List<String> scriptHints = new ArrayList<>();

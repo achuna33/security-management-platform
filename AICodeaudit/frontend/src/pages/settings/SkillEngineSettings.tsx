@@ -191,7 +191,7 @@ const SkillEngineSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        当前仅 <b>SKILL</b> 直连模型提供商（自建 NativeAgent）。
+        当前仅 <b>SKILL</b> 直连模型提供商（自建技能引擎）。
         后端直连 LLM Provider（OpenAI 兼容 / DashScope / Anthropic），技能流（规则/脚本/多轮补码）在引擎内运行。
       </Paragraph>
 
