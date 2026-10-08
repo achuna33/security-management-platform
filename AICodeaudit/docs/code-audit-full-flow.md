@@ -14,7 +14,7 @@
 产品上的三段式流程在工程上需注意：
 
 1. **SAST 与知识库无自动串联**：知识库在 `AIAudit.tsx` 中由用户手动「创建/重建」，不随自动化审计触发。
-2. **调用链 AI 判定**：后端 `GET /api/ai-audit/hit-defects` 按 `call_graph` 批量问 Dify；前端在缺陷审计/漏洞列表页可触发「批量 AI 审计」，并展示 `ai_audit_conclusion`。
+2. **调用链 AI 判定**：后端 `GET /api/ai-audit/hit-defects` 按 `call_graph` 组装调用链上下文，交技能引擎（SKILL 驱动、AI 模型执行）审计；前端在漏洞审计/漏洞列表页可触发「批量 AI 审计」，并展示 `ai_audit_conclusion`。
 
 ```mermaid
 flowchart TB
@@ -45,11 +45,11 @@ flowchart TB
   subgraph phase3 [阶段三 AI 判定]
     HitFilter[筛选 hit=true 漏洞]
     ChainExtract[解析 call_graph]
-    DifyChat[Dify Chat]
+    SkillEngine[技能引擎 SKILL 直连模型]
     AIResult[ai_audit_result / ai_audit_conclusion]
     VulnDB --> HitFilter
-    HitFilter --> ChainExtract --> DifyChat --> AIResult
-    DifyKB -.->|检索增强| DifyChat
+    HitFilter --> ChainExtract --> SkillEngine --> AIResult
+    DifyKB -.->|检索增强| SkillEngine
   end
 
   phase0 --> phase1
@@ -57,7 +57,7 @@ flowchart TB
   phase2 --> phase3
 ```
 
-**推荐操作顺序**：配置上传 → 代码审计页「自动化审计」→ AI 审计页「创建知识库」→ 缺陷审计「批量 AI 审计」或 AI 对话复核。
+**推荐操作顺序**：配置上传 → 发起扫描（内置 SAST）→ AI 审计页「创建知识库」→ 漏洞审计「批量 AI 审计」或 AI 对话复核。
 
 ---
 
@@ -202,7 +202,7 @@ RAG **不读取** `vulnerabilities`；为 **项目级聊天** 提供检索上下
 ### 5.2 前端接入
 
 - Hook：`frontend/src/hooks/useHitDefectsAudit.ts`
-- 入口：缺陷审计页「批量 AI 审计」、漏洞列表「批量 AI 审计」
+- 入口：漏洞审计页「批量 AI 审计」、漏洞列表「批量 AI 审计」
 - 流式输出：Layout 全局 AI 抽屉（`openAIPanel` + `appendStreamThinking/Answer`）
 - 列表展示：`aiAuditConclusion` 列 / 「已审查」标签
 

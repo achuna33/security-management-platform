@@ -56,23 +56,42 @@ const EVENT_OPTIONS = [
   { label: '全部事件', value: '' },
   { label: 'BATCH_START', value: 'BATCH_START' },
   { label: 'BATCH_COMPLETE', value: 'BATCH_COMPLETE' },
+  { label: 'BATCH_JOB_CREATED', value: 'BATCH_JOB_CREATED' },
+  { label: 'BATCH_JOB_CANCELLED', value: 'BATCH_JOB_CANCELLED' },
   { label: 'DEFECT_AUDIT_START', value: 'DEFECT_AUDIT_START' },
   { label: 'DEFECT_AUDIT_COMPLETE', value: 'DEFECT_AUDIT_COMPLETE' },
   { label: 'DEFECT_AUDIT_FAILED', value: 'DEFECT_AUDIT_FAILED' },
   { label: 'DEFECT_AUDIT_SKIPPED', value: 'DEFECT_AUDIT_SKIPPED' },
+  { label: 'SKILL_RESOLVED（技能命中）', value: 'SKILL_RESOLVED' },
+  { label: 'SKILL_HOOK_EXECUTED（技能钩子执行）', value: 'SKILL_HOOK_EXECUTED' },
+  { label: 'SKILL_SCRIPT_RUN（技能脚本试运行）', value: 'SKILL_SCRIPT_RUN' },
+  { label: 'SKILL_IMPORTED（技能包导入）', value: 'SKILL_IMPORTED' },
+  { label: 'SKILL_REVIEWED（技能包放行）', value: 'SKILL_REVIEWED' },
+  { label: 'SKILL_UNINSTALLED（技能包卸载）', value: 'SKILL_UNINSTALLED' },
+  { label: 'SKILL_TOGGLED（技能开关变更）', value: 'SKILL_TOGGLED' },
+  { label: 'MODEL_RESOLVED（技能引擎模型解析）', value: 'MODEL_RESOLVED' },
   { label: 'HIT_DEFECTS_SSE', value: 'HIT_DEFECTS_SSE' },
   { label: 'CHAT_REQUEST', value: 'CHAT_REQUEST' },
   { label: 'STREAM_CHAT', value: 'STREAM_CHAT' },
   { label: 'WORKFLOW_ENSURE', value: 'WORKFLOW_ENSURE' },
-  { label: 'BATCH_JOB_CREATED', value: 'BATCH_JOB_CREATED' },
-  { label: 'BATCH_JOB_CANCELLED', value: 'BATCH_JOB_CANCELLED' },
   { label: 'TEST_DIFY', value: 'TEST_DIFY' },
+  { label: 'DIFY_STREAM_COMPLETE', value: 'DIFY_STREAM_COMPLETE' },
+  { label: 'DIFY_STREAM_FAILED', value: 'DIFY_STREAM_FAILED' },
   { label: 'RAG_BUILD_START', value: 'RAG_BUILD_START' },
   { label: 'RAG_BUILD_COMPLETE', value: 'RAG_BUILD_COMPLETE' },
   { label: 'RAG_BUILD_FAILED', value: 'RAG_BUILD_FAILED' },
   { label: 'CHAT_HISTORY_CLEAR', value: 'CHAT_HISTORY_CLEAR' },
+  { label: 'CODE_STORE_IMPORT（补码库导入）', value: 'CODE_STORE_IMPORT' },
   { label: 'PI_AGENT_TURN（GLM 轮次）', value: 'PI_AGENT_TURN' },
   { label: 'PI_AGENT_SCAN（技能引擎扫描）', value: 'PI_AGENT_SCAN' },
+  { label: 'CHAIN_CONTRACT_PASSED（链级契约通过）', value: 'CHAIN_CONTRACT_PASSED' },
+  { label: 'CHAIN_CONTRACT_REPAIRED（链级契约修复）', value: 'CHAIN_CONTRACT_REPAIRED' },
+  { label: 'CHAIN_CONTRACT_VIOLATION（链级契约违规）', value: 'CHAIN_CONTRACT_VIOLATION' },
+  { label: 'EDGE_INTAKE（边提议守门）', value: 'EDGE_INTAKE' },
+  { label: 'PLAN_GATE_PASSED（批末守门通过）', value: 'PLAN_GATE_PASSED' },
+  { label: 'PLAN_GATE_FAILED（批末守门未过）', value: 'PLAN_GATE_FAILED' },
+  { label: 'AUDIT_PUBLISHED（审计结果发布）', value: 'AUDIT_PUBLISHED' },
+  { label: 'DEBRIEF_COMPLETED（跨漏洞复盘）', value: 'DEBRIEF_COMPLETED' },
   { label: 'SETTINGS_PANEL_VIEW（设置面板访问）', value: 'SETTINGS_PANEL_VIEW' },
   { label: 'SETTINGS_ACTION（设置操作）', value: 'SETTINGS_ACTION' },
   { label: 'SECURITY_AGENT_REVIEW（漏洞模型复核）', value: 'SECURITY_AGENT_REVIEW' },
@@ -104,7 +123,12 @@ function statusColor(status?: string) {
   }
 }
 
-const AiAuditLogsPanel: React.FC = () => {
+type AiAuditLogsPanelProps = {
+  /** 传入时锁定为项目级视图：强制查询该项目、走项目级端点、隐藏项目筛选框（工作台抽屉用）；缺省为系统全局视图（设置页用） */
+  fixedProjectId?: number | null;
+};
+
+const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = null }) => {
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<AiAuditLogRow[]>([]);
@@ -113,7 +137,9 @@ const AiAuditLogsPanel: React.FC = () => {
   const [pageSize, setPageSize] = useState(20);
   const [eventType, setEventType] = useState(searchParams.get('eventType') || '');
   const [status, setStatus] = useState(searchParams.get('status') || '');
-  const [projectId, setProjectId] = useState(searchParams.get('projectId') || '');
+  const [projectId, setProjectId] = useState(
+    fixedProjectId != null ? String(fixedProjectId) : searchParams.get('projectId') || '',
+  );
   const [defectId, setDefectId] = useState('');
   const [operator, setOperator] = useState('');
   const [range, setRange] = useState<[Dayjs | null, Dayjs | null] | null>(null);
@@ -130,13 +156,20 @@ const AiAuditLogsPanel: React.FC = () => {
       });
       if (eventType) params.set('eventType', eventType);
       if (status) params.set('status', status);
-      if (projectId.trim()) params.set('projectId', projectId.trim());
+      if (fixedProjectId != null) {
+        params.set('projectId', String(fixedProjectId));
+      } else if (projectId.trim()) {
+        params.set('projectId', projectId.trim());
+      }
       if (defectId.trim()) params.set('defectId', defectId.trim());
       if (operator.trim()) params.set('operatorUsername', operator.trim());
       if (range?.[0]) params.set('startTime', range[0].startOf('day').toISOString());
       if (range?.[1]) params.set('endTime', range[1].endOf('day').toISOString());
 
-      const data = await get<PageResp>(`/api/system/ai-logs?${params.toString()}`);
+      const endpoint = fixedProjectId != null
+        ? `/api/ai-audit/projects/${fixedProjectId}/logs`
+        : '/api/system/ai-logs';
+      const data = await get<PageResp>(`${endpoint}?${params.toString()}`);
       setRows(data?.content ?? []);
       setTotal(data?.totalElements ?? 0);
     } catch (err) {
@@ -144,7 +177,7 @@ const AiAuditLogsPanel: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, eventType, status, projectId, defectId, operator, range]);
+  }, [page, pageSize, eventType, status, projectId, defectId, operator, range, fixedProjectId]);
 
   useEffect(() => {
     void load();
@@ -215,7 +248,7 @@ const AiAuditLogsPanel: React.FC = () => {
   return (
     <Card hoverable style={{ borderRadius: 8 }} title={<Text strong>AI 审计日志</Text>}>
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        记录单漏洞/批量 AI 审计、Pi Agent / 技能引擎扫描、聊天、Agent 就绪与模型测试等结构化事件；同时写入服务器{' '}
+        记录单漏洞/批量 AI 审计、技能（SKILL）调用全链路——命中解析、pre_audit 钩子执行、脚本试运行、导入/放行/卸载/开关变更、技能引擎模型解析——以及聊天、RAG、链级契约等结构化事件；同时写入服务器{' '}
         <Text code>ai.log</Text>。AI 审计的 GLM 余额/协议错误会出现在{' '}
         <Text code>PI_AGENT_TURN</Text> / <Text code>PI_AGENT_SCAN</Text>。原始文件也可在「系统日志」中选择 ai.log 查看。
       </Paragraph>
@@ -239,13 +272,15 @@ const AiAuditLogsPanel: React.FC = () => {
             setStatus(v);
           }}
         />
-        <Input
-          style={{ width: 120 }}
-          placeholder="项目 ID"
-          value={projectId}
-          onChange={(e) => setProjectId(e.target.value)}
-          allowClear
-        />
+        {fixedProjectId == null && (
+          <Input
+            style={{ width: 120 }}
+            placeholder="项目 ID"
+            value={projectId}
+            onChange={(e) => setProjectId(e.target.value)}
+            allowClear
+          />
+        )}
         <Input
           style={{ width: 120 }}
           placeholder="漏洞 ID"

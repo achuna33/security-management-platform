@@ -1,6 +1,6 @@
 # AICodeaudit
 
-**AI 代码审计平台** — 内置 SAST、调用图分析、Dify RAG 知识库与 AI 漏洞复核一体化。
+**AI 代码审计平台** — 内置 SAST、调用图分析与 RAG 知识库；AI 两大作用：为 SAST 补充调用链上下文、以技能（SKILL）驱动代码审计。
 
 ---
 ## 闲言碎语
@@ -15,11 +15,11 @@
 
 ## 产品简介
 
-AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → Dify RAG 知识库 → AI 缺陷复核** 串成一条链路，可与 [Dify](https://github.com/langgenius/dify) 同栈部署。
+AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → AI 审计（技能引擎直连模型）** 串成一条链路：AI 为 SAST 补充调用链上下文，并以技能（SKILL）驱动代码审计；RAG 知识库对接 Dify Dataset，可与 [Dify](https://github.com/langgenius/dify) 同栈部署。
 
 > **CodeQL**：已有扫描链路雏形（项目选引擎 → 执行 → SARIF 落库），但运维治理、任务队列、稳定性等尚未补齐，**暂不建议作为生产主扫描引擎**。详见 [CodeQL 集成现状](docs/codeql-integration-status.md)。
 
-推荐流程：项目配置 → **代码审计**（内置 SAST）→ **AI 审计**（RAG）→ **缺陷审计**（AI 判定）。详见 [代码审计全流程](docs/code-audit-full-flow.md)。
+推荐流程：项目配置 → **发起扫描**（内置 SAST）→ **AI 审计**（技能驱动，补充调用链上下文）→ **漏洞审计**（查看 AI 结论）。详见 [代码审计全流程](docs/code-audit-full-flow.md)。
 
 **开发协作**：任务台账为仓库根目录 `TODO.md`。**待办完成即更新台账（强制）**——验收通过后必须回写状态、验证结果和「提交记录」；只合代码不回写视为未完成。详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。
 
@@ -31,7 +31,7 @@ AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → Dify RAG �
 - **SAST**：内置规则引擎（主路径）；CodeQL 为实验性接入，见 [集成现状](docs/codeql-integration-status.md)
 - **调用图**：Neo4j 存储方法级调用关系，支撑链路追踪
 - **RAG 知识库**：对接 Dify Dataset，按章节生成可检索文档
-- **AI 缺陷审计**：基于调用图与 Dify Chat 工作流批量复核
+- **AI 审计**：以技能（SKILL）驱动代码审计——为 SAST 补充调用链上下文，基于调用图与 RAG 批量复核
 - **商业授权**：RSA 签名 `.lic`，生产环境强制验签
 
 ---
@@ -108,7 +108,7 @@ flowchart LR
 | 前端 | React 19、Vite、Ant Design |
 | 后端 | Spring Boot 2.7、MySQL、Neo4j |
 | 扫描 | 内置 SAST（主）；CodeQL 实验接入（docker / local，未完善） |
-| AI | Dify API（知识库、Chat 工作流） |
+| AI | 自建技能引擎直连模型提供商；RAG 对接 Dify Dataset API |
 
 ---
 
@@ -161,7 +161,7 @@ AICodeaudit/
 
 | 文档 | 说明 |
 |------|------|
-| [代码审计全流程](docs/code-audit-full-flow.md) | SAST → RAG → AI 判定 |
+| [代码审计全流程](docs/code-audit-full-flow.md) | SAST → 调用链 → AI 审计 |
 | [API 文档](docs/api/README.md) | REST / CI 接口 |
 | [CI 集成](docs/ci-integration.md) | GitHub Actions / GitLab CI |
 | [安装总览](docs/installation.md) | Docker vs 本机 |

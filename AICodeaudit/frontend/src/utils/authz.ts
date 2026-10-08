@@ -51,10 +51,14 @@ export const hasPermission = (permissionCode?: string): boolean => {
   return getPermissions().includes(permissionCode);
 };
 
+const isSuperAdmin = (): boolean => {
+  const role = getStoredUser().role?.toUpperCase();
+  return role === 'SUPER_ADMIN' || role === 'ROLE_SUPER_ADMIN';
+};
+
+/** AI 审计日志含运维细节（操作者/模型/错误），与系统日志同查看权限。 */
+export const canViewAiAuditLogs = (): boolean =>
+  isSuperAdmin() || hasPermission('system:ai-logs:view') || hasPermission('system:logs:view');
+
 /** Agent 记录包含模型输入输出，沿用日志查看权限并要求对应菜单授权。 */
-export const canViewAgentRecords = (): boolean => hasMenu('agent_records') && (
-  getStoredUser().role?.toUpperCase() === 'SUPER_ADMIN'
-  || getStoredUser().role?.toUpperCase() === 'ROLE_SUPER_ADMIN'
-  || hasPermission('system:ai-logs:view')
-  || hasPermission('system:logs:view')
-);
+export const canViewAgentRecords = (): boolean => hasMenu('agent_records') && canViewAiAuditLogs();

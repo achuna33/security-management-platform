@@ -3,12 +3,16 @@ import DebriefModal from '../components/DebriefModal';
 import BatchReportModal from '../components/BatchReportModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Button, Input, Modal, Select, Space, Spin, Tag, Typography, message as antdMessage } from 'antd';
+import { Button, Drawer, Input, Modal, Select, Space, Spin, Tag, Typography, message as antdMessage } from 'antd';
 import HoverExpandAlert from '../components/HoverExpandAlert';
+import AiAuditLogsPanel from './settings/AiAuditLogsPanel';
+import { canViewAiAuditLogs } from '../utils/authz';
 import {
   AuditOutlined,
   ClearOutlined,
   ClockCircleOutlined,
+  FileSearchOutlined,
+  HistoryOutlined,
   MessageOutlined,
   ProjectOutlined,
   RobotOutlined,
@@ -16,6 +20,7 @@ import {
   ArrowLeftOutlined,
 } from '@ant-design/icons';
 import { get, del, post, createAuthEventSource } from '../utils/api';
+import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import { useThemeTokens } from '../hooks/useThemeTokens';
@@ -50,7 +55,7 @@ function isModelFailureText(text: string | null | undefined): boolean {
 /** 模型类错误对最终用户的指引（配置入口在项目配置页，本页无配置能力） */
 const MODEL_FAILURE_GUIDE = '请到「应用列表 → 目标系统 → 项目配置 → 扫描策略」检查审计/RAG 模型绑定后，在下方输入框重试。';
 
-// ── 타입 ─────────────────────────────────────────────────────────────────────
+// ── 类型 ─────────────────────────────────────────────────────────────────────
 type SystemOption = { id: number; systemName: string };
 type ProjectOption = { id: number; name: string; version: string };
 /** 外部进入本页的定位信息：路由 state（缺陷审计页跳转）或 URL 查询参数（开始审计分流） */
@@ -79,7 +84,7 @@ type ChatMessage = {
 
 type ChatScene = 'audit_chat' | 'stream_chat' | 'defect_audit' | 'all';
 
-// ── 유틸 ─────────────────────────────────────────────────────────────────────
+// ── 工具 ─────────────────────────────────────────────────────────────────────
 const normalizeSystems = (payload: unknown): SystemOption[] => {
   const list = Array.isArray(payload)
     ? payload
@@ -134,11 +139,11 @@ const parseThinkFromContent = (rawContent: string, explicitThinking?: string): P
 const WELCOME_MSG: ChatMessage = {
   id: 'welcome',
   role: 'assistant',
-  content: '准备就绪。选择审计目标后，可直接提问：\n\n→ 梳理认证与鉴权链路\n→ 分析 upload 接口的文件上传风险\n→ 总结核心模块的依赖关系',
+  content: '准备就绪。AI 审计两大作用：为 SAST 补充调用链上下文、以技能（SKILL）驱动代码审计。\n本页对话为发起审计与追问的交互入口，选择审计目标后可直接提问：\n\n→ 梳理认证与鉴权链路\n→ 分析 upload 接口的文件上传风险\n→ 总结核心模块的依赖关系',
   timestamp: nowHHMM(),
 };
 
-// ── 소형 컴포넌트 ─────────────────────────────────────────────────────────────
+// ── 小组件 ─────────────────────────────────────────────────────────────
 const Dot = ({ color }: { color: string }) => (
   <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
 );
@@ -153,7 +158,7 @@ const Pill = ({
 
 const { Text, Title } = Typography;
 
-// ── 메인 컴포넌트 ─────────────────────────────────────────────────────────────
+// ── 主组件 ─────────────────────────────────────────────────────────────
 const AIAudit: React.FC = () => {
   const themeTokens = useThemeTokens();
   const T = useMemo(() => buildAiAuditTokens(themeTokens), [themeTokens]);
@@ -195,7 +200,7 @@ const AIAudit: React.FC = () => {
   }, []);
   const resolvedUsername = systemInfo?.username || systemInfo?.userId || currentUsername || '当前登录用户';
 
-  // ── 시스템 / 프로젝트 ─────────────────────────────────────────────────────
+  // ── 系统 / 项目 ─────────────────────────────────────────────────────
   const [systems, setSystems] = useState<SystemOption[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [selectedSystemId, setSelectedSystemId] = useState('');
@@ -203,6 +208,8 @@ const AIAudit: React.FC = () => {
   // TODO-083 方案 B（弹窗化改造）：批量审计不再整页切换视图，改为 Modal 覆盖层承载执行面板，
   // 对话 DOM 全程保留；批次 job 化持久化，关闭弹窗 / 刷新均由后端续跑。
   const [batchModalOpen, setBatchModalOpen] = useState(false);
+  // 项目级 AI 审计日志抽屉（与系统日志同权限）：查看本项目的技能命中/钩子执行/审计事件轨迹
+  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
   const [selectedSastSummary, setSelectedSastSummary] = useState<{ total: number; high: number; medium: number; low: number } | null>(null);
   // TODO-088 增强：当前定位项目未启用 AI 审计（LLM 增强判定）时提示并引导去配置页开启
   const [aiAuditDisabled, setAiAuditDisabled] = useState(false);
@@ -274,21 +281,30 @@ const AIAudit: React.FC = () => {
   const resolvedSystemId    = effectiveSystemInfo?.systemId     || selectedSystemId;
   const resolvedSastSummary = effectiveSystemInfo?.sastSummary  || selectedSastSummary;
 
+  // 漏洞审计页定位：AI 审计结论回写漏洞台账后，在该页「AI 结论」列逐条呈现。
+  // 顶栏入口与批量审计完成后的跳转共用此参数，返回按钮（从漏洞审计进入）亦复用。
+  const defectAuditPath = useMemo(() => {
+    if (!resolvedProjectId) return null;
+    const params = new URLSearchParams({ projectId: String(resolvedProjectId) });
+    if (resolvedSystemId) params.set('systemId', String(resolvedSystemId));
+    if (resolvedSystemName) params.set('systemName', resolvedSystemName);
+    if (resolvedProjectName) params.set('projectName', resolvedProjectName);
+    return `/defect-audit?${params.toString()}`;
+  }, [resolvedProjectId, resolvedSystemId, resolvedSystemName, resolvedProjectName]);
+  // /defect-audit 路由受 defect_audit 菜单权限保护，无权限不渲染入口
+  const canViewDefectAudit = hasMenu('defect_audit');
+
   // 返回上一页：「开始审计」URL 分流进入 → 回该系统版本管理页；
   // 缺陷审计页路由 state 跳入 → 回缺陷审计页；侧边栏直达无明确来路时不渲染返回按钮
   const backTo = useMemo(() => {
-    if (state?.from === 'defect-audit' && resolvedProjectId) {
-      const params = new URLSearchParams({ projectId: String(resolvedProjectId) });
-      if (resolvedSystemId) params.set('systemId', String(resolvedSystemId));
-      if (resolvedSystemName) params.set('systemName', resolvedSystemName);
-      if (resolvedProjectName) params.set('projectName', resolvedProjectName);
-      return { label: '返回漏洞审计', path: `/defect-audit?${params.toString()}` };
+    if (state?.from === 'defect-audit') {
+      return defectAuditPath ? { label: '返回漏洞审计', path: defectAuditPath } : null;
     }
     if (hasIncomingProjectId && resolvedSystemId) {
       return { label: '返回版本管理', path: `/system/${resolvedSystemId}/projects` };
     }
     return null;
-  }, [state, resolvedProjectId, resolvedSystemId, resolvedSystemName, resolvedProjectName, hasIncomingProjectId]);
+  }, [state, defectAuditPath, hasIncomingProjectId, resolvedSystemId]);
 
   // TODO-088 增强：探测当前项目 AI 审计开关——未开启时提示并引导配置（手动进本页的反向路径）
   useEffect(() => {
@@ -307,7 +323,7 @@ const AIAudit: React.FC = () => {
     return () => { cancelled = true; };
   }, [resolvedProjectId]);
 
-  // ── AI 대화 ───────────────────────────────────────────────────────────────
+  // ── AI 对话 ───────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MSG]);
   /** 最近一次失败的用户提问：错误气泡的「重试」用它回填输入框 */
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
@@ -840,7 +856,7 @@ const AIAudit: React.FC = () => {
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, []);
 
-  // ── 메시지 렌더링 ─────────────────────────────────────────────────────────
+  // ── 消息渲染 ─────────────────────────────────────────────────────────
   const renderBubble = (msg: ChatMessage, isStreaming = false) => {
     const isUser = msg.role === 'user';
     const parsed = parseThinkFromContent(msg.content, msg.thinking);
@@ -1047,7 +1063,12 @@ const AIAudit: React.FC = () => {
                   </Button>
                 )}
                 <AuditOutlined style={{ color: T.accent }} />
-                <span className="audit-topbar-title-text">AI 审计工作台</span>
+                <span
+                  className="audit-topbar-title-text"
+                  title="AI 审计两大作用：为 SAST 补充调用链上下文；以技能（SKILL）驱动代码审计（AI 模型为执行器）。对话为发起审计与追问的交互入口。"
+                >
+                  AI 审计工作台
+                </span>
                 <Pill className="audit-pill--accent">
                   <ProjectOutlined style={{ marginRight: 4 }} />
                   {resolvedProjectName || selectedProjectId || '未选择项目'}
@@ -1065,6 +1086,24 @@ const AIAudit: React.FC = () => {
               </div>
             </div>
             <Space size={8} wrap>
+              {defectAuditPath && canViewDefectAudit && (
+                <Button
+                  icon={<FileSearchOutlined />}
+                  title="AI 审计结论回写漏洞台账后，在漏洞审计页逐条查看结论与详情"
+                  onClick={() => defectAuditPath && navigate(defectAuditPath)}
+                >
+                  查看漏洞审计
+                </Button>
+              )}
+              {canViewAiAuditLogs() && resolvedProjectId && (
+                <Button
+                  icon={<HistoryOutlined />}
+                  title="查看本项目的 AI 审计事件轨迹：技能命中、钩子执行、模型解析、审计完成/失败等"
+                  onClick={() => setLogsDrawerOpen(true)}
+                >
+                  审计日志
+                </Button>
+              )}
               <Button
                 icon={<ThunderboltOutlined />}
                 type="primary"
@@ -1084,16 +1123,30 @@ const AIAudit: React.FC = () => {
             open={batchModalOpen}
             projectId={resolvedProjectId ? Number(resolvedProjectId) : null}
             projectName={resolvedProjectName ?? undefined}
+            onViewAuditResult={
+              defectAuditPath && canViewDefectAudit ? () => navigate(defectAuditPath) : undefined
+            }
             onClose={() => setBatchModalOpen(false)}
           />
+
+          {/* 项目级 AI 审计日志（与系统日志同权限）：锁定本项目，关闭即销毁避免筛选状态残留 */}
+          <Drawer
+            open={logsDrawerOpen}
+            onClose={() => setLogsDrawerOpen(false)}
+            width={960}
+            title={`项目审计日志 · ${resolvedProjectName || `#${resolvedProjectId}`}`}
+            destroyOnClose
+          >
+            <AiAuditLogsPanel fixedProjectId={resolvedProjectId ? Number(resolvedProjectId) : null} />
+          </Drawer>
 
           <div className="audit-content">
             {aiAuditDisabled && resolvedProjectId && (
               <HoverExpandAlert
                 type="warning"
                 style={{ marginBottom: 12 }}
-                message={`项目 #${resolvedProjectId} 未启用 AI 审计（LLM 增强判定）`}
-                description="对话问答与批量审计依赖 LLM 能力，当前不可用；开启后 SAST 候选将由 LLM 逐缺陷复核，结论回写漏洞台账。"
+                message={`项目 #${resolvedProjectId} 未启用 AI 审计（技能驱动的代码审计）`}
+                description="对话问答与批量审计依赖 LLM 能力，当前不可用；开启后 SAST 候选将由 AI 按命中技能逐条复核，结论回写漏洞台账。"
                 action={
                   resolvedSystemId ? (
                     <Button

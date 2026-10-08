@@ -8,7 +8,6 @@ import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -55,11 +54,8 @@ public class AiAuditLogController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "desc") String sortDir) {
-        Sort sort = "asc".equalsIgnoreCase(sortDir)
-                ? Sort.by(sortBy).ascending()
-                : Sort.by(sortBy).descending();
-        int safeSize = Math.min(Math.max(size, 1), 200);
-        PageRequest pageable = PageRequest.of(page, safeSize, sort);
+        // sortBy 白名单外回退 createdAt（防属性路径注入），size 钳 1..200
+        PageRequest pageable = AiAuditLogQueryUtils.pageable(page, size, sortBy, sortDir);
 
         Page<AiAuditLogDTO> resultPage = aiAuditLogService.search(
                 eventType, status, projectId, defectId, jobId,

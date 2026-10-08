@@ -985,12 +985,12 @@ const ProjectConfig: React.FC = () => {
                     }))}
                   />
                   <Text strong>
-                    {formData.aiAuditEnabled ? 'LLM 增强判定' : '仅 SAST 静态审计'}
+                    {formData.aiAuditEnabled ? '技能（SKILL）驱动代码审计' : '仅 SAST 静态审计'}
                   </Text>
                 </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   {formData.aiAuditEnabled
-                    ? 'SAST 扫描产出的漏洞候选由 LLM 逐缺陷复核（判定/证据/修复建议），审计结论回写漏洞台账。'
+                    ? 'SAST 扫描产出的漏洞候选由 AI 模型按命中技能逐条复核（判定/证据/修复建议），结论回写漏洞台账。'
                     : '关闭后 SAST 扫描结论直接进入漏洞台账，不调用 LLM 判定；单条与批量审计入口将一并拒绝。'}
                 </Text>
                 {formData.aiAuditEnabled && (

@@ -144,7 +144,7 @@ const RagKnowledgeBaseSection: React.FC<RagKnowledgeBaseSectionProps> = ({ proje
 
       <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>
         从项目制品提取文本文件分块建立本地索引（关键词 + 同源 embedding，纯本地构建、不调用生成模型），
-        供 AI 审计对话与缺陷判定检索项目知识。项目源码更新后建议重建索引。
+        供 AI 审计对话与漏洞判定检索项目知识。项目源码更新后建议重建索引。
       </Text>
 
       <Space size={8} wrap>

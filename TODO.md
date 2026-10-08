@@ -254,6 +254,45 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 存量台账 136 条旧口径指纹不迁移（候选+位置签名可匹配），自然演进。
 - 展示口径确认：`/api/defects` 经 resolveScopedTask 已默认最新成功任务（增量多轮各存完整快照、展示永远本轮）——无需改动。
 
+### TODO-093 [x] 项目级 AI 审计日志——项目作用域查询端点 + 工作台「审计日志」抽屉
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加于在途改动之上，未单独提交）
+- 背景：用户指令「开始设计项目级别的AI审计日志」（2026-10-03，设计模式过审）。现状：ai_audit_log 数据已带 projectId 落库（TODO-092 完成写入侧），但查询只有系统设置页的全局视图（/api/system/ai-logs，管理权限），项目参与场景（AI 审计工作台）看不到本项目的技能调用与审计事件轨迹。设计确认（用户三选）：入口=工作台顶栏抽屉；权限=与系统日志同权限（超管/system:logs:view/system:ai-logs:view，与 Agent 记录一致）；本期只做项目级列表，不做漏洞级钻取。
+- 改动：
+  - **后端**：新增 `ProjectAiAuditLogController`（`GET /api/ai-audit/projects/{projectId}/logs`，类级 @PreAuthorize 照抄 AgentRecordController 惯例；projectId 由路径强制注入 search，不暴露 projectId 查询参数防跨项目探测；响应手工 Map 与前端 PageResp 兼容）。新增包私有 `AiAuditLogQueryUtils`（sortBy 白名单 {createdAt,eventType,status,durationMs} 外回退 createdAt + sortDir 二值化 + size 钳 1..200）；顺手修复既有 `/api/system/ai-logs` sortBy 无白名单直接进 `Sort.by()` 的属性路径注入风险（AiAuditLogController.java:58，回退策略对既有客户端零破坏）。
+  - **前端**：`authz.ts` 新增 `canViewAiAuditLogs()`（超管或两个日志权限之一），`canViewAgentRecords` 改为复用该判定（行为不变）；`AiAuditLogsPanel` 增可选 prop `fixedProjectId`（传入时走项目级端点、强制查询该项目、隐藏项目筛选框；缺省行为与设置页现状完全一致）；`AIAudit.tsx` 顶栏「批量审计」左侧新增「审计日志」按钮（HistoryOutlined，`canViewAiAuditLogs() && resolvedProjectId` 门控）+ 960 宽 Drawer 内嵌受控面板，destroyOnClose 防筛选状态残留。
+  - **测试**：新增 `ProjectAiAuditLogControllerTest`（照抄 AgentRecordControllerTest 范式：极简上下文 + @EnableGlobalMethodSecurity + MockMvc standalone）——匿名/无权限 403 且 service 零交互、三种合法 authority 参数化 200 且验证 projectId 路径强制注入、非法 sortBy 回退 createdAt + size 钳 200。
+- 验证：JDK8 `mvn -pl backend -am test` 全绿（ProjectAiAuditLogControllerTest 5/5、AuditSkillControllerTest 20、AIAuditControllerChatHistoryTest 5）；前端 tsc 与 7 错误基线完全一致（零新增）、触及三文件 eslint 规则直方图与 HEAD 基线完全一致（AIAudit 18 存量、AiAuditLogsPanel/authz 零告警）、vite build 通过。
+- 未做（另立批次）：漏洞级钻取入口（DefectAudit/漏洞抽屉自动带 defectId 深链——面板已支持漏洞 ID 手动筛选）；权限放宽或按用户项目成员体系；日志单条详情项目级端点（前端详情抽屉直接用行数据，无需求）。
+
+### TODO-092 [x] SKILL 调用日志优化——钩子执行落库、命中明细增强、模型解析激活、生命周期留痕、面板筛选补全
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加于在途技能配置收敛改动之上，未单独提交）
+- 背景：用户指令「SKILL 调用日志进行优化」（2026-10-03）。诊断出五个缺口：① pre_audit 钩子执行只写 slf4j 不落 `ai_audit_log`，UI/库不可见（成功 hints/失败 stderr 均无处可查）；② SKILL_RESOLVED 只记 skillIds，缺 language/defectType 触发上下文与逐技能明细；③ MODEL_RESOLVED 是零写入点的死常量（技能引擎实际生效模型无留痕，TODO-090 项目覆盖排障需要）；④ 技能包卸载、平台级开关（单个+批量）、脚本试运行三个管理操作无审计日志（导入/放行有，链路断头）；⑤ 前端日志面板 EVENT_OPTIONS 硬编码清单严重过时——SKILL_RESOLVED/SKILL_IMPORTED/SKILL_REVIEWED/MODEL_RESOLVED 及 DIFY_STREAM_*/CHAIN_CONTRACT_*/EDGE_INTAKE/PLAN_GATE_*/AUDIT_PUBLISHED/DEBRIEF_COMPLETED 全部筛不出来。
+- 改动：
+  - **事件类型**（`backend-scan-orch AiAuditLogEventType`）：新增 `SKILL_HOOK_EXECUTED`、`SKILL_SCRIPT_RUN`、`SKILL_UNINSTALLED`、`SKILL_TOGGLED`。
+  - **编排器**（`HitDefectAuditOrchestrator`）：SKILL_RESOLVED 增加 durationMs/language/defectType/details.skills 逐技能明细（id/version/promptSection/tools/preAuditHook/globalOverridden）；runPreAuditScripts 成功/失败/异常三分支全部落库（成功记 hintsCount/dataChars/durationMs，失败记 SKILL_HOOK_FAILED + reason|stderr 拼接截断 500，异常记 SKILL_HOOK_EXCEPTION）；applySkillEngineSnapshot 激活 MODEL_RESOLVED（engine=SKILL、modelSource=binding|provider|snapshot、modelName=生效模型）。
+  - **控制器**（`AuditSkillController`）：卸载成功/失败、脚本试运行（按 outcome 定状态、失败带 SKILL_SCRIPT_FAILED）、单个开关、批量开关（汇总一行，skillIds 截前 20）四处补 record，风格沿用导入/放行端点。
+  - **前端**（`AiAuditLogsPanel.tsx`）：EVENT_OPTIONS 从 23 项补到 41 项（技能族 7 项集中排列，含中文说明），面板说明段改为技能调用全链路口径。
+- 设计取舍：DEFECT_AUDIT_COMPLETE 不冗余记 skillIds——完成事件与 SKILL_RESOLVED 已可用 defectId 关联查询（面板支持漏洞 ID 筛选），避免改 AuditOneResult 14 参构造的 6 处工厂；SKILL_RESOLVED 维持仅命中时记录（空技能集不产生行，与「未命中=无行」语义一致）；批量开关记一行汇总而非逐技能行，避免日志风暴。
+- 验证：JDK8 `mvn -DskipTests compile` 双模块零错误；`mvn -pl backend -am test` 定向套件全绿（AuditSkillControllerTest 20、SkillPackageServiceTest 13、AuditSkillRegistryTest 11、AIAuditControllerChatHistoryTest 5）；前端 tsc 与改动前基线完全一致（7 存量、零新增）、AiAuditLogsPanel ESLint 零告警、vite build 通过。注：`-pl backend` 须带 `-am`，否则 scan-orch 新常量取本地仓库旧构件报「找不到符号」。
+- 已知边界：MODEL_RESOLVED 按项目粒度记录（applySkillEngineSnapshot 无 defectId 形参，不为其改签名）；管理操作日志不含请求体（脚本试运行输入可能携带源码，只记标识与统计）。
+
+### TODO-091 [x] AI 能力定位口径落地——「补充 SAST 调用链 + 技能（SKILL）驱动代码审计」文案整改
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加于技能配置收敛在途改动之上，未单独提交）
+- 背景：用户重新声明 AI 能力作用（2026-10-03）——① 给 SAST 的调用关系进行补充；② 使用 SKILL 进行代码审计。对话能力保留为交互入口，不裁撤。诊断：现有文案把 AI 定位成独立审计主体——「以 AI 审计引擎为主干，技能包为可插拔能力」主从颠倒；「LLM 增强判定」为机制视角非能力定位；README 仍写已拆除的 Dify Chat 工作流。红线遵循 terminology-remediation 设计文档 §2.1 术语表：入口名「AI 审计」不变，menuKey/路由/API/DB 零变更。
+- 改动：
+  - `AIAudit.tsx`：欢迎语与顶栏标题 title 提示声明两大作用 + 对话为交互入口；未启用提示「LLM 增强判定」→「技能驱动的代码审计」；清理 7 处韩文注释（타입/유틸/소형 컴포넌트/메인 컴포넌트/시스템·프로젝트/AI 대화/메시지 렌더링）。
+  - `ProjectConfig.tsx`：「AI 审计」开状态「LLM 增强判定」→「技能（SKILL）驱动代码审计」，说明句改「AI 模型按命中技能逐条复核」（消灭「逐缺陷复核」退役词残留）。
+  - `AuditSkillSettings.tsx`：主从句翻转——「以 AI 审计引擎为主干，技能包为可插拔能力」→「代码审计以技能（SKILL）驱动、AI 模型为执行器，技能包即审计能力的载体」；「与主干完全一致」→「按引擎基线执行，审计行为不变」。
+  - `RagKnowledgeBaseSection.tsx`：「缺陷判定」→「漏洞判定」；`AIAudit.tsx` 未启用 Alert 同步逐条复核口径。
+  - `README.md`：副标题/链路图/推荐流程/核心能力/技术栈表/文档索引 6 处定位更新，清除过时「Dify Chat 工作流」。
+  - `docs/code-audit-full-flow.md`：「批量问 Dify」→技能引擎组装调用链上下文、mermaid `DifyChat` 节点→`SkillEngine`、推荐操作顺序与入口术语对齐（发起扫描/漏洞审计）。
+  - `docs/audit-ux-terminology-remediation-dev-design.md`：登记 2026-10-03 口径补记。
+- 验证：触及 4 前端文件 ESLint 规则直方图与 HEAD 干净基线完全一致（18 存量、零新增）；tsc 7 错误与 HEAD 基线完全一致（零新增，均为 RAG 生命周期迁移/agent_records 等后续提交存量）；vite build 成功；术语验收脚本净减 2 处残留（AIAudit/RagKB 归零）。
+- 未做（存量债，另立批次）：术语脚本现存 26 处红项——BatchExecutionPanel×8、AuditDebriefService×5、DataInitializer 菜单种子×5、DebriefModal×2、BatchReportModal×2、executionSteps/BlackboardModal/ExecutionEventController/report-system api×1，以及 agent_records menuKey/权限键与 `/api/ai-audit/rag/*` 移除的契约漂移（需重置脚本基线或单独豁免评审）。
+
 ### TODO-090 [x] 项目级 AI 模型覆盖——扫描配置页配置，AI 审计台生效（模型配置收敛的预留维度落地）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（提交号 0a8342b，2026-09-29）
