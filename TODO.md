@@ -803,6 +803,13 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 改动：版本号全仓替换 0.0.1-SNAPSHOT→2026.10-SNAPSHOT（5 个 pom + Dockerfile.local-test + remote-redeploy.sh jar 名）、package.json→2026.10.0；新增 `CHANGELOG.md`（v2026.10 首期收录当月 TODO-090~102）；新增 `scripts/release-monthly.sh`（发布定稿+打 tag+推送+升下月基线，支持 --dry-run/--bump-only，PUSH_REMOTE 可覆盖）；CONTRIBUTING.md 新增「月度版本迭代」节；pre-push 拒绝提示补 tag 免校验说明。
 - 验证：mvn（JDK8）backend 链编译通过（三模块均 2026.10-SNAPSHOT）、前端 npm run build 通过、release-monthly.sh --dry-run 动作序列正确（含跨年 12→1 处理）。
 
+### TODO-104 [x] 月度集成分支落地——monthly/YYYY.MM 取代长命任务分支承载迭代（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户决策「现有全部改动提交至以月度划分的分支」。TODO-103 的 tag-only 载体升级为月度分支模型：当月工作滚动承载于 `monthly/YYYY.MM`，月末在其顶端打 tag `vYYYY.MM` 并滚动创建下月分支。
+- 改动：新建 `monthly/2026.10` 分支（自 audit-ux-terminology-remediation@8e89772 起，承载全部在途工作）；pre-push 白名单放行 `monthly/YYYY.MM`（唯一允许含点号的分支形态）；CONTRIBUTING「分支命名」新增月度集成分支条款（唯一长命分支例外）、「月度版本迭代」载体改述；release-monthly.sh 增加月末滚动建支（定稿推送当月分支 → branch+switch+push 下月分支，非月度分支时提示手动）。
+- 验证：bash -n 语法通过；pre-push 用例（monthly/2026.10 放行、monthly/2026-10 及 monthly/abc 拒绝）；release-monthly.sh --dry-run 于 monthly/2026.10 上动作序列正确（含滚动建支）。
+- 迁移：远端镜像分支 feat/todo-102-ai-audit-multi-session 在 monthly/2026.10 推送同 sha 后删除；本地 audit-ux-terminology-remediation 保留于 8e89772 作为历史指针，可随时清理。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

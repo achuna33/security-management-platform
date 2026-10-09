@@ -36,4 +36,6 @@
 - **月度版本迭代体系**（TODO-103）：版本号基线 0.0.1-SNAPSHOT →
   2026.10-SNAPSHOT（Maven）/ 2026.10.0（前端）；月度发布脚本
   `scripts/release-monthly.sh`；本 CHANGELOG 启用。
+- **月度集成分支**（TODO-104）：当月迭代主线滚动承载于
+  `monthly/2026.10`，月末 tag 定稿并自动滚动创建下月分支。
 - 镜像构建弱网健壮性：maven 缓存挂载、下载重试、dockerignore 收敛。

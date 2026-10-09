@@ -7,7 +7,8 @@
 #   scripts/release-monthly.sh --dry-run  # 只打印将执行的动作，不改动
 #
 # 版本模型：日历版本 vYYYY.MM（月内补丁 vYYYY.MM.N）；
-# Maven 基线 YYYY.MM-SNAPSHOT，前端 YYYY.MM.0；发布载体为 git tag（不建 release 长分支）。
+# Maven 基线 YYYY.MM-SNAPSHOT，前端 YYYY.MM.0；
+# 载体为月度集成分支 monthly/YYYY.MM——月末在其顶端打 tag 定稿，并滚动创建下月分支。
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -129,9 +130,20 @@ fi
 
 run git commit -m "chore(release): 开启 ${NEXT_MONTH} 开发基线（版本号 ${NEXT_MAVEN} / 前端 ${NEXT_FRONTEND}）"
 
-# 3) 推送基线提交
-echo "→ 推送分支 $PUSH_BRANCH_TARGET 至 ${PUSH_REMOTE}"
-run git push "$PUSH_REMOTE" "$PUSH_BRANCH_TARGET"
+# 3) 月度分支滚动（TODO-104）：当月分支定稿推送 → 创建并切换下月分支
+if printf '%s' "$BRANCH" | grep -qE '^monthly/[0-9]{4}\.[0-9]{2}$'; then
+  echo "→ 推送 ${BRANCH}（定稿）至 ${PUSH_REMOTE}"
+  run git push "$PUSH_REMOTE" "$BRANCH"
+  echo "→ 滚动创建下月分支 monthly/${NEXT_MONTH} 并切换"
+  run git branch "monthly/${NEXT_MONTH}"
+  run git switch "monthly/${NEXT_MONTH}"
+  run git push "$PUSH_REMOTE" "monthly/${NEXT_MONTH}"
+else
+  echo "⚠ 当前分支 '$BRANCH' 不是月度分支，跳过滚动建支" >&2
+  echo "  请手动：git switch -c monthly/${NEXT_MONTH} && git push ${PUSH_REMOTE} monthly/${NEXT_MONTH}" >&2
+  echo "→ 推送分支 $PUSH_BRANCH_TARGET 至 ${PUSH_REMOTE}"
+  run git push "$PUSH_REMOTE" "$PUSH_BRANCH_TARGET"
+fi
 
-echo "✓ 完成：v${CUR_MONTH} 发布 + ${NEXT_MAVEN} 基线就绪"
+echo "✓ 完成：v${CUR_MONTH} 发布 + ${NEXT_MAVEN} 基线就绪（monthly/${NEXT_MONTH}）"
 echo "  提示：月内补丁版（v${CUR_MONTH}.N）可手动 git tag v${CUR_MONTH}.N && git push $PUSH_REMOTE v${CUR_MONTH}.N"

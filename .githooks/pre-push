@@ -27,8 +27,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 
   printf '%s' "$branch" | grep -qE '^try/[a-z0-9][a-z0-9-]*$' && continue
 
+  # 月度集成分支（TODO-104）：monthly/YYYY.MM，当月迭代主线，唯一允许含点号的分支形态
+  printf '%s' "$branch" | grep -qE '^monthly/[0-9]{4}\.[0-9]{2}$' && continue
+
   echo "✗ 拒绝推送：分支名 '$branch' 不符合规范" >&2
-  echo "  允许：main | <type>/todo-<编号>-<slug> | try/<slug>" >&2
+  echo "  允许：main | <type>/todo-<编号>-<slug> | try/<slug> | monthly/YYYY.MM" >&2
   echo "  type ∈ feat|fix|docs|style|refactor|perf|test|build|ci|chore" >&2
   echo "  版本 tag（vYYYY.MM[.N]，月度迭代）推送不受分支名校验约束" >&2
   echo "  禁止：工具/人名前缀（codex/ 等）、大写、中文、空格、下划线、点号" >&2

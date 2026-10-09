@@ -20,9 +20,10 @@
 1. **唯一主干**：`main`。一切变更走 PR，PR base 一律 `main`；不直接 push、不 force-push（分支保护受套餐限制期间以纪律约束）。
 2. **任务分支**：`<type>/<todo 编号>-<英文短横线 slug>`，type 与提交信息前缀一致（feat/fix/docs/chore/test/refactor），例如 `feat/todo-054-java-inspect-worker`、`fix/todo-055-task-list-oom`。slug 全小写英文、短横线分隔、不超过 5 个词，不用中文、下划线或空格。
 3. **临时实验分支**：`try/<slug>`，不进台账、不入主干，用完即删。
-4. **禁止**：工具/人名前缀分支（如 `codex/`、人名拼音）；备份或快照类分支（改用 `archive/<名称>-<日期>` tag）；里程碑/集成长命分支（里程碑用 tag 或 release 标记）；直接在 `main` 上开发。
-5. **合并与删除**：默认 squash merge（仓库已设 squash-only），合并后远端自动删分支（`delete_branch_on_merge` 已开启）；本地定期 `git fetch --prune`。
-6. **生命周期**：任务分支存活以天计；超过一周未合的分支在台账标 `[!]` 并写明阻塞原因。
+4. **月度集成分支**：`monthly/YYYY.MM`（如 `monthly/2026.10`），当月迭代主线与推送载体，由月末发布脚本滚动创建下月分支；是唯一允许的长命分支与唯一允许含点号的分支形态（TODO-104 起，取代旧的里程碑 tag-only 口径）。
+5. **禁止**：工具/人名前缀分支（如 `codex/`、人名拼音）；备份或快照类分支（改用 `archive/<名称>-<日期>` tag）；除 `monthly/` 外的里程碑/集成长命分支；直接在 `main` 上开发。
+6. **合并与删除**：默认 squash merge（仓库已设 squash-only），合并后远端自动删分支（`delete_branch_on_merge` 已开启）；本地定期 `git fetch --prune`。
+7. **生命周期**：任务分支存活以天计；超过一周未合的分支在台账标 `[!]` 并写明阻塞原因。月度分支存活以月计，月末 tag 定稿后由下月分支接续。
 
 整改背景与执行记录见 `docs/分支命名整改方案-2026-09-21.md`（TODO-053）。
 
@@ -31,9 +32,9 @@
 自 2026-10（TODO-103）起按**月度版本**迭代，版本号采用日历版本（CalVer）：
 
 1. **版本号**：`vYYYY.MM`，如 `v2026.10`；月内补丁递增 `vYYYY.MM.N`。
-2. **版本载体**：git tag + GitHub Release，**不建 release/集成长分支**
-   （分支命名第 4 条「里程碑用 tag 或 release 标记」在月度迭代下的具体化）。
-   开发照常在 `main` + 短命任务分支上进行。
+2. **版本载体**：**月度集成分支 `monthly/YYYY.MM`** 滚动承载当月全部工作
+   （TODO-104 起），月末在其顶端打 tag `vYYYY.MM` 并创建下月分支接续；
+   GitHub Release 基于 tag 创建。短命任务分支照旧按任务开合。
 3. **工程版本基线**：Maven `YYYY.MM-SNAPSHOT`（当前 `2026.10-SNAPSHOT`，
    涉及全部模块 pom、`AICodeaudit/Dockerfile.local-test`、
    `AICodeaudit/scripts/remote-redeploy.sh` 中的 jar 名）；前端
