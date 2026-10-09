@@ -147,6 +147,6 @@ backend 内置自建 Agent（AI 审计直连模型供应商 HTTP，无 Dify 中�
 3. **AI 审计连不上模型供应商**：设置 → AI 模型配置，确认 Endpoint / API Key / 模型名；自建 Agent 从 backend 直连供应商。
 4. **CodeQL 失败**：确认宿主机 `docker ps` 正常。
 5. **端口占用**：修改 `APP_PORT`，例如 `9080`。
-6. **旧环境曾部署 Dify**：新版安装/启动不再拉起 Dify；残留容器可 `cd ../dify/docker && docker compose down` 后删除目录与卷。
+6. **旧环境曾部署 Dify**：新版安装/启动不再拉起 Dify；`dify/docker` 占位目录已随 Dify 拆除从仓库删除（2026-10），旧环境残留容器可 `docker rm -f $(docker ps -aq --filter name=dify)` 后清理对应卷。
 
 安装脚本已知问题与修复记录见 [install/docker/ISSUES.md](../install/docker/ISSUES.md)。目录结构见 [install/STRUCTURE.md](../install/STRUCTURE.md)。

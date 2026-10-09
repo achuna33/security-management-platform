@@ -1,4 +1,0 @@
-services:
-  dify-stub-placeholder:
-    image: alpine:3.20
-    profiles: ["never"]
