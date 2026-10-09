@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * 契约：stdin 传入 JSON 上下文；stdout 输出 JSON 结果
  * {@code {"status":"success","hints":[...],"data":{...}}} / {@code {"status":"failed","message":"..."}}。
+ * {@code data.export}（可选）为消息级完整产物声明 {@code {"filename":..., "sections":[{title,header,rows}]}}，
+ * 摘出后走独立配额（不截断），由上层持久化并提供下载。
  * 安全与稳定性：超时强杀、stdout/stderr 截断、工作目录限定技能包内、执行失败不抛出（结果带失败原因），
  * 审计链路对失败结果按「跳过脚本增强」处理（失败开放）。
  * <p>
@@ -36,9 +38,8 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class SkillScriptRunner {
 
-    private static final int MAX_STDOUT_BYTES = 256 * 1024;
+    /** stderr 截断上限（字节）。 */
     private static final int MAX_STDERR_BYTES = 16 * 1024;
-    private static final int MAX_DATA_JSON_CHARS = 4000;
 
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "skill-script-io");
@@ -61,6 +62,18 @@ public class SkillScriptRunner {
 
     @Value("${ai.skill.script-max-timeout-seconds:300}")
     private int maxTimeoutSeconds;
+
+    /** stdout 读取上限（字节）。字段默认值供非 Spring 构造（测试）兜底，@Value 覆盖；须高于 export 配额。 */
+    @Value("${ai.skill.script-max-stdout-bytes:2097152}")
+    private int maxStdoutBytes = 2 * 1024 * 1024;
+
+    /** data 展示字段序列化截断上限（字符）。字段默认值供非 Spring 构造（测试）兜底，@Value 覆盖。 */
+    @Value("${ai.skill.script-data-max-chars:4000}")
+    private int maxDataJsonChars = 4000;
+
+    /** data.export 序列化上限（字符），超限整块丢弃。字段默认值供非 Spring 构造（测试）兜底，@Value 覆盖。 */
+    @Value("${ai.skill.script-export-max-chars:262144}")
+    private int maxExportJsonChars = 256 * 1024;
 
     /** 是否允许执行（全局开关）。 */
     public boolean isExecutionEnabled() {
@@ -138,7 +151,7 @@ public class SkillScriptRunner {
             try (java.io.OutputStream os = process.getOutputStream()) {
                 os.write(inputJson.getBytes(StandardCharsets.UTF_8));
             }
-            Future<String> stdoutFuture = ioExecutor.submit(() -> readCapped(process.getInputStream(), MAX_STDOUT_BYTES));
+            Future<String> stdoutFuture = ioExecutor.submit(() -> readCapped(process.getInputStream(), maxStdoutBytes));
             boolean finished = process.waitFor(timeout, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
@@ -196,20 +209,40 @@ public class SkillScriptRunner {
                 }
             }
             Object data = json.get("data");
+            if (data instanceof JSONObject) {
+                // export 是消息级完整产物（下载用），先于展示截断摘出，走独立配额
+                JSONObject dataObj = (JSONObject) data;
+                Object export = dataObj.remove("export");
+                if (export != null) {
+                    String exportJson = JSON.toJSONString(export);
+                    if (exportJson.length() > maxExportJsonChars) {
+                        outcome.setMessage(joinMessage(outcome.getMessage(),
+                                "data.export 超过 " + maxExportJsonChars + " 字符上限，已丢弃（可调 ai.skill.script-export-max-chars）"));
+                    } else {
+                        outcome.setExportJson(exportJson);
+                    }
+                }
+                data = dataObj.isEmpty() ? null : dataObj;
+            }
             if (data != null) {
                 String dataJson = JSON.toJSONString(data);
-                if (dataJson.length() > MAX_DATA_JSON_CHARS) {
-                    dataJson = dataJson.substring(0, MAX_DATA_JSON_CHARS) + "...(truncated)";
+                if (dataJson.length() > maxDataJsonChars) {
+                    dataJson = dataJson.substring(0, maxDataJsonChars) + "...(truncated)";
                 }
                 outcome.setDataJson(dataJson);
             }
-            if (outcome.isSuccess() && outcome.getHints().isEmpty() && outcome.getDataJson() == null) {
+            if (outcome.isSuccess() && outcome.getHints().isEmpty()
+                    && outcome.getDataJson() == null && outcome.getExportJson() == null) {
                 outcome.setMessage("脚本成功但未返回 hints/data");
             }
         } catch (Exception e) {
             outcome.setMessage("脚本 stdout 非合法 JSON: "
                     + (trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed));
         }
+    }
+
+    private static String joinMessage(String base, String addition) {
+        return base == null || base.trim().isEmpty() ? addition : base + "；" + addition;
     }
 
     private static String readCapped(InputStream in, int maxBytes) throws IOException {

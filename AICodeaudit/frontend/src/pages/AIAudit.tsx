@@ -19,7 +19,7 @@ import {
   ThunderboltOutlined,
   ArrowLeftOutlined,
 } from '@ant-design/icons';
-import { get, del, patch, createAuthEventSource } from '../utils/api';
+import { get, del, patch, createAuthEventSource, getToken } from '../utils/api';
 import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
@@ -73,6 +73,8 @@ type AiAuditIncomingSystemInfo = {
 type DefectsApiResponse = { total: number; defects: Array<{ severity?: string }> };
 type ChatMessage = {
   id: string;
+  /** 后端消息行 id（complete 事件 message_id / 历史行 id）：消息级能力（技能产物下载）的定位键 */
+  backendId?: number;
   role: 'user' | 'assistant';
   category?: 'prompt' | 'response' | 'progress' | 'system' | 'error';
   content: string;
@@ -85,6 +87,8 @@ type ChatMessage = {
     matchedKeywords: string[];
     dataContexts?: string[];
     scriptResult?: VulnScriptResult;
+    /** 消息级产物摘要（脚本声明 data.export 时存在）：完整 CSV 报告可经消息 id 下载 */
+    export?: { filename?: string; rows?: number };
   };
   modelSnapshot?: {
     llmModelAudit?: string | null;
@@ -95,6 +99,29 @@ type ChatMessage = {
 };
 
 type ChatScene = 'audit_chat' | 'stream_chat' | 'defect_audit' | 'all';
+
+/** 消息级技能产物下载：后端把脚本声明的 data.export 渲染成完整 CSV（BOM/分节），鉴权 fetch + blob 落地 */
+const downloadSkillExport = async (backendId: number, fallbackName?: string) => {
+  try {
+    const response = await fetch(`/api/ai-audit/chat/messages/${backendId}/skill-export`, {
+      headers: { Authorization: `Bearer ${getToken() || ''}` },
+    });
+    if (!response.ok) throw new Error(response.status === 404 ? '该消息无完整产物（脚本未声明导出）' : '导出失败');
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const named = disposition.match(/filename="([^"]+)"/);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = named?.[1] || fallbackName || `skill-export-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    antdMessage.error(err instanceof Error ? err.message : '导出失败');
+  }
+};
 
 // ── 工具 ─────────────────────────────────────────────────────────────────────
 const normalizeSystems = (payload: unknown): SystemOption[] => {
@@ -423,6 +450,7 @@ const AIAudit: React.FC = () => {
         : (role === 'assistant' && isModelFailureText(content) ? 'error' : undefined);
       return {
         id: `h-${idx}-${String(item?.id ?? Date.now())}`,
+        backendId: typeof item?.id === 'number' ? item.id : undefined,
         role,
         category,
         content,
@@ -576,6 +604,8 @@ const AIAudit: React.FC = () => {
     let finalized = false;
     // 本轮流式期间的技能命中（闭包共享：SSE 事件写入 → finalize 时转挂到最终消息）
     let currentSkillHit: ChatMessage['skillHit'];
+    // complete 事件回传的落库消息 id（消息级产物下载立即可用，不必等历史刷新）
+    let backendMessageId: number | undefined;
     const finalizeOnce = (opts?: { errorText?: string }) => {
       if (finalized) return;
       finalized = true;
@@ -600,6 +630,7 @@ const AIAudit: React.FC = () => {
             if (isError) setLastFailedPrompt(text);
             const aiMsg: ChatMessage = {
               id: `a-${Date.now()}`,
+              backendId: backendMessageId,
               role: 'assistant',
               category: isError ? 'error' : 'response',
               content,
@@ -647,6 +678,9 @@ const AIAudit: React.FC = () => {
             scriptResult: d.scriptResult && typeof d.scriptResult === 'object'
               ? (d.scriptResult as VulnScriptResult)
               : undefined,
+            export: d.export && typeof d.export === 'object'
+              ? (d.export as NonNullable<ChatMessage['skillHit']>['export'])
+              : undefined,
           };
           setStreamingSkillHit(currentSkillHit);
           return;
@@ -664,7 +698,7 @@ const AIAudit: React.FC = () => {
         if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id);
       } catch {}
     });
-    es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id); } catch {} finalizeOnce(); });
+    es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id); if (typeof d.message_id === 'number') backendMessageId = d.message_id; } catch {} finalizeOnce(); });
     es.addEventListener('error', (e) => { let t: string | undefined; try { const d = JSON.parse((e as MessageEvent).data); t = d.error || d.message || '未知错误'; } catch {} finalizeOnce({ errorText: t ? `请求出错：${t}` : undefined }); });
     es.addEventListener('heartbeat', () => {});
     es.onerror = () => {
@@ -1158,7 +1192,14 @@ const AIAudit: React.FC = () => {
           )}
 
           {!isUser && msg.skillHit?.scriptResult && (
-            <VulnFindingsTable result={msg.skillHit.scriptResult} theme={T} />
+            <VulnFindingsTable
+              result={msg.skillHit.scriptResult}
+              theme={T}
+              exportInfo={msg.skillHit.export}
+              onDownload={msg.skillHit.export && msg.backendId != null
+                ? () => void downloadSkillExport(msg.backendId as number, msg.skillHit?.export?.filename)
+                : undefined}
+            />
           )}
 
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>

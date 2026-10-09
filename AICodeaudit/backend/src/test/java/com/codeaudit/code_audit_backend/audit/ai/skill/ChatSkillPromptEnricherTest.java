@@ -269,6 +269,41 @@ class ChatSkillPromptEnricherTest {
         verifyNoInteractions(skillScriptRunner);
     }
 
+    @Test
+    void chatHookScriptExportThreadsToHit() {
+        SkillManifest withScript = manifest("dep-scan-export", null, Collections.singletonList("依赖"));
+        withScript.setScripts(Collections.singletonList(script("chat_enrich", SkillScriptDecl.HOOK_CHAT)));
+        SkillScriptOutcome outcome = successOutcome("hint");
+        outcome.setExportJson("{\"filename\":\"dep.csv\",\"sections\":"
+                + "[{\"title\":\"漏洞明细\",\"header\":[\"严重度\"],\"rows\":[[\"高危\"],[\"中危\"]]}]}");
+        when(skillScriptRunner.run(Mockito.any(SkillManifest.class), Mockito.any(SkillScriptDecl.class),
+                Mockito.anyMap())).thenReturn(outcome);
+
+        ChatSkillPromptEnricher.ChatSkillHit hit = enricher2(withScript).resolve(1L, 5L, "审计项目依赖");
+
+        assertTrue(hit != null && hit.isScriptEnhanced());
+        assertTrue(hit.getExportData() != null, "export 块应透传到命中结果");
+        assertEquals("dep.csv", hit.getExportData().get("filename"));
+        assertTrue(hit.getScriptResult() != null && !hit.getScriptResult().containsKey("export"),
+                "展示数据不应含 export（runner 已摘出）");
+    }
+
+    @Test
+    void chatHookScriptBrokenExportJsonFailsOpen() {
+        SkillManifest withScript = manifest("dep-scan-broken-export", null, Collections.singletonList("依赖"));
+        withScript.setScripts(Collections.singletonList(script("chat_enrich", SkillScriptDecl.HOOK_CHAT)));
+        SkillScriptOutcome outcome = successOutcome("hint");
+        outcome.setExportJson("{broken json");
+        when(skillScriptRunner.run(Mockito.any(SkillManifest.class), Mockito.any(SkillScriptDecl.class),
+                Mockito.anyMap())).thenReturn(outcome);
+
+        ChatSkillPromptEnricher.ChatSkillHit hit = enricher2(withScript).resolve(1L, 5L, "审计项目依赖");
+
+        assertTrue(hit != null, "export 解析失败应失败开放（不影响其余注入）");
+        assertTrue(hit.getExportData() == null);
+        assertTrue(hit.isScriptEnhanced(), "展示 data 仍生效");
+    }
+
     private ChatSkillPromptEnricher enricher2(SkillManifest single) {
         ChatSkillPromptEnricher custom = new ChatSkillPromptEnricher(projectConfigService,
                 new AuditSkillRegistry(new BuiltinSkillLoader(Collections.singletonList(single)),

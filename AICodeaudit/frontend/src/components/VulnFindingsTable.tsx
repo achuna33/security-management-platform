@@ -46,13 +46,23 @@ const asCsvCell = (v: unknown): string => {
   return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 };
 
-/** 漏洞明细结构化表格卡片：严重度彩点 + 依赖坐标 + 修复版本 + 蓝色漏洞链接 + 复制/下载/全屏。 */
+/** 漏洞明细结构化表格卡片：严重度彩点 + 依赖坐标 + 修复版本 + 蓝色漏洞链接 + 复制/下载/全屏。
+ * exportInfo/onDownload 存在时下载按钮走服务端完整 CSV 报告（消息级产物），否则回退客户端拼表。 */
 type VulnTableTheme = {
   bgPanel: string; borderSub: string; border: string; text: string; textSub: string;
   textMuted: string; accent: string; radius: string; fontMono: string;
 };
 
-const VulnFindingsTable = ({ result, theme: T }: { result: VulnScriptResult; theme: VulnTableTheme }) => {
+type VulnTableProps = {
+  result: VulnScriptResult;
+  theme: VulnTableTheme;
+  /** 服务端完整产物摘要（脚本声明 data.export 时由页面传入） */
+  exportInfo?: { filename?: string; rows?: number };
+  /** 服务端完整 CSV 下载回调（页面负责鉴权 fetch + blob 落地） */
+  onDownload?: () => void;
+};
+
+const VulnFindingsTable = ({ result, theme: T, exportInfo, onDownload }: VulnTableProps) => {
   const [expanded, setExpanded] = useState(false);
 
   const findings = useMemo(() => {
@@ -111,6 +121,18 @@ const VulnFindingsTable = ({ result, theme: T }: { result: VulnScriptResult; the
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const handleDownload = () => {
+    if (onDownload) {
+      onDownload();
+      return;
+    }
+    downloadCsv();
+  };
+
+  const downloadTitle = onDownload
+    ? `下载完整 CSV 报告${typeof exportInfo?.rows === 'number' ? `（${exportInfo.rows} 行）` : ''}`
+    : '下载 CSV（当前展示数据）';
 
   const actionIconStyle = {
     fontSize: 13, color: T.textMuted, cursor: 'pointer', padding: '2px 4px',
@@ -202,14 +224,14 @@ const VulnFindingsTable = ({ result, theme: T }: { result: VulnScriptResult; the
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
           <span title="复制 JSON" onClick={copyJson} style={actionIconStyle}><CopyOutlined /></span>
-          <span title="下载 CSV" onClick={downloadCsv} style={actionIconStyle}><DownloadOutlined /></span>
+          <span title={downloadTitle} onClick={handleDownload} style={actionIconStyle}><DownloadOutlined /></span>
           <span title="全屏查看" onClick={() => setExpanded(true)} style={actionIconStyle}><ExpandAltOutlined /></span>
         </div>
       </div>
       <div style={{ overflowX: 'auto' }}>{renderTable(false)}</div>
       {total > shown && (
         <div style={{ padding: '6px 12px', fontSize: 11, color: T.textMuted, borderTop: `1px solid ${T.borderSub}` }}>
-          仅展示前 {shown} 条（共 {total} 条），完整结果可下载 CSV 或全屏查看。
+          仅展示前 {shown} 条（共 {total} 条）{onDownload ? '，可下载完整 CSV 报告或全屏查看。' : '，可下载 CSV 或全屏查看。'}
         </div>
       )}
       <Modal

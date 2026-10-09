@@ -857,8 +857,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：后端相关单测 60 全绿（successOutcome 夹具补 dataJson 适配 scriptEnhanced 语义）；`npm run build` 通过（新增文件零 tsc 报错）。浏览器 E2E（项目 61，java 源码）：「审计项目依赖」→ 命中标签（title 含已注入数据域）+ **结构化卡片「依赖漏洞扫描结果 5 个依赖 · 5 条漏洞（严重 1 高危 4）」**，五条真实漏洞行（彩点+蓝色 OSV 链接+修复版本绿色高亮），正文同时以 Markdown 表格渲染完整报告；**整页刷新后卡片与标签均保留**（contextMetadataJson→history 链路）；操作图标（复制/下载/全屏）可点。截图与参考图逐项比对：列结构/彩点/链接/操作位一致。
 - 备注：scriptEnhanced 语义收紧为「有结构化 data」（hints-only 成功不再置位，注入行为不变）；skillHit 元数据随 assistant 消息行落库，旧消息无该字段时按无标签渲染（向后兼容）。
 
+### TODO-109 [x] 对话技能产物通用下载——脚本声明式 export 契约 + 消息级完整 CSV（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户实测（问题②）指出卡片右上角下载「没有形成有效的 CSV 报告」——前端 downloadCsv 只用 findings_head（≤30 条漏洞行）客户端拼表，且后端 SkillScriptRunner 对脚本 dataJson 有 4000 字符硬截断（超限产生非法 JSON，结构化数据整段丢失）。要求：像参考图一样右上角下载**承载 SCA 完整信息的 CSV**，且方案必须通用（不针对单一技能）。
+- 设计（通用性核心）：**脚本声明、平台成文**——chat 钩子脚本 stdout 的 `data.export` 声明结构化产物 `{filename, sections:[{title, header[], rows[][]}]}`；平台不理解任何领域语义，任何技能的 export 块都能成文下载，分节/BOM/RFC4180 转义在唯一实现 SkillExportCsvRenderer 内完成。
+- 改动：后端——SkillScriptRunner 在展示截断前先摘出 export（独立配额 `ai.skill.script-export-max-chars`=256K，超限整块丢弃并在 message 注明；stdout 上限 2M、data 上限 4000 均改可配）；SkillScriptOutcome.exportJson；ChatSkillHit.exportData（首个成功脚本透传，解析失败开放）；AIAuditController：SSE skill_hit 与历史行只带 export 摘要 {filename, rows}、落库视图额外存 exportData 全量（contextMetadataJson=MEDIUMTEXT）、/chat/history 剔除 exportData 防列表膨胀、persistChatMessage 返回落库实体（complete 事件新增 message_id，前端免等历史刷新即可下载）、新端点 GET /api/ai-audit/chat/messages/{id}/skill-export（渲染 CSV + attachment + 文件名清洗）。前端——ChatMessage.backendId（complete message_id / 历史行 id 双路）；downloadSkillExport 鉴权 fetch+blob（对齐 AiMemDocumentSettings 模式）；VulnFindingsTable 增 exportInfo/onDownload props：有产物走服务端完整 CSV（title「下载完整 CSV 报告（N 行）」），无则回退客户端拼表（旧消息兼容）。技能包 1.2.0——osv_chat.py findings_head 补 label/score/summary/dev/url 展示字段 + export 四节（扫描概况/漏洞明细全量/无修复版本/依赖清单）。
+- 验证：新增单测 15（runner 3：export 先于截断摘出/超限丢弃/export-only 仍成功；renderer 7：BOM 分节/转义/集合与标量行/摘要计数/文件名清洗；enricher 2：export 透传与坏 JSON 失败开放；controller 3：下载 200+BOM+转义+文件名、无产物 404、历史剔除 exportData 保留摘要），相关四类 44 全绿；npm run build 通过。Docker 重建（修正叠 jar tag newcode 后）浏览器 E2E（项目 61）：「审计项目依赖」→ 新卡片右上「下载完整 CSV 报告（18 行）」，点击无错；端点核验 200 + `attachment; filename="dependency-vuln-scan-20261010-0232.csv"` + BOM(EF BB BF) + 四节齐全（漏洞明细含 严重 9.0/高危 8.2 等 CVSS、依赖清单 5 行含来源清单）；刷新后历史消息仍可完整下载（消息 3488 exportData 落库、skillHit 仅摘要）；旧消息回退「下载 CSV（当前展示数据）」。踩坑：docker build 叠 jar tag 用 local-test 而 compose overlay 引用 newcode，导致首轮容器仍跑旧 jar（exportChars=NULL 定位）。
+- 备注：export 存 MEDIUMTEXT 内联（16M 余量），不做磁盘缓存；renderer 留 XLSX/PDF 扩展点；问题①（skill.yml promptSection 结论先行重排）独立待办。
+
 ## 提交记录
 
+| 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-10 | eb921d3 | TODO-109 | 对话技能产物通用下载：脚本 data.export 声明式契约 + SkillExportCsvRenderer 唯一成文 + 消息级下载端点 + message_id 贯通 + 前端完整 CSV/回退双路（技能包 1.2.0 运行时数据） | 单测 44 全绿（新增 15）；npm run build；E2E 项目 61 完整 CSV（BOM+四节）下载、刷新后可下载、旧消息回退 | 问题①（promptSection 结论先行）待办 |
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | 2026-09-24 | ad973e1 | TODO-067 | 系统日志历史日期查询为空：FileLogTailReader 过去日期回退读活跃文件按行日期过滤（text/JSON 双格式、堆栈续行保留）+ compose 补 TZ=Asia/Shanghai | FileLogTailReaderTest 10/10（新增 4 例）、backend-common 84/84 全绿；下游两模块编译通过 | 测试服务器重打包部署后点验 |
 | 2026-09-23 | 待提交 | TODO-062 | 漏洞管理平台管理员批量忽略/关闭：列表多选 + 批量忽略/关闭/确认非漏洞按钮与原因弹窗 + 结果回报；后端补 batchAdminAction 测试 5 例 | 前端 `npm run build` 通过（修复脚手架遗留 tsc 报错）；后端 VulnerabilityTrackingServiceTest 14/14 通过 | 提交并回写提交号 |

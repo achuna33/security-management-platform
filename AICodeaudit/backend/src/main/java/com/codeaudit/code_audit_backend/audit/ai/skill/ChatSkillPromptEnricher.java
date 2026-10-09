@@ -73,6 +73,8 @@ public class ChatSkillPromptEnricher {
         private final boolean scriptEnhanced;
         /** 首个成功 chat 钩子脚本的结构化 data（SSE 下发前端渲染结构化卡片；可空）。 */
         private Map<String, Object> scriptResult;
+        /** 首个成功脚本的 data.export 完整产物声明（落库供消息级 CSV 下载；可空）。 */
+        private Map<String, Object> exportData;
 
         ChatSkillHit(String section, String language, boolean scriptEnhanced) {
             this.section = section;
@@ -91,6 +93,8 @@ public class ChatSkillPromptEnricher {
         public boolean isScriptEnhanced() { return scriptEnhanced; }
         public Map<String, Object> getScriptResult() { return scriptResult; }
         public void setScriptResult(Map<String, Object> scriptResult) { this.scriptResult = scriptResult; }
+        public Map<String, Object> getExportData() { return exportData; }
+        public void setExportData(Map<String, Object> exportData) { this.exportData = exportData; }
     }
 
     /**
@@ -127,8 +131,14 @@ public class ChatSkillPromptEnricher {
                     chatContextAggregator.aggregate(projectId, sessionId, contextKeys);
             com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact =
                     projectArtifactLocator.locate(config != null ? config.getFileUuid() : null);
-            Map<String, Object> scriptResult = runChatHookScripts(skills, projectId, sessionId,
+            Map<String, Object> scriptResult = null;
+            Map<String, Object> exportData = null;
+            ChatScriptProducts products = runChatHookScripts(skills, projectId, sessionId,
                     language, userMessage, bundle, artifact);
+            if (products != null) {
+                scriptResult = products.scriptResult;
+                exportData = products.exportData;
+            }
             boolean scriptEnhanced = scriptResult != null;
             String skillSection = skillPromptComposer.compose(skills);
             String section = join(skillSection, bundle != null ? bundle.getMarkdown() : null);
@@ -137,6 +147,7 @@ public class ChatSkillPromptEnricher {
             }
             ChatSkillHit hit = buildHit(section, language, scriptEnhanced, skills, userMessage);
             hit.setScriptResult(scriptResult);
+            hit.setExportData(exportData);
             if (bundle != null) {
                 hit.getDataContexts().addAll(bundle.getDataContexts());
             }
@@ -173,17 +184,29 @@ public class ChatSkillPromptEnricher {
         return hit.getSection() + "\n\n" + currentPrompt;
     }
 
+    /** chat 钩子脚本产物：结构化展示 data + 消息级完整导出块（均取首个成功脚本）。 */
+    private static class ChatScriptProducts {
+        final Map<String, Object> scriptResult;
+        final Map<String, Object> exportData;
+
+        ChatScriptProducts(Map<String, Object> scriptResult, Map<String, Object> exportData) {
+            this.scriptResult = scriptResult;
+            this.exportData = exportData;
+        }
+    }
+
     /** 执行命中技能的 chat 钩子脚本（每技能取第一个 chat 钩子；失败开放不注入）。
      * stdin 携带：对话上下文 + 项目数据 context（各数据域结构化数据）+ 源码制品路径。
-     * 返回首个成功脚本的结构化 data（供 SSE/前端结构化卡片），无则 null。 */
-    private Map<String, Object> runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
-                                                   String language, String userMessage,
-                                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
-                                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
+     * 返回首个成功脚本的结构化 data 与 data.export（供 SSE 卡片与消息级下载），无则 null。 */
+    private ChatScriptProducts runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
+                                                  String language, String userMessage,
+                                                  com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
+                                                  com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
         if (skillScriptRunner == null) {
             return null;
         }
         Map<String, Object> firstScriptData = null;
+        Map<String, Object> firstExportData = null;
         for (ResolvedSkill skill : skills) {
             SkillManifest manifest = skill.getManifest();
             if (manifest == null || !manifest.hasScripts()) {
@@ -230,6 +253,14 @@ public class ChatSkillPromptEnricher {
                             log.debug("脚本 dataJson 解析失败 skill={}: {}", manifest.getId(), parseError.getMessage());
                         }
                     }
+                    if (firstExportData == null && outcome.getExportJson() != null) {
+                        try {
+                            firstExportData = com.alibaba.fastjson2.JSON.parseObject(
+                                    outcome.getExportJson());
+                        } catch (Exception parseError) {
+                            log.debug("脚本 exportJson 解析失败 skill={}: {}", manifest.getId(), parseError.getMessage());
+                        }
+                    }
                 }
                 recordScriptRun(projectId, sessionId, manifest.getId(), chatScript.getName(), outcome);
             } catch (Exception e) {
@@ -237,7 +268,10 @@ public class ChatSkillPromptEnricher {
                         manifest.getId(), chatScript.getName(), e.getMessage());
             }
         }
-        return firstScriptData;
+        if (firstScriptData == null && firstExportData == null) {
+            return null;
+        }
+        return new ChatScriptProducts(firstScriptData, firstExportData);
     }
 
     private void recordScriptRun(Long projectId, Long sessionId, String skillId, String scriptName,
@@ -259,6 +293,7 @@ public class ChatSkillPromptEnricher {
                 .detail("hook", SkillScriptDecl.HOOK_CHAT)
                 .detail("hintsCount", outcome != null && outcome.getHints() != null ? outcome.getHints().size() : 0)
                 .detail("dataChars", outcome != null && outcome.getDataJson() != null ? outcome.getDataJson().length() : 0)
+                .detail("exportChars", outcome != null && outcome.getExportJson() != null ? outcome.getExportJson().length() : 0)
                 .detail("message", outcome != null ? outcome.getMessage() : null);
         aiAuditLogService.record(record);
     }

@@ -275,4 +275,68 @@ class AIAuditControllerChatHistoryTest {
         verify(sessionRepository, never()).findActiveByProjectAndScene(anyLong(), anyString());
         verify(sessionRepository, never()).deleteById(anyLong());
     }
+
+    // ── 消息级技能产物下载（data.export → 完整 CSV）────────────────────────────
+
+    private static final String SKILL_HIT_WITH_EXPORT = "{"
+            + "\"skillIds\":[\"dependency-vuln-scan\"],"
+            + "\"export\":{\"filename\":\"dep.csv\",\"rows\":3},"
+            + "\"exportData\":{\"filename\":\"dep.csv\",\"sections\":["
+            + "{\"title\":\"扫描概况\",\"header\":[\"指标\",\"值\"],\"rows\":[[\"依赖总数\",5],[\"漏洞总数\",3]]},"
+            + "{\"title\":\"漏洞明细\",\"header\":[\"严重度\",\"依赖\"],\"rows\":[[\"高危,lodash\",\"x\"]]}"
+            + "]}}";
+
+    @Test
+    void skillExportDownloadStreamsCsvWithBomAndDisposition() {
+        AiChatMessage row = message(55L, 30L, "assistant", "response", "扫描完成", 1000L);
+        row.setContextMetadataJson(SKILL_HIT_WITH_EXPORT);
+        when(messageRepository.findById(55L)).thenReturn(java.util.Optional.of(row));
+
+        ResponseEntity<byte[]> resp = controller.downloadSkillExport(55L);
+
+        assertEquals(200, resp.getStatusCodeValue());
+        byte[] body = resp.getBody();
+        assertTrue(body != null && body.length > 0);
+        assertEquals(0xEF, body[0] & 0xFF, "应带 UTF-8 BOM");
+        assertEquals(0xBB, body[1] & 0xFF);
+        assertEquals(0xBF, body[2] & 0xFF);
+        String text = new String(body, java.nio.charset.StandardCharsets.UTF_8).substring(1);
+        assertTrue(text.contains("扫描概况"));
+        assertTrue(text.contains("\"高危,lodash\",x"), "含逗号单元格应加引号转义");
+        String disposition = resp.getHeaders().getFirst("Content-Disposition");
+        assertTrue(disposition != null && disposition.contains("dep.csv"),
+                "应回传清洗后的文件名: " + disposition);
+    }
+
+    @Test
+    void skillExportDownload404WithoutExportDataOrMessage() {
+        AiChatMessage noExport = message(56L, 30L, "assistant", "response", "普通回复", 1000L);
+        noExport.setContextMetadataJson("{\"skillIds\":[\"x\"]}");
+        when(messageRepository.findById(56L)).thenReturn(java.util.Optional.of(noExport));
+        assertEquals(404, controller.downloadSkillExport(56L).getStatusCodeValue());
+
+        when(messageRepository.findById(404L)).thenReturn(java.util.Optional.empty());
+        assertEquals(404, controller.downloadSkillExport(404L).getStatusCodeValue());
+    }
+
+    @Test
+    void historyRowsStripExportDataButKeepSummary() {
+        AiChatSession mine = session(30L, "audit_chat", "conv-mine", 500L);
+        when(sessionRepository.findActiveByProjectAndScene(7L, "audit_chat"))
+                .thenReturn(new ArrayList<>(Collections.singletonList(mine)));
+        AiChatMessage withExport = message(2L, 30L, "assistant", "response", "扫描完成", 400L);
+        withExport.setContextMetadataJson(SKILL_HIT_WITH_EXPORT);
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(30L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(withExport)));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, null);
+
+        Map<?, ?> skillHit = (Map<?, ?>) ((Map<?, ?>) ((List<?>) resp.getBody().get("messages")).get(0)).get("skillHit");
+        assertTrue(skillHit != null, "skillHit 摘要应保留");
+        assertTrue(!skillHit.containsKey("exportData"), "exportData 全量不应下发历史列表");
+        Map<?, ?> export = (Map<?, ?>) skillHit.get("export");
+        assertTrue(export != null && "dep.csv".equals(export.get("filename")), "export 摘要应保留");
+        assertEquals(3, ((Number) export.get("rows")).intValue());
+    }
 }

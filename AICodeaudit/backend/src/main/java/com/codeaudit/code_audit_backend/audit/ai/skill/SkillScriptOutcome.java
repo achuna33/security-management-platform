@@ -19,6 +19,8 @@ public class SkillScriptOutcome {
     private List<String> hints = new ArrayList<>();
     /** data 字段的紧凑 JSON（截断保护），用于注入提示词或回显 */
     private String dataJson;
+    /** data.export 的紧凑 JSON（独立配额，不截断），供消息级完整产物下载 */
+    private String exportJson;
     private String message = "";
     private Integer exitCode;
     private long durationMs;

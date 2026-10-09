@@ -126,4 +126,56 @@ class SkillScriptRunnerTest {
         assertTrue(outcome.getExitCode() != 0);
         assertTrue(outcome.getStderrPreview().contains("boom"));
     }
+
+    @Test
+    void exportExtractedBeforeDisplayTruncation() throws Exception {
+        // 大展示字段触发 4000 截断，export 块应先被摘出且不受截断影响
+        writeScript("exp.py", String.join("\n",
+                "import json, sys",
+                "json.load(sys.stdin)",
+                "payload = {'status': 'success', 'hints': ['h'], 'data': {",
+                "    'blob': 'x' * 5000,",
+                "    'export': {'filename': 'dep.csv', 'sections': [{'title': '漏洞明细',",
+                "        'header': ['严重度'], 'rows': [['高危'], ['中危']]}]}}}",
+                "print(json.dumps(payload, ensure_ascii=False))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("exp", "exp.py", 0),
+                new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess());
+        assertTrue(outcome.getExportJson() != null && outcome.getExportJson().contains("dep.csv"),
+                "export 应完整摘出: " + outcome.getExportJson());
+        assertTrue(outcome.getExportJson().contains("漏洞明细"));
+        assertTrue(outcome.getDataJson().contains("...(truncated)"), "剩余展示数据照旧截断");
+        assertFalse(outcome.getDataJson().contains("export"), "展示数据不应再含 export 键");
+    }
+
+    @Test
+    void oversizedExportDroppedWithMessage() throws Exception {
+        ReflectionTestUtils.setField(runner, "maxExportJsonChars", 32);
+        writeScript("bigexp.py", String.join("\n",
+                "import json, sys",
+                "json.load(sys.stdin)",
+                "print(json.dumps({'status': 'success', 'hints': ['h'], 'data': {",
+                "    'export': {'filename': 'dep.csv', 'sections': [{'rows': [['y' * 200]]}]}}}))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("bigexp", "bigexp.py", 0),
+                new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess());
+        assertTrue(outcome.getExportJson() == null, "超限 export 应整块丢弃");
+        assertTrue(outcome.getMessage().contains("已丢弃"), "message 应注明丢弃: " + outcome.getMessage());
+    }
+
+    @Test
+    void exportOnlyDataStillCountsAsResult() throws Exception {
+        // data 仅含 export（摘出后为空）也视为有效结果，不落「成功但未返回」
+        writeScript("onlyexp.py", String.join("\n",
+                "import json, sys",
+                "json.load(sys.stdin)",
+                "print(json.dumps({'status': 'success', 'data': {'export':",
+                "    {'filename': 'a.csv', 'sections': [{'header': ['h'], 'rows': [['r']]}]}}}))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("onlyexp", "onlyexp.py", 0),
+                new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess());
+        assertTrue(outcome.getExportJson() != null);
+        assertTrue(outcome.getDataJson() == null);
+        assertFalse(outcome.getMessage().contains("未返回"));
+    }
 }
