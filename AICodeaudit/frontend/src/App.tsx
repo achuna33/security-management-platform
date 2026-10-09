@@ -25,6 +25,8 @@ const CodeAuditPage = lazy(() => import('./pages/CodeAuditPage'));
 const RelationGraphQuery = lazy(() => import('./pages/RelationGraphQuery'));
 const SastRules = lazy(() => import('./pages/sastRules'));
 const DefectAudit = lazy(() => import('./pages/DefectAudit'));
+const BlackboardChainPage = lazy(() => import('./pages/BlackboardChainPage'));
+const BlackboardProjectPage = lazy(() => import('./pages/BlackboardProjectPage'));
 const CPGVisualizationPage = lazy(() => import('./pages/CPGVisualizationPage'));
 const EnvVariables = lazy(() => import('./pages/EnvVariables'));
 const ProjectVulnerabilityList = lazy(() => import('./pages/ProjectVulnerabilityList'));
@@ -386,6 +388,28 @@ const App: React.FC = () => {
             <ProtectedRoute requiredMenu="defect_audit">
               <Layout>
                 <DefectAudit />
+              </Layout>
+            </ProtectedRoute>
+          }
+        />
+        {/* TODO-095：黑板链视角独立页（复杂功能整页承载） */}
+        <Route
+          path="/blackboard-chain"
+          element={
+            <ProtectedRoute requiredMenu="defect_audit">
+              <Layout>
+                <BlackboardChainPage />
+              </Layout>
+            </ProtectedRoute>
+          }
+        />
+        {/* TODO-095：项目黑板总览（以黑板为中心看全部漏洞） */}
+        <Route
+          path="/blackboard"
+          element={
+            <ProtectedRoute requiredMenu="defect_audit">
+              <Layout>
+                <BlackboardProjectPage />
               </Layout>
             </ProtectedRoute>
           }

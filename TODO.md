@@ -305,6 +305,24 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 遗留：①图 sink 调用边覆盖度提升（门面/动态调用入图）后才可安全打开候选开关；②`deploy-backend-jar.sh` 首次运行修复了 `$STAMP` 紧跟全角括号的 bash 变量解析 bug（`${STAMP}` 包裹）。
 - GUI 验证与补修（2026-10-09，浏览器实测）：①项目 64 缺陷页 13 条全显示（方法名与 302 逐一吻合）、代码定位/污点源正常；②项目 65 漏洞 92553 细节区**链级处置徽标呈现**（「链确认 1/否决 0/存疑 0 · 链级处置：确认」+ 来源/污点源节点标注）；③审计日志抽屉事件链完整。**测试中抓到并修复**：`recordChainContractEvent` 与 `AUDIT_PUBLISHED` 记录点缺 `projectId`（项目级抽屉按 projectId 过滤导致 261+437 条事件项目视图不可见）——两处补 `projectId(findingProjectId(defectId))`，存量按 defect_id→vuln 关联回填 223 条（其余 defect 已不存在无法归属，全局面板仍可见），复验 `CHAIN_CONTRACT_PASSED 成功 65 92553` 已入项目抽屉。
 
+### TODO-095 [x] 黑板可视化零门槛入口——链视角画布 + 项目内黑板摘要行（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加未提交）
+- 背景与取舍（用户定稿）：黑板查看门槛必须为零（不写 Cypher）；按「谁-何时-看完干嘛」取舍后**砍掉**全项目图浏览画布（3000+ 节点人眼不可读）、自由过滤、图上手动修边（绕过 INV-5 证据守门红线）、独立健康大屏——**只做链视角 + 摘要行**；入口全部收进项目上下文（左侧菜单零新增，「关系图查询」保留为开发者工具）。
+- 改动：
+  - **后端**：`BlackboardViewController`（`GET /api/blackboard/summary`——∪ 图全局统计：方法/边数、边来源分布（SAST_SEEDED 与迁移 LEGACY 按 engine 拆分）、EntryPoint 数、链级判定分布；Cypher 全为类常量过只读护栏，图/库任一失败部分降级）；`AuditChainVerdictRepository.countByVerdict()` JPQL 投影。
+  - **前端**：`BlackboardChainModal`（链视角弹窗——数据复用页面已拉的 `/api/ai-audit/defects/{id}/chains`，`toTaintChainModel`+`TaintChainCanvas` 现成画布：SOURCE→SINK/贯通截断语义 + 判定徽标/入口/模型/否决依据/证据行号，多链 CheckableTag 切换）；`BlackboardSummaryBadge`（摘要行「黑板：N 方法 · M 边 · 修边 K」，Popover 展开来源/判定分布，失败静默）。
+  - **接入三处（全在项目内）**：缺陷复核页任务条（BatchReportModal 旁）；漏洞细节分析区链徽标旁「黑板链图」入口；执行黑板弹窗统计头。
+  - **部署脚本加固**：`deploy-backend-jar.sh` 硬编码 jar 名在 CalVer 版本切换（TODO-103，2026.10-SNAPSHOT）后失效（cp 到旧 0.0.1 产物）——改为 `clean package` + 动态探测 `code-audit-backend-*.jar`。
+- 验证（2026-10-09 浏览器实测）：①摘要行在缺陷页任务条与执行黑板头两处渲染（4,178 方法 · 6,223 边 · 修边 0，悬停展开 LEGACY 4,314/UNMARKED 1,818/SAST_SEEDED 91 与判定 2 确认 1 存疑）；②runCommand 漏洞「黑板链图」弹窗：HTTP_ROUTE 入口 SOURCE→runCommand SINK 画布 + ✓确认徽标 + 模型 glm-5.3 + 贯通叙事（@RequestParam cmd → Runtime.exec 无净化）；③`/api/blackboard/summary` 直调 JSON 正确；前端 tsc 0 错误 + vite build 通过，后端 clean package 部署 healthy。
+- 残留：LLM_PROPOSED 修边首例出现后摘要行「修边」计数自然 >0（前端已按橙色 Tag 区分）；链视角对 >1 节点的链渲染，单节点链提示为空态。
+- 形态迭代（2026-10-09 用户反馈「复杂功能弹窗不便看」）：链视角由 Modal 弹窗改为**独立整页** `/blackboard-chain?defectId=X&projectId=Y`（`BlackboardChainPage`——面包屑返回缺陷复核 + 漏洞头（返回钮/标题/严重度/文件/黑板摘要）+ 全宽链画布 + 判定依据独立面板，多链时左侧链列表；漏洞信息经路由 state 透传、URL 可直达收藏、刷新兜底 #id）。原 `BlackboardChainModal` 已删除；入口仍为漏洞细节区「黑板链图」（navigate 整页跳转）。浏览器实测：92651 整页渲染（画布+确认徽标+glm-5.3+贯通叙事+判定依据面板）✓，tsc 0 错 + build 通过。
+- 入口提级（2026-10-09 用户实测反馈「找不到从哪打开」）：**顶部黑板摘要行升级为可点击入口**——选中漏洞后点击即跳该漏洞链图（Badge 加 onClick：边框底色 hover 高亮 + 右箭头 + title 提示；Popover 退为仅 hover 触发避免与点击冲突）；未选漏洞时 message 引导「请先在左侧漏洞列表选择一个漏洞」。三项目（61/64/65）回归：摘要行点击跳转 ✓、未选提示 ✓、多链切换 ✓、URL 直达 ✓、无链漏洞不显示细节区入口（设计行为）✓。
+- 项目黑板总览（2026-10-09 用户定稿「希望在黑板上看到所有漏洞」——视角反转：黑板中心而非漏洞中心）：新页 `/blackboard?projectId=X`（`BlackboardProjectPage`）+ 端点 `GET /api/blackboard/project/{id}/graph`——项目全部链叠加为一张 DAG：节点去重（BFS 分层布局）、sink=漏洞位按状态着色（红确认/橙存疑/蓝未处置/绿否决，入口绿边框）、**边按节点对聚合**（chainCount/vulnIds/verdicts——38 项目 1635 链 4623 边聚合为 54 节点/109 边）；左侧漏洞列表（severity 排序、verdict 色点）点击联动高亮该漏洞链（其余淡化+动画边）。入口：摘要行**未选漏洞→项目总览、已选→链视角**。实测：64（50 链→18 节点/6 漏洞/联动高亮）、61（941 链→197 节点/143 漏洞 CRITICAL 排序）、38（1635 链→54 节点，0.77s）。已知限制：force 重扫换 vuln id 后旧链的漏洞关联失联（38 显示 0 漏洞但图完整）——链按指纹重挂属后续数据治理项。
+- 视觉重塑三轮（2026-10-09 用户「美化，全换 UI 都可以」）：v2「深海海图」→ v3「精密制图」→ 用户定稿要求**与系统风格相符** → v4 平台原生版：全部颜色派生自 `useThemeTokens()`（三皮肤自动适配）；verdict 色对齐链徽标语义；sink 节点复用风险徽标色系；列表交互用 interactive.selected/hover；antd Card + Tag 图例；编号系统 V-xx 保留。
+- v4 缺陷修复（用户实测「连线没有了、节点无法拖动」，2026-10-09）：**根因一（边不渲染）**——@reactflow/core EdgeRenderer 源码硬前置：节点无 Handle bounds 时 `return null`——自定义 ChartNode 自 v2 起从未放 `<Handle>`，边其实一直没渲染（此前截图所见"线"为 Background lines 网格误判）；修复：节点内加 1px 隐形 Handle（target Left/source Right），Background 改 dots 防误读。**根因二（不可拖）**——受控 nodes 无 onNodesChange；修复：照平台 `Neo4jRelationGraphView` 同款 `useNodesState/useEdgesState` + handlers + `withReactFlowProvider` HOC（模块级 nodeTypes 引用稳定）。验证：64=13 边/18 节点、61=180 边/197 节点全部渲染；CUA 真实鼠标拖动节点 transform 位移 ✓；tsc 0 错。
+- 智能布局（用户反馈「节点挨太近」，2026-10-09）：自造 BFS 分层网格在层内多列时跨层穿插重叠（逻辑层 181 处）——**换 dagre 自动 DAG 布局**（`@dagrejs/dagre`，rankdir LR；**npm 安装排障**：环境变量 HTTP(S)_PROXY 指向死代理 7891 劫持 registry 访问，清 env + npmmirror 装入）；间距按图规模分档自适应（ranksep/nodesep：>120 节点紧凑档 70/24、>40 中档 110/36、小图宽松档 170/56）；**节点统一 192px 固定宽 + 超长方法名 ellipsis 截断（title 悬停全名）**——宽度可控是布局可算的前提（此前自适应内容宽达 300-400px）。验证：61（197 节点/180 边）与 64（18/13）逻辑坐标 **0 重叠**，截图分层均匀。
+
 ### TODO-095 [x] AI_MEM 巡检术语收口——「AI 技能引擎」→「AI 巡检」+ Agent 记录页口径纠偏
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（叠加未提交）

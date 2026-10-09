@@ -14,6 +14,9 @@ public interface AuditChainRepository extends JpaRepository<AuditChainEntity, Lo
 
     List<AuditChainEntity> findByProjectIdAndVulnerabilityIdOrderByIdAsc(Long projectId, Long vulnerabilityId);
 
+    /** TODO-095 项目黑板总览：项目全部链（含未处置）。 */
+    List<AuditChainEntity> findByProjectIdOrderByIdAsc(Long projectId);
+
     List<AuditChainEntity> findByFindingEvidenceIdOrderByIdAsc(Long findingEvidenceId);
 
     /** 全局链身份查询（S2/S5 循环内去重：新发现是否已知链）。 */

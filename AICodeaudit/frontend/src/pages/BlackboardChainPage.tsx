@@ -1,0 +1,217 @@
+/**
+ * TODO-095 增强：黑板链视角独立页（复杂功能整页承载，替代弹窗形态）。
+ * 路由：/blackboard-chain?defectId=X&projectId=Y；数据自取（/chains 端点），
+ * 漏洞标题经路由 state 透传（刷新缺失时以缺陷 #id 兜底）。
+ * 布局：面包屑 + 漏洞头（判定徽标/入口/模型）｜左链列表 + 右大画布（自动缩放）+ 叙事/证据面板。
+ */
+import React from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Breadcrumb, Button, Card, Col, Empty, Row, Spin, Tag, Typography } from 'antd';
+import {
+  ArrowLeftOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  HomeOutlined,
+  LinkOutlined,
+  PartitionOutlined,
+  QuestionCircleOutlined,
+} from '@ant-design/icons';
+import {
+  CHAIN_VERDICT_META,
+  type ChainDispositionView,
+} from '../utils/chainDispositions';
+import { toTaintChainModel } from '../utils/taintChain';
+import TaintChainCanvas from '../components/TaintChainCanvas';
+import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
+import { get } from '../utils/api';
+
+const { Text, Title } = Typography;
+
+interface DefectStateHint {
+  label?: string;
+  severity?: string;
+  file?: string;
+  line?: string | number;
+}
+
+const VERDICT_ICON: Record<string, React.ReactNode> = {
+  CONFIRMED: <CheckCircleOutlined />,
+  REFUTED: <CloseCircleOutlined />,
+  INCONCLUSIVE: <QuestionCircleOutlined />,
+};
+
+const BlackboardChainPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const defectId = searchParams.get('defectId');
+  const projectId = searchParams.get('projectId');
+  const defectHint = ((location.state as { defect?: DefectStateHint } | null)?.defect ?? {}) as DefectStateHint;
+
+  const [chains, setChains] = React.useState<ChainDispositionView[] | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [activeChainId, setActiveChainId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!defectId) return;
+    let cancelled = false;
+    setLoading(true);
+    get<{ chains?: ChainDispositionView[] | null }>(`/api/ai-audit/defects/${defectId}/chains`)
+      .then((data) => {
+        if (cancelled) return;
+        const list = (data?.chains ?? []).filter((c) => (c.nodeKeys?.length ?? 0) > 1);
+        setChains(list);
+        setActiveChainId(list[0]?.chainId ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setChains([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [defectId]);
+
+  if (!defectId) {
+    return (
+      <div style={{ padding: 24 }}>
+        <Empty description="缺少 defectId 参数" />
+      </div>
+    );
+  }
+
+  const active = (chains ?? []).find((c) => c.chainId === activeChainId) ?? (chains ?? [])[0] ?? null;
+  const backUrl = projectId ? `/defect-audit?projectId=${projectId}` : '/defect-audit';
+
+  return (
+    <div style={{ padding: '16px 20px' }}>
+      <Breadcrumb
+        style={{ marginBottom: 12 }}
+        items={[
+          { icon: <HomeOutlined />, title: <a onClick={() => navigate(backUrl)}>缺陷复核</a> },
+          { title: '黑板链视角' },
+        ]}
+      />
+
+      <Card
+        styles={{ body: { padding: '12px 16px' } }}
+        style={{ marginBottom: 12 }}
+      >
+        <Row justify="space-between" align="middle" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <Col style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Button
+              size="small"
+              icon={<ArrowLeftOutlined />}
+              onClick={() => navigate(backUrl)}
+            />
+            <LinkOutlined style={{ color: '#1677ff' }} />
+            <Title level={5} style={{ margin: 0, ellipsis: true }}>
+              {defectHint.label || `缺陷 #${defectId}`}
+            </Title>
+            {defectHint.severity && <Tag color={defectHint.severity === 'HIGH' ? 'red' : 'orange'}>{defectHint.severity}</Tag>}
+            {defectHint.file && (
+              <Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                {defectHint.file}{defectHint.line ? `:${defectHint.line}` : ''}
+              </Text>
+            )}
+          </Col>
+          <Col>
+            <BlackboardSummaryBadge />
+          </Col>
+        </Row>
+      </Card>
+
+      {loading ? (
+        <div style={{ textAlign: 'center', padding: 64 }}>
+          <Spin tip="加载链数据…" />
+        </div>
+      ) : (chains ?? []).length === 0 ? (
+        <Empty description="该缺陷暂无可视化链（链节点不足或未做链级处置）" style={{ padding: 48 }} />
+      ) : (
+        <Row gutter={12}>
+          {(chains ?? []).length > 1 && (
+            <Col xs={24} md={5} lg={4}>
+              <Card size="small" title={<span style={{ fontSize: 13 }}><PartitionOutlined /> 链（{chains!.length}）</span>} styles={{ body: { padding: 4 } }}>
+                {(chains ?? []).map((c, i) => {
+                  const meta = CHAIN_VERDICT_META[c.verdict as keyof typeof CHAIN_VERDICT_META];
+                  const selected = c.chainId === active?.chainId;
+                  return (
+                    <div
+                      key={c.chainId}
+                      onClick={() => setActiveChainId(c.chainId)}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        cursor: 'pointer',
+                        marginBottom: 4,
+                        background: selected ? '#e6f4ff' : 'transparent',
+                        border: `1px solid ${selected ? '#91caff' : 'transparent'}`,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text strong={selected} style={{ fontSize: 13 }}>链 {i + 1}</Text>
+                        {meta && (
+                          <Tag color={meta.color} style={{ margin: 0, fontSize: 11 }}>
+                            {meta.label}
+                          </Tag>
+                        )}
+                      </div>
+                      <Text type="secondary" style={{ fontSize: 11 }} ellipsis>
+                        {(c.nodeKeys ?? []).length} 节点{c.entryType && c.entryType !== 'UNKNOWN' ? ` · ${c.entryType}` : ''}
+                      </Text>
+                    </div>
+                  );
+                })}
+              </Card>
+            </Col>
+          )}
+          <Col xs={24} md={(chains ?? []).length > 1 ? 19 : 24} lg={(chains ?? []).length > 1 ? 20 : 24}>
+            {active && (
+              <>
+                <Card
+                  size="small"
+                  title={
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 13 }}>链画布</span>
+                      {active.verdict && CHAIN_VERDICT_META[active.verdict as keyof typeof CHAIN_VERDICT_META] && (
+                        <Tag
+                          color={CHAIN_VERDICT_META[active.verdict as keyof typeof CHAIN_VERDICT_META].color}
+                          icon={VERDICT_ICON[active.verdict] ?? <QuestionCircleOutlined />}
+                          style={{ margin: 0 }}
+                        >
+                          {CHAIN_VERDICT_META[active.verdict as keyof typeof CHAIN_VERDICT_META].label}
+                        </Tag>
+                      )}
+                      {active.entryType && active.entryType !== 'UNKNOWN' && <Tag style={{ margin: 0 }}>入口 {active.entryType}</Tag>}
+                      {active.model && <Text type="secondary" style={{ fontSize: 12 }}>模型 {active.model}</Text>}
+                    </span>
+                  }
+                  styles={{ body: { padding: 12 } }}
+                >
+                  <TaintChainCanvas chain={toTaintChainModel(active)} />
+                </Card>
+                {(active.refuteReason || (active.evidenceRefs?.length ?? 0) > 0 || active.note) && (
+                  <Card size="small" title={<span style={{ fontSize: 13 }}>判定依据</span>} style={{ marginTop: 12 }} styles={{ body: { padding: '8px 16px' } }}>
+                    {active.refuteReason && (
+                      <Text style={{ fontSize: 12, display: 'block', marginBottom: 6 }}>否决依据：{active.refuteReason}</Text>
+                    )}
+                    {(active.evidenceRefs ?? []).map((ref, i) => (
+                      <Text key={i} code style={{ fontSize: 11, marginRight: 10 }}>
+                        {ref.file}:L{ref.lineStart ?? '?'}
+                      </Text>
+                    ))}
+                    {active.note && <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 6 }}>{active.note}</Text>}
+                  </Card>
+                )}
+              </>
+            )}
+          </Col>
+        </Row>
+      )}
+    </div>
+  );
+};
+
+export default BlackboardChainPage;

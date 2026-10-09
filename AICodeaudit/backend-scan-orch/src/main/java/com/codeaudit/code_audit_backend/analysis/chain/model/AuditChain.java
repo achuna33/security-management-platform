@@ -26,6 +26,9 @@ public class AuditChain {
     /** SHA-256 十六进制（64 位长），由 ChainNormalizer 生成，跨来源稳定。 */
     private String chainId;
 
+    /** 关联漏洞 id（TODO-095 项目黑板总览消费；不参与链身份）。 */
+    private Long vulnerabilityId;
+
     private MethodRef sink;
 
     private String ruleKey;

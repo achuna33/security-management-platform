@@ -16,6 +16,8 @@ import {
   summarizeChainDispositions,
   type ChainDispositionView,
 } from '../utils/chainDispositions';
+import { PartitionOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import {
   Card,
   Tabs,
@@ -1018,6 +1020,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   } = props;
   // S2/TODO-070 PR-3：选中漏洞的链级处置（拉取失败/无链不渲染——与现状一致）
   const [selectedChainDispositions, setSelectedChainDispositions] = useState<ChainDispositionView[] | null>(null);
+  // TODO-095 黑板链视角独立页导航
+  const navigateToBlackboard = useNavigate();
   useEffect(() => {
     setSelectedChainDispositions(null);
     const defectId = selectedVulnerability?.id;
@@ -1851,6 +1855,28 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                     <Tag color={CHAIN_VERDICT_META.REFUTED.color} style={{ margin: 0 }}>链否决 {summary.REFUTED}</Tag>
                     <Tag color={CHAIN_VERDICT_META.INCONCLUSIVE.color} style={{ margin: 0 }}>链存疑 {summary.INCONCLUSIVE}</Tag>
                     {summary.undisposed > 0 && <Tag style={{ margin: 0 }}>未处置 {summary.undisposed}</Tag>}
+                    {/* TODO-095：黑板链视角入口（零门槛——不进查询控制台；独立页承载） */}
+                    <a
+                      style={{ marginLeft: 4, fontSize: 12, whiteSpace: 'nowrap' }}
+                      onClick={() => {
+                        const pid = searchParams.get('projectId');
+                        const query = pid ? `?defectId=${selectedVulnerability?.id}&projectId=${pid}` : `?defectId=${selectedVulnerability?.id}`;
+                        navigateToBlackboard(`/blackboard-chain${query}`, {
+                          state: {
+                            defect: selectedVulnerability
+                              ? {
+                                  label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} #${selectedVulnerability.id}`,
+                                  severity: selectedVulnerability.severity,
+                                  file: selectedVulnerability.filePath ?? selectedVulnerability.file,
+                                  line: selectedVulnerability.line,
+                                }
+                              : undefined,
+                          },
+                        });
+                      }}
+                    >
+                      <PartitionOutlined /> 黑板链图
+                    </a>
                   </span>
                 );
               })()}

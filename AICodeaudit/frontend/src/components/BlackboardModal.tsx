@@ -8,6 +8,7 @@ import { Button, Modal, Tooltip } from 'antd';
 import { FundViewOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import ExecutionBlackboard from './ExecutionBlackboard';
+import BlackboardSummaryBadge from './BlackboardSummaryBadge';
 import { PHASE_META, type ExecutionStep } from '../utils/executionSteps';
 
 export interface BlackboardModalProps {
@@ -102,15 +103,17 @@ const BlackboardModal: React.FC<BlackboardModalProps> = ({
 
       <Modal
         title={
-          <span>
-            📋 项目执行黑板
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span>📋 项目执行黑板</span>
             {stats && stats.totalDefects != null && stats.totalDefects > 0 && (
-              <span style={{ marginLeft: 12, fontSize: 13, color: '#8c8c8c' }}>
+              <span style={{ fontSize: 13, color: '#8c8c8c' }}>
                 {stats.completedDefects ?? 0}/{stats.totalDefects} 缺陷
                 {(stats.failedDefects ?? 0) > 0 && ` · 失败 ${stats.failedDefects}`}
                 {(stats.skippedDefects ?? 0) > 0 && ` · 跳过 ${stats.skippedDefects}`}
               </span>
             )}
+            {/* TODO-095：黑板世界模型摘要（悬停展开分布） */}
+            <BlackboardSummaryBadge compact />
           </span>
         }
         open={open}

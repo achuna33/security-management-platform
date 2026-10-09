@@ -169,6 +169,11 @@ public class AuditChainStoreService {
         return toModels(chainRepository.findByVulnerabilityIdOrderByIdAsc(vulnerabilityId));
     }
 
+    /** TODO-095 项目黑板总览：项目全部链（含未处置）。 */
+    public List<AuditChain> findByProjectId(Long projectId) {
+        return toModels(chainRepository.findByProjectIdOrderByIdAsc(projectId));
+    }
+
     public List<AuditChain> findByFindingEvidenceId(Long findingEvidenceId) {
         return toModels(chainRepository.findByFindingEvidenceIdOrderByIdAsc(findingEvidenceId));
     }
@@ -306,6 +311,7 @@ public class AuditChainStoreService {
         for (AuditChainEntity entity : entities) {
             AuditChain chain = new AuditChain();
             chain.setChainId(entity.getChainId());
+            chain.setVulnerabilityId(entity.getVulnerabilityId());
             chain.setSink(MethodRef.builder()
                     .file(entity.getSinkFile())
                     .method(entity.getSinkMethod())

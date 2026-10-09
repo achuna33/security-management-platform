@@ -56,6 +56,7 @@ import {
 } from '../utils/defectFilters';
 import { get } from '../utils/api';
 import BatchReportModal from '../components/BatchReportModal';
+import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { extractAiAuditConclusion, hasAiAuditContent } from '../utils/aiAuditContent';
 import { buildDefectAuditUserQuestion } from '../utils/defectPanelHistory';
 import {
@@ -1140,6 +1141,29 @@ const DefectAudit: React.FC = () => {
             </div>
           </div>
           <Space size={8}>
+            {/* TODO-095 黑板入口：已选漏洞→链视角；未选→项目黑板总览（全部漏洞一张图） */}
+            <BlackboardSummaryBadge
+              onClick={() => {
+                const pid = searchParams.get('projectId');
+                if (!selectedVulnerability?.id) {
+                  navigate(pid ? `/blackboard?projectId=${pid}` : '/blackboard');
+                  return;
+                }
+                const query = pid
+                  ? `?defectId=${selectedVulnerability.id}&projectId=${pid}`
+                  : `?defectId=${selectedVulnerability.id}`;
+                navigate(`/blackboard-chain${query}`, {
+                  state: {
+                    defect: {
+                      label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} #${selectedVulnerability.id}`,
+                      severity: selectedVulnerability.severity,
+                      file: selectedVulnerability.file,
+                      line: selectedVulnerability.line,
+                    },
+                  },
+                });
+              }}
+            />
             {/* 审计完成后当场回看总结 MD（TODO-081 系列入口前移） */}
             <BatchReportModal projectId={searchParams.get('projectId')} />
             {hasVulnOpsMenu && (

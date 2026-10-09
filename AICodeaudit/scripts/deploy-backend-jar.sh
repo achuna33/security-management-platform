@@ -14,16 +14,18 @@ set -euo pipefail
 
 CONTAINER="${1:-aicodeaudit-backend-1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-JAR="$ROOT/backend/target/code-audit-backend-0.0.1-SNAPSHOT.jar"
 JAVA8_HOME="${JAVA8_HOME:-/Library/Java/JavaVirtualMachines/jdk-1.8.jdk/Contents/Home}"
 
 echo "==> [1/5] 打包 backend（JDK8）"
-(cd "$ROOT" && JAVA_HOME="$JAVA8_HOME" mvn -q -pl backend -am -DskipTests package)
+(cd "$ROOT" && JAVA_HOME="$JAVA8_HOME" mvn -q -pl backend -am -DskipTests clean package)
 
-if [ ! -f "$JAR" ]; then
-  echo "!! 打包产物不存在：$JAR" >&2
+# 版本随 CalVer 迭代（2026.10-SNAPSHOT...），动态探测产物而非硬编码 jar 名
+JAR="$(ls -t "$ROOT"/backend/target/code-audit-backend-*.jar 2>/dev/null | head -1)"
+if [ -z "$JAR" ]; then
+  echo "!! 打包产物不存在：$ROOT/backend/target/code-audit-backend-*.jar" >&2
   exit 1
 fi
+echo "    产物：$(basename "$JAR")"
 
 echo "==> [2/5] 备份容器内旧 jar"
 STAMP="$(date +%Y%m%d%H%M%S)"
