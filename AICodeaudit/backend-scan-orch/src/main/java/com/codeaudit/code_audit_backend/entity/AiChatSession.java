@@ -36,6 +36,14 @@ public class AiChatSession {
     @Column(name = "conversation_id", length = 255)
     private String conversationId;
 
+    /** 会话标题：创建时取首条用户消息截断，可重命名；旧数据由列表查询懒回填 */
+    @Column(name = "title", length = 200)
+    private String title;
+
+    /** 创建人登录名（会话本身项目内共享，此列仅作展示与审计） */
+    @Column(name = "created_by", length = 64)
+    private String createdBy;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status;
 

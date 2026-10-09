@@ -19,9 +19,10 @@ import {
   ThunderboltOutlined,
   ArrowLeftOutlined,
 } from '@ant-design/icons';
-import { get, del, post, createAuthEventSource } from '../utils/api';
+import { get, del, patch, createAuthEventSource } from '../utils/api';
 import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
+import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
 import BatchExecutionPanel from '../components/BatchExecutionPanel';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
@@ -337,6 +338,23 @@ const AIAudit: React.FC = () => {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatSceneView, setChatSceneView] = useState<ChatScene>('audit_chat');
 
+  // ── 主聊天多会话：一个项目多个会话，可新建/切换/重命名/删除 ──
+  /** 当前会话 id；null = 「新建会话」草稿（首条消息发出时才真正创建） */
+  const [activeChatSessionId, setActiveChatSessionId] = useState<number | null>(null);
+  /** fetchChatHistory 闭包读 ref，避免 activeChatSessionId 变化触发历史重拉 */
+  const activeSessionIdRef = useRef<number | null>(null);
+  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
+  const [sessionPanelOpen, setSessionPanelOpen] = useState(true);
+  const [renameTarget, setRenameTarget] = useState<ChatSessionSummary | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const sessionListReqSeqRef = useRef(0);
+
+  const applyActiveSessionId = useCallback((id: number | null) => {
+    activeSessionIdRef.current = id;
+    setActiveChatSessionId(id);
+  }, []);
+
   const chatEsRef = useRef<EventSource | null>(null);
   const sendingRef = useRef(false);
   const chatBusyRef = useRef({ hitDefects: false });
@@ -405,7 +423,40 @@ const AIAudit: React.FC = () => {
     }).filter((m) => Boolean(m.content));
   }, []);
 
-  const fetchChatHistory = useCallback(async (opts?: { force?: boolean; scene?: ChatScene }) => {
+  /** 拉取项目会话列表（audit_chat 场景）；返回列表供调用方决定选中项 */
+  const fetchChatSessions = useCallback(async (): Promise<ChatSessionSummary[]> => {
+    if (!resolvedProjectId) {
+      setChatSessions([]);
+      return [];
+    }
+    const seq = ++sessionListReqSeqRef.current;
+    try {
+      const data = await get<{ sessions?: ChatSessionSummary[] }>(
+        `/api/ai-audit/projects/${encodeURIComponent(resolvedProjectId)}/chat-sessions`
+      );
+      if (sessionListReqSeqRef.current !== seq) return [];
+      const list = Array.isArray(data?.sessions) ? data.sessions : [];
+      setChatSessions(list);
+      return list;
+    } catch {
+      // 会话列表拉取失败不阻塞对话主流程
+      return [];
+    }
+  }, [resolvedProjectId]);
+
+  // 项目切换：重置会话面板并选中最新会话（无会话则进入「新建会话」草稿态）
+  useEffect(() => {
+    applyActiveSessionId(null);
+    setChatSessions([]);
+    if (!resolvedProjectId) return;
+    let cancelled = false;
+    fetchChatSessions().then((list) => {
+      if (!cancelled && list.length > 0) applyActiveSessionId(list[0].id);
+    });
+    return () => { cancelled = true; };
+  }, [resolvedProjectId, fetchChatSessions, applyActiveSessionId]);
+
+  const fetchChatHistory = useCallback(async (opts?: { force?: boolean; scene?: ChatScene; sessionId?: number | null }) => {
     const force = opts?.force ?? false;
     const scene = opts?.scene ?? chatSceneView;
     const reqSeq = ++chatHistoryReqSeqRef.current;
@@ -417,8 +468,14 @@ const AIAudit: React.FC = () => {
     if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
     if (resolvedProjectId) params.append('projectId', String(resolvedProjectId));
     params.append('scene', scene);
+    // 主聊天按当前会话精确拉取（草稿态不传，后端回落最新 active，首屏行为不变）
+    if (opts?.sessionId != null) {
+      params.append('sessionId', String(opts.sessionId));
+    } else if (scene === 'audit_chat' && activeSessionIdRef.current != null) {
+      params.append('sessionId', String(activeSessionIdRef.current));
+    }
     try {
-      const data = await get<{ conversationId?: string | null; messages?: Array<Record<string, unknown>> }>(
+      const data = await get<{ conversationId?: string | null; sessionId?: number | null; messages?: Array<Record<string, unknown>> }>(
         `/api/ai-audit/chat/history?${params.toString()}`
       );
       if (chatHistoryReqSeqRef.current !== reqSeq) return;
@@ -436,6 +493,12 @@ const AIAudit: React.FC = () => {
         setMessages([WELCOME_MSG]);
         setConversationId(data?.conversationId ?? null);
       }
+      // 主聊天场景同步当前会话 id（草稿态显式传 null 时保持草稿，其余以后端返回为准）
+      if (scene === 'audit_chat') {
+        applyActiveSessionId(
+          opts?.sessionId !== undefined ? opts.sessionId : (typeof data?.sessionId === 'number' ? data.sessionId : null)
+        );
+      }
       if (force) lastLocalMessageAtRef.current = 0;
     } catch {
       if (chatHistoryReqSeqRef.current !== reqSeq) return;
@@ -445,7 +508,7 @@ const AIAudit: React.FC = () => {
         lastLocalMessageAtRef.current = 0;
       }
     }
-  }, [userId, resolvedSystemId, resolvedProjectId, chatSceneView, mapHistoryToMessages]);
+  }, [userId, resolvedSystemId, resolvedProjectId, chatSceneView, mapHistoryToMessages, applyActiveSessionId]);
 
   useEffect(() => {
     fetchChatHistory();
@@ -472,6 +535,12 @@ const AIAudit: React.FC = () => {
     if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
     if (resolvedProjectId) params.append('projectId', String(resolvedProjectId));
     if (conversationId) params.append('conversationId', conversationId);
+    // 多会话：草稿态（无当前会话）要求后端新建会话，标题取自本条消息；否则精确路由到当前会话
+    if (activeSessionIdRef.current == null) {
+      params.append('newSession', 'true');
+    } else {
+      params.append('sessionId', String(activeSessionIdRef.current));
+    }
     params.append('requestId', requestId);
     const es = createAuthEventSource(`/api/ai-audit/chat?${params.toString()}`);
     chatEsRef.current = es;
@@ -524,6 +593,8 @@ const AIAudit: React.FC = () => {
       inputRef.current?.focus();
       window.setTimeout(() => {
         fetchChatHistory({ force: true, scene: 'audit_chat' });
+        // 新建会话在首条消息后落库，刷新列表使其出现
+        fetchChatSessions();
       }, 400);
     };
     es.addEventListener('message', (e) => {
@@ -543,9 +614,11 @@ const AIAudit: React.FC = () => {
           if (cleaned.length > 0) setStreamingContent((prev) => stripWorkflowNoise((prev ?? '') + cleaned));
         }
         if (d.conversation_id) setConversationId(d.conversation_id);
+        // 新建会话在服务端落库后经 SSE 回传真实会话 id，草稿态立即转为已选会话
+        if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id);
       } catch {}
     });
-    es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); } catch {} finalizeOnce(); });
+    es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id); } catch {} finalizeOnce(); });
     es.addEventListener('error', (e) => { let t: string | undefined; try { const d = JSON.parse((e as MessageEvent).data); t = d.error || d.message || '未知错误'; } catch {} finalizeOnce({ errorText: t ? `请求出错：${t}` : undefined }); });
     es.addEventListener('heartbeat', () => {});
     es.onerror = () => {
@@ -553,28 +626,7 @@ const AIAudit: React.FC = () => {
       if (es.readyState === EventSource.CONNECTING) return;
       finalizeOnce({ errorText: 'SSE 连接中断，请检查网络或稍后重试' });
     };
-  }, [inputValue, isSending, userId, conversationId, resolvedSystemId, resolvedProjectId, chatSceneView, fetchChatHistory]);
-
-  const handleClear = useCallback(() => {
-    Modal.confirm({
-      title: '清空会话信息？',
-      content: '清空后将删除当前会话历史，并在下次发送消息时创建新的 Agent 会话。',
-      okText: '确认清空',
-      cancelText: '取消',
-      onOk: () => {
-        chatEsRef.current?.close(); chatEsRef.current = null; sendingRef.current = false;
-        lastAssistantFingerprintRef.current = '';
-        const params = new URLSearchParams({ userId });
-        if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
-        if (resolvedProjectId) params.append('projectId', String(resolvedProjectId));
-        params.append('scene', chatSceneView);
-        del(`/api/ai-audit/chat/history?${params.toString()}`).catch(() => {});
-        setMessages([WELCOME_MSG]); setStreamingContent(null); setStreamingThinking(null);
-        setRagStreamingContent(null); setIsSending(false); setConversationId(null); setInputValue('');
-        inputRef.current?.focus();
-      },
-    });
-  }, [userId, resolvedSystemId, resolvedProjectId, chatSceneView]);
+  }, [inputValue, isSending, userId, conversationId, resolvedSystemId, resolvedProjectId, chatSceneView, fetchChatHistory, fetchChatSessions, applyActiveSessionId]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
@@ -777,6 +829,106 @@ const AIAudit: React.FC = () => {
   useEffect(() => {
     chatBusyRef.current.hitDefects = hitDefectsRunning;
   }, [hitDefectsRunning]);
+
+  // ── 会话面板操作 ─────────────────────────────────────────────────────────
+  /** 新建会话：仅清空本地视图为草稿态，首条消息发出时才在服务端创建 */
+  const handleNewSession = useCallback(() => {
+    if (isSending || hitDefectsRunning) {
+      antdMessage.info('当前会话仍在处理，请稍后再切换');
+      return;
+    }
+    chatEsRef.current?.close();
+    chatEsRef.current = null;
+    sendingRef.current = false;
+    lastAssistantFingerprintRef.current = '';
+    lastLocalMessageAtRef.current = 0;
+    chatHistoryReqSeqRef.current += 1;
+    applyActiveSessionId(null);
+    setConversationId(null);
+    setMessages([WELCOME_MSG]);
+    setStreamingContent(null);
+    setStreamingThinking(null);
+    setChatSceneView('audit_chat');
+    setInputValue('');
+    inputRef.current?.focus();
+  }, [isSending, hitDefectsRunning, applyActiveSessionId]);
+
+  const handleSelectSession = useCallback((id: number) => {
+    if (id === activeSessionIdRef.current) {
+      setChatSceneView('audit_chat');
+      return;
+    }
+    if (isSending || hitDefectsRunning) {
+      antdMessage.info('当前会话仍在处理，请稍后再切换');
+      return;
+    }
+    chatEsRef.current?.close();
+    chatEsRef.current = null;
+    sendingRef.current = false;
+    lastAssistantFingerprintRef.current = '';
+    lastLocalMessageAtRef.current = 0;
+    chatHistoryReqSeqRef.current += 1;
+    applyActiveSessionId(id);
+    setConversationId(null);
+    setStreamingContent(null);
+    setStreamingThinking(null);
+    setChatSceneView('audit_chat');
+    fetchChatHistory({ force: true, scene: 'audit_chat', sessionId: id });
+  }, [isSending, hitDefectsRunning, fetchChatHistory, applyActiveSessionId]);
+
+  const handleDeleteSession = useCallback((session: ChatSessionSummary) => {
+    Modal.confirm({
+      title: `删除会话「${session.title || '未命名会话'}」？`,
+      content: '删除后该会话的全部消息记录不可恢复。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        await del(`/api/ai-audit/chat-sessions/${session.id}`).catch(() => {});
+        const list = await fetchChatSessions();
+        if (activeSessionIdRef.current === session.id) {
+          const next = list.length > 0 ? list[0].id : null;
+          applyActiveSessionId(next);
+          if (next != null) {
+            fetchChatHistory({ force: true, scene: 'audit_chat', sessionId: next });
+          } else {
+            chatHistoryReqSeqRef.current += 1;
+            setMessages([WELCOME_MSG]);
+            setConversationId(null);
+          }
+        }
+      },
+    });
+  }, [fetchChatSessions, fetchChatHistory, applyActiveSessionId]);
+
+  const handleRenameSession = useCallback(async () => {
+    if (!renameTarget || !renameValue.trim()) return;
+    setRenaming(true);
+    try {
+      const updated = await patch<{ id: number; title: string }>(
+        `/api/ai-audit/chat-sessions/${renameTarget.id}`,
+        { title: renameValue.trim() }
+      );
+      setChatSessions((prev) => prev.map((s) => (s.id === renameTarget.id ? { ...s, title: updated?.title ?? renameValue.trim() } : s)));
+      antdMessage.success('会话已重命名');
+      setRenameTarget(null);
+    } catch {
+      antdMessage.error('重命名失败，请稍后重试');
+    } finally {
+      setRenaming(false);
+    }
+  }, [renameTarget, renameValue]);
+
+  /** 顶栏「删除会话」：作用于当前选中会话（草稿态无可删项） */
+  const handleDeleteCurrentSession = useCallback(() => {
+    const current = chatSessions.find((s) => s.id === activeChatSessionId);
+    if (!current) {
+      antdMessage.info('当前没有可删除的会话');
+      return;
+    }
+    handleDeleteSession(current);
+  }, [chatSessions, activeChatSessionId, handleDeleteSession]);
+
 
   const handleAnalyzeVulnerabilities = useCallback(() => {
     if (!resolvedProjectId) {
@@ -1046,7 +1198,20 @@ const AIAudit: React.FC = () => {
     <div className="audit-root">
       <style>{globalCss}</style>
 
-      <div className="audit-workbench">
+      <div className={`audit-workbench${sessionPanelOpen && resolvedProjectId ? ' with-session-panel' : ''}`}>
+        {sessionPanelOpen && resolvedProjectId && (
+          <ChatSessionPanel
+            tokens={T}
+            projectName={resolvedProjectName}
+            sessions={chatSessions}
+            activeSessionId={activeChatSessionId}
+            busy={isSending || hitDefectsRunning}
+            onSelect={handleSelectSession}
+            onNew={handleNewSession}
+            onRename={(s) => { setRenameTarget(s); setRenameValue(s.title || ''); }}
+            onDelete={handleDeleteSession}
+          />
+        )}
         <main className="audit-main">
           <header className="audit-topbar">
             <div className="audit-topbar-title">
@@ -1086,6 +1251,15 @@ const AIAudit: React.FC = () => {
               </div>
             </div>
             <Space size={8} wrap>
+              {resolvedProjectId && (
+                <Button
+                  icon={<MessageOutlined />}
+                  title="展开/收起左侧会话列表（一个项目可建多个会话）"
+                  onClick={() => setSessionPanelOpen((v) => !v)}
+                >
+                  会话
+                </Button>
+              )}
               {defectAuditPath && canViewDefectAudit && (
                 <Button
                   icon={<FileSearchOutlined />}
@@ -1112,8 +1286,13 @@ const AIAudit: React.FC = () => {
               >
                 批量审计
               </Button>
-              <Button icon={<ClearOutlined />} onClick={handleClear} disabled={isSending}>
-                清空
+              <Button
+                icon={<ClearOutlined />}
+                title="删除当前会话及其消息记录"
+                onClick={handleDeleteCurrentSession}
+                disabled={isSending || hitDefectsRunning || activeChatSessionId == null}
+              >
+                删除会话
               </Button>
             </Space>
           </header>
@@ -1139,6 +1318,27 @@ const AIAudit: React.FC = () => {
           >
             <AiAuditLogsPanel fixedProjectId={resolvedProjectId ? Number(resolvedProjectId) : null} />
           </Drawer>
+
+          {/* 会话重命名 */}
+          <Modal
+            open={renameTarget != null}
+            title="重命名会话"
+            okText="保存"
+            cancelText="取消"
+            confirmLoading={renaming}
+            onOk={handleRenameSession}
+            onCancel={() => setRenameTarget(null)}
+            destroyOnClose
+          >
+            <Input
+              value={renameValue}
+              maxLength={100}
+              showCount
+              placeholder="输入会话标题"
+              onChange={(e) => setRenameValue(e.target.value)}
+              onPressEnter={handleRenameSession}
+            />
+          </Modal>
 
           <div className="audit-content">
             {aiAuditDisabled && resolvedProjectId && (

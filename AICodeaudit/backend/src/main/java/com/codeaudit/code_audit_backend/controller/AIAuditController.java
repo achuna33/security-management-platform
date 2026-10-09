@@ -6,6 +6,7 @@ import com.codeaudit.common.error.ErrorResponses;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
+import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditModelSnapshot;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOptions;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOrchestrator;
@@ -65,6 +66,7 @@ public class AIAuditController {
     private final EnvVariableRepository envVariableRepository;
     private final AiChatSessionRepository aiChatSessionRepository;
     private final AiChatMessageRepository aiChatMessageRepository;
+    private final AiChatSessionService aiChatSessionService;
     private final ProjectRepository projectRepository;
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
@@ -697,7 +699,8 @@ public class AIAuditController {
                 : (userId != null && !userId.isEmpty() ? userId : "audit-user");
         // 与主聊天共用同一会话，避免 stream-chat 与 chat 分裂成两个 conversation
         final String sharedChatScene = AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT;
-        AiChatSession streamSession = resolveOrCreateChatSession(resolvedUserId, systemId, projectId, sharedChatScene);
+        AiChatSession streamSession = aiChatSessionService.resolveChatSession(
+                null, false, resolvedUserId, systemId, projectId, sharedChatScene, null, null);
         String existingConvId = streamSession.getConversationId();
         if (existingConvId == null || existingConvId.isEmpty()) {
             AiAuditRuntimeCacheService.ConvEntry existingEntry = runtimeCache.getConversationIds().get(AiAuditRuntimeCacheService.projectConvKey(scopeId(projectId), sharedChatScene));
@@ -920,15 +923,19 @@ public class AIAuditController {
                            @RequestParam(required = false) String requestId,
                            @RequestParam(required = false) String conversationId,
                            @RequestParam(required = false) Long systemId,
-                           @RequestParam(required = false) Long projectId) {
+                           @RequestParam(required = false) Long projectId,
+                           @RequestParam(required = false) Long sessionId,
+                           @RequestParam(required = false, defaultValue = "false") boolean newSession) {
         SseEmitter emitter = new SseEmitter(Long.MAX_VALUE);
 
-        // 以 projectId 为会话键，一个项目一个 session
         final String chatUserId = projectId != null && projectId > 0
                 ? "project-" + projectId
                 : (userId != null && !userId.isEmpty() ? userId : "chat-user");
 
-        AiChatSession chatSession = resolveOrCreateChatSession(chatUserId, systemId, projectId, AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT);
+        // 多会话：newSession 强制新建（「新建会话」首条消息）；sessionId 精确路由；缺省回退最新 active
+        AiChatSession chatSession = aiChatSessionService.resolveChatSession(
+                sessionId, newSession, chatUserId, systemId, projectId,
+                AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT, message, LogUtils.resolveUsername());
         aiAuditLogService.record(AiAuditLogRecord.of(
                         AiAuditLogEventType.CHAT_REQUEST, AiAuditLogEventType.STATUS_RUNNING)
                 .operator(LogUtils.resolveUsername())
@@ -970,6 +977,7 @@ public class AIAuditController {
             waitingData.put("thinking", "正在等待 AI 响应...");
             waitingData.put("answer", "");
             waitingData.put("conversation_id", finalConversationId);
+            waitingData.put("session_id", chatSession.getId());
             emitter.send(SseEmitter.event().name("message").data(waitingData));
 
             final StringBuilder fullAnswerBuilder = new StringBuilder();
@@ -1034,6 +1042,7 @@ public class AIAuditController {
                     if (finalConversationId != null) {
                         completeData.put("conversation_id", finalConversationId);
                     }
+                    completeData.put("session_id", chatSession.getId());
                     emitter.send(SseEmitter.event().name("complete").data(completeData));
                     emitter.complete();
                 } catch (Exception e) {
@@ -1042,6 +1051,7 @@ public class AIAuditController {
                         sendModelErrorAsMessage(emitter, e.getMessage());
                         Map<String, Object> completeData = new HashMap<>();
                         completeData.put("status", "complete");
+                        completeData.put("session_id", chatSession.getId());
                         emitter.send(SseEmitter.event().name("complete").data(completeData));
                         emitter.complete();
                     } catch (Exception ex) {
@@ -1065,6 +1075,7 @@ public class AIAuditController {
                 if (finalConversationId != null) {
                     completeData.put("conversation_id", finalConversationId);
                 }
+                completeData.put("session_id", chatSession.getId());
                 emitter.send(SseEmitter.event().name("complete").data(completeData));
                 emitter.complete();
             } catch (Exception ex) {
@@ -1159,15 +1170,21 @@ public class AIAuditController {
                                                               @RequestParam(required = false) Long projectId,
                                                               @RequestParam(required = false) String scene,
                                                               @RequestParam(required = false) Long pathId,
-                                                              @RequestParam(required = false) String pathKeyHash) {
+                                                              @RequestParam(required = false) String pathKeyHash,
+                                                              @RequestParam(required = false) Long sessionId) {
         String chatUserId = projectId != null && projectId > 0
                 ? "project-" + projectId
                 : (userId != null && !userId.isEmpty() ? userId : "chat-user");
         Map<String, Object> result = new HashMap<>();
         String resolvedScene = resolvePathHistoryScene(normalizeScene(scene), pathId, pathKeyHash);
-        List<AiChatSession> sessions = resolveHistorySessions(chatUserId, systemId, projectId, resolvedScene);
+        // 单会话场景支持 sessionId 精确路由（多会话）；聚合场景（all/缺陷级）仍按 scene 展开
+        AiChatSession routed = routeSessionById(sessionId, projectId, resolvedScene);
+        List<AiChatSession> sessions = routed != null
+                ? Collections.singletonList(routed)
+                : resolveHistorySessions(chatUserId, systemId, projectId, resolvedScene);
         if (sessions.isEmpty()) {
             result.put("conversationId", null);
+            result.put("sessionId", sessionId);
             result.put("messages", Collections.emptyList());
             result.put("scene", resolvedScene);
             return ResponseEntity.ok(result);
@@ -1175,10 +1192,12 @@ public class AIAuditController {
 
         List<AiChatMessage> records = new ArrayList<>();
         String conversationId = null;
+        Long sessionIdValue = null;
         String sceneValue = resolvedScene;
-        if ("all".equals(resolvedScene)
+        if (routed == null
+                && ("all".equals(resolvedScene)
                 || AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)
-                || isDefectLevelScene(resolvedScene)) {
+                || isDefectLevelScene(resolvedScene))) {
             for (AiChatSession s : sessions) {
                 records.addAll(aiChatMessageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(s.getId()));
             }
@@ -1189,11 +1208,13 @@ public class AIAuditController {
             });
             if (!sessions.isEmpty()) {
                 conversationId = sessions.get(0).getConversationId();
+                sessionIdValue = sessions.get(0).getId();
             }
         } else {
             AiChatSession session = sessions.get(0);
             records = aiChatMessageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(session.getId());
             conversationId = session.getConversationId();
+            sessionIdValue = session.getId();
             sceneValue = session.getScene();
         }
 
@@ -1213,9 +1234,30 @@ public class AIAuditController {
             messages.add(row);
         }
         result.put("conversationId", conversationId);
+        result.put("sessionId", sessionIdValue);
         result.put("scene", sceneValue);
         result.put("messages", messages);
         return ResponseEntity.ok(result);
+    }
+
+    /** 多会话路由：sessionId 命中且属于该项目的 active 会话才生效；聚合场景忽略 */
+    private AiChatSession routeSessionById(Long sessionId, Long projectId, String resolvedScene) {
+        if (sessionId == null || sessionId <= 0) {
+            return null;
+        }
+        if ("all".equals(resolvedScene)
+                || AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(resolvedScene)
+                || isDefectLevelScene(resolvedScene)) {
+            return null;
+        }
+        AiChatSession found = aiChatSessionRepository.findById(sessionId).orElse(null);
+        if (found == null || !"active".equals(found.getStatus())) {
+            return null;
+        }
+        if (projectId != null && projectId > 0 && scopeId(projectId) != scopeId(found.getProjectId())) {
+            return null;
+        }
+        return found;
     }
 
     @DeleteMapping("/chat/history")
@@ -1224,15 +1266,41 @@ public class AIAuditController {
                                                                 @RequestParam(required = false) Long projectId,
                                                                 @RequestParam(required = false) String scene,
                                                                 @RequestParam(required = false) Long pathId,
-                                                                @RequestParam(required = false) String pathKeyHash) {
+                                                                @RequestParam(required = false) String pathKeyHash,
+                                                                @RequestParam(required = false) Long sessionId) {
         String chatUserId = projectId != null && projectId > 0
                 ? "project-" + projectId
                 : ((userId != null && !userId.isEmpty()) ? userId : "chat-user");
         String resolvedScene = resolvePathHistoryScene(normalizeScene(scene), pathId, pathKeyHash);
         long pid = scopeId(projectId);
+
+        // 多会话：带 sessionId 时只删该会话（含消息），不再按场景整批清
+        if (sessionId != null && sessionId > 0) {
+            AiChatSession target = aiChatSessionRepository.findById(sessionId).orElse(null);
+            boolean deleted = aiChatSessionService.deleteChatSession(sessionId);
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.CHAT_HISTORY_CLEAR, AiAuditLogEventType.STATUS_SUCCESS)
+                    .operator(LogUtils.resolveUsername())
+                    .projectId(projectId)
+                    .systemId(systemId)
+                    .sessionId(String.valueOf(sessionId))
+                    .scene(target != null ? target.getScene() : resolvedScene)
+                    .detail("clearedSessions", deleted ? 1 : 0)
+                    .detail("bySessionId", true));
+            Map<String, Object> result = new HashMap<>();
+            result.put("status", "ok");
+            result.put("scene", target != null ? target.getScene() : resolvedScene);
+            result.put("sessionId", sessionId);
+            return ResponseEntity.ok(result);
+        }
+
         List<AiChatSession> sessions = resolveHistorySessions(chatUserId, systemId, projectId, resolvedScene);
         int cleared = sessions.size();
-        sessions.forEach(s -> aiChatSessionRepository.deleteById(s.getId()));
+        // 消息行以 session_id 逻辑关联（无 FK 级联），先删消息再删会话，避免孤儿消息累积
+        sessions.forEach(s -> {
+            aiChatMessageRepository.deleteBySessionId(s.getId());
+            aiChatSessionRepository.deleteById(s.getId());
+        });
         if (pid > 0) {
             if ("all".equals(resolvedScene)) {
                 runtimeCache.getConversationIds().remove(AiAuditRuntimeCacheService.projectConvKey(pid, AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT));
@@ -1260,6 +1328,107 @@ public class AIAuditController {
         result.put("status", "ok");
         result.put("scene", resolvedScene);
         return ResponseEntity.ok(result);
+    }
+
+    // ── 主聊天多会话管理：一项目多会话（对齐 ZCode 心智模型）──
+
+    private static final int CHAT_SESSION_LIST_LIMIT = 50;
+
+    /** 会话面板列表：active 会话按 lastMessageAt 倒序；标题缺失时由首条用户消息懒回填 */
+    @GetMapping("/projects/{projectId}/chat-sessions")
+    public ResponseEntity<Map<String, Object>> listChatSessions(
+            @PathVariable("projectId") Long projectId,
+            @RequestParam(value = "scene", defaultValue = AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT) String scene) {
+        Map<String, Object> result = new HashMap<>();
+        String normalized = normalizeChatManageScene(scene);
+        if (projectId == null || projectId <= 0) {
+            result.put("sessions", Collections.emptyList());
+            result.put("total", 0);
+            result.put("scene", normalized);
+            return ResponseEntity.ok(result);
+        }
+        List<AiChatSession> sessions = aiChatSessionService.listChatSessions(projectId, normalized);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (AiChatSession s : sessions) {
+            if (rows.size() >= CHAT_SESSION_LIST_LIMIT) {
+                break;
+            }
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", s.getId());
+            row.put("title", aiChatSessionService.resolveTitle(s));
+            row.put("scene", s.getScene());
+            row.put("createdAt", s.getCreateTime());
+            row.put("lastMessageAt", s.getLastMessageAt());
+            row.put("messageCount", aiChatMessageRepository.countBySessionId(s.getId()));
+            row.put("createdBy", s.getCreatedBy());
+            rows.add(row);
+        }
+        result.put("sessions", rows);
+        result.put("total", rows.size());
+        result.put("scene", normalized);
+        return ResponseEntity.ok(result);
+    }
+
+    /** 会话重命名（仅主聊天/流式聊天会话；标题 ≤100 字符） */
+    @PatchMapping("/chat-sessions/{sessionId}")
+    public ResponseEntity<Map<String, Object>> renameChatSession(@PathVariable("sessionId") Long sessionId,
+                                                                 @RequestBody Map<String, String> body) {
+        String title = body == null || body.get("title") == null ? "" : body.get("title").trim();
+        if (title.isEmpty() || title.length() > 100) {
+            return ResponseEntity.badRequest().body(errorBody("标题不能为空且不超过 100 字符"));
+        }
+        AiChatSession session = aiChatSessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_FOUND).body(errorBody("会话不存在"));
+        }
+        if (!isChatManageScene(session.getScene())) {
+            return ResponseEntity.badRequest().body(errorBody("该会话类型不支持重命名"));
+        }
+        AiChatSession renamed = aiChatSessionService.renameChatSession(sessionId, title);
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.CHAT_SESSION_RENAME, AiAuditLogEventType.STATUS_SUCCESS)
+                .operator(LogUtils.resolveUsername())
+                .projectId(renamed.getProjectId())
+                .systemId(renamed.getSystemId())
+                .sessionId(String.valueOf(sessionId))
+                .scene(renamed.getScene())
+                .detail("titleChars", title.length()));
+        Map<String, Object> result = new HashMap<>();
+        result.put("id", renamed.getId());
+        result.put("title", renamed.getTitle());
+        return ResponseEntity.ok(result);
+    }
+
+    /** 删除单个会话及其全部消息 */
+    @DeleteMapping("/chat-sessions/{sessionId}")
+    public ResponseEntity<Map<String, Object>> deleteChatSession(@PathVariable("sessionId") Long sessionId) {
+        AiChatSession session = aiChatSessionRepository.findById(sessionId).orElse(null);
+        boolean deleted = aiChatSessionService.deleteChatSession(sessionId);
+        if (!deleted) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_FOUND).body(errorBody("会话不存在"));
+        }
+        aiAuditLogService.record(AiAuditLogRecord.of(
+                        AiAuditLogEventType.CHAT_SESSION_DELETE, AiAuditLogEventType.STATUS_SUCCESS)
+                .operator(LogUtils.resolveUsername())
+                .projectId(session.getProjectId())
+                .systemId(session.getSystemId())
+                .sessionId(String.valueOf(sessionId))
+                .scene(session.getScene())
+                .detail("messageCleanup", true));
+        Map<String, Object> result = new HashMap<>();
+        result.put("status", "ok");
+        result.put("sessionId", sessionId);
+        return ResponseEntity.ok(result);
+    }
+
+    /** 会话管理场景白名单：仅主聊天与流式聊天支持多会话 UI；缺陷审计等系统管理会话不开放 */
+    private static boolean isChatManageScene(String scene) {
+        return AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT.equals(scene)
+                || AiAuditRuntimeCacheService.SCENE_STREAM_CHAT.equals(scene);
+    }
+
+    private static String normalizeChatManageScene(String scene) {
+        return isChatManageScene(scene) ? scene : AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT;
     }
 
     @GetMapping("/defects/{defectId}/paths")
@@ -1408,51 +1577,6 @@ public class AIAuditController {
         template = template.replace("{Stack}", Stack != null ? Stack : "");
         template = template.replace("{Code}", code != null ? code : "");
         return template;
-    }
-
-    private AiChatSession resolveOrCreateChatSession(String userId, Long systemId, Long projectId, String scene) {
-        long sid = scopeId(systemId);
-        long pid = scopeId(projectId);
-        // 一个项目一个 session：以 "project-{pid}" 为稳定 userId key，不依赖前端传参
-        String scopedUserId = pid > 0 ? "project-" + pid : (userId != null ? userId : "anonymous");
-
-        List<AiChatSession> existing = pid > 0
-                ? aiChatSessionRepository.findActiveByProjectAndScene(pid, scene)
-                : aiChatSessionRepository.findActiveByScope(scopedUserId, sid, pid, scene);
-
-        if (!existing.isEmpty()) {
-            // 多条 active session 时：保留 conversationId 最新的，其余 archived
-            AiChatSession primary = existing.stream()
-                    .filter(s -> s.getConversationId() != null && !s.getConversationId().isEmpty())
-                    .findFirst()
-                    .orElse(existing.get(0));
-            if (existing.size() > 1) {
-                existing.stream()
-                        .filter(s -> !s.getId().equals(primary.getId()))
-                        .forEach(s -> { s.setStatus("archived"); aiChatSessionRepository.save(s); });
-            }
-            // 迁移存量数据：统一 userId 格式
-            if (!scopedUserId.equals(primary.getUserId())) {
-                primary.setUserId(scopedUserId);
-                aiChatSessionRepository.save(primary);
-            }
-            // 预热内存 map：DB conversationId → 内存，避免重启后第一次请求丢失
-            String memKey = AiAuditRuntimeCacheService.projectConvKey(pid, scene);
-            if (primary.getConversationId() != null && !primary.getConversationId().isEmpty()
-                    && !runtimeCache.getConversationIds().containsKey(memKey)) {
-                runtimeCache.getConversationIds().put(memKey, new AiAuditRuntimeCacheService.ConvEntry(primary.getConversationId()));
-            }
-            return primary;
-        }
-        AiChatSession session = new AiChatSession();
-        session.setUserId(scopedUserId);
-        session.setSystemId(sid);
-        session.setProjectId(pid);
-        session.setScene(scene);
-        session.setProvider("native");
-        session.setStatus("active");
-        session.setLastMessageAt(new Date());
-        return aiChatSessionRepository.save(session);
     }
 
     private Long resolveSystemIdByProject(Long projectId) {

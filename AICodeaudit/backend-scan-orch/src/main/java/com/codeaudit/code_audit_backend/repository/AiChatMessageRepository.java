@@ -11,10 +11,16 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface AiChatMessageRepository extends JpaRepository<AiChatMessage, Long> {
     List<AiChatMessage> findBySessionIdOrderByMessageTimeAscIdAsc(Long sessionId);
+
+    long countBySessionId(Long sessionId);
+
+    /** 会话标题回填：取最早一条用户消息 */
+    Optional<AiChatMessage> findFirstBySessionIdAndRoleOrderByMessageTimeAscIdAsc(Long sessionId, String role);
 
     Page<AiChatMessage> findBySessionId(Long sessionId, Pageable pageable);
 

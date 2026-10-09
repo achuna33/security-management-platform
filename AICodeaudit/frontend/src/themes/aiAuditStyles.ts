@@ -71,12 +71,99 @@ body { background: ${T.bg}; }
 }
 .audit-workbench {
   display: grid;
-  /* 左侧配置面板已收敛到项目配置页，本页仅保留主区（单列全宽） */
+  /* 左侧配置面板已收敛到项目配置页；选定项目后由会话面板占左列（多会话） */
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
 }
+.audit-workbench.with-session-panel {
+  grid-template-columns: 264px minmax(0, 1fr);
+}
+.audit-session-panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid ${T.border};
+  background: ${T.bgPanel};
+  overflow: hidden;
+}
+.audit-session-panel-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid ${T.border};
+}
+.audit-session-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: ${T.fontMono};
+  letter-spacing: 0.06em;
+  color: ${T.text};
+}
+.audit-session-panel-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid ${T.border};
+  font-size: 10px;
+  color: ${T.textMuted};
+}
+.audit-session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audit-session-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid ${T.border};
+  border-radius: 8px;
+  background: ${T.bgSurface};
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.audit-session-item:hover { border-color: ${T.textMuted}; }
+.audit-session-item.is-active { border-left-width: 3px; }
+.audit-session-item-main { min-width: 0; flex: 1; }
+.audit-session-item-title {
+  font-size: 12px;
+  line-height: 1.5;
+  color: ${T.text};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-session-item-meta {
+  margin-top: 2px;
+  font-size: 10px;
+  font-family: ${T.fontMono};
+  color: ${T.textMuted};
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.audit-session-item-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.45;
+  transition: opacity 0.15s ease;
+}
+.audit-session-item:hover .audit-session-item-actions { opacity: 1; }
+.audit-session-item-actions .ant-btn { padding: 2px 4px; }
 .audit-main {
   min-width: 0;
   min-height: 0;
@@ -452,6 +539,12 @@ body { background: ${T.bg}; }
     height: auto;
     min-height: 100%;
     overflow: visible;
+  }
+  .audit-workbench.with-session-panel {
+    grid-template-columns: 1fr;
+  }
+  .audit-session-panel {
+    display: none;
   }
   .audit-main {
     order: 1;

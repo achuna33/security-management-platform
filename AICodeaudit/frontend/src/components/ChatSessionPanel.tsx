@@ -1,0 +1,145 @@
+import React from 'react';
+import { Button, Empty, Tooltip } from 'antd';
+import { PlusOutlined, EditOutlined, DeleteOutlined, MessageOutlined } from '@ant-design/icons';
+import type { AiAuditTokens } from '../themes/aiAuditStyles';
+
+/** 后端 GET /api/ai-audit/projects/{projectId}/chat-sessions 返回的会话摘要 */
+export type ChatSessionSummary = {
+  id: number;
+  title?: string | null;
+  scene?: string | null;
+  createdAt?: string | null;
+  lastMessageAt?: string | null;
+  messageCount?: number | null;
+  createdBy?: string | null;
+};
+
+const formatSessionTime = (raw?: string | null): string => {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+type Props = {
+  tokens: AiAuditTokens;
+  /** 项目名仅用于空态文案 */
+  projectName?: string;
+  sessions: ChatSessionSummary[];
+  /** null = 「新建会话」草稿（尚未发送首条消息） */
+  activeSessionId: number | null;
+  /** 发送/批量审计进行中：禁切换与新建，避免打断 SSE */
+  busy: boolean;
+  onSelect: (id: number) => void;
+  onNew: () => void;
+  onRename: (session: ChatSessionSummary) => void;
+  onDelete: (session: ChatSessionSummary) => void;
+};
+
+/** AI 审计工作台左侧会话列表：一项目多会话（对齐 ZCode 心智模型） */
+const ChatSessionPanel: React.FC<Props> = ({
+  tokens: T,
+  projectName,
+  sessions,
+  activeSessionId,
+  busy,
+  onSelect,
+  onNew,
+  onRename,
+  onDelete,
+}) => {
+  const renderSessionItem = (s: ChatSessionSummary) => {
+    const active = s.id === activeSessionId;
+    const metaBits = [
+      formatSessionTime(s.lastMessageAt || s.createdAt),
+      typeof s.messageCount === 'number' ? `${s.messageCount} 条` : null,
+      s.createdBy || null,
+    ].filter(Boolean) as string[];
+    return (
+      <div
+        key={s.id}
+        className={`audit-session-item${active ? ' is-active' : ''}`}
+        style={{
+          borderColor: active ? T.accent : T.border,
+          background: active ? T.blueDim : T.bgSurface,
+          opacity: busy && !active ? 0.6 : 1,
+          cursor: busy ? 'not-allowed' : 'pointer',
+        }}
+        onClick={() => { if (!busy) onSelect(s.id); }}
+        title={s.title || '未命名会话'}
+      >
+        <div className="audit-session-item-main">
+          <div className="audit-session-item-title">{s.title || '未命名会话'}</div>
+          {metaBits.length > 0 && (
+            <div className="audit-session-item-meta">{metaBits.join(' · ')}</div>
+          )}
+        </div>
+        {!busy && (
+          <div className="audit-session-item-actions" onClick={(e) => e.stopPropagation()}>
+            <Tooltip title="重命名">
+              <Button
+                type="text"
+                size="small"
+                icon={<EditOutlined />}
+                onClick={() => onRename(s)}
+              />
+            </Tooltip>
+            <Tooltip title="删除会话">
+              <Button
+                type="text"
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                onClick={() => onDelete(s)}
+              />
+            </Tooltip>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <aside className="audit-session-panel">
+      <div className="audit-session-panel-head">
+        <span className="audit-session-panel-title">
+          <MessageOutlined style={{ marginRight: 6, color: T.accent }} />
+          会话
+          <span className="audit-session-panel-count">{sessions.length}</span>
+        </span>
+        <Button
+          size="small"
+          type="primary"
+          ghost
+          icon={<PlusOutlined />}
+          disabled={busy}
+          onClick={onNew}
+          title="新建会话（发送首条消息时创建）"
+        >
+          新建
+        </Button>
+      </div>
+      <div className="audit-session-list audit-scroll">
+        {activeSessionId == null && (
+          <div className="audit-session-item is-active is-draft" style={{ borderColor: T.accent, background: T.blueDim }}>
+            <div className="audit-session-item-main">
+              <div className="audit-session-item-title">+ 新会话</div>
+              <div className="audit-session-item-meta">发送首条消息后创建</div>
+            </div>
+          </div>
+        )}
+        {sessions.length === 0 && activeSessionId != null && (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={projectName ? '该项目还没有会话' : '未选择项目'}
+            style={{ marginTop: 32 }}
+          />
+        )}
+        {sessions.map(renderSessionItem)}
+      </div>
+    </aside>
+  );
+};
+
+export default ChatSessionPanel;

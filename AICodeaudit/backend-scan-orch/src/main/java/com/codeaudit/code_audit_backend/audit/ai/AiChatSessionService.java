@@ -109,6 +109,167 @@ public class AiChatSessionService {
         return aiChatSessionRepository.save(session);
     }
 
+    // ── 主聊天多会话（audit_chat/stream_chat）：一项目多会话，sessionId 精确路由 ──
+
+    public static final int TITLE_MAX_CHARS = 60;
+
+    /** 标题种子：压缩空白后截断；空消息返回 null（由调用方决定是否留空标题） */
+    public static String deriveTitleFromMessage(String message) {
+        if (message == null) {
+            return null;
+        }
+        String squeezed = message.replaceAll("\\s+", " ").trim();
+        if (squeezed.isEmpty()) {
+            return null;
+        }
+        return squeezed.length() > TITLE_MAX_CHARS ? squeezed.substring(0, TITLE_MAX_CHARS) : squeezed;
+    }
+
+    /** 项目 × 场景下的 active 会话列表（lastMessageAt DESC），供会话面板展示 */
+    public List<AiChatSession> listChatSessions(long projectId, String scene) {
+        if (projectId <= 0 || scene == null || scene.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        return aiChatSessionRepository.findActiveByProjectAndScene(projectId, scene);
+    }
+
+    /**
+     * 会话标题：显式标题优先；否则取首条用户消息推导并回填 DB（旧单会话数据的懒迁移），
+     * 后续列表与排序不再依赖逐会话推导。
+     */
+    public String resolveTitle(AiChatSession session) {
+        if (session == null || session.getId() == null) {
+            return null;
+        }
+        if (session.getTitle() != null && !session.getTitle().trim().isEmpty()) {
+            return session.getTitle().trim();
+        }
+        String derived = aiChatMessageRepository
+                .findFirstBySessionIdAndRoleOrderByMessageTimeAscIdAsc(session.getId(), "user")
+                .map(m -> deriveTitleFromMessage(m.getContent()))
+                .orElse(null);
+        if (derived != null) {
+            session.setTitle(derived);
+            aiChatSessionRepository.save(session);
+        }
+        return derived;
+    }
+
+    public AiChatSession createChatSession(Long systemId, Long projectId, String scene,
+                                           String titleSeed, String createdBy) {
+        long pid = scopeId(projectId);
+        AiChatSession session = new AiChatSession();
+        session.setUserId(pid > 0 ? "project-" + pid : "anonymous");
+        session.setSystemId(scopeId(systemId));
+        session.setProjectId(pid);
+        session.setScene(scene);
+        session.setProvider("native");
+        session.setStatus("active");
+        session.setLastMessageAt(new Date());
+        session.setTitle(deriveTitleFromMessage(titleSeed));
+        if (createdBy != null && !createdBy.trim().isEmpty()) {
+            session.setCreatedBy(createdBy.trim());
+        }
+        return aiChatSessionRepository.save(session);
+    }
+
+    /** 重命名会话；返回更新后的实体，不存在返回 null */
+    public AiChatSession renameChatSession(Long sessionId, String title) {
+        AiChatSession session = aiChatSessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return null;
+        }
+        session.setTitle(title);
+        session.setLastMessageAt(new Date());
+        return aiChatSessionRepository.save(session);
+    }
+
+    /**
+     * 删除单个会话及其全部消息（旧 DELETE /chat/history 只删会话行，消息成为孤儿行，此处一并清理）。
+     *
+     * @return 会话不存在返回 false
+     */
+    @Transactional
+    public boolean deleteChatSession(Long sessionId) {
+        AiChatSession session = aiChatSessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return false;
+        }
+        aiChatMessageRepository.deleteBySessionId(sessionId);
+        aiChatSessionRepository.deleteById(sessionId);
+        long pid = scopeId(session.getProjectId());
+        if (pid > 0 && session.getScene() != null) {
+            runtimeCache.getConversationIds().remove(
+                    AiAuditRuntimeCacheService.projectConvKey(pid, session.getScene()));
+        }
+        return true;
+    }
+
+    /**
+     * 主聊天多会话解析（替代控制器私有 resolveOrCreateChatSession 的单会话收敛逻辑）：
+     * <ul>
+     *   <li>newSession=true：强制新建（前端「新建会话」首条消息，标题取自消息）</li>
+     *   <li>sessionId 有效且属于该项目+场景：精确路由到该会话；已删除/越权时新建，避免串会话</li>
+     *   <li>未传 sessionId（旧调用方）：取最新 active 会话，无则新建——<b>不再归档多余 active</b></li>
+     * </ul>
+     */
+    public AiChatSession resolveChatSession(Long sessionId, boolean newSession, String userIdHint,
+                                            Long systemId, Long projectId, String scene,
+                                            String titleSeed, String createdBy) {
+        if (newSession) {
+            return createChatSession(systemId, projectId, scene, titleSeed, createdBy);
+        }
+        if (sessionId != null && sessionId > 0) {
+            AiChatSession found = aiChatSessionRepository.findById(sessionId).orElse(null);
+            if (isActiveChatSessionOf(found, projectId, scene)) {
+                warmMemoryCache(scopeId(found.getProjectId()), found.getScene(), found.getConversationId());
+                return found;
+            }
+            return createChatSession(systemId, projectId, scene, titleSeed, createdBy);
+        }
+        return resolveLatestActiveOrCreate(userIdHint, systemId, projectId, scene);
+    }
+
+    /** 单会话时代的兼容路径：最新 active 优先（有 conversationId 者优先），其余保持 active 不再归档 */
+    private AiChatSession resolveLatestActiveOrCreate(String userIdHint, Long systemId, Long projectId, String scene) {
+        long sid = scopeId(systemId);
+        long pid = scopeId(projectId);
+        String scopedUserId = pid > 0 ? "project-" + pid : (userIdHint != null && !userIdHint.isEmpty() ? userIdHint : "anonymous");
+        List<AiChatSession> existing = pid > 0
+                ? aiChatSessionRepository.findActiveByProjectAndScene(pid, scene)
+                : aiChatSessionRepository.findActiveByScope(scopedUserId, sid, pid, scene);
+        if (!existing.isEmpty()) {
+            AiChatSession primary = existing.stream()
+                    .filter(s -> s.getConversationId() != null && !s.getConversationId().isEmpty())
+                    .findFirst()
+                    .orElse(existing.get(0));
+            if (!scopedUserId.equals(primary.getUserId())) {
+                primary.setUserId(scopedUserId);
+                aiChatSessionRepository.save(primary);
+            }
+            warmMemoryCache(pid, scene, primary.getConversationId());
+            return primary;
+        }
+        AiChatSession created = createChatSession(systemId, projectId, scene, null, null);
+        // 无项目（pid=0）聊天沿旧口径：会话 user 记前端 userId，而非 anonymous
+        if (pid <= 0 && scopedUserId != null && !scopedUserId.isEmpty() && !"anonymous".equals(scopedUserId)) {
+            created.setUserId(scopedUserId);
+            return aiChatSessionRepository.save(created);
+        }
+        return created;
+    }
+
+    /** sessionId 路由的合法性：存在、active、场景一致、项目归属一致（projectId 缺省时仅校验前两项） */
+    private boolean isActiveChatSessionOf(AiChatSession session, Long projectId, String scene) {
+        if (session == null || !"active".equals(session.getStatus())) {
+            return false;
+        }
+        if (scene != null && !scene.equals(session.getScene())) {
+            return false;
+        }
+        return projectId == null || projectId <= 0 || scopeId(projectId) == scopeId(session.getProjectId());
+    }
+
     /**
      * DB 会话优先；仅当 DB 无 conversationId 时使用前端首次透传值。
      */

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditBatchJobService;
+import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
 import com.codeaudit.code_audit_backend.audit.ai.HitDefectAuditOrchestrator;
 import com.codeaudit.code_audit_backend.audit.ai.NativeAgentReadinessService;
 import com.codeaudit.code_audit_backend.audit.ai.VulnerabilityAuditPathService;
@@ -52,6 +53,8 @@ class AIAuditControllerChatHistoryTest {
     private AiChatSessionRepository sessionRepository;
     @Mock
     private AiChatMessageRepository messageRepository;
+    @Mock
+    private AiChatSessionService chatSessionService;
 
     private AiAuditRuntimeCacheService runtimeCache;
     private AIAuditController controller;
@@ -64,6 +67,7 @@ class AIAuditControllerChatHistoryTest {
                 mock(EnvVariableRepository.class),
                 sessionRepository,
                 messageRepository,
+                chatSessionService,
                 mock(ProjectRepository.class),
                 mock(HitDefectAuditOrchestrator.class),
                 mock(AiAuditBatchJobService.class),
@@ -124,7 +128,7 @@ class AIAuditControllerChatHistoryTest {
                         message(2L, 11L, "assistant", "response", "存在漏洞！", 1500L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null);
 
         Map<String, Object> body = resp.getBody();
         assertEquals("conv-path", body.get("conversationId"));
@@ -153,7 +157,7 @@ class AIAuditControllerChatHistoryTest {
                         message(2L, 11L, "assistant", "response", "链路级回答", 2000L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123", null, null, null);
 
         List<?> messages = (List<?>) resp.getBody().get("messages");
         assertEquals(3, messages.size());
@@ -173,7 +177,7 @@ class AIAuditControllerChatHistoryTest {
                         message(1L, 11L, "user", "prompt", "链路级 prompt", 1000L))));
 
         ResponseEntity<Map<String, Object>> resp =
-                controller.getChatHistory(null, null, 7L, "defect_audit:123:p:abcd", null, null);
+                controller.getChatHistory(null, null, 7L, "defect_audit:123:p:abcd", null, null, null);
 
         assertEquals(1, ((List<?>) resp.getBody().get("messages")).size());
         verify(sessionRepository, never())
@@ -196,7 +200,7 @@ class AIAuditControllerChatHistoryTest {
         runtimeCache.getConversationIds().put(otherKey,
                 new AiAuditRuntimeCacheService.ConvEntry("conv-other"));
 
-        controller.clearChatHistory(null, null, 7L, "defect_audit:123", null, null);
+        controller.clearChatHistory(null, null, 7L, "defect_audit:123", null, null, null);
 
         verify(sessionRepository).deleteById(10L);
         verify(sessionRepository).deleteById(11L);
@@ -212,5 +216,62 @@ class AIAuditControllerChatHistoryTest {
         assertFalse(AIAuditController.isDefectLevelScene("defect_audit"));
         assertFalse(AIAuditController.isDefectLevelScene("audit_chat"));
         assertFalse(AIAuditController.isDefectLevelScene(null));
+    }
+
+    @Test
+    void auditChatSceneRoutesBySessionIdEvenWhenNotLatest() {
+        // 多会话：项目下 sessionId 指向旧会话，历史必须路由到它而非最新 active
+        AiChatSession older = session(21L, "audit_chat", "conv-older", 1000L);
+        when(sessionRepository.findById(21L)).thenReturn(java.util.Optional.of(older));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(21L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(
+                        message(1L, 21L, "user", "prompt", "旧会话首条提问", 900L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 21L);
+
+        Map<String, Object> body = resp.getBody();
+        assertEquals("conv-older", body.get("conversationId"));
+        assertEquals(21L, body.get("sessionId"));
+        List<?> messages = (List<?>) body.get("messages");
+        assertEquals(1, messages.size());
+        assertEquals("旧会话首条提问", ((Map<?, ?>) messages.get(0)).get("content"));
+        // 路由命中时不得再按 project+scene 拉会话列表（避免回落到最新 active）
+        verify(sessionRepository, never()).findActiveByProjectAndScene(anyLong(), anyString());
+    }
+
+    @Test
+    void sessionIdOfForeignProjectIsIgnoredAndFallsBack() {
+        // 越权/串项目的 sessionId：忽略路由，回落到该项目最新 active 会话
+        AiChatSession foreign = session(99L, "audit_chat", "conv-foreign", 9000L);
+        foreign.setProjectId(8L);
+        when(sessionRepository.findById(99L)).thenReturn(java.util.Optional.of(foreign));
+        AiChatSession mine = session(30L, "audit_chat", "conv-mine", 500L);
+        when(sessionRepository.findActiveByProjectAndScene(7L, "audit_chat"))
+                .thenReturn(new ArrayList<>(Collections.singletonList(mine)));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(30L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(
+                        message(2L, 30L, "user", "prompt", "本项目的提问", 400L))));
+
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory(null, null, 7L, "audit_chat", null, null, 99L);
+
+        assertEquals(30L, resp.getBody().get("sessionId"));
+        assertEquals("本项目的提问",
+                ((Map<?, ?>) ((List<?>) resp.getBody().get("messages")).get(0)).get("content"));
+    }
+
+    @Test
+    void clearWithSessionIdDeletesOnlyThatSessionAndItsMessages() {
+        AiChatSession target = session(21L, "audit_chat", "conv-target", 1000L);
+        when(sessionRepository.findById(21L)).thenReturn(java.util.Optional.of(target));
+        when(chatSessionService.deleteChatSession(21L)).thenReturn(true);
+
+        controller.clearChatHistory(null, null, 7L, "audit_chat", null, null, 21L);
+
+        verify(chatSessionService).deleteChatSession(21L);
+        // 不得按场景整批清除
+        verify(sessionRepository, never()).findActiveByProjectAndScene(anyLong(), anyString());
+        verify(sessionRepository, never()).deleteById(anyLong());
     }
 }

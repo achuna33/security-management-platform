@@ -61,6 +61,12 @@ public final class AiAuditLogEventType {
 
     public static final String CHAT_HISTORY_CLEAR = "CHAT_HISTORY_CLEAR";
 
+    /** 主聊天多会话管理：会话重命名（details 记 sessionId/titleChars） */
+    public static final String CHAT_SESSION_RENAME = "CHAT_SESSION_RENAME";
+
+    /** 主聊天多会话管理：删除单个会话及其消息（details 记 sessionId/scene） */
+    public static final String CHAT_SESSION_DELETE = "CHAT_SESSION_DELETE";
+
     /** Pi Agent / GLM 一轮模型调用（失败必记，便于排查余额与协议错误） */
     public static final String PI_AGENT_TURN = "PI_AGENT_TURN";
     /** Pi Agent 整次技能引擎扫描 */
