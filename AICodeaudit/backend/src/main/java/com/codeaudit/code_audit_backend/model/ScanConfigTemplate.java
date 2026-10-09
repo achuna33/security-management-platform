@@ -52,8 +52,13 @@ public class ScanConfigTemplate {
     @Column(name = "scan_dependencies", nullable = false)
     private Boolean scanDependencies = Boolean.FALSE;
 
+    /**
+     * 组件漏洞扫描（SCA）开关。M3/TODO-099 起默认开启：SCA 能力早已在管线中
+     * （ComponentScanEngine + OSV/NVD hybrid），但默认关闭导致 buildadmin 类项目
+     * 零依赖发现（nelexa/zip zip-slip 等 RCE 级依赖漏洞全部漏报）。存量项目配置不受影响。
+     */
     @Column(name = "scan_component_vulnerabilities", nullable = false)
-    private Boolean scanComponentVulnerabilities = Boolean.FALSE;
+    private Boolean scanComponentVulnerabilities = Boolean.TRUE;
 
     /** AI 审计污点可信度准入阈值（nullable，应用到项目时兜底 0.5）；取代原 include_unhit 布尔开关。 */
     @Column(name = "ai_audit_confidence_threshold")

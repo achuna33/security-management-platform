@@ -70,30 +70,53 @@ final class TaintRules
     /**
      * Sink 表：调用目标（小写，"class::method" 或函数名）=> 规则。
      * argFilter 缺省表示任一参数污点即命中；sqlNumericClean 由 Sanitizer 上下文处理。
+     * sqlFirstArg/sqlSecondArg（M1 参数绑定语义）：只检查 SQL 文本实参位，其余实参
+     * 为绑定参数/驱动选项——绑定数组带源时产出 SANITIZED 证据行（bind-param-position）
+     * 而非 PROVEN（buildadmin 实测 4 条 SQL 误报的根因修复）。
      */
     private const SINKS = [
-        // SQL 注入（P0）
-        'mysqli_query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'mysqli::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'mysqli::real_query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'pdo::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'pdo::exec' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::select' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::statement' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::unprepared' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::raw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->whereraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->orwhereraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->selectraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->orderbyraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->havingraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        'db::execute' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
+        // SQL 注入（P0）。SQL 文本位：mysqli_query 过程式形态在 args[1]（链接在 args[0]），其余均在 args[0]
+        'mysqli_query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlSecondArg'],
+        'mysqli::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'mysqli::real_query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'pdo::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'pdo::exec' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::select' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::statement' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::unprepared' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::raw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->whereraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->orwhereraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->selectraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->orderbyraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->havingraw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        'db::execute' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
         'schema::raw' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg',
             'note' => 'Laravel Schema::raw 原生表达式（M-P2 Facade 别名补全）'],
-        '->whereexp' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
-        '->exec' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high'],
+        '->whereexp' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->query' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
+        '->exec' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg'],
 
         // 命令执行（P0）
         'system' => ['rule' => 'php-command-injection', 'type' => 'COMMAND_INJECTION', 'severity' => 'critical'],
@@ -125,12 +148,16 @@ final class TaintRules
 
         // ORM/查询构造器原生 SQL（M-P2：Doctrine createQuery/createNativeQuery、Yii createCommand、CI db）
         '->createquery' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg',
             'note' => 'Doctrine createQuery DQL 拼接'],
         '->createnativequery' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg',
             'note' => 'Doctrine createNativeQuery'],
         '->createcommand' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg',
             'note' => 'Yii Yii::$app->db->createCommand 原生 SQL'],
         '->rawsql' => ['rule' => 'php-sql-injection-raw-query', 'type' => 'SQL_INJECTION', 'severity' => 'high',
+            'argFilter' => 'sqlFirstArg',
             'note' => '查询构造器 rawSql 形态'],
 
         // 反序列化（P0）
@@ -142,8 +169,10 @@ final class TaintRules
         'curl_exec' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high'],
         'curl_setopt' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high', 'argFilter' => 'curloptUrl'],
         'fsockopen' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high'],
-        'client::request' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high'],
-        '->request' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high'],
+        'client::request' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high',
+            'argFilter' => 'httpClientUrl'],
+        '->request' => ['rule' => 'php-ssrf', 'type' => 'SSRF', 'severity' => 'high',
+            'argFilter' => 'httpClientUrl'],
 
         // XXE（P1）；$dom = new DOMDocument(); $dom->loadXML($x) 实例形态走 ->loadxml
         'simplexml_load_string' => ['rule' => 'php-xxe', 'type' => 'XXE', 'severity' => 'high'],
@@ -173,13 +202,35 @@ final class TaintRules
     /** XSS 输出 Sink（echo/print，AST 层处理；Blade 模板不在 worker 范围）。 */
     public const XSS_RULE = ['rule' => 'php-xss-raw-output', 'type' => 'XSS', 'severity' => 'medium'];
 
-    /** @var array<string, array<string, mixed>> 规则包覆盖层（三期 M-Q0：仅新增键，内置优先） */
+    /** @var array<string, true> */
     private static array $overlaySinks = [];
+
+    /** @var array<string, string> Sanitizer 覆盖层（M1.4：仅新增键，内置优先） */
+    private static array $overlaySanitizers = [];
 
     /** 规则包覆盖层注入（RulePack::apply 校验后调用；每 run 重置防跨 run 泄漏）。 */
     public static function setOverlaySinks(array $overlay): void
     {
         self::$overlaySinks = $overlay;
+    }
+
+    /** Sanitizer 覆盖层注入（M1.4：客户侧私有净化函数；内置键不可覆盖）。 */
+    public static function setOverlaySanitizers(array $overlay): void
+    {
+        self::$overlaySanitizers = $overlay;
+    }
+
+    /** Sanitizer 覆盖层合法上下文档位（fail-closed 白名单，与 evalCall 的 match 分支对齐）。 */
+    public const SANITIZER_CONTEXTS = ['numeric', 'filterNumeric', 'xss', 'cmd', 'file'];
+
+    /** 内置 Sanitizer 键集合（「内置优先防降级」判定用）。 @return array<string, true> */
+    public static function BUILTIN_SANITIZER_KEYS(): array
+    {
+        $keys = [];
+        foreach (self::SANITIZERS as $key => $_) {
+            $keys[$key] = true;
+        }
+        return $keys;
     }
 
     /** 内置 Sink 键集合（规则包「内置优先防降级」判定用）。 @return array<string, true> */
@@ -216,7 +267,8 @@ final class TaintRules
     /** @return string|null 上下文类型（numeric/xss/cmd/file/...）或 null（非 sanitizer） */
     public static function sanitizerContext(string $callName): ?string
     {
-        return self::SANITIZERS[strtolower($callName)] ?? null;
+        $key = strtolower($callName);
+        return self::SANITIZERS[$key] ?? self::$overlaySanitizers[$key] ?? null;
     }
 
     public static function isSink(string $target): bool

@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.controller;
 
 import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditConcurrencyGovernor;
 import com.codeaudit.code_audit_backend.analysis.worker.WorkerLogStore;
 import com.codeaudit.code_audit_backend.dto.AuditTaskDTO;
 import com.codeaudit.code_audit_backend.dto.WorkerLogViewDTO;
@@ -31,6 +32,7 @@ public class AuditTaskController {
     private final ScanArtifactIngestService scanArtifactIngestService;
     private final IncrementalScanRuntimeMetrics incrementalScanRuntimeMetrics;
     private final WorkerLogStore workerLogStore;
+    private final AiAuditConcurrencyGovernor aiAuditConcurrencyGovernor;
 
     @GetMapping
     public ResponseEntity<List<AuditTaskDTO>> getAllAuditTasks(
@@ -83,6 +85,9 @@ public class AuditTaskController {
         Map<String, Object> metrics = new HashMap<>(auditTaskService.getTaskSystemMetrics());
         metrics.put("runtime", auditTaskProcessor.getRuntimeMetrics());
         metrics.put("incremental", incrementalScanRuntimeMetrics.snapshot());
+        // 直构单测可空（@RequiredArgsConstructor 传 null）：快照缺席不拖垮 metrics 端点
+        metrics.put("aiAuditConcurrency", aiAuditConcurrencyGovernor != null
+                ? aiAuditConcurrencyGovernor.snapshot() : java.util.Collections.emptyMap());
         return ResponseEntity.ok(metrics);
     }
 

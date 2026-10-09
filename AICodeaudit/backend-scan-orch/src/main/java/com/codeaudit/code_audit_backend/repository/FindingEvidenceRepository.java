@@ -19,6 +19,9 @@ public interface FindingEvidenceRepository extends JpaRepository<FindingEvidence
 
     List<FindingEvidence> findByProjectIdAndAnalysisRunIdOrderByIdAsc(Long projectId, String analysisRunId);
 
+    /** 链回填用：项目全量证据行（按 id 升序稳定遍历）。 */
+    List<FindingEvidence> findByProjectIdOrderByIdAsc(Long projectId);
+
     List<FindingEvidence> findByProjectIdAndAnalysisRunIdAndProofStatusOrderByIdAsc(
             Long projectId, String analysisRunId, String proofStatus);
 

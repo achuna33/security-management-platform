@@ -188,7 +188,7 @@ const AiMemDocumentSettings: React.FC = () => {
 
   return (
     <Card
-      title="AI 技能文档"
+      title="AI 巡检文档"
       extra={
         <Space wrap>
           <Button icon={<ReloadOutlined />} onClick={() => void loadDetail(selectedId)} loading={loading}>
@@ -210,7 +210,7 @@ const AiMemDocumentSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        在线预览和修改 AI 技能引擎使用的 Skill / Playbook。保存后写入
+        在线预览和修改 AI 巡检引擎使用的 Skill / Playbook。保存后写入
         <Text code>config/ai-audit-engine/</Text>
         ，立即对后续扫描生效；还原会删除覆盖并回到内置版本。
       </Paragraph>

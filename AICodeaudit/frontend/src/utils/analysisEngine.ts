@@ -7,6 +7,7 @@ export const ENGINE_GO_DEEP = 'Go高精度引擎';
 export const ENGINE_PHP_SAST = 'PHP内置引擎';
 export const ENGINE_NODE_SAST = 'Node内置引擎';
 export const ENGINE_CSHARP_SAST = 'C#内置引擎';
+// AI_MEM 巡检：常量值是存量存储引擎名（旧任务行原样存储、仅作归一键），展示 label 一律用「AI 巡检引擎」。
 export const ENGINE_AI_MEM = 'AI技能引擎';
 
 export const LANGUAGE_JAVA_SOURCE = 'java源码';
@@ -18,7 +19,7 @@ export const LANGUAGE_CSHARP = 'csharp';
 
 export const ENGINE_OPTIONS = [
   { value: ENGINE_INTERNAL, label: '默认引擎' },
-  { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+  { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
   { value: ENGINE_CODEQL, label: 'CodeQL（实验性）' },
   { value: ENGINE_JAVA_DEEP, label: 'Java 深度引擎' },
   { value: ENGINE_GO_DEEP, label: 'Go AST 引擎' },
@@ -68,7 +69,7 @@ export const analysisEngineLabel = (engine?: string | null): string => {
     case 'CSHARP_SAST':
       return 'C# 内置引擎';
     case 'AI_MEM':
-      return 'AI 技能引擎';
+      return 'AI 巡检引擎';
     case 'CODEQL':
       return 'CodeQL 引擎（实验性）';
     case 'EXTERNAL_SARIF':
@@ -213,26 +214,26 @@ export const getEnginesByLanguage = (language?: string | null) => {
   if (normalizeLanguage(language) === LANGUAGE_GO) {
     return [
       { value: ENGINE_GO_DEEP, label: 'Go AST 引擎' },
-      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
       { value: ENGINE_CODEQL, label: 'CodeQL（实验性）' },
     ];
   }
   if (normalizeLanguage(language) === LANGUAGE_PHP) {
     return [
       { value: ENGINE_PHP_SAST, label: 'PHP 内置引擎' },
-      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
     ];
   }
   if (normalizeLanguage(language) === LANGUAGE_JAVASCRIPT) {
     return [
       { value: ENGINE_NODE_SAST, label: 'Node 内置引擎' },
-      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
     ];
   }
   if (normalizeLanguage(language) === LANGUAGE_CSHARP) {
     return [
       { value: ENGINE_CSHARP_SAST, label: 'C# 内置引擎' },
-      { value: ENGINE_AI_MEM, label: 'AI 技能引擎' },
+      { value: ENGINE_AI_MEM, label: 'AI 巡检引擎' },
     ];
   }
   return ENGINE_OPTIONS.filter(

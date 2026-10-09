@@ -89,6 +89,15 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
     @Value("${analysis.php.worker.depth-escalation:false}")
     private boolean depthEscalation = false;
 
+    /**
+     * M-G3 图候选白名单开关（2026-10-08 起默认关）：图候选是性能优化，但候选口径
+     * （sink 名方法 ∪ sink 调用边 caller）依赖图的 sink 调用覆盖度；当前图未含
+     * 门面/动态 sink 调用边（项目 64 实测 1074 边仅覆盖 3/13 漏洞方法），开着会
+     * 系统性漏检（filterGraphCandidates 硬白名单）。图覆盖达标后再开启。
+     */
+    @Value("${analysis.php.graph-candidates-enabled:false}")
+    private boolean graphCandidatesEnabled = false;
+
     private final Map<String, AnalysisResult> completedResults = new ConcurrentHashMap<String, AnalysisResult>();
 
     @Override
@@ -199,8 +208,12 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
             // M-G3：已有 PHP 图先给出结构候选，Worker 只负责值流验证。
             // 首次扫描图尚不存在时返回空集合，Worker 保持完整扫描，不牺牲召回率。
-            List<String> candidateSinkMethods = graphCandidateService
-                    .collectCandidateSinkMethods(ctx != null ? ctx.getProjectId() : null);
+            // 2026-10-08：默认关闭（graph-candidates-enabled=false）——图 sink 覆盖不足时
+            // 候选白名单造成系统性漏检（见开关注释），保召回优先。
+            List<String> candidateSinkMethods = graphCandidatesEnabled
+                    ? graphCandidateService
+                            .collectCandidateSinkMethods(ctx != null ? ctx.getProjectId() : null)
+                    : null;
             request.setCandidateSinkMethods(candidateSinkMethods);
             // M-R3：候选规模启发式（候选越少可略加深）：≤10 个候选深度 14，其余 12；
             // 无候选不设置（保持默认 8）。Worker 侧 ABSOLUTE 帽再闸（现 14）。
@@ -251,6 +264,8 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             List<UnifiedFinding> findings = mapWorkerFindings(index);
             // 规则治理：sast_rules(language=php) 启停过滤 + 严重级别覆盖（规则管理页操作真实生效）
             findings = applyRuleGating(findings);
+            // M2.3 入口权限语境定级：unauthenticated 入口升一档 / privileged（超管自查）降一档
+            int[] authAdjusted = applyAuthContextAdjustment(findings);
             // M4 误报基线：命中 suppress 指纹的 finding 复扫不再落库/进报告
             PhpFindingBaselineService.BaselineFilterResult baselineFiltered =
                     baselineService.filterFindings(ctx != null ? ctx.getProjectId() : null, findings);
@@ -302,20 +317,26 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
             result.setEffectiveEngine(engineCode());
             ensureLegacyProjection(result);
 
-            int persisted = findingPersistenceService.persist(request, result);
-            result.getMetrics().setPersistedFindingCount(persisted);
+            com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService.PersistStats persistStats =
+                    findingPersistenceService.persistDetailed(request, result);
+            result.getMetrics().setPersistedFindingCount(persistStats.attempts);
+            // M6.3 三值对账：尝试数 / 去重后证据行数 / verdict 闸门后漏洞行数
+            result.getMetrics().setEvidenceRowPersistedCount(persistStats.evidenceRows);
+            result.getMetrics().setVulnerabilityRowPersistedCount(persistStats.vulnerabilityRows);
             // §15.1 任务页统计：框架/文件数/解析失败/verdict 置信分档随 resultSummary.analysis.metrics 透出
-            fillWorkerMetrics(result, index, findings, baselineFiltered.getSuppressedCount());
+            fillWorkerMetrics(result, index, findings, baselineFiltered.getSuppressedCount(), authAdjusted);
             if (reporter != null) {
                 reporter.update(78, ScanStage.SAST_SCAN,
-                        "PHP SAST Worker 分析完成 findings=" + findings.size() + " persisted=" + persisted);
+                        "PHP SAST Worker 分析完成 findings=" + findings.size()
+                                + " persisted=" + persistStats.attempts);
             }
             log.info("[PHP_SAST] Worker 主链路完成 projectId={} taskId={} framework={} symbols={} "
-                            + "calls={}/{} findings={} persisted={} parseErrors={}",
+                            + "calls={}/{} findings={} persisted(attempts/evidenceRows/vulnRows)={}/{}/{} parseErrors={}",
                     ctx != null ? ctx.getProjectId() : null, ctx != null ? ctx.getTaskId() : null,
                     index.getFramework(), index.getCallableSymbols().size(),
                     index.resolvedEdgeCount(), index.getAllCalls() == null ? 0 : index.getAllCalls().size(),
-                    findings.size(), persisted, index.parseErrorCount());
+                    findings.size(), persistStats.attempts, persistStats.evidenceRows,
+                    persistStats.vulnerabilityRows, index.parseErrorCount());
 
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);
@@ -334,7 +355,7 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
 
     /** §15.1 任务页统计：metrics.failedFileCount + stageMetrics（框架/文件数/调用图规模/verdict 置信分档）。 */
     private void fillWorkerMetrics(AnalysisResult result, PhpFactsIndex index,
-                                   List<UnifiedFinding> findings, int suppressedCount) {
+                                   List<UnifiedFinding> findings, int suppressedCount, int[] authAdjusted) {
         AnalysisMetrics metrics = result.getMetrics();
         if (metrics == null) {
             metrics = AnalysisMetrics.builder().build();
@@ -383,6 +404,9 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         stage.put("totalCalls", index.getAllCalls() == null ? 0 : index.getAllCalls().size());
         stage.put("parseErrorCount", index.parseErrorCount());
         stage.put("suppressedCount", suppressedCount);
+        // M2.3 权限语境定级调整计数（authContextBumped=升档 / authContextDemoted=降档）
+        stage.put("authContextBumped", authAdjusted != null ? authAdjusted[0] : 0);
+        stage.put("authContextDemoted", authAdjusted != null ? authAdjusted[1] : 0);
         stage.put("verdictProven", proven);
         stage.put("verdictCandidate", candidateVerdict);
         stage.put("verdictSanitized", sanitized);
@@ -392,6 +416,111 @@ public class PhpStaticAnalysisEngine implements StaticAnalysisEngine {
         stage.put("highConfidenceCount", proven);
         stage.put("lowConfidenceCount", candidateVerdict + inconclusive);
         metrics.setStageMetrics(stage);
+    }
+
+    /**
+     * M2.3 入口权限语境定级（worker entryReach[].authContext 已随 UnifiedFinding 透出）：
+     * - 任一入口链 unauthenticated（noNeedLogin 命中）→ 注入面无需登录，severity 升一档
+     * - 全部入口链 privileged（superadmin 自查）→ 管理员后置条件，severity 降一档
+     * - 描述附语境标注（AI 复核读 description，语境随复核上下文可见）
+     *
+     * @return {升档数, 降档数}
+     */
+    private int[] applyAuthContextAdjustment(List<UnifiedFinding> findings) {
+        int bumped = 0;
+        int demoted = 0;
+        if (findings == null || findings.isEmpty()) {
+            return new int[]{0, 0};
+        }
+        for (UnifiedFinding finding : findings) {
+            if (finding == null) {
+                continue;
+            }
+            FindingVerdict verdict = finding.getProofStatus();
+            if (verdict != FindingVerdict.PROVEN && verdict != FindingVerdict.CANDIDATE) {
+                continue; // 否定档不进台账，无需调整
+            }
+            String authContext = strongestAuthContext(finding);
+            if (!StringUtils.hasText(authContext)) {
+                continue;
+            }
+            String current = defaultText(finding.getSeverity(), "medium").toLowerCase(Locale.ROOT);
+            String adjusted = current;
+            if ("unauthenticated".equals(authContext)) {
+                adjusted = bumpSeverity(current);
+            } else if ("privileged".equals(authContext)) {
+                adjusted = demoteSeverity(current);
+            }
+            if (!adjusted.equals(current)) {
+                finding.setSeverity(adjusted);
+                if ("unauthenticated".equals(authContext)) {
+                    bumped++;
+                } else {
+                    demoted++;
+                }
+            }
+            String marker = "【入口权限语境=" + authContext + "】";
+            String description = defaultText(finding.getDescription(), "");
+            if (!description.contains(marker)) {
+                finding.setDescription(description
+                        + (description.isEmpty() ? "" : " ") + marker
+                        + (adjusted.equals(current) ? "" : "（严重级按语境调整 " + current + "→" + adjusted + "）"));
+            }
+        }
+        if (bumped > 0 || demoted > 0) {
+            log.info("[PHP_SAST] 入口权限语境定级生效 升档={} 降档={}", bumped, demoted);
+        }
+        return new int[]{bumped, demoted};
+    }
+
+    /** 最强权限语境：任一入口链 unauthenticated 即 unauthenticated；否则全部 privileged 才 privileged。 */
+    private String strongestAuthContext(UnifiedFinding finding) {
+        List<Map<String, Object>> chains = finding.getEntryReach();
+        if (chains == null || chains.isEmpty()) {
+            return null;
+        }
+        boolean anyPresent = false;
+        boolean allPrivileged = true;
+        for (Map<String, Object> chain : chains) {
+            Object value = chain == null ? null : chain.get("authContext");
+            if (value == null || !StringUtils.hasText(String.valueOf(value))) {
+                continue;
+            }
+            anyPresent = true;
+            if ("unauthenticated".equals(value)) {
+                return "unauthenticated";
+            }
+            if (!"privileged".equals(value)) {
+                allPrivileged = false;
+            }
+        }
+        return anyPresent && allPrivileged ? "privileged" : null;
+    }
+
+    private static String bumpSeverity(String severity) {
+        switch (severity) {
+            case "low":
+                return "medium";
+            case "medium":
+                return "high";
+            case "high":
+                return "critical";
+            default:
+                return severity; // critical 封顶
+        }
+    }
+
+    private static String demoteSeverity(String severity) {
+        switch (severity) {
+            case "critical":
+                return "high";
+            case "high":
+                return "medium";
+            case "medium":
+                return "low";
+            default:
+                return severity; // low 保底
+        }
     }
 
     /**

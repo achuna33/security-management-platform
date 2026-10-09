@@ -29,14 +29,21 @@ final class RulePack
     /**
      * 解析+校验+应用（写入 TaintRules overlay）。
      *
-     * @return array{applied: int, rules: int} 应用成功的 target 数与规则数
+     * 契约（M1.4 起扩展）：JSON `{ "version": 1,
+     *   "sinks": [ { "ruleCode", "type", "severity", "targets": [...] } ],
+     *   "sanitizers": { "myCleanFunc": "numeric", ... } }`。
+     * sanitizers 段可选：键为小写调用目标，值为上下文档位
+     * （numeric|filterNumeric|xss|cmd|file，与内置 Sanitizer 表同构）——客户侧私有净化函数登记。
+     *
+     * @return array{applied: int, rules: int, sanitizers: int} 应用成功的 sink 数、规则数与 sanitizer 数
      * @throws \InvalidArgumentException 校验失败（整包拒绝）
      */
     public static function apply(?string $json): array
     {
         TaintRules::setOverlaySinks([]);
+        TaintRules::setOverlaySanitizers([]);
         if ($json === null || trim($json) === '') {
-            return ['applied' => 0, 'rules' => 0];
+            return ['applied' => 0, 'rules' => 0, 'sanitizers' => 0];
         }
         if (strlen($json) > self::MAX_PACK_BYTES) {
             throw new \InvalidArgumentException('规则包超过 64KB 上限（当前 ' . strlen($json) . ' 字节）');
@@ -46,15 +53,40 @@ final class RulePack
             throw new \InvalidArgumentException('规则包不是合法 JSON 对象');
         }
         $sinks = $decoded['sinks'] ?? null;
-        if (!is_array($sinks) || $sinks === []) {
-            throw new \InvalidArgumentException('规则包缺少非空 sinks 数组');
+        $sanitizers = $decoded['sanitizers'] ?? [];
+        if ((!is_array($sinks) || $sinks === []) && $sanitizers === []) {
+            throw new \InvalidArgumentException('规则包缺少非空 sinks 数组或 sanitizers 对象');
         }
-        if (count($sinks) > self::MAX_RULES) {
+        if (!is_array($sanitizers)) {
+            throw new \InvalidArgumentException('sanitizers 必须是对象（调用目标 => 上下文档位）');
+        }
+        if (is_array($sinks) && count($sinks) > self::MAX_RULES) {
             throw new \InvalidArgumentException('规则包规则数超过上限 ' . self::MAX_RULES);
+        }
+        if (count($sanitizers) > self::MAX_TARGETS_PER_RULE) {
+            throw new \InvalidArgumentException('sanitizers 条目数超过上限 ' . self::MAX_TARGETS_PER_RULE);
+        }
+        $sanitizerOverlay = [];
+        $appliedSanitizers = 0;
+        foreach ($sanitizers as $name => $context) {
+            $key = self::targetKey((string) $name);
+            $context = (string) $context;
+            if ($key === '') {
+                throw new \InvalidArgumentException("sanitizers 键非法：{$name}（仅允许字母数字与 :: -> _ . \\ $）");
+            }
+            if (!in_array($context, TaintRules::SANITIZER_CONTEXTS, true)) {
+                throw new \InvalidArgumentException(
+                    "sanitizers[{$name}] 档位非法：{$context}（允许 " . implode('|', TaintRules::SANITIZER_CONTEXTS) . '）');
+            }
+            if (isset(TaintRules::BUILTIN_SANITIZER_KEYS()[$key])) {
+                continue; // 内置优先防降级：内置键不可覆盖
+            }
+            $sanitizerOverlay[$key] = $context;
+            $appliedSanitizers++;
         }
         $overlay = [];
         $applied = 0;
-        foreach ($sinks as $rule) {
+        foreach (is_array($sinks) ? $sinks : [] as $rule) {
             if (!is_array($rule)) {
                 throw new \InvalidArgumentException('sinks[] 项必须是对象');
             }
@@ -90,7 +122,8 @@ final class RulePack
             }
         }
         TaintRules::setOverlaySinks($overlay);
-        return ['applied' => $applied, 'rules' => count($sinks)];
+        TaintRules::setOverlaySanitizers($sanitizerOverlay);
+        return ['applied' => $applied, 'rules' => is_array($sinks) ? count($sinks) : 0, 'sanitizers' => $appliedSanitizers];
     }
 
     /** 规则标识（ruleCode/type）：[A-Za-z0-9._-] */

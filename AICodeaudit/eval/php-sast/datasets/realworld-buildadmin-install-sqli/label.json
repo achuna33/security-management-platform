@@ -1,0 +1,18 @@
+{
+  "sampleId": "realworld-buildadmin-install-sqli",
+  "countsTowardMetrics": true,
+  "source": "realworld",
+  "framework": "thinkphp",
+  "category": "sql-injection",
+  "expectedFindings": [
+    {
+      "ruleCode": "php-sql-injection-raw-query",
+      "minVerdict": "PROVEN",
+      "p0": true
+    }
+  ],
+  "notes": "buildadmin 项目 63 真实形态（Install::baseConfig 建库语句标识符拼接）：任务 303 确认的真阳性（安装窗口期），真实项目召回正向样本；多文件布局还原真实控制器路径（强制 thinkphp hint 下控制器目录即入口）",
+  "entryFiles": [
+    "app/api/controller/Install.php"
+  ]
+}

@@ -142,6 +142,9 @@ public final class CrossDefectContextPrompts {
         if ("ALL_PATHS_NOT_VULNERABLE".equals(key)) {
             return "所有路径均判定非漏洞";
         }
+        if ("ANY_PATH_VULNERABLE".equals(key)) {
+            return "任一路径判定为漏洞";
+        }
         if ("PATH_REVIEW_REQUIRED".equals(key)) {
             return "需逐路径人工复核";
         }

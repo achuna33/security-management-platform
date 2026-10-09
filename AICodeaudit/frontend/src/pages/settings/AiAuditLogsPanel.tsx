@@ -9,6 +9,7 @@ import {
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -17,6 +18,12 @@ import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { useSearchParams } from 'react-router-dom';
 import { get } from '../../utils/api';
+import {
+  AI_AUDIT_EVENT_FILTER_CODES,
+  AI_AUDIT_STATUS_LABELS,
+  aiAuditEventLabel,
+  aiAuditStatusColor,
+} from '../../constants/aiAuditEvents';
 
 const { Text, Paragraph } = Typography;
 const { RangePicker } = DatePicker;
@@ -54,74 +61,16 @@ type PageResp = {
 
 const EVENT_OPTIONS = [
   { label: '全部事件', value: '' },
-  { label: 'BATCH_START', value: 'BATCH_START' },
-  { label: 'BATCH_COMPLETE', value: 'BATCH_COMPLETE' },
-  { label: 'BATCH_JOB_CREATED', value: 'BATCH_JOB_CREATED' },
-  { label: 'BATCH_JOB_CANCELLED', value: 'BATCH_JOB_CANCELLED' },
-  { label: 'DEFECT_AUDIT_START', value: 'DEFECT_AUDIT_START' },
-  { label: 'DEFECT_AUDIT_COMPLETE', value: 'DEFECT_AUDIT_COMPLETE' },
-  { label: 'DEFECT_AUDIT_FAILED', value: 'DEFECT_AUDIT_FAILED' },
-  { label: 'DEFECT_AUDIT_SKIPPED', value: 'DEFECT_AUDIT_SKIPPED' },
-  { label: 'SKILL_RESOLVED（技能命中）', value: 'SKILL_RESOLVED' },
-  { label: 'SKILL_HOOK_EXECUTED（技能钩子执行）', value: 'SKILL_HOOK_EXECUTED' },
-  { label: 'SKILL_SCRIPT_RUN（技能脚本试运行）', value: 'SKILL_SCRIPT_RUN' },
-  { label: 'SKILL_IMPORTED（技能包导入）', value: 'SKILL_IMPORTED' },
-  { label: 'SKILL_REVIEWED（技能包放行）', value: 'SKILL_REVIEWED' },
-  { label: 'SKILL_UNINSTALLED（技能包卸载）', value: 'SKILL_UNINSTALLED' },
-  { label: 'SKILL_TOGGLED（技能开关变更）', value: 'SKILL_TOGGLED' },
-  { label: 'MODEL_RESOLVED（技能引擎模型解析）', value: 'MODEL_RESOLVED' },
-  { label: 'HIT_DEFECTS_SSE', value: 'HIT_DEFECTS_SSE' },
-  { label: 'CHAT_REQUEST', value: 'CHAT_REQUEST' },
-  { label: 'STREAM_CHAT', value: 'STREAM_CHAT' },
-  { label: 'WORKFLOW_ENSURE', value: 'WORKFLOW_ENSURE' },
-  { label: 'TEST_DIFY', value: 'TEST_DIFY' },
-  { label: 'DIFY_STREAM_COMPLETE', value: 'DIFY_STREAM_COMPLETE' },
-  { label: 'DIFY_STREAM_FAILED', value: 'DIFY_STREAM_FAILED' },
-  { label: 'RAG_BUILD_START', value: 'RAG_BUILD_START' },
-  { label: 'RAG_BUILD_COMPLETE', value: 'RAG_BUILD_COMPLETE' },
-  { label: 'RAG_BUILD_FAILED', value: 'RAG_BUILD_FAILED' },
-  { label: 'CHAT_HISTORY_CLEAR', value: 'CHAT_HISTORY_CLEAR' },
-  { label: 'CODE_STORE_IMPORT（补码库导入）', value: 'CODE_STORE_IMPORT' },
-  { label: 'PI_AGENT_TURN（GLM 轮次）', value: 'PI_AGENT_TURN' },
-  { label: 'PI_AGENT_SCAN（技能引擎扫描）', value: 'PI_AGENT_SCAN' },
-  { label: 'CHAIN_CONTRACT_PASSED（链级契约通过）', value: 'CHAIN_CONTRACT_PASSED' },
-  { label: 'CHAIN_CONTRACT_REPAIRED（链级契约修复）', value: 'CHAIN_CONTRACT_REPAIRED' },
-  { label: 'CHAIN_CONTRACT_VIOLATION（链级契约违规）', value: 'CHAIN_CONTRACT_VIOLATION' },
-  { label: 'EDGE_INTAKE（边提议守门）', value: 'EDGE_INTAKE' },
-  { label: 'PLAN_GATE_PASSED（批末守门通过）', value: 'PLAN_GATE_PASSED' },
-  { label: 'PLAN_GATE_FAILED（批末守门未过）', value: 'PLAN_GATE_FAILED' },
-  { label: 'AUDIT_PUBLISHED（审计结果发布）', value: 'AUDIT_PUBLISHED' },
-  { label: 'DEBRIEF_COMPLETED（跨漏洞复盘）', value: 'DEBRIEF_COMPLETED' },
-  { label: 'SETTINGS_PANEL_VIEW（设置面板访问）', value: 'SETTINGS_PANEL_VIEW' },
-  { label: 'SETTINGS_ACTION（设置操作）', value: 'SETTINGS_ACTION' },
-  { label: 'SECURITY_AGENT_REVIEW（漏洞模型复核）', value: 'SECURITY_AGENT_REVIEW' },
+  ...AI_AUDIT_EVENT_FILTER_CODES.map((code) => ({
+    label: `${aiAuditEventLabel(code)}（${code}）`,
+    value: code,
+  })),
 ];
 
 const STATUS_OPTIONS = [
   { label: '全部状态', value: '' },
-  { label: 'success', value: 'success' },
-  { label: 'failed', value: 'failed' },
-  { label: 'skipped', value: 'skipped' },
-  { label: 'cancelled', value: 'cancelled' },
-  { label: 'running', value: 'running' },
+  ...Object.entries(AI_AUDIT_STATUS_LABELS).map(([value, label]) => ({ label, value })),
 ];
-
-function statusColor(status?: string) {
-  switch ((status || '').toLowerCase()) {
-    case 'success':
-      return 'success';
-    case 'failed':
-      return 'error';
-    case 'skipped':
-      return 'default';
-    case 'cancelled':
-      return 'warning';
-    case 'running':
-      return 'processing';
-    default:
-      return 'default';
-  }
-}
 
 type AiAuditLogsPanelProps = {
   /** 传入时锁定为项目级视图：强制查询该项目、走项目级端点、隐藏项目筛选框（工作台抽屉用）；缺省为系统全局视图（设置页用） */
@@ -194,13 +143,32 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
       title: '事件',
       dataIndex: 'eventType',
       width: 180,
-      ellipsis: true,
+      render: (v?: string) =>
+        v ? (
+          <Tooltip title={v}>
+            <div>
+              <div>{aiAuditEventLabel(v)}</div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {v}
+              </Text>
+            </div>
+          </Tooltip>
+        ) : (
+          '—'
+        ),
     },
     {
       title: '状态',
       dataIndex: 'status',
       width: 100,
-      render: (v?: string) => <Tag color={statusColor(v)}>{v || '—'}</Tag>,
+      render: (v?: string) =>
+        v ? (
+          <Tag color={aiAuditStatusColor(v)}>
+            {AI_AUDIT_STATUS_LABELS[v.toLowerCase()] || v}
+          </Tag>
+        ) : (
+          <Tag>—</Tag>
+        ),
     },
     {
       title: '项目',
@@ -343,8 +311,17 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
             <div>
               <Text type="secondary">事件 / 状态</Text>
               <div>
-                <Tag>{detail.eventType}</Tag>
-                <Tag color={statusColor(detail.status)}>{detail.status}</Tag>
+                <Tag>{aiAuditEventLabel(detail.eventType)}</Tag>
+                {detail.eventType && (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {detail.eventType}
+                  </Text>
+                )}
+                {detail.status && (
+                  <Tag color={aiAuditStatusColor(detail.status)}>
+                    {AI_AUDIT_STATUS_LABELS[detail.status.toLowerCase()] || detail.status}
+                  </Tag>
+                )}
               </div>
             </div>
             <div>

@@ -181,7 +181,7 @@ const SETTINGS_NAV_GROUPS: {
     children: [
       { key: 'audit-skills', label: '审计技能', icon: <ThunderboltOutlined /> },
       { key: 'skill-engine', label: '技能检测引擎', icon: <ThunderboltOutlined /> },
-      { key: 'ai-mem-docs', label: 'AI 技能文档', icon: <FileTextOutlined /> },
+      { key: 'ai-mem-docs', label: 'AI 巡检文档', icon: <FileTextOutlined /> },
     ],
   },
   {

@@ -1009,27 +1009,27 @@ const SystemManagement: React.FC = () => {
   const batchEngineOptions = batchTemplate.language === 'go'
     ? [
         { label: 'Go AST 引擎', value: 'Go高精度引擎' },
-        { label: 'AI 技能引擎', value: 'AI技能引擎' },
+        { label: 'AI 巡检引擎', value: 'AI技能引擎' },
         { label: 'CodeQL（兜底）', value: 'CodeQL' },
       ]
     : batchTemplate.language === 'php'
       ? [
           { label: 'PHP 内置引擎', value: 'PHP内置引擎' },
-          { label: 'AI 技能引擎', value: 'AI技能引擎' },
+          { label: 'AI 巡检引擎', value: 'AI技能引擎' },
         ]
       : batchTemplate.language === 'javascript'
         ? [
             { label: 'Node 内置引擎', value: 'Node内置引擎' },
-            { label: 'AI 技能引擎', value: 'AI技能引擎' },
+            { label: 'AI 巡检引擎', value: 'AI技能引擎' },
           ]
       : batchTemplate.language === 'csharp'
         ? [
             { label: 'C# 内置引擎', value: 'C#内置引擎' },
-            { label: 'AI 技能引擎', value: 'AI技能引擎' },
+            { label: 'AI 巡检引擎', value: 'AI技能引擎' },
           ]
       : [
           { label: '默认引擎', value: '内置引擎' },
-          { label: 'AI 技能引擎', value: 'AI技能引擎' },
+          { label: 'AI 巡检引擎', value: 'AI技能引擎' },
           { label: 'CodeQL（实验性）', value: 'CodeQL' },
           { label: 'Java 深度引擎', value: 'Java高精度引擎' },
         ];

@@ -110,7 +110,8 @@ class PhpStaticAnalysisEngineTest {
                 .importFacts(PhpFactImportServiceTest.cannedFacts());
         Map<String, Object> graph = newGraphStub();
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(graph);
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
 
         AnalysisHandle handle = engine.submit(request(artifact));
 
@@ -129,7 +130,7 @@ class PhpStaticAnalysisEngineTest {
         assertTrue(result.getLegacyRuleResults().values().iterator().next().get(0)
                 .containsKey("ruleCode"));
         verify(callGraphPersistenceService).persist(eq(34L), anyString(), eq(graph), any());
-        verify(findingPersistenceService).persist(any(), eq(result));
+        verify(findingPersistenceService).persistDetailed(any(), eq(result));
         // 主链路不触碰正则检测器与直接漏洞落库（§10.1 反向验证）
         verify(detectorScanService, never()).scanAndCollect(any(), any(Path.class), any(), anyList());
         verify(vulnerabilityService, never()).addVulnerabilityReturnId(any(), any());
@@ -183,7 +184,7 @@ class PhpStaticAnalysisEngineTest {
         assertTrue(hasFallbackWarning, "降级必须带 PHP_SAST_COMPAT_FALLBACK 警告");
         // 红线：不合成调用图，且不走 finding persistence projector
         assertTrue(result.getCallGraph() == null || result.getCallGraph().isEmpty());
-        verify(findingPersistenceService, never()).persist(any(), any());
+        verify(findingPersistenceService, never()).persistDetailed(any(), any());
     }
 
     @Test
@@ -197,7 +198,8 @@ class PhpStaticAnalysisEngineTest {
         when(workerClient.analyze(eq(zip), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
 
         AnalysisHandle handle = engine.submit(request(zip));
 
@@ -255,10 +257,11 @@ class PhpStaticAnalysisEngineTest {
                 severityOverrideFindingRow()));
         when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any())).thenReturn(facts);
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any()))
+        when(findingPersistenceService.persistDetailed(any(), any()))
                 .thenAnswer(invocation -> {
                     AnalysisResult result = invocation.getArgument(1);
-                    return result.getFindings().size();
+                    int size = result.getFindings().size();
+                    return persistStats(size, size, size);
                 });
         com.codeaudit.code_audit_backend.entity.SastRule sqlRule =
                 new com.codeaudit.code_audit_backend.entity.SastRule();
@@ -282,7 +285,7 @@ class PhpStaticAnalysisEngineTest {
                 assertEquals("medium", finding.getSeverity(), "规则台账级别覆盖引擎默认");
             }
         }
-        verify(findingPersistenceService).persist(any(), any());
+        verify(findingPersistenceService).persistDetailed(any(), any());
     }
 
     @Test
@@ -295,7 +298,8 @@ class PhpStaticAnalysisEngineTest {
         when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
         when(sastRuleService.getRulesByLanguage(any()))
                 .thenThrow(new RuntimeException("db down"));
 
@@ -336,7 +340,8 @@ class PhpStaticAnalysisEngineTest {
         when(phpProjectDetector.detect(any(Path.class))).thenReturn(detection());
         when(workerClient.analyzeRemote(any())).thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
 
         AnalysisHandle handle = engine.submit(request(artifact));
 
@@ -359,7 +364,8 @@ class PhpStaticAnalysisEngineTest {
         when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
 
         AnalysisHandle handle = engine.submit(request(artifact));
 
@@ -394,7 +400,7 @@ class PhpStaticAnalysisEngineTest {
         when(baselineService.filterFindings(eq(34L), anyList()))
                 .thenAnswer(invocation -> new PhpFindingBaselineService.BaselineFilterResult(
                         java.util.Collections.<UnifiedFinding>emptyList(), 1));
-        when(findingPersistenceService.persist(any(), any())).thenReturn(0);
+        when(findingPersistenceService.persistDetailed(any(), any())).thenReturn(persistStats(0, 0, 0));
 
         AnalysisHandle handle = engine.submit(request(artifact));
 
@@ -471,7 +477,8 @@ class PhpStaticAnalysisEngineTest {
         when(workerClient.analyze(any(Path.class), eq("LARAVEL"), any(), any(), any(), any()))
                 .thenReturn(PhpFactImportServiceTest.cannedFacts());
         when(callGraphPersistenceService.buildGraph(any(PhpFactsIndex.class))).thenReturn(newGraphStub());
-        when(findingPersistenceService.persist(any(), any())).thenReturn(1);
+        when(findingPersistenceService.persistDetailed(any(), any()))
+                .thenReturn(persistStats(1, 1, 1));
 
         AnalysisHandle handle = engine.submit(request(artifact));
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
@@ -491,5 +498,16 @@ class PhpStaticAnalysisEngineTest {
         assertEquals(1, stage.get("highConfidenceCount"));
         assertEquals(0, stage.get("lowConfidenceCount"));
         assertEquals(0, stage.get("suppressedCount"));
+    }
+
+    /** M6.3：persistDetailed 桩产物（attempts/evidenceRows/vulnerabilityRows）。 */
+    private static com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService.PersistStats persistStats(
+            int attempts, int evidenceRows, int vulnerabilityRows) {
+        com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService.PersistStats stats =
+                new com.codeaudit.code_audit_backend.analysis.php.PhpFindingPersistenceService.PersistStats();
+        stats.attempts = attempts;
+        stats.evidenceRows = evidenceRows;
+        stats.vulnerabilityRows = vulnerabilityRows;
+        return stats;
     }
 }

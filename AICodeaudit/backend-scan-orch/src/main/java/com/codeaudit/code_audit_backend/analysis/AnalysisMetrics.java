@@ -16,6 +16,9 @@ public class AnalysisMetrics {
     private int ruleGroupCount;
     private int candidateFindingCount;
     private int persistedFindingCount;
+    /** M6.3 三值对账：证据去重后实际行数 / verdict 闸门后的漏洞行数（persistedFindingCount=尝试数，三值口径见 TODO-101）。 */
+    private int evidenceRowPersistedCount;
+    private int vulnerabilityRowPersistedCount;
     private int failedFileCount;
     private int failedRuleCount;
     private int timedOutStageCount;

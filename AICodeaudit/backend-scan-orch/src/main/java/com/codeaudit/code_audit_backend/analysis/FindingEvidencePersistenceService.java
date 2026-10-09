@@ -147,15 +147,17 @@ public class FindingEvidencePersistenceService {
      * S1/TODO-069：链落库统一挂载点。优先 finding.chains（Java Neo4j SAST / 制品检测器通道）；
      * 为空且 callGraphJson 携带 mapperCallerGraph 时走 PHP 适配器（PHP 链在 callGraph 包络内，
      * 不设 finding.chains）。两条路都为空则零写入（存量行为等价）；失败只告警不抛。
+     *
+     * @return 本次物化的链数（storeChains 按 chainId upsert，重放不重复）
      */
-    private void persistAuditChains(UnifiedFinding finding, Long vulnerabilityId,
+    private int persistAuditChains(UnifiedFinding finding, Long vulnerabilityId,
                                     Long findingEvidenceId, String callGraphJson) {
         List<Map<String, Object>> snapshots = finding.getChains();
         boolean hasSnapshots = snapshots != null && !snapshots.isEmpty();
         boolean phpEnvelope = !hasSnapshots && StringUtils.hasText(callGraphJson)
                 && callGraphJson.contains("mapperCallerGraph");
         if (!hasSnapshots && !phpEnvelope) {
-            return;
+            return 0;
         }
         try {
             MethodRef sink = MethodRef.builder()
@@ -177,10 +179,55 @@ public class FindingEvidencePersistenceService {
             }
             // S3/TODO-071：finding 污点链以 origin=SAST_SEEDED 物化入 ∪ 图（节点键 S1 canonical 对齐）
             materializeIntoUnionGraph(materialized, finding);
+            return materialized.size();
         } catch (Exception chainError) {
             log.error("audit chain 落库失败（不阻塞 finding 主流程）ruleCode={} sink={}: {}",
                     finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);
+            return 0;
         }
+    }
+
+    /**
+     * 链回填：对存量 finding_evidence 按存储包络（finding + callGraph）重建链物化。
+     * 同帧链（单节点零边）能力上线后的存量补建入口；幂等——storeChains 按 chainId upsert，
+     * 已有链不重复。重扫同样会走新逻辑，本方法只服务「不重扫即补看链」的场景。
+     *
+     * @return evidenceRows=证据行数、withChains=产出链的行数、chains=物化链总数
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public Map<String, Integer> replayChainsForProject(Long projectId) {
+        List<FindingEvidence> rows = findingEvidenceRepository.findByProjectIdOrderByIdAsc(projectId);
+        int withChains = 0;
+        int chains = 0;
+        for (FindingEvidence row : rows) {
+            if (!StringUtils.hasText(row.getEvidenceJson()) || row.getVulnerabilityId() == null) {
+                continue;
+            }
+            try {
+                com.fasterxml.jackson.databind.JsonNode envelope =
+                        objectMapper.readTree(row.getEvidenceJson());
+                com.fasterxml.jackson.databind.JsonNode findingNode = envelope.path("finding");
+                if (!findingNode.isObject()) {
+                    continue;
+                }
+                UnifiedFinding finding = objectMapper.convertValue(findingNode, UnifiedFinding.class);
+                finding.setProjectId(projectId);
+                String callGraphJson = envelope.path("callGraph").isTextual()
+                        ? envelope.path("callGraph").asText() : null;
+                int stored = persistAuditChains(finding, row.getVulnerabilityId(), row.getId(), callGraphJson);
+                if (stored > 0) {
+                    withChains++;
+                    chains += stored;
+                }
+            } catch (Exception e) {
+                log.warn("链回填单行失败（跳过）evidenceId={}：{}", row.getId(), e.getMessage());
+            }
+        }
+        Map<String, Integer> result = new LinkedHashMap<String, Integer>();
+        result.put("evidenceRows", rows == null ? 0 : rows.size());
+        result.put("withChains", Integer.valueOf(withChains));
+        result.put("chains", Integer.valueOf(chains));
+        return result;
     }
 
     /** 漏洞编号：VN-日期-6 位随机十六进制（如 VN-20260903-7K3X9Q 风格），单次落库前生成。 */

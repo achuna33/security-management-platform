@@ -36,6 +36,30 @@ public final class CypherQueryValidator {
         }
     }
 
+    /**
+     * 校验语句为 ∪ 图幂等物化写入：仅允许 MERGE（可携带 ON CREATE/ON MATCH SET 子句）。
+     * 独立 CREATE/SET/DELETE/CALL 等仍拒绝——写入通道只对图写入器开放且不可挪作他用。
+     */
+    public static void assertMergeWrite(String cypherQuery) {
+        if (cypherQuery == null || cypherQuery.trim().isEmpty()) {
+            throw new IllegalArgumentException("写入语句不能为空");
+        }
+        String normalized = stripCommentsAndStrings(cypherQuery.trim());
+        if (containsMultipleStatements(normalized)) {
+            throw new IllegalArgumentException("不允许执行多条语句");
+        }
+        // MERGE 与其携带的 ON CREATE/ON MATCH SET 是幂等物化的合法形态，摘除后按禁词扫描
+        String remainder = normalized
+                .replaceAll("(?i)\\bMERGE\\b", " ")
+                .replaceAll("(?i)\\bON\\s+(?:CREATE|MATCH)\\s+SET\\b", " ");
+        Matcher matcher = FORBIDDEN_KEYWORDS.matcher(remainder);
+        if (matcher.find()) {
+            throw new IllegalArgumentException(
+                    "∪ 图写入仅允许 MERGE 幂等写入（可含 ON CREATE/MATCH SET），禁止 "
+                            + matcher.group().trim());
+        }
+    }
+
     private static boolean containsMultipleStatements(String normalized) {
         int idx = normalized.indexOf(';');
         if (idx < 0) {

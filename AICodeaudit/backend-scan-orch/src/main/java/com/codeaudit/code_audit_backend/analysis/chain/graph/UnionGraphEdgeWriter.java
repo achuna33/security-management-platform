@@ -79,7 +79,7 @@ public class UnionGraphEdgeWriter {
         params.put("kind", StringUtils.hasText(kind) ? kind : "UNKNOWN");
         params.put("evidenceJson", StringUtils.hasText(evidenceJson) ? evidenceJson : null);
         try {
-            neo4jService.executeQuery(
+            neo4jService.executeMergeWrite(
                     "MERGE (to:Method {logicalId: $toKey}) "
                             + "ON CREATE SET to.key = $toKey "
                             + "ON MATCH SET to.key = coalesce(to.key, $toKey) "
@@ -117,7 +117,7 @@ public class UnionGraphEdgeWriter {
             params.put("heuristic", Boolean.valueOf(spec.isHeuristic()));
             params.put("kind", StringUtils.hasText(spec.getKind()) ? spec.getKind() : "UNKNOWN");
             try {
-                neo4jService.executeQuery(MERGE_EDGE_CYPHER, params);
+                neo4jService.executeMergeWrite(MERGE_EDGE_CYPHER, params);
             } catch (Exception e) {
                 log.warn("∪ 图边写入失败（跳过）{}->{}: {}", spec.getFromKey(), spec.getToKey(), e.getMessage());
             }
@@ -134,7 +134,7 @@ public class UnionGraphEdgeWriter {
         params.put("type", entryType);
         params.put("ref", StringUtils.hasText(ref) ? ref : methodKey);
         try {
-            neo4jService.executeQuery(MERGE_ENTRY_CYPHER, params);
+            neo4jService.executeMergeWrite(MERGE_ENTRY_CYPHER, params);
         } catch (Exception e) {
             log.warn("∪ 图入口写入失败（跳过）{}: {}", methodKey, e.getMessage());
         }

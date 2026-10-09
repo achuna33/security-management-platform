@@ -1,11 +1,23 @@
 {
     "schemaVersion": "php-sast-eval-report/v1",
-    "generatedAt": "2026-09-21T10:09:09+00:00",
+    "generatedAt": "2026-10-08T20:20:39+00:00",
     "metrics": {
-        "countedSamples": 210,
+        "countedSamples": 215,
         "p0Recall": 1,
         "highFalsePositiveRate": 0,
-        "parseSuccessRate": 1
+        "parseSuccessRate": 1,
+        "bySource": {
+            "synthetic": {
+                "countedSamples": 210,
+                "p0Recall": 1,
+                "highFalsePositiveRate": 0
+            },
+            "realworld": {
+                "countedSamples": 5,
+                "p0Recall": 1,
+                "highFalsePositiveRate": 0
+            }
+        }
     },
     "thresholds": {
         "minSamples": 200,
@@ -18,6 +30,7 @@
         {
             "sampleId": "demo-pdo-safe",
             "countsTowardMetrics": false,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -29,6 +42,7 @@
         {
             "sampleId": "demo-sqli-vanilla",
             "countsTowardMetrics": false,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -38,8 +52,69 @@
             "falsePositive": false
         },
         {
+            "sampleId": "realworld-buildadmin-bind-params",
+            "countsTowardMetrics": true,
+            "source": "realworld",
+            "category": "sql-injection",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 2,
+            "expectedHits": 1,
+            "expectedTotal": 1,
+            "falsePositive": false
+        },
+        {
+            "sampleId": "realworld-buildadmin-install-sqli",
+            "countsTowardMetrics": true,
+            "source": "realworld",
+            "category": "sql-injection",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 1,
+            "expectedHits": 1,
+            "expectedTotal": 1,
+            "falsePositive": false
+        },
+        {
+            "sampleId": "realworld-buildadmin-pattern-guard",
+            "countsTowardMetrics": true,
+            "source": "realworld",
+            "category": "safe",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 0,
+            "expectedHits": 0,
+            "expectedTotal": 0,
+            "falsePositive": false
+        },
+        {
+            "sampleId": "realworld-buildadmin-realpath-containment",
+            "countsTowardMetrics": true,
+            "source": "realworld",
+            "category": "safe",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 1,
+            "expectedHits": 0,
+            "expectedTotal": 0,
+            "falsePositive": false
+        },
+        {
+            "sampleId": "realworld-buildadmin-terminal-new-receiver",
+            "countsTowardMetrics": true,
+            "source": "realworld",
+            "category": "command-injection",
+            "framework": "thinkphp",
+            "parseErrors": 0,
+            "producedFindings": 1,
+            "expectedHits": 1,
+            "expectedTotal": 1,
+            "falsePositive": false
+        },
+        {
             "sampleId": "syn-code-execution-0175",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -51,6 +126,7 @@
         {
             "sampleId": "syn-code-execution-0176",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -62,6 +138,7 @@
         {
             "sampleId": "syn-code-execution-0177",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -73,6 +150,7 @@
         {
             "sampleId": "syn-code-execution-0178",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -84,6 +162,7 @@
         {
             "sampleId": "syn-code-execution-0179",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -95,6 +174,7 @@
         {
             "sampleId": "syn-code-execution-0180",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -106,6 +186,7 @@
         {
             "sampleId": "syn-code-execution-0181",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "laravel",
             "parseErrors": 0,
@@ -117,6 +198,7 @@
         {
             "sampleId": "syn-code-execution-0182",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -128,6 +210,7 @@
         {
             "sampleId": "syn-code-execution-0183",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "laravel",
             "parseErrors": 0,
@@ -139,6 +222,7 @@
         {
             "sampleId": "syn-code-execution-0184",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -150,6 +234,7 @@
         {
             "sampleId": "syn-command-injection-0071",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -161,6 +246,7 @@
         {
             "sampleId": "syn-command-injection-0072",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -172,6 +258,7 @@
         {
             "sampleId": "syn-command-injection-0073",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -183,6 +270,7 @@
         {
             "sampleId": "syn-command-injection-0074",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -194,6 +282,7 @@
         {
             "sampleId": "syn-command-injection-0075",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -205,6 +294,7 @@
         {
             "sampleId": "syn-command-injection-0076",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -216,6 +306,7 @@
         {
             "sampleId": "syn-command-injection-0077",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -227,6 +318,7 @@
         {
             "sampleId": "syn-command-injection-0078",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -238,6 +330,7 @@
         {
             "sampleId": "syn-command-injection-0079",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -249,6 +342,7 @@
         {
             "sampleId": "syn-command-injection-0080",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -260,6 +354,7 @@
         {
             "sampleId": "syn-command-injection-0081",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -271,6 +366,7 @@
         {
             "sampleId": "syn-command-injection-0082",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -282,6 +378,7 @@
         {
             "sampleId": "syn-command-injection-0083",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -293,6 +390,7 @@
         {
             "sampleId": "syn-command-injection-0084",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -304,6 +402,7 @@
         {
             "sampleId": "syn-command-injection-0085",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -315,6 +414,7 @@
         {
             "sampleId": "syn-command-injection-0086",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -326,6 +426,7 @@
         {
             "sampleId": "syn-command-injection-0087",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -337,6 +438,7 @@
         {
             "sampleId": "syn-command-injection-0088",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -348,6 +450,7 @@
         {
             "sampleId": "syn-command-injection-0089",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -359,6 +462,7 @@
         {
             "sampleId": "syn-command-injection-0090",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -370,6 +474,7 @@
         {
             "sampleId": "syn-deserialization-0155",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -381,6 +486,7 @@
         {
             "sampleId": "syn-deserialization-0156",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -392,6 +498,7 @@
         {
             "sampleId": "syn-deserialization-0157",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -403,6 +510,7 @@
         {
             "sampleId": "syn-deserialization-0158",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "laravel",
             "parseErrors": 0,
@@ -414,6 +522,7 @@
         {
             "sampleId": "syn-deserialization-0159",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -425,6 +534,7 @@
         {
             "sampleId": "syn-deserialization-0160",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -436,6 +546,7 @@
         {
             "sampleId": "syn-deserialization-0161",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -447,6 +558,7 @@
         {
             "sampleId": "syn-deserialization-0162",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -458,6 +570,7 @@
         {
             "sampleId": "syn-deserialization-0163",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -469,6 +582,7 @@
         {
             "sampleId": "syn-deserialization-0164",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "laravel",
             "parseErrors": 0,
@@ -480,6 +594,7 @@
         {
             "sampleId": "syn-deserialization-0165",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -491,6 +606,7 @@
         {
             "sampleId": "syn-deserialization-0166",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -502,6 +618,7 @@
         {
             "sampleId": "syn-deserialization-0167",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "laravel",
             "parseErrors": 0,
@@ -513,6 +630,7 @@
         {
             "sampleId": "syn-deserialization-0168",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "laravel",
             "parseErrors": 0,
@@ -524,6 +642,7 @@
         {
             "sampleId": "syn-file-include-0135",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -535,6 +654,7 @@
         {
             "sampleId": "syn-file-include-0136",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -546,6 +666,7 @@
         {
             "sampleId": "syn-file-include-0137",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -557,6 +678,7 @@
         {
             "sampleId": "syn-file-include-0138",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -568,6 +690,7 @@
         {
             "sampleId": "syn-file-include-0139",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -579,6 +702,7 @@
         {
             "sampleId": "syn-file-include-0140",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -590,6 +714,7 @@
         {
             "sampleId": "syn-file-include-0141",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -601,6 +726,7 @@
         {
             "sampleId": "syn-file-include-0142",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -612,6 +738,7 @@
         {
             "sampleId": "syn-file-include-0143",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -623,6 +750,7 @@
         {
             "sampleId": "syn-file-include-0144",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -634,6 +762,7 @@
         {
             "sampleId": "syn-file-include-0145",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -645,6 +774,7 @@
         {
             "sampleId": "syn-file-include-0146",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -656,6 +786,7 @@
         {
             "sampleId": "syn-mismatch-code-execution-0188",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -667,6 +798,7 @@
         {
             "sampleId": "syn-mismatch-code-execution-0189",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "laravel",
             "parseErrors": 0,
@@ -678,6 +810,7 @@
         {
             "sampleId": "syn-mismatch-code-execution-0190",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -689,6 +822,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0097",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -700,6 +834,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0098",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -711,6 +846,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0099",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -722,6 +858,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0100",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -733,6 +870,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0101",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -744,6 +882,7 @@
         {
             "sampleId": "syn-mismatch-command-injection-0102",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "command-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -755,6 +894,7 @@
         {
             "sampleId": "syn-mismatch-deserialization-0172",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "laravel",
             "parseErrors": 0,
@@ -766,6 +906,7 @@
         {
             "sampleId": "syn-mismatch-deserialization-0173",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -777,6 +918,7 @@
         {
             "sampleId": "syn-mismatch-deserialization-0174",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "deserialization",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -788,6 +930,7 @@
         {
             "sampleId": "syn-mismatch-file-include-0151",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -799,6 +942,7 @@
         {
             "sampleId": "syn-mismatch-file-include-0152",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -810,6 +954,7 @@
         {
             "sampleId": "syn-mismatch-file-include-0153",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "laravel",
             "parseErrors": 0,
@@ -821,6 +966,7 @@
         {
             "sampleId": "syn-mismatch-file-include-0154",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "file-include",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -832,6 +978,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0056",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -843,6 +990,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0057",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -854,6 +1002,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0058",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -865,6 +1014,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0059",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -876,6 +1026,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0060",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -887,6 +1038,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0061",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -898,6 +1050,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0062",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -909,6 +1062,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0063",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -920,6 +1074,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0064",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -931,6 +1086,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0065",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -942,6 +1098,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0066",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -953,6 +1110,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0067",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -964,6 +1122,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0068",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -975,6 +1134,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0069",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -986,6 +1146,7 @@
         {
             "sampleId": "syn-mismatch-sql-injection-0070",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -997,6 +1158,7 @@
         {
             "sampleId": "syn-mismatch-unsafe-file-upload-0199",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1008,6 +1170,7 @@
         {
             "sampleId": "syn-mismatch-unsafe-file-upload-0200",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1019,6 +1182,7 @@
         {
             "sampleId": "syn-mismatch-xss-0129",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1030,6 +1194,7 @@
         {
             "sampleId": "syn-mismatch-xss-0130",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1041,6 +1206,7 @@
         {
             "sampleId": "syn-mismatch-xss-0131",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1052,6 +1218,7 @@
         {
             "sampleId": "syn-mismatch-xss-0132",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1063,6 +1230,7 @@
         {
             "sampleId": "syn-mismatch-xss-0133",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1074,6 +1242,7 @@
         {
             "sampleId": "syn-mismatch-xss-0134",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1085,6 +1254,7 @@
         {
             "sampleId": "syn-safe-code-execution-0185",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1096,6 +1266,7 @@
         {
             "sampleId": "syn-safe-code-execution-0186",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1107,6 +1278,7 @@
         {
             "sampleId": "syn-safe-code-execution-0187",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1118,10 +1290,11 @@
         {
             "sampleId": "syn-safe-command-injection-0091",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1129,10 +1302,11 @@
         {
             "sampleId": "syn-safe-command-injection-0092",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1140,10 +1314,11 @@
         {
             "sampleId": "syn-safe-command-injection-0093",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1151,10 +1326,11 @@
         {
             "sampleId": "syn-safe-command-injection-0094",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1162,10 +1338,11 @@
         {
             "sampleId": "syn-safe-command-injection-0095",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1173,10 +1350,11 @@
         {
             "sampleId": "syn-safe-command-injection-0096",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1184,6 +1362,7 @@
         {
             "sampleId": "syn-safe-deserialization-0169",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1195,6 +1374,7 @@
         {
             "sampleId": "syn-safe-deserialization-0170",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1206,6 +1386,7 @@
         {
             "sampleId": "syn-safe-deserialization-0171",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1217,10 +1398,11 @@
         {
             "sampleId": "syn-safe-file-include-0147",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1228,10 +1410,11 @@
         {
             "sampleId": "syn-safe-file-include-0148",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1239,10 +1422,11 @@
         {
             "sampleId": "syn-safe-file-include-0149",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1250,10 +1434,11 @@
         {
             "sampleId": "syn-safe-file-include-0150",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1261,6 +1446,7 @@
         {
             "sampleId": "syn-safe-general-0201",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1272,6 +1458,7 @@
         {
             "sampleId": "syn-safe-general-0202",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1283,6 +1470,7 @@
         {
             "sampleId": "syn-safe-general-0203",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1294,10 +1482,11 @@
         {
             "sampleId": "syn-safe-general-0204",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1305,6 +1494,7 @@
         {
             "sampleId": "syn-safe-general-0205",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1316,6 +1506,7 @@
         {
             "sampleId": "syn-safe-general-0206",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1327,10 +1518,11 @@
         {
             "sampleId": "syn-safe-general-0207",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1338,6 +1530,7 @@
         {
             "sampleId": "syn-safe-general-0208",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1349,6 +1542,7 @@
         {
             "sampleId": "syn-safe-general-0209",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1360,6 +1554,7 @@
         {
             "sampleId": "syn-safe-general-0210",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1371,6 +1566,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0041",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1382,6 +1578,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0042",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1393,6 +1590,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0043",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1404,6 +1602,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0044",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1415,6 +1614,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0045",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1426,6 +1626,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0046",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1437,6 +1638,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0047",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1448,6 +1650,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0048",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1459,6 +1662,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0049",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1470,6 +1674,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0050",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1481,6 +1686,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0051",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1492,6 +1698,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0052",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1503,6 +1710,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0053",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1514,6 +1722,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0054",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1525,6 +1734,7 @@
         {
             "sampleId": "syn-safe-sql-injection-0055",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1536,10 +1746,11 @@
         {
             "sampleId": "syn-safe-unsafe-file-upload-0197",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1547,10 +1758,11 @@
         {
             "sampleId": "syn-safe-unsafe-file-upload-0198",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1558,10 +1770,11 @@
         {
             "sampleId": "syn-safe-xss-0123",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1569,10 +1782,11 @@
         {
             "sampleId": "syn-safe-xss-0124",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1580,10 +1794,11 @@
         {
             "sampleId": "syn-safe-xss-0125",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1591,10 +1806,11 @@
         {
             "sampleId": "syn-safe-xss-0126",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1602,10 +1818,11 @@
         {
             "sampleId": "syn-safe-xss-0127",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1613,10 +1830,11 @@
         {
             "sampleId": "syn-safe-xss-0128",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "safe",
             "framework": "vanilla",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false
@@ -1624,6 +1842,7 @@
         {
             "sampleId": "syn-sql-injection-0001",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1635,6 +1854,7 @@
         {
             "sampleId": "syn-sql-injection-0002",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1646,6 +1866,7 @@
         {
             "sampleId": "syn-sql-injection-0003",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1657,6 +1878,7 @@
         {
             "sampleId": "syn-sql-injection-0004",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1668,6 +1890,7 @@
         {
             "sampleId": "syn-sql-injection-0005",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1679,6 +1902,7 @@
         {
             "sampleId": "syn-sql-injection-0006",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1690,6 +1914,7 @@
         {
             "sampleId": "syn-sql-injection-0007",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1701,6 +1926,7 @@
         {
             "sampleId": "syn-sql-injection-0008",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1712,6 +1938,7 @@
         {
             "sampleId": "syn-sql-injection-0009",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1723,6 +1950,7 @@
         {
             "sampleId": "syn-sql-injection-0010",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1734,6 +1962,7 @@
         {
             "sampleId": "syn-sql-injection-0011",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1745,6 +1974,7 @@
         {
             "sampleId": "syn-sql-injection-0012",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1756,6 +1986,7 @@
         {
             "sampleId": "syn-sql-injection-0013",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1767,6 +1998,7 @@
         {
             "sampleId": "syn-sql-injection-0014",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1778,6 +2010,7 @@
         {
             "sampleId": "syn-sql-injection-0015",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1789,6 +2022,7 @@
         {
             "sampleId": "syn-sql-injection-0016",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1800,6 +2034,7 @@
         {
             "sampleId": "syn-sql-injection-0017",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1811,6 +2046,7 @@
         {
             "sampleId": "syn-sql-injection-0018",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1822,6 +2058,7 @@
         {
             "sampleId": "syn-sql-injection-0019",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1833,6 +2070,7 @@
         {
             "sampleId": "syn-sql-injection-0020",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1844,6 +2082,7 @@
         {
             "sampleId": "syn-sql-injection-0021",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1855,6 +2094,7 @@
         {
             "sampleId": "syn-sql-injection-0022",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1866,6 +2106,7 @@
         {
             "sampleId": "syn-sql-injection-0023",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1877,6 +2118,7 @@
         {
             "sampleId": "syn-sql-injection-0024",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1888,6 +2130,7 @@
         {
             "sampleId": "syn-sql-injection-0025",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1899,6 +2142,7 @@
         {
             "sampleId": "syn-sql-injection-0026",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1910,6 +2154,7 @@
         {
             "sampleId": "syn-sql-injection-0027",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1921,6 +2166,7 @@
         {
             "sampleId": "syn-sql-injection-0028",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -1932,6 +2178,7 @@
         {
             "sampleId": "syn-sql-injection-0029",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1943,6 +2190,7 @@
         {
             "sampleId": "syn-sql-injection-0030",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1954,6 +2202,7 @@
         {
             "sampleId": "syn-sql-injection-0031",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1965,6 +2214,7 @@
         {
             "sampleId": "syn-sql-injection-0032",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -1976,6 +2226,7 @@
         {
             "sampleId": "syn-sql-injection-0033",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1987,6 +2238,7 @@
         {
             "sampleId": "syn-sql-injection-0034",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -1998,6 +2250,7 @@
         {
             "sampleId": "syn-sql-injection-0035",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2009,6 +2262,7 @@
         {
             "sampleId": "syn-sql-injection-0036",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2020,6 +2274,7 @@
         {
             "sampleId": "syn-sql-injection-0037",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2031,6 +2286,7 @@
         {
             "sampleId": "syn-sql-injection-0038",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2042,6 +2298,7 @@
         {
             "sampleId": "syn-sql-injection-0039",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2053,6 +2310,7 @@
         {
             "sampleId": "syn-sql-injection-0040",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "sql-injection",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2064,6 +2322,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0191",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2075,6 +2334,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0192",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2086,6 +2346,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0193",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2097,6 +2358,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0194",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2108,6 +2370,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0195",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2119,6 +2382,7 @@
         {
             "sampleId": "syn-unsafe-file-upload-0196",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "unsafe-file-upload",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2130,6 +2394,7 @@
         {
             "sampleId": "syn-xss-0103",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2141,6 +2406,7 @@
         {
             "sampleId": "syn-xss-0104",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2152,6 +2418,7 @@
         {
             "sampleId": "syn-xss-0105",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2163,6 +2430,7 @@
         {
             "sampleId": "syn-xss-0106",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2174,6 +2442,7 @@
         {
             "sampleId": "syn-xss-0107",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2185,6 +2454,7 @@
         {
             "sampleId": "syn-xss-0108",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2196,6 +2466,7 @@
         {
             "sampleId": "syn-xss-0109",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2207,6 +2478,7 @@
         {
             "sampleId": "syn-xss-0110",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2218,6 +2490,7 @@
         {
             "sampleId": "syn-xss-0111",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2229,6 +2502,7 @@
         {
             "sampleId": "syn-xss-0112",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2240,6 +2514,7 @@
         {
             "sampleId": "syn-xss-0113",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2251,6 +2526,7 @@
         {
             "sampleId": "syn-xss-0114",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2262,6 +2538,7 @@
         {
             "sampleId": "syn-xss-0115",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2273,6 +2550,7 @@
         {
             "sampleId": "syn-xss-0116",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2284,6 +2562,7 @@
         {
             "sampleId": "syn-xss-0117",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2295,6 +2574,7 @@
         {
             "sampleId": "syn-xss-0118",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2306,6 +2586,7 @@
         {
             "sampleId": "syn-xss-0119",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "laravel",
             "parseErrors": 0,
@@ -2317,6 +2598,7 @@
         {
             "sampleId": "syn-xss-0120",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2328,6 +2610,7 @@
         {
             "sampleId": "syn-xss-0121",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "vanilla",
             "parseErrors": 0,
@@ -2339,6 +2622,7 @@
         {
             "sampleId": "syn-xss-0122",
             "countsTowardMetrics": true,
+            "source": "synthetic",
             "category": "xss",
             "framework": "thinkphp",
             "parseErrors": 0,
@@ -2350,10 +2634,11 @@
         {
             "sampleId": "tp5-invokefunction-gadget-0001",
             "countsTowardMetrics": false,
+            "source": "synthetic",
             "category": "code-execution",
             "framework": "thinkphp",
             "parseErrors": 0,
-            "producedFindings": 0,
+            "producedFindings": 1,
             "expectedHits": 0,
             "expectedTotal": 0,
             "falsePositive": false

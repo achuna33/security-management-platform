@@ -29,7 +29,9 @@ import com.codeaudit.common.error.ErrorCode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import com.codeaudit.code_audit_backend.analysis.AnalysisEngineLanguageSupport;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.util.StringUtils;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -502,6 +504,14 @@ public class AuditTaskProcessor {
     private String resolveTaskLanguage(AuditTask task) {
         if (task == null || task.getProject() == null) {
             return LanguageCodes.JAVA;
+        }
+        // M3/TODO-098：polyglot fan-out 任务的引擎自带语言域（NODE_SAST=javascript 等），
+        // 项目主语言对次引擎无意义（否则触发「仅支持 X 项目」断言）
+        if (StringUtils.hasText(task.getEngine())) {
+            String engineLanguage = AnalysisEngineLanguageSupport.languageForEngine(task.getEngine());
+            if (StringUtils.hasText(engineLanguage)) {
+                return engineLanguage;
+            }
         }
         return LanguageCodes.normalize(task.getProject().getLanguage());
     }

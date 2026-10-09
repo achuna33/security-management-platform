@@ -27,6 +27,7 @@
 |---|---|---|---|---|---|---|---|---|
 | `analysis.java-deep.worker.enabled` | 路由（JVM 内 compat ↔ 外置 worker :18083） | `false` | 全局 | `JAVA_DEEP_WORKER_ENABLED`；docker-compose.java-deep.yml overlay 开启 | 引擎分离 P2 / M1 | ZCode | remote 占比 ≥95% 且对拍零差异经真实流量观测后转默认 `true` | M1 末 |
 | `analysis.java-deep.worker.fallback-to-compat` | 降级链（worker 失败回落 JVM 内并标注 degradedReason） | `true` | 全局 | properties | 引擎分离 P1 | ZCode | **长期保留**（方案 §0 硬约束），仅收敛配置项写法 | 长期 |
+| `analysis.java-deep.worker.inspect-enabled` | 路由（JAVA_DEEP Inspect 调试通道按 worker 外置处理，非完整分析路由） | `false` | 全局 | properties（application.properties 登记） | 引擎分离配套 | ZCode | Inspect 通道与主路由共用 worker 部署稳定后并入 `enabled` 单开关 | 长期 |
 | `analysis.go-deep.worker.enabled` | 路由（外置 go-analysis-worker :18085） | `false`（生产默认外置，见现状盘点 §1.1） | 全局 | properties/ENV | 引擎分离既有 | ZCode | 同 java-deep 口径 | M1 末 |
 | `analysis.go-deep.worker.fallback-to-detector` | 降级链（回落内置 detector） | `true` | 全局 | properties | 引擎分离既有 | ZCode | **长期保留** | 长期 |
 | `analysis.go-deep.worker.include-tests` | 行为开关（扫描是否含测试目录，非灰度） | `false` | 全局 | properties | 既有 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
@@ -72,6 +73,13 @@
 | 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
 |---|---|---|---|---|---|---|---|---|
 | `codeql.runner.mode` | 执行形态（`docker` / `local`；非法值启动失败。docker→local 自动回退默认 **关**，CQL-4） | `docker`（基础文件）/ `local`（codeql overlay） | 全局 | `CODEQL_RUNNER_MODE`；docker-compose.codeql.yml overlay | M0 遗留收口 | ZCode | codeql-runner 改造为 worker-v1 领任务（引擎分离 P3）后收敛单一路径 | M1/P3 |
+
+## 4b. Agent 扫描能力通用性整改（TODO-095~101，`analysis.*`）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `analysis.polyglot-fanout-enabled` | 行为开关（制品事实驱动的次语言引擎 fan-out：用户未显式指定引擎时按制品语言探测派生次引擎任务，如 PHP+web/Vue → 追加 NODE_SAST） | `true` | 全局 | properties / `ANALYSIS_POLYGLOT_FANOUT_ENABLED` | TODO-098 | ZCode | 稳定一个观察期（真实项目 fan-out 命中率与误派生率达标）后转默认 `true` 固化删除开关 | TODO-098 验收后 |
+| `analysis.hygiene-rules-enabled` | 行为开关（卫生规则组第二检测面：TLS 校验关闭/弱随机/硬编码默认密钥/cookie 属性/调试开启，全引擎执行） | `true` | 全局 | properties / `ANALYSIS_HYGIENE_RULES_ENABLED` | TODO-099 | ZCode | 规则误报率经真实项目观测达标后转默认 `true` 固化删除开关 | TODO-099 验收后 |
 
 ## 5. 边界说明（不属于本台账）
 

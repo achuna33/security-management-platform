@@ -121,6 +121,7 @@ public final class LlmErrorClassifier {
     /**
      * 是否为模型供应商限流类错误（429 / rate limit / RPM 超限）。
      * 余额不足/配额用尽不是瞬时限流：GLM 以 429 返回 1113，重试无意义。
+     * 中文供应商文案（如「您的账户已达到速率限制，请您控制请求频率」）同样按限流处理。
      */
     public static boolean isRateLimit(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
@@ -136,7 +137,10 @@ public final class LlmErrorClassifier {
                 || lower.contains("requests per minute")
                 || lower.contains("requests per second")
                 || lower.contains("model rate limit exceeded")
-                || raw.contains("模型调用触发限流");
+                || raw.contains("模型调用触发限流")
+                || raw.contains("速率限制")
+                || raw.contains("请求频率过高")
+                || raw.contains("请求过于频繁");
     }
 
     /** Dify/通用工作流控制 SSE 事件名：无用户可见文本。 */

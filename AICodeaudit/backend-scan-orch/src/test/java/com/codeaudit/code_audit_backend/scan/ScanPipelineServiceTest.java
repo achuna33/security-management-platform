@@ -58,6 +58,8 @@ class ScanPipelineServiceTest {
     private FileInfoService fileInfoService;
     @Mock
     private ScanScopeVersionService scanScopeVersionService;
+    @Mock
+    private ArtifactLanguageDetectionService artifactLanguageDetectionService;
 
     private ScanPipelineService scanPipelineService;
 
@@ -72,7 +74,8 @@ class ScanPipelineServiceTest {
                 scanOptionsCodec,
                 fileInfoService,
                 new CallGraphRuntimeConfig(1, "full"),
-                scanScopeVersionService);
+                scanScopeVersionService,
+                artifactLanguageDetectionService);
         doNothing().when(licenseGuard).requireValid();
         org.mockito.Mockito.lenient().doAnswer(invocation -> {
             ScanOptions options = invocation.getArgument(2);

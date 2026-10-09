@@ -254,6 +254,72 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 存量台账 136 条旧口径指纹不迁移（候选+位置签名可匹配），自然演进。
 - 展示口径确认：`/api/defects` 经 resolveScopedTask 已默认最新成功任务（增量多轮各存完整快照、展示永远本轮）——无需改动。
 
+### TODO-094 [x] ∪ 图黑板激活第一批——链契约三修复 + 模型错配对齐 + Neo4j 存量迁移 + 运行时闭环验证
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加于在途改动之上，未单独提交）
+- 背景：用户反馈「黑板的概念并没有在当前的模式中看到有效的运用」（2026-10-08）。实测确认三层断点：①链级输出契约（chain-contract）容器内已开但 30/30 失败——`ChainContractPrompts` 用 `shortId()` 把 64 位 chainId **截断成 12 位**注入，却要求模型「原样回填」，verifier 按 `[0-9a-f]{64}` 校验必然 malformed，repair prompt 同样点名截断 ID，死循环修不好；②技能引擎 HTTP 400「模型不存在，请检查模型代码」（智谱文案）——注册表 `AUDIT_LLM` 绑定 GLM entry + glm-5.3，但请求级 snapshot/旧中性键 `LLM_AUDIT_MODEL=deepseek-v4-flash` 优先命中，deepseek 模型名打到智谱端点必然 1211；③repair 轮模型按提示词输出顶层 `[{chainId...}]` 数组，`ChainContractAnswerParser` 只认对象内 `chains` 字段，repair 成果被静默丢弃（本轮单缺陷实测抓到：消息表里模型已回填完整 64 位 ID 的 chains，却 missing=1）。
+- 改动：
+  - `ChainContractPrompts`：注入段/前沿段/repair 段全部改用**完整 64 位 chainId**（`shortId` 删除）；注入段补 few-shot 合法输出示例（对象包裹 chains、三枚举值）；repair 提示词明确「对象包裹 chains 数组，不要裸输出数组」。
+  - `ChainContractAnswerParser`：新增 `extractFirstJsonArray`——顶层形态分流（剥围栏后以 `[` 开头走数组分支；对象提取失败也回退试数组），repair 轮顶层数组形态同样采信。
+  - 配置对齐（运营 SQL）：`env_variables` 的 `LLM_AUDIT_MODEL`/`DIFY_LLM_MODEL_AUDIT` 由 deepseek-v4-flash → **glm-5.3**（与 AUDIT_LLM 绑定一致，描述列留痕）；project 64 `ai_audit_enabled` 临时开启用于验证。
+  - 开关固化：`AI_AUDIT_CHAIN_CONTRACT_ENABLED`/`AI_AUDIT_AGENT_RUNTIME=PI` 原为手动 docker 注入（重建即丢），固化进 docker-compose.yml environment + .env（带注释与回退说明）。
+  - Neo4j 存量迁移：执行 `scripts/neo4j/migrate-union-graph-v1.cypher`——3333 Method 节点 100% 回填 key、5388 条 CALLS 边 100% 标记 origin=SAST_SEEDED/engine=LEGACY、4 索引就绪。
+  - 部署：容器镜像 2026-09-30 构建落后分支（无 TODO-091~093），BuildKit 构建被本机代理失效阻断（docker.io 元数据拉取 connection refused），改走既有 jar 热更模式：本地 JDK8 `mvn package` → 容器内备份 `app.jar.bak-20261008` → docker cp 替换 → restart。`ai_audit_logs` 表随新代码自动建表。
+- 验证（2026-10-08 项目 64 defectId=92529，1 条链最小验证面，SSE 单缺陷接口 defectIds 参数）：
+  - 首轮（chainId 修复后）：malformed **消失**（violations 从 missing+malformed → 仅 missing）、技能引擎 200、illegal input 清零、ai_audit_logs 全链路事件落库（MODEL_RESOLVED→…→BATCH_COMPLETE）。
+  - 次轮（顶层数组解析修复后）：**CHAIN_CONTRACT_REPAIRED success 首次出现**、`audit_chain_verdict` 首次落库（chainId=f337883f…64 位完整、verdict=INCONCLUSIVE、model=glm-5.3）——「违规→repair→补齐→REPAIRED→判定落库」闭环首次在真实环境走通。
+  - 单测：ChainContractMechanicsTest 10/10 + ChainContractEnforcementTest 7/7（新增顶层数组形态 3 断言、完整 chainId 注入/repair 点名断言，修正原「12 位短形态与注入段一致」的错误断言）。
+- 残留（下批）：①新扫描物化入图（S3 materializeIntoUnionGraph）未端到端验证——force 重扫同 revision 被 v3 指纹去重挡住（任务 304 仅 1 行新 evidence、0 新链），需真实代码变更扫描触发；②落库闸仍按主答案校验（首轮模型不输出 chains 时标记 VIOLATION，design as-is，等模型首轮输出率观察）；③BuildKit 代理修复后应重建正式镜像（当前为 jar 热更，容器重建会回退到 09-30 镜像——**重建前需先修复构建或重新热更**）。
+
+### TODO-095~101 [x] Agent 扫描能力通用性整改——六个里程碑（M1 安全语义 / M2 可达性与权限语境 / M3 polyglot fan-out / M4 卫生规则 / M5 全局上下文 / M6 评测口径）（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）；分支：`audit-ux-terminology-remediation`（叠加未提交）；方案：`AICodeaudit/开发设计方案-Agent扫描能力通用性整改.md`（含实施记录与偏差）
+- 背景：buildadmin（项目 63）ZCode 对比扫描实证——12 条 SAST 落库 9 条误报/虚高（75%）、24 条漏报（前端 133 Vue 零覆盖、依赖零扫描、非污点类全漏）。六个底层根因（调度无制品事实 / 污点引擎无安全语义 / 可达性与权限语境脱节 / 无第二检测面 / 评测集与规则集同源 / 计量三口径）逐项治理。
+- 改动（按里程碑）：
+  - **M1 安全语义（php-analysis-worker）**：SQL sink 全量挂 `sqlFirstArg/sqlSecondArg` argFilter（绑定位带源→SANITIZED 证据行 bind-param-position，不再 PROVEN）；preg_match 锚定白名单守卫（正向分支 + 守卫子句 `!preg_match+终止` 两形态）；realpath+str_starts_with 包含守卫（file 档 Sink 降 SANITIZED）；SAFE_TRANSFORMS/assignTo 判净保留证据条目（verdictSanitized 从恒 0 变可见）；RulePack 契约扩展 `sanitizers` 段（fail-closed + 内置优先防降级）。
+  - **M2 可达性与权限语境**：`receiverTypeHint/typeOfReceiver` 补 `New_` 分支（`(new X())->m()` 调用边解析，Terminal::exec 真 sink 复活）；ThinkPHP 斜杠路由 action 与 `think\facade\Route` 门面识别；入口 authContext 标注（noNeedLogin→unauthenticated / isSuperAdmin→privileged / noNeedPermission→low_privilege，随 entryReach 透出）；orchestrator `applyAuthContextAdjustment`（升/降一档 + 描述标注）。
+  - **M3 polyglot fan-out（scan-orch）**：`ArtifactLanguageDetectionService` 制品语言探测；`maybeFanOutPolyglotTasks` 次引擎任务派生（显式指定引擎不 fan-out、不级联、幂等）；`languageForEngine` 引擎语言域（修 NODE_SAST 断言误伤）；node worker 子目录 package.json 识别 + zip 解压改中央目录驱动（流式 data-descriptor zip 此前必现失败）；SCA 默认开启（存量不动）。
+  - **M4 卫生规则组**：`HygieneRuleScanService` 5 规则（tls-verify-off / weak-random-in-auth / hardcoded-default-key / cookie-flags-off / debug-enabled），全引擎执行；开关已登记 feature-flags.md §4b。
+  - **M5 全局上下文**：`ProjectGlobalContextService`（安装锁/调试开关/lockfile 完整性→project_scan_context）；`appendProjectGlobalContextSection` 注入 AI 复核（FULL_ONCE + SEGMENTED 两挂载点）。
+  - **M6 评测口径**：eval 5 个 realworld-buildadmin 真实样本 + labels.schema `source` 字段 + eval-runner 双口径 bySource；`AnalysisMetrics` 三值化（attempts/evidenceRows/vulnRows）+ ResultSummaryJson 透出 + v1/v2 契约 fixtures 同步。
+- 验证：php worker 222 tests 全绿（新增 10 项）；eval 双口径 PASS（synthetic 210：P0 100%/FP 0% 零回归；realworld 5：P0 100%/FP 0%）；scan-orch/backend 改动面全绿（CsharpM2/GraphMutationGuard/ArchitectureBoundary 等失败经空工作树基线复测确认为先前已存在）；buildadmin 端到端重扫（任务 312 PHP + 313 NODE fan-out）：误报消解 6/9、Terminal.exec critical 复活、4 条卫生规则命中、前端 6 条 NODE findings、verdictSanitized=5（此前恒 0）、metrics 三值 12/12/7、project_scan_context 落库。
+- 第二轮（同日，三项验收门禁补齐）：误报消解 8/9 ≥8 Must 达标（M1.2d 两参 in_array 字符串白名单守卫消解 15380、M1.2e `->request` httpClientUrl 只查 URL 位消解 15372、M1.2c 点号归一放宽 DIRECTORY_SEPARATOR、M1.2f 净化回调 HOF；任务 317 实测，realworld terminal 样本标注随语义更新为 SANITIZED）；依赖发现（项目 63 开 SCA：23 组件含 web/ npm manifest 联动 + 67 条依赖漏洞，axios 族即对比报告 N14）；零漂移指纹级 A/B（Java 项目 65 双跑 5 条全等、Go 新建项目 66 靶场任务 320/321 双跑 32 条全等、CSharp 源码零改动 + 契约绿；A/B 有效性以新 metrics 字段仅存新 jar 任务为证）；eval 终态双口径 P0 100%/FP 0%，php worker 225 tests 全绿。
+- 偏差与遗留：① M2.5 置信度链长折扣未做——「贯通钉死 1.0」是跨引擎校准契约（三端断言精确 1.0），需三端同步重校准，单列下批；② 15378/15381 残留——根因为跨方法数组返回粗粒度聚合（$app/$type 参数合法携带 file 档混入聚合），单列二期「数组返回槽位精度」专项；③ node worker 应跳过前端构建产物目录（public/install/assets 误入）；④ SCA 约束版本（^7.8.1 无 lock）不解析具体版本，guzzle/nelexa-zip 需 lockfile 或精确 pin 命中；⑤ 当前为 jar/源码热更部署，容器重建回退 09-30 镜像，重建前需重新热更。
+
+### TODO-094b [x] ∪ 图黑板激活第二批——只读护栏放行幂等物化 + 物化端到端验证 + 落库闸豁免 + 热更脚本（2026-10-08 晚）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加未提交）
+- 背景：承接 TODO-094 三条残留。物化端到端验证用新制品（项目 65「黑板验证-Java样本」，VulnController 命令注入 + XxeController XXE）触发，抓到**物化从未成功的真正根因**：`Neo4jServiceImpl.executeQuery` 无条件 `CypherQueryValidator.assertReadOnly` + `readTransaction`，UnionGraphEdgeWriter 的 MERGE 全被「仅允许只读查询」拦截——自 S3 合入起物化就 100% 静默失败（失败只告警不外抛）。
+- 改动：
+  - `CypherQueryValidator` 新增 `assertMergeWrite`：∪ 图写入白名单——仅放行 MERGE（含 ON CREATE/MATCH SET 幂等子句；MERGE/ON..SET 先摘除再按原禁词表扫描，独立 SET/CREATE/DELETE/CALL 仍拒绝）。原 `assertReadOnly` 护栏零改动。
+  - `Neo4jService` 新增 `executeMergeWrite`（default 抛 UnsupportedOperationException——测试桩零破坏），`Neo4jServiceImpl` 实现为校验 + `writeTransaction`。
+  - `UnionGraphEdgeWriter` 三处写入（writeEdges/writeProposedEdge/writeEntry）全部切换 `executeMergeWrite`。
+  - 落库闸豁免：`enforceChainContract` violations 非空时先查 `verdictSummary(defectId)`——undisposed=0（repair 轮已补齐判定）则记 `CHAIN_CONTRACT_PASSED(repaired)` 并不再追加 VIOLATION 标记/事件（方法注释本就声明「repair 后仍违规」语义，实现对齐设计）。
+  - `scripts/deploy-backend-jar.sh`：无代理环境的正式部署通道（JDK8 打包→容器内备份保留 5 份→替换→重启→健康检查 120s），说明容器重建后需重跑。
+- 验证：
+  - 物化端到端（项目 65 三制品三轮扫描）：①MySQL `audit_chain` 每轮新链落库；②Neo4j 出现 `origin=SAST_SEEDED/engine=INTERNAL_FAST` 溯源边 5 条（基线 5388 LEGACY 不变）；③样本加 `@GetMapping/@RequestParam` 后 **EntryPoint=1，`HTTP_ROUTE:WEB_REQUEST-[:EXPOSES]->demo.VulnController.handleCommand`** 落图；④「∪ 图边写入失败」告警消失。
+  - 落库闸（项目 65 defect 92553 真实审计）：事件时间序 `VIOLATION → REPAIRED → PASSED`，verdict 落库 `CONFIRMED/glm-5.3`（命令注入判定正确）。
+  - 单测：CypherQueryValidatorTest 17（新增 merge-write 4 例）+ PhpGraphQueryServiceTest 16（桩兼容）+ 链契约 17，全绿。
+- ⚠️ 事故记录（project 64 数据扰动，已恢复+根因已修）：force 重扫触发 overwrite 清空 vuln 行后，PHP_SAST 仅回 1/14 检出。**根因（2026-10-09 查明）不是映射层 regression，是 M-G3 图候选白名单的设计缺口**：`PhpGraphCandidateService` 候选按「sink 词方法名」（delete/query/edit）捞，而 worker `filterGraphCandidates` 按「finding 所在方法」（logStart/baseConfig 等任意名）硬白名单——两口径天然不一致；且图 CALLS 边覆盖不足（项目 64 实测 1074 边仅覆盖 3/13 漏洞方法，门面/动态 sink 调用未入边）。302 之前项目图不存在（候选空不过滤）所以从未暴露；force 重扫清图重建后图常在，漏检显形。**容器内 CLI 对照实验证实**：同制品 FULL 模式 14 findings、候选模式 0。
+  - 修复：①`analysis.php.graph-candidates-enabled` 开关（**默认 false** 保召回，图 sink 覆盖达标后再开）；②候选查询改并集口径（sink 名方法 ∪ sink 调用边 caller，`CALL{}` 包裹，真图验证 `Crud.php#delete` 等漏洞方法已进候选）；③数据回填（302 快照 evidence JSON 库内恢复 13 行）。
+  - **验证（任务 311）**：verdictProven=13 + notReachable=1（与 302 完全一致）；vulns=13、台账重建=12、MySQL 新增 10 条 PHP 链、**Neo4j 物化 26 条 `SAST_SEEDED/PHP_SAST` 新边**（PHP 链物化首次成功——写通道修复的连带收益）。
+  - 遗留：①图 sink 调用边覆盖度提升（门面/动态调用入图）后才可安全打开候选开关；②`deploy-backend-jar.sh` 首次运行修复了 `$STAMP` 紧跟全角括号的 bash 变量解析 bug（`${STAMP}` 包裹）。
+- GUI 验证与补修（2026-10-09，浏览器实测）：①项目 64 缺陷页 13 条全显示（方法名与 302 逐一吻合）、代码定位/污点源正常；②项目 65 漏洞 92553 细节区**链级处置徽标呈现**（「链确认 1/否决 0/存疑 0 · 链级处置：确认」+ 来源/污点源节点标注）；③审计日志抽屉事件链完整。**测试中抓到并修复**：`recordChainContractEvent` 与 `AUDIT_PUBLISHED` 记录点缺 `projectId`（项目级抽屉按 projectId 过滤导致 261+437 条事件项目视图不可见）——两处补 `projectId(findingProjectId(defectId))`，存量按 defect_id→vuln 关联回填 223 条（其余 defect 已不存在无法归属，全局面板仍可见），复验 `CHAIN_CONTRACT_PASSED 成功 65 92553` 已入项目抽屉。
+
+### TODO-095 [x] AI_MEM 巡检术语收口——「AI 技能引擎」→「AI 巡检」+ Agent 记录页口径纠偏
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`audit-ux-terminology-remediation`（叠加未提交）
+- 背景：用户在 Agent 记录页发现「多次扫描只有一条记录」（2026-10-09）。排查确认该页执行记录 tab 后端硬过滤仅 engine=AI_MEM（`AgentRecordQueryService.listRuns`），普通 SAST 扫描与 AI 能力复核（技能逐条复核轨迹在项目级审计日志，TODO-093）均不入此页；而用户面已无「AI 技能引擎」概念（TODO-091 口径：AI 能力=项目配置「AI 审计」开关），AI_MEM 仅剩管理面批量模板入口。决策（用户过审）：一期只改口径与指路；管道整链下线二期另立项。
+- 改动（9 文件全为展示文案，零逻辑/存储变更）：
+  - `AgentRecords.tsx`：页头描述改「回看 AI 审计的历史会话，以及 AI 巡检运行的模型调用与执行步骤」；「执行记录」tab→「巡检运行」；抽屉标题→「巡检执行记录」；空状态改指路——本页仅收录管理面批量巡检运行，AI 复核轨迹前往 AI 审计工作台「审计日志」。
+  - `SystemManagement.tsx`：批量模板 5 处引擎 label→「AI 巡检引擎」（value `'AI技能引擎'` 为存量存储值不动）。
+  - `analysisEngine.ts`：6 处展示 label→「AI 巡检引擎」；`ENGINE_AI_MEM` 常量加注释（存量存储名仅作归一键）；两处归一化比较（L42/139）保留原值。
+  - `scanTaskProgress.ts`：8 处阶段文案「AI 技能审计」→「AI 巡检」（核实 `ScanPipelineWorker:641` AI_AUDIT 阶段仅 AI_MEM 引擎产出，改名无歧义）；错误前缀「技能引擎模型调用失败」→「巡检引擎模型调用失败」，剥离后端旧前缀的 replace/startsWith 兼容判断保留。
+  - 零散：CodeAuditPage 5 处（创建任务/覆盖确认/失败通知/模式提示）、AiMemScanStrategyPanel 2 处、Settings tab「AI 巡检文档」、AiMemDocumentSettings 标题与说明、ProjectConfig 存量警示改「AI 巡检模式（原『AI 技能引擎』）」且指路由错误的「AI 记录页」修正为「Agent 记录页」。
+- 红线（同 TODO-091 术语表）：menuKey/路由/API/DB/`ENGINE_AI_MEM` 常量值与归一化比较零变更。
+- 验证：tsc -b 触及 9 文件零错误（7 存量错误均在未触及的 RagKnowledgeBaseSection/AIAudit/AiProviderRegistryPanel，与基线一致）；vite build 4.3s 通过；全库 grep 无非预期残留（4 处有意保留：2 处存量值比较、1 处代码注释、1 处存量警示历史名引用）。
+- 台账顺手修复：恢复被 094/094b 插入时误删的 `### TODO-093` 标题行（正文已成孤儿段）。
+- 未做（二期另立项）：AI_MEM 巡检管道整链下线（引擎/worker/事件落库/证据投影），观察期后按使用情况决策。
+
 ### TODO-093 [x] 项目级 AI 审计日志——项目作用域查询端点 + 工作台「审计日志」抽屉
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`audit-ux-terminology-remediation`（叠加于在途改动之上，未单独提交）

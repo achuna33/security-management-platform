@@ -69,6 +69,23 @@ class ChainContractMechanicsTest {
     }
 
     @Test
+    void 解析器_repair轮顶层chains数组形态() {
+        // repair 提示词要求输出 chains 数组时，模型常裸输出顶层 [{...}]（无对象包裹）——同样采信
+        String answer = "[\n  {\"chainId\": \"" + hash64('a') + "\", \"verdict\": \"confirmed\"}\n]";
+        ChainContractAnswer parsed = ChainContractAnswerParser.parse(answer);
+        assertTrue(parsed.isChainsPresent());
+        assertEquals(1, parsed.getChains().size());
+        assertEquals("CONFIRMED", parsed.getChains().get(0).getVerdict());
+        // 围栏包裹的顶层数组同样兼容
+        ChainContractAnswer fenced = ChainContractAnswerParser.parse(
+                "```json\n[{\"chainId\": \"" + hash64('b') + "\", \"verdict\": \"INCONCLUSIVE\"}]\n```");
+        assertTrue(fenced.isChainsPresent());
+        assertEquals("INCONCLUSIVE", fenced.getChains().get(0).getVerdict());
+        // 非对象数组（字符串数组等）不误判
+        assertFalse(ChainContractAnswerParser.parse("[\"just text\"]").isChainsPresent());
+    }
+
+    @Test
     void 解析器_无chains字段与空输入安全() {
         assertFalse(ChainContractAnswerParser.parse(null).isChainsPresent());
         assertFalse(ChainContractAnswerParser.parse("不是 JSON").isChainsPresent());
@@ -149,6 +166,10 @@ class ChainContractMechanicsTest {
         assertTrue(section.contains("src/e.java#entry->src/a.java#a"));
         assertTrue(section.contains("<known_chains count=\"2\">"));
         assertFalse(section.contains("truncated"));
+        // chainId 必须以完整 64 位形态注入（模型原样回填的前提，verifier 按 64hex 校验）
+        for (AuditChain c : chains) {
+            assertTrue(section.contains(c.getChainId()));
+        }
     }
 
     @Test
@@ -167,8 +188,9 @@ class ChainContractMechanicsTest {
         ChainSupersetVerifier.Violations violations = new ChainSupersetVerifier.Violations();
         violations.missingChainIds.add("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890");
         String prompt = ChainContractPrompts.buildRepairPrompt(violations);
-        // chainId 以 12 位短形态展示（与注入段一致）
-        assertTrue(prompt.contains("abcdef123456…"));
+        // chainId 以完整 64 位形态点名（截断形态模型无法回填，会持续 malformed）
+        assertTrue(prompt.contains("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"));
+        assertFalse(prompt.contains("abcdef123456…"));
         assertTrue(prompt.contains("遗漏未处置的链"));
     }
 

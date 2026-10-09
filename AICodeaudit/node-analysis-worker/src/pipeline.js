@@ -302,16 +302,51 @@ function analyzeProject(projectPath, options) {
   };
 }
 
-function detectFramework(root, functions) {
-  const pkg = path.join(root, 'package.json');
-  if (fs.existsSync(pkg)) {
+// M3/TODO-098：前端子目录 manifest 识别——polyglot 项目（PHP/Java 后端 + web/ 子目录 Vue）
+// 的 package.json 不在制品根目录，此前框架识别恒为 NONE。全树搜索（深度帽 3，跳过依赖/构建产物），
+// 根目录优先，子目录命中时回传 frontendRoot 供调用方定位前端工程根。
+function findPackageJson(root, maxDepth = 3) {
+  const skip = new Set(['node_modules', 'vendor', 'dist', 'build', 'out', '.git']);
+  const rootPkg = path.join(root, 'package.json');
+  if (fs.existsSync(rootPkg)) {
+    return { pkgPath: rootPkg, frontendRoot: root };
+  }
+  const queue = [{ dir: root, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    if (depth >= maxDepth) continue;
+    let entries;
     try {
-      const json = JSON.parse(fs.readFileSync(pkg, 'utf8'));
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || skip.has(entry.name)) continue;
+      const child = path.join(dir, entry.name);
+      const pkg = path.join(child, 'package.json');
+      if (fs.existsSync(pkg)) {
+        return { pkgPath: pkg, frontendRoot: child };
+      }
+      queue.push({ dir: child, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+function detectFramework(root, functions) {
+  const found = findPackageJson(root);
+  if (found) {
+    try {
+      const json = JSON.parse(fs.readFileSync(found.pkgPath, 'utf8'));
       const deps = Object.assign({}, json.dependencies, json.devDependencies);
       if (deps.express) return 'EXPRESS';
       if (deps.koa) return 'KOA';
       if (deps.fastify) return 'FASTIFY';
       if (deps['@nestjs/core']) return 'NEST';
+      // 前端工程 manifest（vue/vite/webpack，无服务端框架）：标记 FRONTEND，
+      // 框架语义上无 handler 入口，文件仍参与通用 sink 规则扫描
+      if (deps.vue || deps.vite || deps.webpack || deps['@vitejs/plugin-vue']) return 'FRONTEND';
     } catch (e) {
       /* ignore */
     }

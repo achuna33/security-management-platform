@@ -14,6 +14,11 @@
       "type": "boolean",
       "description": "是否计入统计口径；demo 演示样例必须为 false"
     },
+    "source": {
+      "type": "string",
+      "enum": ["synthetic", "realworld"],
+      "description": "M6.1/TODO-101 样本来源：synthetic=程序化合成（默认，缺省等价）；realworld=真实项目裁剪（buildadmin 等）。报表按 source 分双口径（syntheticRecall/FPR 与 realworldRecall/FPR），不混合统计"
+    },
     "framework": {
       "type": "string",
       "enum": ["vanilla", "laravel", "thinkphp"],

@@ -475,6 +475,22 @@ final class TaintEngine
             }
         }
 
+        // M2.3 入口权限语境：给全部入口元数据标注 authContext
+        // （unauthenticated / low_privilege / privileged / authenticated）——
+        // FastAdmin/ThinkPHP 系 noNeedLogin/noNeedPermission 属性 + superadmin 自查惯例
+        foreach ($entryMetadata as $id => &$metadataList) {
+            $meta = $this->callables[$id] ?? null;
+            if ($meta === null || ($meta['class'] ?? '') === '') {
+                continue; // file-scope 伪入口跳过
+            }
+            $authContext = $this->authContextOf($meta);
+            foreach ($metadataList as &$metadataItem) {
+                $metadataItem['authContext'] = $authContext;
+            }
+            unset($metadataItem);
+        }
+        unset($metadataList);
+
         $adjacency = [];
         foreach (($context['calls'] ?? []) as $call) {
             $caller = (string) ($call['callerLogicalId'] ?? '');
@@ -616,6 +632,10 @@ final class TaintEngine
                     'nodes' => $path['nodes'],
                     'polymorphic' => $path['polymorphic'],
                 ];
+                // M2.3：入口权限语境随链透出（severity 调整与 AI 复核的上下文输入）
+                if (isset($metadata['authContext']) && (string) $metadata['authContext'] !== '') {
+                    $chain['authContext'] = (string) $metadata['authContext'];
+                }
                 if ($routeUri !== '') {
                     $chain['routeUri'] = $routeUri;
                 }
@@ -750,20 +770,7 @@ final class TaintEngine
     {
         $metadata = [];
         foreach ($routes as $route) {
-            $action = (string) ($route['action'] ?? '');
-            $sep = strpos($action, '@');
-            if ($sep === false || $sep === 0 || $sep + 1 >= strlen($action)) {
-                continue;
-            }
-            $class = substr($action, 0, $sep);
-            $method = substr($action, $sep + 1);
-            $resolved = $this->index->resolveStaticTarget($class, $method);
-            if ($resolved === null && !str_contains($class, '\\')) {
-                $short = $this->index->classByShortName[strtolower($class)] ?? null;
-                if ($short !== null && $short !== '') {
-                    $resolved = $this->index->resolveStaticTarget($short, $method);
-                }
-            }
+            $resolved = $this->resolveRouteActionTarget((string) ($route['action'] ?? ''));
             if ($resolved === null) {
                 continue;
             }
@@ -779,20 +786,36 @@ final class TaintEngine
     }
 
     /**
-     * 路由 action（"Controller@method" / "Fqcn\Controller@method"）→ 方法 logicalId。
+     * 路由 action → 方法 logicalId。
+     * 支持两种形态：
+     * - "Controller@method" / "Fqcn\Controller@method"（Laravel）
+     * - "controller/method" / "app/controller/method"（M2.2 ThinkPHP 斜杠形态：末两段
+     *   = 控制器短名 + 方法名；按 TP 命名惯例候选短名回退解析——Xxx / XxxController / 驼峰变体）
      *
      * @param list<array<string, mixed>> $routes
-     * @return list<string>
+     * @return array<string, true>
      */
     private function routeEntryIds(array $routes): array
     {
         $ids = [];
         foreach ($routes as $route) {
-            $action = (string) ($route['action'] ?? '');
-            $sep = strpos($action, '@');
-            if ($sep === false || $sep === 0 || $sep + 1 >= strlen($action)) {
-                continue;
+            $resolved = $this->resolveRouteActionTarget((string) ($route['action'] ?? ''));
+            if ($resolved !== null) {
+                $ids[$resolved] = true;
             }
+        }
+        return $ids;
+    }
+
+    /** 路由 action → 方法 logicalId（@ 与斜杠两形态共用解析）。 */
+    private function resolveRouteActionTarget(string $action): ?string
+    {
+        $action = trim($action);
+        if ($action === '') {
+            return null;
+        }
+        $sep = strpos($action, '@');
+        if ($sep !== false && $sep > 0 && $sep + 1 < strlen($action)) {
             $class = substr($action, 0, $sep);
             $method = substr($action, $sep + 1);
             $resolved = $this->index->resolveStaticTarget($class, $method);
@@ -802,11 +825,32 @@ final class TaintEngine
                     $resolved = $this->index->resolveStaticTarget($short, $method);
                 }
             }
-            if ($resolved !== null) {
-                $ids[] = $resolved;
+            return $resolved;
+        }
+        // M2.2 ThinkPHP 斜杠形态：'index/user/read' / 'admin/index/index'
+        $parts = explode('/', $action);
+        if (count($parts) < 2) {
+            return null;
+        }
+        $method = $parts[count($parts) - 1];
+        if ($method === '') {
+            return null;
+        }
+        $segment = $parts[count($parts) - 2];
+        if ($segment === '') {
+            return null;
+        }
+        $camel = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $segment)));
+        foreach (array_unique([$segment, $camel, $segment . 'controller', $camel . 'controller']) as $candidate) {
+            $short = $this->index->classByShortName[strtolower($candidate)] ?? null;
+            if ($short !== null && $short !== '') {
+                $resolved = $this->index->resolveStaticTarget($short, $method);
+                if ($resolved !== null) {
+                    return $resolved;
+                }
             }
         }
-        return $ids;
+        return null;
     }
 
     // ---------------------------------------------------------------- 调用点收集
@@ -822,6 +866,9 @@ final class TaintEngine
         $traverser = new NodeTraverser();
         $traverser->addVisitor($collector);
         $traverser->traverse($ast);
+
+        // M2.3 authContext：FastAdmin/ThinkPHP 系控制器鉴权旁路属性提取
+        $this->collectAuthBypassProps($ast);
 
         // 文件顶层作用域（排除类/trait/函数声明）作为伪调用点
         $topLevel = [];
@@ -864,6 +911,90 @@ final class TaintEngine
     private function shortClassName(string $class): string
     {
         return str_contains($class, '\\') ? substr($class, strrpos($class, '\\') + 1) : $class;
+    }
+
+    /** @var array<string, array<string, list<string>>> M2.3：类 FQCN(小写) => noNeedLogin/noNeedPermission 方法名(小写,含 '*') */
+    private array $authBypassProps = [];
+
+    /** M2.3：提取类属性 noNeedLogin / noNeedPermission（FastAdmin/ThinkPHP 系鉴权旁路惯例）。 */
+    private function collectAuthBypassProps(array $ast): void
+    {
+        foreach ($ast as $stmt) {
+            $inner = $stmt instanceof Node\Stmt\Namespace_ ? ($stmt->stmts ?? []) : [$stmt];
+            $ns = $stmt instanceof Node\Stmt\Namespace_ && $stmt->name !== null ? $stmt->name->toString() : '';
+            foreach ($inner as $child) {
+                if (!$child instanceof Node\Stmt\Class_ || $child->name === null) {
+                    continue;
+                }
+                $fqcn = strtolower(ltrim(($ns !== '' ? $ns . '\\' : '') . $child->name->toString(), '\\'));
+                foreach ($child->stmts as $member) {
+                    if (!$member instanceof Node\Stmt\Property) {
+                        continue;
+                    }
+                    foreach ($member->props as $prop) {
+                        $lower = strtolower($prop->name->toString());
+                        if ($lower !== 'noneedlogin' && $lower !== 'noneedpermission') {
+                            continue;
+                        }
+                        $values = [];
+                        if ($prop->default instanceof Node\Expr\Array_) {
+                            foreach ($prop->default->items as $item) {
+                                if ($item !== null && $item->value instanceof Node\Scalar\String_) {
+                                    $values[] = strtolower($item->value->value);
+                                }
+                            }
+                        }
+                        $this->authBypassProps[$fqcn][$lower] = $values;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * M2.3 入口权限语境（保守有序判定）：
+     * unauthenticated（noNeedLogin 命中）> privileged（方法体 superadmin 自查）
+     * > low_privilege（noNeedPermission 命中）> authenticated（默认：需登录+权限节点）。
+     *
+     * @param array{node?: mixed, class?: ?string, name?: ?string} $meta
+     */
+    private function authContextOf(array $meta): string
+    {
+        $class = strtolower(ltrim((string) ($meta['class'] ?? ''), '\\'));
+        $method = strtolower((string) ($meta['name'] ?? ''));
+        if ($class !== '') {
+            $props = $this->authBypassProps[$class] ?? [];
+            $noLogin = $props['noneedlogin'] ?? [];
+            if (in_array('*', $noLogin, true) || in_array($method, $noLogin, true)) {
+                return 'unauthenticated';
+            }
+        }
+        $node = $meta['node'] ?? null;
+        if ($node instanceof Node\Stmt\ClassMethod && $this->bodyCallsSuperAdmin($node)) {
+            return 'privileged';
+        }
+        if ($class !== '') {
+            $noPerm = ($this->authBypassProps[$class] ?? [])['noneedpermission'] ?? [];
+            if (in_array('*', $noPerm, true) || in_array($method, $noPerm, true)) {
+                return 'low_privilege';
+            }
+        }
+        return 'authenticated';
+    }
+
+    /** 方法体内是否含 superadmin 自查调用（isSuperAdmin 等）。 */
+    private function bodyCallsSuperAdmin(Node\Stmt\ClassMethod $method): bool
+    {
+        $found = (new \PhpParser\NodeFinder())->find($method->stmts ?? [], static function (Node $n): bool {
+            if ($n instanceof Node\Expr\MethodCall || $n instanceof Node\Expr\StaticCall) {
+                $name = $n->name;
+                if ($name instanceof Node\Identifier && str_contains(strtolower($name->toString()), 'superadmin')) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        return $found !== [];
     }
 
     /**
@@ -1079,11 +1210,23 @@ final class TaintEngine
             // 条件分支体按 may-路径走：体内赋值不覆盖污点（见 assignTo 合并），防止
             // `if ($x === '') { $x = 'default'; }` 清污漏报（评测集 syn-* 暴露的真实缺口）
             $state['condDepth']++;
+            // M1.2b realpath 包含守卫：正向 str_starts_with/等值比较 realpath 结果 →
+            // 标记来源变量 contained，方法内后续文件 Sink 命中该变量降为 SANITIZED 证据
+            $this->applyContainmentGuards($stmt->cond, $state);
             // Q2 路径敏感净化：is_int/is_numeric/ctype_digit 守卫分支内按「整数化已确认」
             // 清 sql 档（§6.5.2 数字上下文强约束），仅作用于命中守卫的 then 分支，分支外保留
             $numericGuarded = $this->numericGuardVars($stmt->cond);
-            if ($numericGuarded !== []) {
+            // M1.2a preg_match 锚定白名单守卫：正向分支内生效；守卫子句形态
+            // （if (!preg_match(白名单, $x)) { 终止 }）在 if 之后持续生效
+            $patternGuarded = $this->patternGuardVars($stmt->cond);
+            $negatedPatternGuarded = $this->negatedPatternGuardVars($stmt->cond);
+            $guardClause = $negatedPatternGuarded !== []
+                && $this->branchTerminates($stmt->stmts);
+            $savedTainted = null;
+            if ($numericGuarded !== [] || ($patternGuarded !== [] && !$guardClause)) {
                 $savedTainted = $state['tainted'];
+            }
+            if ($numericGuarded !== []) {
                 foreach ($numericGuarded as $key) {
                     $entry = $state['tainted'][$key] ?? null;
                     if ($entry === null) {
@@ -1097,10 +1240,13 @@ final class TaintEngine
                         $state['tainted'][$key] = $entry;
                     }
                 }
-                $this->walkStmts($stmt->stmts, $state);
+            }
+            if ($patternGuarded !== [] && !$guardClause) {
+                $this->applyPatternGuards($patternGuarded, $state);
+            }
+            $this->walkStmts($stmt->stmts, $state);
+            if ($savedTainted !== null) {
                 $state['tainted'] = $savedTainted; // 分支结束恢复（守卫只在分支内成立）
-            } else {
-                $this->walkStmts($stmt->stmts, $state);
             }
             if ($stmt->else !== null) {
                 $this->walkStmts($stmt->else->stmts, $state);
@@ -1108,6 +1254,10 @@ final class TaintEngine
             foreach ($stmt->elseifs as $elseif) {
                 $this->evalExpr($elseif->cond, $state);
                 $this->walkStmts($elseif->stmts, $state);
+            }
+            if ($guardClause) {
+                // 守卫子句（未通过校验即终止）：验证在 if 之后持续成立
+                $this->applyPatternGuards($negatedPatternGuarded, $state);
             }
             $state['condDepth']--;
             return;
@@ -1164,7 +1314,7 @@ final class TaintEngine
         if ($stmt instanceof Node\Stmt\Return_ && $stmt->expr !== null) {
             $result = $this->evalExpr($stmt->expr, $state);
             if ($result['kinds'] !== []) {
-                $state['returnKinds'] = array_values(array_unique(array_merge(
+                    $state['returnKinds'] = array_values(array_unique(array_merge(
                     $state['returnKinds'], $result['kinds'])));
             }
             if ($this->shouldReportControllerHtmlXss($stmt->expr, $result, $state)) {
@@ -1354,11 +1504,29 @@ final class TaintEngine
                 continue;
             }
             $args = CallArgs::of($part);
-            if (count($args) < 3 || !($args[2]->value instanceof Node\Expr\ConstFetch)) {
-                continue;
-            }
-            if (strtolower((string) $args[2]->value->name) !== 'true') {
-                continue;
+            $strict = count($args) >= 3
+                && $args[2]->value instanceof Node\Expr\ConstFetch
+                && strtolower((string) $args[2]->value->name) === 'true';
+            if (!$strict) {
+                if (count($args) < 2 || !($args[1]->value instanceof Node\Expr\Array_)) {
+                    continue;
+                }
+                // M1.2d 两参（松散）in_array 守卫：仅当白名单为全「非数字字符串字面量」
+                // 数组时认可——PHP8 字符串↔字符串松散比较等价严格，无绕出面；
+                // 白名单含数字/非常量元素时存在松散匹配绕过，保守不认可。
+                // （buildadmin changeTerminalConfig 即两参形态，15380 消解样本）
+                $allLiteralStrings = true;
+                foreach ($args[1]->value->items as $item) {
+                    if ($item === null
+                        || !$item->value instanceof Node\Scalar\String_
+                        || is_numeric($item->value->value)) {
+                        $allLiteralStrings = false;
+                        break;
+                    }
+                }
+                if (!$allLiteralStrings) {
+                    continue;
+                }
             }
             $key = $this->varKeyOf($args[0]->value);
             if ($key !== null && isset($state['tainted'][$key])) {
@@ -1366,6 +1534,202 @@ final class TaintEngine
                 unset($state['tainted'][$key]);
             }
         }
+    }
+
+    /**
+     * M1.2a：preg_match 锚定白名单守卫变量（正向匹配形态）。
+     * 模式需两端锚定且无任意符/交替/分组（isAnchoredWhitelistPattern）——then 分支内
+     * 该变量按白名单语义视为已净化（全档清空、保留 SANITIZED 证据）。
+     * @return array<string, true>
+     */
+    private function patternGuardVars(Node\Expr $cond): array
+    {
+        $keys = [];
+        foreach ($this->flattenPositiveBool($cond) as $part) {
+            if (!$part instanceof Node\Expr\FuncCall || !$part->name instanceof Node\Name) {
+                continue;
+            }
+            if (strtolower($part->name->getLast()) !== 'preg_match') {
+                continue;
+            }
+            $args = CallArgs::of($part);
+            if (!isset($args[0]) || !isset($args[1])) {
+                continue;
+            }
+            if (!$args[0]->value instanceof Node\Scalar\String_
+                || !$this->isAnchoredWhitelistPattern($args[0]->value->value)) {
+                continue;
+            }
+            $key = $this->varKeyOf($args[1]->value);
+            if ($key !== null) {
+                $keys[$key] = true;
+            }
+        }
+        return $keys;
+    }
+
+    /** 锚定白名单模式：两端 ^...$ 锚定，无任意符（.）/交替（|）/分组（(）——匹配值只能由字符类/字面量构成。 */
+    private function isAnchoredWhitelistPattern(string $pattern): bool
+    {
+        if (strlen($pattern) < 4) {
+            return false;
+        }
+        $delim = $pattern[0];
+        if (!in_array($delim, ['/', '#', '~', '!', '%', '+'], true)) {
+            return false;
+        }
+        $end = strrpos($pattern, $delim);
+        if ($end === false || $end === 0) {
+            return false;
+        }
+        $body = substr($pattern, 1, $end - 1);
+        if ($body === '' || str_contains(substr($pattern, $end + 1), 'e')) {
+            return false;
+        }
+        if ($body[0] !== '^' || substr($body, -1) !== '$') {
+            return false;
+        }
+        $inner = substr($body, 1, -1);
+        if ($inner === '') {
+            return false;
+        }
+        foreach (['.', '|', '('] as $forbidden) {
+            if (str_contains($inner, $forbidden)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 守卫子句条件形态：!preg_match(...) 或 preg_match(...) === 0|false（未命中即终止）。 @return array<string, true> */
+    private function negatedPatternGuardVars(Node\Expr $cond): array
+    {
+        if ($cond instanceof Node\Expr\BooleanNot) {
+            return $this->patternGuardVars($cond->expr);
+        }
+        if ($cond instanceof Node\Expr\BinaryOp\Identical || $cond instanceof Node\Expr\BinaryOp\NotIdentical) {
+            foreach ([$cond->left, $cond->right] as $side) {
+                if ($side instanceof Node\Expr\FuncCall) {
+                    $keys = $this->patternGuardVars($side);
+                    if ($keys !== []) {
+                        return $keys;
+                    }
+                }
+            }
+        }
+        return [];
+    }
+
+    /** 分支终止判定（守卫子句）：throw/return/exit、$this->error|abort|fail|deny|halt、abort()/dd()。 */
+    private function branchTerminates(array $stmts): bool
+    {
+        foreach ($stmts as $stmt) {
+            if ($stmt instanceof Node\Stmt\Throw_ || $stmt instanceof Node\Stmt\Return_) {
+                return true;
+            }
+            if ($stmt instanceof Node\Stmt\Expression) {
+                $expr = $stmt->expr;
+                if ($expr instanceof Node\Expr\Exit_) {
+                    return true;
+                }
+                if ($expr instanceof Node\Expr\MethodCall
+                    && $expr->var instanceof Node\Expr\Variable
+                    && is_string($expr->var->name)
+                    && strtolower($expr->var->name) === 'this'
+                    && $expr->name instanceof Node\Identifier
+                    && in_array(strtolower($expr->name->toString()), ['error', 'abort', 'fail', 'deny', 'halt'], true)) {
+                    return true;
+                }
+                if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name
+                    && in_array(strtolower($expr->name->getLast()), ['abort', 'dd'], true)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 应用白名单守卫：命中条目改为 kinds=[] 且 sanitized=原档位、sanitizers+='preg_match-whitelist'
+     * （保留 trace 供 SANITIZED 证据行）。动态下标键（$data[*]）回退到基座键（foreach 全量校验主形态）。
+     * @param array<string, true> $keys
+     */
+    private function applyPatternGuards(array $keys, array &$state): void
+    {
+        foreach (array_keys($keys) as $key) {
+            $entry = $state['tainted'][$key] ?? null;
+            if ($entry === null && str_contains($key, '[')) {
+                $key = substr($key, 0, (int) strpos($key, '['));
+                $entry = $state['tainted'][$key] ?? null;
+            }
+            if ($entry === null || ($entry['kinds'] ?? []) === []) {
+                continue;
+            }
+            $entry['sanitized'] = array_values(array_unique(array_merge(
+                (array) ($entry['sanitized'] ?? []), (array) $entry['kinds'])));
+            $entry['sanitizers'] = array_values(array_unique(array_merge(
+                (array) ($entry['sanitizers'] ?? []), ['preg_match-whitelist'])));
+            $entry['kinds'] = [];
+            $state['tainted'][$key] = $entry;
+        }
+    }
+
+    /**
+     * M1.2b realpath 包含守卫标记：正向 str_starts_with($g, $root)/strpos 形态或与
+     * 允许根的等值比较，且 $g 曾被赋值为 realpath($x)（state.realpathOf）——
+     * 标记来源变量键 contained，后续文件 Sink 命中该键时降为 SANITIZED 证据行。
+     */
+    private function applyContainmentGuards(Node\Expr $cond, array &$state): void
+    {
+        $realpathOf = $state['realpathOf'] ?? [];
+        if ($realpathOf === []) {
+            return;
+        }
+        foreach ($this->flattenPositiveBool($cond) as $part) {
+            $guardKey = null;
+            if ($part instanceof Node\Expr\FuncCall && $part->name instanceof Node\Name) {
+                $short = strtolower($part->name->getLast());
+                $args = CallArgs::of($part);
+                if (in_array($short, ['str_starts_with', 'strpos'], true) && isset($args[0])) {
+                    $guardKey = $this->varKeyOf($args[0]->value);
+                }
+            } elseif ($part instanceof Node\Expr\BinaryOp\Equal || $part instanceof Node\Expr\BinaryOp\Identical) {
+                foreach ([$part->left, $part->right] as $side) {
+                    $key = $this->varKeyOf($side);
+                    if ($key !== null && isset($realpathOf[$key])) {
+                        $guardKey = $key;
+                        break;
+                    }
+                }
+            }
+            if ($guardKey !== null && isset($realpathOf[$guardKey])) {
+                $originKey = $realpathOf[$guardKey];
+                $state['contained'][$originKey] = true;
+                if (str_contains($originKey, '[')) {
+                    $state['contained'][substr($originKey, 0, (int) strpos($originKey, '['))] = true;
+                }
+            }
+        }
+    }
+
+    /** M1.2b：Sink 实参是否处于 realpath 包含约束下（精确键 → 逐级剥离下标回退）。 */
+    private function argUnderContainment(Node\Expr $argExpr, array $state): bool
+    {
+        $contained = $state['contained'] ?? [];
+        if ($contained === []) {
+            return false;
+        }
+        $key = $this->varKeyOf($argExpr);
+        while ($key !== null) {
+            if (isset($contained[$key])) {
+                return true;
+            }
+            if (!str_contains($key, '[')) {
+                break;
+            }
+            $key = substr($key, 0, (int) strrpos($key, '['));
+        }
+        return false;
     }
 
     /** @return list<Node\Expr> */
@@ -1545,6 +1909,17 @@ final class TaintEngine
         if ($node instanceof Node\Expr\Assign || $node instanceof Node\Expr\AssignRef) {
             $result = $this->evalExpr($node->expr, $state);
             $this->assignTo($node->var, $node->expr, $result, $state, $node->getStartLine());
+            // M1.2b：$g = realpath($x) 登记（包含检查守卫的来源映射）
+            if ($node->expr instanceof Node\Expr\FuncCall
+                && $node->expr->name instanceof Node\Name
+                && strtolower($node->expr->name->getLast()) === 'realpath') {
+                $rArgs = CallArgs::of($node->expr);
+                $guardKey = $this->varKeyOf($node->var);
+                $originKey = isset($rArgs[0]) ? $this->varKeyOf($rArgs[0]->value) : null;
+                if ($guardKey !== null && $originKey !== null) {
+                    $state['realpathOf'][$guardKey] = $originKey;
+                }
+            }
             return $result;
         }
         if ($node instanceof Node\Expr\AssignOp) {
@@ -1924,9 +2299,19 @@ final class TaintEngine
                 return $this->result(self::KINDS);
             }
         }
-        // 已知标量变换：返回值非攻击者可控载荷，污点在此截断
+        // 已知标量变换：返回值非攻击者可控载荷，污点在此截断。
+        // M1.3：截断不再静默——带污点实参时返回 sanitized 档 + 变换名，Sink 命中处
+        // 产出 SANITIZED 证据行（verdictSanitized 可见化）
         if (in_array($short, TaintRules::SAFE_TRANSFORMS, true)) {
-            return ['kinds' => [], 'sanitized' => [], 'sanitizers' => []];
+            $transformedKinds = [];
+            foreach (CallArgs::of($node) as $arg) {
+                $transformedKinds = array_merge($transformedKinds, $this->evalExpr($arg->value, $state)['kinds']);
+            }
+            $transformedKinds = array_values(array_unique($transformedKinds));
+            if ($transformedKinds === []) {
+                return ['kinds' => [], 'sanitized' => [], 'sanitizers' => []];
+            }
+            return ['kinds' => [], 'sanitized' => $transformedKinds, 'sanitizers' => [$short]];
         }
         // php://input 直读
         if ($short === 'file_get_contents') {
@@ -1969,6 +2354,43 @@ final class TaintEngine
                 $unionKinds = array_values(array_diff($unionKinds, [$cleared]));
                 // 登记函数名（§15.2 Sanitizer 判断展示：生效名单/未覆盖名单共用此字段）
                 $unionSanitizers[] = $short;
+            }
+        }
+
+        // M1.2c 点号归一净化：str_replace('.', '/', $path) / str_replace(['.','/','\\','_'], '/', $path)
+        // —— 所有 '.' 被替换为 '/'，'..' 穿越形态不可能存活（buildadmin Helper::parseNameData
+        // 的路径归一，15378 消解样本）。仅认可 replace='/' 且 search 全为单字符分隔符字面量。
+        if ($short === 'str_replace' && $unionKinds !== []) {
+            $normalizeArgs = CallArgs::of($node);
+            if (count($normalizeArgs) >= 3) {
+                $searchArg = $normalizeArgs[0]->value;
+                $replaceArg = $normalizeArgs[1]->value;
+                $isDotNormalize = false;
+                $isSeparatorReplace = ($replaceArg instanceof Node\Scalar\String_
+                        && in_array($replaceArg->value, ['/', '\\'], true))
+                    || ($replaceArg instanceof Node\Expr\ConstFetch
+                        && $replaceArg->name->getLast() === 'DIRECTORY_SEPARATOR');
+                if ($isSeparatorReplace) {
+                    if ($searchArg instanceof Node\Scalar\String_ && $searchArg->value === '.') {
+                        $isDotNormalize = true;
+                    } elseif ($searchArg instanceof Node\Expr\Array_) {
+                        $isDotNormalize = true;
+                        foreach ($searchArg->items as $item) {
+                            if ($item === null
+                                || !$item->value instanceof Node\Scalar\String_
+                                || strlen($item->value->value) !== 1
+                                || !in_array($item->value->value, ['.', '/', '\\', '_'], true)) {
+                                $isDotNormalize = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ($isDotNormalize) {
+                    $unionSanitized[] = 'file';
+                    $unionKinds = array_values(array_diff($unionKinds, ['file']));
+                    $unionSanitizers[] = 'str_replace-dot-normalize';
+                }
             }
         }
 
@@ -2071,6 +2493,29 @@ final class TaintEngine
         // 回调是闭包字面量 → 内联绑定（不进队列）；回调是 'func' 字符串字面量 →
         // 按用户函数目标登记 Phase B 绑定调用点；不可解析维持现状（盲区不产出）
         $hof = TaintRules::HOF_CALLBACKS[$short] ?? null;
+        // M1.2f 净化回调 HOF：array_map('escapeshellarg', $args) / array_map('intval', ...)——
+        // 回调是 Sanitizer 函数名（字符串字面量）时，对该 HOF 数据实参应用同款档位清除
+        // （buildadmin Terminal::getCommand 的 escapeshellarg 归一，15381/15399 语义归位样本）
+        if ($hof !== null && isset($nodeArgs[$hof[0]], $nodeArgs[$hof[1]])) {
+            $callbackArg = $nodeArgs[$hof[0]]->value;
+            $callbackName = $callbackArg instanceof Node\Scalar\String_ ? $callbackArg->value : '';
+            $callbackContext = $callbackName !== '' ? TaintRules::sanitizerContext($callbackName) : null;
+            if ($callbackContext !== null) {
+                $cleared = match ($callbackContext) {
+                    'numeric' => 'sql',
+                    'filterNumeric' => 'sql',
+                    'xss' => 'xss',
+                    'cmd' => 'cmd',
+                    'file' => 'file',
+                    default => null,
+                };
+                if ($cleared !== null) {
+                    $unionSanitized[] = $cleared;
+                    $unionKinds = array_values(array_diff($unionKinds, [$cleared]));
+                    $unionSanitizers[] = $callbackName;
+                }
+            }
+        }
         if ($hof !== null
             && isset($nodeArgs[$hof[0]], $nodeArgs[$hof[1]])
             && ($argResults[$hof[1]]['kinds'] ?? []) !== []) {
@@ -2307,11 +2752,19 @@ final class TaintEngine
                     'sanitized' => $result['sanitized'],
                     'sanitizers' => $result['sanitizers'] ?? [],
                 ];
+            } elseif ($result['sanitized'] !== []) {
+                // M1.3：判净赋值保留 kinds=[] 证据条目（含 trace/sanitizers）——
+                // Sink 命中处据此产出 SANITIZED 证据行，净化不再静默消失
+                $state['tainted'][$key] = [
+                    'kinds' => [],
+                    'dynamic' => !empty($result['dynamic']),
+                    'trace' => $trace,
+                    'sanitized' => $result['sanitized'],
+                    'sanitizers' => $result['sanitizers'] ?? [],
+                ];
+                $state['sanitized'][$key] = true;
             } else {
                 unset($state['tainted'][$key]);
-                if ($result['sanitized'] !== []) {
-                    $state['sanitized'][$key] = true;
-                }
             }
             if ($this->exprCarriesHtml($rhs, $state) || $this->exprCarriesHtml($var, $state)) {
                 $state['htmlTainted'][$key] = true;
@@ -2456,6 +2909,17 @@ final class TaintEngine
             }
             return;
         }
+        if (($rule['argFilter'] ?? null) === 'httpClientUrl') {
+            // M1.2e HTTP 客户端语义：request($method, $uri, $options)——URL 控制面只在
+            // args[1]；options（query/headers/json）携带污点是请求数据而非 SSRF
+            // （buildadmin logStart 的固定 base_uri + 字面路径 + 污点 query 误报样本 15372）
+            if (!isset($args[1])) {
+                return;
+            }
+            $urlResult = $this->evalExpr($args[1]->value, $state);
+            $this->checkSinkKinds($rule, $sinkKind, $urlResult, $state, $line, $args[1]->value);
+            return;
+        }
         if (($rule['argFilter'] ?? null) === 'fgcScheme') {
             // file_get_contents：实参/来源链含 URL scheme 字面量证据（http://、gopher://、php://filter 等）
             // 改判 php-ssrf，否则维持路径读取——区分「用户可控 URL」与「用户可控路径」两种攻击面
@@ -2467,6 +2931,37 @@ final class TaintEngine
                 : $rule;
             $result = $this->evalExpr($args[0]->value, $state);
             $this->checkSinkKinds($effRule, $this->sinkKind((string) $effRule['type']), $result, $state, $line, $args[0]->value);
+            return;
+        }
+
+        if (($rule['argFilter'] ?? null) === 'sqlFirstArg' || ($rule['argFilter'] ?? null) === 'sqlSecondArg') {
+            // M1 参数绑定语义：只检查 SQL 文本实参位（think-orm Db::query($sql, $bind)、
+            // PDO::query、Laravel selectRaw($sql, $bindings) 等主形态）；其余实参为绑定
+            // 参数/驱动选项——绑定位带源时产出 SANITIZED 证据行（bind-param-position）
+            $sqlPos = ($rule['argFilter'] === 'sqlSecondArg') ? (count($args) > 1 ? 1 : 0) : 0;
+            if (!isset($args[$sqlPos])) {
+                return;
+            }
+            $sqlResult = $this->evalExpr($args[$sqlPos]->value, $state);
+            $this->checkSinkKinds($rule, $sinkKind, $sqlResult, $state, $line, $args[$sqlPos]->value);
+            if ($sqlResult['kinds'] === []) {
+                foreach ($args as $bindIndex => $bindArg) {
+                    if ($bindIndex === $sqlPos) {
+                        continue;
+                    }
+                    $bindResult = $this->evalExpr($bindArg->value, $state);
+                    if ($bindResult['kinds'] === []) {
+                        continue;
+                    }
+                    $bindOrigin = $this->exprOriginTrace($bindArg->value, $state);
+                    if (!$this->hasSourceStep($bindOrigin)) {
+                        continue;
+                    }
+                    $state['findings'][] = $this->finding($rule, 'SANITIZED', ConfidenceScale::NEGATIVE,
+                        $state, $line, $bindArg->value, $bindOrigin, ['bind-param-position']);
+                    break;
+                }
+            }
             return;
         }
 
@@ -2549,6 +3044,13 @@ final class TaintEngine
         $sanitizers = $result['sanitizers'] ?? [];
 
         if ($active) {
+            // M1.2b realpath 包含约束：file 档 Sink 命中已受 realpath+前缀包含检查的变量 → SANITIZED 证据
+            // （active 污点即充分——参数污点形态的 trace 仅含 propagation 步，不强制 source 步）
+            if ($sinkKind === 'file' && $this->argUnderContainment($argExpr, $state)) {
+                $state['findings'][] = $this->finding($rule, 'SANITIZED', ConfidenceScale::NEGATIVE, $state, $line,
+                    $argExpr, $origin, array_merge($sanitizers, ['realpath-containment']));
+                return;
+            }
             if (!empty($result['dynamic'])) {
                 // §6.5.1 可变变量（$$name）路径：污点可证但目标动态，降级 CANDIDATE 不入 PROVEN/HIGH；
                 // T-03：dynamicDispatch 元数据供 Java/前端噪声分诊过滤
@@ -3177,6 +3679,10 @@ final class TaintEngine
     {
         if ($receiver instanceof Node\Expr\Variable && is_string($receiver->name)) {
             return $state['varTypes']['$' . strtolower($receiver->name)] ?? null;
+        }
+        // M2.1 内联 new 接收者：(new Terminal())->exec() ——new 表达式类名即接收者类型
+        if ($receiver instanceof Node\Expr\New_ && $receiver->class instanceof Node\Name) {
+            return $this->index->resolveTypeHintToFqcn($receiver->class->toString(), (string) ($state['class'] ?? ''));
         }
         if ($receiver instanceof Node\Expr\PropertyFetch
             && $receiver->var instanceof Node\Expr\Variable

@@ -33,6 +33,17 @@ interface MetricsResponse {
     ioScanQueue?: number;
     stageExecutors?: Record<string, number | boolean | undefined>;
   };
+  aiAuditConcurrency?: {
+    adaptiveEnabled?: boolean;
+    currentConcurrency?: number;
+    minConcurrency?: number;
+    maxConcurrency?: number;
+    initialConcurrency?: number;
+    activeBatchCount?: number;
+    pendingRateLimitSignals?: number;
+    availablePermits?: number;
+    lastAdjustReason?: string;
+  };
 }
 
 interface QueueRow {
@@ -175,6 +186,18 @@ const ResourceMonitor: React.FC<Props> = ({ embedded = false }) => {
   const kpis = [
     { key: 'active', label: '活跃执行', value: metrics?.runtime?.activeExecutions ?? 0 },
     { key: 'concurrency', label: '并发上限', value: metrics?.runtime?.dynamicConcurrency ?? 0 },
+    {
+      key: 'ai-concurrency',
+      label: 'AI 审计并发',
+      value: (() => {
+        const c = metrics?.aiAuditConcurrency;
+        if (!c || !c.adaptiveEnabled) return '静态';
+        if ((c.activeBatchCount ?? 0) > 0) {
+          return `${c.currentConcurrency ?? 0} / ${c.minConcurrency ?? 0}-${c.maxConcurrency ?? 0}`;
+        }
+        return `${c.minConcurrency ?? 0}-${c.maxConcurrency ?? 0} 待批`;
+      })(),
+    },
     { key: 'queue', label: '队列深度', value: metrics?.runtime?.queueDepth ?? 0 },
     {
       key: 'wait',

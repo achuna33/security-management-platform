@@ -105,6 +105,10 @@ public class ScanPipelineWorker {
     private final ArtifactSimpleDetectorScanService artifactSimpleDetectorScanService;
     private final ArtifactFindingCallGraphResolver artifactFindingCallGraphResolver;
     private final TaintTrackingCoordinator taintTrackingCoordinator;
+    /** M4/TODO-099：卫生规则组（配置/密码学/传输类第二检测面，全引擎执行）。 */
+    private final HygieneRuleScanService hygieneRuleScanService;
+    /** M5/TODO-100：项目全局状态上下文采集（安装锁/调试开关/lockfile 完整性），供 AI 复核注入。 */
+    private final ProjectGlobalContextService projectGlobalContextService;
     private final VulnerabilityService vulnerabilityService;
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ScanResourceGovernor scanResourceGovernor;
@@ -421,6 +425,44 @@ public class ScanPipelineWorker {
             componentPersistenceService.deleteByAuditTaskId(executionCtx.getTaskId());
             log.info("[ScanPipeline] 已清除本任务组件快照 projectId={} taskId={}",
                     executionCtx.getProjectId(), executionCtx.getTaskId());
+        }
+
+        // M4/TODO-099：卫生规则组（配置/密码学/传输第二检测面）。任何异常不阻塞主管线；
+        // findings 直接落 vulnerabilities，由 FindingMergeService 收尾并入台账（与附加检测器同模式）。
+        try {
+            HygieneRuleScanService.HygieneScanResult hygieneResult =
+                    hygieneRuleScanService.scan(artifactPath, executionCtx.getProjectId());
+            if (!hygieneResult.findings.isEmpty()) {
+                String hygieneArtifactName = artifactPath != null && artifactPath.getFileName() != null
+                        ? artifactPath.getFileName().toString() : "";
+                int hygienePersisted = 0;
+                for (VulnerabilityDTO dto : hygieneResult.findings) {
+                    decorateArtifactFinding(executionCtx, dto, hygieneArtifactName);
+                    vulnerabilityService.addVulnerabilityReturnId(dto, executionCtx.getTaskId());
+                    hygienePersisted++;
+                }
+                log.info("[ScanPipeline] 卫生规则完成 projectId={} taskId={} files={} findings={} persisted={} hits={}",
+                        executionCtx.getProjectId(), executionCtx.getTaskId(), hygieneResult.scannedFiles,
+                        hygieneResult.findings.size(), hygienePersisted, hygieneResult.ruleHits);
+            } else {
+                log.info("[ScanPipeline] 卫生规则完成（无命中）projectId={} taskId={} files={}",
+                        executionCtx.getProjectId(), executionCtx.getTaskId(), hygieneResult.scannedFiles);
+            }
+        } catch (Exception hygieneEx) {
+            log.warn("[ScanPipeline] 卫生规则阶段失败（不阻塞管线）projectId={} taskId={} reason={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), hygieneEx.getMessage());
+        }
+
+        // M5/TODO-100：全局状态上下文采集（安装锁/调试开关/lockfile），覆盖写 project_scan_context
+        try {
+            Map<String, Object> globalContext = projectGlobalContextService.collectAndPersist(
+                    executionCtx.getProjectId(), executionCtx.getTaskId(), artifactPath);
+            log.info("[ScanPipeline] 全局上下文采集完成 projectId={} taskId={} facts={}",
+                    executionCtx.getProjectId(), executionCtx.getTaskId(),
+                    globalContext != null ? globalContext.keySet() : java.util.Collections.emptySet());
+        } catch (Exception contextEx) {
+            log.warn("[ScanPipeline] 全局上下文采集失败（不阻塞管线）projectId={} reason={}",
+                    executionCtx.getProjectId(), contextEx.getMessage());
         }
 
         reporter.update(94, ScanStage.PERSIST, "汇总扫描结果...");

@@ -601,7 +601,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       const description = truncateNoticeText(stripHtmlTags(failMsg));
       notification.error({
         key: 'scan-failure',
-        message: kind === 'ai-mem' ? 'AI 技能引擎调用失败' : '扫描失败',
+        message: kind === 'ai-mem' ? 'AI 巡检引擎调用失败' : '扫描失败',
         description,
         placement: 'topRight',
         duration: 6,
@@ -708,7 +708,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         restored
           ? `已恢复扫描任务 #${taskId}，正在同步进度…`
           : engineKind === 'ai-mem'
-            ? '[1/2] 创建 AI 技能审计任务…'
+            ? '[1/2] 创建 AI 巡检任务…'
             : '[1/3] 创建扫描任务…'
       );
       setError(null);
@@ -1997,7 +1997,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       if (checkData.success && checkData.exists) {
         const confirmOverride = window.confirm(
           engineKind === 'ai-mem'
-            ? '该项目已存在审计结果，是否重新全量审计？\n\n系统将删除同一项目的旧漏洞快照后，重新执行 AI 技能审计（不构建调用图、不执行 SAST 规则）。'
+            ? '该项目已存在审计结果，是否重新全量审计？\n\n系统将删除同一项目的旧漏洞快照后，重新执行 AI 巡检（不构建调用图、不执行 SAST 规则）。'
             : '该项目已存在扫描结果（代码漏洞或组件快照），是否重新全量扫描？\n\n系统将删除同一项目的旧漏洞快照、组件依赖与组件风险快照，以及 Neo4j 中的调用图、CPG 与污点图数据，然后重新解析与扫描。'
         );
         if (!confirmOverride) {
@@ -2011,7 +2011,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       setScanProgress(0);
       setError(null);
       setSuccessMessage(null);
-      setScanStatus(engineKind === 'ai-mem' ? '[1/2] 创建 AI 技能审计任务…' : '[1/3] 创建扫描任务…');
+      setScanStatus(engineKind === 'ai-mem' ? '[1/2] 创建 AI 巡检任务…' : '[1/3] 创建扫描任务…');
 
       const task = await createScanTask({
         projectId,
@@ -2077,7 +2077,7 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
           />
           {scanEngineKind === 'ai-mem' ? (
             <Text type="secondary" style={{ fontSize: 12 }}>
-              AI 技能审计每次重新执行，不复用上次结果
+              AI 巡检每次重新执行，不复用上次结果
             </Text>
           ) : isFirstScan ? (
             <Text type="secondary" style={{ fontSize: 12 }}>

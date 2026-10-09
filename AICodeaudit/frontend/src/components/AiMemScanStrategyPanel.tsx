@@ -92,7 +92,7 @@ const AiMemScanStrategyPanel: React.FC<AiMemScanStrategyPanelProps> = ({ compact
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <Text strong>AI 技能引擎策略</Text>
+        <Text strong>AI 巡检引擎策略</Text>
         <Space>
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
             刷新
@@ -120,8 +120,8 @@ const AiMemScanStrategyPanel: React.FC<AiMemScanStrategyPanelProps> = ({ compact
       {model && !model.ready ? (
         <HoverExpandAlert
           type="warning"
-          message="技能引擎模型未就绪"
-          description={model.message || '请先在设置中配置技能引擎模型（OpenAI 兼容 / DashScope / Anthropic 等），否则扫描会失败。'}
+          message="巡检引擎模型未就绪"
+          description={model.message || '请先在设置中配置巡检引擎模型（OpenAI 兼容 / DashScope / Anthropic 等），否则扫描会失败。'}
         />
       ) : null}
 

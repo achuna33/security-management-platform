@@ -19,18 +19,21 @@ import com.codeaudit.code_audit_backend.scan.incremental.ScanOptionsCodec;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeVersionService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.Arrays;
 import java.util.Optional;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ScanPipelineService {
 
     private static final String ENGINE_BUILTIN = "INTERNAL";
     private static final String ENGINE_CODEQL = "CODEQL";
+    static final String POLYGLOT_FANOUT_TRIGGER = "polyglot-fanout";
 
     private final AuditTaskRepository auditTaskRepository;
     private final ProjectService projectService;
@@ -41,6 +44,11 @@ public class ScanPipelineService {
     private final FileInfoService fileInfoService;
     private final CallGraphRuntimeConfig callGraphRuntimeConfig;
     private final ScanScopeVersionService scanScopeVersionService;
+    private final ArtifactLanguageDetectionService artifactLanguageDetectionService;
+
+    /** M3/TODO-098：制品事实驱动的多引擎 fan-out 开关（用户显式指定引擎时不 fan-out）。 */
+    @org.springframework.beans.factory.annotation.Value("${analysis.polyglot-fanout-enabled:true}")
+    private boolean polyglotFanoutEnabled;
 
     public AuditTaskDTO createScanTask(ScanTaskCreateRequest request) {
         return createScanTaskResult(request).getTask();
@@ -115,7 +123,82 @@ public class ScanPipelineService {
         if (StringUtils.hasText(artifactSha256)) {
             dto.setArtifactSha256(artifactSha256);
         }
-        return ScanTaskCreateResult.created(createAndEnqueue(dto, !force && !bypassSuccessReplay));
+        AuditTaskDTO primary = createAndEnqueue(dto, !force && !bypassSuccessReplay);
+        maybeFanOutPolyglotTasks(primary, config, request.getEngine());
+        return ScanTaskCreateResult.created(primary);
+    }
+
+    /**
+     * M3/TODO-098：制品事实驱动的引擎 fan-out。
+     *
+     * <p>用户未显式指定引擎时（engine 参数为空），按制品内容探测语言集合，
+     * 为「非主语言」派生次引擎任务（buildadmin 形态：PHP 主 + web/ 子目录 Vue → 追加 NODE_SAST）。
+     * 用户显式选择了引擎则尊重其选择，不做 fan-out；fan-out 产生的任务 triggerSource=
+     * {@value #POLYGLOT_FANOUT_TRIGGER}，自身不再级联。幂等键按 engine 维度构造，重复提交自动复用。
+     */
+    void maybeFanOutPolyglotTasks(AuditTaskDTO primary, ProjectConfigDTO config, String explicitlyRequestedEngine) {
+        if (!polyglotFanoutEnabled || primary == null) {
+            return;
+        }
+        if (StringUtils.hasText(explicitlyRequestedEngine)) {
+            return; // 显式指定引擎 = 用户意图，尊重之
+        }
+        if (POLYGLOT_FANOUT_TRIGGER.equals(primary.getTriggerSource())) {
+            return; // fan-out 任务不再级联
+        }
+        if (!StringUtils.hasText(primary.getFilePath())) {
+            return; // 无本地制品路径（CI 直传等场景）不探测
+        }
+        java.nio.file.Path artifactPath = java.nio.file.Paths.get(primary.getFilePath());
+        if (!java.nio.file.Files.exists(artifactPath)) {
+            return;
+        }
+        ArtifactLanguageDetectionService.DetectionResult detection;
+        try {
+            detection = artifactLanguageDetectionService.detect(artifactPath);
+        } catch (Exception e) {
+            return; // 探测失败不阻塞主任务
+        }
+        if (detection == null || detection.getLanguages().isEmpty()) {
+            return;
+        }
+        String projectLanguage = config != null ? config.getLanguage() : null;
+        String primaryEngine = normalizeEngine(primary.getEngine());
+        for (String language : detection.getLanguages()) {
+            if (language.equalsIgnoreCase(projectLanguage)) {
+                continue;
+            }
+            String secondaryEngine;
+            try {
+                secondaryEngine = AnalysisEngineLanguageSupport.defaultEngineForLanguage(language);
+            } catch (Exception e) {
+                continue;
+            }
+            if (!StringUtils.hasText(secondaryEngine)
+                    || secondaryEngine.equals(primaryEngine)
+                    || !AnalysisEngineLanguageSupport.supports(secondaryEngine, language)) {
+                continue;
+            }
+            try {
+                AuditTaskDTO secondary = buildDto(
+                        primary.getProjectId(), config, secondaryEngine,
+                        primary.getRevision(), Boolean.TRUE.equals(primary.getOverwriteScan()),
+                        Boolean.TRUE.equals(primary.getSkipCallGraph()),
+                        (StringUtils.hasText(primary.getName()) ? primary.getName() : "scan")
+                                + " [" + language + "/" + secondaryEngine + "]",
+                        primary.getTimeoutSeconds(), POLYGLOT_FANOUT_TRIGGER);
+                secondary.setFileUuid(primary.getFileUuid());
+                secondary.setFilePath(primary.getFilePath());
+                secondary.setArtifactSha256(primary.getArtifactSha256());
+                secondary.setArtifactSize(primary.getArtifactSize());
+                AuditTaskDTO created = createAndEnqueue(secondary, true);
+                log.info("[PolyglotFanOut] 次语言引擎任务已派生 projectId={} engine={} language={} taskId={}",
+                        primary.getProjectId(), secondaryEngine, language, created.getId());
+            } catch (Exception e) {
+                log.warn("[PolyglotFanOut] 次语言引擎任务派生失败 projectId={} language={} engine={} reason={}",
+                        primary.getProjectId(), language, secondaryEngine, e.getMessage());
+            }
+        }
     }
 
     /** Web UI / 手动触发的扫描应执行新任务，而非复用历史 success 结果。 */
@@ -208,7 +291,9 @@ public class ScanPipelineService {
         AuditTaskDTO dto = buildDto(
                 projectId, config, engine, "latest", false, true,
                 request.getName(), null, "auto-audit");
-        return createAndEnqueue(dto, false);
+        AuditTaskDTO primary = createAndEnqueue(dto, false);
+        maybeFanOutPolyglotTasks(primary, config, null);
+        return primary;
     }
 
     public AuditTaskDTO createFromAuditTaskDto(AuditTaskDTO auditTaskDTO) {
@@ -279,7 +364,9 @@ public class ScanPipelineService {
             }
         }
 
-        return createAndEnqueue(dto, !bypassSuccessReplay);
+        AuditTaskDTO primaryTask = createAndEnqueue(dto, !bypassSuccessReplay);
+        maybeFanOutPolyglotTasks(primaryTask, config, auditTaskDTO.getEngine());
+        return primaryTask;
     }
 
     private AuditTaskDTO buildDto(

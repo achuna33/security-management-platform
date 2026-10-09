@@ -77,12 +77,34 @@ public final class PhpMapperChainAdapter {
     private static AuditChain toChain(JsonNode chainNode, MethodRef sink, String ruleKey, String ruleVersion,
                                       List<String> sanitizers, boolean truncated, int limit) {
         List<MethodRef> rawNodes = nodesByRelationship(chainNode);
-        if (rawNodes.size() < 2) {
+        if (rawNodes.isEmpty()) {
             return null;
         }
         List<MethodRef> nodes = ChainNormalizer.normalizeNodes(rawNodes);
-        if (nodes.size() < 2) {
+        if (nodes.isEmpty()) {
             return null;
+        }
+        if (nodes.size() == 1) {
+            // 仅当 relationship 声明本身就是单节点时才算同帧传播；多节点因缺 logicalId
+            // 退化为单节点的仍按防御口径跳过（缺身份的链不物化）。
+            if (declaredKeyCount(chainNode) != 1) {
+                return null;
+            }
+            // 同帧污点传播（入口与汇点同方法、entryReach 深度 0）：零边单节点链——sink 即节点本身。
+            // 归一化会剔除同键自环，不能伪造 X→X 边；渲染侧（taintChain.ts）对单节点链标 SINK。
+            return AuditChain.builder()
+                    .chainId(ChainNormalizer.chainId(sink, nodes))
+                    .sink(sink)
+                    .ruleKey(ruleKey)
+                    .ruleVersion(ruleVersion)
+                    .edges(Collections.<AuditChainEdge>emptyList())
+                    .entry(entryOf(chainNode, nodes.get(0)))
+                    .eqClassKey(ChainNormalizer.equivalenceClassKey(
+                            entryOf(chainNode, nodes.get(0)), sanitizers, sink))
+                    .coverage(CoverageNote.builder().status(CoverageNote.Status.COMPLETE).build())
+                    .source(ChainSource.SAST)
+                    .backEdges(new ArrayList<BackEdgeRecord>())
+                    .build();
         }
         ChainNormalizer.NormalizedPath path = ChainNormalizer.normalizePath(rawNodes);
         List<AuditChainEdge> edges = new ArrayList<AuditChainEdge>(nodes.size() - 1);
@@ -142,6 +164,21 @@ public final class PhpMapperChainAdapter {
             nodes.add(builder.build());
         }
         return nodes;
+    }
+
+    /** relationship 声明的节点键数（与 nodesByRelationship 同口径数非空键）。 */
+    private static int declaredKeyCount(JsonNode chainNode) {
+        String relationship = chainNode.path("relationship").asText("");
+        if (!StringUtils.hasText(relationship)) {
+            return 0;
+        }
+        int count = 0;
+        for (String key : relationship.split("->")) {
+            if (!key.trim().isEmpty()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** 首节点 entryType → 入口类型的宽松映射（file=file-scope 入口，归 UNKNOWN 留 ref）。 */

@@ -1,0 +1,11 @@
+{
+  "sampleId": "realworld-buildadmin-bind-params",
+  "countsTowardMetrics": true,
+  "source": "realworld",
+  "framework": "thinkphp",
+  "category": "sql-injection",
+  "expectedFindings": [
+    { "ruleCode": "php-sql-injection-raw-query", "minVerdict": "PROVEN", "p0": true }
+  ],
+  "notes": "buildadmin 项目 63 真实形态（TableManager 绑定参数查询）：绑定位污点只允许 SANITIZED 证据行，末行拼接为唯一预期 PROVEN。任务 303 曾因绑定数组污点产生 4 条 SQL 误报（M1.1 根因样本）"
+}

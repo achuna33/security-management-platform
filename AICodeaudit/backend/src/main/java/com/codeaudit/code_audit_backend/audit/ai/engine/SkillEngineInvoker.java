@@ -46,6 +46,10 @@ public class SkillEngineInvoker {
     @Value("${ai.audit.rate-limit-retry-base-delay-seconds:20}")
     private int rateLimitRetryBaseDelaySeconds;
 
+    /** 限流信号监听（可选）：退避重试触发即通知——重试成功也说明已达 Provider 饱和点，供自适应并发降档。 */
+    @Autowired(required = false)
+    private RateLimitSignalListener rateLimitSignalListener;
+
     public SkillEngineInvoker(SkillEngineConfigService configService,
                               AuditChatHistoryReplayer historyReplayer,
                               SharedModelConfigResolver modelConfigResolver) {
@@ -201,6 +205,13 @@ public class SkillEngineInvoker {
             if (retriable && metrics != null) {
                 metrics.retry(rateLimited ? "rate_limit" : "transient");
             }
+            if (retriable && rateLimited && rateLimitSignalListener != null) {
+                try {
+                    rateLimitSignalListener.onRateLimitRetry(String.valueOf(result.getError()));
+                } catch (Exception ignored) {
+                    // 信号通知失败不影响重试主流程
+                }
+            }
             if (!retriable) {
                 outcome.setModelSource(resolved.getSource());
                 outcome.setModelNameSource(resolved.getModelNameSource());
@@ -290,6 +301,13 @@ public class SkillEngineInvoker {
                     && (rateLimited || transientError) && attempt < attemptLimit;
             if (!retriable) {
                 return result;
+            }
+            if (rateLimited && rateLimitSignalListener != null) {
+                try {
+                    rateLimitSignalListener.onRateLimitRetry(String.valueOf(result.getError()));
+                } catch (Exception ignored) {
+                    // 信号通知失败不影响重试主流程
+                }
             }
             long backoffSeconds = Math.min(120L,
                     (long) rateLimitRetryBaseDelaySeconds * (1L << attempt));
@@ -407,5 +425,11 @@ public class SkillEngineInvoker {
 
         default void onRetryNotice(String message) {
         }
+    }
+
+    /** 限流信号监听：SkillEngineInvoker 触发限流退避重试时回调（含最终重试成功场景）。 */
+    public interface RateLimitSignalListener {
+
+        void onRateLimitRetry(String error);
     }
 }

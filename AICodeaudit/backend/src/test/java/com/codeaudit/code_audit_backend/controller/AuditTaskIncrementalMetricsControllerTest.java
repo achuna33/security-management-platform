@@ -42,7 +42,8 @@ class AuditTaskIncrementalMetricsControllerTest {
                 auditTaskProcessor,
                 scanArtifactIngestService,
                 incrementalScanRuntimeMetrics,
-                workerLogStore);
+                workerLogStore,
+                null);
 
         ResponseEntity<Map<String, Object>> response = controller.getTaskMetrics();
 

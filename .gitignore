@@ -81,6 +81,8 @@ dist/
 **/target/
 **/.m2-repo/
 **/node_modules/
+# node_modules 符号链接（指向 frontend/node_modules 的捷径）非目录，尾斜杠规则不匹配
+AICodeaudit/node_modules
 **/vendor/
 *.class
 *.jar

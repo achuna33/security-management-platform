@@ -19,8 +19,24 @@ public final class ChainContractAnswerParser {
         if (!StringUtils.hasText(fullAnswer)) {
             return answer;
         }
+        // repair 轮按提示词常直接输出顶层 chains 数组（[{chainId...}]），同样采信；
+        // 顶层形态须先判：数组元素内的 { 会被对象提取器抢先命中
+        String cleaned = fullAnswer.replace("```json", "").replace("```", "").trim();
+        if (cleaned.startsWith("[")) {
+            JSONArray topLevel = extractFirstJsonArray(fullAnswer);
+            if (topLevel != null) {
+                answer.setChainsPresent(true);
+                parseDispositionsInto(topLevel, answer.getChains());
+            }
+            return answer;
+        }
         JSONObject root = extractFirstJsonObject(fullAnswer);
         if (root == null) {
+            JSONArray topLevel = extractFirstJsonArray(fullAnswer);
+            if (topLevel != null) {
+                answer.setChainsPresent(true);
+                parseDispositionsInto(topLevel, answer.getChains());
+            }
             return answer;
         }
         JSONArray chains = root.getJSONArray("chains");
@@ -113,6 +129,45 @@ public final class ChainContractAnswerParser {
             return null;
         }
         return value.trim();
+    }
+
+    /** 代码围栏剥离 + 首个 `[...]` JSON 数组定位（方括号配平，元素为对象），失败返回 null。 */
+    private static JSONArray extractFirstJsonArray(String text) {
+        String cleaned = text.replace("```json", "").replace("```", "");
+        int start = cleaned.indexOf('[');
+        while (start >= 0) {
+            int depth = 0;
+            boolean inString = false;
+            for (int i = start; i < cleaned.length(); i++) {
+                char c = cleaned.charAt(i);
+                if (inString) {
+                    if (c == '\\') {
+                        i++;
+                    } else if (c == '"') {
+                        inString = false;
+                    }
+                    continue;
+                }
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '[') {
+                    depth++;
+                } else if (c == ']') {
+                    depth--;
+                    if (depth == 0) {
+                        try {
+                            JSONArray parsed = JSONArray.parseArray(cleaned.substring(start, i + 1));
+                            return parsed != null && !parsed.isEmpty()
+                                    && parsed.getJSONObject(0) != null ? parsed : null;
+                        } catch (Exception ignored) {
+                            break;
+                        }
+                    }
+                }
+            }
+            start = cleaned.indexOf('[', start + 1);
+        }
+        return null;
     }
 
     /** 代码围栏剥离 + 首个 `{...}` JSON 对象定位（大括号配平），失败返回 null。 */

@@ -556,6 +556,11 @@ final class FactVisitor extends NodeVisitorAbstract
             $hint = $this->callReturnOfHint($receiver);
             return $hint !== null ? ['receiverReturnOf' => $hint] : [];
         }
+        // M2.1 内联 new 接收者：(new Terminal())->exec() ——new 表达式类名即接收者类型
+        // （buildadmin 实测：Web 终端入口因该形态未解析被判 NOT_REACHABLE，真 sink 被丢弃）
+        if ($receiver instanceof Node\Expr\New_ && $receiver->class instanceof Node\Name) {
+            return ['receiverType' => $this->qualifyName($receiver->class)];
+        }
         return [];
     }
 
@@ -725,7 +730,10 @@ final class FactVisitor extends NodeVisitorAbstract
     {
         $classLower = strtolower(trim($class, '\\'));
         $methodLower = strtolower($method);
-        if (!in_array($classLower, ['route', 'illuminate\\support\\facades\\route'], true)) {
+        // Laravel 门面（use 导入后 FQCN 形态）与 ThinkPHP 门面（think\facade\Route，M2.2）
+        if (!in_array($classLower, [
+            'route', 'illuminate\\support\\facades\\route', 'think\\facade\\route', 'think\\route',
+        ], true)) {
             return;
         }
         if (!in_array($methodLower, ['get', 'post', 'put', 'patch', 'delete', 'any', 'match'], true)) {
@@ -735,7 +743,8 @@ final class FactVisitor extends NodeVisitorAbstract
         $uri = $this->argString($args[0] ?? null);
         $action = $this->routeAction($args[1] ?? null);
         $this->facts->addRoute([
-            'framework' => 'LARAVEL',
+            // 门面形态判别：think\facade\route 记 THINKPHP（斜杠 action 解析在 TaintEngine 侧）
+            'framework' => str_starts_with($classLower, 'think') ? 'THINKPHP' : 'LARAVEL',
             'httpMethod' => strtoupper($methodLower),
             'uri' => $uri,
             'action' => $action,

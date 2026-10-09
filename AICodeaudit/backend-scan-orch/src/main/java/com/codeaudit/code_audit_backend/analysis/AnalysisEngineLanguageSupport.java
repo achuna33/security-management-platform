@@ -26,6 +26,27 @@ public final class AnalysisEngineLanguageSupport {
         return AnalysisEngineCodes.INTERNAL;
     }
 
+    /**
+     * M3/TODO-098：单语言引擎 → 语言域反查（polyglot fan-out 任务的语言解析）。
+     * 多语言引擎（INTERNAL/CODEQL/JAVA_DEEP/AI_MEM）返回 null（语言仍取项目主语言）。
+     */
+    public static String languageForEngine(String engine) {
+        String normalizedEngine = AnalysisEngineCodes.normalize(engine);
+        if (AnalysisEngineCodes.PHP_SAST.equals(normalizedEngine)) {
+            return LanguageCodes.PHP;
+        }
+        if (AnalysisEngineCodes.NODE_SAST.equals(normalizedEngine)) {
+            return LanguageCodes.JAVASCRIPT;
+        }
+        if (AnalysisEngineCodes.CSHARP_SAST.equals(normalizedEngine)) {
+            return LanguageCodes.CSHARP;
+        }
+        if (AnalysisEngineCodes.GO_DEEP.equals(normalizedEngine)) {
+            return LanguageCodes.GO;
+        }
+        return null;
+    }
+
     public static String resolveEngineForLanguage(String requestedEngine, String language) {
         String normalizedEngine = StringUtils.hasText(requestedEngine)
                 ? AnalysisEngineCodes.normalize(requestedEngine)

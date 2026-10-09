@@ -188,6 +188,9 @@ public final class ResultSummaryJson {
                 ObjectNode metricsOut = MAPPER.createObjectNode();
                 copyIfPresent(metricsIn, metricsOut, "candidateFindingCount");
                 copyIfPresent(metricsIn, metricsOut, "persistedFindingCount");
+                // M6.3 三值对账：尝试数（persistedFindingCount）/ 去重后证据行数 / verdict 闸门后漏洞行数
+                copyIfPresent(metricsIn, metricsOut, "evidenceRowPersistedCount");
+                copyIfPresent(metricsIn, metricsOut, "vulnerabilityRowPersistedCount");
                 JsonNode stage = metricsIn.get("stageMetrics");
                 if (stage != null && !stage.isNull()) {
                     metricsOut.set("stageMetrics", stage);

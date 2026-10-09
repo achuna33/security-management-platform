@@ -31,11 +31,16 @@ public final class ChainContractPrompts {
         sb.append("\n\n## 调用链处置义务（链级输出契约）\n");
         sb.append("本问题点已知下列调用链（枚举层，逐条编号）。输出 JSON 必须包含 `chains` 数组，")
             .append("对每一条给出处置：\n");
-        sb.append("- `chainId`：原样回填，不得改写；\n");
-        sb.append("- `verdict`：CONFIRMED / REFUTED / INCONCLUSIVE；\n");
+        sb.append("- `chainId`：原样回填下方给出的完整 64 位十六进制值，不得改写、截断或自编；\n");
+        sb.append("- `verdict`：CONFIRMED / REFUTED / INCONCLUSIVE（仅此三个枚举值，不要中文口语）；\n");
         sb.append("- REFUTED 必须给出 `refuteReason` 与至少一条 `evidenceRefs`（file + 行号），")
             .append("指出每条路径上的净化或不可达依据——只允许「出现但被证据否决」，不允许静默缺失；\n");
         sb.append("- 允许追加你新发现的链（同样结构，chainId 由你按路径计算说明，来源标 LLM）。\n");
+        sb.append("chains 数组与既有结论字段同层，示例形态：\n");
+        sb.append("{\"is_vulnerable\":\"存在漏洞！\",...,\"chains\":[{\"chainId\":\"<原样回填>\",")
+            .append("\"verdict\":\"CONFIRMED\",\"note\":\"...\"},{\"chainId\":\"<原样回填>\",")
+            .append("\"verdict\":\"REFUTED\",\"refuteReason\":\"...\",\"evidenceRefs\":[")
+            .append("{\"file\":\"src/main/java/...\",\"lineStart\":41,\"lineEnd\":41}]}]}\n");
         sb.append("<known_chains count=\"").append(Math.min(chains.size(), limit)).append("\"");
         if (chains.size() > limit) {
             sb.append(" truncated=\"true\" total=\"").append(chains.size()).append("\"");
@@ -46,7 +51,7 @@ public final class ChainContractPrompts {
             if (index > limit) {
                 break;
             }
-            sb.append(index++).append(". chainId=").append(shortId(chain.getChainId()))
+            sb.append(index++).append(". chainId=").append(chain.getChainId())
                     .append(" 入口=").append(entryText(chain))
                     .append(" 路径=").append(pathText(chain))
                     .append('\n');
@@ -101,7 +106,7 @@ public final class ChainContractPrompts {
             sb.append(index++).append(". 断点节点=")
                     .append(chain.getEdges() != null && !chain.getEdges().isEmpty()
                             ? nodeText(chain.getEdges().get(0).getFrom()) : "(no-edges)")
-                    .append(" 链=").append(shortId(chain.getChainId())).append('\n');
+                    .append(" chainId=").append(chain.getChainId()).append('\n');
         }
         sb.append("</broken_frontiers>\n");
         return sb.toString();
@@ -110,32 +115,26 @@ public final class ChainContractPrompts {
     /** repair 轮提示：点名违规明细，要求补齐处置（一轮为限）。 */
     public static String buildRepairPrompt(ChainSupersetVerifier.Violations violations) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你的上一轮输出违反了调用链处置义务，请只输出补齐后的完整 `chains` JSON 数组：\n");
+        sb.append("你的上一轮输出违反了调用链处置义务，请只输出补齐后的完整 JSON：")
+            .append("{\"chains\":[...每条链的处置...]}（对象包裹 chains 数组，不要裸输出数组）：\n");
         if (!violations.missingChainIds.isEmpty()) {
-            sb.append("- 遗漏未处置的链：");
+            sb.append("- 遗漏未处置的链（chainId 须原样回填完整值）：\n");
             for (String chainId : violations.missingChainIds) {
-                sb.append(shortId(chainId)).append(' ');
+                sb.append("  - ").append(chainId).append('\n');
             }
-            sb.append("（必须逐条给出 verdict）\n");
         }
         if (!violations.refutedWithoutEvidence.isEmpty()) {
-            sb.append("- REFUTED 但缺少 refuteReason 或 evidenceRefs 的链：");
+            sb.append("- REFUTED 但缺少 refuteReason 或 evidenceRefs 的链：\n");
             for (String chainId : violations.refutedWithoutEvidence) {
-                sb.append(shortId(chainId)).append(' ');
+                sb.append("  - ").append(chainId).append('\n');
             }
             sb.append("（补齐证据或改为 INCONCLUSIVE）\n");
         }
         if (!violations.malformedChainIds.isEmpty()) {
-            sb.append("- chainId 格式非法（须为 64 位十六进制并原样回填）的条目已忽略，请修正。\n");
+            sb.append("- 你上轮回填的 chainId 不是完整 64 位十六进制（可能被截断或自编），")
+                    .append("已全部忽略。请对照注入清单中的完整 chainId 逐条原样回填。\n");
         }
         return sb.toString();
-    }
-
-    private static String shortId(String chainId) {
-        if (!StringUtils.hasText(chainId)) {
-            return "(missing)";
-        }
-        return chainId.length() <= 12 ? chainId : chainId.substring(0, 12) + "…";
     }
 
     private static String entryText(AuditChain chain) {

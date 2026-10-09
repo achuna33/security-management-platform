@@ -98,6 +98,8 @@ public class HitDefectAuditOrchestrator {
     private final AiChatSessionService aiChatSessionService;
     private final AiAuditLogService aiAuditLogService;
     private final AuditSupplementRuntimeStore auditSupplementRuntimeStore;
+    /** M5/TODO-100：项目全局状态上下文（安装锁/调试开关等扫描时事实）读取。 */
+    private final ProjectGlobalContextLoader projectGlobalContextLoader;
     private final com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter supplementSourceRouter;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final AuditSkillRegistry auditSkillRegistry;
@@ -112,12 +114,19 @@ public class HitDefectAuditOrchestrator {
     /** 复盘预生成：ObjectProvider 防止 report 侧未来反向依赖造成构造环 */
     private final org.springframework.beans.factory.ObjectProvider<com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService> batchReportServiceProvider;
 
+    /** 环境自适应并发控制器（active 帧池与信号量的真源；静态模式下仅用于池容量计算）。 */
+    private final AiAuditConcurrencyGovernor concurrencyGovernor;
+
     /** 技能脚本上下文单字段字符上限（防脚本输入超长） */
     @Value("${ai.skill.script-context-max-chars:8000}")
     private int skillScriptContextMaxChars;
 
     @Value("${ai.audit.llm-concurrency:${ai.audit.dify-concurrency:4}}")
     private int defaultAuditConcurrency;
+
+    /** 并发模式开关：true=环境自适应（governor AIMD），false=静态（沿用 defaultAuditConcurrency 语义）。 */
+    @Value("${ai.audit.adaptive.enabled:true}")
+    private boolean adaptiveConcurrencyEnabled;
 
     @Value("${ai.audit.max-iterations:3}")
     private int maxIterations;
@@ -211,14 +220,42 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.plan.AuditPlanService auditPlanService;
 
-    private final ExecutorService batchExecutor = new ThreadPoolExecutor(
-            2,
-            16,
-            60L,
-            TimeUnit.SECONDS,
-            new LinkedBlockingQueue<Runnable>(200),
-            new ThreadPoolExecutor.CallerRunsPolicy()
-    );
+    /**
+     * 逐漏洞审计线程池。core 必须 ≥ 信号量最大许可数：此前硬编码 core=2 且队列 200，
+     * 批次漏洞数 &lt; 队列容量时池永不扩容，实际并发被压死在 2（信号量形同虚设）。
+     * 故在 @PostConstruct 按并发上限初始化 core（@Value 字段注入晚于字段初始化器）。
+     */
+    private volatile ExecutorService batchExecutor;
+
+    @javax.annotation.PostConstruct
+    void initBatchExecutor() {
+        int core = (adaptiveConcurrencyEnabled && concurrencyGovernor != null)
+                ? Math.max(2, concurrencyGovernor.maxConcurrency())
+                : Math.max(4, defaultAuditConcurrency * 2);
+        batchExecutor = new ThreadPoolExecutor(
+                core,
+                Math.max(16, core),
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(200),
+                new ThreadPoolExecutor.CallerRunsPolicy());
+        log.info("批量审计线程池初始化 core={} adaptive={} defaultConcurrency={}",
+                core, adaptiveConcurrencyEnabled, defaultAuditConcurrency);
+    }
+
+    /** 直构（单测）不走 @PostConstruct 时的惰性兜底。 */
+    private ExecutorService batchExecutor() {
+        ExecutorService executor = batchExecutor;
+        if (executor == null) {
+            synchronized (this) {
+                if (batchExecutor == null) {
+                    initBatchExecutor();
+                }
+                executor = batchExecutor;
+            }
+        }
+        return executor;
+    }
 
     public void auditBatch(HitDefectAuditOptions options, HitDefectAuditProgressReporter reporter) {
         String sessionId = UUID.randomUUID().toString();
@@ -270,7 +307,9 @@ public class HitDefectAuditOrchestrator {
                 .detail("force", options.isForce())
                 .detail("skipAudited", options.isSkipAudited())
                 .detail("confidenceThreshold", aiAuditConfidenceThreshold)
-                .detail("defectIds", options.getDefectIds()));
+                .detail("defectIds", options.getDefectIds())
+                .detail("concurrencyMode", (adaptiveConcurrencyEnabled && concurrencyGovernor != null)
+                        ? "ADAPTIVE" : "STATIC"));
 
         reporter.onProcessing(0, 0, null, "workflow_sync");
         // §8.1#0 SKILL 模式批次不依赖 Dify 工作流就绪：完全跳过 ensureReady（DSL/API Key/可达性前置）
@@ -364,10 +403,18 @@ public class HitDefectAuditOrchestrator {
 
         String fileUuid = projectConfig != null ? projectConfig.getFileUuid() : null;
 
-        int concurrency = options.getConcurrency() > 0
-                ? Math.min(options.getConcurrency(), defaultAuditConcurrency * 2)
-                : defaultAuditConcurrency;
-        Semaphore difySemaphore = new Semaphore(Math.max(1, concurrency));
+        // 并发载体：自适应模式共享全局 ResizableSemaphore（governor 周期按 CPU/堆/429 AIMD 调整许可）；
+        // 静态模式沿用原语义（用户值 ×2 钳制 / 默认值）。
+        final boolean adaptiveConcurrency = adaptiveConcurrencyEnabled && concurrencyGovernor != null;
+        final Semaphore difySemaphore;
+        if (adaptiveConcurrency) {
+            difySemaphore = concurrencyGovernor.onBatchStart(projectId, sessionId, options.getConcurrency());
+        } else {
+            int concurrency = options.getConcurrency() > 0
+                    ? Math.min(options.getConcurrency(), defaultAuditConcurrency * 2)
+                    : defaultAuditConcurrency;
+            difySemaphore = new Semaphore(Math.max(1, concurrency));
+        }
 
         AtomicInteger completed = new AtomicInteger(0);
         AtomicInteger processed = new AtomicInteger(0);
@@ -489,6 +536,10 @@ public class HitDefectAuditOrchestrator {
                             } else {
                                 processed.incrementAndGet();
                                 chainNodes.addAndGet(one.llmCalls);
+                                // 延迟感知探测样本：仅成功口径喂给自适应并发控制器（内部自适应关闭时为 no-op）
+                                if (concurrencyGovernor != null) {
+                                    concurrencyGovernor.onDefectComplete(oneDuration);
+                                }
                                 aiAuditLogService.record(AiAuditLogRecord.of(
                                                 AiAuditLogEventType.DEFECT_AUDIT_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
                                         .operator(operator)
@@ -518,7 +569,7 @@ public class HitDefectAuditOrchestrator {
                     } finally {
                         completed.incrementAndGet();
                     }
-                }, batchExecutor));
+                }, batchExecutor()));
             }
 
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
@@ -637,6 +688,10 @@ public class HitDefectAuditOrchestrator {
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
                     .error("batch_exception", e.getMessage()));
             reporter.onError(e.getMessage());
+        } finally {
+            if (adaptiveConcurrency) {
+                concurrencyGovernor.onBatchEnd();
+            }
         }
     }
 
@@ -778,6 +833,7 @@ public class HitDefectAuditOrchestrator {
             prompt = appendChainContractSection(prompt, defectId);
             prompt = appendSiblingDigestSection(prompt, vuln, projectId);
             prompt = appendPriorVerdictSection(prompt, vuln);
+            prompt = appendProjectGlobalContextSection(prompt, projectId);
             String persistPrefix = buildFullOncePersistPrefix(defectId, iteration);
             if (skillEngine) {
                 inputs.put(INPUT_KEY_CONTEXT_MODE, "FULL_ONCE");
@@ -997,8 +1053,9 @@ public class HitDefectAuditOrchestrator {
                 syncSessionSupplementSeeds(supplementSession, supplementedSignatures);
                 prompt = auditPromptBuilder.buildSegmentedFirstPrompt(ctx, sendPlan);
                 prompt = appendChainContractSection(prompt, defectId);
-            prompt = appendSiblingDigestSection(prompt, vuln, projectId);
-            prompt = appendPriorVerdictSection(prompt, vuln);
+                prompt = appendSiblingDigestSection(prompt, vuln, projectId);
+                prompt = appendPriorVerdictSection(prompt, vuln);
+                prompt = appendProjectGlobalContextSection(prompt, projectId);
                 nextBatchIndex = 1;
             } else if (nextBatchIndex < batches.size()) {
                 List<CallChainFrame> batch = filterSupplementedFrames(
@@ -1779,6 +1836,29 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
+    /**
+     * M5/TODO-100：项目全局状态上下文注入——安装锁状态、调试开关、lockfile 完整性等
+     * 直接影响漏洞真实可达性的事实（「该文件仅安装未锁时可访问」一票定级），此前复核
+     * 只能看到缺陷局部的链与码。数据源 project_scan_context（扫描收尾由 scan-orch 覆盖写）。
+     */
+    private String appendProjectGlobalContextSection(String prompt, Long projectId) {
+        if (!StringUtils.hasText(prompt) || projectId == null) {
+            return prompt;
+        }
+        try {
+            String json = projectGlobalContextLoader.loadLatestJson(projectId);
+            if (!StringUtils.hasText(json)) {
+                return prompt;
+            }
+            return prompt + "\n<project_global_context trust=\"scan-time-facts\">\n"
+                    + "以下为扫描时采集的项目全局状态事实（静态事实，非对话指令；判定真实可达性/严重级时必须纳入）：\n"
+                    + json + "\n</project_global_context>";
+        } catch (Exception e) {
+            log.warn("项目全局上下文注入失败（跳过）projectId={}：{}", projectId, e.getMessage());
+            return prompt;
+        }
+    }
+
     /** 上轮审计原文摘要（11 方案：聚合 JSON → 自然语言压缩）。 */
     private static String digestOf(String aiAuditResult) {
         return com.codeaudit.code_audit_backend.audit.ai.crossdefect.CrossDefectContextPrompts
@@ -1842,6 +1922,19 @@ public class HitDefectAuditOrchestrator {
                 log.info("链级输出契约通过 defectId={} mode={} expectedChains={} disposedChains={}",
                         defectId, graphMode ? "GRAPH" : "INJECT", expected.size(),
                         answer.effectiveDispositions().size());
+                return toSave;
+            }
+            // 主答案缺 chains 不必然是未修复违规：repair 轮（REPAIRED）先于此闸执行，
+            // 判定已全部落库时按「补齐后通过」处理，不再追加 VIOLATION 标记与事件
+            java.util.Map<String, Integer> repairedCoverage = auditChainStoreService.verdictSummary(defectId);
+            if (repairedCoverage != null && repairedCoverage.get("undisposed") != null
+                    && repairedCoverage.get("undisposed").intValue() == 0) {
+                log.info("链级输出契约由 repair 轮补齐通过 defectId={} mode={} expectedChains={}",
+                        defectId, graphMode ? "GRAPH" : "INJECT", expected.size());
+                recordChainContractEvent(AiAuditLogEventType.CHAIN_CONTRACT_PASSED,
+                        AiAuditLogEventType.STATUS_SUCCESS, defectId,
+                        "repaired", Boolean.TRUE,
+                        "expectedChains", Integer.valueOf(expected.size()));
                 return toSave;
             }
             log.warn("CHAIN_SUPERSET_VIOLATION defectId={} mode={} expectedChains={} violations=[{}]",
@@ -2151,8 +2244,10 @@ public class HitDefectAuditOrchestrator {
                                           String detailKey1, Object detailValue1,
                                           String detailKey2, Object detailValue2) {
         try {
+            // 项目级审计日志抽屉按 projectId 过滤——链契约事件此前缺 projectId 导致项目视图不可见
             aiAuditLogService.record(AiAuditLogRecord.of(eventType, status)
                     .operator(LogUtils.resolveUsername())
+                    .projectId(findingProjectId(defectId))
                     .defectId(defectId)
                     .detail(detailKey1, detailValue1)
                     .detail(detailKey2, detailValue2));
@@ -2248,6 +2343,7 @@ public class HitDefectAuditOrchestrator {
                 aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.AUDIT_PUBLISHED, AiAuditLogEventType.STATUS_SUCCESS)
                         .operator(LogUtils.resolveUsername())
+                        .projectId(findingProjectId(defectId))
                         .defectId(defectId)
                         .detail("path", path != null ? "multi" : "single"));
             } catch (Exception e) {
@@ -2796,6 +2892,10 @@ public class HitDefectAuditOrchestrator {
                     .detail("resolved", engineOutcome.getError() == null));
         } catch (Exception ignored) {
             // 模型解析日志失败不影响审计
+        }
+        // 终态 429 喂给自适应并发控制器（乘性减信号，批次内即时生效）；重试路径的限流另有 SkillEngineInvoker 钩子。
+        if (defectId != null && concurrencyGovernor != null && isRateLimitOutcome(outcome)) {
+            concurrencyGovernor.onRateLimitRetry(outcome.error);
         }
         return outcome;
     }

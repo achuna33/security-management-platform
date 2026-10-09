@@ -13,15 +13,23 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 12-批次审计报告——把每次 LLM 扫描沉淀的审计记忆装订成交付物。
- * 四章：报告头（一句话定调）/ 风险明细（结论+链路+链处置）/ 系统性发现（复盘，可选）/
+ * 四章：报告头（一句话定调）/ 风险明细（结论+链路+链处置+逐路径证据）/ 系统性发现（复盘，可选）/
  * 覆盖与质量（契约/守门/跳过——诚实面）。
  * 事实段纯模板拼装（不进 LLM）；叙述段复用复盘 Agent 并标注模型生成。
+ *
+ * 口径约定（与页面展示一致，避免「表格高危、汇总计低」类矛盾）：
+ * - 严重度归一：库存英文（high/critical/…）与中文（高危/严重/…）统一分档，含「严重」档；
+ * - 同位置同类型缺陷聚合为一行（重复上报去重），组内结论三态不一致 → 结论冲突，保守计入待人工复核；
+ * - 统计一律按去重后的组计数，行内标注重复条目号。
  */
 @Service
 @Slf4j
@@ -50,12 +58,14 @@ public class BatchAuditReportService {
         Map<String, Object> report = new LinkedHashMap<String, Object>();
         report.put("projectId", projectId);
         try {
-            List<VulnerabilityDTO> audited = collectAudited(projectId);
-            Map<String, Object> header = buildHeader(projectId, audited);
+            // 统计用全量已审集合；明细行按去重组截断（防超大项目撑爆报告）
+            List<VulnerabilityDTO> auditedAll = collectAudited(projectId, Integer.MAX_VALUE);
+            List<DefectGroup> groups = groupDefects(auditedAll);
+            Map<String, Object> batch = latestBatch(projectId);
+            Map<String, Object> header = buildHeader(projectId, auditedAll, groups, batch);
             report.put("header", header);
-            List<Map<String, Object>> defects = buildDefectRows(audited);
-            report.put("defects", defects);
-            report.put("coverage", buildCoverage(projectId));
+            report.put("defects", buildDefectRows(groups));
+            report.put("coverage", buildCoverage(projectId, batch));
             if (withDebrief && debriefService != null) {
                 Map<String, Object> section = buildDebriefSection(projectId, false);
                 if (Boolean.TRUE.equals(section.get("success"))) {
@@ -79,12 +89,17 @@ public class BatchAuditReportService {
     // ------------------------------------------------------------------
 
     private List<VulnerabilityDTO> collectAudited(Long projectId) {
+        return collectAudited(projectId, MAX_DEFECTS);
+    }
+
+    /** 已审缺陷（有 AI 结论），从最新往前取，最多 limit 条。 */
+    private List<VulnerabilityDTO> collectAudited(Long projectId, int limit) {
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
         List<VulnerabilityDTO> audited = new ArrayList<VulnerabilityDTO>();
         if (all == null) {
             return audited;
         }
-        for (int i = all.size() - 1; i >= 0 && audited.size() < MAX_DEFECTS; i--) {
+        for (int i = all.size() - 1; i >= 0 && audited.size() < limit; i--) {
             VulnerabilityDTO v = all.get(i);
             if (v != null && StringUtils.hasText(v.getAiAuditConclusion())) {
                 audited.add(v);
@@ -251,46 +266,216 @@ public class BatchAuditReportService {
         return md.toString();
     }
 
-    private Map<String, Object> buildHeader(Long projectId, List<VulnerabilityDTO> audited) {
+    private Map<String, Object> buildHeader(Long projectId, List<VulnerabilityDTO> auditedAll,
+                                            List<DefectGroup> groups, Map<String, Object> batch) {
         Map<String, Object> header = new LinkedHashMap<String, Object>();
         header.put("projectId", projectId);
-        Map<String, Object> batch = latestBatch(projectId);
         header.put("batch", batch);
         header.put("generatedAt", java.time.LocalDateTime.now().toString());
-        // 一句话总结论：确认 X（高/中/低）· 误报 Y · 待人工复核 Z
+        // 覆盖度：已审缺陷数（含重复上报条目）与项目全部缺陷数
+        header.put("auditedCount", Integer.valueOf(auditedAll.size()));
+        List<VulnerabilityDTO> everything = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        header.put("projectTotal", Integer.valueOf(everything == null ? 0 : everything.size()));
+        // 统计口径：按去重后的组计数；结论冲突组保守计入待人工复核
         int confirmed = 0;
         int falsePositive = 0;
         int needsReview = 0;
-        int high = 0;
-        int medium = 0;
-        int low = 0;
-        for (VulnerabilityDTO v : audited) {
-            String conclusion = v.getAiAuditConclusion() == null ? "" : v.getAiAuditConclusion().trim();
-            if (conclusion.contains("不是漏洞") || conclusion.contains("误报")) {
-                falsePositive++;
-            } else if (conclusion.contains("人工复核") || conclusion.contains("需要复核")) {
-                needsReview++;
-            } else if (StringUtils.hasText(conclusion)) {
+        int conflictCount = 0;
+        // 分档下标：0=严重 1=高 2=中 3=低 4=其他/未识别
+        int[] confSev = new int[5];
+        int[] revSev = new int[5];
+        for (DefectGroup g : groups) {
+            String bucket = g.conclusionConflict ? BUCKET_REVIEW : conclusionBucket(g.representative.getAiAuditConclusion());
+            if (g.conclusionConflict) {
+                conflictCount++;
+            }
+            if (BUCKET_CONFIRMED.equals(bucket)) {
                 confirmed++;
-                String severity = v.getSeverity() == null ? "" : v.getSeverity().trim();
-                if (severity.contains("高")) {
-                    high++;
-                } else if (severity.contains("中")) {
-                    medium++;
-                } else {
-                    low++;
-                }
+                bumpSeverity(confSev, g.representative.getSeverity());
+            } else if (BUCKET_REVIEW.equals(bucket)) {
+                needsReview++;
+                bumpSeverity(revSev, g.representative.getSeverity());
+            } else if (BUCKET_FALSE_POSITIVE.equals(bucket)) {
+                falsePositive++;
             }
         }
         header.put("confirmed", Integer.valueOf(confirmed));
         header.put("falsePositive", Integer.valueOf(falsePositive));
         header.put("needsReview", Integer.valueOf(needsReview));
-        header.put("confirmedHigh", Integer.valueOf(high));
-        header.put("confirmedMedium", Integer.valueOf(medium));
-        header.put("confirmedLow", Integer.valueOf(low));
-        header.put("verdictLine", "确认 " + confirmed + "（高 " + high + " / 中 " + medium + " / 低 " + low
-                + "）· 误报 " + falsePositive + " · 待人工复核 " + needsReview);
+        header.put("conflictCount", Integer.valueOf(conflictCount));
+        header.put("groupCount", Integer.valueOf(groups.size()));
+        header.put("confirmedCritical", Integer.valueOf(confSev[0]));
+        header.put("confirmedHigh", Integer.valueOf(confSev[1]));
+        header.put("confirmedMedium", Integer.valueOf(confSev[2]));
+        header.put("confirmedLow", Integer.valueOf(confSev[3]));
+        header.put("confirmedOther", Integer.valueOf(confSev[4]));
+        header.put("reviewCritical", Integer.valueOf(revSev[0]));
+        header.put("reviewHigh", Integer.valueOf(revSev[1]));
+        header.put("reviewMedium", Integer.valueOf(revSev[2]));
+        header.put("reviewLow", Integer.valueOf(revSev[3]));
+        header.put("reviewOther", Integer.valueOf(revSev[4]));
+        StringBuilder line = new StringBuilder();
+        line.append("确认 ").append(confirmed).append("（").append(severityBreakdown(confSev)).append("）");
+        line.append(" · 待人工复核 ").append(needsReview);
+        if (needsReview > 0) {
+            line.append("（").append(severityBreakdown(revSev)).append("）");
+        }
+        line.append(" · 误报 ").append(falsePositive);
+        if (conflictCount > 0) {
+            line.append(" · 同点结论冲突 ").append(conflictCount);
+        }
+        header.put("verdictLine", line.toString());
         return header;
+    }
+
+    /** 严重度分档摘要文本：严重 a / 高 b / 中 c / 低 d（存在未识别时追加 其他 e）。 */
+    private static String severityBreakdown(int[] sev) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("严重 ").append(sev[0])
+                .append(" / 高 ").append(sev[1])
+                .append(" / 中 ").append(sev[2])
+                .append(" / 低 ").append(sev[3]);
+        if (sev[4] > 0) {
+            sb.append(" / 其他 ").append(sev[4]);
+        }
+        return sb.toString();
+    }
+
+    private static void bumpSeverity(int[] sev, String severity) {
+        String b = severityBucket(severity);
+        if (SEV_CRITICAL.equals(b)) {
+            sev[0]++;
+        } else if (SEV_HIGH.equals(b)) {
+            sev[1]++;
+        } else if (SEV_MEDIUM.equals(b)) {
+            sev[2]++;
+        } else if (SEV_LOW.equals(b)) {
+            sev[3]++;
+        } else {
+            sev[4]++;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 结论三态与严重度归一（报告统一口径）
+    // ------------------------------------------------------------------
+
+    private static final String BUCKET_CONFIRMED = "CONFIRMED";
+    private static final String BUCKET_REVIEW = "NEEDS_REVIEW";
+    private static final String BUCKET_FALSE_POSITIVE = "FALSE_POSITIVE";
+    private static final String SEV_CRITICAL = "critical";
+    private static final String SEV_HIGH = "high";
+    private static final String SEV_MEDIUM = "medium";
+    private static final String SEV_LOW = "low";
+
+    /** 结论三态：确认（存在漏洞）/ 待人工复核 / 误报（不是漏洞）。无法识别返回 null。 */
+    static String conclusionBucket(String conclusion) {
+        if (!StringUtils.hasText(conclusion)) {
+            return null;
+        }
+        String c = conclusion.trim();
+        if (c.contains("不是漏洞") || c.contains("误报")) {
+            return BUCKET_FALSE_POSITIVE;
+        }
+        if (c.contains("人工复核") || c.contains("需要复核")) {
+            return BUCKET_REVIEW;
+        }
+        return BUCKET_CONFIRMED;
+    }
+
+    /** 三态保守排序：确认最优先（代表条目取最严重结论），null 视为最后。 */
+    private static int bucketRank(String conclusion) {
+        String bucket = conclusionBucket(conclusion);
+        if (BUCKET_CONFIRMED.equals(bucket)) {
+            return 0;
+        }
+        if (BUCKET_REVIEW.equals(bucket)) {
+            return 1;
+        }
+        if (BUCKET_FALSE_POSITIVE.equals(bucket)) {
+            return 2;
+        }
+        return 3;
+    }
+
+    /** 严重度归一：库存英文（high/CRITICAL/…，大小写不一）与中文（高危/严重/…）→ critical/high/medium/low。 */
+    static String severityBucket(String severity) {
+        if (!StringUtils.hasText(severity)) {
+            return null;
+        }
+        String s = severity.trim();
+        String u = s.toUpperCase(Locale.ROOT);
+        if ("CRITICAL".equals(u) || s.contains("严重")) {
+            return SEV_CRITICAL;
+        }
+        if ("HIGH".equals(u) || s.contains("高")) {
+            return SEV_HIGH;
+        }
+        if ("MEDIUM".equals(u) || s.contains("中")) {
+            return SEV_MEDIUM;
+        }
+        if ("LOW".equals(u) || s.contains("低")) {
+            return SEV_LOW;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // 同位置同类型聚合（重复上报去重）
+    // ------------------------------------------------------------------
+
+    /** 聚合组：代表条目（最严重结论）+ 全部成员 + 结论冲突标记。 */
+    private static final class DefectGroup {
+        private VulnerabilityDTO representative;
+        private final List<VulnerabilityDTO> members = new ArrayList<VulnerabilityDTO>();
+        private final Set<String> buckets = new HashSet<String>();
+        private boolean conclusionConflict;
+
+        DefectGroup(VulnerabilityDTO first) {
+            this.representative = first;
+            add(first);
+        }
+
+        void add(VulnerabilityDTO v) {
+            members.add(v);
+            String bucket = conclusionBucket(v.getAiAuditConclusion());
+            if (bucket != null) {
+                buckets.add(bucket);
+            }
+            if (buckets.size() > 1) {
+                conclusionConflict = true;
+            }
+            if (bucketRank(v.getAiAuditConclusion()) < bucketRank(representative.getAiAuditConclusion())) {
+                representative = v;
+            }
+        }
+    }
+
+    private static String defectKey(VulnerabilityDTO v) {
+        return (v.getFile() == null ? "" : v.getFile())
+                + "#" + (v.getMethodName() == null ? "" : v.getMethodName())
+                + "|" + (v.getType() == null ? "" : v.getType());
+    }
+
+    /** 同位置（file#method）同类型聚合为一行；组内结论三态不一致 → 结论冲突（保守计入待复核）。 */
+    static List<DefectGroup> groupDefects(List<VulnerabilityDTO> audited) {
+        Map<String, DefectGroup> byKey = new LinkedHashMap<String, DefectGroup>();
+        if (audited == null) {
+            return new ArrayList<DefectGroup>();
+        }
+        for (VulnerabilityDTO v : audited) {
+            if (v == null) {
+                continue;
+            }
+            String key = defectKey(v);
+            DefectGroup g = byKey.get(key);
+            if (g == null) {
+                byKey.put(key, new DefectGroup(v));
+            } else {
+                g.add(v);
+            }
+        }
+        return new ArrayList<DefectGroup>(byKey.values());
     }
 
     /** 最近一次批次窗口（BATCH_START → BATCH_COMPLETE）与模型信息。 */
@@ -340,21 +525,68 @@ public class BatchAuditReportService {
     // 二、风险明细
     // ------------------------------------------------------------------
 
-    private List<Map<String, Object>> buildDefectRows(List<VulnerabilityDTO> audited) {
+    private List<Map<String, Object>> buildDefectRows(List<DefectGroup> groups) {
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
-        for (VulnerabilityDTO v : audited) {
+        int count = 0;
+        for (DefectGroup g : groups) {
+            if (count++ >= MAX_DEFECTS) {
+                break;
+            }
+            VulnerabilityDTO v = g.representative;
             Map<String, Object> row = new LinkedHashMap<String, Object>();
             row.put("defectId", v.getId());
             row.put("type", clip(v.getType(), 40));
             row.put("severity", v.getSeverity());
+            // 标准合规映射：CWE / OWASP Top 10（未收录类型不标注）
+            String[] cweOwasp = VulnStandardMapping.of(v.getType());
+            if (cweOwasp != null) {
+                row.put("cwe", cweOwasp[0]);
+                if (cweOwasp[1] != null) {
+                    row.put("owasp", cweOwasp[1]);
+                }
+            }
+            // 引擎置信度（0..1；无值不标注）
+            if (v.getConfidenceScore() != null && v.getConfidenceScore().doubleValue() >= 0) {
+                row.put("confidence", v.getConfidenceScore());
+            }
+            // 位置带行号（库中有值时），定位直达代码行
             String location = (StringUtils.hasText(v.getFile()) ? v.getFile() : "")
-                    + (StringUtils.hasText(v.getMethodName()) ? "#" + v.getMethodName() : "");
-            row.put("location", clip(location, 90));
+                    + (StringUtils.hasText(v.getMethodName()) ? "#" + v.getMethodName() : "")
+                    + (StringUtils.hasText(v.getLine()) ? ":" + v.getLine() : "");
+            row.put("location", clip(location, 100));
             row.put("conclusion", clip(v.getAiAuditConclusion(), 40));
             // 聚合 JSON → 判定码中文 + 路径文本
             String[] digestAndPath = aggregateDigest(v.getAiAuditResult());
             row.put("decision", digestAndPath[0]);
             row.put("path", digestAndPath[1]);
+            // 逐路径证据摘录 + 入口类型/框架（污点源/汇点/净化判定依据，展开行与 Markdown 佐证）
+            enrichEvidence(row, v.getAiAuditResult());
+            if (StringUtils.hasText(v.getRecommendation())) {
+                row.put("recommendation", clip(v.getRecommendation(), 240));
+            }
+            // PoC 请求模板：仅为确认（存在漏洞）且非冲突组的行生成
+            if (BUCKET_CONFIRMED.equals(conclusionBucket(v.getAiAuditConclusion())) && !g.conclusionConflict) {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> evidencePaths =
+                        (List<Map<String, Object>>) row.get("paths");
+                Map<String, Object> poc = PocTemplateBuilder.build(v, evidencePaths,
+                        (String) row.get("entryType"), (String) row.get("framework"));
+                if (poc != null) {
+                    row.put("poc", poc);
+                }
+            }
+            // 同点重复上报：全部条目号 + 冲突标记
+            if (g.members.size() > 1) {
+                List<Long> ids = new ArrayList<Long>();
+                for (VulnerabilityDTO m : g.members) {
+                    if (m.getId() != null) {
+                        ids.add(m.getId());
+                    }
+                }
+                row.put("duplicateIds", ids);
+                row.put("duplicateCount", Integer.valueOf(ids.size()));
+            }
+            row.put("conclusionConflict", Boolean.valueOf(g.conclusionConflict));
             // 链处置摘要
             if (chainStoreService != null && v.getId() != null) {
                 try {
@@ -412,6 +644,85 @@ public class BatchAuditReportService {
             // 解析失败留空
         }
         return out;
+    }
+
+    /** 聚合 JSON → 逐路径证据摘录（引擎落库的污点源/到达汇点/净化判定依据）+ 首节点入口类型。 */
+    private static void enrichEvidence(Map<String, Object> row, String aiAuditResult) {
+        if (!StringUtils.hasText(aiAuditResult)) {
+            return;
+        }
+        try {
+            JSONObject root = JSON.parseObject(aiAuditResult.trim());
+            List<Object> pathResults = root.getJSONArray("pathResults");
+            if (pathResults == null || pathResults.isEmpty()) {
+                return;
+            }
+            List<Map<String, Object>> paths = new ArrayList<Map<String, Object>>();
+            String entryType = null;
+            String framework = null;
+            for (int i = 0; i < pathResults.size() && paths.size() < 3; i++) {
+                Object item = pathResults.get(i);
+                if (!(item instanceof JSONObject)) {
+                    continue;
+                }
+                JSONObject pr = (JSONObject) item;
+                if (entryType == null || framework == null) {
+                    JSONObject props = firstNodeProps(pr.getString("callGraphJson"));
+                    if (props != null) {
+                        if (entryType == null) {
+                            entryType = props.getString("entryType");
+                        }
+                        if (framework == null) {
+                            framework = props.getString("framework");
+                        }
+                    }
+                }
+                JSONObject inner = parseJson(pr.getString("aiAuditResult"));
+                if (inner == null) {
+                    continue;
+                }
+                Map<String, Object> p = new LinkedHashMap<String, Object>();
+                Integer idx = pr.getInteger("pathIndex");
+                p.put("pathIndex", idx != null ? idx : Integer.valueOf(i + 1));
+                p.put("vulnerable", clip(inner.getString("is_vulnerable"), 24));
+                p.put("sourceEvidence", clip(inner.getString("taint_source_evidence"), 400));
+                p.put("sinkEvidence", clip(inner.getString("reaches_sink_evidence"), 400));
+                p.put("sanitizerEvidence", clip(inner.getString("sanitizer_evidence"), 400));
+                p.put("propagation", clip(inner.getString("propagation_path"), 400));
+                p.put("coreRiskFile", clip(inner.getString("core_risk_file"), 120));
+                paths.add(p);
+            }
+            if (entryType != null) {
+                row.put("entryType", entryType);
+            }
+            if (framework != null) {
+                row.put("framework", framework);
+            }
+            if (!paths.isEmpty()) {
+                row.put("paths", paths);
+            }
+        } catch (Exception ignored) {
+            // 证据解析失败不影响主行
+        }
+    }
+
+    /** callGraphJson 首节点 properties（入口类型/框架等链路元数据）。 */
+    private static JSONObject firstNodeProps(String callGraphJson) {
+        if (!StringUtils.hasText(callGraphJson)) {
+            return null;
+        }
+        try {
+            JSONObject inner = JSON.parseObject(callGraphJson.trim());
+            String rel = inner.getString("relationship");
+            if (StringUtils.hasText(rel)) {
+                String firstKey = rel.split("->")[0].trim();
+                JSONObject node = inner.getJSONObject(firstKey);
+                return node != null ? node.getJSONObject("properties") : null;
+            }
+        } catch (Exception ignored) {
+            // 解析失败返回空
+        }
+        return null;
     }
 
     /**
@@ -472,7 +783,7 @@ public class BatchAuditReportService {
     // 四、覆盖与质量
     // ------------------------------------------------------------------
 
-    private Map<String, Object> buildCoverage(Long projectId) {
+    private Map<String, Object> buildCoverage(Long projectId, Map<String, Object> batch) {
         Map<String, Object> coverage = new LinkedHashMap<String, Object>();
         if (jdbcTemplate == null) {
             return coverage;
@@ -517,9 +828,9 @@ public class BatchAuditReportService {
                 edgeTotals.put("rejected", Long.valueOf(rejected));
                 coverage.put("edgeIntake", edgeTotals);
             }
-            // 跳过/失败明细（最近 5 条带原因）
+            // 跳过/失败明细（最近 5 条带原因与目标缺陷号）
             List<Map<String, Object>> skipped = jdbcTemplate.queryForList(
-                    "SELECT event_type, error_message, created_at FROM ai_audit_logs "
+                    "SELECT event_type, error_message, created_at, defect_id FROM ai_audit_logs "
                             + "WHERE project_id = ? AND event_type IN ('DEFECT_AUDIT_SKIPPED','DEFECT_AUDIT_FAILED') "
                             + "ORDER BY id DESC LIMIT 5",
                     projectId);
@@ -527,12 +838,32 @@ public class BatchAuditReportService {
             for (Map<String, Object> row : skipped) {
                 Map<String, Object> m = new LinkedHashMap<String, Object>();
                 m.put("type", row.get("event_type"));
+                Object defectId = row.get("defect_id");
+                if (defectId != null) {
+                    m.put("defectId", defectId);
+                }
                 m.put("error", clip(row.get("error_message") != null
                         ? String.valueOf(row.get("error_message")) : null, 100));
                 m.put("at", String.valueOf(row.get("created_at")));
                 skipList.add(m);
             }
             coverage.put("skippedRecent", skipList);
+            // 批次完成后新增的审计失败数——报告新鲜度信号（提示本报告未含其结果）
+            Object completedAt = batch != null ? batch.get("completedAt") : null;
+            if (completedAt != null) {
+                try {
+                    // JDBC 可能回 LocalDateTime（'T' 分隔）或 Timestamp（空格分隔），统一为 ISO 再解析
+                    String completedText = String.valueOf(completedAt).replace(' ', 'T');
+                    java.time.LocalDateTime completed = java.time.LocalDateTime.parse(completedText);
+                    Integer after = jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM ai_audit_logs "
+                                    + "WHERE project_id = ? AND event_type = 'DEFECT_AUDIT_FAILED' AND created_at > ?",
+                            Integer.class, projectId, java.sql.Timestamp.valueOf(completed));
+                    coverage.put("failuresAfterBatch", Integer.valueOf(after == null ? 0 : after.intValue()));
+                } catch (Exception e) {
+                    log.debug("批次后失败计数查询失败 projectId={}：{}", projectId, e.getMessage());
+                }
+            }
         } catch (Exception e) {
             log.warn("覆盖统计查询失败 projectId={}：{}", projectId, e.getMessage());
         }
@@ -559,25 +890,89 @@ public class BatchAuditReportService {
                     md.append(" · 批次完成 ").append(batch.get("completedAt"));
                 }
             }
-            md.append("\n>\n> **").append(header.get("verdictLine")).append("**\n\n");
+            md.append("\n>\n> 已审 ").append(safe(header.get("auditedCount")))
+                    .append(" / 项目发现 ").append(safe(header.get("projectTotal")))
+                    .append(" · 报告生成 ").append(safe(header.get("generatedAt")))
+                    .append("\n>\n> **").append(header.get("verdictLine")).append("**\n\n");
         }
         List<Map<String, Object>> defects = (List<Map<String, Object>>) report.get("defects");
         if (defects != null && !defects.isEmpty()) {
-            md.append("## 风险明细\n\n");
+            md.append("## 风险明细（去重后 ").append(defects.size()).append(" 项）\n\n");
             md.append("| # | 类型 | 严重度 | 位置 | 结论 | 判定 | 调用链 | 链处置 |\n");
             md.append("|---|---|---|---|---|---|---|---|\n");
             for (Map<String, Object> d : defects) {
+                String conclusion = safe(d.get("conclusion"));
+                Integer dupCount = (Integer) d.get("duplicateCount");
+                if (dupCount != null && dupCount.intValue() > 1) {
+                    conclusion += "（同点重复 " + dupCount + " 条"
+                            + (Boolean.TRUE.equals(d.get("conclusionConflict")) ? "，结论冲突" : "") + "）";
+                }
+                String typeCell = safe(d.get("type"));
+                String standard = VulnStandardMapping.label(d.get("type") != null
+                        ? String.valueOf(d.get("type")) : null);
+                if (standard != null) {
+                    typeCell += "（" + standard + "）";
+                }
                 md.append("| #").append(d.get("defectId"))
-                        .append(" | ").append(safe(d.get("type")))
+                        .append(" | ").append(typeCell)
                         .append(" | ").append(safe(d.get("severity")))
                         .append(" | `").append(safe(d.get("location"))).append("`")
-                        .append(" | ").append(safe(d.get("conclusion")))
+                        .append(" | ").append(conclusion)
                         .append(" | ").append(safe(d.get("decision")))
                         .append(" | ").append(safe(d.get("path")))
                         .append(" | ").append(chainSummaryText(d.get("chainSummary")))
                         .append(" |\n");
             }
             md.append('\n');
+            // 证据摘录：每条缺陷的逐路径判定依据（污点源/汇点/净化/传播路径）与修复建议
+            boolean hasEvidence = false;
+            StringBuilder evidence = new StringBuilder();
+            for (Map<String, Object> d : defects) {
+                List<Map<String, Object>> paths = (List<Map<String, Object>>) d.get("paths");
+                boolean rowHasEvidence = (paths != null && !paths.isEmpty())
+                        || d.get("recommendation") != null
+                        || d.get("poc") != null;
+                if (!rowHasEvidence) {
+                    continue;
+                }
+                if (!hasEvidence) {
+                    evidence.append("### 证据摘录\n\n");
+                    hasEvidence = true;
+                }
+                evidence.append("#### #").append(d.get("defectId")).append(" `")
+                        .append(safe(d.get("location"))).append("`（")
+                        .append(safe(d.get("conclusion"))).append("）\n");
+                String standard = VulnStandardMapping.label(d.get("type") != null
+                        ? String.valueOf(d.get("type")) : null);
+                if (standard != null) {
+                    evidence.append("- 标准映射：").append(standard).append('\n');
+                }
+                if (d.get("confidence") instanceof Number) {
+                    evidence.append("- 引擎置信度：")
+                            .append(Math.round(((Number) d.get("confidence")).doubleValue() * 100))
+                            .append("%\n");
+                }
+                if (d.get("entryType") != null) {
+                    evidence.append("- 入口类型：").append(d.get("entryType")).append('\n');
+                }
+                appendPocMarkdown(evidence, d.get("poc"));
+                if (paths != null) {
+                    for (Map<String, Object> p : paths) {
+                        evidence.append("- 路径 ").append(p.get("pathIndex"));
+                        if (p.get("vulnerable") != null) {
+                            evidence.append("（").append(p.get("vulnerable")).append("）");
+                        }
+                        evidence.append("：\n");
+                        appendEvidenceLine(evidence, "污点源", p.get("sourceEvidence"));
+                        appendEvidenceLine(evidence, "到达汇点", p.get("sinkEvidence"));
+                        appendEvidenceLine(evidence, "净化缺失", p.get("sanitizerEvidence"));
+                        appendEvidenceLine(evidence, "传播路径", p.get("propagation"));
+                    }
+                }
+                appendEvidenceLine(evidence, "修复建议", d.get("recommendation"));
+                evidence.append('\n');
+            }
+            md.append(evidence);
         }
         Map<String, Object> debrief = (Map<String, Object>) report.get("debrief");
         if (debrief != null) {
@@ -588,9 +983,14 @@ public class BatchAuditReportService {
             md.append("## 覆盖与质量\n\n");
             Map<String, Long> events = (Map<String, Long>) coverage.get("events");
             if (events != null && !events.isEmpty()) {
-                md.append("- 链契约：通过 ").append(events.getOrDefault("CHAIN_CONTRACT_PASSED", 0L))
-                        .append(" · 修复 ").append(events.getOrDefault("CHAIN_CONTRACT_REPAIRED", 0L))
-                        .append(" · 违规 ").append(events.getOrDefault("CHAIN_CONTRACT_VIOLATION", 0L)).append('\n');
+                long contractTotal = events.getOrDefault("CHAIN_CONTRACT_PASSED", 0L)
+                        + events.getOrDefault("CHAIN_CONTRACT_REPAIRED", 0L)
+                        + events.getOrDefault("CHAIN_CONTRACT_VIOLATION", 0L);
+                if (contractTotal > 0) {
+                    md.append("- 链契约：通过 ").append(events.getOrDefault("CHAIN_CONTRACT_PASSED", 0L))
+                            .append(" · 修复 ").append(events.getOrDefault("CHAIN_CONTRACT_REPAIRED", 0L))
+                            .append(" · 违规 ").append(events.getOrDefault("CHAIN_CONTRACT_VIOLATION", 0L)).append('\n');
+                }
             }
             Map<String, Long> edge = (Map<String, Long>) coverage.get("edgeIntake");
             if (edge != null) {
@@ -602,12 +1002,66 @@ public class BatchAuditReportService {
             if (skipped != null && !skipped.isEmpty()) {
                 md.append("- 跳过/失败 ").append(skipped.size()).append(" 条（最近）：\n");
                 for (Map<String, Object> s : skipped) {
-                    md.append("  - ").append(s.get("type")).append(" @").append(s.get("at"))
+                    md.append("  - ").append(s.get("type"));
+                    if (s.get("defectId") != null) {
+                        md.append(" #").append(s.get("defectId"));
+                    }
+                    md.append(" @").append(s.get("at"))
                             .append(" ").append(s.get("error") != null ? s.get("error") : "").append('\n');
                 }
             }
+            Integer failuresAfter = (Integer) coverage.get("failuresAfterBatch");
+            if (failuresAfter != null && failuresAfter.intValue() > 0) {
+                md.append("- ⚠ 批次完成后又有 ").append(failuresAfter)
+                        .append(" 次审计失败，本报告未包含其结果\n");
+            }
         }
         return md.toString();
+    }
+
+    private static void appendEvidenceLine(StringBuilder sb, String label, Object value) {
+        if (value == null || !StringUtils.hasText(String.valueOf(value))) {
+            return;
+        }
+        sb.append("  - ").append(label).append("：").append(String.valueOf(value).replace("\n", " ")).append('\n');
+    }
+
+    /** PoC 请求模板 → Markdown（推断路由 + 参数载荷 + 预期 + 可复制 curl）。 */
+    @SuppressWarnings("unchecked")
+    private static void appendPocMarkdown(StringBuilder sb, Object poc) {
+        if (!(poc instanceof Map)) {
+            return;
+        }
+        Map<String, Object> pocMap = (Map<String, Object>) poc;
+        List<Map<String, Object>> requests = (List<Map<String, Object>>) pocMap.get("requests");
+        if (requests == null || requests.isEmpty()) {
+            return;
+        }
+        sb.append("  - PoC 请求模板（路由为框架约定推断，仅用于已授权测试）：\n");
+        for (Map<String, Object> r : requests) {
+            sb.append("    - `").append(r.get("method")).append(' ')
+                    .append(r.get("path") != null ? r.get("path") : "(入口路由待确认)").append('`');
+            Map<String, String> params = (Map<String, String>) r.get("params");
+            if (params != null && !params.isEmpty()) {
+                StringBuilder ps = new StringBuilder();
+                for (Map.Entry<String, String> e : params.entrySet()) {
+                    if (ps.length() > 0) {
+                        ps.append("、");
+                    }
+                    ps.append(e.getKey()).append('=').append(e.getValue());
+                }
+                sb.append(" 参数：").append(ps);
+            }
+            sb.append('\n');
+            sb.append("      预期：").append(safeNoNewline(r.get("expected"))).append('\n');
+            if (r.get("curl") != null) {
+                sb.append("      `").append(r.get("curl")).append("`\n");
+            }
+        }
+    }
+
+    private static String safeNoNewline(Object value) {
+        return value != null ? String.valueOf(value).replace("\n", " ") : "—";
     }
 
     private static String chainSummaryText(Object chainSummary) {

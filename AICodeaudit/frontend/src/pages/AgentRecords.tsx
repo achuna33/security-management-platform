@@ -254,14 +254,14 @@ const AgentRecords: React.FC = () => {
 
   return <div className="workbench-page agent-records-page">
     <WorkbenchPageHeader eyebrow="AGENT OBSERVABILITY" title="Agent 记录"
-      description="回看 AI 技能扫描的模型对话、工具调用和每一步执行结果。"
+      description="回看 AI 审计的历史会话，以及 AI 巡检运行的模型调用与执行步骤。"
       actions={<Space><Text type="secondary" style={{ fontSize: 12 }}>自动刷新</Text><Switch checked={autoRefresh} onChange={setAutoRefresh} aria-label="自动刷新记录" size="small" />
         <Button icon={<ReloadOutlined />} loading={activeQuery.loading} onClick={activeQuery.refresh}>刷新</Button></Space>} />
     <Card style={styles.card}>
       <Tabs activeKey={tab} onChange={(value) => {
         setTab(value); setPage(0); setStatus('');
         const next = new URLSearchParams(params); next.set('tab', value); next.delete('runId'); next.delete('sessionId'); setParams(next);
-      }} items={[{ key: 'runs', label: '执行记录' }, { key: 'sessions', label: '历史会话' }]} />
+      }} items={[{ key: 'runs', label: '巡检运行' }, { key: 'sessions', label: '历史会话' }]} />
       <Space wrap style={{ marginBottom: 16 }}>
         <Input aria-label="项目 ID" placeholder="项目 ID" value={projectInput} onChange={(event) => setProjectInput(event.target.value)} onPressEnter={applyFilters} allowClear style={{ width: 130 }} />
         {tab === 'runs' && <Input aria-label="扫描任务 ID" placeholder="扫描任务 ID" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} onPressEnter={applyFilters} allowClear style={{ width: 150 }} />}
@@ -276,13 +276,13 @@ const AgentRecords: React.FC = () => {
       {tab === 'sessions' && taskId && <HoverExpandAlert type="info" message={`当前显示项目 ${projectId || '全部'} 的历史会话；历史会话没有扫描任务关联，不按任务 ${taskId} 筛选。`} style={{ marginBottom: 12 }} />}
       <LoadError error={activeQuery.error} retry={activeQuery.refresh} />
       {tab === 'runs' ? <Table<AgentRunRecord> rowKey="runId" loading={runs.loading && !runs.data} dataSource={runs.data?.content || []} columns={runColumns} scroll={{ x: 1250 }}
-        locale={{ emptyText: runs.error ? '加载失败，请重试。' : '没有匹配的 Agent 运行记录。开始一次 AI 技能审计后可在这里查看。' }}
+        locale={{ emptyText: runs.error ? '加载失败，请重试。' : '没有匹配的巡检运行记录。此页仅收录 AI 巡检（管理面批量模板发起的全量技能审计）的运行；项目扫描的 AI 复核轨迹请前往 AI 审计工作台的「审计日志」。' }}
         pagination={{ current: page + 1, pageSize: PAGE_SIZE, total: runs.data?.totalElements || 0, showSizeChanger: false, onChange: (value) => setPage(value - 1) }} />
         : <Table<AgentSessionRecord> rowKey="sessionId" loading={sessions.loading && !sessions.data} dataSource={sessions.data?.content || []} columns={sessionColumns} scroll={{ x: 1100 }}
           locale={{ emptyText: sessions.error ? '加载失败，请重试。' : '没有匹配的历史会话。尚未进行 AI 对话的项目不会产生会话记录。' }}
           pagination={{ current: page + 1, pageSize: PAGE_SIZE, total: sessions.data?.totalElements || 0, showSizeChanger: false, onChange: (value) => setPage(value - 1) }} />}
     </Card>
-    <Drawer rootClassName="agent-records-drawer" title={tab === 'runs' ? 'Agent 执行记录' : '历史对话'} open={Boolean(selected)} onClose={() => changeSelection(null)} width="min(960px, 94vw)">
+    <Drawer rootClassName="agent-records-drawer" title={tab === 'runs' ? '巡检执行记录' : '历史对话'} open={Boolean(selected)} onClose={() => changeSelection(null)} width="min(960px, 94vw)">
       {tab === 'runs' && runId && <RunDetail key={runId} runId={runId} autoRefresh={autoRefresh} />}
       {tab === 'sessions' && sessionId && <SessionDetail key={sessionId} sessionId={sessionId} autoRefresh={autoRefresh} />}
     </Drawer>

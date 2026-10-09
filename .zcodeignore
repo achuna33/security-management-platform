@@ -1,0 +1,179 @@
+# =============================================================================
+# 安全综合管理平台 — Git 忽略清单
+# 说明：已跟踪文件需配合 `git rm -r --cached <path>` 才会从后续提交中消失
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 环境与密钥（不能推送）
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+!.env.example
+**/application-local.properties
+**/application-*.local.properties
+**/application-dev-local.properties
+**/.mysql-install.env
+**/.neo4j-install.env
+**/.install-ai-enabled
+
+# License 私钥与客户授权
+**/license-generator/keys/*.pem
+**/license-generator/keys/private.pem
+*.lic
+!**/*.license.example
+AICodeaudit/config/local-public.pem
+
+# Dify 本机运行时（数据卷、证书、密钥）
+dify/docker/volumes/
+dify/docker/.env
+dify/docker/nginx/ssl/
+
+# -----------------------------------------------------------------------------
+# 不能推送：超大二进制 / 离线包 / 依赖缓存（GitHub 单文件 ≤100MB）
+# -----------------------------------------------------------------------------
+# pnpm 本地 store（约 7.5 万文件）
+AICodeaudit/.pnpm-store/
+
+# 构建/解压临时目录（含多份 Dify 源码拷贝）
+AICodeaudit/.tmp/
+
+# 本机工具链（Lima 等）
+AICodeaudit/.tools/
+
+# Docker 本机状态
+AICodeaudit/.docker-home/
+
+# 第三方运行时产物（rootfs / RPM / OCI / 二进制）
+AICodeaudit/third-party/*
+!AICodeaudit/third-party/README.md
+AICodeaudit/third-party-arm64/
+
+# 离线安装包与未完成下载（勿用 *-offline-*，会误伤 scripts/*offline*.sh）
+AICodeaudit/*.tar.gz
+AICodeaudit/*.tar.gz.partial
+AICodeaudit/*offline*.tar.gz
+AICodeaudit/*offline*.tar.gz.partial
+AICodeaudit/*offline*.tgz
+AICodeaudit/**/*.tar.gz
+AICodeaudit/**/*.tgz
+AICodeaudit/third-party/.offline-install
+AICodeaudit/third-party/*.sha256
+AICodeaudit/third-party-arm64/*.sha256
+
+# CodeQL / 发布二进制
+AICodeaudit/tools/codeql/
+AICodeaudit/codeql-codeql-cli-v*/
+AICodeaudit/Releases/*
+!AICodeaudit/Releases/README.md
+!AICodeaudit/Releases/.gitkeep
+!AICodeaudit/Releases/latest.txt
+AICodeaudit/Releases/dist/
+
+# 根目录与各模块构建产物
+dist/
+**/dist/
+**/dist-ssr/
+
+# -----------------------------------------------------------------------------
+# 不需要推送：构建依赖与运行时数据
+# -----------------------------------------------------------------------------
+**/target/
+**/.m2-repo/
+**/node_modules/
+**/vendor/
+*.class
+*.jar
+*.war
+!**/maven-wrapper.jar
+
+**/uploads/*
+!**/uploads/.gitkeep
+**/logs/
+*.log
+**/*.db
+**/*.db-journal
+**/*.sqlite
+**/*.sqlite3
+
+# -----------------------------------------------------------------------------
+# 不需要推送：本地工具 / 草稿 / 导出垃圾
+# -----------------------------------------------------------------------------
+.codex-*/
+.codex-*
+.workbuddy/
+.zcode/
+.integrated-dev/
+.cursor/
+.trae/
+.claude/
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+!.vscode/extensions.json
+.vite/
+.git.bak/
+**/.git.bak/
+
+.DS_Store
+Thumbs.db
+*.bak
+ehthumbs.db
+Desktop.ini
+
+# 本地导出残留
+outputs/
+*.pptx.inspect.ndjson
+*.inspect.ndjson
+
+# PPT / 演示稿（体积大、含截图，不进仓库）
+*.pptx
+*.pptx.*
+
+# 本地草稿 / 周报 / 过程文件 / 一次性调试脚本（整体不进仓库）
+drafts/
+
+# docs 本地生成物与待办（保留正式方案 md，排除 docx / 待办 / 构建依赖缓存）
+docs/**/*.docx
+docs/AI审计问题待办处理.md
+docs/node_modules/
+
+# 本地前端联调临时目录
+.frontend-dev/
+
+# 本地 Go 漏洞扫描样例目标（勿入库）
+go_vuln_scan_target/
+
+# ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
+.git/
+.hg/
+.svn/
+node_modules/
+bower_components/
+jspm_packages/
+__pycache__/
+site-packages/
+venv/
+coverage/
+htmlcov/
+lcov-report/
+cmakefiles/
+cmake-build-*/
+bazel-*/
+pods/
+deriveddata/
+storybook-static/
+playwright-report/
+test-results/
+allure-results/
+allure-report/
+cdk.out/
+*.egg-info/
+*.dist-info/
+eggs/
+pip-wheel-metadata/
+wheels/
+# ----- ↑ 以上为 ZCode 默认排除规则（自定义规则请写在本行下方，不会被同步/恢复改动）-----
+# 自定义规则写在下方（本行提示可删除）

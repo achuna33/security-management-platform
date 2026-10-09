@@ -51,6 +51,30 @@ public class Neo4jServiceImpl implements Neo4jService {
         }
     }
 
+    @Override
+    public List<Map<String, Object>> executeMergeWrite(String mergeCypher, Map<String, Object> parameters) {
+        Neo4jCancellationGuard.throwIfCancelled();
+        // MERGE-only 白名单（CypherQueryValidator.assertMergeWrite）：只放行幂等物化写入，
+        // 原有 executeQuery 只读护栏不受影响
+        CypherQueryValidator.assertMergeWrite(mergeCypher);
+
+        try (Session session = neo4jDriver.session()) {
+            return session.writeTransaction(tx -> {
+                Neo4jCancellationGuard.throwIfCancelled();
+                List<Map<String, Object>> results = new ArrayList<>();
+                org.neo4j.driver.Result result = parameters == null || parameters.isEmpty()
+                        ? tx.run(mergeCypher)
+                        : tx.run(mergeCypher, parameters);
+                while (result.hasNext()) {
+                    Neo4jCancellationGuard.throwIfCancelled();
+                    org.neo4j.driver.Record record = result.next();
+                    results.add(toRow(record));
+                }
+                return results;
+            });
+        }
+    }
+
     /**
      * 单条记录转前端可消费的行：节点 → {id, labels, properties}，
      * 关系 → {id, type, startNodeId, endNodeId, properties}，标量原样。

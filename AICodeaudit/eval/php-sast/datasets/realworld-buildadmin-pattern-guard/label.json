@@ -1,0 +1,9 @@
+{
+  "sampleId": "realworld-buildadmin-pattern-guard",
+  "countsTowardMetrics": true,
+  "source": "realworld",
+  "framework": "thinkphp",
+  "category": "safe",
+  "expectedFindings": [],
+  "notes": "buildadmin 项目 63 真实形态（Config::edit 后台入口改名）：preg_match 锚定白名单守卫子句 + 固定写入路径。任务 303 曾误报两条任意文件写（M1.2a 守卫子句根因样本），现应零 PROVEN"
+}

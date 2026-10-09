@@ -73,6 +73,8 @@ $p0Total = 0;
 $p0Hits = 0;
 $safeTotal = 0;
 $safeFalsePositives = 0;
+// M6.1/TODO-101 双口径：按 label.source 分列（synthetic=合成基线 / realworld=真实项目）
+$srcMetrics = [];
 $parseOk = 0;
 $counted = 0;
 $rows = [];
@@ -91,10 +93,16 @@ foreach ($samples as $sample) {
     }
     $findings = is_array($facts['findings'] ?? null) ? $facts['findings'] : [];
     $parseErrors = is_array($facts['parseErrors'] ?? null) ? count($facts['parseErrors']) : 0;
+    $srcKey = (string) ($label['source'] ?? 'synthetic');
+    if (!isset($srcMetrics[$srcKey])) {
+        $srcMetrics[$srcKey] = ['counted' => 0, 'p0Total' => 0, 'p0Hits' => 0,
+            'safeTotal' => 0, 'safeFalsePositives' => 0];
+    }
 
     $row = [
         'sampleId' => $id,
         'countsTowardMetrics' => $counts,
+        'source' => (string) ($label['source'] ?? 'synthetic'),
         'category' => (string) $label['category'],
         'framework' => (string) $label['framework'],
         'parseErrors' => $parseErrors,
@@ -121,8 +129,10 @@ foreach ($samples as $sample) {
         }
         if ($counts && !empty($expected['p0'])) {
             $p0Total++;
+            $srcMetrics[$srcKey]['p0Total']++;
             if ($hit) {
                 $p0Hits++;
+                $srcMetrics[$srcKey]['p0Hits']++;
             }
         }
     }
@@ -137,13 +147,16 @@ foreach ($samples as $sample) {
         }
         if ($counts) {
             $safeTotal++;
+            $srcMetrics[$srcKey]['safeTotal']++;
             if ($row['falsePositive']) {
                 $safeFalsePositives++;
+                $srcMetrics[$srcKey]['safeFalsePositives']++;
             }
         }
     }
     if ($counts) {
         $counted++;
+        $srcMetrics[$srcKey]['counted']++;
         if ($parseErrors === 0) {
             $parseOk++;
         }
@@ -168,6 +181,14 @@ $report = [
         'p0Recall' => $p0Recall,
         'highFalsePositiveRate' => $highFpRate,
         'parseSuccessRate' => $parseRate,
+        'bySource' => array_map(static function (array $bucket): array {
+            return [
+                'countedSamples' => $bucket['counted'],
+                'p0Recall' => $bucket['p0Total'] > 0 ? $bucket['p0Hits'] / $bucket['p0Total'] : null,
+                'highFalsePositiveRate' => $bucket['safeTotal'] > 0
+                    ? $bucket['safeFalsePositives'] / $bucket['safeTotal'] : null,
+            ];
+        }, $srcMetrics),
     ],
     'thresholds' => ['minSamples' => 200, 'p0Recall' => 0.85, 'highFpRate' => 0.20, 'parseRate' => 0.95],
     'verdict' => $verdict,

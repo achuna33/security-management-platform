@@ -31,7 +31,8 @@ class AuditTaskControllerWorkerLogsTest {
                 mock(AuditTaskProcessor.class),
                 mock(ScanArtifactIngestService.class),
                 mock(IncrementalScanRuntimeMetrics.class),
-                workerLogStore);
+                workerLogStore,
+                null);
     }
 
     @Test

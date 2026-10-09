@@ -117,4 +117,32 @@ class PhpMapperChainAdapterTest {
         assertEquals(3, chains.get(0).getEdges().size());
         assertEquals(1, chains.get(0).getBackEdges().size());
     }
+
+    @Test
+    void 同帧单节点链_零边物化_sink即节点() {
+        // entryReach 深度 0：relationship 声明即单节点（入口与汇点同方法，如 Install.php#baseConfig）
+        String intraFrame = "{\"mapperCallerGraph\":{\"chains\":[{"
+                + "\"relationship\":\"php0\","
+                + "\"php0\":{\"properties\":{\"logicalId\":\"php:app/api/controller/Install.php#baseConfig\",\"line\":502,\"entryType\":\"controller\"}}"
+                + "}]}}";
+        MethodRef sink = MethodRef.builder()
+                .file("app/api/controller/Install.php").method("baseConfig").line(502).build();
+        List<AuditChain> chains = PhpMapperChainAdapter.fromCallGraphJson(intraFrame, sink, "r", "v");
+        assertEquals(1, chains.size());
+        AuditChain chain = chains.get(0);
+        // 零边单节点：不伪造 X→X 自环边（归一化也会剔除）
+        assertTrue(chain.getEdges() == null || chain.getEdges().isEmpty());
+        assertEquals(ChainSource.SAST, chain.getSource());
+        assertEquals(CoverageNote.Status.COMPLETE, chain.getCoverage().getStatus());
+        // entryType=controller → 宽松映射 UNKNOWN 但保留 ref
+        assertEquals(EntryPointType.UNKNOWN, chain.getEntry().getType());
+        assertEquals("controller", chain.getEntry().getRef());
+        // 幂等：同输入再物化 chainId 不变
+        List<AuditChain> again = PhpMapperChainAdapter.fromCallGraphJson(intraFrame, sink, "r", "v");
+        assertEquals(chain.getChainId(), again.get(0).getChainId());
+        // 同帧链与多节点链 chainId 必然不同（节点序列不同）
+        List<AuditChain> multi = PhpMapperChainAdapter.fromCallGraphJson(envelope(false, ""), sink(), "r", "v");
+        assertEquals(2, multi.size());
+        assertNotEquals(chain.getChainId(), multi.get(0).getChainId());
+    }
 }

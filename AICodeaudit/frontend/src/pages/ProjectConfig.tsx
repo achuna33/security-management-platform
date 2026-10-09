@@ -936,8 +936,8 @@ const ProjectConfig: React.FC = () => {
                   {legacyAiMem && (
                     <HoverExpandAlert
                       type="warning"
-                      message="存量配置为 AI 技能引擎（巡检模式）"
-                      description={`保存后将切换为「${analysisEngineLabel(derivedEngine)}」，原巡检发现会转入疑似已修复；巡检记录仍可在 AI 记录页回溯。`}
+                      message="存量配置为 AI 巡检模式（原「AI 技能引擎」）"
+                      description={`保存后将切换为「${analysisEngineLabel(derivedEngine)}」，原巡检发现会转入疑似已修复；巡检记录仍可在 Agent 记录页回溯。`}
                     />
                   )}
                 </div>

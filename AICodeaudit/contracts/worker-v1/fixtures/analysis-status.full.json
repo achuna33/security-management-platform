@@ -14,6 +14,8 @@
     "ruleGroupCount" : 6,
     "candidateFindingCount" : 11,
     "persistedFindingCount" : 0,
+    "evidenceRowPersistedCount" : 0,
+    "vulnerabilityRowPersistedCount" : 0,
     "failedFileCount" : 0,
     "failedRuleCount" : 0,
     "timedOutStageCount" : 0,

@@ -46,10 +46,21 @@ public class PhpFindingPersistenceService {
     private boolean evidenceOnlyVerdicts = true;
 
     public int persist(AnalysisRequest request, AnalysisResult result) {
+        return persistDetailed(request, result).attempts;
+    }
+
+    /**
+     * M6.3 三值对账：attempts=证据落库尝试数（原 persistedFindingCount 口径）/
+     * evidenceRows=同 run 同 findingKey 去重后的实际证据行数 /
+     * vulnerabilityRows=verdict 闸门后实际写入 vulnerabilities 的行数。
+     * 三值此前混用一个 persistedFindingCount，metrics 与 finding_evidence/project_findings 对不上账。
+     */
+    public PersistStats persistDetailed(AnalysisRequest request, AnalysisResult result) {
+        PersistStats stats = new PersistStats();
         if (request == null || result == null || result.getFindings() == null) {
-            return 0;
+            return stats;
         }
-        int saved = 0;
+        java.util.Set<String> evidenceKeys = new java.util.HashSet<String>();
         for (UnifiedFinding finding : result.getFindings()) {
             if (finding == null) {
                 continue;
@@ -60,16 +71,31 @@ public class PhpFindingPersistenceService {
             }
             try {
                 String callGraphJson = toFindingCallGraphJson(result.getCallGraph(), finding);
+                boolean vulnerabilityRow = persistVulnerability(finding);
                 findingEvidencePersistenceService.persist(
-                        request.getAnalysisRunId(), finding, callGraphJson, persistVulnerability(finding));
-                saved++;
+                        request.getAnalysisRunId(), finding, callGraphJson, vulnerabilityRow);
+                stats.attempts++;
+                if (vulnerabilityRow) {
+                    stats.vulnerabilityRows++;
+                }
+                if (StringUtils.hasText(finding.getFindingKey())) {
+                    evidenceKeys.add(finding.getFindingKey());
+                }
             } catch (Exception e) {
                 log.warn("[PHP_SAST] 漏洞候选入库失败 analysisRunId={} ruleCode={} file={} line={} reason={}",
                         request.getAnalysisRunId(), finding.getRuleCode(),
                         finding.getFile(), finding.getLine(), e.getMessage());
             }
         }
-        return saved;
+        stats.evidenceRows = evidenceKeys.size();
+        return stats;
+    }
+
+    /** M6.3：三值对账产物（public 字段保持与现有 persist 返回 int 的风格一致）。 */
+    public static final class PersistStats {
+        public int attempts;
+        public int evidenceRows;
+        public int vulnerabilityRows;
     }
 
     private boolean persistVulnerability(UnifiedFinding finding) {

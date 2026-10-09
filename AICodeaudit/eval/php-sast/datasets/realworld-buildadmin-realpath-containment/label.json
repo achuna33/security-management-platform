@@ -1,0 +1,9 @@
+{
+  "sampleId": "realworld-buildadmin-realpath-containment",
+  "countsTowardMetrics": true,
+  "source": "realworld",
+  "framework": "thinkphp",
+  "category": "safe",
+  "expectedFindings": [],
+  "notes": "buildadmin 项目 63 真实形态（Crud::delete 文件删除）：realpath+str_starts_with 允许根包含检查。任务 303 曾误报任意文件删除（M1.2b realpath 包含守卫根因样本），现应零 PROVEN"
+}

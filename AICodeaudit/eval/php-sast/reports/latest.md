@@ -1,7 +1,7 @@
 # PHP SAST 独立评测集报告
 
-- 生成时间：2026-09-21T10:09:09+00:00
-- 计入口径样例：210（达标线 ≥200，不足时本报告仅作过程参考）
+- 生成时间：2026-10-08T20:20:39+00:00
+- 计入口径样例：215（达标线 ≥200，不足时本报告仅作过程参考）
 - P0 召回率：100.0%（≥85%）
 - HIGH 误报率：0.0%（≤20%）
 - 解析成功率：100.0%（≥95%）
@@ -11,6 +11,11 @@
 |---|---|---|---|---|---|---|---|
 | demo-pdo-safe | 否 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | demo-sqli-vanilla | 否 | sql-injection | vanilla | 1/1 | 1 | 否 | 0 |
+| realworld-buildadmin-bind-params | 是 | sql-injection | thinkphp | 1/1 | 2 | 否 | 0 |
+| realworld-buildadmin-install-sqli | 是 | sql-injection | thinkphp | 1/1 | 1 | 否 | 0 |
+| realworld-buildadmin-pattern-guard | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
+| realworld-buildadmin-realpath-containment | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| realworld-buildadmin-terminal-new-receiver | 是 | command-injection | thinkphp | 1/1 | 1 | 否 | 0 |
 | syn-code-execution-0175 | 是 | code-execution | vanilla | 1/1 | 1 | 否 | 0 |
 | syn-code-execution-0176 | 是 | code-execution | thinkphp | 1/1 | 1 | 否 | 0 |
 | syn-code-execution-0177 | 是 | code-execution | vanilla | 1/1 | 1 | 否 | 0 |
@@ -109,26 +114,26 @@
 | syn-safe-code-execution-0185 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
 | syn-safe-code-execution-0186 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
 | syn-safe-code-execution-0187 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
-| syn-safe-command-injection-0091 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-command-injection-0092 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-command-injection-0093 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-command-injection-0094 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-command-injection-0095 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-command-injection-0096 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
+| syn-safe-command-injection-0091 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
+| syn-safe-command-injection-0092 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-command-injection-0093 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-command-injection-0094 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-command-injection-0095 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
+| syn-safe-command-injection-0096 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
 | syn-safe-deserialization-0169 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
 | syn-safe-deserialization-0170 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
 | syn-safe-deserialization-0171 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-file-include-0147 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-file-include-0148 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
-| syn-safe-file-include-0149 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
-| syn-safe-file-include-0150 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
+| syn-safe-file-include-0147 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
+| syn-safe-file-include-0148 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| syn-safe-file-include-0149 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| syn-safe-file-include-0150 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
 | syn-safe-general-0201 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-general-0202 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-general-0203 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
-| syn-safe-general-0204 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
+| syn-safe-general-0204 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
 | syn-safe-general-0205 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-general-0206 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-general-0207 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
+| syn-safe-general-0207 | 是 | safe | laravel | 0/0 | 1 | 否 | 0 |
 | syn-safe-general-0208 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-general-0209 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
 | syn-safe-general-0210 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
@@ -147,14 +152,14 @@
 | syn-safe-sql-injection-0053 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
 | syn-safe-sql-injection-0054 | 是 | safe | laravel | 0/0 | 0 | 否 | 0 |
 | syn-safe-sql-injection-0055 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-unsafe-file-upload-0197 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-unsafe-file-upload-0198 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0123 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0124 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0125 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0126 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0127 | 是 | safe | thinkphp | 0/0 | 0 | 否 | 0 |
-| syn-safe-xss-0128 | 是 | safe | vanilla | 0/0 | 0 | 否 | 0 |
+| syn-safe-unsafe-file-upload-0197 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-unsafe-file-upload-0198 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0123 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0124 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0125 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0126 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0127 | 是 | safe | thinkphp | 0/0 | 1 | 否 | 0 |
+| syn-safe-xss-0128 | 是 | safe | vanilla | 0/0 | 1 | 否 | 0 |
 | syn-sql-injection-0001 | 是 | sql-injection | vanilla | 1/1 | 1 | 否 | 0 |
 | syn-sql-injection-0002 | 是 | sql-injection | laravel | 1/1 | 1 | 否 | 0 |
 | syn-sql-injection-0003 | 是 | sql-injection | vanilla | 1/1 | 1 | 否 | 0 |
@@ -221,4 +226,4 @@
 | syn-xss-0120 | 是 | xss | thinkphp | 1/1 | 1 | 否 | 0 |
 | syn-xss-0121 | 是 | xss | vanilla | 1/1 | 1 | 否 | 0 |
 | syn-xss-0122 | 是 | xss | thinkphp | 1/1 | 1 | 否 | 0 |
-| tp5-invokefunction-gadget-0001 | 否 | code-execution | thinkphp | 0/0 | 0 | 否 | 0 |
+| tp5-invokefunction-gadget-0001 | 否 | code-execution | thinkphp | 0/0 | 1 | 否 | 0 |

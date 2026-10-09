@@ -99,12 +99,12 @@ export function formatScanStatusLabel(
       return `[2/2] 汇总审计结果（${pct}%）`;
     }
     if (normalized === 'COMPLETED') {
-      return 'AI 技能审计完成';
+      return 'AI 巡检完成';
     }
     if (normalized === 'FAILED' || normalized === 'TIMEOUT' || normalized === 'CANCELLED') {
       return extra ? `审计结束：${extra}` : '审计失败';
     }
-    const base = `[2/2] AI 技能审计中（${pct}%）`;
+    const base = `[2/2] AI 巡检中（${pct}%）`;
     return extra ? `${base} · ${extra}` : base;
   }
 
@@ -116,7 +116,7 @@ export function formatScanStatusLabel(
   }
   if (normalized === 'SAST_SCAN' || normalized === 'AI_AUDIT') {
     if (isAiAuditStage(normalized, engineKind)) {
-      return `[2/3] AI 技能审计中（${pct}%）`;
+      return `[2/3] AI 巡检中（${pct}%）`;
     }
     return engineKind === 'codeql'
       ? `[2/3] CodeQL 扫描中（${pct}%）`
@@ -146,7 +146,7 @@ export function formatScanButtonLabel(
     return '发起扫描';
   }
   if (engineKind === 'ai-mem') {
-    return step === 1 ? '[1/2] 准备中…' : '[2/2] AI 技能审计中…';
+    return step === 1 ? '[1/2] 准备中…' : '[2/2] AI 巡检中…';
   }
   if (step === 1) return '[1/3] 解析中…';
   if (step === 2) return '[2/3] 审计中…';
@@ -156,7 +156,7 @@ export function formatScanButtonLabel(
 export function formatScanFlowCaption(step: ScanUiStep, engineKind: ScanEngineKind): string {
   const total = scanStepCount(engineKind);
   return engineKind === 'ai-mem'
-    ? `AI 技能审计 · 步骤 ${Math.min(step, total)}/${total}`
+    ? `AI 巡检 · 步骤 ${Math.min(step, total)}/${total}`
     : `一键流程 · 步骤 ${step}/${total}`;
 }
 
@@ -231,13 +231,13 @@ export function formatStageForTaskList(stage: string | undefined, engine?: strin
   const engineKind = resolveScanEngineKind(engine);
   switch (normalized) {
     case 'PREPARE':
-      return engineKind === 'ai-mem' ? '准备 AI 技能审计' : '准备中';
+      return engineKind === 'ai-mem' ? '准备 AI 巡检' : '准备中';
     case 'PARSE_CALLGRAPH':
       return '构建调用图';
     case 'AI_AUDIT':
-      return 'AI 技能审计';
+      return 'AI 巡检';
     case 'SAST_SCAN':
-      if (engineKind === 'ai-mem') return 'AI 技能审计';
+      if (engineKind === 'ai-mem') return 'AI 巡检';
       if (engineKind === 'codeql') return 'CodeQL 扫描';
       return 'SAST 扫描';
     case 'COMPONENT_SCAN':
@@ -265,13 +265,13 @@ export function formatScanErrorMessage(raw?: string | null, engineKind: ScanEngi
   text = text.replace(/^GLM 调用失败：\s*/i, '');
   text = text.replace(/^技能引擎模型调用失败：\s*/i, '');
   if (!text) {
-    return engineKind === 'ai-mem' ? '技能引擎模型调用失败' : '扫描失败';
+    return engineKind === 'ai-mem' ? '巡检引擎模型调用失败' : '扫描失败';
   }
   if (/余额不足|无可用资源包|1113|insufficient_quota|quota/i.test(text)) {
-    return '技能引擎模型调用失败：模型供应商余额不足或无可用资源包，请充值或更换模型后重试。';
+    return '巡检引擎模型调用失败：模型供应商余额不足或无可用资源包，请充值或更换模型后重试。';
   }
   if (engineKind === 'ai-mem') {
-    return text.startsWith('技能引擎') || text.startsWith('模型') ? text : `技能引擎模型调用失败：${text}`;
+    return text.startsWith('技能引擎') || text.startsWith('模型') ? text : `巡检引擎模型调用失败：${text}`;
   }
   return text;
 }

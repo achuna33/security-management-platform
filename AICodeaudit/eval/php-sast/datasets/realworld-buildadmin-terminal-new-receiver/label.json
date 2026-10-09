@@ -1,0 +1,19 @@
+{
+  "sampleId": "realworld-buildadmin-terminal-new-receiver",
+  "countsTowardMetrics": true,
+  "source": "realworld",
+  "framework": "thinkphp",
+  "category": "command-injection",
+  "expectedFindings": [
+    {
+      "ruleCode": "php-command-injection",
+      "minVerdict": "SANITIZED",
+      "p0": true
+    }
+  ],
+  "notes": "buildadmin 项目 63 真实形态（Web 终端 (new Terminal())->exec()）：任务 303 中该真 sink 被 NOT_REACHABLE 丢弃（M2.1 内联 new 接收者根因样本）。M1.2f 后 array_map('escapeshellarg', ...) 净化回调建模生效——核心断言是不可达性消失且净化证据可见（SANITIZED 行 + escapeshellarg 名单），PROVEN 语义上不应成立（命令参数已转义）",
+  "entryFiles": [
+    "app/admin/controller/Ajax.php",
+    "extend/ba/Terminal.php"
+  ]
+}

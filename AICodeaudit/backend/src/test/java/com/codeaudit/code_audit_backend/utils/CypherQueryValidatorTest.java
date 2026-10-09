@@ -82,4 +82,51 @@ class CypherQueryValidatorTest {
     private static void assertReadOnlyFails(String query) {
         assertThrows(IllegalArgumentException.class, () -> CypherQueryValidator.assertReadOnly(query));
     }
+
+    // ------------------------------------------------------------------
+    // assertMergeWrite（∪ 图幂等物化写入白名单）
+    // ------------------------------------------------------------------
+
+    @Test
+    void assertMergeWrite_allowsUnionGraphMaterializeCypher() {
+        // UnionGraphEdgeWriter 的真实形态：MERGE + ON CREATE/ON MATCH SET + coalesce
+        assertDoesNotThrow(() -> CypherQueryValidator.assertMergeWrite(
+                "MERGE (to:Method {logicalId: $toKey}) "
+                        + "ON CREATE SET to.key = $toKey "
+                        + "ON MATCH SET to.key = coalesce(to.key, $toKey) "
+                        + "MERGE (from)-[r:CALLS]->(to) "
+                        + "ON MATCH SET r.origin = CASE WHEN r.origin = 'SAST_SEEDED' THEN r.origin ELSE $origin END"));
+        assertDoesNotThrow(() -> CypherQueryValidator.assertMergeWrite(
+                "MERGE (m:Method {logicalId: $key}) MERGE (e:EntryPoint {type: $type}) "
+                        + "MERGE (e)-[:EXPOSES]->(m)"));
+    }
+
+    @Test
+    void assertMergeWrite_rejectsCreateDeleteAndBareSet() {
+        assertMergeWriteFails("CREATE (n:Method)");
+        assertMergeWriteFails("MERGE (n:Method) DELETE n");
+        assertMergeWriteFails("MERGE (n:Method) SET n.key = 'x'");
+        assertMergeWriteFails("MERGE (n:Method) DETACH DELETE n");
+        assertMergeWriteFails("MATCH (n) CALL db.labels() RETURN n");
+        assertMergeWriteFails("MERGE (n:Method); CREATE (m:Method)");
+    }
+
+    @Test
+    void assertMergeWrite_rejectsEmptyAndNull() {
+        assertMergeWriteFails(null);
+        assertMergeWriteFails("   ");
+    }
+
+    @Test
+    void assertMergeWrite_notFooledByStringLiterals() {
+        // 字符串里的 CREATE/DELETE 已被剥离，不应误判合法 MERGE
+        assertDoesNotThrow(() -> CypherQueryValidator.assertMergeWrite(
+                "MERGE (n:Method {name: 'CREATE NODE'}) ON CREATE SET n.k = 1"));
+        // 但夹带在字符串外的真实写子句仍被拦截
+        assertMergeWriteFails("MERGE (n:Method {name: 'x'}) REMOVE n.k");
+    }
+
+    private static void assertMergeWriteFails(String query) {
+        assertThrows(IllegalArgumentException.class, () -> CypherQueryValidator.assertMergeWrite(query));
+    }
 }

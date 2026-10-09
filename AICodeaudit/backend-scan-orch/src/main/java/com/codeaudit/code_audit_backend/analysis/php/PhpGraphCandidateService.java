@@ -46,11 +46,21 @@ public class PhpGraphCandidateService {
             return Collections.emptyList();
         }
 
-        String cypher = "MATCH (m:Method {projectId: $projectId}) "
+        // 并集口径：sink 调用点所在方法（caller）才是 worker finding.logicalId 的口径——
+        // 2026-10-08 漏检根因：旧口径（sink 名方法）与 finding 所在方法不一致，
+        // 图常在后 filterGraphCandidates 白名单误删 13/14 漏检（项目 64 实证）。
+        // CALL{} 包裹使 ORDER BY/LIMIT 作用于并集整体
+        String cypher = "CALL { "
+                + "MATCH (m:Method {projectId: $projectId}) "
                 + "WHERE coalesce(m.pendingGraphBuildNew, false) = false "
                 + "AND toLower(m.name) IN $methodNames "
                 + "RETURN DISTINCT coalesce(m.logicalId, m.id) AS logicalId "
-                + "ORDER BY logicalId LIMIT " + MAX_CANDIDATES;
+                + "UNION "
+                + "MATCH (caller:Method {projectId: $projectId})-[r:CALLS]->(callee:Method) "
+                + "WHERE coalesce(caller.pendingGraphBuildNew, false) = false "
+                + "AND toLower(callee.name) IN $methodNames "
+                + "RETURN DISTINCT coalesce(caller.logicalId, caller.id) AS logicalId "
+                + "} RETURN logicalId ORDER BY logicalId LIMIT " + MAX_CANDIDATES;
         Map<String, Object> params = new java.util.HashMap<String, Object>();
         params.put("projectId", projectId);
         params.put("methodNames", new ArrayList<String>(methodNames));
