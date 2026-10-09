@@ -865,6 +865,13 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：新增单测 15（runner 3：export 先于截断摘出/超限丢弃/export-only 仍成功；renderer 7：BOM 分节/转义/集合与标量行/摘要计数/文件名清洗；enricher 2：export 透传与坏 JSON 失败开放；controller 3：下载 200+BOM+转义+文件名、无产物 404、历史剔除 exportData 保留摘要），相关四类 44 全绿；npm run build 通过。Docker 重建（修正叠 jar tag newcode 后）浏览器 E2E（项目 61）：「审计项目依赖」→ 新卡片右上「下载完整 CSV 报告（18 行）」，点击无错；端点核验 200 + `attachment; filename="dependency-vuln-scan-20261010-0232.csv"` + BOM(EF BB BF) + 四节齐全（漏洞明细含 严重 9.0/高危 8.2 等 CVSS、依赖清单 5 行含来源清单）；刷新后历史消息仍可完整下载（消息 3488 exportData 落库、skillHit 仅摘要）；旧消息回退「下载 CSV（当前展示数据）」。踩坑：docker build 叠 jar tag 用 local-test 而 compose overlay 引用 newcode，导致首轮容器仍跑旧 jar（exportChars=NULL 定位）。
 - 备注：export 存 MEDIUMTEXT 内联（16M 余量），不做磁盘缓存；renderer 留 XLSX/PDF 扩展点；问题①（skill.yml promptSection 结论先行重排）独立待办。
 
+### TODO-110 [x] SCA 完整 CSV 报告加厚——漏洞明细 10→18 列 + 概况扩容 + 依赖清单带漏洞数（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户实测反馈「导出 CSV 的内容过于简单」（参考图为旧消息回退导出：严重度未标注/CVSS 与链接空白）。核实两层原因：①截图来自修复前旧消息的客户端回退拼表（1.0.0 数据无 label/score/url 字段）；②即便 1.2.0 完整导出，行级字段也单薄——OSV 详情中 CVSS 向量、CWE、完整描述、影响引入版本、参考链接、发布/更新时间均被 enrich() 丢弃。
+- 改动（全部技能包侧，平台零改动——通用 export 契约直接吸收，验证了 TODO-109 通用性设计）：osv_scan.enrich 扩展字段 vector/cwe/detail(≤500 字,HTML 清洗)/refs(≤5)/introduced/published/modified/all_ids(id+全部别名)；osv_chat.build_export：漏洞明细 18 列（严重度/CVSS/CVSS向量/CWE/漏洞编号/漏洞标题/详细描述/依赖/生态/当前版本/影响引入版本/修复版本/范围/来源清单/发布时间/更新时间/OSV链接/参考链接），扫描概况扩容（报告说明/项目ID/数据来源/口径说明），依赖清单增「已知漏洞数」列（按生态+包名汇总）。版本 1.3.0，重打包导入确认。
+- 验证：本地自测（18 列表头/行对齐/离线构造）+ py_compile；E2E（项目 61，消息 3490）：下载 200 + filename=dependency-vuln-scan-20261010-0251.csv，样例行含 CVSS:3.1 完整向量、CWE-20、GHSA+CVE 双编号、完整描述（含逗号正确加引号转义）、影响引入版本 1.2.68、发布/更新时间、NVD/GitHub 参考链接；依赖清单行 `fastjson,1.2.83,prod,pom.xml,1`。
+- 备注：旧消息（1.2.0 前落库）仍回退展示级导出，属设计内行为（无产物数据可用）；新扫描自动产出加厚版。已知局限：版本未声明的依赖（pom 无版本号条目）不入清单——解析器按「钉死版本才可精确匹配」口径过滤，提示语已在概况「口径说明」行交代。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
