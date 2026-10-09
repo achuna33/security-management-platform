@@ -71,6 +71,8 @@ public class ChatSkillPromptEnricher {
         private final List<String> matchedKeywords = new ArrayList<>();
         private final List<String> dataContexts = new ArrayList<>();
         private final boolean scriptEnhanced;
+        /** 首个成功 chat 钩子脚本的结构化 data（SSE 下发前端渲染结构化卡片；可空）。 */
+        private Map<String, Object> scriptResult;
 
         ChatSkillHit(String section, String language, boolean scriptEnhanced) {
             this.section = section;
@@ -87,6 +89,8 @@ public class ChatSkillPromptEnricher {
         /** 实际注入的项目数据域（chatContext 声明并成功产出）。 */
         public List<String> getDataContexts() { return dataContexts; }
         public boolean isScriptEnhanced() { return scriptEnhanced; }
+        public Map<String, Object> getScriptResult() { return scriptResult; }
+        public void setScriptResult(Map<String, Object> scriptResult) { this.scriptResult = scriptResult; }
     }
 
     /**
@@ -123,14 +127,16 @@ public class ChatSkillPromptEnricher {
                     chatContextAggregator.aggregate(projectId, sessionId, contextKeys);
             com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact =
                     projectArtifactLocator.locate(config != null ? config.getFileUuid() : null);
-            boolean scriptEnhanced = runChatHookScripts(skills, projectId, sessionId, language, userMessage,
-                    bundle, artifact);
+            Map<String, Object> scriptResult = runChatHookScripts(skills, projectId, sessionId,
+                    language, userMessage, bundle, artifact);
+            boolean scriptEnhanced = scriptResult != null;
             String skillSection = skillPromptComposer.compose(skills);
             String section = join(skillSection, bundle != null ? bundle.getMarkdown() : null);
             if (section == null || section.trim().isEmpty()) {
                 return null;
             }
             ChatSkillHit hit = buildHit(section, language, scriptEnhanced, skills, userMessage);
+            hit.setScriptResult(scriptResult);
             if (bundle != null) {
                 hit.getDataContexts().addAll(bundle.getDataContexts());
             }
@@ -168,15 +174,16 @@ public class ChatSkillPromptEnricher {
     }
 
     /** 执行命中技能的 chat 钩子脚本（每技能取第一个 chat 钩子；失败开放不注入）。
-     * stdin 携带：对话上下文 + 项目数据 context（各数据域结构化数据）+ 源码制品路径。 */
-    private boolean runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
-                                       String language, String userMessage,
-                                       com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
-                                       com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
+     * stdin 携带：对话上下文 + 项目数据 context（各数据域结构化数据）+ 源码制品路径。
+     * 返回首个成功脚本的结构化 data（供 SSE/前端结构化卡片），无则 null。 */
+    private Map<String, Object> runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
+                                                   String language, String userMessage,
+                                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
+                                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
         if (skillScriptRunner == null) {
-            return false;
+            return null;
         }
-        boolean enhanced = false;
+        Map<String, Object> firstScriptData = null;
         for (ResolvedSkill skill : skills) {
             SkillManifest manifest = skill.getManifest();
             if (manifest == null || !manifest.hasScripts()) {
@@ -215,7 +222,14 @@ public class ChatSkillPromptEnricher {
                     skill.setScriptName(chatScript.getName());
                     skill.setScriptHints(outcome.getHints());
                     skill.setScriptDataJson(outcome.getDataJson());
-                    enhanced = true;
+                    if (firstScriptData == null && outcome.getDataJson() != null) {
+                        try {
+                            firstScriptData = com.alibaba.fastjson2.JSON.parseObject(
+                                    outcome.getDataJson());
+                        } catch (Exception parseError) {
+                            log.debug("脚本 dataJson 解析失败 skill={}: {}", manifest.getId(), parseError.getMessage());
+                        }
+                    }
                 }
                 recordScriptRun(projectId, sessionId, manifest.getId(), chatScript.getName(), outcome);
             } catch (Exception e) {
@@ -223,7 +237,7 @@ public class ChatSkillPromptEnricher {
                         manifest.getId(), chatScript.getName(), e.getMessage());
             }
         }
-        return enhanced;
+        return firstScriptData;
     }
 
     private void recordScriptRun(Long projectId, Long sessionId, String skillId, String scriptName,

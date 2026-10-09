@@ -24,6 +24,9 @@ import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
 import BatchExecutionPanel from '../components/BatchExecutionPanel';
+import VulnFindingsTable, { type VulnScriptResult } from '../components/VulnFindingsTable';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import { buildAiAuditGlobalCss, buildAiAuditTokens, type AiAuditTokens } from '../themes/aiAuditStyles';
 
@@ -75,12 +78,13 @@ type ChatMessage = {
   content: string;
   thinking?: string;
   timestamp: string;
-  /** 对话技能命中（SSE skill_hit 事件回传；本轮回复被注入了对应技能规则段） */
+  /** 对话技能命中（SSE skill_hit 事件回传 / 历史行 skillHit 字段；本轮回复被注入了对应技能规则段） */
   skillHit?: {
     skillIds: string[];
     skills: Array<{ id: string; name: string; version?: string }>;
     matchedKeywords: string[];
     dataContexts?: string[];
+    scriptResult?: VulnScriptResult;
   };
   modelSnapshot?: {
     llmModelAudit?: string | null;
@@ -424,6 +428,10 @@ const AIAudit: React.FC = () => {
         content,
         thinking: typeof item?.thinking === 'string' ? item.thinking : undefined,
         timestamp: ts,
+        skillHit:
+          item?.skillHit && typeof item.skillHit === 'object'
+            ? (item.skillHit as ChatMessage['skillHit'])
+            : undefined,
         modelSnapshot:
           item?.modelSnapshot && typeof item.modelSnapshot === 'object'
             ? (item.modelSnapshot as ChatMessage['modelSnapshot'])
@@ -636,6 +644,9 @@ const AIAudit: React.FC = () => {
             skills: Array.isArray(d.skills) ? d.skills : [],
             matchedKeywords: Array.isArray(d.matchedKeywords) ? d.matchedKeywords : [],
             dataContexts: Array.isArray(d.dataContexts) ? d.dataContexts : [],
+            scriptResult: d.scriptResult && typeof d.scriptResult === 'object'
+              ? (d.scriptResult as VulnScriptResult)
+              : undefined,
           };
           setStreamingSkillHit(currentSkillHit);
           return;
@@ -1146,6 +1157,10 @@ const AIAudit: React.FC = () => {
             </div>
           )}
 
+          {!isUser && msg.skillHit?.scriptResult && (
+            <VulnFindingsTable result={msg.skillHit.scriptResult} theme={T} />
+          )}
+
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
             {showThinking && (
               <details open={thinkingOpen} style={{ marginBottom: 10 }}>
@@ -1242,7 +1257,9 @@ const AIAudit: React.FC = () => {
                 </>
               ) : (
                 <>
-                  {parsed.content}
+                  <div className="audit-markdown">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{parsed.content}</ReactMarkdown>
+                  </div>
                   {isStreaming && <span className="cursor-blink" />}
                 </>
               )}

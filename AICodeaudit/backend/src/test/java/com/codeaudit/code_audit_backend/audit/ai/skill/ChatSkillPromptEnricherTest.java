@@ -59,6 +59,7 @@ class ChatSkillPromptEnricherTest {
         SkillScriptOutcome outcome = new SkillScriptOutcome();
         outcome.setStatus(SkillScriptOutcome.STATUS_SUCCESS);
         outcome.getHints().addAll(Arrays.asList(hints));
+        outcome.setDataJson("{\"total\":1,\"findings_head\":[{\"name\":\"lodash\"}]}");
         return outcome;
     }
 

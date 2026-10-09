@@ -996,6 +996,7 @@ public class AIAuditController {
                     com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit skillHit =
                             chatSkillEnricher.resolve(chatSession.getProjectId(), chatSession.getId(), message);
                     sendSkillHitEvent(emitter, skillHit, finalConversationId, chatSession.getId());
+                    final String skillHitJson = serializeSkillHit(skillHit);
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
                             NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId(),
                                     resolveChatModelOverride(chatSession.getProjectId()),
@@ -1044,7 +1045,7 @@ public class AIAuditController {
                         persistChatMessage(chatSession, "assistant", "error", readable, null);
                         sendModelErrorAsMessage(emitter, readable);
                     } else {
-                        persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null);
+                        persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null, skillHitJson);
                     }
                     chatSession.setLastMessageAt(new Date());
                     aiChatSessionRepository.save(chatSession);
@@ -1241,6 +1242,10 @@ public class AIAuditController {
             HitDefectAuditModelSnapshot modelSnapshot = readModelSnapshot(record.getModelSnapshotJson());
             if (modelSnapshot != null) {
                 row.put("modelSnapshot", modelSnapshot);
+            }
+            Map<String, Object> skillHit = readSkillHitMetadata(record.getContextMetadataJson());
+            if (skillHit != null) {
+                row.put("skillHit", skillHit);
             }
             messages.add(row);
         }
@@ -1491,6 +1496,7 @@ public class AIAuditController {
             skillData.put("skills", hit.getSkillViews());
             skillData.put("matchedKeywords", hit.getMatchedKeywords());
             skillData.put("dataContexts", hit.getDataContexts());
+            skillData.put("scriptResult", hit.getScriptResult());
             if (conversationId != null) {
                 skillData.put("conversation_id", conversationId);
             }
@@ -1576,6 +1582,11 @@ public class AIAuditController {
 
     /** 助手侧落库：有正文写 response，有错误写 error，均无则写占位 error，避免仅 user 消息悬空。 */
     private void persistAssistantOutcome(AiChatSession session, String answer, String error) {
+        persistAssistantOutcome(session, answer, error, null);
+    }
+
+    /** skillHitJson：对话技能命中元数据（含结构化脚本结果），随 assistant 消息落 contextMetadataJson 供历史回放渲染。 */
+    private void persistAssistantOutcome(AiChatSession session, String answer, String error, String skillHitJson) {
         if (error != null && !error.trim().isEmpty()) {
             persistChatMessage(session, "assistant", "error",
                     LlmErrorClassifier.humanize(error.trim()), null);
@@ -1584,7 +1595,7 @@ public class AIAuditController {
                 persistChatMessage(session, "assistant", "error",
                         LlmErrorClassifier.humanize(answer.trim()), null);
             } else {
-                persistChatMessage(session, "assistant", "response", answer.trim(), null);
+                persistChatMessage(session, "assistant", "response", answer.trim(), null, skillHitJson);
             }
         } else {
             persistChatMessage(session, "assistant", "error",
@@ -1722,6 +1733,12 @@ public class AIAuditController {
     }
 
     private void persistChatMessage(AiChatSession session, String role, String category, String content, String thinking) {
+        persistChatMessage(session, role, category, content, thinking, null);
+    }
+
+    /** skillHitJson 写入 contextMetadataJson（chat 消息的技能命中元数据：标签/数据域/结构化脚本结果）。 */
+    private void persistChatMessage(AiChatSession session, String role, String category,
+                                    String content, String thinking, String skillHitJson) {
         if (content == null || content.trim().isEmpty()) {
             return;
         }
@@ -1731,8 +1748,44 @@ public class AIAuditController {
         row.setCategory(category);
         row.setContent(content);
         row.setThinking(thinking);
+        if (skillHitJson != null && !skillHitJson.trim().isEmpty()) {
+            row.setContextMetadataJson(skillHitJson);
+        }
         row.setMessageTime(new Date());
         aiChatMessageRepository.save(row);
+    }
+
+    /** ChatSkillHit → 紧凑 JSON（剔除注入段正文，仅保留展示所需摘要 + 结构化脚本结果）。 */
+    private String serializeSkillHit(com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit hit) {
+        if (hit == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("skillIds", hit.getSkillIds());
+            view.put("skills", hit.getSkillViews());
+            view.put("matchedKeywords", hit.getMatchedKeywords());
+            view.put("dataContexts", hit.getDataContexts());
+            view.put("scriptResult", hit.getScriptResult());
+            return objectMapper.writeValueAsString(view);
+        } catch (Exception e) {
+            logger.warn("skillHit 序列化失败（不影响消息落库）: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** chat 消息的技能命中元数据（contextMetadataJson）→ Map；非法/缺失返回 null。 */
+    private Map<String, Object> readSkillHitMetadata(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            return parsed.containsKey("skillIds") ? parsed : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private HitDefectAuditModelSnapshot readModelSnapshot(String raw) {

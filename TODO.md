@@ -850,6 +850,13 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：单测 83 全绿（新增 ChatContextAggregatorTest 7：多域顺序/未知 key 跳过/Provider 异常失败开放/单域截断/总预算/空入参/脚本 context 合并；enricher 新增 3：声明注入数据段且顺序为规则→数据、脚本 stdin 含 context、未声明不注入；@Value 字段补默认值修复非 Spring 构造下配额为 0 的坑）；`npm run build` 通过。Docker 重建后浏览器 E2E（项目 66 go-zerodrift，有真实源码）：①导入校验反例——声明 no-such-domain 的包被 400 拒绝并列出可用域；②「审计项目依赖」→ 标签 title「已注入项目数据：dependencies」，日志 CHAT_PROJECT_CONTEXT(builtKeys=[dependencies], 766 chars) + SKILL_HOOK_EXECUTED(osv_chat/hook=chat/success)，**模型直接产出《依赖漏洞审计报告》**：真实 10 个 go 依赖逐个列出、扫描方式/覆盖/风险提示齐备（对比改造前的「请贴清单」三选一）；③反例「这个项目用了什么框架」→ 仅 CHAT_REQUEST，无数据注入无脚本执行。osv_chat.py 本地自测：离线 failed 路径、真实目录扫描（10 依赖、OSV 网络查询成功）均符合契约。
 - 部署备注：技能包经 config/skills 就地同步（保留 CONFIRMED 审核状态）+ 标准化 zip 重打于 /tmp/depvuln-import/；S3 制品未物化时 projectSourcePath 为空、脚本按失败开放跳过（首次扫描/RAG 后即物化）。
 
+### TODO-108 [x] 对话回复结构化渲染——漏洞表格卡片 + Markdown 气泡 + 命中元数据持久化（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户在项目 61（java 漏洞测试）实测对话扫描后提出：回复应是结构化漏洞表格（参考图：严重度彩点/依赖/版本/修复版本/蓝色漏洞链接/右上操作图标），而非纯文本对话消息——此前气泡是 `whiteSpace: pre-wrap` 纯文本，markdown 原样裸露，且刷新后技能命中标签丢失。
+- 改动：后端——ChatSkillHit 增加 scriptResult（首个成功 chat 钩子脚本 dataJson 解析），SSE skill_hit 携带；/chat 落 assistant 消息时把命中摘要（skillIds/skills/matchedKeywords/dataContexts/scriptResult，剔除注入段正文）序列化进 contextMetadataJson（原 §5.5 死列复用），chat/history 行返回 skillHit 字段（刷新/换会话后标签与卡片完整回放）；osv_chat.py findings_head 补 label/score/summary/url/dev 展示字段。前端——新组件 VulnFindingsTable（按参考图：卡片头=标题+统计+严重度分布彩点+复制JSON/下载CSV/全屏Modal 操作；表=严重度彩点+CVSS/依赖/当前版本/修复版本(绿)/漏洞编号蓝色外链/简介悬停省略；按严重度排序、零漏洞空态卡）；气泡正文改 ReactMarkdown+remarkGfm 渲染（aiAuditStyles 补 markdown 表格/代码块/引用样式）；SSE/历史两路 skillHit 均含 scriptResult。
+- 验证：后端相关单测 60 全绿（successOutcome 夹具补 dataJson 适配 scriptEnhanced 语义）；`npm run build` 通过（新增文件零 tsc 报错）。浏览器 E2E（项目 61，java 源码）：「审计项目依赖」→ 命中标签（title 含已注入数据域）+ **结构化卡片「依赖漏洞扫描结果 5 个依赖 · 5 条漏洞（严重 1 高危 4）」**，五条真实漏洞行（彩点+蓝色 OSV 链接+修复版本绿色高亮），正文同时以 Markdown 表格渲染完整报告；**整页刷新后卡片与标签均保留**（contextMetadataJson→history 链路）；操作图标（复制/下载/全屏）可点。截图与参考图逐项比对：列结构/彩点/链接/操作位一致。
+- 备注：scriptEnhanced 语义收紧为「有结构化 data」（hints-only 成功不再置位，注入行为不变）；skillHit 元数据随 assistant 消息行落库，旧消息无该字段时按无标签渲染（向后兼容）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
