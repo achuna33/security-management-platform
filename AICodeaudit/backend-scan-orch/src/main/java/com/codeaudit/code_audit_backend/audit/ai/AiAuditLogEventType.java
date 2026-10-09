@@ -94,6 +94,9 @@ public final class AiAuditLogEventType {
     /** 环境自适应并发调整（details 记 from/to/reason/cpuLoad/heapUsedRatio/rateLimitSignals） */
     public static final String CONCURRENCY_ADJUSTED = "CONCURRENCY_ADJUSTED";
 
+    /** 对话项目数据上下文注入（details 记 requestedKeys/builtKeys/chars；scene=audit_chat） */
+    public static final String CHAT_PROJECT_CONTEXT = "CHAT_PROJECT_CONTEXT";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

@@ -75,8 +75,40 @@ class ChatSkillPromptEnricherTest {
                         manifest("dep-scan", null, Arrays.asList("依赖", "SCA")),
                         manifest("wildcard-playbook", null, null))),
                         Mockito.mock(SkillGlobalConfigService.class)),
-                new SkillPromptComposer(), aiAuditLogService);
+                new SkillPromptComposer(), aiAuditLogService,
+                aggregatorWithFakeProvider(), new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator());
         ReflectionTestUtils.setField(enricher, "skillScriptRunner", skillScriptRunner);
+    }
+
+    /** 测试用聚合器：注册一个固定产出的 dependencies Provider（验证 chatContext 声明链路）。 */
+    private static com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator aggregatorWithFakeProvider() {
+        com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextProvider fake =
+                new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextProvider() {
+                    @Override
+                    public String key() {
+                        return "dependencies";
+                    }
+
+                    @Override
+                    public String description() {
+                        return "测试数据域";
+                    }
+
+                    @Override
+                    public com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextPiece build(
+                            com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextRequest request) {
+                        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+                        data.put("total", 2);
+                        return com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextPiece.builder()
+                                .key("dependencies").sourceLabel("测试数据源")
+                                .markdown("| 生态 | 组件 | 版本 |\n|---|---|---|\n| npm | lodash | 4.17.20 |")
+                                .dataMap(data).build();
+                    }
+                };
+        return new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator(
+                new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextProviderRegistry(
+                        Collections.singletonList(fake)),
+                null);
     }
 
     @Test
@@ -126,7 +158,8 @@ class ChatSkillPromptEnricherTest {
         when(throwing.resolveForChat(anyLong(), anyString(), anyString()))
                 .thenThrow(new IllegalStateException("boom"));
         ChatSkillPromptEnricher failing = new ChatSkillPromptEnricher(
-                projectConfigService, throwing, new SkillPromptComposer(), aiAuditLogService);
+                projectConfigService, throwing, new SkillPromptComposer(), aiAuditLogService,
+                aggregatorWithFakeProvider(), new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator());
         String prompt = "【用户问题】\n审计项目依赖";
         assertEquals(prompt, failing.enrich(1L, 5L, "审计项目依赖", prompt));
         verifyNoInteractions(aiAuditLogService);
@@ -141,7 +174,8 @@ class ChatSkillPromptEnricherTest {
                 projectConfigService,
                 new AuditSkillRegistry(new BuiltinSkillLoader(Collections.singletonList(empty)),
                         Mockito.mock(SkillGlobalConfigService.class)),
-                new SkillPromptComposer(), aiAuditLogService);
+                new SkillPromptComposer(), aiAuditLogService,
+                aggregatorWithFakeProvider(), new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator());
         String prompt = "prompt";
         assertSame(prompt, withEmpty.enrich(1L, 5L, "审计项目依赖", prompt));
         verifyNoInteractions(aiAuditLogService);
@@ -238,8 +272,52 @@ class ChatSkillPromptEnricherTest {
         ChatSkillPromptEnricher custom = new ChatSkillPromptEnricher(projectConfigService,
                 new AuditSkillRegistry(new BuiltinSkillLoader(Collections.singletonList(single)),
                         Mockito.mock(SkillGlobalConfigService.class)),
-                new SkillPromptComposer(), aiAuditLogService);
+                new SkillPromptComposer(), aiAuditLogService,
+                aggregatorWithFakeProvider(), new com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator());
         ReflectionTestUtils.setField(custom, "skillScriptRunner", skillScriptRunner);
         return custom;
+    }
+
+    @Test
+    void chatContextDeclarationInjectsProjectDataSection() {
+        SkillManifest declared = manifest("dep-scan-data", null, Collections.singletonList("依赖"));
+        declared.setChatContext(Collections.singletonList("dependencies"));
+        ChatSkillPromptEnricher.ChatSkillHit hit = enricher2(declared).resolve(1L, 5L, "审计项目依赖");
+
+        assertTrue(hit != null, "应返回命中");
+        assertTrue(hit.getSection().contains("## 项目数据上下文"), "应注入数据段");
+        assertTrue(hit.getSection().contains("lodash"), "数据段应含 Provider 产出");
+        assertTrue(hit.getSection().indexOf("## 审计技能（可插拔能力包）")
+                < hit.getSection().indexOf("## 项目数据上下文"), "数据段应在技能规则段之后");
+        assertEquals(Collections.singletonList("dependencies"), hit.getDataContexts());
+    }
+
+    @Test
+    void chatContextScriptStdinCarriesContextAndSourcePath() throws Exception {
+        SkillManifest declared = manifest("dep-scan-scripted", null, Collections.singletonList("依赖"));
+        declared.setChatContext(Collections.singletonList("dependencies"));
+        declared.setScripts(Collections.singletonList(script("chat_enrich", SkillScriptDecl.HOOK_CHAT)));
+        when(skillScriptRunner.run(Mockito.any(SkillManifest.class), Mockito.any(SkillScriptDecl.class),
+                Mockito.anyMap())).thenReturn(successOutcome("hint"));
+
+        enricher2(declared).resolve(1L, 5L, "审计项目依赖");
+
+        ArgumentCaptor<Map<String, Object>> inputCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(skillScriptRunner).run(Mockito.any(), Mockito.any(), inputCaptor.capture());
+        Map<String, Object> input = inputCaptor.getValue();
+        assertTrue(input.containsKey("context"), "脚本 stdin 应含项目数据 context");
+        Object context = input.get("context");
+        assertTrue(context instanceof Map && ((Map<?, ?>) context).containsKey("dependencies"),
+                "context 应含 dependencies 域数据");
+    }
+
+    @Test
+    void chatContextNotDeclaredSkipsDataSection() {
+        // 同一技能不声明 chatContext → 数据段不注入（默认行为不变）
+        SkillManifest plain = manifest("dep-scan-plain", null, Collections.singletonList("依赖"));
+        ChatSkillPromptEnricher.ChatSkillHit hit = enricher2(plain).resolve(1L, 5L, "审计项目依赖");
+        assertTrue(hit != null);
+        assertFalse(hit.getSection().contains("## 项目数据上下文"), "未声明不应注入数据段");
+        assertTrue(hit.getDataContexts().isEmpty());
     }
 }

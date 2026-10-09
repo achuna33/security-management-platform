@@ -842,6 +842,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：相关单测 78 全绿（enricher 13 含 resolve/chat 钩子成败两路、runtime 8 含注入段前置、parser/package/script-runner/控制器构造回归）；`npm run build` 通过（tsc -b 报错均为既有债，含 AIAudit.tsx:1300 既有 tone 比较，本轮 62 行新增不在错误清单）；Docker 重建后浏览器端到端：①「审计项目依赖」→ 流式阶段即出现「已命中技能：依赖漏洞扫描（多语言 SCA）」，回复完成后标签保留，SKILL_RESOLVED 含 scriptEnhanced 字段；②「你好，今天天气怎么样」→ 无新标签无新日志；③ 导入临时探针技能（hook: chat 脚本）→ 消息含关键词触发 SKILL_HOOK_EXECUTED(hook=chat, success, hintsCount=1) 且 scriptEnhanced=true（python3 补装前同链路复现失败开放：执行异常不阻断回复），验证后探针已卸载（技能数回落 8）。
 - 备注：REPORT 场景为 runtime 层支持（chatSkillSection 前置），当前唯一 report 调用方为无用户自由文本的测试端点，无实际接入点，留待后续报告生成入口出现时直接使用。
 
+### TODO-107 [x] 对话链路通用项目数据上下文框架——技能声明式数据域 + 脚本数据通道（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：TODO-105/106 后对话可触发技能但仍拿不到项目数据（单轮无工具、无文件/网络访问），「审计项目依赖」只能要求用户手工贴清单。用户明确要求通用方案：不针对单个技能做专用通道。
+- 架构（通用性三原则）：①供给侧——数据域以 `ProjectContextProvider` SPI 注册（Spring Bean 自动收集进 Registry，对标 AuditSkillRegistry 模式），新增数据域=新增一个 Provider Bean，零改技能体系与对话链路；②需求侧——任何技能经 skill.yml `chatContext: [数据域key...]` 声明所需数据（导入时对照 Registry 校验，未注册 key 拒绝），命中技能声明的 keys 并集触发聚合；③公共服务——`ChatContextAggregator.aggregate(projectId, keys)` 与对话解耦，缺陷审计/报告链路未来可直用。chat 钩子脚本 stdin 获得统一 `context`（各域结构化数据）+ `projectSourcePath/Kind`（源码制品路径），脚本无须各自重新解析。
+- 改动：新包 audit/ai/skill/chatctx/（ProjectContextProvider/ProjectContextPiece/ProjectContextRequest + Registry + Aggregator 双级配额 ai.chat.ctx.per-piece-max-chars=6000 / total-max-chars=12000 + ProjectArtifactLocator 兼容历史无扩展名 fileUuid 前缀扫描）；内置 Provider ×3：dependencies（ComponentScanQueryService SCA 快照优先→源码制品清单文件回退，复用 scan-orch 22 种清单解析器）、source-tree（归档遍历：目录树/类型分布/关键文件，上限 3000 条目）、project-meta（配置+最近任务摘要）；SkillManifest.chatContext 字段+解析+导入校验；ChatSkillPromptEnricher.resolve 集成（聚合先行供脚本、数据段拼技能段后、ChatSkillHit.dataContexts→SSE skill_hit、SKILL_RESOLVED 补 dataContexts）；新日志事件 CHAT_PROJECT_CONTEXT（requestedKeys/builtKeys/chars；前端 aiAuditEvents.ts 同步）；前端命中标签 title 追加「已注入项目数据：…」；dependency-vuln-scan 技能包作为首个消费者升级（chatContext: [dependencies] + 新增 osv_chat.py hook: chat 脚本：stdin 收源码路径→zip 安全解压→复用 osv_scan 清单发现+OSV 批查→确定性 hints/data 注入回复）。
+- 验证：单测 83 全绿（新增 ChatContextAggregatorTest 7：多域顺序/未知 key 跳过/Provider 异常失败开放/单域截断/总预算/空入参/脚本 context 合并；enricher 新增 3：声明注入数据段且顺序为规则→数据、脚本 stdin 含 context、未声明不注入；@Value 字段补默认值修复非 Spring 构造下配额为 0 的坑）；`npm run build` 通过。Docker 重建后浏览器 E2E（项目 66 go-zerodrift，有真实源码）：①导入校验反例——声明 no-such-domain 的包被 400 拒绝并列出可用域；②「审计项目依赖」→ 标签 title「已注入项目数据：dependencies」，日志 CHAT_PROJECT_CONTEXT(builtKeys=[dependencies], 766 chars) + SKILL_HOOK_EXECUTED(osv_chat/hook=chat/success)，**模型直接产出《依赖漏洞审计报告》**：真实 10 个 go 依赖逐个列出、扫描方式/覆盖/风险提示齐备（对比改造前的「请贴清单」三选一）；③反例「这个项目用了什么框架」→ 仅 CHAT_REQUEST，无数据注入无脚本执行。osv_chat.py 本地自测：离线 failed 路径、真实目录扫描（10 依赖、OSV 网络查询成功）均符合契约。
+- 部署备注：技能包经 config/skills 就地同步（保留 CONFIRMED 审核状态）+ 标准化 zip 重打于 /tmp/depvuln-import/；S3 制品未物化时 projectSourcePath 为空、脚本按失败开放跳过（首次扫描/RAG 后即物化）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

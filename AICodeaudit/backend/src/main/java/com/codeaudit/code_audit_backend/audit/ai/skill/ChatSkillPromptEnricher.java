@@ -24,9 +24,13 @@ import java.util.Set;
  * 因此不会污染会话历史回放。仅声明了缺陷类型关键词的技能参与对话触发（通配技能不进入，
  * 仍只作用于缺陷审计），语言维度按项目配置语言做别名组匹配。
  * <p>
- * 脚本钩子：仅执行声明 {@code hook: chat} 的脚本（stdin 收对话上下文，无缺陷字段），
- * 成功结果的 hints/data 注入技能段；{@code pre_audit} 钩子依赖缺陷上下文，对话侧不执行。
- * 解析结果（{@link ChatSkillHit}）同时供 SSE 推送前端展示「已命中技能」。
+ * 脚本钩子：仅执行声明 {@code hook: chat} 的脚本（stdin 收对话上下文 + 项目数据 context +
+ * 源码制品路径），成功结果的 hints/data 注入技能段；{@code pre_audit} 钩子依赖缺陷上下文，对话侧不执行。
+ * <p>
+ * 项目数据上下文：命中技能经 skill.yml {@code chatContext} 声明的数据域并集，
+ * 由 {@link com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator} 聚合，
+ * 数据段拼在技能规则段之后（先规则后数据）。
+ * 解析结果（{@link ChatSkillHit}）同时供 SSE 推送前端展示「已命中技能」与已注入数据域。
  */
 @Component
 @Slf4j
@@ -36,6 +40,8 @@ public class ChatSkillPromptEnricher {
     private final AuditSkillRegistry auditSkillRegistry;
     private final SkillPromptComposer skillPromptComposer;
     private final AiAuditLogService aiAuditLogService;
+    private final com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator chatContextAggregator;
+    private final com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator projectArtifactLocator;
 
     /** 对话钩子脚本执行器（可选装配，缺席时命中技能仍注入规则段，仅无脚本增强）。 */
     @Autowired(required = false)
@@ -44,11 +50,15 @@ public class ChatSkillPromptEnricher {
     public ChatSkillPromptEnricher(ProjectConfigService projectConfigService,
                                    AuditSkillRegistry auditSkillRegistry,
                                    SkillPromptComposer skillPromptComposer,
-                                   AiAuditLogService aiAuditLogService) {
+                                   AiAuditLogService aiAuditLogService,
+                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator chatContextAggregator,
+                                   com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator projectArtifactLocator) {
         this.projectConfigService = projectConfigService;
         this.auditSkillRegistry = auditSkillRegistry;
         this.skillPromptComposer = skillPromptComposer;
         this.aiAuditLogService = aiAuditLogService;
+        this.chatContextAggregator = chatContextAggregator;
+        this.projectArtifactLocator = projectArtifactLocator;
     }
 
     /** 对话技能命中结果：注入段 + 前端展示/日志所需摘要。 */
@@ -59,6 +69,7 @@ public class ChatSkillPromptEnricher {
         private final List<String> skillNames = new ArrayList<>();
         private final List<Map<String, Object>> skillViews = new ArrayList<>();
         private final List<String> matchedKeywords = new ArrayList<>();
+        private final List<String> dataContexts = new ArrayList<>();
         private final boolean scriptEnhanced;
 
         ChatSkillHit(String section, String language, boolean scriptEnhanced) {
@@ -73,6 +84,8 @@ public class ChatSkillPromptEnricher {
         public List<String> getSkillNames() { return skillNames; }
         public List<Map<String, Object>> getSkillViews() { return skillViews; }
         public List<String> getMatchedKeywords() { return matchedKeywords; }
+        /** 实际注入的项目数据域（chatContext 声明并成功产出）。 */
+        public List<String> getDataContexts() { return dataContexts; }
         public boolean isScriptEnhanced() { return scriptEnhanced; }
     }
 
@@ -89,25 +102,38 @@ public class ChatSkillPromptEnricher {
             return null;
         }
         try {
-            String language = null;
-            if (projectConfigService != null) {
-                ProjectConfigDTO config = projectConfigService.getProjectConfigByProjectId(projectId);
-                if (config != null) {
-                    language = config.getLanguage();
-                }
-            }
+            ProjectConfigDTO config = projectConfigService != null
+                    ? projectConfigService.getProjectConfigByProjectId(projectId) : null;
+            String language = config != null ? config.getLanguage() : null;
             long startedAt = System.currentTimeMillis();
             List<ResolvedSkill> skills =
                     auditSkillRegistry.resolveForChat(projectId, language, userMessage);
             if (skills.isEmpty()) {
                 return null;
             }
-            boolean scriptEnhanced = runChatHookScripts(skills, projectId, sessionId, language, userMessage);
-            String section = skillPromptComposer.compose(skills);
+            // 项目数据上下文：命中技能声明的数据域并集（先聚合，脚本 stdin 也要带 context）
+            Set<String> contextKeys = new LinkedHashSet<>();
+            for (ResolvedSkill skill : skills) {
+                SkillManifest m = skill.getManifest();
+                if (m != null && m.hasChatContext()) {
+                    contextKeys.addAll(m.getChatContext());
+                }
+            }
+            com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle =
+                    chatContextAggregator.aggregate(projectId, sessionId, contextKeys);
+            com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact =
+                    projectArtifactLocator.locate(config != null ? config.getFileUuid() : null);
+            boolean scriptEnhanced = runChatHookScripts(skills, projectId, sessionId, language, userMessage,
+                    bundle, artifact);
+            String skillSection = skillPromptComposer.compose(skills);
+            String section = join(skillSection, bundle != null ? bundle.getMarkdown() : null);
             if (section == null || section.trim().isEmpty()) {
                 return null;
             }
             ChatSkillHit hit = buildHit(section, language, scriptEnhanced, skills, userMessage);
+            if (bundle != null) {
+                hit.getDataContexts().addAll(bundle.getDataContexts());
+            }
             recordResolution(projectId, sessionId, hit, skills,
                     System.currentTimeMillis() - startedAt);
             return hit;
@@ -115,6 +141,15 @@ public class ChatSkillPromptEnricher {
             log.warn("对话技能段解析失败，按无注入继续 projectId={}: {}", projectId, e.getMessage());
             return null;
         }
+    }
+
+    private static String join(String skillSection, String dataSection) {
+        boolean hasSkill = skillSection != null && !skillSection.trim().isEmpty();
+        boolean hasData = dataSection != null && !dataSection.trim().isEmpty();
+        if (hasSkill && hasData) {
+            return skillSection.trim() + "\n\n" + dataSection.trim();
+        }
+        return hasSkill ? skillSection : (hasData ? dataSection : null);
     }
 
     /**
@@ -132,9 +167,12 @@ public class ChatSkillPromptEnricher {
         return hit.getSection() + "\n\n" + currentPrompt;
     }
 
-    /** 执行命中技能的 chat 钩子脚本（每技能取第一个 chat 钩子；失败开放不注入）。返回是否有脚本产出入段。 */
+    /** 执行命中技能的 chat 钩子脚本（每技能取第一个 chat 钩子；失败开放不注入）。
+     * stdin 携带：对话上下文 + 项目数据 context（各数据域结构化数据）+ 源码制品路径。 */
     private boolean runChatHookScripts(List<ResolvedSkill> skills, Long projectId, Long sessionId,
-                                       String language, String userMessage) {
+                                       String language, String userMessage,
+                                       com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ChatContextAggregator.ChatContextBundle bundle,
+                                       com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectArtifactLocator.LocatedArtifact artifact) {
         if (skillScriptRunner == null) {
             return false;
         }
@@ -163,6 +201,14 @@ public class ChatSkillPromptEnricher {
             input.put("language", language);
             input.put("message", userMessage != null && userMessage.length() > 4000
                     ? userMessage.substring(0, 4000) : userMessage);
+            if (bundle != null && !bundle.getContextData().isEmpty()) {
+                input.put("context", bundle.getContextData());
+            }
+            if (artifact != null) {
+                input.put("projectSourcePath", artifact.getPath().toAbsolutePath().toString());
+                input.put("projectSourceKind", artifact.getKind());
+                input.put("projectFileUuid", artifact.getFileName());
+            }
             try {
                 SkillScriptOutcome outcome = skillScriptRunner.run(manifest, chatScript, input);
                 if (outcome.isSuccess()) {
@@ -242,6 +288,7 @@ public class ChatSkillPromptEnricher {
                 .detail("matchedKeywords", hit.getMatchedKeywords())
                 .detail("skillIds", hit.getSkillIds())
                 .detail("skills", hit.getSkillViews())
+                .detail("dataContexts", hit.getDataContexts())
                 .detail("scriptEnhanced", hit.isScriptEnhanced()));
     }
 }

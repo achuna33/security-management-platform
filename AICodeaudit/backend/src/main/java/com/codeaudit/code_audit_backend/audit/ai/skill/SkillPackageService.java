@@ -37,6 +37,10 @@ public class SkillPackageService {
     @Value("${ai.skill.package-dir:}")
     private String packageDir;
 
+    /** 数据域注册中心（chatContext key 导入校验；可选装配，缺席时跳过校验——测试构造兼容）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.skill.chatctx.ProjectContextProviderRegistry chatContextRegistry;
+
     private static final long MAX_ZIP_BYTES = 20L * 1024 * 1024;
     private static final int MAX_ENTRIES = 300;
     private static final long MAX_ENTRY_BYTES = 8L * 1024 * 1024;
@@ -84,6 +88,7 @@ public class SkillPackageService {
             SkillManifest manifest = SkillManifestParser.parse(manifestText,
                     file.getOriginalFilename() + "#skill.yml");
             validateScriptsExist(manifest, manifestPath.getParent());
+            validateChatContextKeys(manifest);
 
             Path root = SkillPackagePaths.resolveRoot(packageDir);
             Path targetDir = SkillPackagePaths.skillDirIn(root, manifest.getId());
@@ -316,6 +321,23 @@ public class SkillPackageService {
             if (!entry.startsWith(packageRoot) || !Files.isRegularFile(entry)) {
                 throw new IllegalArgumentException("脚本入口缺失: " + script.getName()
                         + " -> " + script.getEntry());
+            }
+        }
+    }
+
+    /** chatContext 声明的数据域 key 须已注册（同 hook 白名单先例；注册中心缺席时跳过）。 */
+    private void validateChatContextKeys(SkillManifest manifest) {
+        if (chatContextRegistry == null || !manifest.hasChatContext()) {
+            return;
+        }
+        for (String key : manifest.getChatContext()) {
+            if (key == null || key.trim().isEmpty()) {
+                continue;
+            }
+            if (!chatContextRegistry.hasKey(key.trim())) {
+                throw new IllegalArgumentException("技能 " + manifest.getId()
+                        + " chatContext 数据域未注册: " + key
+                        + "（可用: " + chatContextRegistry.keys() + "）");
             }
         }
     }

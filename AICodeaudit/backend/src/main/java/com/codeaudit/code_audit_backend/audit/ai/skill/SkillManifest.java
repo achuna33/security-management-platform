@@ -51,6 +51,16 @@ public class SkillManifest {
     /** L3 子流程 DSL 片段引用（阶段三启用，本版仅占位） */
     private String flowDsl;
 
+    /**
+     * 对话数据域声明：本技能在对话链路命中时需要平台注入的项目数据（如 dependencies / source-tree / project-meta）。
+     * key 须为已注册的 ProjectContextProvider；导入时校验。缺省空 = 不注入项目数据。
+     */
+    private List<String> chatContext = new ArrayList<>();
+
+    public boolean hasChatContext() {
+        return chatContext != null && !chatContext.isEmpty();
+    }
+
     public boolean hasPromptSection() {
         return promptSection != null && !promptSection.trim().isEmpty();
     }

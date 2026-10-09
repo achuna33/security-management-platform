@@ -80,6 +80,7 @@ type ChatMessage = {
     skillIds: string[];
     skills: Array<{ id: string; name: string; version?: string }>;
     matchedKeywords: string[];
+    dataContexts?: string[];
   };
   modelSnapshot?: {
     llmModelAudit?: string | null;
@@ -634,6 +635,7 @@ const AIAudit: React.FC = () => {
             skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],
             skills: Array.isArray(d.skills) ? d.skills : [],
             matchedKeywords: Array.isArray(d.matchedKeywords) ? d.matchedKeywords : [],
+            dataContexts: Array.isArray(d.dataContexts) ? d.dataContexts : [],
           };
           setStreamingSkillHit(currentSkillHit);
           return;
@@ -1121,7 +1123,7 @@ const AIAudit: React.FC = () => {
 
           {!isUser && msg.skillHit && msg.skillHit.skills.length > 0 && (
             <div
-              title={`本轮回复已注入命中的审计技能规则段（命中关键词：${msg.skillHit.matchedKeywords.join('、') || '—'}）；明细见项目「AI 审计日志」`}
+              title={`本轮回复已注入命中的审计技能规则段（命中关键词：${msg.skillHit.matchedKeywords.join('、') || '—'}）${msg.skillHit.dataContexts && msg.skillHit.dataContexts.length > 0 ? `；已注入项目数据：${msg.skillHit.dataContexts.join('、')}` : ''}；明细见项目「AI 审计日志」`}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

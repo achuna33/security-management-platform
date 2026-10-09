@@ -1490,6 +1490,7 @@ public class AIAuditController {
             skillData.put("skillIds", hit.getSkillIds());
             skillData.put("skills", hit.getSkillViews());
             skillData.put("matchedKeywords", hit.getMatchedKeywords());
+            skillData.put("dataContexts", hit.getDataContexts());
             if (conversationId != null) {
                 skillData.put("conversation_id", conversationId);
             }

@@ -70,6 +70,8 @@ public final class SkillManifestParser {
         manifest.setTools(parseTools(map.get("tools"), manifest.getId(), source));
         manifest.setScripts(parseScripts(map.get("scripts"), manifest.getId(), source));
         manifest.setFlowDsl(readString(map, "flowDsl"));
+        // 对话数据域声明：仅做格式读取，key 是否已注册由导入校验对照 ProviderRegistry（解析器无 Spring 上下文）
+        manifest.setChatContext(readStringList(map.get("chatContext")));
 
         if (manifest.getTier() == SkillTier.PROMPT && !manifest.hasPromptSection()) {
             throw new IllegalArgumentException(
