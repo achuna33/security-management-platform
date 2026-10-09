@@ -19,10 +19,19 @@ public final class NativeAgentRequest {
     private final String snapshotBinding;
     private final NativeAgentAuditContext auditContext;
     private final Long projectId;
+    /** 对话技能注入段（controller 解析命中后传入；runtime 层在 CHAT/REPORT 场景前置到 prompt）。 */
+    private final String chatSkillSection;
 
     private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
                                String snapshotModel, String snapshotProvider, String snapshotBinding,
                                NativeAgentAuditContext auditContext, Long projectId) {
+        this(scene, sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding,
+                auditContext, projectId, null);
+    }
+
+    private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
+                               String snapshotModel, String snapshotProvider, String snapshotBinding,
+                               NativeAgentAuditContext auditContext, Long projectId, String chatSkillSection) {
         this.scene = scene == null ? Scene.CHAT : scene;
         this.sessionId = sessionId;
         this.prompt = prompt;
@@ -31,6 +40,7 @@ public final class NativeAgentRequest {
         this.snapshotBinding = snapshotBinding;
         this.auditContext = auditContext;
         this.projectId = projectId;
+        this.chatSkillSection = chatSkillSection;
     }
 
     public static NativeAgentRequest audit(Long sessionId, String prompt,
@@ -58,6 +68,13 @@ public final class NativeAgentRequest {
     /** snapshotModel：项目级 RAG 模型覆盖/系统 RAG_LLM 绑定，仅覆盖模型名（凭据沿用系统绑定条目）。 */
     public static NativeAgentRequest chat(Long sessionId, String prompt, Long projectId, String snapshotModel) {
         return new NativeAgentRequest(Scene.CHAT, sessionId, prompt, snapshotModel, null, null, null, projectId);
+    }
+
+    /** chatSkillSection：controller 解析命中的对话技能注入段（null = 本轮无技能命中）。 */
+    public static NativeAgentRequest chat(Long sessionId, String prompt, Long projectId, String snapshotModel,
+                                          String chatSkillSection) {
+        return new NativeAgentRequest(Scene.CHAT, sessionId, prompt, snapshotModel, null, null, null, projectId,
+                chatSkillSection);
     }
 
     public static NativeAgentRequest report(String prompt) {
@@ -98,6 +115,10 @@ public final class NativeAgentRequest {
 
     public Long getProjectId() {
         return projectId;
+    }
+
+    public String getChatSkillSection() {
+        return chatSkillSection;
     }
 
     public boolean requireIntactContextChain() {

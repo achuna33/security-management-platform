@@ -92,6 +92,28 @@ class NativeAgentRuntimeTest {
     }
 
     @Test
+    void chatSkillSectionPrependedToChatPrompt() {
+        SkillEngineInvoker.EngineStreamOutcome engine = new SkillEngineInvoker.EngineStreamOutcome();
+        engine.setFullAnswer("ok");
+        when(skillEngineInvoker.stream(eq(9L), contains("audit_skill"),
+                isNull(), isNull(), isNull(), any(), eq(false), eq(true)))
+                .thenReturn(engine);
+
+        NativeAgentOutcome outcome = runtime.run(
+                NativeAgentRequest.chat(9L, "审计项目依赖", 3L, null,
+                        "## 审计技能（可插拔能力包）\n<audit_skill id=\"dep-scan\"/>"), null);
+
+        assertEquals("ok", outcome.getFullAnswer());
+        // 注入段前置于原始消息（RAG 无命中时原始消息即 prompt 尾部）
+        verify(skillEngineInvoker).stream(eq(9L), contains("audit_skill id=\"dep-scan\""),
+                isNull(), isNull(), isNull(), any(), eq(false), eq(true));
+        ArgumentCaptor<String> promptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(skillEngineInvoker).stream(eq(9L), promptCaptor.capture(),
+                isNull(), isNull(), isNull(), any(), eq(false), eq(true));
+        assertTrue(promptCaptor.getValue().endsWith("审计项目依赖"));
+    }
+
+    @Test
     void chatInjectsLocalRagHitsIntoPrompt() {
         SkillEngineInvoker.EngineStreamOutcome engine = new SkillEngineInvoker.EngineStreamOutcome();
         engine.setFullAnswer("ok");

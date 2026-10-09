@@ -82,6 +82,8 @@ public class AIAuditController {
     private com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService batchAuditReportService;
     private final AiAuditRuntimeCacheService runtimeCache;
     private final AiAuditLogService aiAuditLogService;
+    /** 对话链路可插拔技能解析（命中消息关键词 → 注入段 + SSE 命中展示）。 */
+    private final com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher chatSkillEnricher;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final VulnerabilityService vulnerabilityService;
     private final ObjectMapper objectMapper;
@@ -727,9 +729,13 @@ public class AIAuditController {
 
             defectAuditExecutor.execute(() -> {
                 try {
+                    com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit skillHit =
+                            chatSkillEnricher.resolve(streamSession.getProjectId(), streamSession.getId(), prompt);
+                    sendSkillHitEvent(emitter, skillHit, finalExistingConvId, streamSession.getId());
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
                             NativeAgentRequest.chat(streamSession.getId(), prompt, streamSession.getProjectId(),
-                                    resolveChatModelOverride(streamSession.getProjectId())),
+                                    resolveChatModelOverride(streamSession.getProjectId()),
+                                    skillHit != null ? skillHit.getSection() : null),
                             new SkillEngineInvoker.StreamDeltaListener() {
                                 @Override
                                 public void onThinkingDelta(String delta) {
@@ -986,9 +992,14 @@ public class AIAuditController {
 
             defectAuditExecutor.execute(() -> {
                 try {
+                    // 对话技能命中：先解析（含 chat 钩子脚本）并推 SSE 命中事件，注入段随请求进 runtime
+                    com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit skillHit =
+                            chatSkillEnricher.resolve(chatSession.getProjectId(), chatSession.getId(), message);
+                    sendSkillHitEvent(emitter, skillHit, finalConversationId, chatSession.getId());
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
                             NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId(),
-                                    resolveChatModelOverride(chatSession.getProjectId())),
+                                    resolveChatModelOverride(chatSession.getProjectId()),
+                                    skillHit != null ? skillHit.getSection() : null),
                             new SkillEngineInvoker.StreamDeltaListener() {
                                 @Override
                                 public void onThinkingDelta(String delta) {
@@ -1464,6 +1475,29 @@ public class AIAuditController {
             inputs.put(INPUT_KEY_LLM_MODEL, selectedModel);
         }
         return inputs;
+    }
+
+    /** 对话技能命中事件（event=skill_hit）：前端据此在回复气泡上展示「已命中技能」。null 静默跳过。 */
+    private void sendSkillHitEvent(SseEmitter emitter,
+                                   com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit hit,
+                                   String conversationId, Long sessionId) {
+        if (hit == null) {
+            return;
+        }
+        try {
+            Map<String, Object> skillData = new HashMap<>();
+            skillData.put("event", "skill_hit");
+            skillData.put("skillIds", hit.getSkillIds());
+            skillData.put("skills", hit.getSkillViews());
+            skillData.put("matchedKeywords", hit.getMatchedKeywords());
+            if (conversationId != null) {
+                skillData.put("conversation_id", conversationId);
+            }
+            skillData.put("session_id", sessionId);
+            emitter.send(SseEmitter.event().name("message").data(skillData));
+        } catch (Exception e) {
+            logger.warn("skill_hit SSE 推送失败（不影响对话主流程）: {}", e.getMessage());
+        }
     }
 
     private String resolveLlmModelForScene(String scene) {

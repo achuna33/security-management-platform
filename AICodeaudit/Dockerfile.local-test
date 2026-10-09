@@ -4,11 +4,13 @@ FROM aicodeaudit-backend:latest
 # 旧基础镜像的 runtime 层未装 git（后端 GitSourceServiceImpl 依赖 git ls-remote
 # 拉取分支/克隆，缺二进制会报 Cannot run program "git"）；完整构建链路
 # backend/Dockerfile 已含 git，此处为本地叠 jar 链路补齐。
+# python3：技能脚本执行器（pre_audit/chat 钩子）以 python3 -I 运行技能包脚本，
+# 缺二进制时脚本钩子全部失败开放为「执行异常」（实测踩坑：error=2）。
 # 基础镜像固化了 HTTP(S)_PROXY=127.0.0.1:7891，代理未开时 apt 全挂——
 # 安装时清掉代理走直连（本机实测可用）。
 RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u no_proxy -u NO_PROXY \
         sh -c 'apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git python3 \
     && rm -rf /var/lib/apt/lists/*'
 
 COPY backend/target/code-audit-backend-2026.10-SNAPSHOT.jar /app/app.jar

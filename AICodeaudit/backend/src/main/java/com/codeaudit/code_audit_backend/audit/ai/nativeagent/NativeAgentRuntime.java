@@ -71,10 +71,6 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.agent-runtime-pi-report:false}")
     private boolean piEnabledForReport;
 
-    /** 对话链路技能段注入（命中消息关键词的可插拔技能前置到当轮 prompt；缺席时对话不注入）。 */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher chatSkillEnricher;
-
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
                               RagRetriever ragRetriever,
@@ -330,17 +326,20 @@ public class NativeAgentRuntime {
     }
 
     /**
-     * 对话技能段注入：仅 CHAT 场景，把命中消息关键词的可插拔技能规则段前置到
-     * （RAG 增强后的）当轮 prompt。与 RAG 同层——持久化之后拼接，不污染会话历史；失败开放。
+     * 对话技能段注入：CHAT/REPORT 场景把 controller 解析命中的可插拔技能规则段
+     * （request.chatSkillSection）前置到（RAG 增强后的）当轮 prompt。与 RAG 同层——
+     * 持久化之后拼接，不污染会话历史；段为空时原样返回。
      */
     private String enrichWithChatSkills(NativeAgentRequest request, String prompt) {
-        if (chatSkillEnricher == null
-                || request.getScene() != NativeAgentRequest.Scene.CHAT
-                || request.getProjectId() == null) {
+        String section = request.getChatSkillSection();
+        if (section == null || section.trim().isEmpty()) {
             return prompt;
         }
-        return chatSkillEnricher.enrich(request.getProjectId(), request.getSessionId(),
-                request.getPrompt(), prompt);
+        NativeAgentRequest.Scene scene = request.getScene();
+        if (scene != NativeAgentRequest.Scene.CHAT && scene != NativeAgentRequest.Scene.REPORT) {
+            return prompt;
+        }
+        return section + "\n\n" + prompt;
     }
 
     private String enrichWithRag(NativeAgentRequest request) {

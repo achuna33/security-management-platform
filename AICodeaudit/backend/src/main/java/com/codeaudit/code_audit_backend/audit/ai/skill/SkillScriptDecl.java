@@ -14,6 +14,8 @@ public class SkillScriptDecl {
 
     public static final String HOOK_MANUAL = "manual";
     public static final String HOOK_PRE_AUDIT = "pre_audit";
+    /** 对话钩子：技能命中聊天消息关键词后自动执行，stdin 收对话上下文（无缺陷字段）。 */
+    public static final String HOOK_CHAT = "chat";
 
     /** 脚本名（技能内唯一） */
     private String name;
@@ -33,11 +35,16 @@ public class SkillScriptDecl {
     /**
      * 触发钩子：
      * manual（缺省）仅控制台/接口手动运行；
-     * pre_audit 在命中该技能的缺陷审计首轮 prompt 组装前自动执行，hints/data 注入技能段。
+     * pre_audit 在命中该技能的缺陷审计首轮 prompt 组装前自动执行，hints/data 注入技能段；
+     * chat 在技能命中对话消息关键词后自动执行（stdin 收对话上下文，无缺陷字段）。
      */
     private String hook = HOOK_MANUAL;
 
     public boolean isPreAuditHook() {
         return HOOK_PRE_AUDIT.equalsIgnoreCase(hook == null ? "" : hook.trim());
+    }
+
+    public boolean isChatHook() {
+        return HOOK_CHAT.equalsIgnoreCase(hook == null ? "" : hook.trim());
     }
 }

@@ -75,6 +75,12 @@ type ChatMessage = {
   content: string;
   thinking?: string;
   timestamp: string;
+  /** 对话技能命中（SSE skill_hit 事件回传；本轮回复被注入了对应技能规则段） */
+  skillHit?: {
+    skillIds: string[];
+    skills: Array<{ id: string; name: string; version?: string }>;
+    matchedKeywords: string[];
+  };
   modelSnapshot?: {
     llmModelAudit?: string | null;
     llmModelAuditProvider?: string | null;
@@ -335,6 +341,8 @@ const AIAudit: React.FC = () => {
   const [coreOnlyMode, setCoreOnlyMode] = useState(false);
   const [streamingContent, setStreamingContent] = useState<string | null>(null);
   const [streamingThinking, setStreamingThinking] = useState<string | null>(null);
+  /** 本轮流式回复的对话技能命中（SSE skill_hit 事件；回复完成后转挂到最终消息） */
+  const [streamingSkillHit, setStreamingSkillHit] = useState<ChatMessage['skillHit']>(undefined);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatSceneView, setChatSceneView] = useState<ChatScene>('audit_chat');
 
@@ -484,7 +492,18 @@ const AIAudit: React.FC = () => {
       const localActive = lastLocalMessageAtRef.current > requestStartedAt;
       if (!force && (isBusy() || localActive)) return;
       if (mapped.length > 0) {
-        setMessages(mapped);
+        setMessages((prev) => {
+          // 历史行不含技能命中信息：按内容匹配把本地 skillHit 回填，避免刷新后「已命中技能」标签丢失
+          const hitsByKey = new Map<string, NonNullable<ChatMessage['skillHit']>>();
+          for (const m of prev) {
+            if (m.skillHit) hitsByKey.set(`${m.role}::${m.content}`, m.skillHit);
+          }
+          return hitsByKey.size === 0
+            ? mapped
+            : mapped.map((m) => (m.skillHit || !hitsByKey.has(`${m.role}::${m.content}`)
+              ? m
+              : { ...m, skillHit: hitsByKey.get(`${m.role}::${m.content}`) }));
+        });
         setConversationId(data?.conversationId ?? null);
       } else if (!force) {
         setMessages([WELCOME_MSG]);
@@ -529,6 +548,7 @@ const AIAudit: React.FC = () => {
     setIsSending(true);
     setStreamingContent('');
     setStreamingThinking('');
+    setStreamingSkillHit(undefined);
     chatEsRef.current?.close();
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const params = new URLSearchParams({ message: text, userId });
@@ -545,6 +565,8 @@ const AIAudit: React.FC = () => {
     const es = createAuthEventSource(`/api/ai-audit/chat?${params.toString()}`);
     chatEsRef.current = es;
     let finalized = false;
+    // 本轮流式期间的技能命中（闭包共享：SSE 事件写入 → finalize 时转挂到最终消息）
+    let currentSkillHit: ChatMessage['skillHit'];
     const finalizeOnce = (opts?: { errorText?: string }) => {
       if (finalized) return;
       finalized = true;
@@ -573,6 +595,7 @@ const AIAudit: React.FC = () => {
               category: isError ? 'error' : 'response',
               content,
               thinking: thinkingText || undefined,
+              skillHit: currentSkillHit,
               timestamp: nowHHMM(),
             };
             setMessages((prev) => {
@@ -588,6 +611,7 @@ const AIAudit: React.FC = () => {
         return null;
       });
       setIsSending(false);
+      setStreamingSkillHit(undefined);
       es.close();
       if (chatEsRef.current === es) chatEsRef.current = null;
       inputRef.current?.focus();
@@ -603,6 +627,15 @@ const AIAudit: React.FC = () => {
         if (d.event === 'error' || (typeof d.error === 'string' && d.error.trim())) {
           const errText = String(d.error || d.answer || d.message || '模型调用失败').trim();
           if (errText) setStreamingContent(errText);
+          return;
+        }
+        if (d.event === 'skill_hit') {
+          currentSkillHit = {
+            skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],
+            skills: Array.isArray(d.skills) ? d.skills : [],
+            matchedKeywords: Array.isArray(d.matchedKeywords) ? d.matchedKeywords : [],
+          };
+          setStreamingSkillHit(currentSkillHit);
           return;
         }
         if (d.thinking) setStreamingThinking((prev) => (prev ?? '') + d.thinking);
@@ -1086,6 +1119,31 @@ const AIAudit: React.FC = () => {
             <span style={{ fontSize: 10, fontFamily: T.fontMono, color: T.textMuted, opacity: 0.55 }}>{msg.timestamp}</span>
           </div>
 
+          {!isUser && msg.skillHit && msg.skillHit.skills.length > 0 && (
+            <div
+              title={`本轮回复已注入命中的审计技能规则段（命中关键词：${msg.skillHit.matchedKeywords.join('、') || '—'}）；明细见项目「AI 审计日志」`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: 6,
+                padding: '2px 10px',
+                borderRadius: 999,
+                border: `1px solid ${T.accent}`,
+                background: T.accentDim,
+                fontSize: 11,
+                fontFamily: T.fontMono,
+                color: T.text,
+                cursor: 'default',
+              }}
+            >
+              <ThunderboltOutlined style={{ color: T.accent, fontSize: 11 }} />
+              <span>
+                已命中技能：{msg.skillHit.skills.map((s) => s.name || s.id).join(' / ')}
+              </span>
+            </div>
+          )}
+
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
             {showThinking && (
               <details open={thinkingOpen} style={{ marginBottom: 10 }}>
@@ -1390,8 +1448,8 @@ const AIAudit: React.FC = () => {
                 {visibleMessages.map((m) => renderBubble(m))}
 
                 {(streamingContent !== null || streamingThinking !== null) && renderBubble(
-                  { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, timestamp: nowHHMM() },
-                  true
+                  { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, skillHit: streamingSkillHit, timestamp: nowHHMM() },
+                  true,
                 )}
                 {isSending && streamingContent === null && streamingThinking === null && (
                   <div className="audit-message-row">

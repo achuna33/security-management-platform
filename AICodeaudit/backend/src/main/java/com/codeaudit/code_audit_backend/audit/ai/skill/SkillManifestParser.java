@@ -115,7 +115,7 @@ public final class SkillManifestParser {
         return tools;
     }
 
-    /** 脚本声明校验：entry 禁止绝对路径与路径穿越；hook 仅允许 manual/pre_audit；name 技能内唯一。 */
+    /** 脚本声明校验：entry 禁止绝对路径与路径穿越；hook 仅允许 manual/pre_audit/chat；name 技能内唯一。 */
     private static List<SkillScriptDecl> parseScripts(Object raw, String skillId, String source) {
         List<SkillScriptDecl> scripts = new ArrayList<>();
         if (!(raw instanceof List)) {
@@ -162,10 +162,11 @@ public final class SkillManifestParser {
             if (StringUtils.hasText(hook)) {
                 String normalized = hook.trim().toLowerCase(java.util.Locale.ROOT);
                 if (!SkillScriptDecl.HOOK_MANUAL.equals(normalized)
-                        && !SkillScriptDecl.HOOK_PRE_AUDIT.equals(normalized)) {
+                        && !SkillScriptDecl.HOOK_PRE_AUDIT.equals(normalized)
+                        && !SkillScriptDecl.HOOK_CHAT.equals(normalized)) {
                     throw new IllegalArgumentException(
                             sourceLabel(source) + "技能 " + skillId + " 脚本 " + script.getName()
-                                    + " hook 非法（仅 manual/pre_audit）: " + hook);
+                            + " hook 非法（仅 manual/pre_audit/chat）: " + hook);
                 }
                 script.setHook(normalized);
             }
