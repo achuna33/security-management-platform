@@ -10,7 +10,7 @@
 	-->
 	<groupId>com.codeaudit</groupId>
 	<artifactId>code-audit-aggregator</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>2026.10-SNAPSHOT</version>
 	<packaging>pom</packaging>
 	<name>code-audit-aggregator</name>
 	<description>安全综合管理平台后端聚合构建根</description>

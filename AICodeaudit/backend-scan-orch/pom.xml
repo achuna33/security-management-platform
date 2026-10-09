@@ -19,7 +19,7 @@
 	-->
 	<groupId>com.codeaudit</groupId>
 	<artifactId>code-audit-backend-scan-orch</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>2026.10-SNAPSHOT</version>
 	<name>code-audit-backend-scan-orch</name>
 	<description>扫描编排域模块（M1 平移批次一：neo4j 图数据层/CPG 模型/调用图工具）</description>
 
@@ -31,7 +31,7 @@
 		<dependency>
 			<groupId>com.codeaudit</groupId>
 			<artifactId>code-audit-backend-common</artifactId>
-			<version>0.0.1-SNAPSHOT</version>
+			<version>2026.10-SNAPSHOT</version>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

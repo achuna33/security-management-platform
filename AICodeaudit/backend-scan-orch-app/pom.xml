@@ -18,7 +18,7 @@
 	-->
 	<groupId>com.codeaudit</groupId>
 	<artifactId>code-audit-backend-scan-orch-app</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>2026.10-SNAPSHOT</version>
 	<name>code-audit-backend-scan-orch-app</name>
 	<description>scan-orchestrator 服务启动器（M1：对账消费灰度）</description>
 
@@ -30,7 +30,7 @@
 		<dependency>
 			<groupId>com.codeaudit</groupId>
 			<artifactId>code-audit-backend-scan-orch</artifactId>
-			<version>0.0.1-SNAPSHOT</version>
+			<version>2026.10-SNAPSHOT</version>
 		</dependency>
 		<!-- web 服务器(health 端点 + 非守护线程保持进程存活) -->
 		<dependency>

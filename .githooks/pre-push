@@ -30,6 +30,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   echo "✗ 拒绝推送：分支名 '$branch' 不符合规范" >&2
   echo "  允许：main | <type>/todo-<编号>-<slug> | try/<slug>" >&2
   echo "  type ∈ feat|fix|docs|style|refactor|perf|test|build|ci|chore" >&2
+  echo "  版本 tag（vYYYY.MM[.N]，月度迭代）推送不受分支名校验约束" >&2
   echo "  禁止：工具/人名前缀（codex/ 等）、大写、中文、空格、下划线、点号" >&2
   exit 1
 done

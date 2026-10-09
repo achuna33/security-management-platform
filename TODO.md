@@ -796,6 +796,12 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：单测 23 用例全绿（AiChatSessionServiceTest 8 + AIAuditControllerChatHistoryTest 8 + AgentRecordQueryServiceTest 7）；浏览器实测全流程通过（懒创建→列表出现/多会话并存/切换历史隔离/重命名/删除自动切换）；实测抓修 3 个运行时问题——antd6 运行时无 `Empty.Presentation`（渲染崩溃白屏，改 `Empty.PRESENTED_IMAGE_SIMPLE`）、会话操作回调块先于 useHitDefectsAudit 解构致 TDZ（白屏，移块）、hover 显隐操作按钮自动化与触屏不可达（改常显低透明度）；另确认裸 `tsc --noEmit` 在本仓库为假阴性（根 tsconfig files:[]+references），类型检查须用 `tsc -b --noEmit`。
 - 提交：40419cb
 
+### TODO-103 [x] 月度版本迭代体系落地——CalVer 版本号 + 发布脚本 + CHANGELOG（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户决策「以月度进行版本迭代」。此前仓库无版本概念（Maven 0.0.1-SNAPSHOT / 前端 0.0.0，无 CHANGELOG、无发布 tag）。另修正前一轮误报：`audit-ux-terminology-remediation` 推送被拒源自**本地 `.githooks/pre-push`**（TODO-053 建立），并非服务端拦截。
+- 方案：日历版本 `vYYYY.MM`（月内补丁 `.N`）；载体为 git tag + GitHub Release，不引入 release 长分支（CONTRIBUTING「里程碑用 tag 标记」的月度化具体化）；工程基线 Maven `YYYY.MM-SNAPSHOT` / 前端 `YYYY.MM.0`。
+- 改动：版本号全仓替换 0.0.1-SNAPSHOT→2026.10-SNAPSHOT（5 个 pom + Dockerfile.local-test + remote-redeploy.sh jar 名）、package.json→2026.10.0；新增 `CHANGELOG.md`（v2026.10 首期收录当月 TODO-090~102）；新增 `scripts/release-monthly.sh`（发布定稿+打 tag+推送+升下月基线，支持 --dry-run/--bump-only，PUSH_REMOTE 可覆盖）；CONTRIBUTING.md 新增「月度版本迭代」节；pre-push 拒绝提示补 tag 免校验说明。
+- 验证：mvn（JDK8）backend 链编译通过（三模块均 2026.10-SNAPSHOT）、前端 npm run build 通过、release-monthly.sh --dry-run 动作序列正确（含跨年 12→1 处理）。
 
 ## 提交记录
 

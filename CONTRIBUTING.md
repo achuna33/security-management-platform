@@ -26,6 +26,31 @@
 
 整改背景与执行记录见 `docs/分支命名整改方案-2026-09-21.md`（TODO-053）。
 
+## 月度版本迭代
+
+自 2026-10（TODO-103）起按**月度版本**迭代，版本号采用日历版本（CalVer）：
+
+1. **版本号**：`vYYYY.MM`，如 `v2026.10`；月内补丁递增 `vYYYY.MM.N`。
+2. **版本载体**：git tag + GitHub Release，**不建 release/集成长分支**
+   （分支命名第 4 条「里程碑用 tag 或 release 标记」在月度迭代下的具体化）。
+   开发照常在 `main` + 短命任务分支上进行。
+3. **工程版本基线**：Maven `YYYY.MM-SNAPSHOT`（当前 `2026.10-SNAPSHOT`，
+   涉及全部模块 pom、`AICodeaudit/Dockerfile.local-test`、
+   `AICodeaudit/scripts/remote-redeploy.sh` 中的 jar 名）；前端
+   `package.json` 为 `YYYY.MM.0`。随月度切换统一升位，禁止散点手改。
+4. **发布操作**（月末执行，一条命令）：
+   ```bash
+   scripts/release-monthly.sh            # 定稿 CHANGELOG → 打 tag vYYYY.MM 并推送 → 升下月基线 → 推送
+   scripts/release-monthly.sh --dry-run  # 预演
+   scripts/release-monthly.sh --bump-only # 仅开启下月基线（月初补开新版用）
+   ```
+   脚本要求工作区干净；网络走备用通道时可 `PUSH_REMOTE=<完整 ssh URL>` 覆盖。
+5. **CHANGELOG**：根目录 `CHANGELOG.md` 按版本倒序维护，条目写「用户可感知
+   的变化」，开发细节留在 `TODO.md` 台账；当月小节平时随手补充，发布时由
+   脚本把「（进行中）」定稿为发布日期。
+6. **tag 推送不受 pre-push 分支名校验约束**（hook 对 `refs/tags/*` 直接放行），
+   版本 tag 命名只需满足 `vYYYY.MM[.N]` 格式，由发布脚本统一生成。
+
 ## 本地强制约束（hooks）
 
 规范不只是文档，仓库内置 `.githooks/` 在本地强制执行：
