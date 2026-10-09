@@ -722,6 +722,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：`AnalysisResultRetentionCacheTest`、`EngineCancelProgressReporterTest`、`InternalFastStaticAnalysisEngineTest`（含取消不 complete、collect 回落）通过。
 - 残留：断点续扫、全链路每个 Neo4j 调用的中断；JAVA_DEEP 进程内缓存不在本项。
 
+### TODO-102 [x] AI 审计工作台一项目多会话——新建/切换/重命名/删除（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`feat/todo-102-ai-audit-multi-session`（自 `audit-ux-terminology-remediation` 顶端续推；原分支名不符合服务端 push 规范，从未推送成功）
+- 背景：用户要求对齐 ZCode 心智模型——AI 审计工作台一个项目可创建多个会话。原实现为「项目×场景唯一 active 会话」且多条 active 自动归档收敛；消息表 session_id 本就按会话隔离，改造集中在解除单会话约束与补会话管理面。
+- 改动：`ai_chat_sessions` 增 title/created_by 列（存量标题按首条用户消息懒回填）；新增 `GET /projects/{id}/chat-sessions`（≤50 条）与 `PATCH/DELETE /chat-sessions/{id}`；chat / chat/history / DELETE chat/history 支持可选 sessionId 精确路由（不传保持旧行为，缺陷面板等旧调用方零改动）；SSE 事件回传 session_id 支撑前端草稿态转正；移除「多余 active 自动归档」；Controller 私有 resolveOrCreateChatSession 重复实现收敛至 AiChatSessionService；前端新增 ChatSessionPanel 左栏会话面板（新建懒创建/切换按 sessionId 拉历史隔离/重命名/删除后自动切换），顶栏「清空」改「删除会话」，移除旧 handleClear 并消除 setRagStreamingContent 未定义引用 bug；批量清空历史补删消息行修复孤儿数据；新增 CHAT_SESSION_RENAME/CHAT_SESSION_DELETE 日志事件。
+- 验证：单测 23 用例全绿（AiChatSessionServiceTest 8 + AIAuditControllerChatHistoryTest 8 + AgentRecordQueryServiceTest 7）；浏览器实测全流程通过（懒创建→列表出现/多会话并存/切换历史隔离/重命名/删除自动切换）；实测抓修 3 个运行时问题——antd6 运行时无 `Empty.Presentation`（渲染崩溃白屏，改 `Empty.PRESENTED_IMAGE_SIMPLE`）、会话操作回调块先于 useHitDefectsAudit 解构致 TDZ（白屏，移块）、hover 显隐操作按钮自动化与触屏不可达（改常显低透明度）；另确认裸 `tsc --noEmit` 在本仓库为假阴性（根 tsconfig files:[]+references），类型检查须用 `tsc -b --noEmit`。
+- 提交：40419cb
+
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
