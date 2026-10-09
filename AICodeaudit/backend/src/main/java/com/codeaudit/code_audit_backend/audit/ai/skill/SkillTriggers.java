@@ -33,6 +33,15 @@ public class SkillTriggers {
                 && matchesEngine(engineCode);
     }
 
+    /**
+     * 对话触发：语言维度照常约束，缺陷类型维度改为关键词命中用户消息文本。
+     * 与缺陷审计不同，defectTypes 为空的通配技能在对话中恒不命中——
+     * 避免通用问答被审计规则污染（通配技能仍只作用于缺陷审计）。
+     */
+    public boolean matchesChat(String language, String message) {
+        return matchesLanguage(language) && matchesChatMessage(message);
+    }
+
     private boolean matchesLanguage(String language) {
         if (languages == null || languages.isEmpty()) {
             return true;
@@ -77,6 +86,31 @@ public class SkillTriggers {
             }
         }
         return false;
+    }
+
+    /** 对话消息关键词命中（大小写不敏感 contains；命中词供日志回显）。 */
+    public boolean matchesChatMessage(String message) {
+        return !chatMatchedKeywords(message).isEmpty();
+    }
+
+    /** 返回出现在用户消息文本中的已声明关键词（保持声明顺序，去重）。 */
+    public List<String> chatMatchedKeywords(String message) {
+        List<String> matched = new ArrayList<>();
+        if (defectTypes == null || defectTypes.isEmpty()
+                || message == null || message.trim().isEmpty()) {
+            return matched;
+        }
+        String normalizedMessage = message.toLowerCase(Locale.ROOT);
+        for (String declared : defectTypes) {
+            if (declared == null || declared.trim().isEmpty()) {
+                continue;
+            }
+            String keyword = declared.trim().toLowerCase(Locale.ROOT);
+            if (normalizedMessage.contains(keyword) && !matched.contains(keyword)) {
+                matched.add(keyword);
+            }
+        }
+        return matched;
     }
 
     private boolean matchesEngine(String engineCode) {

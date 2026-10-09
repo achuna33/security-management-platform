@@ -71,6 +71,10 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.agent-runtime-pi-report:false}")
     private boolean piEnabledForReport;
 
+    /** 对话链路技能段注入（命中消息关键词的可插拔技能前置到当轮 prompt；缺席时对话不注入）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher chatSkillEnricher;
+
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
                               RagRetriever ragRetriever,
@@ -94,7 +98,8 @@ public class NativeAgentRuntime {
                 && auditContext != null
                 && auditContext.isInnerSupplementEnabled();
         if (!inner) {
-            SkillEngineInvoker.EngineStreamOutcome engineOutcome = streamOnce(request, enrichWithRag(request), listener);
+            SkillEngineInvoker.EngineStreamOutcome engineOutcome =
+                    streamOnce(request, enrichWithChatSkills(request, enrichWithRag(request)), listener);
             NativeAgentOutcome outcome = NativeAgentOutcome.from(engineOutcome);
             if (request.getScene() == NativeAgentRequest.Scene.AUDIT && outcome.hasAnswer()) {
                 outcome.setParsed(AiAuditAnswerParser.parse(outcome.getFullAnswer()));
@@ -147,7 +152,8 @@ public class NativeAgentRuntime {
         if (request.getScene() == NativeAgentRequest.Scene.AUDIT && ctx != null) {
             nativeOutcome = runAuditGraph(request, ctx, listener);
         } else {
-            nativeOutcome = NativeAgentOutcome.from(streamOnce(request, enrichWithRag(request), listener));
+            nativeOutcome = NativeAgentOutcome.from(streamOnce(request,
+                    enrichWithChatSkills(request, enrichWithRag(request)), listener));
         }
         long nativeMs = System.currentTimeMillis() - nativeStart;
 
@@ -321,6 +327,20 @@ public class NativeAgentRuntime {
         outcome.setParsed(parsed);
         outcome.setLlmCalls(llmCalls);
         return outcome;
+    }
+
+    /**
+     * 对话技能段注入：仅 CHAT 场景，把命中消息关键词的可插拔技能规则段前置到
+     * （RAG 增强后的）当轮 prompt。与 RAG 同层——持久化之后拼接，不污染会话历史；失败开放。
+     */
+    private String enrichWithChatSkills(NativeAgentRequest request, String prompt) {
+        if (chatSkillEnricher == null
+                || request.getScene() != NativeAgentRequest.Scene.CHAT
+                || request.getProjectId() == null) {
+            return prompt;
+        }
+        return chatSkillEnricher.enrich(request.getProjectId(), request.getSessionId(),
+                request.getPrompt(), prompt);
     }
 
     private String enrichWithRag(NativeAgentRequest request) {

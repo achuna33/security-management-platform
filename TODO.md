@@ -828,6 +828,13 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：bash -n 语法通过；pre-push 用例（monthly/2026.10 放行、monthly/2026-10 及 monthly/abc 拒绝）；release-monthly.sh --dry-run 于 monthly/2026.10 上动作序列正确（含滚动建支）。
 - 迁移：远端镜像分支 feat/todo-102-ai-audit-multi-session 在 monthly/2026.10 推送同 sha 后删除；本地 audit-ux-terminology-remediation 保留于 8e89772 作为历史指针，可随时清理。
 
+### TODO-105 [x] AI 审计对话可插拔技能触发——消息关键词命中注入技能段（2026-10-09）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户导入 dependency-vuln-scan 技能包（Claude SKILL.md 格式转换 skill.yml）后实测发现：可插拔技能仅在 AI 缺陷审计链路按（项目语言 × 漏洞类型）命中注入；AI 审计对话（audit_chat）走 NativeAgentRuntime 通用会话，不经过 AuditSkillRegistry 解析——用户在会话里说「审计项目依赖」无法触发技能。用户要求对话也可触发。
+- 触发语义（设计决策）：仅「显式声明缺陷类型关键词且关键词出现在用户消息文本（忽略大小写）」的技能进入对话，语言维度照常按项目配置语言别名组约束；通配技能（defectTypes 为空，如 ai-mem-playbook）不进入对话、仍只作用于缺陷审计——通用问答不被审计规则污染、prompt 不随技能总数膨胀。注入点与 RAG 检索增强同层（runtime 层、消息持久化之后拼接）：不落库、每轮重拼、失败开放，不污染 AuditChatHistoryReplayer 历史回放；不执行 pre_audit 脚本钩子（stdin-JSON 契约依赖缺陷上下文）；REPORT 场景不接。
+- 改动：SkillTriggers 新增 matchesChat/matchesChatMessage/chatMatchedKeywords（关键词命中 + 日志回显）；AuditSkillRegistry 抽门控循环（待审核排除→平台开关→启用判定）为 resolveGated，新增 resolveForChat；新增 ChatSkillPromptEnricher（skill 包 @Component：项目语言解析→resolveForChat→SkillPromptComposer.compose 前置→记 SKILL_RESOLVED(scene=audit_chat, matchedKeywords/skillIds/skills)，失败开放）；NativeAgentRuntime 主路径与影子路径在 CHAT 场景经 enrichWithChatSkills 包裹 enrichWithRag 输出；顺手修复既有 NativeAgentRuntimeTest 6 处失败（Dify 拆除给 SkillEngineInvoker.stream 加第 8 参 chatModelScope 后测试桩未跟进而静默失配）；dependency-vuln-scan 技能包 triggers 细化对话粒度关键词（追加 依赖/组件/第三方库/供应链，已同步安装包并重打 zip 存 /tmp/depvuln-import/）。
+- 验证：新增/扩展单测全绿（ChatSkillPromptEnricherTest 8 + AuditSkillRegistryTest 17 含 6 个对话用例 + SkillPromptComposerTest 6 + 修复后 NativeAgentRuntimeTest 7/7）；全套回归中其余失败（scan-orch 黄金样例 3F+1E、backend ArchitectureBoundary 等 14F+3E）经 stash 干净树复现确认均为既有问题、本次零新增。Docker 后端重建（Dockerfile.local-test 叠 jar 链路）后浏览器端到端实测：会话发「审计项目依赖」→ AI 日志新增 SKILL_RESOLVED scene=audit_chat（matchedKeywords=["依赖"], skillIds=["dependency-vuln-scan"]），回复被技能规则驱动（如实说明无扫描目标/不可凭空生成清单，对比旧回复的通用方法论）；反例「你好，请介绍一下你自己」→ 无技能命中、回复保持通用。部署注意：重建容器必须带 `-f docker-compose.yml -f docker-compose.local-test.yml`（裸 compose 丢 APP_LOGGING_FORMAT=text → docker profile 默认 JSON 日志触发 logstash-encoder 7.4/logback 1.2.12 已知崩溃）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

@@ -183,6 +183,66 @@ class AuditSkillRegistryTest {
                 ids(ordered.resolve(SkillResolutionInput.of(1L, null, null))));
     }
 
+    @Test
+    void chatKeywordHitResolvesDeclaredSkill() {
+        // sca-component-rules 声明 defectTypes=[SCA]；关键词出现在消息文本即命中（忽略大小写）
+        List<ResolvedSkill> skills = registry.resolveForChat(1L, "java", "帮我做一次 sca 扫描");
+        assertEquals(Collections.singletonList("sca-component-rules"), ids(skills));
+    }
+
+    @Test
+    void chatWildcardSkillsNeverHit() {
+        // lang-java-rules / lang-php-rules 未声明 defectTypes（通配），对话中恒不命中
+        List<ResolvedSkill> skills = registry.resolveForChat(1L, "java源码", "梳理认证与鉴权链路");
+        assertTrue(ids(skills).isEmpty());
+    }
+
+    @Test
+    void chatLanguageGateStillApplies() {
+        SkillManifest kwSkill = manifest("kw-skill", true, 10,
+                Collections.singletonList("java"), Collections.singletonList("SQL注入"));
+        AuditSkillRegistry gated = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Collections.singletonList(kwSkill)), configService);
+
+        assertTrue(ids(gated.resolveForChat(1L, "php语言", "检查一下 SQL注入")).isEmpty());
+        assertEquals(Collections.singletonList("kw-skill"),
+                ids(gated.resolveForChat(1L, "java源码", "检查一下 SQL注入")));
+    }
+
+    @Test
+    void chatGlobalSwitchCanDisableSkill() {
+        Map<String, Boolean> overrides = new HashMap<>();
+        overrides.put("sca-component-rules", false);
+        when(configService.resolveOverrides()).thenReturn(overrides);
+        List<ResolvedSkill> skills = registry.resolveForChat(1L, "java", "做一次 SCA 扫描");
+        assertTrue(ids(skills).isEmpty());
+    }
+
+    @Test
+    void chatPendingReviewExcludesImportedSkill() {
+        SkillManifest imported = manifest("dep-scan-imported", true, 10, null,
+                Arrays.asList("依赖", "SCA"));
+        SkillPackageService packageService = Mockito.mock(SkillPackageService.class);
+        when(packageService.loadImported()).thenReturn(Collections.singletonList(imported));
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.singleton("dep-scan-imported"));
+        AuditSkillRegistry pending = new AuditSkillRegistry(
+                new BuiltinSkillLoader(Collections.<SkillManifest>emptyList()), configService, packageService);
+
+        assertTrue(ids(pending.resolveForChat(1L, null, "审计项目依赖")).isEmpty());
+
+        when(packageService.loadPendingReviewIds()).thenReturn(Collections.<String>emptySet());
+        pending.reloadImported();
+        assertEquals(Collections.singletonList("dep-scan-imported"),
+                ids(pending.resolveForChat(1L, null, "审计项目依赖")));
+    }
+
+    @Test
+    void chatMatchingUnaffectedByDefectAuditResolution() {
+        // 回归安全：对话触发上线不影响缺陷审计解析语义（通配技能在缺陷审计仍按类型通配）
+        List<ResolvedSkill> audit = registry.resolve(SkillResolutionInput.of(1L, "java", "SQL注入"));
+        assertTrue(ids(audit).contains("lang-java-rules"));
+    }
+
     private static List<String> ids(List<ResolvedSkill> skills) {
         List<String> ids = new ArrayList<>();
         for (ResolvedSkill skill : skills) {

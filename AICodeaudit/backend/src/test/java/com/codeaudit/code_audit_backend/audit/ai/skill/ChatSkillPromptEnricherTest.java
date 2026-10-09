@@ -1,0 +1,141 @@
+package com.codeaudit.code_audit_backend.audit.ai.skill;
+
+import com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord;
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
+import com.codeaudit.code_audit_backend.service.AiAuditLogService;
+import com.codeaudit.code_audit_backend.service.ProjectConfigService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ChatSkillPromptEnricherTest {
+
+    private ProjectConfigService projectConfigService;
+    private AiAuditLogService aiAuditLogService;
+    private ChatSkillPromptEnricher enricher;
+
+    private static SkillManifest manifest(String id, List<String> languages, List<String> defectTypes) {
+        SkillManifest manifest = new SkillManifest();
+        manifest.setId(id);
+        manifest.setName(id);
+        manifest.setPromptSection("规则-" + id);
+        SkillTriggers triggers = new SkillTriggers();
+        triggers.setLanguages(languages);
+        triggers.setDefectTypes(defectTypes);
+        manifest.setTriggers(triggers);
+        return manifest;
+    }
+
+    @BeforeEach
+    void setUp() {
+        projectConfigService = mock(ProjectConfigService.class);
+        aiAuditLogService = mock(AiAuditLogService.class);
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setLanguage("java");
+        when(projectConfigService.getProjectConfigByProjectId(anyLong())).thenReturn(config);
+        enricher = new ChatSkillPromptEnricher(projectConfigService,
+                new AuditSkillRegistry(new BuiltinSkillLoader(Arrays.asList(
+                        manifest("dep-scan", null, Arrays.asList("依赖", "SCA")),
+                        manifest("wildcard-playbook", null, null))),
+                        Mockito.mock(SkillGlobalConfigService.class)),
+                new SkillPromptComposer(), aiAuditLogService);
+    }
+
+    @Test
+    void keywordHitPrependsSkillSection() {
+        String result = enricher.enrich(1L, 5L, "审计项目依赖", "【用户问题】\n审计项目依赖");
+        assertTrue(result.trim().startsWith("## 审计技能（可插拔能力包）"), "应前置技能段: " + result.substring(0, 40));
+        assertTrue(result.contains("<audit_skill id=\"dep-scan\""));
+        assertTrue(result.endsWith("【用户问题】\n审计项目依赖"), "原 prompt 应保留在尾部");
+    }
+
+    @Test
+    void skillResolvedLoggedWithChatScene() {
+        enricher.enrich(1L, 5L, "审计项目依赖", "prompt");
+        ArgumentCaptor<AiAuditLogRecord> captor = ArgumentCaptor.forClass(AiAuditLogRecord.class);
+        verify(aiAuditLogService).record(captor.capture());
+        AiAuditLogRecord record = captor.getValue();
+        assertEquals("SKILL_RESOLVED", record.getEventType());
+        assertEquals("audit_chat", record.getScene());
+        assertEquals("5", record.getSessionId());
+        assertEquals(Collections.singletonList("dep-scan"), record.getDetails().get("skillIds"));
+        assertEquals(Collections.singletonList("依赖"), record.getDetails().get("matchedKeywords"));
+    }
+
+    @Test
+    void noKeywordHitReturnsPromptUnchanged() {
+        String prompt = "【用户问题】\n你好";
+        assertSame(prompt, enricher.enrich(1L, 5L, "你好", prompt));
+        verifyNoInteractions(aiAuditLogService);
+    }
+
+    @Test
+    void nullProjectOrBlankMessageSkipsEnrichment() {
+        String prompt = "prompt";
+        assertSame(prompt, enricher.enrich(null, 5L, "审计项目依赖", prompt));
+        assertSame(prompt, enricher.enrich(1L, 5L, "  ", prompt));
+        verify(projectConfigService, never()).getProjectConfigByProjectId(anyLong());
+    }
+
+    @Test
+    void nullPromptPassedThrough() {
+        assertNull(enricher.enrich(1L, 5L, "审计项目依赖", null));
+    }
+
+    @Test
+    void registryFailureFailsOpen() {
+        AuditSkillRegistry throwing = mock(AuditSkillRegistry.class);
+        when(throwing.resolveForChat(anyLong(), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("boom"));
+        ChatSkillPromptEnricher failing = new ChatSkillPromptEnricher(
+                projectConfigService, throwing, new SkillPromptComposer(), aiAuditLogService);
+        String prompt = "【用户问题】\n审计项目依赖";
+        assertEquals(prompt, failing.enrich(1L, 5L, "审计项目依赖", prompt));
+        verifyNoInteractions(aiAuditLogService);
+    }
+
+    @Test
+    void promptSectionOnlySkillComposesToEmptyAndSkips() {
+        // 无 promptSection 且无脚本结果的技能 compose 为空 → 不注入、不记日志
+        SkillManifest empty = manifest("empty-skill", null, Collections.singletonList("依赖"));
+        empty.setPromptSection("");
+        ChatSkillPromptEnricher withEmpty = new ChatSkillPromptEnricher(
+                projectConfigService,
+                new AuditSkillRegistry(new BuiltinSkillLoader(Collections.singletonList(empty)),
+                        Mockito.mock(SkillGlobalConfigService.class)),
+                new SkillPromptComposer(), aiAuditLogService);
+        String prompt = "prompt";
+        assertSame(prompt, withEmpty.enrich(1L, 5L, "审计项目依赖", prompt));
+        verifyNoInteractions(aiAuditLogService);
+    }
+
+    @Test
+    void detailsMapReflectsSkillViews() {
+        enricher.enrich(1L, 7L, "做一次 SCA 扫描", "prompt");
+        ArgumentCaptor<AiAuditLogRecord> captor = ArgumentCaptor.forClass(AiAuditLogRecord.class);
+        verify(aiAuditLogService).record(captor.capture());
+        Object views = captor.getValue().getDetails().get("skills");
+        assertTrue(views instanceof List, "skills 明细应为列表");
+        Object first = ((List<?>) views).get(0);
+        assertTrue(first instanceof Map, "技能明细应为 map");
+        assertEquals("dep-scan", ((Map<?, ?>) first).get("id"));
+    }
+}
