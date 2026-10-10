@@ -669,6 +669,11 @@ const AIAudit: React.FC = () => {
           if (errText) setStreamingContent(errText);
           return;
         }
+        if (d.event === 'skill_ingest') {
+          // 对话 SCA 快照已同步组件风险（taskId/components/vulns）
+          antdMessage.success(`扫描快照已同步「组件风险」：${d.components ?? '?'} 个组件 / ${d.vulns ?? '?'} 条漏洞`);
+          return;
+        }
         if (d.event === 'skill_hit') {
           currentSkillHit = {
             skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],

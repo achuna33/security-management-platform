@@ -84,6 +84,8 @@ public class AIAuditController {
     private final AiAuditLogService aiAuditLogService;
     /** 对话链路可插拔技能解析（命中消息关键词 → 注入段 + SSE 命中展示）。 */
     private final com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher chatSkillEnricher;
+    /** 对话技能扫描快照落库（data.ingest → 组件风险；失败开放）。 */
+    private final com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillScanIngestService chatSkillScanIngestService;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final VulnerabilityService vulnerabilityService;
     private final ObjectMapper objectMapper;
@@ -1048,8 +1050,37 @@ public class AIAuditController {
                     } else {
                         assistantMessageId = persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null, skillHitJson);
                     }
+                    // 对话技能扫描快照落库（组件清单+漏洞 → 组件风险；快照任务替换语义），失败开放不影响对话
+                    Map<String, Object> ingestSummary = null;
+                    if (skillHit != null && assistantMessageId != null) {
+                        try {
+                            com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillScanIngestService.IngestSummary ingested =
+                                    chatSkillScanIngestService.ingest(chatSession.getProjectId(), chatSession.getId(), skillHit);
+                            if (ingested != null) {
+                                ingestSummary = new LinkedHashMap<>();
+                                ingestSummary.put("taskId", ingested.getTaskId());
+                                ingestSummary.put("components", ingested.getComponents());
+                                ingestSummary.put("vulns", ingested.getVulns());
+                                skillHit.setIngestSummary(ingestSummary);
+                            }
+                        } catch (Exception ingestError) {
+                            logger.warn("对话技能扫描快照落库异常（不影响对话）: {}", ingestError.getMessage());
+                        }
+                    }
                     chatSession.setLastMessageAt(new Date());
                     aiChatSessionRepository.save(chatSession);
+                    // 快照已同步组件风险 → 前端 toast 提示（失败开放，不影响 complete 事件）
+                    if (ingestSummary != null) {
+                        try {
+                            Map<String, Object> ingestEvent = new HashMap<>(ingestSummary);
+                            ingestEvent.put("event", "skill_ingest");
+                            ingestEvent.put("skillIds", skillHit.getSkillIds());
+                            ingestEvent.put("session_id", chatSession.getId());
+                            emitter.send(SseEmitter.event().name("message").data(ingestEvent));
+                        } catch (Exception eventError) {
+                            logger.debug("skill_ingest SSE 推送失败: {}", eventError.getMessage());
+                        }
+                    }
                     Map<String, Object> completeData = new HashMap<>();
                     completeData.put("status", "complete");
                     if (finalConversationId != null) {

@@ -21,6 +21,8 @@ public class SkillScriptOutcome {
     private String dataJson;
     /** data.export 的紧凑 JSON（独立配额，不截断），供消息级完整产物下载 */
     private String exportJson;
+    /** data.ingest 的紧凑 JSON（独立配额，不截断），组件扫描快照回传（组件清单+漏洞明细）落库组件风险用 */
+    private String ingestJson;
     private String message = "";
     private Integer exitCode;
     private long durationMs;

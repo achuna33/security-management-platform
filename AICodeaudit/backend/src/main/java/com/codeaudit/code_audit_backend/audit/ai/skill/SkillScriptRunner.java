@@ -75,6 +75,10 @@ public class SkillScriptRunner {
     @Value("${ai.skill.script-export-max-chars:262144}")
     private int maxExportJsonChars = 256 * 1024;
 
+    /** data.ingest（组件扫描快照）序列化上限（字符），超限整块丢弃。字段默认值供非 Spring 构造（测试）兜底。 */
+    @Value("${ai.skill.script-ingest-max-chars:262144}")
+    private int maxIngestJsonChars = 256 * 1024;
+
     /** 是否允许执行（全局开关）。 */
     public boolean isExecutionEnabled() {
         return executionEnabled;
@@ -210,18 +214,10 @@ public class SkillScriptRunner {
             }
             Object data = json.get("data");
             if (data instanceof JSONObject) {
-                // export 是消息级完整产物（下载用），先于展示截断摘出，走独立配额
+                // export（消息级完整产物下载）/ ingest（组件扫描快照落库）先于展示截断摘出，各走独立配额
                 JSONObject dataObj = (JSONObject) data;
-                Object export = dataObj.remove("export");
-                if (export != null) {
-                    String exportJson = JSON.toJSONString(export);
-                    if (exportJson.length() > maxExportJsonChars) {
-                        outcome.setMessage(joinMessage(outcome.getMessage(),
-                                "data.export 超过 " + maxExportJsonChars + " 字符上限，已丢弃（可调 ai.skill.script-export-max-chars）"));
-                    } else {
-                        outcome.setExportJson(exportJson);
-                    }
-                }
+                extractQuotaBlock(dataObj, "export", maxExportJsonChars, "ai.skill.script-export-max-chars", outcome);
+                extractQuotaBlock(dataObj, "ingest", maxIngestJsonChars, "ai.skill.script-ingest-max-chars", outcome);
                 data = dataObj.isEmpty() ? null : dataObj;
             }
             if (data != null) {
@@ -232,12 +228,33 @@ public class SkillScriptRunner {
                 outcome.setDataJson(dataJson);
             }
             if (outcome.isSuccess() && outcome.getHints().isEmpty()
-                    && outcome.getDataJson() == null && outcome.getExportJson() == null) {
+                    && outcome.getDataJson() == null && outcome.getExportJson() == null
+                    && outcome.getIngestJson() == null) {
                 outcome.setMessage("脚本成功但未返回 hints/data");
             }
         } catch (Exception e) {
             outcome.setMessage("脚本 stdout 非合法 JSON: "
                     + (trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed));
+        }
+    }
+
+    /** 摘出 data 内带独立配额的结构化块（export/ingest）；超限整块丢弃并在 message 注明。 */
+    private void extractQuotaBlock(JSONObject dataObj, String key, int maxChars, String configKey,
+                                   SkillScriptOutcome outcome) {
+        Object block = dataObj.remove(key);
+        if (block == null) {
+            return;
+        }
+        String blockJson = JSON.toJSONString(block);
+        if (blockJson.length() > maxChars) {
+            outcome.setMessage(joinMessage(outcome.getMessage(),
+                    "data." + key + " 超过 " + maxChars + " 字符上限，已丢弃（可调 " + configKey + "）"));
+            return;
+        }
+        if ("export".equals(key)) {
+            outcome.setExportJson(blockJson);
+        } else {
+            outcome.setIngestJson(blockJson);
         }
     }
 

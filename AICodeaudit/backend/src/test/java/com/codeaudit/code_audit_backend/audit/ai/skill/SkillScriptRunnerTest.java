@@ -164,6 +164,42 @@ class SkillScriptRunnerTest {
     }
 
     @Test
+    void ingestExtractedAlongsideExport() throws Exception {
+        // export 与 ingest 并存：各自独立摘出，剩余展示数据照旧截断
+        writeScript("ing.py", String.join("\n",
+                "import json, sys",
+                "json.load(sys.stdin)",
+                "print(json.dumps({'status': 'success', 'hints': ['h'], 'data': {",
+                "    'blob': 'x' * 5000,",
+                "    'export': {'filename': 'a.csv', 'sections': [{'header': ['h'], 'rows': [['r']]}]},",
+                "    'ingest': {'components': [{'ecosystem': 'Maven', 'packageName': 'g:a', 'version': '1'}],",
+                "               'findings': [{'vulnId': 'GHSA-x', 'severity': 'CRITICAL'}]}}}))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("ing", "ing.py", 0),
+                new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess());
+        assertTrue(outcome.getExportJson() != null && outcome.getExportJson().contains("a.csv"));
+        assertTrue(outcome.getIngestJson() != null && outcome.getIngestJson().contains("GHSA-x"),
+                "ingest 应完整摘出");
+        assertTrue(outcome.getDataJson().contains("...(truncated)"));
+        assertFalse(outcome.getDataJson().contains("ingest"));
+    }
+
+    @Test
+    void oversizedIngestDroppedWithMessage() throws Exception {
+        ReflectionTestUtils.setField(runner, "maxIngestJsonChars", 32);
+        writeScript("biging.py", String.join("\n",
+                "import json, sys",
+                "json.load(sys.stdin)",
+                "print(json.dumps({'status': 'success', 'hints': ['h'], 'data': {",
+                "    'ingest': {'components': [{'packageName': 'y' * 200}]}}}))"));
+        SkillScriptOutcome outcome = runner.run(manifest, script("biging", "biging.py", 0),
+                new HashMap<String, Object>());
+        assertTrue(outcome.isSuccess());
+        assertTrue(outcome.getIngestJson() == null, "超限 ingest 应整块丢弃");
+        assertTrue(outcome.getMessage().contains("已丢弃"));
+    }
+
+    @Test
     void exportOnlyDataStillCountsAsResult() throws Exception {
         // data 仅含 export（摘出后为空）也视为有效结果，不落「成功但未返回」
         writeScript("onlyexp.py", String.join("\n",

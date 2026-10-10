@@ -96,6 +96,8 @@ public final class AiAuditLogEventType {
 
     /** 对话项目数据上下文注入（details 记 requestedKeys/builtKeys/chars；scene=audit_chat） */
     public static final String CHAT_PROJECT_CONTEXT = "CHAT_PROJECT_CONTEXT";
+    /** 对话技能扫描快照落库（data.ingest → 组件风险） */
+    public static final String CHAT_SKILL_SCAN_INGESTED = "CHAT_SKILL_SCAN_INGESTED";
 
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";

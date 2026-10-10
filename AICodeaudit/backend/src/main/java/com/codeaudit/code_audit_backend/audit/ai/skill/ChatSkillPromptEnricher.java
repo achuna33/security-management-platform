@@ -75,6 +75,10 @@ public class ChatSkillPromptEnricher {
         private Map<String, Object> scriptResult;
         /** 首个成功脚本的 data.export 完整产物声明（落库供消息级 CSV 下载；可空）。 */
         private Map<String, Object> exportData;
+        /** 首个成功脚本的 data.ingest 组件扫描快照（瞬时态，供落库组件风险；可空）。 */
+        private Map<String, Object> ingestData;
+        /** 本轮快照落库摘要（已同步组件风险：taskId/components/vulns；瞬时态，落库后回填）。 */
+        private Map<String, Object> ingestSummary;
 
         ChatSkillHit(String section, String language, boolean scriptEnhanced) {
             this.section = section;
@@ -95,6 +99,10 @@ public class ChatSkillPromptEnricher {
         public void setScriptResult(Map<String, Object> scriptResult) { this.scriptResult = scriptResult; }
         public Map<String, Object> getExportData() { return exportData; }
         public void setExportData(Map<String, Object> exportData) { this.exportData = exportData; }
+        public Map<String, Object> getIngestData() { return ingestData; }
+        public void setIngestData(Map<String, Object> ingestData) { this.ingestData = ingestData; }
+        public Map<String, Object> getIngestSummary() { return ingestSummary; }
+        public void setIngestSummary(Map<String, Object> ingestSummary) { this.ingestSummary = ingestSummary; }
     }
 
     /**
@@ -133,11 +141,13 @@ public class ChatSkillPromptEnricher {
                     projectArtifactLocator.locate(config != null ? config.getFileUuid() : null);
             Map<String, Object> scriptResult = null;
             Map<String, Object> exportData = null;
+            Map<String, Object> ingestData = null;
             ChatScriptProducts products = runChatHookScripts(skills, projectId, sessionId,
                     language, userMessage, bundle, artifact);
             if (products != null) {
                 scriptResult = products.scriptResult;
                 exportData = products.exportData;
+                ingestData = products.ingestData;
             }
             boolean scriptEnhanced = scriptResult != null;
             String skillSection = skillPromptComposer.compose(skills);
@@ -148,6 +158,7 @@ public class ChatSkillPromptEnricher {
             ChatSkillHit hit = buildHit(section, language, scriptEnhanced, skills, userMessage);
             hit.setScriptResult(scriptResult);
             hit.setExportData(exportData);
+            hit.setIngestData(ingestData);
             if (bundle != null) {
                 hit.getDataContexts().addAll(bundle.getDataContexts());
             }
@@ -184,14 +195,17 @@ public class ChatSkillPromptEnricher {
         return hit.getSection() + "\n\n" + currentPrompt;
     }
 
-    /** chat 钩子脚本产物：结构化展示 data + 消息级完整导出块（均取首个成功脚本）。 */
+    /** chat 钩子脚本产物：结构化展示 data + 消息级完整导出块 + 组件扫描快照（均取首个成功脚本）。 */
     private static class ChatScriptProducts {
         final Map<String, Object> scriptResult;
         final Map<String, Object> exportData;
+        final Map<String, Object> ingestData;
 
-        ChatScriptProducts(Map<String, Object> scriptResult, Map<String, Object> exportData) {
+        ChatScriptProducts(Map<String, Object> scriptResult, Map<String, Object> exportData,
+                           Map<String, Object> ingestData) {
             this.scriptResult = scriptResult;
             this.exportData = exportData;
+            this.ingestData = ingestData;
         }
     }
 
@@ -207,6 +221,7 @@ public class ChatSkillPromptEnricher {
         }
         Map<String, Object> firstScriptData = null;
         Map<String, Object> firstExportData = null;
+        Map<String, Object> firstIngestData = null;
         for (ResolvedSkill skill : skills) {
             SkillManifest manifest = skill.getManifest();
             if (manifest == null || !manifest.hasScripts()) {
@@ -261,6 +276,14 @@ public class ChatSkillPromptEnricher {
                             log.debug("脚本 exportJson 解析失败 skill={}: {}", manifest.getId(), parseError.getMessage());
                         }
                     }
+                    if (firstIngestData == null && outcome.getIngestJson() != null) {
+                        try {
+                            firstIngestData = com.alibaba.fastjson2.JSON.parseObject(
+                                    outcome.getIngestJson());
+                        } catch (Exception parseError) {
+                            log.debug("脚本 ingestJson 解析失败 skill={}: {}", manifest.getId(), parseError.getMessage());
+                        }
+                    }
                 }
                 recordScriptRun(projectId, sessionId, manifest.getId(), chatScript.getName(), outcome);
             } catch (Exception e) {
@@ -268,10 +291,10 @@ public class ChatSkillPromptEnricher {
                         manifest.getId(), chatScript.getName(), e.getMessage());
             }
         }
-        if (firstScriptData == null && firstExportData == null) {
+        if (firstScriptData == null && firstExportData == null && firstIngestData == null) {
             return null;
         }
-        return new ChatScriptProducts(firstScriptData, firstExportData);
+        return new ChatScriptProducts(firstScriptData, firstExportData, firstIngestData);
     }
 
     private void recordScriptRun(Long projectId, Long sessionId, String skillId, String scriptName,
@@ -294,6 +317,7 @@ public class ChatSkillPromptEnricher {
                 .detail("hintsCount", outcome != null && outcome.getHints() != null ? outcome.getHints().size() : 0)
                 .detail("dataChars", outcome != null && outcome.getDataJson() != null ? outcome.getDataJson().length() : 0)
                 .detail("exportChars", outcome != null && outcome.getExportJson() != null ? outcome.getExportJson().length() : 0)
+                .detail("ingestChars", outcome != null && outcome.getIngestJson() != null ? outcome.getIngestJson().length() : 0)
                 .detail("message", outcome != null ? outcome.getMessage() : null);
         aiAuditLogService.record(record);
     }
