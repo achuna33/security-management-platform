@@ -82,10 +82,22 @@ public final class AuditExecutionEventRecorder {
     }
 
     public void toolResult(int turn, String toolName, long durationMs, boolean success) {
+        toolResult(turn, toolName, durationMs, success, null);
+    }
+
+    /**
+     * v2：携带工具结果明细（输出字符数/空响应/错误码标记——AVUL-SAST-00015174 排障盲区修复：
+     * 原先 payload 只有 success/turn，工具空响应被 success=true 掩盖）。
+     */
+    public void toolResult(int turn, String toolName, long durationMs, boolean success,
+                           Map<String, Object> extras) {
         toolCalls.incrementAndGet();
         Map<String, Object> payload = new HashMap<String, Object>();
         payload.put("success", Boolean.valueOf(success));
         payload.put("turn", Integer.valueOf(turn));
+        if (extras != null && !extras.isEmpty()) {
+            payload.putAll(extras);
+        }
         record(EV_TOOL_RESULT, success ? "SUCCESS" : "FAILED",
                 Integer.valueOf(turn), toolName, Long.valueOf(durationMs), payload);
         Map<String, Object> event = new HashMap<String, Object>(payload);

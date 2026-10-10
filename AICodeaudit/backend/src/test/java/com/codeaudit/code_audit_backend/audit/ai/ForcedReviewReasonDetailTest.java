@@ -1,0 +1,56 @@
+package com.codeaudit.code_audit_backend.audit.ai;
+
+import com.codeaudit.code_audit_backend.audit.ai.nativeagent.NativeAgentOutcome;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/**
+ * AVUL-SAST-00015174 契约整改回归：MODEL_UNCERTAIN_NOT_TERMINAL 细分归因
+ * （补码链路失败 vs 已取码复审仍中间态），旧三参签名行为保持不变。
+ */
+class ForcedReviewReasonDetailTest {
+
+    private static final String UNCERTAIN_WITH_METHODS = "{\"is_vulnerable\":\"还不确定～\","
+            + "\"status\":\"processing\",\"need_more_information\":true,"
+            + "\"requested_methods\":[\"com.example.vuln.service.FileUploadService"
+            + ".validateFile(Lorg/springframework/web/multipart/MultipartFile;)V\"]}";
+
+    @Test
+    void 旧三参签名_行为不变() {
+        assertEquals("MODEL_UNCERTAIN_NOT_TERMINAL",
+                HitDefectAuditOrchestrator.forcedReviewReason(null, "还不确定～", false));
+        assertEquals("CONCLUSION_UNPARSEABLE",
+                HitDefectAuditOrchestrator.forcedReviewReason(null, null, false));
+        assertNull(HitDefectAuditOrchestrator.forcedReviewReason(null, "存在漏洞！", false));
+    }
+
+    @Test
+    void 模型点名方法且未取到码_SUPPLEMENT_UNRESOLVED带首个签名() {
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(UNCERTAIN_WITH_METHODS);
+        assertEquals("MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_UNRESOLVED["
+                        + "com.example.vuln.service.FileUploadService.validateFile"
+                        + "(Lorg/springframework/web/multipart/MultipartFile;)V]",
+                HitDefectAuditOrchestrator.forcedReviewReason(
+                        null, "还不确定～", false, parsed, null));
+    }
+
+    @Test
+    void lastResort已取码复审仍中间态_SUPPLEMENT_EXHAUSTED() {
+        AiAuditAnswerParser.ParsedAiAnswer parsed = AiAuditAnswerParser.parse(UNCERTAIN_WITH_METHODS);
+        assertEquals("MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_EXHAUSTED",
+                HitDefectAuditOrchestrator.forcedReviewReason(
+                        null, "还不确定～", false, parsed,
+                        NativeAgentOutcome.SUPPLEMENT_OUTCOME_EXHAUSTED));
+    }
+
+    @Test
+    void 未点名方法_维持原值不带后缀() {
+        AiAuditAnswerParser.ParsedAiAnswer parsed =
+                AiAuditAnswerParser.parse("{\"is_vulnerable\":\"还不确定～\",\"status\":\"processing\"}");
+        assertEquals("MODEL_UNCERTAIN_NOT_TERMINAL",
+                HitDefectAuditOrchestrator.forcedReviewReason(
+                        null, "还不确定～", false, parsed, null));
+    }
+}

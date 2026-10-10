@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -181,8 +182,26 @@ public class NativeAgentRuntime {
                 ctx != null ? ctx.getMaxInnerRounds() : 3);
         AgentGraphRunner runner = new AgentGraphRunner(
                 new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+        wireToolContext(runner, ctx);
         // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
         return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
+    }
+
+    /**
+     * 工具上下文注入缝接线（AVUL-SAST-00015174 契约整改）：PI 路径分发前由服务端注入
+     * context/parsed，且服务端键强制覆盖模型传入同名键（模型参数不可信，不得伪造审计上下文）。
+     */
+    private void wireToolContext(AgentGraphRunner runner, NativeAgentAuditContext ctx) {
+        if (ctx != null) {
+            runner.setMaxToolOutputChars(ctx.getMaxCharsPerRound());
+        }
+        runner.setToolContextEnricher((toolName, modelArgs, latestParsed) -> {
+            Map<String, Object> enriched = new java.util.LinkedHashMap<String, Object>(modelArgs);
+            // 无条件覆盖：模型传入的同名键一律作废（context/parsed 是服务端专有键）
+            enriched.put("context", ctx);
+            enriched.put("parsed", latestParsed);
+            return enriched;
+        });
     }
 
     /**
@@ -199,6 +218,7 @@ public class NativeAgentRuntime {
                     ctx != null ? ctx.getMaxInnerRounds() : 3);
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+            wireToolContext(runner, ctx);
             // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
             final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =
                     com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder.start(
@@ -234,8 +254,7 @@ public class NativeAgentRuntime {
                     request.getPrompt(), // systemPrompt 由调用方组装好的完整 prompt
                     request.getPrompt(), // userPrompt 同源——编排器单 prompt 模型
                     policy, listener,
-                    new AgentGraphRunner.GraphListener() {
-                        @Override
+                    new AgentGraphRunner.GraphListener() {                        @Override
                         public void onTurnStarted(int turn) {
                             // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知
                             if (request.getAuditContext() != null
@@ -246,11 +265,14 @@ public class NativeAgentRuntime {
                         }
 
                         @Override
-                        public void onToolExecuted(int turn, String toolName, long durationMs, boolean success) {
+                        public void onToolExecuted(int turn, String toolName, long durationMs,
+                                                   boolean success, String output) {
                             if (metrics != null) {
                                 metrics.supplementRound();
+                                metrics.supplementToolOutcome(toolOutcomeKind(success, output));
                             }
-                            execRecorder.toolResult(turn, toolName, durationMs, success);
+                            execRecorder.toolResult(turn, toolName, durationMs, success,
+                                    toolResultExtras(output));
                         }
 
                         @Override
@@ -258,6 +280,9 @@ public class NativeAgentRuntime {
                             execRecorder.turnEnd(turn, promptTokens, completionTokens);
                         }
                     }, null);
+            // S3 last-resort 安全网：模型以中间态收束但已点名方法时，服务端兜底补码再审一轮
+            // （bounded 1 轮），避免可自动裁决的缺陷因工具链偶发失败被推入人工复核。
+            outcome = applyLastResortSupplement(request, ctx, outcome, listener);
             execRecorder.runEnd(outcome.getError() == null, outcome.getLlmCalls(),
                     outcome.getTokensIn(), outcome.getTokensOut());
             log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={}",
@@ -269,10 +294,102 @@ public class NativeAgentRuntime {
         }
     }
 
+    /**
+     * S3 last-resort 安全网（AVUL-SAST-00015174 契约整改）：PI 收束后模型仍处
+     * 「还要代码」中间态且点名了方法时，服务端用同一注入路径补一轮码并再审一轮
+     * （bounded：最多 1 轮补码 + 1 次模型调用）。未取到码标记 UNRESOLVED；
+     * 取到码并复审标记 EXHAUSTED（无论复审结论如何）——供 review_reason 细分。
+     */
+    private NativeAgentOutcome applyLastResortSupplement(NativeAgentRequest request,
+                                                         NativeAgentAuditContext ctx,
+                                                         NativeAgentOutcome outcome,
+                                                         StreamDeltaListener listener) {
+        if (ctx == null || outcome == null || !outcome.hasAnswer() || ctx.isCancelled()) {
+            return outcome;
+        }
+        AiAuditAnswerParser.ParsedAiAnswer parsed = outcome.getParsed() != null
+                ? outcome.getParsed()
+                : AiAuditAnswerParser.parse(outcome.getFullAnswer());
+        if (outcome.getParsed() == null) {
+            outcome.setParsed(parsed);
+        }
+        if (parsed == null || !parsed.needsMoreCode()) {
+            return outcome;
+        }
+        Map<String, Object> args = new HashMap<String, Object>();
+        args.put("context", ctx);
+        args.put("parsed", parsed);
+        String chunk = supplementMethodsTool.execute(args);
+        if (chunk == null || chunk.trim().isEmpty() || isGuidanceOnly(chunk)) {
+            outcome.setSupplementOutcome(NativeAgentOutcome.SUPPLEMENT_OUTCOME_UNRESOLVED);
+            log.warn("S3 last-resort 补码未取到方法体 defectId={} methods={} guidanceOnly={}",
+                    ctx.getDefectId(), parsed.requestedMethods, chunk != null && !chunk.trim().isEmpty());
+            if (metrics != null) {
+                metrics.supplementToolOutcome("LAST_RESORT_UNRESOLVED");
+            }
+            return outcome;
+        }
+        chunk = applyCharCap(chunk, ctx.getMaxCharsPerRound());
+        String delta = deltaPrompt(1, chunk);
+        persistUserDelta(request.getSessionId(), delta);
+        if (metrics != null) {
+            metrics.supplementRound();
+        }
+        SkillEngineInvoker.EngineStreamOutcome next = streamOnce(request, delta, listener);
+        String nextAnswer = next != null ? next.getFullAnswer() : null;
+        if (nextAnswer != null && !nextAnswer.trim().isEmpty()) {
+            NativeAgentOutcome revised = NativeAgentOutcome.from(next);
+            revised.setParsed(AiAuditAnswerParser.parse(nextAnswer));
+            revised.setLlmCalls(outcome.getLlmCalls() + 1);
+            revised.setTokensIn(outcome.getTokensIn() + (next.getPromptTokens() != null
+                    ? next.getPromptTokens().longValue() : 0L));
+            revised.setTokensOut(outcome.getTokensOut() + (next.getCompletionTokens() != null
+                    ? next.getCompletionTokens().longValue() : 0L));
+            revised.setSupplementOutcome(NativeAgentOutcome.SUPPLEMENT_OUTCOME_EXHAUSTED);
+            log.info("S3 last-resort 补码复审完成 defectId={} supplementChars={} revisedConclusion={}",
+                    ctx.getDefectId(), chunk.length(),
+                    revised.getParsed() != null ? revised.getParsed().isVulnerable : null);
+            return revised;
+        }
+        // 复审调用失败（超时/异常）：保留原答案并标记已取码
+        outcome.setSupplementOutcome(NativeAgentOutcome.SUPPLEMENT_OUTCOME_EXHAUSTED);
+        return outcome;
+    }
+
+    /** 工具观测结果分类（指标 tag；修复后 EMPTY 应恒为 0，非零即告警）。 */
+    static String toolOutcomeKind(boolean success, String output) {
+        if (output == null || output.trim().isEmpty()) {
+            return "EMPTY";
+        }
+        if (output.startsWith("TOOL_ERROR")) {
+            return "ERROR";
+        }
+        if (output.startsWith("UNKNOWN_TOOL")) {
+            return "UNKNOWN";
+        }
+        if (isGuidanceOnly(output) || output.startsWith("【")) {
+            return "GUIDANCE";
+        }
+        return success ? "RESOLVED" : "FAILED";
+    }
+
+    /** 工具结果事件附加明细（排障盲区修复：原先 payload 只有 success/turn）。 */
+    static Map<String, Object> toolResultExtras(String output) {
+        Map<String, Object> extras = new LinkedHashMap<String, Object>();
+        if (output == null) {
+            extras.put("chars", Integer.valueOf(0));
+            extras.put("blank", Boolean.TRUE);
+            return extras;
+        }
+        extras.put("chars", Integer.valueOf(output.length()));
+        extras.put("blank", Boolean.valueOf(output.trim().isEmpty()));
+        extras.put("toolError", Boolean.valueOf(output.startsWith("TOOL_ERROR")));
+        return extras;
+    }
+
     private NativeAgentOutcome runAuditGraph(NativeAgentRequest request,
                                              NativeAgentAuditContext ctx,
-                                             StreamDeltaListener listener) {
-        int llmCalls = 0;
+                                             StreamDeltaListener listener) {        int llmCalls = 0;
         SkillEngineInvoker.EngineStreamOutcome last = streamOnce(request, enrichWithRag(request), listener);
         llmCalls++;
         NativeAgentOutcome outcome = NativeAgentOutcome.from(last);
@@ -421,7 +538,9 @@ public class NativeAgentRuntime {
                 || trimmed.equals(AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE)
                 || trimmed.startsWith("【模型声明需要更多信息")
                 || trimmed.startsWith("【你声明需要更多信息")
-                || trimmed.startsWith("【你请求的方法此前已提供过");
+                || trimmed.startsWith("【你请求的方法此前已提供过")
+                // 工具侧引导族（空方法点名/引擎缺口候选引导）同属引导文案
+                || trimmed.startsWith("【supplement_methods");
     }
 
     static String applyCharCap(String chunk, int maxChars) {

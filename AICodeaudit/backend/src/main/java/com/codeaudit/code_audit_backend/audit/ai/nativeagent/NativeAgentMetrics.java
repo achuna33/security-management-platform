@@ -52,6 +52,19 @@ public class NativeAgentMetrics {
         }
     }
 
+    /**
+     * 补码工具结果分类计数（AVUL-SAST-00015174 契约整改的检测器）：
+     * outcome ∈ {RESOLVED, GUIDANCE, EMPTY, ERROR, UNKNOWN, FAILED, LAST_RESORT_UNRESOLVED}。
+     * 修复后 EMPTY 应恒为 0——非零即工具链回归，直接告警。
+     */
+    public void supplementToolOutcome(String outcome) {
+        MeterRegistry registry = registry();
+        if (registry != null) {
+            registry.counter("ai.agent.supplement.tool_outcome",
+                    "outcome", outcome == null ? "unknown" : outcome).increment();
+        }
+    }
+
     private MeterRegistry registry() {
         return registryProvider == null ? null : registryProvider.getIfAvailable();
     }

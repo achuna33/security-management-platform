@@ -34,7 +34,7 @@ public final class AgentToolAdapter {
 
             @Override
             public JSONObject parametersSchema() {
-                return null; // AgentTool SPI 无 schema 声明（描述文本承载）；Phase B 补强
+                return agentTool.parametersSchema();
             }
 
             @Override
@@ -58,6 +58,11 @@ public final class AgentToolAdapter {
             @Override
             public String description() {
                 return tool.description();
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                return tool.parametersSchema();
             }
 
             @Override

@@ -35,6 +35,14 @@ public class AgentGraphRunner {
 
         default void onToolExecuted(int turn, String toolName, long durationMs, boolean success) { }
 
+        /**
+         * v2：携带工具原始输出（观测面：空响应/错误码/字符数判定；输出可能超长，仅作观测不落对话）。
+         * 默认委托旧签名——存量实现零改动。
+         */
+        default void onToolExecuted(int turn, String toolName, long durationMs, boolean success, String output) {
+            onToolExecuted(turn, toolName, durationMs, success);
+        }
+
         default void onTurnCompleted(int turn, int promptTokens, int completionTokens) { }
     }
 
@@ -52,11 +60,32 @@ public class AgentGraphRunner {
         }
     }
 
+    /**
+     * 工具上下文注入缝（AVUL-SAST-00015174 契约整改）：分发前由服务端把 per-run
+     * 审计上下文与会话最近 ParsedAiAnswer 注入工具参数。模型传入的同名键必须被
+     * 服务端值覆盖——模型参数是不可信输入，不得允许其伪造审计上下文。
+     */
+    public interface ToolContextEnricher {
+
+        /**
+         * @param toolName     目标工具名（注入方可按工具选择性注入）
+         * @param modelArgs    模型 function-call 参数（不可信，只读）
+         * @param latestParsed 会话最近一份可解析的审计答案（可为 null）
+         * @return 实际分发的参数（应基于 modelArgs 拷贝并覆盖服务端键）
+         */
+        Map<String, Object> enrich(String toolName, Map<String, Object> modelArgs,
+                                   com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer latestParsed);
+    }
+
     private final PiAgentLoop.TurnRunner turnRunner;
     private final AgentToolbox toolbox;
     private MessageListener messageListener;
     /** v2：审计运行 id（与 AuditExecutionEventRecorder 同源）——透传给 MessageListener。 */
     private String runId;
+    /** 工具上下文注入缝（可 null——无审计上下文的场景不注入）。 */
+    private ToolContextEnricher toolContextEnricher;
+    /** 工具输出字符上限（对齐 NATIVE 内循环 maxCharsPerRound，防工具直出撑爆上下文）。 */
+    private int maxToolOutputChars = 24000;
 
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
@@ -70,6 +99,16 @@ public class AgentGraphRunner {
 
     public AgentGraphRunner setRunId(String runId) {
         this.runId = runId;
+        return this;
+    }
+
+    public AgentGraphRunner setToolContextEnricher(ToolContextEnricher enricher) {
+        this.toolContextEnricher = enricher;
+        return this;
+    }
+
+    public AgentGraphRunner setMaxToolOutputChars(int maxToolOutputChars) {
+        this.maxToolOutputChars = maxToolOutputChars;
         return this;
     }
 
@@ -118,6 +157,8 @@ public class AgentGraphRunner {
         int llmCalls = 0;
         long tokensInTotal = 0;
         long tokensOutTotal = 0;
+        // 会话最近一份含方法点名的审计答案（解析失败保持上一份非空值），随工具分发注入
+        com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer latestParsed = null;
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
             if (graphListener != null) {
@@ -153,6 +194,7 @@ public class AgentGraphRunner {
             // assistant 轮（含 toolCalls）入列，然后逐个执行工具
             messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
                 emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
+            latestParsed = refreshLatestParsed(latestParsed, result.getFullAnswer());
             boolean emitted = false;
             for (AuditLlmToolCall call : result.getToolCalls()) {
                 if (call == null || call.getName() == null) {
@@ -171,14 +213,21 @@ public class AgentGraphRunner {
                     continue;
                 }
                 long toolStart = System.currentTimeMillis();
-                String output = toolbox.dispatch(call.getName(), parseToolArgs(call.getArguments()));
-                boolean toolOk = output != null && !output.startsWith("UNKNOWN_TOOL")
+                Map<String, Object> toolArgs = parseToolArgs(call.getArguments());
+                if (toolContextEnricher != null) {
+                    // 服务端注入：enricher 负责覆盖模型传入的同名键（context/parsed 不可伪造）
+                    toolArgs = toolContextEnricher.enrich(call.getName(), toolArgs, latestParsed);
+                }
+                String output = toolbox.dispatch(call.getName(), toolArgs);
+                String cappedOutput = AgentToolbox.capOutput(output, maxToolOutputChars);
+                boolean toolOk = output != null && !output.trim().isEmpty()
+                        && !output.startsWith("UNKNOWN_TOOL")
                         && !output.startsWith("TOOL_ERROR");
                 if (graphListener != null) {
                     graphListener.onToolExecuted(turn, call.getName(),
-                            System.currentTimeMillis() - toolStart, toolOk);
+                            System.currentTimeMillis() - toolStart, toolOk, output);
                 }
-                messages.add(AuditLlmMessage.tool(call.getId(), output));
+                messages.add(AuditLlmMessage.tool(call.getId(), cappedOutput));
                 emitMessage(turn, messages.get(messages.size() - 1), null);
             }
             if (emitted) {
@@ -201,9 +250,30 @@ public class AgentGraphRunner {
         return turnRunner.complete(messages, toolDefs);
     }
 
+    /**
+     * 刷新会话最近方法点名：本轮 assistant 正文可解析出 requested_methods / method 时更新，
+     * 否则保持上一份非空值（解析失败不回退）。供工具分发时注入 parsed。
+     */
+    static com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer refreshLatestParsed(
+            com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer current,
+            String assistantContent) {
+        if (assistantContent == null || assistantContent.trim().isEmpty()) {
+            return current;
+        }
+        try {
+            com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer candidate =
+                    com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.parse(assistantContent);
+            boolean hasHints = candidate != null
+                    && (!candidate.requestedMethods.isEmpty()
+                        || (candidate.method != null && !candidate.method.trim().isEmpty()));
+            return hasHints ? candidate : current;
+        } catch (Exception ignored) {
+            return current;
+        }
+    }
+
     /** 工具参数 JSON 字符串 → Map（空/坏 JSON 返回空 Map，不炸循环）。 */
-    static Map<String, Object> parseToolArgs(String argumentsJson) {
-        Map<String, Object> args = new java.util.HashMap<String, Object>();
+    static Map<String, Object> parseToolArgs(String argumentsJson) {        Map<String, Object> args = new java.util.HashMap<String, Object>();
         if (argumentsJson == null || argumentsJson.trim().isEmpty()) {
             return args;
         }

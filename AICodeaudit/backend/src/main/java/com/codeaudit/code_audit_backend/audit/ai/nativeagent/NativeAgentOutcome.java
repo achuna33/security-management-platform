@@ -17,6 +17,17 @@ public final class NativeAgentOutcome {
     private int llmCalls;
     private long tokensIn;
     private long tokensOut;
+    /**
+     * S3 last-resort 补码结果标记（AVUL-SAST-00015174 契约整改）：
+     * null=未触发；UNRESOLVED=模型点名方法但链路未取到码；EXHAUSTED=已取码并复审仍中间态。
+     * 仅供 review_reason 细分与观测，不影响结论解析。
+     */
+    private String supplementOutcome;
+
+    /** 模型点名方法但链路未取到码（补码链路失败信号）。 */
+    public static final String SUPPLEMENT_OUTCOME_UNRESOLVED = "UNRESOLVED";
+    /** last-resort 已取码并复审、模型仍处中间态（预算/模型侧信号）。 */
+    public static final String SUPPLEMENT_OUTCOME_EXHAUSTED = "EXHAUSTED";
 
     public static NativeAgentOutcome from(SkillEngineInvoker.EngineStreamOutcome source) {
         NativeAgentOutcome outcome = new NativeAgentOutcome();
@@ -114,5 +125,13 @@ public final class NativeAgentOutcome {
 
     public int getLlmCalls() {
         return llmCalls;
+    }
+
+    public String getSupplementOutcome() {
+        return supplementOutcome;
+    }
+
+    public void setSupplementOutcome(String supplementOutcome) {
+        this.supplementOutcome = supplementOutcome;
     }
 }

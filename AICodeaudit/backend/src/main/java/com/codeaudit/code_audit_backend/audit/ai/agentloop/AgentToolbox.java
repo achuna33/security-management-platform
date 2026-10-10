@@ -117,4 +117,18 @@ public class AgentToolbox {
         schema.put("properties", new JSONObject());
         return schema;
     }
+
+    /**
+     * 工具输出字符上限（对齐 NATIVE 内循环 applyCharCap 语义）：
+     * 超限截断并尾注提示，防止工具直出超长内容撑爆模型上下文。
+     */
+    public static String capOutput(String output, int maxChars) {
+        if (output == null || maxChars <= 0 || output.length() <= maxChars) {
+            return output;
+        }
+        String notice = "\n\n【工具输出已达字符上限（" + maxChars
+                + "），其余内容请在下一轮以更精确的点名继续请求】";
+        int bodyLimit = Math.max(0, maxChars - notice.length());
+        return output.substring(0, bodyLimit) + notice;
+    }
 }

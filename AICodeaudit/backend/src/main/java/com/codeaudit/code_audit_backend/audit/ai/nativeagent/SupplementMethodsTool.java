@@ -1,13 +1,16 @@
 package com.codeaudit.code_audit_backend.audit.ai.nativeagent;
 
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.CallChainAuditContext;
-import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodRequest;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodResult;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -15,10 +18,34 @@ import java.util.Set;
 
 /**
  * 进程内补码：禁止 HTTP 打 {@code /api/ai-audit/supplement-methods}。
+ * <p>
+ * 方法列表三源解析（优先级从高到低，AVUL-SAST-00015174 契约整改）：
+ * ① 模型 function-call 显式传参 {@code methods}（PI 路径主通道）；
+ * ② 运行时注入的 {@code parsed}（会话最近严格 JSON 的 requested_methods / method，NATIVE 主通道）；
+ * ③ 引擎侧缺口清单（unresolvedRelatedMethods）裸调兜底——返回候选清单引导，不直接补码。
+ * 任何分支禁止返回空串：缺上下文返回 TOOL_ERROR，缺方法点名返回引导文案。
  */
 public final class SupplementMethodsTool implements AgentTool {
 
     public static final String NAME = "supplement_methods";
+    /** 模型直传方法列表的参数名（function-call 声明面）。 */
+    public static final String ARG_METHODS = "methods";
+    /** 每轮方法上限（与 SupplementMethodService.MAX_METHODS_PER_ROUND 对齐）。 */
+    static final int MAX_METHODS_PER_CALL = 8;
+
+    /** 运行时未注入审计上下文（装配缺陷或裸 HTTP 调用），禁止静默空串。 */
+    static final String TOOL_ERROR_NO_CONTEXT =
+            "TOOL_ERROR: 审计上下文未注入（supplement_methods 需由运行时注入 context，禁止直接 HTTP 裸调）";
+    /** 补码服务缺席（容器装配缺陷）。 */
+    static final String TOOL_ERROR_NO_SERVICE = "TOOL_ERROR: 补码服务未装配";
+
+    /** 裸调且会话无可解析 requested_methods、引擎侧亦无缺口清单时的引导（function-call 语境）。 */
+    static final String TOOL_EMPTY_METHODS_GUIDANCE =
+            "【supplement_methods 本轮未收到方法点名：methods 参数为空，会话中亦未解析到 requested_methods。"
+                    + "下一轮请以 methods 参数传入 1–8 个完整方法签名（优先从调用栈「签名:」行原样复制；"
+                    + "也可传类 FQN 回传整类源码、传源码文件路径回传文件全文），"
+                    + "或先输出含 requested_methods 的严格 JSON 后再调用。"
+                    + "不要猜测最终结论，不要填「需要人工复核」】";
 
     private final SupplementMethodService supplementMethodService;
 
@@ -33,43 +60,146 @@ public final class SupplementMethodsTool implements AgentTool {
 
     @Override
     public String description() {
-        return "按 requested_methods 从调用链/制品取码，进程内执行";
+        return "按 methods 参数（或缺席时取会话最近 requested_methods）从调用链/制品取码，进程内执行；"
+                + "每轮最多 " + MAX_METHODS_PER_CALL + " 个方法";
+    }
+
+    @Override
+    public JSONObject parametersSchema() {
+        JSONObject schema = new JSONObject();
+        schema.put("type", "object");
+        JSONObject properties = new JSONObject();
+        JSONObject methods = new JSONObject();
+        methods.put("type", "array");
+        JSONObject items = new JSONObject();
+        items.put("type", "string");
+        methods.put("items", items);
+        methods.put("maxItems", MAX_METHODS_PER_CALL);
+        methods.put("description", "需要补码的完整方法签名列表（优先从调用栈「签名:」行原样复制）；"
+                + "也可传类 FQN 回传整类源码，或传源码文件路径回传文件全文");
+        properties.put(ARG_METHODS, methods);
+        schema.put("properties", properties);
+        return schema;
     }
 
     @Override
     public String execute(Map<String, Object> args) {
-        if (supplementMethodService == null || args == null) {
-            return "";
+        if (supplementMethodService == null) {
+            return TOOL_ERROR_NO_SERVICE;
         }
-        NativeAgentAuditContext ctx = (NativeAgentAuditContext) args.get("context");
+        Map<String, Object> safeArgs = args != null ? args : new JSONObject();
+        Object ctxArg = safeArgs.get("context");
+        if (!(ctxArg instanceof NativeAgentAuditContext)) {
+            return TOOL_ERROR_NO_CONTEXT;
+        }
+        NativeAgentAuditContext ctx = (NativeAgentAuditContext) ctxArg;
         AiAuditAnswerParser.ParsedAiAnswer parsed =
-                (AiAuditAnswerParser.ParsedAiAnswer) args.get("parsed");
-        if (ctx == null || parsed == null) {
-            return "";
+                safeArgs.get("parsed") instanceof AiAuditAnswerParser.ParsedAiAnswer
+                        ? (AiAuditAnswerParser.ParsedAiAnswer) safeArgs.get("parsed") : null;
+
+        List<String> methods = extractArgMethods(safeArgs.get(ARG_METHODS));
+        boolean fromParsedOnly = methods.isEmpty();
+        if (fromParsedOnly && parsed != null) {
+            methods.addAll(parsed.requestedMethods);
         }
-        if (ctx.getChunkResolver() != null) {
-            return ctx.getChunkResolver().resolve(parsed, ctx.getSupplementedSignatures());
+        if (methods.isEmpty()) {
+            List<String> gapCandidates = engineGapCandidates(ctx);
+            if (!gapCandidates.isEmpty()) {
+                return gapCandidatesGuidance(gapCandidates);
+            }
+            return TOOL_EMPTY_METHODS_GUIDANCE;
         }
-        CallChainAuditContext callChain = ctx.getCallChain();
-        ProjectArchiveSession archive = ctx.getArchiveSession();
-        List<String> methods = parsed.requestedMethods != null
-                ? new ArrayList<String>(parsed.requestedMethods) : new ArrayList<String>();
-        Set<String> already = ctx.getSupplementedSignatures() != null
-                ? ctx.getSupplementedSignatures() : new LinkedHashSet<String>();
+        if (methods.size() > MAX_METHODS_PER_CALL) {
+            methods = new ArrayList<>(methods.subList(0, MAX_METHODS_PER_CALL));
+        }
+
+        // 会话解析出的方法点名 + 编排器 chunkResolver 在场 → 维持 NATIVE 原语义（零行为变化）；
+        // 模型显式传参（PI 主通道）走统一补码服务，与其归档回退链同序。
+        if (fromParsedOnly && parsed != null && ctx.getChunkResolver() != null) {
+            String chunk = ctx.getChunkResolver().resolve(parsed, ctx.getSupplementedSignatures());
+            return neverBlank(chunk, methods);
+        }
         SupplementMethodRequest request = SupplementMethodRequest.builder()
                 .projectId(ctx.getProjectId())
                 .defectId(ctx.getDefectId())
                 .requestedMethods(methods)
-                .legacyMethod(parsed.method)
-                .alreadySupplemented(already)
+                .legacyMethod(parsed != null ? parsed.method : null)
+                .alreadySupplemented(ctx.getSupplementedSignatures())
                 .build();
-        SupplementMethodResult result = supplementMethodService.resolve(callChain, archive, request);
+        SupplementMethodResult result = supplementMethodService.resolve(
+                ctx.getCallChain(), ctx.getArchiveSession(), request);
         if (result == null) {
-            return "";
+            return neverBlank(null, methods);
         }
-        if (result.getSupplementText() != null && !result.getSupplementText().trim().isEmpty()) {
-            return result.getSupplementText();
+        String text = StringUtils.hasText(result.getSupplementText())
+                ? result.getSupplementText() : result.getGuidance();
+        return neverBlank(text, methods);
+    }
+
+    /** 参数形态宽松归一：List/JSONArray/逗号或换行分隔字符串 → 去空去重保序。 */
+    static List<String> extractArgMethods(Object raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) {
+            return out;
         }
-        return result.getGuidance() != null ? result.getGuidance() : "";
+        Collection<?> items;
+        if (raw instanceof Collection) {
+            items = (Collection<?>) raw;
+        } else if (raw instanceof JSONArray) {
+            items = (JSONArray) raw;
+        } else if (raw instanceof String) {
+            List<String> split = new ArrayList<>();
+            for (String part : ((String) raw).split("[,\\n]")) {
+                split.add(part);
+            }
+            items = split;
+        } else {
+            items = java.util.Collections.singletonList(String.valueOf(raw));
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object item : items) {
+            if (item == null) {
+                continue;
+            }
+            String text = String.valueOf(item).trim();
+            if (!text.isEmpty()) {
+                seen.add(text);
+            }
+        }
+        out.addAll(seen);
+        return out;
+    }
+
+    /** 裸调兜底：引擎侧证据缺口清单（非空时给候选引导，不直接补码——保持模型对方法点名的所有权）。 */
+    static List<String> engineGapCandidates(NativeAgentAuditContext ctx) {
+        List<String> out = new ArrayList<>();
+        CallChainAuditContext callChain = ctx != null ? ctx.getCallChain() : null;
+        List<String> unresolved = callChain != null ? callChain.getUnresolvedRelatedMethods() : null;
+        if (unresolved == null) {
+            return out;
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        for (String item : unresolved) {
+            if (StringUtils.hasText(item) && seen.add(item.trim()) && seen.size() <= MAX_METHODS_PER_CALL) {
+                out.add(item.trim());
+            }
+        }
+        return out;
+    }
+
+    static String gapCandidatesGuidance(List<String> candidates) {
+        return "【supplement_methods 本轮未收到方法点名。引擎侧证据缺口清单（可作为 methods 候选，按影响排序）："
+                + String.join("；", candidates)
+                + "。请下一轮以 methods 参数传入其中 1–" + MAX_METHODS_PER_CALL
+                + " 个完整签名；不要猜测最终结论，不要填「需要人工复核」】";
+    }
+
+    /** 空响应契约：任何分支不得返回空白。 */
+    private static String neverBlank(String chunk, List<String> methods) {
+        if (StringUtils.hasText(chunk)) {
+            return chunk;
+        }
+        return "TOOL_ERROR: 补码未返回内容（requested=" + methods + "）；"
+                + "请换更精确的完整签名（优先从调用栈「签名:」行原样复制），或改传类 FQN / 源码文件路径";
     }
 }

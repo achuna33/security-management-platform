@@ -813,6 +813,8 @@ public class HitDefectAuditOrchestrator {
             String lastFullAnswer = null;
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
             String pendingDeltaChunk = null;
+            // S3 last-resort 补码结果标记（PI 内工具链），供 review_reason 细分
+            String lastSupplementOutcome = null;
             int consecutiveGuidanceRounds = 0;
 
             int iterationLimit = maxIterations;
@@ -857,6 +859,7 @@ public class HitDefectAuditOrchestrator {
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
                 tokensIn += agentOut.getTokensIn();
                 tokensOut += agentOut.getTokensOut();
+                lastSupplementOutcome = agentOut.getSupplementOutcome();
                 if (agentOut.getParsed() != null) {
                     lastParsed = agentOut.getParsed();
                 }
@@ -958,7 +961,7 @@ public class HitDefectAuditOrchestrator {
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls,
                     lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
-                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls)
+                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome)
                     .withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
 
@@ -966,7 +969,7 @@ public class HitDefectAuditOrchestrator {
             log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} llmCalls={}",
                     defectId, llmCalls);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
+                    reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "达到最大补码轮次仍未得到可落库结论")
@@ -1025,6 +1028,8 @@ public class HitDefectAuditOrchestrator {
             int maxRounds = Math.max(batches.size() + 1, segmentMaxRounds);
             String lastFullAnswer = null;
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
+            // S3 last-resort 补码结果标记（PI 内工具链），供 review_reason 细分
+            String lastSupplementOutcome = null;
             Set<String> supplementedSignatures = new HashSet<>();
             boolean inConcludeRound = false;
 
@@ -1095,6 +1100,7 @@ public class HitDefectAuditOrchestrator {
                 llmCalls += Math.max(1, agentOut.getLlmCalls());
                 tokensIn += agentOut.getTokensIn();
                 tokensOut += agentOut.getTokensOut();
+                lastSupplementOutcome = agentOut.getSupplementOutcome();
                 if (agentOut.getParsed() != null) {
                     lastParsed = agentOut.getParsed();
                 }
@@ -1165,7 +1171,7 @@ public class HitDefectAuditOrchestrator {
                     lastFullAnswer = repaired.fullAnswer;
                     lastParsed = repaired.parsed;
                     return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                            reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
+                            reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                 }
             }
 
@@ -1230,7 +1236,7 @@ public class HitDefectAuditOrchestrator {
                                     }
                                 }
                                 return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
+                                        reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                             }
                         }
                 }
@@ -1255,7 +1261,7 @@ public class HitDefectAuditOrchestrator {
                     }
                 }
                 return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, modelSnapshot,
-                        reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
+                        reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
             }
 
             // 还不确定 / processing：还有未发批次则继续；否则进入收束轮（下一轮 conclude）
@@ -1286,7 +1292,7 @@ public class HitDefectAuditOrchestrator {
             llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastFullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
-                    reporter, defectIndex, defectTotal, llmCalls).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
+                    reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
                         "分段审计达到最大轮次仍未得到可落库结论")
@@ -2265,7 +2271,8 @@ public class HitDefectAuditOrchestrator {
                                               HitDefectAuditProgressReporter reporter,
                                               int defectIndex,
                                               int defectTotal,
-                                              int llmCalls) {
+                                              int llmCalls,
+                                              String supplementOutcome) {
         String toSave = parsed != null && parsed.cleanAnswer != null && !parsed.cleanAnswer.trim().isEmpty()
                 ? parsed.cleanAnswer
                 : (fullAnswer != null ? fullAnswer.trim() : "");
@@ -2274,7 +2281,7 @@ public class HitDefectAuditOrchestrator {
         }
         toSave = enforceChainContract(defectId, fullAnswer, toSave, modelSnapshot);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
-        String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled);
+        String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled, parsed, supplementOutcome);
         if (guardReason != null) {
             log.warn("漏洞 AI 审计结论被强制改为人工复核 defectId={} reason={} originalConclusion={} "
                             + "status={} method={} fullAnswerChars={} preview={}",
@@ -2385,13 +2392,33 @@ public class HitDefectAuditOrchestrator {
      */
     static String forcedReviewReason(CallChainAuditContext auditContext, String modelConclusion,
                                      boolean evidenceGuardEnabled) {
+        return forcedReviewReason(auditContext, modelConclusion, evidenceGuardEnabled, null, null);
+    }
+
+    /**
+     * v2（AVUL-SAST-00015174 契约整改）：MODEL_UNCERTAIN_NOT_TERMINAL 细分归因——
+     * 模型点名方法但链路未取到码 → SUPPLEMENT_UNRESOLVED[首个签名]；
+     * last-resort 已取码并复审仍中间态 → SUPPLEMENT_EXHAUSTED。
+     * 使「补码链路失败」在台账/前端可与「模型放弃」区分，并驱动告警。
+     */
+    static String forcedReviewReason(CallChainAuditContext auditContext, String modelConclusion,
+                                     boolean evidenceGuardEnabled,
+                                     AiAuditAnswerParser.ParsedAiAnswer parsed, String supplementOutcome) {
         if (shouldForceNeedsReview(auditContext, modelConclusion, evidenceGuardEnabled)) {
             return reviewGuardReason(auditContext);
         }
         if (!AiAuditAnswerParser.isTerminalConclusionValue(modelConclusion)) {
-            return StringUtils.hasText(modelConclusion)
-                    ? "MODEL_UNCERTAIN_NOT_TERMINAL"
-                    : "CONCLUSION_UNPARSEABLE";
+            if (StringUtils.hasText(modelConclusion)) {
+                if (NativeAgentOutcome.SUPPLEMENT_OUTCOME_EXHAUSTED.equals(supplementOutcome)) {
+                    return "MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_EXHAUSTED";
+                }
+                if (parsed != null && parsed.needsMoreCode()) {
+                    String first = parsed.requestedMethods.get(0);
+                    return "MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_UNRESOLVED[" + first + "]";
+                }
+                return "MODEL_UNCERTAIN_NOT_TERMINAL";
+            }
+            return "CONCLUSION_UNPARSEABLE";
         }
         return null;
     }
@@ -2526,7 +2553,7 @@ public class HitDefectAuditOrchestrator {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型未返回有效内容");
         }
         return persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, modelSnapshot,
-                reporter, defectIndex, defectTotal, 1);
+                reporter, defectIndex, defectTotal, 1, null);
     }
 
     private String buildScaAuditBody(VulnerabilityDTO vuln) {
