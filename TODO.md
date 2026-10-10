@@ -925,7 +925,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
-| 2026-10-10 | 待提交 | TODO-115 | 快照任务口径拆分：TaskKind(SCAN/CHAT_SNAPSHOT) + 12 处最新-success 查询分流（双数据域拆双口径）+ 启动回填迁移 + taskKind 透出/徽标 + runningRef SSE 卡死三修复 + review_reason 码表 | 新增 7 测试全绿；scan-orch 673（4 存量基线对照）/backend 2109（17 存量台账吻合）；JDK8 编译 + npm build | E2E 部署验证（快照不遮蔽漏洞列表）+ PI_SHADOW 对拍 |
+| 2026-10-10 | b750aa8 | TODO-115 | 快照任务口径拆分：TaskKind(SCAN/CHAT_SNAPSHOT) + 12 处最新-success 查询分流（双数据域拆双口径）+ 启动回填迁移 + taskKind 透出/徽标 + runningRef SSE 卡死三修复 + review_reason 码表 | 新增 7 测试全绿；scan-orch 673（4 存量基线对照）/backend 2109（17 存量台账吻合）；JDK8 编译 + npm build | E2E 部署验证（快照不遮蔽漏洞列表）+ PI_SHADOW 对拍 |
 | 2026-10-10 | 待提交 | TODO-114 | 漏洞列表台账聚合：findingId/vulnNo 分组单行 + ×N 变体徽标（Popover 变体明细/结论跳转）+ 结论不一警示 + 分页总数台账口径 | tsc 零错误；E2E：15174 单行 ×2、总数 207→136、Popover 两变体可跳转；审计 tab 回归无损 | 引擎签名规范化（双节点根因）待另立 |
 | 2026-10-10 | 91c3df2 | TODO-113 | supplement_methods 契约整改：参数 schema + 三源方法解析 + 空响应契约；PI 分发前服务端注入 context/parsed（键强制覆盖）+ 输出字符上限；last-resort 补码兜底（bounded 1 轮）+ review_reason 细分 SUPPLEMENT_UNRESOLVED/EXHAUSTED；工具观测明细与分类指标 | 新增 19 测试全绿；受影响面回归 120 全绿；全量 2098 失败 17 项经基线对照均为存量 | E2E 回放已过（15174 双变体终局）；PI_SHADOW 对拍待部署灰度 |
 | 2026-10-10 | 9227713 | TODO-113 | 对话 SCA 接入组件风险：data.ingest 契约 + 快照任务复用落库 + SSE skill_ingest/toast（技能包 1.5.0） | 单测 57 全绿；E2E：默认视图 12 组件/7 漏洞（CRITICAL/HIGH+BOM 溯源）、任务复用刷新、日志 success | 并发无锁与 reachable 空值登记待评估 |
