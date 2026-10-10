@@ -27,6 +27,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -43,6 +44,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 import org.benf.cfr.reader.Main;
+import org.benf.cfr.reader.api.CfrDriver;
+import org.benf.cfr.reader.api.OutputSinkFactory;
+import org.benf.cfr.reader.api.SinkReturns;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.FieldVisitor;
@@ -3490,9 +3494,22 @@ public class FileUploadController {
                 classBytes, entryName, Collections.<String, byte[]>emptyMap());
     }
 
+    /** Escape hatch: -Daudit.decompile.legacy-cli=true restores the CLI path for one release. */
+    private static boolean legacyDecompilerCli() {
+        return Boolean.getBoolean("audit.decompile.legacy-cli");
+    }
+
     public static String decompileClassFile(byte[] classBytes,
                                             String entryName,
                                             Map<String, byte[]> companionClasses) {
+        return legacyDecompilerCli()
+                ? decompileViaCli(classBytes, entryName, companionClasses)
+                : decompileViaDriver(classBytes, entryName, companionClasses);
+    }
+
+    private static String decompileViaCli(byte[] classBytes,
+                                          String entryName,
+                                          Map<String, byte[]> companionClasses) {
         Path tempInputDir = null;
         Path tempOutputDir = null;
         try {
@@ -3518,9 +3535,9 @@ public class FileUploadController {
             Path tempClassFile = writeDecompilerInput(tempInputDir, targetEntryName, classBytes);
 
             Main.main(new String[] {
-                tempClassFile.toString(),
-                "--outputdir", tempOutputDir.toString(),
-                "--silent", "false"
+                    tempClassFile.toString(),
+                    "--outputdir", tempOutputDir.toString(),
+                    "--silent", "false"
             });
 
             Path generatedJava = findGeneratedJavaFile(tempOutputDir, targetEntryName);
@@ -3536,11 +3553,130 @@ public class FileUploadController {
         }
     }
 
+    /**
+     * In-process CFR via CfrDriver: the same decompiler core as the CLI
+     * entry, but output is collected from an in-memory sink - no output
+     * directory tree, no file lookup, and no process-level exit risk from
+     * Main.main.
+     */
+    private static String decompileViaDriver(byte[] classBytes,
+                                             String entryName,
+                                             Map<String, byte[]> companionClasses) {
+        Path tempInputDir = null;
+        try {
+            if (classBytes == null || classBytes.length == 0) {
+                return "// 反编译失败: class 字节码为空";
+            }
+            tempInputDir = Files.createTempDirectory("cfr-input");
+
+            String targetEntryName = normalizeDecompilerEntryName(entryName);
+            if (companionClasses != null && !companionClasses.isEmpty()) {
+                for (Map.Entry<String, byte[]> companion : companionClasses.entrySet()) {
+                    if (companion.getValue() == null || companion.getValue().length == 0) {
+                        continue;
+                    }
+                    String companionEntryName = normalizeDecompilerEntryName(companion.getKey());
+                    if (targetEntryName.equals(companionEntryName)) {
+                        continue;
+                    }
+                    writeDecompilerInput(tempInputDir, companionEntryName, companion.getValue());
+                }
+            }
+            Path tempClassFile = writeDecompilerInput(tempInputDir, targetEntryName, classBytes);
+
+            final List<SinkReturns.Decompiled> outputs = new ArrayList<SinkReturns.Decompiled>();
+            OutputSinkFactory sinkFactory = new OutputSinkFactory() {
+                @Override
+                public List<SinkClass> getSupportedSinks(SinkType sinkType,
+                                                         Collection<SinkClass> available) {
+                    return sinkType == SinkType.JAVA
+                            ? Collections.singletonList(SinkClass.DECOMPILED)
+                            : Collections.<SinkClass>emptyList();
+                }
+
+                @Override
+                public <T> Sink<T> getSink(SinkType sinkType, SinkClass sinkClass) {
+                    if (sinkType != SinkType.JAVA) {
+                        return null;
+                    }
+                    @SuppressWarnings("unchecked")
+                    Sink<T> sink = (Sink<T>) new Sink<SinkReturns.Decompiled>() {
+                        @Override
+                        public void write(SinkReturns.Decompiled decompiled) {
+                            outputs.add(decompiled);
+                        }
+                    };
+                    return sink;
+                }
+            };
+            new CfrDriver.Builder()
+                    .withOutputSink(sinkFactory)
+                    .build()
+                    .analyse(Collections.singletonList(tempClassFile.toString()));
+
+            SinkReturns.Decompiled selected = selectDecompiledOutput(outputs, targetEntryName);
+            if (selected == null) {
+                return "// 反编译成功，但没有输出结果";
+            }
+            return selected.getJava();
+        } catch (Exception e) {
+            return "// 反编译失败: " + e.getMessage();
+        } finally {
+            deleteDecompilerTempTree(tempInputDir);
+        }
+    }
+
+    /**
+     * Mirror of {@link #findGeneratedJavaFile}'s pick order, in class-name
+     * space: exact package+class, then simple class name, then the outer
+     * class name, then the first emitted output.
+     */
+    private static SinkReturns.Decompiled selectDecompiledOutput(
+            List<SinkReturns.Decompiled> outputs, String targetEntryName) {
+        if (outputs.isEmpty()) {
+            return null;
+        }
+        String expectedPath = targetEntryName.substring(
+                0, targetEntryName.length() - ".class".length());
+        int slash = expectedPath.lastIndexOf('/');
+        String expectedPackage = slash < 0 ? "" : expectedPath.substring(0, slash).replace('/', '.');
+        String expectedClassName = expectedPath.substring(slash + 1);
+        for (SinkReturns.Decompiled output : outputs) {
+            if (expectedPackage.equals(nullToEmpty(output.getPackageName()))
+                    && expectedClassName.equals(output.getClassName())) {
+                return output;
+            }
+        }
+        for (SinkReturns.Decompiled output : outputs) {
+            if (expectedClassName.equals(output.getClassName())) {
+                return output;
+            }
+        }
+        String outerClassName = expectedClassName.contains("$")
+                ? expectedClassName.substring(0, expectedClassName.indexOf('$'))
+                : expectedClassName;
+        for (SinkReturns.Decompiled output : outputs) {
+            if (outerClassName.equals(output.getClassName())) {
+                return output;
+            }
+        }
+        return outputs.get(0);
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
     private static String normalizeDecompilerEntryName(String entryName) {
         String normalized = ArchiveEntryUtils.normalizeEntryPath(entryName);
         int nestedSeparator = normalized.lastIndexOf('!');
         if (nestedSeparator >= 0) {
             normalized = normalized.substring(nestedSeparator + 1);
+            // The "!/" separator leaves a leading slash that would turn the
+            // temp-input resolve into an absolute path outside the input root.
+            while (normalized.startsWith("/")) {
+                normalized = normalized.substring(1);
+            }
         }
         if (normalized.isEmpty()) {
             return "DecompiledClass.class";

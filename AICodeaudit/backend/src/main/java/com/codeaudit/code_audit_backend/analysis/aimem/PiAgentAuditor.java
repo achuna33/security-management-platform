@@ -63,7 +63,8 @@ public class PiAgentAuditor {
         try {
             PiSkillCatalog catalog = PiSkillCatalog.load(auditSkillRegistry, aiMemDocumentStore);
             PiAgentTools tools = new PiAgentTools(
-                    artifactPath, catalog, properties.getMaxFileChars(), properties.getMaxFindings());
+                    artifactPath, catalog, properties.getMaxFileChars(), properties.getMaxFindings(),
+                    properties.getWalkCacheMaxBytes());
             PiAgentLoop loop = new PiAgentLoop(new PiAgentLoop.TurnRunner() {
                 @Override
                 public AuditLlmResult complete(List<AuditLlmMessage> messages, JSONArray toolDefs) {

@@ -424,6 +424,18 @@ public final class UnifiedFindingFingerprint {
         target.append(field == null ? "" : field).append('=').append(text.length()).append(':').append(text).append(';');
     }
 
+    /**
+     * Storage columns cap fingerprints at 512 chars.  Model-supplied findingKey
+     * values are unbounded prose; fold oversized keys to a stable digest
+     * instead of failing the whole persistence batch.
+     */
+    public static String foldToStorageLimit(String fingerprint) {
+        if (fingerprint == null || fingerprint.length() <= 511) {
+            return fingerprint;
+        }
+        return "fk-" + sha256(fingerprint);
+    }
+
     private static String sha256(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");

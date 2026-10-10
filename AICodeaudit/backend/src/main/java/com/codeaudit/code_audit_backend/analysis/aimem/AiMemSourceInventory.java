@@ -425,6 +425,15 @@ final class AiMemSourceInventory {
     }
 
     static List<String> extractClassUtf8(byte[] bytes) {
+        return extractClassUtf8(bytes, false);
+    }
+
+    /**
+     * forSearch keeps identifier-style constants (java/lang/Runtime and
+     * friends) that the preview filter drops: a grep for "Runtime" must still
+     * locate the reference inside bytecode.
+     */
+    static List<String> extractClassUtf8(byte[] bytes, boolean forSearch) {
         List<String> out = new ArrayList<String>();
         if (bytes == null || bytes.length < 10) {
             return out;
@@ -438,6 +447,7 @@ final class AiMemSourceInventory {
             in.readUnsignedShort();
             in.readUnsignedShort();
             int count = in.readUnsignedShort();
+            java.util.Set<String> seen = new java.util.HashSet<String>();
             for (int i = 1; i < count; i++) {
                 int tag = in.readUnsignedByte();
                 switch (tag) {
@@ -446,7 +456,10 @@ final class AiMemSourceInventory {
                         byte[] utf = new byte[length];
                         in.readFully(utf);
                         String value = new String(utf, StandardCharsets.UTF_8);
-                        if (usefulClassString(value) && !out.contains(value)) {
+                        boolean keep = forSearch
+                                ? searchableClassString(value)
+                                : usefulClassString(value);
+                        if (keep && seen.add(value)) {
                             out.add(value);
                         }
                         break;
@@ -533,6 +546,24 @@ final class AiMemSourceInventory {
                 || trimmed.contains(".");
         if (!interesting) {
             return Character.isLetter(trimmed.charAt(0)) && trimmed.length() >= 6;
+        }
+        return true;
+    }
+
+    /**
+     * Constant strings kept for grep matching: only basic printability is
+     * required so short identifiers and framework references stay searchable.
+     * Output truncation happens at hit-render time, not here.
+     */
+    private static boolean searchableClassString(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') {
+                return false;
+            }
         }
         return true;
     }

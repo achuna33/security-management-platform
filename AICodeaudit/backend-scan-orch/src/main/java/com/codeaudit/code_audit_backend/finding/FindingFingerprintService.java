@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.finding;
 
+import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.ComponentVulnerability;
 import com.codeaudit.code_audit_backend.model.ProjectComponent;
@@ -69,8 +70,14 @@ public class FindingFingerprintService {
                 : "line:" + normalizeLine(line);
         String normalizedType = type == null ? "" : type.trim().toUpperCase(Locale.ROOT);
         String normalizedRule = normalizeRuleKey(ruleCode);
-        return normalize(String.format("sast|v3|%d|%s|%s|%s|%s",
-                projectId, normalizedFile, locationAnchor, normalizedType, normalizedRule));
+        // Location fields come from model output and are unbounded; the
+        // finding_fingerprint columns cap at 512 chars, so fold oversized
+        // composites to a stable digest instead of failing persistence.
+        String composite = String.format("sast|v3|%d|%s|%s|%s|%s",
+                projectId, normalizedFile, locationAnchor, normalizedType, normalizedRule);
+        return composite.length() > 511
+                ? UnifiedFindingFingerprint.foldToStorageLimit(composite)
+                : normalize(composite);
     }
 
     public String sastFingerprintV3(Long projectId, Vulnerability row) {

@@ -65,6 +65,10 @@ public class AiMemEngineProperties {
     @Value("${analysis.ai-mem.shutdown-drain-seconds:30}")
     private int shutdownDrainSeconds;
 
+    /** Per-scan byte budget for replaying recorded archive walks; 0 disables. */
+    @Value("${analysis.ai-mem.walk-cache-max-bytes:134217728}")
+    private long walkCacheMaxBytes;
+
     public int getMaxFiles() {
         return Math.max(1, Math.min(maxFiles, 80));
     }
@@ -142,5 +146,9 @@ public class AiMemEngineProperties {
 
     public int getShutdownDrainSeconds() {
         return Math.max(0, Math.min(shutdownDrainSeconds, 300));
+    }
+
+    public long getWalkCacheMaxBytes() {
+        return walkCacheMaxBytes <= 0 ? 0 : Math.min(walkCacheMaxBytes, 1_073_741_824L);
     }
 }

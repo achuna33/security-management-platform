@@ -56,8 +56,9 @@ HTTP 包的元素至少是 `{ "raw": "METHOD /path HTTP/1.1\\r\\nHost: target.in
 2. Read `/skills/audit-playbook/references/playbook.md` and
    `/skills/audit-playbook/references/coverage-completeness.md`。
 3. 对 `/target` 先 `find` 建立完整清单，再用带范围的 `read`/`grep` 分段读取；看到 `truncated`、`nextOffset`、`nextLine` 或 `NEXT offset` 时必须继续读取，不能把截断内容当作全文件。对超长单行按返回的字符 cursor 分页，直到该行闭合。
-4. 读取 `/skills/language-profiles/SKILL.md` 和 `/skills/language-profiles/references/language-profiles.md`；按实际语言再读取对应的 `java.md`、`php.md` 或 `csharp.md`（混合制品全部读取）。若没有匹配 profile，记录 `unresolved` 的 specialization debt，继续使用 generic profile。
-5. 仅在语言或线索需要时加载 `/skills/audit-tactics/SKILL.md` 及其 reference；不要假设不存在的 builtin skill 路径。
+4. 对 jar/war 内的 `.class` 成员，`grep` 按“常量池字符串”匹配并以 `:const[i]:` 索引报告——它不是源码行号。不要对字节码目标使用 Java 源码语法 pattern（如 `Runtime.getRuntime().exec`，字节码里不会命中），改搜标识符或字面量（类名如 `java/lang/Runtime`、方法名 `getRuntime`、SQL 关键词、URL）。命中后必须 `read` 对应路径获取反编译源码，用真实源码行号作为 finding 证据；常量池命中只是定位提示，不能直接作为证据行号。二进制资源（图片/字体等）不会产生文本命中，属正常行为。
+5. 读取 `/skills/language-profiles/SKILL.md` 和 `/skills/language-profiles/references/language-profiles.md`；按实际语言再读取对应的 `java.md`、`php.md` 或 `csharp.md`（混合制品全部读取）。若没有匹配 profile，记录 `unresolved` 的 specialization debt，继续使用 generic profile。
+6. 仅在语言或线索需要时加载 `/skills/audit-tactics/SKILL.md` 及其 reference；不要假设不存在的 builtin skill 路径。
 
 ## 分阶段审计协议（防止首个命中后漏报）
 

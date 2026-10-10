@@ -72,6 +72,10 @@ public final class PiAgentTools {
     private static final long MAX_ARTIFACT_BYTES = 16L * 1024L * 1024L;
     private static final int MAX_ARCHIVE_DEPTH = 3;
     private static final int MAX_ARCHIVE_ENTRIES = 50000;
+    /** Default per-scan budget for the walk replay cache (128 MiB). */
+    private static final long DEFAULT_WALK_CACHE_BYTES = 128L * 1024L * 1024L;
+    /** Per-scan memoized decompilations: entry cap keeps memory bounded. */
+    private static final int MAX_DECOMPILED_CACHE_ENTRIES = 256;
     /** Skill/playbook documents are contracts, not target snippets; do not cut
      * their required output schema at the source-file context limit. */
     private static final int MAX_SKILL_CHARS = 32768;
@@ -128,14 +132,26 @@ public final class PiAgentTools {
     /** Losses while opening/traversing archives must remain visible as debt. */
     private final Map<String, ArtifactCoverageDebt> artifactCoverageDebts =
             new LinkedHashMap<String, ArtifactCoverageDebt>();
+    /** Replays recorded archive walks for later grep/find calls in this scan. */
+    private final ArtifactWalkCache walkCache;
+    /** Per-scan memoized CFR decompilations keyed by virtual member path. */
+    private final Map<String, String> decompiledCache = new HashMap<String, String>();
+    /** Test-visible count of CFR invocations issued by read(). */
+    private int decompileInvocations;
     private boolean submissionNeedsContinuation;
     private boolean finalTurn;
 
     PiAgentTools(Path artifactPath, PiSkillCatalog catalog, int maxFileChars, int maxFindings) {
+        this(artifactPath, catalog, maxFileChars, maxFindings, DEFAULT_WALK_CACHE_BYTES);
+    }
+
+    PiAgentTools(Path artifactPath, PiSkillCatalog catalog, int maxFileChars, int maxFindings,
+                 long walkCacheBytes) {
         this.artifactPath = artifactPath;
         this.catalog = catalog;
         this.maxFileChars = maxFileChars;
         this.maxFindings = maxFindings;
+        this.walkCache = new ArtifactWalkCache(walkCacheBytes);
     }
 
     public static JSONArray definitions() {
@@ -147,7 +163,11 @@ public final class PiAgentTools {
                         integerProp("maxLines", "Maximum lines to return"),
                         integerProp("offset", "0-based character offset"),
                         integerProp("limit", "Maximum characters to return"))));
-        tools.add(function(GREP, "Search file contents under /target. Regex, case-insensitive.",
+        tools.add(function(GREP, "Search file contents under /target. Regex, case-insensitive. "
+                        + "Plain-text files match line by line; compiled .class members are matched "
+                        + "against their constant-pool strings and reported as :const[i]: indexes, "
+                        + "not source lines - search identifiers/literals (class names, SQL keywords, "
+                        + "URLs), not Java syntax; follow hits with read for decompiled evidence.",
                 objectProps(new String[]{"pattern"},
                         prop("pattern", "string", "Regex to search"),
                         prop("path", "string", "Optional /target subpath"),
@@ -180,6 +200,11 @@ public final class PiAgentTools {
 
     public int maxFindings() {
         return Math.max(1, maxFindings);
+    }
+
+    /** CFR invocations issued by read() in this scan (test/telemetry hook). */
+    int decompileInvocations() {
+        return decompileInvocations;
     }
 
     public List<UnifiedFinding> findings() {
@@ -348,7 +373,16 @@ public final class PiAgentTools {
             boolean classPreview = false;
             String text;
             if (classFile) {
-                text = FileUploadController.decompileClassFile(artifact.bytes, relative);
+                // The artifact is immutable per scan, so one CFR run per class
+                // serves every later paginated read of the same member.
+                text = decompiledCache.get(relative);
+                if (text == null) {
+                    decompileInvocations++;
+                    text = FileUploadController.decompileClassFile(artifact.bytes, relative);
+                    if (!artifact.truncated && decompiledCache.size() < MAX_DECOMPILED_CACHE_ENTRIES) {
+                        decompiledCache.put(relative, text);
+                    }
+                }
                 if (!StringUtils.hasText(text) || text.startsWith("// 反编译失败")
                         || text.startsWith("// 反编译成功，但没有输出结果")) {
                     text = AiMemSourceInventory.classPreview(relative, artifact.bytes);
@@ -420,14 +454,33 @@ public final class PiAgentTools {
                 @Override
                 public boolean visit(String relative, byte[] bytes) {
                     scannedPaths.add(relative);
+                    MemberKind kind = classifyMember(bytes);
+                    if (kind == MemberKind.CLASS) {
+                        // Compiled bytecode carries no source lines; match the
+                        // constant-pool strings so identifier/literal searches
+                        // stay useful, and report constant indexes instead of
+                        // fabricated line numbers.
+                        List<String> constants = walkCache.classConstants(relative, bytes);
+                        for (int i = 0; i < constants.size(); i++) {
+                            String constant = constants.get(i);
+                            if (compiled.matcher(constant).find()) {
+                                hits.add("/target/" + relative + ":const[" + i + "]:"
+                                        + clipGrepLine(constant));
+                            }
+                        }
+                        return true;
+                    }
+                    if (kind == MemberKind.BINARY) {
+                        // Binary members stay in the scanned inventory but
+                        // cannot yield text matches.
+                        return true;
+                    }
                     String text = new String(bytes, StandardCharsets.UTF_8);
                     String[] lines = text.split("\n");
                     for (int i = 0; i < lines.length; i++) {
                         if (compiled.matcher(lines[i]).find()) {
-                            String line = lines[i].length() > MAX_GREP_LINE
-                                    ? lines[i].substring(0, MAX_GREP_LINE) + "..."
-                                    : lines[i];
-                            hits.add("/target/" + relative + ":" + (i + 1) + ":" + line);
+                            hits.add("/target/" + relative + ":" + (i + 1) + ":"
+                                    + clipGrepLine(lines[i]));
                         }
                     }
                     return true;
@@ -2047,72 +2100,133 @@ public final class PiAgentTools {
     private void walkArtifact(String prefix, String glob, boolean contentRequired, FileVisitor visitor)
             throws IOException {
         String globLower = glob == null ? null : glob.toLowerCase(Locale.ROOT);
-        if (Files.isDirectory(artifactPath)) {
-            walkDir(artifactPath, artifactPath, prefix, globLower, contentRequired,
-                    visitor, new int[]{0});
-            return;
+        if (walkCache.replayable(contentRequired)) {
+            if (replayWalk(prefix, globLower, contentRequired, visitor)) {
+                return;
+            }
+            // Too many uncached members: a sequential sweep (which re-records
+            // the cache) beats resolving them one archive-open at a time.
         }
-        try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
-            java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
-            int[] visited = new int[]{0};
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                if (entry.isDirectory()) {
-                    continue;
-                }
-                String name = entry.getName().replace('\\', '/');
-                visited[0]++;
-                if (visited[0] > MAX_ARCHIVE_ENTRIES) {
-                    traversalTruncated = true;
-                    return;
-                }
-                byte[] bytes = null;
-                if (contentRequired || isArchiveName(name)) {
-                    try (InputStream in = zip.getInputStream(entry)) {
-                        LimitedBytes limited = readLimitedWithFlag(in, MAX_ARTIFACT_BYTES);
-                        bytes = limited.bytes;
-                        if (limited.truncated) {
-                            recordArtifactCoverageDebt("archive-size-" + safeDebtToken(name),
-                                    "/target/" + name,
-                                    "archive member exceeds the maximum readable size",
-                                    "split the archive or inspect it with a larger bounded reader");
-                        }
-                    } catch (IOException archiveReadError) {
-                        if (isArchiveName(name)) {
-                            recordArtifactCoverageDebt("archive-read-" + safeDebtToken(name),
-                                    "/target/" + name,
-                                    "archive member could not be read: " + archiveReadError.getMessage(),
-                                    "repair or extract this archive member before claiming complete coverage");
-                        }
+        walkCache.beginFill();
+        FileVisitor recording = new FileVisitor() {
+            @Override
+            public boolean visit(String relative, byte[] bytes) throws IOException {
+                walkCache.record(relative, bytes, contentRequired);
+                return visitor.visit(relative, bytes);
+            }
+        };
+        try {
+            if (Files.isDirectory(artifactPath)) {
+                walkDir(artifactPath, artifactPath, prefix, globLower, contentRequired,
+                        recording, new int[]{0});
+                return;
+            }
+            try (ZipFile zip = new ZipFile(artifactPath.toFile())) {
+                java.util.Enumeration<? extends ZipEntry> entries = zip.entries();
+                int[] visited = new int[]{0};
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (entry.isDirectory()) {
                         continue;
                     }
-                    if (entry.getSize() >= 0 && entry.getSize() > MAX_ARTIFACT_BYTES) {
-                        coverageTruncated = true;
-                        if (isArchiveName(name)) {
-                            recordArtifactCoverageDebt("archive-size-" + safeDebtToken(name),
-                                    "/target/" + name,
-                                    "archive member exceeds the maximum readable size",
-                                    "split the archive or inspect it with a larger bounded reader");
+                    String name = entry.getName().replace('\\', '/');
+                    visited[0]++;
+                    if (visited[0] > MAX_ARCHIVE_ENTRIES) {
+                        traversalTruncated = true;
+                        return;
+                    }
+                    byte[] bytes = null;
+                    if (contentRequired || isArchiveName(name)) {
+                        try (InputStream in = zip.getInputStream(entry)) {
+                            LimitedBytes limited = readLimitedWithFlag(in, MAX_ARTIFACT_BYTES);
+                            bytes = limited.bytes;
+                            if (limited.truncated) {
+                                recordArtifactCoverageDebt("archive-size-" + safeDebtToken(name),
+                                        "/target/" + name,
+                                        "archive member exceeds the maximum readable size",
+                                        "split the archive or inspect it with a larger bounded reader");
+                            }
+                        } catch (IOException archiveReadError) {
+                            if (isArchiveName(name)) {
+                                recordArtifactCoverageDebt("archive-read-" + safeDebtToken(name),
+                                        "/target/" + name,
+                                        "archive member could not be read: " + archiveReadError.getMessage(),
+                                        "repair or extract this archive member before claiming complete coverage");
+                            }
+                            continue;
+                        }
+                        if (entry.getSize() >= 0 && entry.getSize() > MAX_ARTIFACT_BYTES) {
+                            coverageTruncated = true;
+                            if (isArchiveName(name)) {
+                                recordArtifactCoverageDebt("archive-size-" + safeDebtToken(name),
+                                        "/target/" + name,
+                                        "archive member exceeds the maximum readable size",
+                                        "split the archive or inspect it with a larger bounded reader");
+                            }
                         }
                     }
-                }
-                if (matchPrefixGlob(name, prefix, globLower)
-                        && !visitor.visit(name, contentRequired ? (bytes == null ? new byte[0] : bytes) : new byte[0])) {
-                    return;
-                }
-                if (isArchiveName(name) && bytes != null) {
-                    try {
-                        walkNestedArchive(bytes, name, prefix, globLower, contentRequired, visitor,
-                                1, visited);
-                    } catch (IOException nestedError) {
-                        recordArtifactCoverageDebt("archive-corrupt-" + safeDebtToken(name),
-                                "/target/" + name,
-                                "nested archive could not be enumerated: " + nestedError.getMessage(),
-                                "repair or extract this archive member and rerun the audit");
+                    if (matchPrefixGlob(name, prefix, globLower)
+                            && !recording.visit(name, contentRequired ? (bytes == null ? new byte[0] : bytes) : new byte[0])) {
+                        return;
+                    }
+                    if (isArchiveName(name) && bytes != null) {
+                        try {
+                            walkNestedArchive(bytes, name, prefix, globLower, contentRequired, recording,
+                                    1, visited);
+                        } catch (IOException nestedError) {
+                            recordArtifactCoverageDebt("archive-corrupt-" + safeDebtToken(name),
+                                    "/target/" + name,
+                                    "nested archive could not be enumerated: " + nestedError.getMessage(),
+                                    "repair or extract this archive member and rerun the audit");
+                        }
                     }
                 }
             }
+        } finally {
+            walkCache.endFill(contentRequired, !traversalTruncated);
         }
+    }
+
+    /**
+     * Serve a walk from the recorded inventory.  Returns false when too many
+     * members need an individual re-read, asking the caller for a full walk.
+     */
+    private boolean replayWalk(String prefix, String globLower, boolean contentRequired,
+                               FileVisitor visitor) throws IOException {
+        int misses = 0;
+        for (String relative : walkCache.paths()) {
+            if (!matchPrefixGlob(relative, prefix, globLower)) {
+                continue;
+            }
+            byte[] bytes = new byte[0];
+            if (contentRequired) {
+                bytes = walkCache.cachedBytes(relative);
+                if (bytes == null) {
+                    misses++;
+                    if (walkCache.missBudgetExceeded(misses)) {
+                        return false;
+                    }
+                    try {
+                        ArtifactBytes resolved = readArtifactBytes(relative);
+                        if (resolved == null) {
+                            // The member was visited at fill time with empty
+                            // bytes (empty file) or skipped; mirror the fill.
+                            bytes = new byte[0];
+                        } else {
+                            bytes = resolved.bytes;
+                        }
+                    } catch (IOException unresolved) {
+                        // Fill-time debt for unreadable members still gates
+                        // coverage; replay just mirrors the skipped visit.
+                        continue;
+                    }
+                }
+            }
+            if (!visitor.visit(relative, bytes)) {
+                return true;
+            }
+        }
+        return true;
     }
 
     private void walkNestedArchive(byte[] archive, String archivePath, String prefix, String glob,
@@ -2278,6 +2392,39 @@ public final class PiAgentTools {
         String lower = path == null ? "" : path.toLowerCase(Locale.ROOT);
         return lower.endsWith(".jar") || lower.endsWith(".war") || lower.endsWith(".ear")
                 || lower.endsWith(".zip");
+    }
+
+    /** Content classes grep distinguishes when matching archive members. */
+    private enum MemberKind {
+        CLASS, TEXT, BINARY
+    }
+
+    /**
+     * The class magic wins over the NUL heuristic (bytecode is full of NULs);
+     * the NUL heuristic mirrors GNU grep so binary assets never produce
+     * mojibake "hits" under a forced UTF-8 decode.
+     */
+    private static MemberKind classifyMember(byte[] bytes) {
+        if (bytes == null || bytes.length < 4) {
+            return MemberKind.TEXT;
+        }
+        if ((bytes[0] & 0xFF) == 0xCA && (bytes[1] & 0xFF) == 0xFE
+                && (bytes[2] & 0xFF) == 0xBA && (bytes[3] & 0xFF) == 0xBE) {
+            return MemberKind.CLASS;
+        }
+        int sniff = Math.min(bytes.length, 8192);
+        for (int i = 0; i < sniff; i++) {
+            if (bytes[i] == 0) {
+                return MemberKind.BINARY;
+            }
+        }
+        return MemberKind.TEXT;
+    }
+
+    private static String clipGrepLine(String line) {
+        return line.length() > MAX_GREP_LINE
+                ? line.substring(0, MAX_GREP_LINE) + "..."
+                : line;
     }
 
     private static boolean matchPrefixGlob(String relative, String prefix, String glob) {

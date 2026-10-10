@@ -57,6 +57,7 @@ public class FindingEvidencePersistenceService {
         FindingVerdict verdict = finding.getProofStatus();
         String fingerprint = StringUtils.hasText(finding.getFindingKey())
                 ? finding.getFindingKey() : UnifiedFindingFingerprint.compute(finding);
+        fingerprint = UnifiedFindingFingerprint.foldToStorageLimit(fingerprint);
         Long vulnerabilityId = finding.getVulnerabilityId();
         if (persistVulnerability) {
             VulnerabilityDTO dto = toVulnerabilityDto(finding, verdict, callGraphJson);
