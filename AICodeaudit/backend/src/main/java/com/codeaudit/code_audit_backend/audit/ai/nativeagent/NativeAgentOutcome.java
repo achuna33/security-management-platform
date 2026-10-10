@@ -23,6 +23,13 @@ public final class NativeAgentOutcome {
      * 仅供 review_reason 细分与观测，不影响结论解析。
      */
     private String supplementOutcome;
+    /**
+     * chat Agent 工具循环（chat-agent-loop）：中间轮 assistant 正文（除最终答案外），
+     * 供落库 thinking 拼接——历史回放时中间轮文本以思考态呈现。null=非循环路径。
+     */
+    private java.util.List<String> intermediateTexts;
+    /** chat Agent 循环实际执行轮次（含收束轮；0=非循环路径）。 */
+    private int agentTurns;
 
     /** 模型点名方法但链路未取到码（补码链路失败信号）。 */
     public static final String SUPPLEMENT_OUTCOME_UNRESOLVED = "UNRESOLVED";
@@ -133,5 +140,21 @@ public final class NativeAgentOutcome {
 
     public void setSupplementOutcome(String supplementOutcome) {
         this.supplementOutcome = supplementOutcome;
+    }
+
+    public java.util.List<String> getIntermediateTexts() {
+        return intermediateTexts;
+    }
+
+    public void setIntermediateTexts(java.util.List<String> intermediateTexts) {
+        this.intermediateTexts = intermediateTexts;
+    }
+
+    public int getAgentTurns() {
+        return agentTurns;
+    }
+
+    public void setAgentTurns(int agentTurns) {
+        this.agentTurns = agentTurns;
     }
 }

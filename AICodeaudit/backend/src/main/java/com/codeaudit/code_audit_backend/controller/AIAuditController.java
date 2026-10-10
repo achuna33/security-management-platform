@@ -86,6 +86,8 @@ public class AIAuditController {
     private final com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher chatSkillEnricher;
     /** 对话技能扫描快照落库（data.ingest → 组件风险；失败开放）。 */
     private final com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillScanIngestService chatSkillScanIngestService;
+    /** chat Agent 工具循环取消注册表（「停止」按钮 → 轮次边界中断）。 */
+    private final com.codeaudit.code_audit_backend.audit.ai.ChatAgentCancelRegistry chatAgentCancelRegistry;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
     private final VulnerabilityService vulnerabilityService;
     private final ObjectMapper objectMapper;
@@ -989,26 +991,105 @@ public class AIAuditController {
             emitter.send(SseEmitter.event().name("message").data(waitingData));
 
             final StringBuilder fullAnswerBuilder = new StringBuilder();
+            final StringBuilder fullThinkingBuilder = new StringBuilder();
             Map<String, Object> inputs = buildChatInputs(AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT);
             logAgentInputMeta("chat", inputs);
 
             defectAuditExecutor.execute(() -> {
+                // chat Agent 工具循环轨迹（开关关闭时恒空）：SSE tool 事件写入 → 落库 toolTrace
+                List<Map<String, Object>> toolTrace =
+                        java.util.Collections.synchronizedList(new ArrayList<Map<String, Object>>());
                 try {
                     // 对话技能命中：先解析（含 chat 钩子脚本）并推 SSE 命中事件，注入段随请求进 runtime
                     com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.ChatSkillHit skillHit =
                             chatSkillEnricher.resolve(chatSession.getProjectId(), chatSession.getId(), message);
                     sendSkillHitEvent(emitter, skillHit, finalConversationId, chatSession.getId());
                     final String skillHitJson = serializeSkillHit(skillHit, true);
+                    // chat Agent 工具循环事件监听：工具起止 → SSE tool 事件 + 轨迹采集；轮次边界 → 取消检查
+                    final String cancelRequestId = requestId;
+                    final String cancelSessionKey = chatSession.getId() != null
+                            ? String.valueOf(chatSession.getId()) : null;
+                    com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventListener chatAgentListener =
+                            new com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventListener() {
+                                @Override
+                                public void onTurnStarted(int turn) {
+                                    // 取消检查：异常向上传播中断循环（ChatAgentEventBridge 语义）
+                                    if (chatAgentCancelRegistry.isCancelled(cancelRequestId, cancelSessionKey)) {
+                                        throw new com.codeaudit.code_audit_backend.audit.ai.ChatAgentCancelledException(
+                                                "用户已停止本轮对话");
+                                    }
+                                }
+
+                                @Override
+                                public void onToolStarted(int seq, int turn, String toolName, Map<String, Object> args) {
+                                    Map<String, Object> frame = new LinkedHashMap<>();
+                                    frame.put("event", "tool");
+                                    frame.put("seq", seq);
+                                    frame.put("turn", turn);
+                                    frame.put("tool", toolName);
+                                    frame.put("args", sanitizeToolArgs(args));
+                                    frame.put("status", "running");
+                                    frame.put("conversation_id", finalConversationId);
+                                    frame.put("session_id", chatSession.getId());
+                                    sendToolFrame(emitter, frame);
+                                    Map<String, Object> traceEntry = new LinkedHashMap<>();
+                                    traceEntry.put("seq", seq);
+                                    traceEntry.put("turn", turn);
+                                    traceEntry.put("tool", toolName);
+                                    traceEntry.put("args", frame.get("args"));
+                                    traceEntry.put("status", "running");
+                                    toolTrace.add(traceEntry);
+                                }
+
+                                @Override
+                                public void onToolCompleted(int seq, int turn, String toolName,
+                                                            long durationMs, boolean success, String error) {
+                                    Map<String, Object> frame = new LinkedHashMap<>();
+                                    frame.put("event", "tool");
+                                    frame.put("seq", seq);
+                                    frame.put("turn", turn);
+                                    frame.put("tool", toolName);
+                                    frame.put("status", success ? "done" : "error");
+                                    frame.put("durationMs", durationMs);
+                                    if (!success && error != null) {
+                                        frame.put("error", abbreviate(error, 200));
+                                    }
+                                    frame.put("conversation_id", finalConversationId);
+                                    frame.put("session_id", chatSession.getId());
+                                    sendToolFrame(emitter, frame);
+                                    for (Map<String, Object> entry : toolTrace) {
+                                        if (entry.get("seq") instanceof Number
+                                                && seq == ((Number) entry.get("seq")).intValue()) {
+                                            entry.put("status", success ? "done" : "error");
+                                            entry.put("durationMs", durationMs);
+                                            if (!success && error != null) {
+                                                entry.put("error", abbreviate(error, 200));
+                                            }
+                                        }
+                                    }
+                                }
+                            };
                     NativeAgentOutcome outcome = nativeAgentRuntime.run(
                             NativeAgentRequest.chat(chatSession.getId(), message, chatSession.getProjectId(),
                                     resolveChatModelOverride(chatSession.getProjectId()),
                                     skillHit != null ? skillHit.getSection() : null),
                             new SkillEngineInvoker.StreamDeltaListener() {
+                                private void checkCancelled() {
+                                    // 即点即停：流式 delta 期间检出取消（轮次边界检查之外的长流式调用兜底），
+                                    // 异常沿 client→invoker→runner 向上传播，由 controller 取消收口分支处理
+                                    if (chatAgentCancelRegistry.isCancelled(cancelRequestId, cancelSessionKey)) {
+                                        throw new com.codeaudit.code_audit_backend.audit.ai.ChatAgentCancelledException(
+                                                "用户已停止本轮对话");
+                                    }
+                                }
+
                                 @Override
                                 public void onThinkingDelta(String delta) {
+                                    checkCancelled();
                                     if (delta == null || delta.isEmpty()) {
                                         return;
                                     }
+                                    fullThinkingBuilder.append(delta);
                                     try {
                                         Map<String, Object> eventData = new HashMap<>();
                                         eventData.put("event", "message");
@@ -1024,6 +1105,7 @@ public class AIAuditController {
 
                                 @Override
                                 public void onAnswerDelta(String delta) {
+                                    checkCancelled();
                                     if (delta == null || delta.isEmpty()) {
                                         return;
                                     }
@@ -1041,14 +1123,36 @@ public class AIAuditController {
                                         logger.error("SSE 推送事件失败: {}", e.getMessage());
                                     }
                                 }
-                            });
+                            },
+                            chatAgentListener);
                     Long assistantMessageId = null;
-                    if (outcome.getError() != null && !outcome.hasAnswer()) {
+                    // 循环路径：最终答案以 outcome 为准（fullAnswerBuilder 含中间轮文本）；
+                    // thinking 落库 = 流式 thinking + 中间轮正文（历史回放以思考态呈现）
+                    String finalAnswer = outcome.hasAnswer() ? outcome.getFullAnswer()
+                            : fullAnswerBuilder.toString().trim();
+                    String persistedThinking = buildPersistedThinking(
+                            fullThinkingBuilder.toString(), outcome.getIntermediateTexts());
+                    String metadataJson = mergeToolTraceIntoMetadata(skillHitJson, toolTrace,
+                            outcome.getAgentTurns(), outcome.getLlmCalls());
+                    // 注意：循环中途出错时 outcome 可能带"中间轮文本兜底答案"（OutcomeAdapter 回看
+                    // 最后一条非空 assistant），错误必须显式暴露——不能因 hasAnswer 吞掉。
+                    // 已流出的部分内容随错误消息一并落库（toolTrace 保留在元数据里）。
+                    if (outcome.getError() != null && !outcome.hasAnswer() && finalAnswer.isEmpty()) {
                         String readable = LlmErrorClassifier.humanize(outcome.getError());
                         persistChatMessage(chatSession, "assistant", "error", readable, null);
                         sendModelErrorAsMessage(emitter, readable);
+                    } else if (outcome.getError() != null) {
+                        String readable = LlmErrorClassifier.humanize(outcome.getError());
+                        // 中途失败：落库已有部分内容 + 追加失败说明，SSE 推 error 帧让前端重试入口可用
+                        if (!finalAnswer.isEmpty()) {
+                            assistantMessageId = persistAssistantOutcome(chatSession, finalAnswer,
+                                    persistedThinking, null, metadataJson);
+                        }
+                        persistChatMessage(chatSession, "assistant", "error", readable, null);
+                        sendModelErrorAsMessage(emitter, readable);
                     } else {
-                        assistantMessageId = persistAssistantOutcome(chatSession, fullAnswerBuilder.toString(), null, skillHitJson);
+                        assistantMessageId = persistAssistantOutcome(chatSession, finalAnswer,
+                                persistedThinking, null, metadataJson);
                     }
                     // 对话技能扫描快照落库（组件清单+漏洞 → 组件风险；快照任务替换语义），失败开放不影响对话
                     Map<String, Object> ingestSummary = null;
@@ -1091,8 +1195,38 @@ public class AIAuditController {
                     if (assistantMessageId != null) {
                         completeData.put("message_id", assistantMessageId);
                     }
+                    // Agent 循环元信息（开关关闭时 turns=0，前端不展示工具轨迹态）
+                    if (!toolTrace.isEmpty()) {
+                        completeData.put("agent_loop", true);
+                        completeData.put("tool_calls", toolTrace.size());
+                    }
                     emitter.send(SseEmitter.event().name("complete").data(completeData));
                     emitter.complete();
+                } catch (com.codeaudit.code_audit_backend.audit.ai.ChatAgentCancelledException cancel) {
+                    logger.info("chat Agent 循环被用户取消 session={}: {}", chatSession.getId(), cancel.getMessage());
+                    try {
+                        // 取消收口：落库已有部分内容（无则跳过），complete 携带 cancelled=true
+                        String partial = fullAnswerBuilder.toString().trim();
+                        if (!partial.isEmpty()) {
+                            persistAssistantOutcome(chatSession, partial,
+                                    buildPersistedThinking(fullThinkingBuilder.toString(), null),
+                                    null, mergeToolTraceIntoMetadata(null, toolTrace, 0, 0));
+                        }
+                        chatSession.setLastMessageAt(new Date());
+                        aiChatSessionRepository.save(chatSession);
+                        Map<String, Object> completeData = new HashMap<>();
+                        completeData.put("status", "complete");
+                        completeData.put("cancelled", true);
+                        completeData.put("session_id", chatSession.getId());
+                        if (!toolTrace.isEmpty()) {
+                            completeData.put("agent_loop", true);
+                            completeData.put("tool_calls", toolTrace.size());
+                        }
+                        emitter.send(SseEmitter.event().name("complete").data(completeData));
+                        emitter.complete();
+                    } catch (Exception ex) {
+                        emitter.completeWithError(cancel);
+                    }
                 } catch (Exception e) {
                     logger.error("自建 Agent 对话失败: {}", e.getMessage());
                     try {
@@ -1106,6 +1240,8 @@ public class AIAuditController {
                         emitter.completeWithError(e);
                     }
                 } finally {
+                    chatAgentCancelRegistry.finish(requestId, chatSession.getId() != null
+                            ? String.valueOf(chatSession.getId()) : null);
                     stopHeartbeat(heartbeatTask);
                     markChatRequestFinished(chatRequestKey);
                 }
@@ -1134,6 +1270,96 @@ public class AIAuditController {
         }
 
         return emitter;
+    }
+
+    /** 停止 chat Agent 工具循环（前端「停止」按钮）：置位后循环在下一轮次边界中断。 */
+    @PostMapping("/chat/cancel")
+    public ResponseEntity<Map<String, Object>> cancelChat(@RequestParam(required = false) String requestId,
+                                                          @RequestParam(required = false) Long sessionId) {
+        chatAgentCancelRegistry.cancel(requestId, sessionId != null ? String.valueOf(sessionId) : null);
+        Map<String, Object> body = new HashMap<>();
+        body.put("cancelled", true);
+        return ResponseEntity.ok(body);
+    }
+
+    /** SSE tool 事件帧发送（失败开放，不影响循环）。 */
+    private void sendToolFrame(SseEmitter emitter, Map<String, Object> frame) {
+        try {
+            emitter.send(SseEmitter.event().name("tool").data(frame));
+        } catch (Exception e) {
+            logger.debug("tool SSE 帧推送失败: {}", e.getMessage());
+        }
+    }
+
+    /** 工具参数脱敏预览：剔除服务端注入键（projectId），截断到 300 字符。 */
+    private String sanitizeToolArgs(Map<String, Object> args) {
+        if (args == null || args.isEmpty()) {
+            return "{}";
+        }
+        try {
+            Map<String, Object> view = new LinkedHashMap<>(args);
+            view.remove("projectId");
+            view.remove("context");
+            view.remove("parsed");
+            String json = objectMapper.writeValueAsString(view);
+            return json.length() > 300 ? json.substring(0, 300) + "…" : json;
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private static String abbreviate(String text, int max) {
+        if (text == null || text.length() <= max) {
+            return text;
+        }
+        return text.substring(0, max) + "…";
+    }
+
+    /** 落库 thinking = 流式 thinking + Agent 循环中间轮正文（分隔拼接；均空返回 null）。 */
+    private String buildPersistedThinking(String streamedThinking, List<String> intermediateTexts) {
+        StringBuilder sb = new StringBuilder();
+        if (streamedThinking != null && !streamedThinking.trim().isEmpty()) {
+            sb.append(streamedThinking.trim());
+        }
+        if (intermediateTexts != null) {
+            for (String text : intermediateTexts) {
+                if (text == null || text.trim().isEmpty()) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append("\n\n");
+                }
+                sb.append(text.trim());
+            }
+        }
+        return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    /**
+     * contextMetadataJson 合成：skillHit 字段（顶层，向后兼容）+ toolTrace/agentTurns/llmCalls。
+     * skillHitJson 为空时仅写循环元数据；序列化失败退回原 skillHitJson（失败开放）。
+     */
+    private String mergeToolTraceIntoMetadata(String skillHitJson, List<Map<String, Object>> toolTrace,
+                                              int agentTurns, int llmCalls) {
+        if ((toolTrace == null || toolTrace.isEmpty()) && (skillHitJson == null || skillHitJson.trim().isEmpty())) {
+            return skillHitJson;
+        }
+        try {
+            Map<String, Object> merged = new LinkedHashMap<>();
+            if (skillHitJson != null && !skillHitJson.trim().isEmpty()) {
+                merged.putAll(objectMapper.readValue(skillHitJson,
+                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
+            }
+            if (toolTrace != null && !toolTrace.isEmpty()) {
+                merged.put("toolTrace", toolTrace);
+                merged.put("agentTurns", agentTurns);
+                merged.put("llmCalls", llmCalls);
+            }
+            return objectMapper.writeValueAsString(merged);
+        } catch (Exception e) {
+            logger.warn("toolTrace 元数据合成失败（退回 skillHit 元数据）: {}", e.getMessage());
+            return skillHitJson;
+        }
     }
 
     private ScheduledFuture<?> startHeartbeat(SseEmitter emitter, String scope) {
@@ -1283,7 +1509,13 @@ public class AIAuditController {
             if (skillHit != null) {
                 // exportData 全量仅落库供下载端点回读，历史列表不下发（防 payload 膨胀）
                 skillHit.remove("exportData");
+                skillHit.remove("toolTrace");
                 row.put("skillHit", skillHit);
+            }
+            // chat Agent 循环工具轨迹（无循环/旧消息为 null，前端按无轨迹渲染）
+            List<Map<String, Object>> toolTrace = readToolTraceMetadata(record.getContextMetadataJson());
+            if (toolTrace != null) {
+                row.put("toolTrace", toolTrace);
             }
             messages.add(row);
         }
@@ -1662,6 +1894,12 @@ public class AIAuditController {
     /** skillHitJson：对话技能命中元数据（含结构化脚本结果 + exportData 全量），随 assistant 消息落 contextMetadataJson 供历史回放渲染与产物下载。
      * 返回落库消息 id（SSE complete 事件 message_id 用）；未落库（错误兜底分支）返回 null。 */
     private Long persistAssistantOutcome(AiChatSession session, String answer, String error, String skillHitJson) {
+        return persistAssistantOutcome(session, answer, null, error, skillHitJson);
+    }
+
+    /** chat Agent 循环版：thinking 落库（流式 thinking + 中间轮正文），metadataJson 含 toolTrace。 */
+    private Long persistAssistantOutcome(AiChatSession session, String answer, String thinking,
+                                         String error, String metadataJson) {
         if (error != null && !error.trim().isEmpty()) {
             persistChatMessage(session, "assistant", "error",
                     LlmErrorClassifier.humanize(error.trim()), null);
@@ -1672,7 +1910,8 @@ public class AIAuditController {
                         LlmErrorClassifier.humanize(answer.trim()), null);
                 return null;
             } else {
-                AiChatMessage saved = persistChatMessage(session, "assistant", "response", answer.trim(), null, skillHitJson);
+                AiChatMessage saved = persistChatMessage(session, "assistant", "response", answer.trim(),
+                        thinking != null && !thinking.trim().isEmpty() ? thinking.trim() : null, metadataJson);
                 return saved != null ? saved.getId() : null;
             }
         } else {
@@ -1873,6 +2112,31 @@ public class AIAuditController {
             Map<String, Object> parsed = objectMapper.readValue(raw,
                     new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
             return parsed.containsKey("skillIds") ? parsed : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** chat 消息的 Agent 循环工具轨迹（contextMetadataJson.toolTrace）；无/非法返回 null。 */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> readToolTraceMetadata(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            Object trace = parsed.get("toolTrace");
+            if (trace instanceof List && !((List<?>) trace).isEmpty()) {
+                List<Map<String, Object>> out = new ArrayList<>();
+                for (Object item : (List<?>) trace) {
+                    if (item instanceof Map) {
+                        out.add((Map<String, Object>) item);
+                    }
+                }
+                return out;
+            }
+            return null;
         } catch (Exception e) {
             return null;
         }

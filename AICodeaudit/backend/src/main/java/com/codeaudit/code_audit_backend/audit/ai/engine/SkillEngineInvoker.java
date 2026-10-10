@@ -243,9 +243,22 @@ public class SkillEngineInvoker {
      */
     public AuditLlmResult completeTurn(List<AuditLlmMessage> messages, JSONArray tools,
                                        StreamDeltaListener listener) {
+        return completeTurn(messages, tools, listener, false, null, null, null);
+    }
+
+    /**
+     * Pi Agent 一轮（模型域偏好版）：chat Agent 循环用 chatModelScope=true 走
+     * {@code resolveForChat}（RAG_LLM 绑定，端点+密钥+模型整体切换，支持跨 Provider），
+     * 并接受审计页快照三元组覆盖；audit 路径沿用 AUDIT_LLM 共享解析（行为不变）。
+     */
+    public AuditLlmResult completeTurn(List<AuditLlmMessage> messages, JSONArray tools,
+                                       StreamDeltaListener listener, boolean chatModelScope,
+                                       String snapshotModel, String snapshotProvider, String snapshotBinding) {
         SkillEngineConfig config = configService.get();
         SharedModelConfig resolved = modelConfigResolver != null
-                ? modelConfigResolver.resolve(null, null, null)
+                ? (chatModelScope
+                        ? modelConfigResolver.resolveForChat(snapshotModel, snapshotProvider, snapshotBinding)
+                        : modelConfigResolver.resolve(snapshotModel, snapshotProvider, snapshotBinding))
                 : legacyDedicatedResolve(config);
         AuditLlmResult failed = new AuditLlmResult();
         if (!resolved.isOk()) {

@@ -51,7 +51,8 @@ public class ChatContextAggregator {
         private final Map<String, Object> contextData = new LinkedHashMap<>();
         private final List<Map<String, Object>> pieceViews = new ArrayList<>();
 
-        ChatContextBundle(String markdown) {
+        /** public 供 chat Agent 工具（get_project_context）与测试构造。 */
+        public ChatContextBundle(String markdown) {
             this.markdown = markdown;
         }
 

@@ -203,6 +203,8 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .skippedCount(result.getSkippedCount())
                 .failedCount(result.getFailedCount())
                 .chainNodesProcessed(result.getChainNodesProcessed())
+                .reauditRounds(result.getReauditRounds())
+                .rateLimitRecovered(result.getRateLimitRecovered())
                 .status(result.getStatus())
                 .build());
         return slimJson.length() <= SUMMARY_SAFE_LIMIT

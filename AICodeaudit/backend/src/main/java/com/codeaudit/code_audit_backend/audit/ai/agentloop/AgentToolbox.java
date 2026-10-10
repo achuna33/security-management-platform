@@ -59,14 +59,36 @@ public class AgentToolbox {
         return this;
     }
 
+    /**
+     * 每次运行的作用域视图：共享同一份工具注册（工具实现无状态），监听器独立。
+     * 共享 Spring Bean 工具箱上直接 addListener 会跨会话串扰——chat 循环每轮
+     * 经此视图挂自己的 SSE 观测桥，运行结束视图即弃。
+     */
+    public AgentToolbox scopedView(ToolListener perRunListener) {
+        AgentToolbox view = new AgentToolbox();
+        view.tools.putAll(this.tools);
+        if (perRunListener != null) {
+            view.listeners.add(perRunListener);
+        }
+        return view;
+    }
+
     public boolean has(String name) {
         return tools.containsKey(name);
     }
 
     /** 模型侧工具声明（function 定义数组）。 */
     public JSONArray definitions() {
+        return definitions(null);
+    }
+
+    /** 白名单过滤版：allowedTools 为 null 时全量（场景策略 PiScenePolicy.allowedTools）。 */
+    public JSONArray definitions(java.util.Set<String> allowedTools) {
         JSONArray definitions = new JSONArray();
         for (Tool tool : tools.values()) {
+            if (allowedTools != null && !allowedTools.contains(tool.name())) {
+                continue;
+            }
             JSONObject function = new JSONObject();
             function.put("name", tool.name());
             function.put("description", tool.description());

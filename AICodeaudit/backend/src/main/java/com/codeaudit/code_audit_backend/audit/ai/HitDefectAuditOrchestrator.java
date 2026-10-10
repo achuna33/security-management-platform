@@ -157,6 +157,18 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.rate-limit-retry-base-delay-seconds:20}")
     private int rateLimitRetryBaseDelaySeconds;
 
+    /** TODO-116：批末 429 限流补审轮开关——调用级重试耗尽后冷却重派仍限流失败的路径。 */
+    @Value("${ai.audit.rate-limit-reaudit-enabled:true}")
+    private boolean rateLimitReauditEnabled;
+
+    /** TODO-116：批末补审最大轮数（0 等价关闭）。 */
+    @Value("${ai.audit.rate-limit-reaudit-max-rounds:2}")
+    private int rateLimitReauditMaxRounds;
+
+    /** TODO-116：每轮补审前冷却秒数（等待供应商限流窗口过去）。 */
+    @Value("${ai.audit.rate-limit-reaudit-cooldown-seconds:60}")
+    private int rateLimitReauditCooldownSeconds;
+
     @Value("${ai.audit.evidence-guard-enabled:false}")
     private boolean evidenceGuardEnabled;
 
@@ -416,160 +428,21 @@ public class HitDefectAuditOrchestrator {
             difySemaphore = new Semaphore(Math.max(1, concurrency));
         }
 
-        AtomicInteger completed = new AtomicInteger(0);
-        AtomicInteger processed = new AtomicInteger(0);
-        AtomicInteger skipped = new AtomicInteger(0);
-        AtomicInteger failed = new AtomicInteger(0);
-        AtomicInteger chainNodes = new AtomicInteger(0);
-        int total = auditTargets.size();
+        BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, difySemaphore,
+                operator, projectId, batchSystemId, sessionId, scene, difyUserId,
+                modelSnapshot, planCoordinator, auditTargets.size());
 
         try (ProjectArchiveSession archiveSession = callChainCodeExtractor.openArchiveSession(fileUuid)) {
             if (archiveSession.isZipReady()) {
                 log.info("批量审计复用 ZIP 会话 projectId={} fileUuid={}", projectId, fileUuid);
             }
+            ctx.archiveSession = archiveSession;
             AtomicInteger orderCounter = new AtomicInteger(0);
             List<CompletableFuture<Void>> futures = new ArrayList<>();
             for (AuditTarget target : auditTargets) {
-                final VulnerabilityDTO vuln = target.getVulnerability();
-                final VulnerabilityAuditPath path = target.getPath();
                 final int defectIndex = orderCounter.incrementAndGet();
-                futures.add(CompletableFuture.runAsync(() -> {
-                    if (reporter.isCancelled() || options.isCancelled()) {
-                        return;
-                    }
-                    try {
-                        difySemaphore.acquire();
-                        try {
-                            if (reporter.isCancelled() || options.isCancelled()) {
-                                return;
-                            }
-                            long oneStartedAt = System.currentTimeMillis();
-                            aiAuditLogService.record(AiAuditLogRecord.of(
-                                            AiAuditLogEventType.DEFECT_AUDIT_START, AiAuditLogEventType.STATUS_RUNNING)
-                                    .operator(operator)
-                                    .projectId(projectId)
-                                    .systemId(batchSystemId)
-                                    .defectId(vuln.getId())
-                                    .sessionId(sessionId)
-                                    .scene(scene)
-                                    .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
-                                    .detail("defectIndex", defectIndex)
-                                    .detail("defectTotal", total)
-                                    .detail("pathId", path != null ? path.getId() : null)
-                                    .detail("pathIndex", path != null ? path.getPathIndex() : null)
-                                    .detail("pathCount", target.getPathCount())
-                                    .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
-                            // S7：派发时点记账
-                            planCoordinator.onDefectDispatch(vuln.getId());
-                            AuditOneResult one = auditOne(vuln, path, archiveSession, projectId, scene,
-                                    difyUserId, batchSystemId, options.isForce(), modelSnapshot,
-                                    reporter, defectIndex, total);
-                            long oneDuration = System.currentTimeMillis() - oneStartedAt;
-                            // S6+S7：计划单元状态推进 + 终态记账（skipped 处置留痕；failed 交守门）
-                            planCoordinator.onDefectDone(vuln.getId(), one.skipped, one.failed,
-                                    one.llmCalls, oneDuration, one.tokensIn, one.tokensOut);
-                            if (one.skipped) {
-                                skipped.incrementAndGet();
-                                savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
-                                        modelSnapshot, one.llmCalls, reporter);
-                                aiAuditLogService.record(AiAuditLogRecord.of(
-                                                AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
-                                        .operator(operator)
-                                        .projectId(projectId)
-                                        .systemId(batchSystemId)
-                                        .defectId(vuln.getId())
-                                        .sessionId(sessionId)
-                                        .scene(scene)
-                                        .durationMs(oneDuration)
-                                        .error(one.skipCode, one.skipMessage)
-                                        .detail("sendMode", one.sendMode)
-                                        .detail("sendReason", one.sendReason)
-                                        .detail("pathId", path != null ? path.getId() : null)
-                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
-                                        .detail("pathCount", target.getPathCount())
-                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
-                                reporter.onSkipped(HitDefectAuditIssuePayload.builder()
-                                        .defectId(vuln.getId())
-                                        .pathId(path != null ? path.getId() : null)
-                                        .pathIndex(path != null ? path.getPathIndex() : null)
-                                        .pathCount(target.getPathCount())
-                                        .pathKeyHash(path != null ? path.getPathKeyHash() : null)
-                                        .status("skipped")
-                                        .code(one.skipCode)
-                                        .message(one.skipMessage)
-                                        .modelSnapshot(modelSnapshot)
-                                        .build());
-                            } else if (one.failed) {
-                                failed.incrementAndGet();
-                                savePathIssueAndAggregate(path, "failed", one.errorCode, one.errorMessage,
-                                        modelSnapshot, one.llmCalls, reporter);
-                                aiAuditLogService.record(AiAuditLogRecord.of(
-                                                AiAuditLogEventType.DEFECT_AUDIT_FAILED, AiAuditLogEventType.STATUS_FAILED)
-                                        .operator(operator)
-                                        .projectId(projectId)
-                                        .systemId(batchSystemId)
-                                        .defectId(vuln.getId())
-                                        .sessionId(sessionId)
-                                        .scene(scene)
-                                        .durationMs(oneDuration)
-                                        .llmCalls(one.llmCalls)
-                                        .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
-                                        .error(one.errorCode, one.errorMessage)
-                                        .detail("sendMode", one.sendMode)
-                                        .detail("sendReason", one.sendReason)
-                                        .detail("segmentBatches", one.segmentBatches)
-                                        .detail("pathId", path != null ? path.getId() : null)
-                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
-                                        .detail("pathCount", target.getPathCount())
-                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
-                                reporter.onFailed(HitDefectAuditIssuePayload.builder()
-                                        .defectId(vuln.getId())
-                                        .pathId(path != null ? path.getId() : null)
-                                        .pathIndex(path != null ? path.getPathIndex() : null)
-                                        .pathCount(target.getPathCount())
-                                        .pathKeyHash(path != null ? path.getPathKeyHash() : null)
-                                        .status("failed")
-                                        .code(one.errorCode)
-                                        .message(one.errorMessage)
-                                        .modelSnapshot(modelSnapshot)
-                                        .build());
-                            } else {
-                                processed.incrementAndGet();
-                                chainNodes.addAndGet(one.llmCalls);
-                                // 延迟感知探测样本：仅成功口径喂给自适应并发控制器（内部自适应关闭时为 no-op）
-                                if (concurrencyGovernor != null) {
-                                    concurrencyGovernor.onDefectComplete(oneDuration);
-                                }
-                                aiAuditLogService.record(AiAuditLogRecord.of(
-                                                AiAuditLogEventType.DEFECT_AUDIT_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
-                                        .operator(operator)
-                                        .projectId(projectId)
-                                        .systemId(batchSystemId)
-                                        .defectId(vuln.getId())
-                                        .sessionId(sessionId)
-                                        .scene(scene)
-                                        .durationMs(oneDuration)
-                                        .llmCalls(one.llmCalls)
-                                        .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
-                                        .detail("sendMode", one.sendMode)
-                                        .detail("sendReason", one.sendReason)
-                                        .detail("segmentBatches", one.segmentBatches)
-                                        .detail("frameCount", one.frameCount)
-                                        .detail("totalCodeChars", one.totalCodeChars)
-                                        .detail("pathId", path != null ? path.getId() : null)
-                                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
-                                        .detail("pathCount", target.getPathCount())
-                                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
-                            }
-                        } finally {
-                            difySemaphore.release();
-                        }
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                    } finally {
-                        completed.incrementAndGet();
-                    }
-                }, batchExecutor()));
+                futures.add(CompletableFuture.runAsync(
+                        () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
             }
 
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
@@ -588,23 +461,30 @@ public class HitDefectAuditOrchestrator {
                         .sessionId(sessionId)
                         .scene(scene)
                         .durationMs(System.currentTimeMillis() - batchStartedAt)
-                        .llmCalls(chainNodes.get())
-                        .detail("total", total)
-                        .detail("processed", processed.get())
-                        .detail("skipped", skipped.get())
-                        .detail("failed", failed.get()));
+                        .llmCalls(ctx.chainNodes.get())
+                        .detail("total", ctx.total)
+                        .detail("processed", ctx.processed.get())
+                        .detail("skipped", ctx.skipped.get())
+                        .detail("failed", ctx.failed.get()));
                 reporter.onDone(HitDefectAuditBatchResult.builder()
                         .sessionId(sessionId)
-                        .total(total)
-                        .processed(processed.get())
-                        .skippedCount(skipped.get())
-                        .failedCount(failed.get())
-                        .chainNodesProcessed(chainNodes.get())
+                        .total(ctx.total)
+                        .processed(ctx.processed.get())
+                        .skippedCount(ctx.skipped.get())
+                        .failedCount(ctx.failed.get())
+                        .chainNodesProcessed(ctx.chainNodes.get())
+                        .reauditRounds(ctx.reauditRounds)
+                        .rateLimitRecovered(ctx.rateLimitRecovered.get())
                         .defects(defectMaps)
                         .status("cancelled")
                         .build());
                 return;
             }
+
+            // TODO-116：批末 429 限流补审轮——冷却后重派仍限流失败的路径（救回的 failed 单元可让 INV-1 守门通过）
+            runRateLimitReauditRounds(ctx, this::dispatchOneTarget, batchExecutor(),
+                    resolveReauditCooldownMs(rateLimitReauditCooldownSeconds),
+                    rateLimitReauditEnabled, rateLimitReauditMaxRounds);
 
             // S6/TODO-074：INV-1 批末守门——mandatory 单元缺处置则响亮暴露（不静默关批）
             java.util.List<String> planMissing = planCoordinator.gateMissing();
@@ -657,20 +537,24 @@ public class HitDefectAuditOrchestrator {
                     .sessionId(sessionId)
                     .scene(scene)
                     .durationMs(System.currentTimeMillis() - batchStartedAt)
-                    .llmCalls(chainNodes.get())
+                    .llmCalls(ctx.chainNodes.get())
                     .modelName(modelSnapshot != null ? modelSnapshot.getLlmModelAudit() : null)
-                    .detail("total", total)
-                    .detail("processed", processed.get())
-                    .detail("skipped", skipped.get())
-                    .detail("failed", failed.get())
+                    .detail("total", ctx.total)
+                    .detail("processed", ctx.processed.get())
+                    .detail("skipped", ctx.skipped.get())
+                    .detail("failed", ctx.failed.get())
+                    .detail("reauditRounds", ctx.reauditRounds)
+                    .detail("rateLimitRecovered", ctx.rateLimitRecovered.get())
                     .detail("coverageReport", planCoordinator.coverageReport()));
             reporter.onDone(HitDefectAuditBatchResult.builder()
                     .sessionId(sessionId)
-                    .total(total)
-                    .processed(processed.get())
-                    .skippedCount(skipped.get())
-                    .failedCount(failed.get())
-                    .chainNodesProcessed(chainNodes.get())
+                    .total(ctx.total)
+                    .processed(ctx.processed.get())
+                    .skippedCount(ctx.skipped.get())
+                    .failedCount(ctx.failed.get())
+                    .chainNodesProcessed(ctx.chainNodes.get())
+                    .reauditRounds(ctx.reauditRounds)
+                    .rateLimitRecovered(ctx.rateLimitRecovered.get())
                     .defects(defectMaps)
                     .status("done")
                     .build());
@@ -693,6 +577,369 @@ public class HitDefectAuditOrchestrator {
                 concurrencyGovernor.onBatchEnd();
             }
         }
+    }
+
+    /**
+     * TODO-116：批末 429 限流补审轮。调用级退避重试（SkillEngineInvoker 3 次指数退避）耗尽后，
+     * 路径会以 HTTP_429 落 failed 终态无人接管；本方法在批次 join 之后、INV-1 守门之前，
+     * 对仍限流失败的目标冷却等待后原路重派（有界轮数，取消即止）。
+     * 补审救回的单元可让 mandatory 守门通过；仍失败的目标保持 failed 落库与人工复核口径。
+     *
+     * @param dispatcher 派发器（生产为 {@link #dispatchOneTarget}；测试可注入假实现）
+     * @param executor   重派执行器（生产为 batchExecutor()；测试可用同步执行器）
+     * @return 实际执行的补审轮数（同时写入 ctx.reauditRounds）
+     */
+    int runRateLimitReauditRounds(BatchDispatchContext ctx, TargetDispatcher dispatcher,
+                                  java.util.concurrent.Executor executor,
+                                  long cooldownMs, boolean enabled, int maxRounds) {
+        int executedRounds = 0;
+        int round = 1;
+        while (shouldRunReauditRound(ctx.rateLimitRequeue.size(), round, maxRounds, enabled, ctx.isCancelled())) {
+            List<RequeueEntry> roundTargets = new ArrayList<>(ctx.rateLimitRequeue);
+            ctx.rateLimitRequeue.clear();
+            int recoveredBefore = ctx.rateLimitRecovered.get();
+            int cooldownSeconds = (int) Math.max(0L, cooldownMs / 1000L);
+            log.info("429 限流补审轮开始 projectId={} round={}/{} targets={} cooldownSeconds={}",
+                    ctx.projectId, round, maxRounds, roundTargets.size(), cooldownSeconds);
+            recordRateLimitReauditStart(ctx, round, roundTargets.size(), cooldownSeconds);
+            if (!sleepCancellable(ctx, cooldownMs)) {
+                // 批次取消：本轮不重派，目标保持主轮的 failed 落库状态
+                log.info("429 限流补审轮中止（批次取消）projectId={} round={}", ctx.projectId, round);
+                break;
+            }
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
+            final int reauditRoundNo = round;
+            for (RequeueEntry entry : roundTargets) {
+                futures.add(CompletableFuture.runAsync(
+                        () -> dispatcher.dispatch(ctx, entry.target, entry.defectIndex, reauditRoundNo), executor));
+            }
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+            executedRounds++;
+            ctx.reauditRounds = executedRounds;
+            int recoveredInRound = ctx.rateLimitRecovered.get() - recoveredBefore;
+            int remaining = ctx.rateLimitRequeue.size();
+            log.info("429 限流补审轮结束 projectId={} round={} dispatched={} recovered={} stillRateLimited={}",
+                    ctx.projectId, round, roundTargets.size(), recoveredInRound, remaining);
+            recordRateLimitReauditEnd(ctx, round, roundTargets.size(), recoveredInRound, remaining);
+            round++;
+        }
+        return executedRounds;
+    }
+
+    /** 是否应执行第 nextRound 轮补审：开关开、未取消、队列非空、轮数未耗尽。 */
+    static boolean shouldRunReauditRound(int pendingTargets, int nextRound, int maxRounds,
+                                         boolean enabled, boolean cancelled) {
+        return enabled && !cancelled && pendingTargets > 0 && maxRounds > 0 && nextRound <= maxRounds;
+    }
+
+    /**
+     * 限流失败码识别：仅 429 语义（上游透传 {@code HTTP_429} 与 {@link ErrorCode#RATE_LIMITED} 枚举）。
+     * GLM 429+1113 余额不足走 {@code LLM_QUOTA_EXHAUSTED}（充值才能解决），不补审。
+     */
+    static boolean isRateLimitErrorCode(String errorCode) {
+        return ErrorCode.RATE_LIMITED.getCode().equals(errorCode) || "HTTP_429".equals(errorCode);
+    }
+
+    /** 补审冷却毫秒（当前为固定配置秒数；Retry-After 头透传为后续 TODO-117 方向的扩展点）。 */
+    static long resolveReauditCooldownMs(int cooldownSeconds) {
+        return Math.max(0, cooldownSeconds) * 1000L;
+    }
+
+    /** 分片可中断等待：每 2 秒检查批次取消，被取消/中断返回 false。 */
+    private boolean sleepCancellable(BatchDispatchContext ctx, long totalMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, totalMs);
+        while (true) {
+            if (ctx.isCancelled()) {
+                return false;
+            }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return true;
+            }
+            try {
+                Thread.sleep(Math.min(2000L, remaining + 1));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    private void recordRateLimitReauditStart(BatchDispatchContext ctx, int round, int targetCount,
+                                             int cooldownSeconds) {
+        try {
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.RATE_LIMIT_REAUDIT_ROUND, AiAuditLogEventType.STATUS_RUNNING)
+                    .operator(ctx.operator)
+                    .projectId(ctx.projectId)
+                    .systemId(ctx.batchSystemId)
+                    .sessionId(ctx.sessionId)
+                    .scene(ctx.scene)
+                    .detail("round", round)
+                    .detail("targetCount", targetCount)
+                    .detail("cooldownSeconds", cooldownSeconds));
+        } catch (Exception e) {
+            log.warn("RATE_LIMIT_REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
+        }
+    }
+
+    private void recordRateLimitReauditEnd(BatchDispatchContext ctx, int round, int dispatched,
+                                           int recovered, int remaining) {
+        try {
+            aiAuditLogService.record(AiAuditLogRecord.of(
+                            AiAuditLogEventType.RATE_LIMIT_REAUDIT_ROUND,
+                            remaining == 0 ? AiAuditLogEventType.STATUS_SUCCESS : AiAuditLogEventType.STATUS_FAILED)
+                    .operator(ctx.operator)
+                    .projectId(ctx.projectId)
+                    .systemId(ctx.batchSystemId)
+                    .sessionId(ctx.sessionId)
+                    .scene(ctx.scene)
+                    .detail("round", round)
+                    .detail("dispatched", dispatched)
+                    .detail("recovered", recovered)
+                    .detail("stillRateLimited", remaining));
+        } catch (Exception e) {
+            log.warn("RATE_LIMIT_REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
+        }
+    }
+
+    /** 目标派发器：生产为 {@link #dispatchOneTarget}（方法引用），测试可注入假实现。 */
+    interface TargetDispatcher {
+        AuditOneResult dispatch(BatchDispatchContext ctx, AuditTarget target, int defectIndex, int reauditRound);
+    }
+
+    /** 限流补审回灌条目：目标 + 主轮派发序号（重派沿用原 defectIndex，前端进度口径一致）。 */
+    static final class RequeueEntry {
+        final AuditTarget target;
+        final int defectIndex;
+
+        RequeueEntry(AuditTarget target, int defectIndex) {
+            this.target = target;
+            this.defectIndex = defectIndex;
+        }
+    }
+
+    /** 批次派发上下文：主轮与限流补审轮共享的会话级状态（计数器/信号量/快照/回灌队列）。 */
+    static final class BatchDispatchContext {
+        final HitDefectAuditOptions options;
+        final HitDefectAuditProgressReporter reporter;
+        final Semaphore difySemaphore;
+        final String operator;
+        final Long projectId;
+        final Long batchSystemId;
+        final String sessionId;
+        final String scene;
+        final String difyUserId;
+        final HitDefectAuditModelSnapshot modelSnapshot;
+        final com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator;
+        final int total;
+        ProjectArchiveSession archiveSession;
+        final AtomicInteger completed = new AtomicInteger(0);
+        final AtomicInteger processed = new AtomicInteger(0);
+        final AtomicInteger skipped = new AtomicInteger(0);
+        final AtomicInteger failed = new AtomicInteger(0);
+        final AtomicInteger chainNodes = new AtomicInteger(0);
+        final AtomicInteger rateLimitRecovered = new AtomicInteger(0);
+        final java.util.Queue<RequeueEntry> rateLimitRequeue =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        int reauditRounds;
+
+        BatchDispatchContext(HitDefectAuditOptions options, HitDefectAuditProgressReporter reporter,
+                             Semaphore difySemaphore, String operator, Long projectId, Long batchSystemId,
+                             String sessionId, String scene, String difyUserId,
+                             HitDefectAuditModelSnapshot modelSnapshot,
+                             com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator,
+                             int total) {
+            this.options = options;
+            this.reporter = reporter;
+            this.difySemaphore = difySemaphore;
+            this.operator = operator;
+            this.projectId = projectId;
+            this.batchSystemId = batchSystemId;
+            this.sessionId = sessionId;
+            this.scene = scene;
+            this.difyUserId = difyUserId;
+            this.modelSnapshot = modelSnapshot;
+            this.planCoordinator = planCoordinator;
+            this.total = total;
+        }
+
+        boolean isCancelled() {
+            return (reporter != null && reporter.isCancelled())
+                    || (options != null && options.isCancelled());
+        }
+    }
+
+    /**
+     * 派发并处置单个审计目标（主轮与 429 补审轮共用）：
+     * 并发闸门 → DEFECT_AUDIT_START → auditOne → 三分支（skipped/failed/成功）落库与上报。
+     * 计数守恒：主轮已计 failed 的目标在补审轮成功/跳过时回退 failed 计数，
+     * 最终 processed+skipped+failed=total 不随补审轮膨胀。
+     *
+     * @param reauditRound 0=主轮；N=第 N 轮限流补审（日志 detail 留痕）
+     * @return 目标处置结果；派发前批次已取消/被中断时为 null
+     */
+    AuditOneResult dispatchOneTarget(BatchDispatchContext ctx, AuditTarget target,
+                                     int defectIndex, int reauditRound) {
+        final VulnerabilityDTO vuln = target.getVulnerability();
+        final VulnerabilityAuditPath path = target.getPath();
+        AuditOneResult result = null;
+        if (ctx.isCancelled()) {
+            return null;
+        }
+        try {
+            ctx.difySemaphore.acquire();
+            try {
+                if (ctx.isCancelled()) {
+                    return null;
+                }
+                long oneStartedAt = System.currentTimeMillis();
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.DEFECT_AUDIT_START, AiAuditLogEventType.STATUS_RUNNING)
+                        .operator(ctx.operator)
+                        .projectId(ctx.projectId)
+                        .systemId(ctx.batchSystemId)
+                        .defectId(vuln.getId())
+                        .sessionId(ctx.sessionId)
+                        .scene(ctx.scene)
+                        .modelName(ctx.modelSnapshot != null ? ctx.modelSnapshot.getLlmModelAudit() : null)
+                        .detail("defectIndex", defectIndex)
+                        .detail("defectTotal", ctx.total)
+                        .detail("pathId", path != null ? path.getId() : null)
+                        .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                        .detail("pathCount", target.getPathCount())
+                        .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null)
+                        .detail("reauditRound", reauditRound > 0 ? Integer.valueOf(reauditRound) : null));
+                // S7：派发时点记账（补审轮不重复记 dispatch——单元在主轮已派发）
+                if (reauditRound == 0) {
+                    ctx.planCoordinator.onDefectDispatch(vuln.getId());
+                }
+                result = auditOne(vuln, path, ctx.archiveSession, ctx.projectId, ctx.scene,
+                        ctx.difyUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
+                        ctx.reporter, defectIndex, ctx.total);
+                AuditOneResult one = result;
+                long oneDuration = System.currentTimeMillis() - oneStartedAt;
+                // S6+S7：计划单元状态推进 + 终态记账（skipped 处置留痕；failed 交守门；补审成功正常推进 AUDITED）
+                ctx.planCoordinator.onDefectDone(vuln.getId(), one.skipped, one.failed,
+                        one.llmCalls, oneDuration, one.tokensIn, one.tokensOut);
+                if (one.skipped) {
+                    if (reauditRound > 0) {
+                        ctx.failed.decrementAndGet();
+                    }
+                    ctx.skipped.incrementAndGet();
+                    savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
+                            ctx.modelSnapshot, one.llmCalls, ctx.reporter);
+                    aiAuditLogService.record(AiAuditLogRecord.of(
+                                    AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
+                            .operator(ctx.operator)
+                            .projectId(ctx.projectId)
+                            .systemId(ctx.batchSystemId)
+                            .defectId(vuln.getId())
+                            .sessionId(ctx.sessionId)
+                            .scene(ctx.scene)
+                            .durationMs(oneDuration)
+                            .error(one.skipCode, one.skipMessage)
+                            .detail("sendMode", one.sendMode)
+                            .detail("sendReason", one.sendReason)
+                            .detail("reauditRound", reauditRound > 0 ? Integer.valueOf(reauditRound) : null)
+                            .detail("pathId", path != null ? path.getId() : null)
+                            .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                            .detail("pathCount", target.getPathCount())
+                            .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                    ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                            .defectId(vuln.getId())
+                            .pathId(path != null ? path.getId() : null)
+                            .pathIndex(path != null ? path.getPathIndex() : null)
+                            .pathCount(target.getPathCount())
+                            .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                            .status("skipped")
+                            .code(one.skipCode)
+                            .message(one.skipMessage)
+                            .modelSnapshot(ctx.modelSnapshot)
+                            .build());
+                } else if (one.failed) {
+                    if (reauditRound == 0) {
+                        ctx.failed.incrementAndGet();
+                    }
+                    savePathIssueAndAggregate(path, "failed", one.errorCode, one.errorMessage,
+                            ctx.modelSnapshot, one.llmCalls, ctx.reporter);
+                    aiAuditLogService.record(AiAuditLogRecord.of(
+                                    AiAuditLogEventType.DEFECT_AUDIT_FAILED, AiAuditLogEventType.STATUS_FAILED)
+                            .operator(ctx.operator)
+                            .projectId(ctx.projectId)
+                            .systemId(ctx.batchSystemId)
+                            .defectId(vuln.getId())
+                            .sessionId(ctx.sessionId)
+                            .scene(ctx.scene)
+                            .durationMs(oneDuration)
+                            .llmCalls(one.llmCalls)
+                            .modelName(ctx.modelSnapshot != null ? ctx.modelSnapshot.getLlmModelAudit() : null)
+                            .error(one.errorCode, one.errorMessage)
+                            .detail("sendMode", one.sendMode)
+                            .detail("sendReason", one.sendReason)
+                            .detail("segmentBatches", one.segmentBatches)
+                            .detail("reauditRound", reauditRound > 0 ? Integer.valueOf(reauditRound) : null)
+                            .detail("pathId", path != null ? path.getId() : null)
+                            .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                            .detail("pathCount", target.getPathCount())
+                            .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                    ctx.reporter.onFailed(HitDefectAuditIssuePayload.builder()
+                            .defectId(vuln.getId())
+                            .pathId(path != null ? path.getId() : null)
+                            .pathIndex(path != null ? path.getPathIndex() : null)
+                            .pathCount(target.getPathCount())
+                            .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                            .status("failed")
+                            .code(one.errorCode)
+                            .message(one.errorMessage)
+                            .modelSnapshot(ctx.modelSnapshot)
+                            .build());
+                    // TODO-116：仍限流失败的目标回灌补审队列（轮数耗尽后的残留即为终态仍限流数）
+                    if (isRateLimitErrorCode(one.errorCode)) {
+                        ctx.rateLimitRequeue.add(new RequeueEntry(target, defectIndex));
+                    }
+                } else {
+                    if (reauditRound > 0) {
+                        ctx.failed.decrementAndGet();
+                        ctx.rateLimitRecovered.incrementAndGet();
+                    }
+                    ctx.processed.incrementAndGet();
+                    ctx.chainNodes.addAndGet(one.llmCalls);
+                    // 延迟感知探测样本：仅成功口径喂给自适应并发控制器（内部自适应关闭时为 no-op）
+                    if (concurrencyGovernor != null) {
+                        concurrencyGovernor.onDefectComplete(oneDuration);
+                    }
+                    aiAuditLogService.record(AiAuditLogRecord.of(
+                                    AiAuditLogEventType.DEFECT_AUDIT_COMPLETE, AiAuditLogEventType.STATUS_SUCCESS)
+                            .operator(ctx.operator)
+                            .projectId(ctx.projectId)
+                            .systemId(ctx.batchSystemId)
+                            .defectId(vuln.getId())
+                            .sessionId(ctx.sessionId)
+                            .scene(ctx.scene)
+                            .durationMs(oneDuration)
+                            .llmCalls(one.llmCalls)
+                            .modelName(ctx.modelSnapshot != null ? ctx.modelSnapshot.getLlmModelAudit() : null)
+                            .detail("sendMode", one.sendMode)
+                            .detail("sendReason", one.sendReason)
+                            .detail("segmentBatches", one.segmentBatches)
+                            .detail("frameCount", one.frameCount)
+                            .detail("totalCodeChars", one.totalCodeChars)
+                            .detail("reauditRound", reauditRound > 0 ? Integer.valueOf(reauditRound) : null)
+                            .detail("pathId", path != null ? path.getId() : null)
+                            .detail("pathIndex", path != null ? path.getPathIndex() : null)
+                            .detail("pathCount", target.getPathCount())
+                            .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                }
+            } finally {
+                ctx.difySemaphore.release();
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } finally {
+            ctx.completed.incrementAndGet();
+        }
+        return result;
     }
 
     /** 复盘缓存预热：单线程、队列满即丢弃（已有预热在跑时无需重复）。 */
@@ -3631,7 +3878,8 @@ public class HitDefectAuditOrchestrator {
         long tokensOut;
     }
 
-    private static final class AuditTarget {
+    /** 审计目标（漏洞 + 路径行 + 路径总数）。包内可见：TargetDispatcher 方法签名引用，测试需可及。 */
+    static final class AuditTarget {
         private final VulnerabilityDTO vulnerability;
         private final VulnerabilityAuditPath path;
         private final int pathCount;
@@ -3655,7 +3903,8 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
-    private static final class AuditOneResult {
+    /** 单目标审计处置结果。包内可见：TargetDispatcher 方法签名引用，测试需可及。 */
+    static final class AuditOneResult {
         final boolean skipped;
         final boolean failed;
         final String skipCode;

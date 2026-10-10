@@ -87,9 +87,14 @@ Sink 和 caller 的发现/复核计数，以及 `unresolved`、`exclusions`、
 
 | event | 载荷要点 | schema / fixture |
 |---|---|---|
-| `message` | 增量帧 `{event, thinking, answer, message}`（event=Dify eventType；answer 已过滤工作流控制事件）；模型/工作流错误时同事件名发错误帧 `{event:"error", error, answer, message, fullAnswer}`，文案人性化、不绑定单一供应商 | sse-stream-chat-message ×3 fixtures（answer/thinking/error） |
-| `complete` | 终态帧 `{status:"complete"}`（正常与错误路径都会发送） | sse-stream-chat-complete |
+| `message` | 增量帧 `{event, thinking, answer, message}`（event=Dify eventType；answer 已过滤工作流控制事件）；模型/工作流错误时同事件名发错误帧 `{event:"error", error, answer, message, fullAnswer}`，文案人性化、不绑定单一供应商；`skill_hit`/`skill_ingest` 亦走本事件名（TODO-106/113，后续补登） | sse-stream-chat-message ×3 fixtures（answer/thinking/error） |
+| `tool` | chat Agent 工具循环工具帧（TODO-116，`ai.audit.chat-agent-loop` 开启时才推）：`{event:"tool", seq, turn, tool, args?, status:"running"\|"done"\|"error", durationMs?, error?, conversation_id?, session_id?}`。args 为脱敏预览（剔除服务端注入键 projectId/context/parsed，截断 300 字符）；同 seq 先 running 后 done/error，前端按 seq upsert | （待补 fixture） |
+| `complete` | 终态帧 `{status:"complete"}`（正常与错误路径都会发送）；Agent 循环路径追加 `{cancelled?:true, agent_loop?:true, tool_calls?:N, message_id?}`（cancelled=用户「停止」中断） | sse-stream-chat-complete |
 | `heartbeat` | 保活帧 `{event:"heartbeat", scope:"chat", ts}`（仅 chat 端点，15s 周期） | sse-stream-chat-heartbeat |
+
+配套 REST：`POST /api/ai-audit/chat/cancel?requestId=&sessionId=`（TODO-116）——置位取消标志，
+循环在下一轮次边界中断（ChatAgentCancelledException 收口：落库已有部分内容 + complete(cancelled=true)）。
+历史回放：`GET /chat/history` 行新增 `toolTrace`（contextMetadataJson.toolTrace，数组；旧消息无此字段）。
 
 ### 2.2 hit-defects（批量审计进度流）
 

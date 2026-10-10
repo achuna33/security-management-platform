@@ -214,6 +214,8 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         data.put("skippedCount", result.getSkippedCount());
         data.put("failedCount", result.getFailedCount());
         data.put("chainNodesProcessed", result.getChainNodesProcessed());
+        data.put("reauditRounds", result.getReauditRounds());
+        data.put("rateLimitRecovered", result.getRateLimitRecovered());
         data.put("status", result.getStatus());
         send("audit_done", data);
         try {

@@ -150,8 +150,9 @@ public class AgentGraphRunner {
         messages.add(AuditLlmMessage.user(userPrompt));
         emitMessage(0, messages.get(messages.size() - 1), null);
 
-        JSONArray toolDefs = policy.toolsEnabled() && toolbox != null
-                ? toolbox.definitions() : new JSONArray();
+        // 工具声明按场景白名单过滤（null=不过滤）；末轮强制空 tools 保证收束（模型必须给最终答案）
+        java.util.function.Supplier<JSONArray> toolDefsSupplier = () -> policy.toolsEnabled() && toolbox != null
+                ? toolbox.definitions(policy.getAllowedTools()) : new JSONArray();
         String emitAnswerArgs = null;
         AuditLlmResult lastResult = null;
         int llmCalls = 0;
@@ -165,8 +166,9 @@ public class AgentGraphRunner {
                 graphListener.onTurnStarted(turn);
             }
             long turnStart = System.currentTimeMillis();
-            AuditLlmResult result = executeTurn(messages, toolDefs, listener,
-                    turn == policy.getMaxTurns());
+            boolean finalTurn = turn == policy.getMaxTurns();
+            JSONArray toolDefs = finalTurn ? new JSONArray() : toolDefsSupplier.get();
+            AuditLlmResult result = executeTurn(messages, toolDefs, listener, finalTurn);
             Long turnElapsed = Long.valueOf(System.currentTimeMillis() - turnStart);
             llmCalls++;
             lastResult = result;
@@ -206,7 +208,7 @@ public class AgentGraphRunner {
                     emitted = true;
                     continue;
                 }
-                if (!toolbox.has(call.getName())) {
+                if (!toolbox.has(call.getName()) || !policy.allowsTool(call.getName())) {
                     messages.add(AuditLlmMessage.tool(call.getId(),
                             "UNKNOWN_TOOL: " + call.getName()));
                     emitMessage(turn, messages.get(messages.size() - 1), null);

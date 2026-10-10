@@ -2,11 +2,15 @@ package com.codeaudit.code_audit_backend.audit.ai.nativeagent;
 
 import com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditChatHistoryReplayer;
+import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentGraphRunner;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentToolbox;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventBridge;
+import com.codeaudit.code_audit_backend.audit.ai.agentloop.ChatAgentEventListener;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.PiScenePolicy;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.SessionSeed;
 import com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowComparison;
@@ -72,6 +76,30 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.agent-runtime-pi-report:false}")
     private boolean piEnabledForReport;
 
+    /** chat Agent 工具循环（chat-agent-loop）：CHAT 场景多轮 function calling，独立于三态开关，默认开。 */
+    @Value("${ai.audit.chat-agent-loop:true}")
+    private boolean chatAgentLoop;
+
+    /** chat Agent 循环轮次预算（含收束轮）。 */
+    @Value("${ai.audit.chat-agent-max-turns:8}")
+    private int chatAgentMaxTurns;
+
+    /** chat Agent 循环单工具输出字符上限（低于审计 24000：对话模型多为轻量档，控上下文压力）。 */
+    @Value("${ai.audit.chat-agent-tool-output-max-chars:8000}")
+    private int chatAgentToolOutputMaxChars;
+
+    /** chat Agent 工具箱（Bean 名匹配 chatAgentToolbox；与审计工具箱互不复用）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AgentToolbox chatAgentToolbox;
+
+    /** 会话历史回放（chat 循环 seed 消息组装，与单发路径同源同截断）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuditChatHistoryReplayer chatHistoryReplayer;
+
+    /** chat Agent 循环工具白名单（与 chatAgentToolbox 注册清单一致；防御性收口）。 */
+    private static final java.util.Set<String> CHAT_AGENT_TOOL_WHITELIST = new java.util.HashSet<String>(
+            java.util.Arrays.asList(RagSearchTool.NAME, "get_project_context", "list_findings"));
+
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
                               RagRetriever ragRetriever,
@@ -83,11 +111,25 @@ public class NativeAgentRuntime {
     }
 
     public NativeAgentOutcome run(NativeAgentRequest request, StreamDeltaListener listener) {
+        return run(request, listener, null);
+    }
+
+    /**
+     * chat Agent 工具循环入口重载：chatListener 携带工具起止/轮次事件（controller 桥接 SSE）
+     * 与取消检查。仅在 CHAT 场景 + chat-agent-loop 开关开启时生效，其余场景忽略。
+     */
+    public NativeAgentOutcome run(NativeAgentRequest request, StreamDeltaListener listener,
+                                  ChatAgentEventListener chatListener) {
         if (request == null || request.getPrompt() == null) {
             return NativeAgentOutcome.failed("prompt 为空", "BAD_REQUEST");
         }
         if (skillEngineInvoker == null) {
             return NativeAgentOutcome.failed("技能引擎调用器未装配", "ENGINE_NOT_CONFIGURED");
+        }
+        // chat Agent 工具循环：独立开关，优先于单发路径（与 NATIVE|PI 三态开关正交）
+        if (request.getScene() == NativeAgentRequest.Scene.CHAT
+                && chatAgentLoop && chatAgentToolbox != null) {
+            return runChatAgentGraph(request, listener, chatListener);
         }
         NativeAgentAuditContext auditContext = request.getAuditContext();
         boolean inner = defaultInnerSupplement
@@ -439,6 +481,58 @@ public class NativeAgentRuntime {
         }
         outcome.setParsed(parsed);
         outcome.setLlmCalls(llmCalls);
+        return outcome;
+    }
+
+    /**
+     * chat Agent 工具循环（chat-agent-loop）：CHAT 场景经公共 AgentGraphRunner 多轮
+     * function calling——模型自主调用 rag_search / get_project_context / list_findings，
+     * thinking/answer delta 与工具起止事件实时外抛。与单发路径的消息组装同构
+     * （历史 seed + 技能段前置当轮 user，无独立 system 消息）；不预取 RAG
+     * （rag_search 已是模型可调工具，预取即重复检索）。
+     */
+    private NativeAgentOutcome runChatAgentGraph(NativeAgentRequest request, StreamDeltaListener listener,
+                                                 ChatAgentEventListener chatListener) {
+        ChatAgentEventBridge bridge = new ChatAgentEventBridge(chatListener);
+        // chat 模型域（RAG_LLM 绑定整体切换）+ 审计页快照覆盖——与 streamOnce 的 chatModelScope 语义一致
+        SkillEngineStreamingTurnRunner turnRunner = new SkillEngineStreamingTurnRunner(
+                skillEngineInvoker, true,
+                request.getSnapshotModel(), request.getSnapshotProvider(), request.getSnapshotBinding());
+        AgentGraphRunner runner = new AgentGraphRunner(turnRunner, chatAgentToolbox.scopedView(bridge));
+        runner.setMaxToolOutputChars(chatAgentToolOutputMaxChars);
+        // projectId 服务端权威注入：模型传参一律作废（不得允许模型伪造跨项目检索）
+        final Long projectId = request.getProjectId();
+        runner.setToolContextEnricher((toolName, modelArgs, latestParsed) -> {
+            Map<String, Object> enriched = new java.util.LinkedHashMap<String, Object>(modelArgs);
+            enriched.put("projectId", projectId);
+            return enriched;
+        });
+        // 中间轮文本采集（落库 thinking 拼接用）：MessageListener 收全部 assistant 正文，末条为最终答案
+        final java.util.List<String> assistantTexts = new java.util.ArrayList<String>();
+        runner.setMessageListener((turn, message, result) -> {
+            if (message != null && AuditLlmMessage.ROLE_ASSISTANT.equals(message.getRole())
+                    && message.getContent() != null && !message.getContent().trim().isEmpty()) {
+                assistantTexts.add(message.getContent());
+            }
+        });
+        PiScenePolicy policy = PiScenePolicy.forChat(chatAgentMaxTurns, CHAT_AGENT_TOOL_WHITELIST);
+        // 历史 seed：与单发路径同源（replayHistory 同截断/同跳过 error 消息），当前轮由 runner 追加
+        java.util.List<AuditLlmMessage> seedMessages = new java.util.ArrayList<AuditLlmMessage>();
+        if (chatHistoryReplayer != null && request.getSessionId() != null) {
+            try {
+                seedMessages.addAll(chatHistoryReplayer.replayHistory(request.getSessionId()));
+            } catch (Exception e) {
+                log.warn("chat 循环历史回放失败，按无历史继续 sessionId={}: {}",
+                        request.getSessionId(), e.getMessage());
+            }
+        }
+        String enrichedPrompt = enrichWithChatSkills(request, request.getPrompt());
+        NativeAgentOutcome outcome = runner.run(null, enrichedPrompt, policy, listener, bridge, seedMessages);
+        if (assistantTexts.size() > 1) {
+            outcome.setIntermediateTexts(
+                    new java.util.ArrayList<String>(assistantTexts.subList(0, assistantTexts.size() - 1)));
+        }
+        outcome.setAgentTurns(assistantTexts.isEmpty() ? 1 : assistantTexts.size());
         return outcome;
     }
 

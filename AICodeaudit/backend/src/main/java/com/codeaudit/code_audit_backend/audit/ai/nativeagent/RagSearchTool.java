@@ -32,6 +32,30 @@ public final class RagSearchTool implements AgentTool {
     }
 
     @Override
+    public com.alibaba.fastjson2.JSONObject parametersSchema() {
+        com.alibaba.fastjson2.JSONObject query = new com.alibaba.fastjson2.JSONObject();
+        query.put("type", "string");
+        query.put("description", "检索关键词/问题（必填）");
+        com.alibaba.fastjson2.JSONObject topK = new com.alibaba.fastjson2.JSONObject();
+        topK.put("type", "integer");
+        topK.put("description", "返回条数上限，默认 3");
+        com.alibaba.fastjson2.JSONObject minScore = new com.alibaba.fastjson2.JSONObject();
+        minScore.put("type", "number");
+        minScore.put("description", "相似度阈值，默认 0.08");
+        com.alibaba.fastjson2.JSONObject properties = new com.alibaba.fastjson2.JSONObject();
+        properties.put("query", query);
+        properties.put("topK", topK);
+        properties.put("minScore", minScore);
+        com.alibaba.fastjson2.JSONArray required = new com.alibaba.fastjson2.JSONArray();
+        required.add("query");
+        com.alibaba.fastjson2.JSONObject schema = new com.alibaba.fastjson2.JSONObject();
+        schema.put("type", "object");
+        schema.put("properties", properties);
+        schema.put("required", required);
+        return schema;
+    }
+
+    @Override
     public String execute(Map<String, Object> args) {
         if (ragRetriever == null || args == null) {
             return "";

@@ -19,7 +19,8 @@ import {
   ThunderboltOutlined,
   ArrowLeftOutlined,
 } from '@ant-design/icons';
-import { get, del, patch, createAuthEventSource, getToken } from '../utils/api';
+import { get, post, del, patch, createAuthEventSource, getToken } from '../utils/api';
+import { formatStepMs } from '../utils/executionSteps';
 import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
@@ -71,6 +72,16 @@ type AiAuditIncomingSystemInfo = {
   sastSummary?: { total?: number; high?: number; medium?: number; low?: number };
 };
 type DefectsApiResponse = { total: number; defects: Array<{ severity?: string }> };
+/** chat Agent 工具循环轨迹项（SSE tool 事件实时 upsert / 历史行 toolTrace 字段回放） */
+type ToolTraceEntry = {
+  seq: number;
+  turn?: number;
+  tool: string;
+  args?: string;
+  status: 'running' | 'done' | 'error';
+  durationMs?: number;
+  error?: string;
+};
 type ChatMessage = {
   id: string;
   /** 后端消息行 id（complete 事件 message_id / 历史行 id）：消息级能力（技能产物下载）的定位键 */
@@ -80,6 +91,8 @@ type ChatMessage = {
   content: string;
   thinking?: string;
   timestamp: string;
+  /** Agent 循环工具轨迹（chat-agent-loop 开启时本轮回复调用过的工具及其状态/耗时） */
+  toolTrace?: ToolTraceEntry[];
   /** 对话技能命中（SSE skill_hit 事件回传 / 历史行 skillHit 字段；本轮回复被注入了对应技能规则段） */
   skillHit?: {
     skillIds: string[];
@@ -99,6 +112,13 @@ type ChatMessage = {
 };
 
 type ChatScene = 'audit_chat' | 'stream_chat' | 'defect_audit' | 'all';
+
+/** Agent 工具卡片展示元数据（未登记工具按通用 🔧 样式兜底） */
+const TOOL_CARD_META: Record<string, { icon: string; label: string }> = {
+  rag_search: { icon: '📚', label: '知识库检索' },
+  get_project_context: { icon: '📦', label: '读取项目数据' },
+  list_findings: { icon: '🗂️', label: '查询漏洞台账' },
+};
 
 /** 消息级技能产物下载：后端把脚本声明的 data.export 渲染成完整 CSV（BOM/分节），鉴权 fetch + blob 落地 */
 const downloadSkillExport = async (backendId: number, fallbackName?: string) => {
@@ -375,6 +395,8 @@ const AIAudit: React.FC = () => {
   const [streamingThinking, setStreamingThinking] = useState<string | null>(null);
   /** 本轮流式回复的对话技能命中（SSE skill_hit 事件；回复完成后转挂到最终消息） */
   const [streamingSkillHit, setStreamingSkillHit] = useState<ChatMessage['skillHit']>(undefined);
+  /** 本轮流式回复的 Agent 工具轨迹（SSE tool 事件 upsert；回复完成后转挂到最终消息） */
+  const [streamingToolTrace, setStreamingToolTrace] = useState<ToolTraceEntry[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatSceneView, setChatSceneView] = useState<ChatScene>('audit_chat');
 
@@ -397,6 +419,10 @@ const AIAudit: React.FC = () => {
 
   const chatEsRef = useRef<EventSource | null>(null);
   const sendingRef = useRef(false);
+  /** 在跑对话请求的 requestId（「停止」按钮 → POST /chat/cancel 精确中断当前轮） */
+  const activeChatRequestIdRef = useRef<string | null>(null);
+  /** 在跑请求的本地收口函数（「停止」即恢复 UI：立即 finalize，保留已流出的部分内容） */
+  const activeChatFinalizeRef = useRef<(() => void) | null>(null);
   const chatBusyRef = useRef({ hitDefects: false });
   const lastAssistantFingerprintRef = useRef<string>('');
   const chatHistoryReqSeqRef = useRef(0);
@@ -459,6 +485,10 @@ const AIAudit: React.FC = () => {
         skillHit:
           item?.skillHit && typeof item.skillHit === 'object'
             ? (item.skillHit as ChatMessage['skillHit'])
+            : undefined,
+        toolTrace:
+          Array.isArray(item?.toolTrace) && item.toolTrace.length > 0
+            ? (item.toolTrace as ToolTraceEntry[])
             : undefined,
         modelSnapshot:
           item?.modelSnapshot && typeof item.modelSnapshot === 'object'
@@ -586,8 +616,11 @@ const AIAudit: React.FC = () => {
     setStreamingContent('');
     setStreamingThinking('');
     setStreamingSkillHit(undefined);
+    setStreamingToolTrace([]);
     chatEsRef.current?.close();
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    activeChatRequestIdRef.current = requestId;
+    activeChatFinalizeRef.current = () => finalizeOnce();
     const params = new URLSearchParams({ message: text, userId });
     if (resolvedSystemId) params.append('systemId', String(resolvedSystemId));
     if (resolvedProjectId) params.append('projectId', String(resolvedProjectId));
@@ -604,6 +637,8 @@ const AIAudit: React.FC = () => {
     let finalized = false;
     // 本轮流式期间的技能命中（闭包共享：SSE 事件写入 → finalize 时转挂到最终消息）
     let currentSkillHit: ChatMessage['skillHit'];
+    // 本轮流式期间的 Agent 工具轨迹（SSE tool 事件 upsert → finalize 时转挂到最终消息）
+    let currentToolTrace: ToolTraceEntry[] = [];
     // complete 事件回传的落库消息 id（消息级产物下载立即可用，不必等历史刷新）
     let backendMessageId: number | undefined;
     const finalizeOnce = (opts?: { errorText?: string }) => {
@@ -621,6 +656,7 @@ const AIAudit: React.FC = () => {
               role: 'assistant',
               category: 'error',
               content: errText,
+              toolTrace: currentToolTrace.length > 0 ? currentToolTrace : undefined,
               timestamp: nowHHMM(),
             }]);
           } else if (content || finalThinking) {
@@ -636,6 +672,7 @@ const AIAudit: React.FC = () => {
               content,
               thinking: thinkingText || undefined,
               skillHit: currentSkillHit,
+              toolTrace: currentToolTrace.length > 0 ? currentToolTrace : undefined,
               timestamp: nowHHMM(),
             };
             setMessages((prev) => {
@@ -652,6 +689,8 @@ const AIAudit: React.FC = () => {
       });
       setIsSending(false);
       setStreamingSkillHit(undefined);
+      activeChatRequestIdRef.current = null;
+      activeChatFinalizeRef.current = null;
       es.close();
       if (chatEsRef.current === es) chatEsRef.current = null;
       inputRef.current?.focus();
@@ -703,6 +742,28 @@ const AIAudit: React.FC = () => {
         if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id);
       } catch {}
     });
+    es.addEventListener('tool', (e) => {
+      // Agent 工具循环轨迹（独立 SSE 事件名）：running → done/error 按 seq upsert
+      try {
+        const d = JSON.parse((e as MessageEvent).data);
+        const seq = Number(d?.seq);
+        if (!Number.isFinite(seq)) return;
+        const entry: ToolTraceEntry = {
+          seq,
+          turn: typeof d.turn === 'number' ? d.turn : undefined,
+          tool: typeof d.tool === 'string' ? d.tool : 'unknown',
+          args: typeof d.args === 'string' ? d.args : undefined,
+          status: d.status === 'done' || d.status === 'error' ? d.status : 'running',
+          durationMs: typeof d.durationMs === 'number' ? d.durationMs : undefined,
+          error: typeof d.error === 'string' ? d.error : undefined,
+        };
+        currentToolTrace = [
+          ...currentToolTrace.filter((t) => t.seq !== seq),
+          entry,
+        ].sort((a, b) => a.seq - b.seq);
+        setStreamingToolTrace(currentToolTrace);
+      } catch {}
+    });
     es.addEventListener('complete', (e) => { try { const d = JSON.parse((e as MessageEvent).data); if (d.conversation_id) setConversationId(d.conversation_id); if (typeof d.session_id === 'number') applyActiveSessionId(d.session_id); if (typeof d.message_id === 'number') backendMessageId = d.message_id; } catch {} finalizeOnce(); });
     es.addEventListener('error', (e) => { let t: string | undefined; try { const d = JSON.parse((e as MessageEvent).data); t = d.error || d.message || '未知错误'; } catch {} finalizeOnce({ errorText: t ? `请求出错：${t}` : undefined }); });
     es.addEventListener('heartbeat', () => {});
@@ -716,6 +777,68 @@ const AIAudit: React.FC = () => {
   const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
   }, [handleSend]);
+
+  /**
+   * 停止本轮对话：双路收口——
+   * ① 前端立即恢复：本地 finalize（保留已流出的部分内容）并关闭 SSE，不再等后端；
+   * ② 后端在轮次边界（或下一次 delta 检查）检出取消标志后停止继续调用模型并落库部分内容。
+   */
+  const handleStopChat = useCallback(() => {
+    const requestId = activeChatRequestIdRef.current;
+    if (requestId) {
+      void post(`/api/ai-audit/chat/cancel?requestId=${encodeURIComponent(requestId)}`, {}).catch(() => {
+        // 取消请求失败不重试：本地 finalize 已恢复 UI，后端循环按超时自然结束
+      });
+    }
+    activeChatFinalizeRef.current?.();
+  }, []);
+
+  /** Agent 工具轨迹卡片（流式/历史共用视觉语言：running 蓝 spinner → done 绿 ✓+时长 → error 红 ✗） */
+  const renderToolTrace = (entries: ToolTraceEntry[]) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
+      {entries.map((entry) => {
+        const meta = TOOL_CARD_META[entry.tool] ?? { icon: '🔧', label: entry.tool };
+        const isRunning = entry.status === 'running';
+        const isDone = entry.status === 'done';
+        const tone = isRunning ? '#1677ff' : isDone ? '#52c41a' : '#ff4d4f';
+        return (
+          <details
+            key={entry.seq}
+            style={{
+              border: `1px solid ${isRunning ? 'rgba(22,119,255,0.45)' : T.borderSub}`,
+              borderLeft: `2px solid ${tone}`,
+              borderRadius: T.radius,
+              background: T.bgSurface,
+              padding: '4px 10px',
+              fontSize: 11,
+              fontFamily: T.fontMono,
+            }}
+          >
+            <summary style={{ cursor: 'pointer', listStyle: 'none', userSelect: 'none', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12 }}>{meta.icon}</span>
+              <span style={{ color: T.text, fontWeight: 600 }}>{meta.label}</span>
+              {entry.args && entry.args !== '{}' && (
+                <span style={{ color: T.textMuted, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}>
+                  {entry.args}
+                </span>
+              )}
+              <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, color: tone }}>
+                {isRunning && <Spin size="small" />}
+                {isDone && <span>✓ {formatStepMs(entry.durationMs)}</span>}
+                {entry.status === 'error' && <span title={entry.error}>✗ 失败</span>}
+              </span>
+            </summary>
+            {(entry.args || entry.error) && (
+              <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: T.textSub, lineHeight: 1.6 }}>
+                {entry.args && <div>参数：{entry.args}</div>}
+                {entry.error && <div style={{ color: '#ff4d4f' }}>错误：{entry.error}</div>}
+              </div>
+            )}
+          </details>
+        );
+      })}
+    </div>
+  );
 
   const flushDefectStreamToMessages = useCallback(() => {
     const content = defectStreamContentRef.current;
@@ -1207,6 +1330,8 @@ const AIAudit: React.FC = () => {
             />
           )}
 
+          {!isUser && msg.toolTrace && msg.toolTrace.length > 0 && renderToolTrace(msg.toolTrace)}
+
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
             {showThinking && (
               <details open={thinkingOpen} style={{ marginBottom: 10 }}>
@@ -1512,11 +1637,11 @@ const AIAudit: React.FC = () => {
               <div ref={chatScrollRef} className="audit-message-list audit-scroll">
                 {visibleMessages.map((m) => renderBubble(m))}
 
-                {(streamingContent !== null || streamingThinking !== null) && renderBubble(
-                  { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, skillHit: streamingSkillHit, timestamp: nowHHMM() },
+                {(streamingContent !== null || streamingThinking !== null || streamingToolTrace.length > 0) && renderBubble(
+                  { id: 'streaming', role: 'assistant', content: streamingContent ?? '', thinking: streamingThinking ?? undefined, skillHit: streamingSkillHit, toolTrace: streamingToolTrace.length > 0 ? streamingToolTrace : undefined, timestamp: nowHHMM() },
                   true,
                 )}
-                {isSending && streamingContent === null && streamingThinking === null && (
+                {isSending && streamingContent === null && streamingThinking === null && streamingToolTrace.length === 0 && (
                   <div className="audit-message-row">
                     <div className="audit-message-badge">
                       <div
@@ -1637,6 +1762,15 @@ const AIAudit: React.FC = () => {
                     </button>
                   ))}
                 </div>
+                {isSending && (
+                  <Button
+                    icon={<ClockCircleOutlined />}
+                    title="停止本轮 Agent 循环：后端在下一个轮次边界中断，已生成内容保留"
+                    onClick={handleStopChat}
+                  >
+                    停止
+                  </Button>
+                )}
                 <Button
                   type="primary"
                   icon={<MessageOutlined />}

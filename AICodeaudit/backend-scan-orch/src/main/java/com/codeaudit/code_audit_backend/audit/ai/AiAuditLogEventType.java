@@ -94,6 +94,9 @@ public final class AiAuditLogEventType {
     /** 环境自适应并发调整（details 记 from/to/reason/cpuLoad/heapUsedRatio/rateLimitSignals） */
     public static final String CONCURRENCY_ADJUSTED = "CONCURRENCY_ADJUSTED";
 
+    /** TODO-116 批末 429 限流补审轮（details 记 round/targetCount/cooldownSeconds；轮末记 dispatched/recovered/stillRateLimited） */
+    public static final String RATE_LIMIT_REAUDIT_ROUND = "RATE_LIMIT_REAUDIT_ROUND";
+
     /** 对话项目数据上下文注入（details 记 requestedKeys/builtKeys/chars；scene=audit_chat） */
     public static final String CHAT_PROJECT_CONTEXT = "CHAT_PROJECT_CONTEXT";
     /** 对话技能扫描快照落库（data.ingest → 组件风险） */

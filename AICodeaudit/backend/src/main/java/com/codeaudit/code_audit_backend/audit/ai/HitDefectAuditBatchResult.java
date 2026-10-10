@@ -15,6 +15,10 @@ public class HitDefectAuditBatchResult {
     private int skippedCount;
     private int failedCount;
     private int chainNodesProcessed;
+    /** TODO-116：批末 429 限流补审实际执行轮数。 */
+    private int reauditRounds;
+    /** TODO-116：经补审轮救回（failed→processed）的目标数。 */
+    private int rateLimitRecovered;
     private List<Map<String, Object>> defects;
     private String status;
 }

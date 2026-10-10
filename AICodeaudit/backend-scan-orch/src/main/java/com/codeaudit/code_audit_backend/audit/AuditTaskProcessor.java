@@ -95,6 +95,9 @@ public class AuditTaskProcessor {
     @Autowired
     private ScanRequestedDualPublisher scanRequestedDualPublisher;
 
+    @Autowired
+    private ScanTaskEventPublisher scanTaskEventPublisher;
+
     @Value("${audit.task.adaptive.min-concurrency:2}")
     private int minConcurrency;
 
@@ -258,6 +261,9 @@ public class AuditTaskProcessor {
                     log.warn("Security Agent 自动派发失败 taskId={}: {}",
                             taskId, agentDispatchError.getMessage());
                 }
+                // 扫描成功进程内事件：单体部署时 backend 侧监听并自动派发漏洞 AI 审计（受 AI 审计总开关约束）
+                scanTaskEventPublisher.taskSucceeded(taskId,
+                        task.getProject() != null ? task.getProject().getId() : null);
                 totalSucceeded.incrementAndGet();
                 adjustConcurrency(true);
                 log.info("审计任务完成: {}", taskId);

@@ -77,6 +77,7 @@ class AIAuditControllerChatHistoryTest {
                 mock(AiAuditLogService.class),
                 mock(com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillPromptEnricher.class),
                 mock(com.codeaudit.code_audit_backend.audit.ai.skill.ChatSkillScanIngestService.class),
+                mock(com.codeaudit.code_audit_backend.audit.ai.ChatAgentCancelRegistry.class),
                 mock(VulnerabilityAuditPathService.class),
                 mock(VulnerabilityService.class),
                 new ObjectMapper(),
