@@ -872,9 +872,17 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：本地自测（18 列表头/行对齐/离线构造）+ py_compile；E2E（项目 61，消息 3490）：下载 200 + filename=dependency-vuln-scan-20261010-0251.csv，样例行含 CVSS:3.1 完整向量、CWE-20、GHSA+CVE 双编号、完整描述（含逗号正确加引号转义）、影响引入版本 1.2.68、发布/更新时间、NVD/GitHub 参考链接；依赖清单行 `fastjson,1.2.83,prod,pom.xml,1`。
 - 备注：旧消息（1.2.0 前落库）仍回退展示级导出，属设计内行为（无产物数据可用）；新扫描自动产出加厚版。已知局限：版本未声明的依赖（pom 无版本号条目）不入清单——解析器按「钉死版本才可精确匹配」口径过滤，提示语已在概况「口径说明」行交代。
 
+### TODO-111 [x] AI 审计 grep 对 jar/class 制品支持四期改造——常量池匹配 + 反编译缓存 + 遍历回放 + CfrDriver 进程内化（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户以「项目是压缩包/jar 内含 .class」场景提问 grep 行为，分析确认四缺陷：①grep 把字节码当 UTF-8 硬解码（源码级 pattern 永不命中、常量串命中伴随乱码伪行号、二进制误报）②模型侧无引导③每次 grep 全量重解压嵌套归档④read 每次分段都重跑 CFR。方案文档 `AICodeaudit/docs/ai-mem-grep-jar-class-support-design.md`（按仓库规则不入库）。
+- 改动：一期 grep 成员三路分类（class 魔数优先/NUL 嗅探 8KB/文本），class 按常量池字符串匹配输出 `:const[i]:` 索引，`extractClassUtf8(forSearch)` 保留 `java/lang/*` 类引用可检索；二期 grep 工具描述 + security-audit SKILL.md 字节码检索引导；三期 `ArtifactWalkCache` per-scan 回放（512KB 单成员/128MB 预算/常量 memo/128-miss 回退/截断不回放，配置 `analysis.ai-mem.walk-cache-max-bytes`，0 关闭）；四期 read 反编译 per-scan 缓存 + `decompileInvocations()` 钩子，`decompileClassFile` 默认 CfrDriver 内存 Sink（`-Daudit.decompile.legacy-cli` 回退 CLI）。顺手修两个既有缺陷：`normalizeDecompilerEntryName` 的 `!/` 前导斜杠致嵌套 jar class 反编译长期静默失败（write 逃逸临时目录）；`finding_fingerprint` 超长截断（模型自填 findingKey/sastFingerprintV3 无界）——`foldToStorageLimit` 超 511 折叠定长摘要。
+- 验证：新增 PiAgentGrepBytecodeSupportTest(3)/PiAgentWalkCacheTest(5)/PiAgentReadDecompileTest(2)；aimem 回归 41 用例 + Taint 调用方 17 用例不改断言全绿；CfrDriver 与旧 CLI 在 inner/lambda/companion/嵌套路径四形态规范化等价；UnifiedFindingFingerprintTest 4/4。浏览器 E2E（项目 62，DeepSeek）：jar 上传→结构树→`/api/files/jar-file-content` 反编译完整源码；Pi Agent 实跑 grep 11 命中全为 `:const[i]:` 零乱码（Runtime/getRuntime/exec/executeQuery/SQL 串/jdbc 密码），read 返回 CFR 全文并 `startLine=13` 精准分段；修复后重扫 `Data too long` 清零。
+- 遗留（环境/模型侧，非本改动）：deepseek-v4-flash 三次扫描均未在轮次内产出合法 submit_findings JSON（建议 v4-pro 复测或调大 agent.max-turns）；本机代理 7891 退出后 env 残留致外网间歇超时；`LLM_RAG_MODEL=Qwen/Qwen3-0.6B` 与 DeepSeek 端点错配致聊天入口报错（未动配置）。四期可选增强 grep `mode="decompiled"` 按方案裁剪未做。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-10 | 5174a0c | TODO-111 | grep 对 jar/class 支持：常量池 `:const[i]:` 匹配 + 二进制嗅探 + SKILL 引导；ArtifactWalkCache 回放缓存；read 反编译 per-scan 缓存 + CfrDriver 进程内化；顺手修嵌套 `!/` 前导斜杠与 finding_fingerprint 超长两处既有缺陷 | 新增 10 测试 + aimem/Taint 回归 58 用例全绿；CfrDriver↔CLI 四形态等价；浏览器 E2E grep 11 命中零乱码、read CFR 全文+分段 | flash 模型未产出 submit JSON（换 pro 复测）；RAG 模型名错配待用户改配置 |
 | 2026-10-10 | eb921d3 | TODO-109 | 对话技能产物通用下载：脚本 data.export 声明式契约 + SkillExportCsvRenderer 唯一成文 + 消息级下载端点 + message_id 贯通 + 前端完整 CSV/回退双路（技能包 1.2.0 运行时数据） | 单测 44 全绿（新增 15）；npm run build；E2E 项目 61 完整 CSV（BOM+四节）下载、刷新后可下载、旧消息回退 | 问题①（promptSection 结论先行）待办 |
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
 | 2026-09-24 | ad973e1 | TODO-067 | 系统日志历史日期查询为空：FileLogTailReader 过去日期回退读活跃文件按行日期过滤（text/JSON 双格式、堆栈续行保留）+ compose 补 TZ=Asia/Shanghai | FileLogTailReaderTest 10/10（新增 4 例）、backend-common 84/84 全绿；下游两模块编译通过 | 测试服务器重打包部署后点验 |
