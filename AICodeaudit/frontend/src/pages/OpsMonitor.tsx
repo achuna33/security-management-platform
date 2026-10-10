@@ -12,6 +12,7 @@ import ResourceMonitor from './ResourceMonitor';
 import HostResourceMonitor from './HostResourceMonitor';
 import ConnectionStatusMonitor from './ConnectionStatusMonitor';
 import EngineStatusMonitor from './EngineStatusMonitor';
+import AlertPanel from './AlertPanel';
 import { hasMenu } from '../utils/authz';
 
 const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines'] as const;
@@ -99,6 +100,8 @@ const OpsMonitor: React.FC = () => {
         </div>
         <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活与扫描引擎存活</p>
       </header>
+
+      <AlertPanel />
 
       <div className="ops-monitor__frame">
         <div

@@ -1,0 +1,105 @@
+package com.codeaudit.code_audit_backend.alert;
+
+import com.codeaudit.code_audit_backend.alert.rule.EngineOfflineRule;
+import com.codeaudit.code_audit_backend.alert.rule.EngineQueueDepthRule;
+import com.codeaudit.code_audit_backend.alert.rule.FallbackRateRule;
+import com.codeaudit.code_audit_backend.model.AlertRecord;
+import com.codeaudit.code_audit_backend.repository.AlertRecordRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * 告警评估调度（方案 §3）：照 EngineRegistrySweeper 模式——开关短路、吞异常保活。
+ * 三规则各自独立间隔（R1 60s 降大表聚合频率，R2/R3 15s），过期记录每日清理。
+ */
+@Component
+public class AlertScheduler {
+
+    private static final Logger log = LoggerFactory.getLogger(AlertScheduler.class);
+
+    private final AlertProperties properties;
+    private final AlertStateMachine stateMachine;
+    private final FallbackRateRule fallbackRateRule;
+    private final EngineQueueDepthRule engineQueueDepthRule;
+    private final EngineOfflineRule engineOfflineRule;
+    private final AlertRecordRepository recordRepository;
+    private final Clock clock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AlertScheduler(AlertProperties properties,
+                          AlertStateMachine stateMachine,
+                          FallbackRateRule fallbackRateRule,
+                          EngineQueueDepthRule engineQueueDepthRule,
+                          EngineOfflineRule engineOfflineRule,
+                          AlertRecordRepository recordRepository) {
+        this(properties, stateMachine, fallbackRateRule, engineQueueDepthRule, engineOfflineRule,
+                recordRepository, Clock.systemUTC());
+    }
+
+    public AlertScheduler(AlertProperties properties,
+                          AlertStateMachine stateMachine,
+                          FallbackRateRule fallbackRateRule,
+                          EngineQueueDepthRule engineQueueDepthRule,
+                          EngineOfflineRule engineOfflineRule,
+                          AlertRecordRepository recordRepository,
+                          Clock clock) {
+        this.properties = properties;
+        this.stateMachine = stateMachine;
+        this.fallbackRateRule = fallbackRateRule;
+        this.engineQueueDepthRule = engineQueueDepthRule;
+        this.engineOfflineRule = engineOfflineRule;
+        this.recordRepository = recordRepository;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    @Scheduled(fixedDelayString = "${ops.alert.fallback-rate.evaluate-interval-ms:60000}")
+    public void evaluateFallbackRate() {
+        run(AlertRecord.RULE_FALLBACK_RATE, properties.getFallbackRate().isEnabled(),
+                () -> stateMachine.submitBatch(AlertRecord.RULE_FALLBACK_RATE, fallbackRateRule.collect()));
+    }
+
+    @Scheduled(fixedDelayString = "${ops.alert.engine-load.evaluate-interval-ms:15000}")
+    public void evaluateEngineLoad() {
+        run(AlertRecord.RULE_ENGINE_QUEUE_DEPTH, properties.getEngineLoad().isEnabled(),
+                () -> stateMachine.submitBatch(AlertRecord.RULE_ENGINE_QUEUE_DEPTH, engineQueueDepthRule.collect()));
+    }
+
+    @Scheduled(fixedDelayString = "${ops.alert.engine-offline.evaluate-interval-ms:15000}")
+    public void evaluateEngineOffline() {
+        run(AlertRecord.RULE_ENGINE_OFFLINE, properties.getEngineOffline().isEnabled(),
+                () -> stateMachine.submitBatch(AlertRecord.RULE_ENGINE_OFFLINE, engineOfflineRule.collect()));
+    }
+
+    @Scheduled(cron = "${ops.alert.cleanup-cron:0 40 3 * * *}")
+    public void purgeOldRecords() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        try {
+            Instant cutoff = clock.instant().minus(Duration.ofDays(Math.max(1, properties.getRetentionDays())));
+            int purged = recordRepository.deleteResolvedBefore(cutoff);
+            if (purged > 0) {
+                log.info("alert record cleanup purged={} records", purged);
+            }
+        } catch (Exception e) {
+            log.warn("alert record cleanup failed: {}", e.getMessage());
+        }
+    }
+
+    private void run(String ruleKey, boolean ruleEnabled, Runnable evaluation) {
+        if (!properties.isEnabled() || !ruleEnabled) {
+            return;
+        }
+        try {
+            evaluation.run();
+        } catch (Exception e) {
+            log.warn("alert rule {} evaluation failed: {}", ruleKey, e.getMessage());
+        }
+    }
+}

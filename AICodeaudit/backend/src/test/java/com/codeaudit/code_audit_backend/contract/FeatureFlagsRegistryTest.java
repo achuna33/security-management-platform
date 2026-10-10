@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import com.codeaudit.code_audit_backend.alert.AlertProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.GoDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.JavaDeepWorkerProperties;
 import com.codeaudit.code_audit_backend.analysis.worker.CsharpWorkerProperties;
@@ -43,7 +44,8 @@ class FeatureFlagsRegistryTest {
             GoDeepWorkerProperties.class,
             PhpWorkerProperties.class,
             NodeWorkerProperties.class,
-            CsharpWorkerProperties.class
+            CsharpWorkerProperties.class,
+            AlertProperties.class
     };
 
     /** 无属性类的既有 @Value 开关(skill-mode/补码/编排/codeql 执行形态)。 */

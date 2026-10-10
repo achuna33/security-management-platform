@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AlertQueryResponse",
+  "type": "object",
+  "required": ["summary", "alerts"],
+  "properties": {
+    "summary": {
+      "type": "object",
+      "required": ["firingCount", "criticalFiringCount"],
+      "properties": {
+        "firingCount": { "type": "integer" },
+        "criticalFiringCount": { "type": "integer" }
+      }
+    },
+    "alerts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "ruleKey", "severity", "status"],
+        "properties": {
+          "id": { "type": "integer" },
+          "ruleKey": {
+            "type": "string",
+            "enum": ["fallback_rate", "engine_queue_depth", "engine_offline"]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "warning", "info"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["firing", "resolved"]
+          },
+          "dimension": { "type": "object" },
+          "metricName": { "type": "string" },
+          "metricValue": { "type": "number" },
+          "thresholdValue": { "type": "number" },
+          "windowSummary": { "type": "object" },
+          "firstTriggeredAt": { "type": "string" },
+          "lastNotifiedAt": { "type": "string" },
+          "resolvedAt": { "type": "string" },
+          "lastedMinutes": { "type": "integer" },
+          "createdAt": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "alertId": 123,
+  "ruleKey": "engine_queue_depth",
+  "severity": "warning",
+  "dimension": { "engineCode": "JAVA_DEEP", "instanceKey": "java-worker-1" },
+  "metric": { "name": "queueDepth", "value": 52, "threshold": 48, "sustainedMinutes": 11 },
+  "windowSummary": { "sustainedMinutes": 11 },
+  "summary": "引擎 JAVA_DEEP 实例 java-worker-1 队列深度 52 持续 11 分钟，超过容量阈值 48",
+  "firstTriggeredAt": "2026-10-10T08:19:00Z",
+  "repeat": false,
+  "dashboardUrl": "/system-monitor"
+}

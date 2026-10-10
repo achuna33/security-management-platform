@@ -1,0 +1,53 @@
+{
+  "summary": { "firingCount": 2, "criticalFiringCount": 1 },
+  "alerts": [
+    {
+      "id": 123,
+      "ruleKey": "engine_queue_depth",
+      "severity": "warning",
+      "status": "firing",
+      "dimension": { "engineCode": "JAVA_DEEP", "instanceKey": "java-worker-1" },
+      "metricName": "queueDepth",
+      "metricValue": 52,
+      "thresholdValue": 48,
+      "windowSummary": { "sustainedMinutes": 11 },
+      "firstTriggeredAt": "2026-10-10T08:19:00Z",
+      "lastNotifiedAt": "2026-10-10T08:19:00Z",
+      "resolvedAt": null,
+      "lastedMinutes": 22,
+      "createdAt": "2026-10-10T08:19:00Z"
+    },
+    {
+      "id": 124,
+      "ruleKey": "engine_offline",
+      "severity": "critical",
+      "status": "firing",
+      "dimension": { "engineCode": "NODE_SAST", "instanceKey": "node-worker-1" },
+      "metricName": "engineStatus",
+      "metricValue": 0,
+      "thresholdValue": null,
+      "windowSummary": {},
+      "firstTriggeredAt": "2026-10-10T08:30:00Z",
+      "lastNotifiedAt": "2026-10-10T08:30:00Z",
+      "resolvedAt": null,
+      "lastedMinutes": 11,
+      "createdAt": "2026-10-10T08:30:00Z"
+    },
+    {
+      "id": 122,
+      "ruleKey": "fallback_rate",
+      "severity": "warning",
+      "status": "resolved",
+      "dimension": { "engineCode": "GO_DEEP" },
+      "metricName": "fallbackRatePercent",
+      "metricValue": 8.3,
+      "thresholdValue": 5,
+      "windowSummary": { "degradedReasons": { "WORKER_LOST": 3 } },
+      "firstTriggeredAt": "2026-10-10T07:10:00Z",
+      "lastNotifiedAt": "2026-10-10T07:10:00Z",
+      "resolvedAt": "2026-10-10T07:44:00Z",
+      "lastedMinutes": 34,
+      "createdAt": "2026-10-10T07:10:00Z"
+    }
+  ]
+}

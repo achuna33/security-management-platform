@@ -26,7 +26,10 @@ import java.time.LocalDateTime;
         indexes = {
                 @Index(name = "idx_analysis_runs_project_created", columnList = "project_id,created_at"),
                 @Index(name = "idx_analysis_runs_task", columnList = "audit_task_id"),
-                @Index(name = "idx_analysis_runs_engine_status", columnList = "engine,status")
+                @Index(name = "idx_analysis_runs_engine_status", columnList = "engine,status"),
+                // P2 告警接线：fallback 率按 created_at 时间窗聚合。ddl-auto=update 不会给存量表补索引，
+                // 已部署库需手工执行：CREATE INDEX idx_analysis_runs_created ON analysis_runs (created_at);
+                @Index(name = "idx_analysis_runs_created", columnList = "created_at")
         })
 public class AnalysisRun {
 

@@ -58,6 +58,9 @@
 | `ai.audit.prior-verdict-seed-enabled` | 增强（11-跨缺陷上下文：重审注入上轮判定参考+独立复核指令） | `true` | 全局 | properties | 同上 | ZCode | 同上 | 下一大版本 |
 | `ai.audit.code-store-import-enabled` | 行为开关（扫描完成后旁路导入内容库，失败不影响扫描；非灰度） | `true` | 全局 | properties | 同上 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
 | `ai.audit.code-store-redis-l2-enabled` | 行为开关（内容库 Redis L2 缓存） | `false` | 全局 | properties | 同上 | ZCode | 不适用（性能开关，登记仅为完整性） | — |
+| `ai.audit.auto-start-after-scan` | 行为开关（扫描成功后自动发起漏洞 AI 审计：仅项目显式开启 AI 审计总开关时派发；skipAudited 增量补审不覆盖结论；已有 pending/running 批次不叠加；进程内事件 `ScanTaskSucceededEvent` 解耦 scan-orch→backend） | `true` | 全局 | properties | 扫描后自动 AI 审计需求 | ZCode | 不适用（业务行为开关，登记仅为完整性） | — |
+| `ai.audit.chat-agent-loop` | 路由（主聊天 `/api/ai-audit/chat` 是否走 Agent 工具循环：模型多轮 function calling 自主调用 rag_search/get_project_context/list_findings，工具起止经 SSE `tool` 事件实时展示；与 NATIVE\|PI 三态开关正交；关闭时单发路径行为逐字节不变。要求 chat 模型支持 function calling） | `true` | 全局 | properties | chat Agent 工具循环（TODO-116） | ZCode | 循环路径稳定一个版本后删除单发回退枝 | 下一大版本 |
+| `ai.audit.chat-agent-max-turns` | 参数（chat Agent 循环轮次预算，含收束轮；末轮强制空 tools 保证模型给最终答案） | `8` | 全局 | properties | 同上 | ZCode | 不适用（参数非灰度） | — |
 
 > **已退役（2026-09-18，Dify HTTP 补码口关闭）**：`ai.audit.supplement-in-dify` /
 > `ai.audit.supplement-in-dify-project-ids`。点名补码改由 `ai.audit.native-inner-supplement` 驱动进程内工具。
@@ -81,7 +84,19 @@
 | `analysis.polyglot-fanout-enabled` | 行为开关（制品事实驱动的次语言引擎 fan-out：用户未显式指定引擎时按制品语言探测派生次引擎任务，如 PHP+web/Vue → 追加 NODE_SAST） | `true` | 全局 | properties / `ANALYSIS_POLYGLOT_FANOUT_ENABLED` | TODO-098 | ZCode | 稳定一个观察期（真实项目 fan-out 命中率与误派生率达标）后转默认 `true` 固化删除开关 | TODO-098 验收后 |
 | `analysis.hygiene-rules-enabled` | 行为开关（卫生规则组第二检测面：TLS 校验关闭/弱随机/硬编码默认密钥/cookie 属性/调试开启，全引擎执行） | `true` | 全局 | properties / `ANALYSIS_HYGIENE_RULES_ENABLED` | TODO-099 | ZCode | 规则误报率经真实项目观测达标后转默认 `true` 固化删除开关 | TODO-099 验收后 |
 
-## 5. 边界说明（不属于本台账）
+## 5. 运维告警（P2 告警接线，`ops.alert.*`，AlertProperties）
+
+> 方案见 `AICodeaudit/P2告警接线落地方案.md`；阈值初值随微服务方案 §5.11 一并修订。
+> 告警外发复用 webhook 通道（`ops.alert.triggered`/`ops.alert.resolved`，系统级端点订阅）。
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `ops.alert.enabled` | 增强（告警评估总开关，含三规则调度与记录清理） | `true` | 全局 | properties / `OPS_ALERT_ENABLED` | P2 告警接线 | ZCode | 接入 Prometheus 告警后随 §5.11 阈值修订评估收敛 | 待定 |
+| `ops.alert.fallback-rate.enabled` | 增强（R1 fallback 率：1h 窗口 >5% 按引擎告警） | `true` | 全局 | properties / `OPS_ALERT_FALLBACK_RATE_ENABLED` | P2 告警接线 | ZCode | 同上 | 待定 |
+| `ops.alert.engine-load.enabled` | 增强（R2 引擎队列深度：>75% 容量持续 10min 按实例告警，心跳 15s 近似决策 D1） | `true` | 全局 | properties / `OPS_ALERT_ENGINE_LOAD_ENABLED` | P2 告警接线 | ZCode | worker `/worker/v1/metrics` 上线后切数据源并评估收敛 | P2-放量翻转后 |
+| `ops.alert.engine-offline.enabled` | 增强（R3 引擎离线：HEARTBEAT_TIMEOUT 即 critical；GRACEFUL_SHUTDOWN 只记表不外发） | `true` | 全局 | properties / `OPS_ALERT_ENGINE_OFFLINE_ENABLED` | P2 告警接线 | ZCode | 同上 | 待定 |
+
+## 6. 边界说明（不属于本台账）
 
 - **项目级业务配置**（存数据库项目设置，由 platform-core 管理）：`ai_audit_confidence_threshold`（TODO-008）、
   批量模板等——走项目配置变更审计，不走部署开关治理。

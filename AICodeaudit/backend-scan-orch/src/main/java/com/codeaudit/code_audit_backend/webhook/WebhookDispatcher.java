@@ -3,12 +3,13 @@ package com.codeaudit.code_audit_backend.webhook;
 import com.codeaudit.code_audit_backend.webhook.dto.WebhookDeliveryDTO;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -25,14 +26,31 @@ import java.util.Map;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class WebhookDispatcher {
 
     private final WebhookEndpointRepository endpointRepository;
     private final WebhookDeliveryRepository deliveryRepository;
     private final ObjectMapper objectMapper;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
+
+    /**
+     * P2 告警接线补强：原裸 RestTemplate 无限等待，一次故障端点即可挂死 @Async 线程
+     * （core 4 / max 16），告警外发首当其冲。默认 connect 3s / read 5s。
+     */
+    public WebhookDispatcher(WebhookEndpointRepository endpointRepository,
+                             WebhookDeliveryRepository deliveryRepository,
+                             ObjectMapper objectMapper,
+                             @Value("${webhook.dispatch.connect-timeout-ms:3000}") int connectTimeoutMs,
+                             @Value("${webhook.dispatch.read-timeout-ms:5000}") int readTimeoutMs) {
+        this.endpointRepository = endpointRepository;
+        this.deliveryRepository = deliveryRepository;
+        this.objectMapper = objectMapper;
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Math.max(100, connectTimeoutMs));
+        factory.setReadTimeout(Math.max(100, readTimeoutMs));
+        this.restTemplate = new RestTemplate(factory);
+    }
 
     @Async
     public void dispatchEvent(String eventType, Long projectId, Map<String, Object> data) {

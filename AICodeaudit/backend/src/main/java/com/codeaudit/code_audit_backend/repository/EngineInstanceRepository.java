@@ -14,6 +14,8 @@ public interface EngineInstanceRepository extends JpaRepository<EngineInstance, 
 
     Optional<EngineInstance> findByEngineCodeAndInstanceKey(String engineCode, String instanceKey);
 
+    List<EngineInstance> findByStatus(String status);
+
     List<EngineInstance> findByStatusAndLastHeartbeatAtBefore(String status, Instant cutoff);
 
     @Modifying
