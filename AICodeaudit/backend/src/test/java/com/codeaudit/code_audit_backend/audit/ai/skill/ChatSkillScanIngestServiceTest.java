@@ -197,6 +197,34 @@ class ChatSkillScanIngestServiceTest {
     }
 
     @Test
+    void snapshotTaskMarkedChatSnapshotOnCreate() {
+        stubTaskFlow(false);
+
+        service.ingest(61L, 5L, hitWithIngest(ingestPayload()));
+
+        ArgumentCaptor<AuditTask> taskCaptor = ArgumentCaptor.forClass(AuditTask.class);
+        verify(auditTaskRepository).save(taskCaptor.capture());
+        assertEquals(AuditTask.TaskKind.CHAT_SNAPSHOT, taskCaptor.getValue().getTaskKind());
+    }
+
+    @Test
+    void snapshotTaskKindOverwrittenOnReuse() {
+        // 存量快照任务（TODO-114 迁移前的旧行，taskKind 缺省 SCAN）复用时必须覆盖为 CHAT_SNAPSHOT
+        stubTaskFlow(true);
+        AuditTask existing = new AuditTask();
+        existing.setId(909L);
+        existing.setTaskKind(AuditTask.TaskKind.SCAN);
+        when(auditTaskRepository.findTopByIdempotencyKeyOrderByIdDesc("chat-sca-61-dependency-vuln-scan"))
+                .thenReturn(Optional.of(existing));
+
+        service.ingest(61L, 5L, hitWithIngest(ingestPayload()));
+
+        ArgumentCaptor<AuditTask> taskCaptor = ArgumentCaptor.forClass(AuditTask.class);
+        verify(auditTaskRepository).save(taskCaptor.capture());
+        assertEquals(AuditTask.TaskKind.CHAT_SNAPSHOT, taskCaptor.getValue().getTaskKind());
+    }
+
+    @Test
     void severityNormalizationCoversChineseAndAliases() {
         assertEquals("CRITICAL", ChatSkillScanIngestService.normalizeSeverity("严重"));
         assertEquals("HIGH", ChatSkillScanIngestService.normalizeSeverity("high"));

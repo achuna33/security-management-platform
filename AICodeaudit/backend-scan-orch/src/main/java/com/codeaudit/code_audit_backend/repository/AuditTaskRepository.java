@@ -24,7 +24,7 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
             + "t.errorMessage as errorMessage, t.errorCode as errorCode, t.fileUuid as fileUuid, "
             + "t.artifactSha256 as artifactSha256, t.artifactSize as artifactSize, t.overwriteScan as overwriteScan, "
             + "t.skipCallGraph as skipCallGraph, t.triggerSource as triggerSource, t.scopeFingerprint as scopeFingerprint, "
-            + "t.resultSummaryCard as resultSummaryCard "
+            + "t.resultSummaryCard as resultSummaryCard, t.taskKind as taskKind "
             + "from AuditTask t";
 
     String META_SELECT = "select t.id as id, t.project.id as projectId, t.status as status, "
@@ -90,6 +90,16 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     );
 
     Optional<AuditTask> findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(Long projectId, AuditTask.TaskStatus status);
+
+    /**
+     * SAST 侧「最新 success」取数口径（TODO-114）：按 taskKind 分流，对话技能快照任务
+     * （CHAT_SNAPSHOT）即使 endTime 更新也不参与——遮蔽缺陷见 ChatSkillScanIngestService。
+     */
+    Optional<AuditTask> findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+            Long projectId, AuditTask.TaskStatus status, AuditTask.TaskKind taskKind);
+
+    Optional<AuditTask> findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+            Long projectId, String engine, AuditTask.TaskStatus status, AuditTask.TaskKind taskKind);
 
     long countByStatus(AuditTask.TaskStatus status);
 
@@ -203,6 +213,40 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
     java.util.Optional<AuditTask> findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
             @Param("projectId") Long projectId,
             @Param("status") AuditTask.TaskStatus status,
+            @Param("id") Long id
+    );
+
+    /** 增量线性基线的 SCAN 口径变体（TODO-114）：快照任务不作基线。 */
+    @Query(value = "SELECT * FROM audit_tasks FORCE INDEX (idx_audit_tasks_project_engine_status_id) "
+            + "WHERE project_id = :projectId "
+            + "AND engine = :engine "
+            + "AND status = :#{#status.name()} "
+            + "AND task_kind = :#{#taskKind.name()} "
+            + "AND id < :id "
+            + "ORDER BY id DESC "
+            + "LIMIT 1",
+            nativeQuery = true)
+    Optional<AuditTask> findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+            @Param("projectId") Long projectId,
+            @Param("engine") String engine,
+            @Param("status") AuditTask.TaskStatus status,
+            @Param("taskKind") AuditTask.TaskKind taskKind,
+            @Param("id") Long id
+    );
+
+    /** 增量线性基线的 SCAN 口径变体（TODO-114）：快照任务不作基线。 */
+    @Query(value = "SELECT * FROM audit_tasks FORCE INDEX (idx_audit_tasks_project_status_id) "
+            + "WHERE project_id = :projectId "
+            + "AND status = :#{#status.name()} "
+            + "AND task_kind = :#{#taskKind.name()} "
+            + "AND id < :id "
+            + "ORDER BY id DESC "
+            + "LIMIT 1",
+            nativeQuery = true)
+    java.util.Optional<AuditTask> findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+            @Param("projectId") Long projectId,
+            @Param("status") AuditTask.TaskStatus status,
+            @Param("taskKind") AuditTask.TaskKind taskKind,
             @Param("id") Long id
     );
 }

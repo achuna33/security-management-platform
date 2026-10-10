@@ -41,4 +41,5 @@ public interface AuditTaskListProjection {
     String getTriggerSource();
     String getScopeFingerprint();
     String getResultSummaryCard();
+    AuditTask.TaskKind getTaskKind();
 }

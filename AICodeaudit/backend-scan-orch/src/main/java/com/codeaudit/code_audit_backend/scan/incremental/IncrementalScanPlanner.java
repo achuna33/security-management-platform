@@ -295,12 +295,14 @@ public class IncrementalScanPlanner {
         if (targetTaskId != null) {
             AuditTask linearBaseline = StringUtils.hasText(targetEngine)
                     ? auditTaskRepository
-                    .findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                            projectId, targetEngine, AuditTask.TaskStatus.success, targetTaskId)
+                    .findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                            projectId, targetEngine, AuditTask.TaskStatus.success,
+                            AuditTask.TaskKind.SCAN, targetTaskId)
                     .orElse(null)
                     : auditTaskRepository
-                    .findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                            projectId, AuditTask.TaskStatus.success, targetTaskId)
+                    .findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                            projectId, AuditTask.TaskStatus.success,
+                            AuditTask.TaskKind.SCAN, targetTaskId)
                     .orElse(null);
             return isEligibleBaseline(projectId, targetTaskId, targetTask, linearBaseline)
                     ? linearBaseline
@@ -308,11 +310,12 @@ public class IncrementalScanPlanner {
         }
         AuditTask latestBaseline = StringUtils.hasText(targetEngine)
                 ? auditTaskRepository
-                .findTopByProjectIdAndEngineAndStatusOrderByEndTimeDescIdDesc(
-                        projectId, targetEngine, AuditTask.TaskStatus.success)
+                .findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, targetEngine, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
                 .orElse(null)
                 : auditTaskRepository
-                .findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(projectId, AuditTask.TaskStatus.success)
+                .findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
                 .orElse(null);
         return isEligibleBaseline(projectId, targetTaskId, targetTask, latestBaseline)
                 ? latestBaseline
@@ -365,6 +368,9 @@ public class IncrementalScanPlanner {
                 && task.getProject() != null
                 && projectId.equals(task.getProject().getId())
                 && task.getStatus() == AuditTask.TaskStatus.success
+                // 增量基线必须是正式扫描任务：对话 SCA 快照（CHAT_SNAPSHOT，0 条 SAST 数据）
+                // 即使成为最新 success 也不可作基线（TODO-114；null 视为 SCAN 兼容存量）
+                && task.getTaskKind() != AuditTask.TaskKind.CHAT_SNAPSHOT
                 && (targetTaskId == null || !targetTaskId.equals(task.getId()))
                 && (targetTaskId == null || task.getId() == null || task.getId() < targetTaskId)
                 && enginesCompatible(targetTask, task);

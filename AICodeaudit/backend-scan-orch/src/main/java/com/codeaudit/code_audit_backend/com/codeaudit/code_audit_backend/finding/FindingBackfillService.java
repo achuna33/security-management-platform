@@ -16,8 +16,10 @@ public class FindingBackfillService {
     public FindingMergeResult backfillProject(Long projectId, Long taskId) {
         Long resolvedTaskId = taskId;
         if (resolvedTaskId == null) {
+            // SCAN 口径（TODO-114）：对话快照任务不作为默认回填任务
             resolvedTaskId = auditTaskRepository
-                    .findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(projectId, AuditTask.TaskStatus.success)
+                    .findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                            projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
                     .map(AuditTask::getId)
                     .orElse(null);
         }

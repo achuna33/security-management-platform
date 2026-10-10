@@ -39,6 +39,7 @@ import { get, patch, post } from '../utils/api';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import HoverExpandAlert from '../components/HoverExpandAlert';
 import { buildVulnOpsUrl } from '../utils/vulnOpsNavigation';
+import { formatReviewReason } from '../utils/reviewReason';
 import { hasMenu } from '../utils/authz';
 import { useVulnOpsIntegration } from '../contexts/VulnOpsIntegrationContext';
 import {
@@ -1555,7 +1556,7 @@ const ProjectFindingsBoard: React.FC<ProjectFindingsBoardProps> = ({ taskId, eng
                         type={evidence.reviewStatus === 'REJECTED' ? 'warning' : 'info'}
                         style={{ marginTop: 12 }}
                         message="复核说明"
-                        description={evidence.reviewReason}
+                        description={formatReviewReason(evidence.reviewReason)}
                       />
                     ) : null}
                     <div style={{ marginTop: 14 }}>

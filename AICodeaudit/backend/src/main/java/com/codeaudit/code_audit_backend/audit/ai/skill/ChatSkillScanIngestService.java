@@ -34,6 +34,9 @@ import java.util.Map;
  * resolveTaskId 按 endTime 取最新 success 任务，故对话扫描后组件风险默认视图即显示最新结果，
  * 之后的正式扫描以更新任务自然接管。
  * <p>
+ * 口径拆分（TODO-114）：快照任务 taskKind=CHAT_SNAPSHOT，只参与组件风险等组件口径取数；
+ * SAST 侧读链（漏洞列表/增量基线/finding 合并等）按 taskKind=SCAN 查询，不被快照遮蔽。
+ * <p>
  * 失败开放：任何异常仅记日志（CHAT_SKILL_SCAN_INGESTED failed），不影响对话主流程。
  */
 @Service
@@ -290,6 +293,8 @@ public class ChatSkillScanIngestService {
         task.setEngine(resolveEngine(projectId));
         task.setStatus(AuditTask.TaskStatus.success);
         task.setEndTime(now);
+        // 无条件标记（复用存量任务也覆盖）：快照任务不参与 SAST 侧「最新 success」取数（TODO-114）
+        task.setTaskKind(AuditTask.TaskKind.CHAT_SNAPSHOT);
         task.setProgressPercent(100);
         task.setProgressStage("completed");
         task.setProgressDetail("AI 对话技能扫描快照（chat hook ingest）");

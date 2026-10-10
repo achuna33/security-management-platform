@@ -149,19 +149,28 @@ public class FindingMergeService {
         }
 
         Project project = projectService.getProjectEntityById(projectId);
+        // 双口径（TODO-114）：SAST 行取最新正式扫描（SCAN），SCA 行取组件口径最新任务（含对话快照）——
+        // 对话 SCA 快照任务只有组件数据，若单池取最新会遮蔽 SAST 行合并
+        AuditTask latestScanTask = auditTaskRepository
+                .findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
+                .orElse(null);
         AuditTask latestTask = auditTaskRepository
                 .findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(projectId, AuditTask.TaskStatus.success)
                 .orElse(null);
-        if (latestTask == null || latestTask.getId() == null) {
+        boolean noScanTask = latestScanTask == null || latestScanTask.getId() == null;
+        if (noScanTask && (latestTask == null || latestTask.getId() == null)) {
             return FindingMergeResult.builder().build();
         }
-        Long latestTaskId = latestTask.getId();
+        Long latestTaskId = latestTask != null ? latestTask.getId() : null;
         LocalDateTime now = LocalDateTime.now();
         int created = 0;
         int linked = 0;
         int regressed = 0;
 
-        List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(latestTaskId);
+        List<Vulnerability> sastRows = noScanTask
+                ? java.util.Collections.<Vulnerability>emptyList()
+                : vulnerabilityRepository.findByAuditTaskId(latestScanTask.getId());
         int sastMerged = 0;
         for (Vulnerability row : sastRows) {
             if (row == null || "SCA".equalsIgnoreCase(row.getType())) {
@@ -170,7 +179,7 @@ public class FindingMergeService {
             String fp = fingerprintService.sastFingerprintV3(projectId, row);
             ProjectFinding existing = resolveSastFinding(projectId, row);
             MergeOutcome outcome = mergeRow(project, "sast", fp, row.getSeverity(), row.getName(),
-                    latestTask, latestTaskId, now, row.getStatus(), existing);
+                    latestScanTask, latestScanTask.getId(), now, row.getStatus(), existing);
             if (outcome.created) {
                 created++;
             } else {

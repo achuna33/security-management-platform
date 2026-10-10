@@ -528,6 +528,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setSkipCallGraph(row.getSkipCallGraph());
         dto.setTriggerSource(row.getTriggerSource());
         dto.setScopeFingerprint(row.getScopeFingerprint());
+        dto.setTaskKind(row.getTaskKind() != null ? row.getTaskKind().name() : AuditTask.TaskKind.SCAN.name());
         if (row.getResultSummaryCard() != null && !row.getResultSummaryCard().isEmpty()) {
             dto.setResultSummary(ResultSummaryJson.toBoundedMap(objectMapper, row.getResultSummaryCard()));
         }
@@ -567,6 +568,7 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         dto.setSkipCallGraph(task.getSkipCallGraph());
         dto.setTriggerSource(task.getTriggerSource());
         dto.setScopeFingerprint(task.getScopeFingerprint());
+        dto.setTaskKind(task.getTaskKind() != null ? task.getTaskKind().name() : AuditTask.TaskKind.SCAN.name());
         
         if (task.getResultSummary() != null) {
             dto.setResultSummary(ResultSummaryJson.toBoundedMap(objectMapper, task.getResultSummary()));

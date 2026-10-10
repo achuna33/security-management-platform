@@ -27,24 +27,27 @@ public class FindingSnapshotSyncService {
             return;
         }
         findingDiffResultCache.invalidateProjectAfterCommit(projectId);
-        AuditTask latest = auditTaskRepository
-                .findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(projectId, AuditTask.TaskStatus.success)
-                .orElse(null);
-        if (latest == null) {
-            return;
-        }
-        List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(latest.getId());
-        for (Vulnerability row : sastRows) {
-            if (findingId.equals(row.getFindingId())) {
-                row.setStatus(status);
-                vulnerabilityRepository.save(row);
+        // 双口径（TODO-114）：SAST 行同步到最新正式扫描任务，SCA 行同步到组件口径最新任务
+        // （含对话快照）——快照任务 endTime 更新时不得让 SAST 行同步落空
+        AuditTask latestScan = latestScanTask(projectId);
+        AuditTask latestAny = latestSuccessTask(projectId);
+        if (latestScan != null) {
+            List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(latestScan.getId());
+            for (Vulnerability row : sastRows) {
+                if (findingId.equals(row.getFindingId())) {
+                    row.setStatus(status);
+                    vulnerabilityRepository.save(row);
+                }
             }
         }
-        List<ComponentVulnerability> scaRows = componentVulnerabilityRepository.findByAuditTaskId(latest.getId());
-        for (ComponentVulnerability row : scaRows) {
-            if (findingId.equals(row.getFindingId())) {
-                row.setStatus(status);
-                componentVulnerabilityRepository.save(row);
+        if (latestAny != null) {
+            List<ComponentVulnerability> scaRows =
+                    componentVulnerabilityRepository.findByAuditTaskId(latestAny.getId());
+            for (ComponentVulnerability row : scaRows) {
+                if (findingId.equals(row.getFindingId())) {
+                    row.setStatus(status);
+                    componentVulnerabilityRepository.save(row);
+                }
             }
         }
     }
@@ -55,25 +58,39 @@ public class FindingSnapshotSyncService {
             return;
         }
         findingDiffResultCache.invalidateProjectAfterCommit(projectId);
-        AuditTask latest = auditTaskRepository
+        AuditTask latestScan = latestScanTask(projectId);
+        AuditTask latestAny = latestSuccessTask(projectId);
+        if (latestScan != null) {
+            List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(latestScan.getId());
+            for (Vulnerability row : sastRows) {
+                if (findingId.equals(row.getFindingId())) {
+                    row.setSeverity(severity);
+                    vulnerabilityRepository.save(row);
+                }
+            }
+        }
+        if (latestAny != null) {
+            List<ComponentVulnerability> scaRows =
+                    componentVulnerabilityRepository.findByAuditTaskId(latestAny.getId());
+            for (ComponentVulnerability row : scaRows) {
+                if (findingId.equals(row.getFindingId())) {
+                    row.setSeverity(severity);
+                    componentVulnerabilityRepository.save(row);
+                }
+            }
+        }
+    }
+
+    private AuditTask latestScanTask(Long projectId) {
+        return auditTaskRepository
+                .findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
+                .orElse(null);
+    }
+
+    private AuditTask latestSuccessTask(Long projectId) {
+        return auditTaskRepository
                 .findTopByProjectIdAndStatusOrderByEndTimeDescIdDesc(projectId, AuditTask.TaskStatus.success)
                 .orElse(null);
-        if (latest == null) {
-            return;
-        }
-        List<Vulnerability> sastRows = vulnerabilityRepository.findByAuditTaskId(latest.getId());
-        for (Vulnerability row : sastRows) {
-            if (findingId.equals(row.getFindingId())) {
-                row.setSeverity(severity);
-                vulnerabilityRepository.save(row);
-            }
-        }
-        List<ComponentVulnerability> scaRows = componentVulnerabilityRepository.findByAuditTaskId(latest.getId());
-        for (ComponentVulnerability row : scaRows) {
-            if (findingId.equals(row.getFindingId())) {
-                row.setSeverity(severity);
-                componentVulnerabilityRepository.save(row);
-            }
-        }
     }
 }

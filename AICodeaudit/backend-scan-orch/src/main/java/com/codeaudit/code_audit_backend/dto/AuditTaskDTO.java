@@ -40,4 +40,6 @@ public class AuditTaskDTO {
     private String triggerSource;
     private String scanOptionsJson;
     private String scopeFingerprint;
+    /** 任务口径：SCAN 正式扫描 / CHAT_SNAPSHOT 对话技能快照（TODO-114，null 视为 SCAN）。 */
+    private String taskKind;
 }

@@ -53,12 +53,14 @@ public class OpsMetricsService {
     public OpsMetricsResponse getProjectMetrics(Long projectId, Long taskId, String engine) {
         AuditTask task = resolveTask(projectId, taskId, engine);
         Long resolvedTaskId = task != null ? task.getId() : null;
+        AuditTask componentTask = resolveComponentTask(projectId, taskId, engine);
+        Long componentTaskId = componentTask != null ? componentTask.getId() : null;
 
         List<Vulnerability> sastRows = resolvedTaskId != null
                 ? vulnerabilityRepository.findByAuditTaskId(resolvedTaskId)
                 : new ArrayList<Vulnerability>();
-        List<ComponentVulnerability> scaRows = resolvedTaskId != null
-                ? componentVulnerabilityRepository.findByAuditTaskId(resolvedTaskId)
+        List<ComponentVulnerability> scaRows = componentTaskId != null
+                ? componentVulnerabilityRepository.findByAuditTaskId(componentTaskId)
                 : new ArrayList<ComponentVulnerability>();
 
         OpsMetricsResponse response = new OpsMetricsResponse();
@@ -98,6 +100,27 @@ public class OpsMetricsService {
                             || AnalysisEngineCodes.normalize(engine)
                             .equals(AnalysisEngineCodes.normalize(t.getEngine())))
                     .orElse(null);
+        }
+        // SCAN 口径（TODO-114）：默认任务取最新正式扫描，对话快照不遮蔽 SAST 指标
+        if (StringUtils.hasText(engine)) {
+            return auditTaskRepository
+                    .findTopByProjectIdAndEngineAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                            projectId,
+                            AnalysisEngineCodes.normalize(engine),
+                            AuditTask.TaskStatus.success,
+                            AuditTask.TaskKind.SCAN)
+                    .orElse(null);
+        }
+        return auditTaskRepository
+                .findTopByProjectIdAndStatusAndTaskKindOrderByEndTimeDescIdDesc(
+                        projectId, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN)
+                .orElse(null);
+    }
+
+    /** 组件口径（含对话快照，TODO-114）：SCA 行取数用；指定 taskId 时与 SAST 同任务。 */
+    private AuditTask resolveComponentTask(Long projectId, Long taskId, String engine) {
+        if (taskId != null) {
+            return resolveTask(projectId, taskId, engine);
         }
         if (StringUtils.hasText(engine)) {
             return auditTaskRepository

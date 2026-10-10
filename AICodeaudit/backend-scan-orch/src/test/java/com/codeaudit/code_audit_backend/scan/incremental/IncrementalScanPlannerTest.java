@@ -90,8 +90,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(successTask(20L)));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L)).thenReturn(Optional.of(baseline));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L)).thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.empty());
         when(callGraphParseService.resolveUploadedArtifactPath("baseline")).thenReturn(null);
@@ -151,8 +151,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "JAVA_DEEP", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "JAVA_DEEP", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.empty());
 
         IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
@@ -160,8 +160,8 @@ class IncrementalScanPlannerTest {
         assertEquals(IncrementalScanMode.FULL, plan.getMode());
         assertEquals("无可用基线任务", plan.getReason());
         verify(auditTaskRepository, never())
-                .findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                        PROJECT_ID, AuditTask.TaskStatus.success, 20L);
+                .findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                        PROJECT_ID, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L);
         verify(artifactManifestCacheService, never()).getOrBuild(any(), any(Path.class), any());
     }
 
@@ -180,8 +180,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L)).thenReturn(Optional.of(baseline));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L)).thenReturn(Optional.of(baseline));
 
         IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
 
@@ -213,8 +213,8 @@ class IncrementalScanPlannerTest {
         assertEquals(IncrementalScanMode.FULL, plan.getMode());
         assertTrue(plan.getReason().contains("Manifest 缓存均缺失"));
         verify(auditTaskRepository, never())
-                .findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                        PROJECT_ID, AuditTask.TaskStatus.success, 20L);
+                .findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                        PROJECT_ID, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L);
     }
 
     @Test
@@ -242,8 +242,8 @@ class IncrementalScanPlannerTest {
         assertEquals(IncrementalScanMode.FULL, plan.getMode());
         assertTrue(plan.getReason().contains("Manifest 缓存均缺失"));
         verify(auditTaskRepository, never())
-                .findTopByProjectIdAndStatusAndIdLessThanOrderByIdDesc(
-                        PROJECT_ID, AuditTask.TaskStatus.success, 30L);
+                .findTopByProjectIdAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                        PROJECT_ID, AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 30L);
     }
 
     @Test
@@ -270,8 +270,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L)).thenReturn(Optional.of(baseline));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L)).thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(baselineManifest));
         when(artifactManifestCacheService.getOrBuild(target, currentArtifact, Collections.emptyList()))
@@ -314,8 +314,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L)).thenReturn(Optional.of(baseline));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L)).thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(baselineManifest));
         when(artifactManifestCacheService.getOrBuild(target, currentArtifact, Collections.emptyList()))
@@ -353,8 +353,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L)).thenReturn(Optional.of(baseline));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L)).thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(baselineManifest));
         when(artifactManifestCacheService.getOrBuild(target, currentArtifact, Collections.emptyList()))
@@ -378,8 +378,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenThrow(new RuntimeException("missing forced index"));
 
         IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
@@ -405,8 +405,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(manifest));
@@ -438,8 +438,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(manifest));
@@ -469,8 +469,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.emptyList()))
                 .thenReturn(Optional.of(manifest));
@@ -497,8 +497,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.of(baseline));
 
         IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
@@ -533,8 +533,8 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
         when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(target));
-        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndIdLessThanOrderByIdDesc(
-                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, 20L))
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
                 .thenReturn(Optional.of(baseline));
         when(artifactManifestCacheService.loadCached(baseline, Collections.singletonList("target/generated-sources")))
                 .thenReturn(Optional.of(baselineManifest));
@@ -552,6 +552,28 @@ class IncrementalScanPlannerTest {
         IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
 
         assertEquals(IncrementalScanMode.INCREMENTAL, plan.getMode());
+    }
+
+    @Test
+    void plan_chatSnapshotTaskNeverServesAsBaseline(@TempDir Path tempDir) throws Exception {
+        // TODO-114：对话 SCA 快照任务（0 条 SAST 数据）即使混进基线候选（模拟查询层遗漏），
+        // isEligibleBaseline 闸门也必须拒绝——快照作增量基线会把增量比对错判为全量变更
+        Path currentArtifact = Files.createFile(tempDir.resolve("current.zip"));
+        AuditTask snapshot = successTask(10L);
+        snapshot.setTaskKind(AuditTask.TaskKind.CHAT_SNAPSHOT);
+
+        ScanOptions options = new ScanOptions();
+        options.setScanMode(ScanOptions.MODE_INCREMENTAL);
+        when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
+        when(auditTaskRepository.findById(20L)).thenReturn(Optional.of(successTask(20L)));
+        when(auditTaskRepository.findTopByProjectIdAndEngineAndStatusAndTaskKindAndIdLessThanOrderByIdDesc(
+                PROJECT_ID, "INTERNAL", AuditTask.TaskStatus.success, AuditTask.TaskKind.SCAN, 20L))
+                .thenReturn(Optional.of(snapshot));
+
+        IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
+
+        assertEquals(IncrementalScanMode.FULL, plan.getMode());
+        verify(artifactManifestCacheService, never()).loadCached(any(), any());
     }
 
     private AuditTask successTask(Long id) {

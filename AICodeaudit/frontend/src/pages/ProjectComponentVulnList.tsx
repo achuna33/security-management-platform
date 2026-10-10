@@ -83,6 +83,8 @@ type AuditTaskOption = {
   endTime?: string | null;
   revision?: string;
   engine?: string;
+  /** SCAN 正式扫描 / CHAT_SNAPSHOT 对话技能快照（TODO-114） */
+  taskKind?: string;
 };
 
 type ProjectComponent = {
@@ -161,6 +163,12 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffData, setDiffData] = useState<DiffApiResponse | null>(null);
+
+  // 当前视图任务是否为对话快照（TODO-114：与正式扫描区分口径提示）
+  const currentTaskIsSnapshot = useMemo(
+    () => auditTasks.some((t) => t.id === data?.taskId && t.taskKind === 'CHAT_SNAPSHOT'),
+    [auditTasks, data?.taskId],
+  );
 
   const fetchComponents = useCallback(async () => {
     if (!projectId) {
@@ -612,7 +620,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
           </Title>
           <Text type="secondary" style={{ fontSize: 12 }}>
             基于最新成功扫描任务的 SCA 结果
-            {data?.taskId ? `（任务 #${data.taskId}）` : ''}
+            {data?.taskId ? `（任务 #${data.taskId}${currentTaskIsSnapshot ? ' · 对话快照' : ''}）` : ''}
           </Text>
           <Tag color="processing" style={{ marginTop: 6 }}>
             {analysisEngineLabel(data?.engine || engine)}
@@ -631,7 +639,7 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
                   .filter((t) => t.id !== data?.taskId)
                   .map((t) => ({
                     value: t.id,
-                    label: `#${t.id}${t.revision ? ` (${t.revision.slice(0, 8)})` : ''}`,
+                    label: `#${t.id}${t.revision ? ` (${t.revision.slice(0, 8)})` : ''}${t.taskKind === 'CHAT_SNAPSHOT' ? ' · 对话快照' : ''}`,
                   }))}
               />
               <Button

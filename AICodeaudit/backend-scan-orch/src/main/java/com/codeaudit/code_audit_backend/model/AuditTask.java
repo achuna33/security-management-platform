@@ -117,6 +117,16 @@ public class AuditTask {
     @Column(name = "trigger_source")
     private String triggerSource;
 
+    /**
+     * 任务口径：正式扫描 vs 对话技能快照。对话 SCA 快照任务（chat hook ingest）只有组件数据、
+     * endTime 随轮次刷新，若与正式扫描同池参与「最新 success」排序会遮蔽 SAST 漏洞列表 /
+     * 增量基线等取数——SAST 侧读链按 {@code taskKind = SCAN} 分流（TODO-114）。
+     * 存量 NULL 行由启动迁移回填 SCAN，新插入由实体默认值兜底。
+     */
+    @Column(name = "task_kind", length = 32)
+    @Enumerated(EnumType.STRING)
+    private TaskKind taskKind = TaskKind.SCAN;
+
     @Column(name = "scan_options_json", columnDefinition = "TEXT")
     private String scanOptionsJson;
 
@@ -129,5 +139,12 @@ public class AuditTask {
 
     public enum ScanType {
         STATIC, DYNAMIC
+    }
+
+    public enum TaskKind {
+        /** 正式扫描任务（参与全部「最新 success」取数口径）。 */
+        SCAN,
+        /** 对话技能快照任务：仅组件风险口径可见，不遮蔽 SAST 侧取数（幂等键 chat-sca-*）。 */
+        CHAT_SNAPSHOT
     }
 }

@@ -166,6 +166,8 @@ interface AuditTask {
   engine?: string;
   errorMessage?: string;
   resultSummary?: ResultSummary;
+  /** SCAN 正式扫描 / CHAT_SNAPSHOT 对话技能快照（TODO-114） */
+  taskKind?: string;
 }
 
 interface SecurityAgentRun {
@@ -573,7 +575,7 @@ const AuditTasks: React.FC = () => {
                 style={{ marginBottom: 8 }}
               >
                 <List.Item.Meta
-                  title={<div className="scan-task-title"><div><span className="scan-task-id">#{task.id}</span><strong>{task.name}</strong></div><Tag color={task.status === 'success' ? 'success' : task.status === 'running' ? 'processing' : task.status === 'pending' ? 'default' : 'error'}>{formatTaskStatusLabel(task.status)}</Tag></div>}
+                  title={<div className="scan-task-title"><div><span className="scan-task-id">#{task.id}</span><strong>{task.name}</strong>{task.taskKind === 'CHAT_SNAPSHOT' && <Tag style={{ marginInlineStart: 8 }}>对话快照</Tag>}</div><Tag color={task.status === 'success' ? 'success' : task.status === 'running' ? 'processing' : task.status === 'pending' ? 'default' : 'error'}>{formatTaskStatusLabel(task.status)}</Tag></div>}
                   description={
                     <div className="scan-task-metadata">
                       <div>

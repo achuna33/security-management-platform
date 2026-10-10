@@ -405,6 +405,8 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
   const runningRef = useRef(false);
+  /** 本轮启动时间戳：SSE 收尾路径全部失效时（断连卡死兜底），超过 stale 阈值放行新请求。 */
+  const runningSinceRef = useRef(0);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
   const [activeDefectId, setActiveDefectId] = useState<number | undefined>();
@@ -445,7 +447,16 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
         userQuestion,
         useLayoutPanel: useLayoutPanelOverride,
       } = opts;
-      if (!projectId || runningRef.current) return;
+      // 45 分钟 > 后端任务超时上限（timeoutSeconds 默认 1800s）：超时仍 running 视为断连残留，
+      // 放行并清理旧连接（TODO-113 遗留②：收尾路径失效时重审点击不再被静默吞掉）
+      const STALE_RUNNING_MS = 45 * 60 * 1000;
+      if (!projectId) return;
+      if (runningRef.current && Date.now() - runningSinceRef.current < STALE_RUNNING_MS) return;
+      if (runningRef.current) {
+        esRef.current?.close();
+        esRef.current = null;
+        runningRef.current = false;
+      }
 
       esRef.current?.close();
       let userId = opts.userId ?? '';
@@ -467,6 +478,7 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       const effectiveSkipAudited = effectiveForce ? false : skipAudited;
 
       runningRef.current = true;
+      runningSinceRef.current = Date.now();
       setRunning(true);
       setProgress({ current: 0, total: 0 });
       const preferPanel =
@@ -547,7 +559,13 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       if (pathId != null && pathId > 0) params.set('pathId', String(pathId));
       if (pathKeyHash?.trim()) params.set('pathKeyHash', pathKeyHash.trim());
 
-      const es = createAuthEventSource(`/api/ai-audit/hit-defects?${params.toString()}`);
+      let es: EventSource;
+      try {
+        es = createAuthEventSource(`/api/ai-audit/hit-defects?${params.toString()}`);
+      } catch (err) {
+        failJob(err instanceof Error ? err.message : '建立审计连接失败');
+        return;
+      }
       esRef.current = es;
 
       attachHitDefectsListeners(es, runId, runIdRef, callbacksRef, aiPanel, gotStartRef, finishJob, failJob, setProgress);
@@ -555,9 +573,9 @@ export function useHitDefectsAudit(callbacks: HitDefectsCallbacks = {}) {
       es.onerror = () => {
         if (runId !== runIdRef.current || gotJobDone) return;
         if (es.readyState === EventSource.CLOSED) {
-          if (!gotJobDone && gotStartRef.current && runningRef.current) {
-            failJob('连接已关闭，分析可能未完成');
-          }
+          // CLOSED 即终局：无论是否收到过 start 事件都收尾（TODO-113 遗留②，
+          // 旧条件要求 gotStartRef 为 true，网关在 start 前断连会卡死 runningRef）
+          failJob('连接已关闭，分析可能未完成');
           return;
         }
         failJob('连接中断，请稍后重试');
