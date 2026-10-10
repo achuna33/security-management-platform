@@ -157,6 +157,19 @@ interface BatchScanJob {
   results?: BatchScanResult[];
 }
 
+/** 批量扫描预检单项：hasScanResults=true 的可复用项目在重扫时会被重置漏洞信息 */
+interface BatchScanPrecheckItem {
+  systemId: number;
+  systemName?: string;
+  projectId?: number;
+  version?: string;
+  reusableProject?: boolean;
+  hasScanResults?: boolean;
+  vulnerabilityCount?: number;
+  aiAuditConclusionCount?: number;
+  componentSnapshotCount?: number;
+}
+
 interface BatchScanResult {
   systemId: number;
   systemName: string;
@@ -828,9 +841,57 @@ const SystemManagement: React.FC = () => {
     setBatchTemplate((prev) => ({ ...prev, ...patch }));
   };
 
+  /** 批量扫描预检：找出会被复用重扫（重置漏洞信息）的项目 */
+  const fetchBatchResetTargets = async (): Promise<BatchScanPrecheckItem[]> => {
+    try {
+      const items = await post<BatchScanPrecheckItem[]>('/api/systems/batch-scan/precheck', {
+        systemIds: batchScanTargets.map((system) => system.id),
+        projectVersion: batchProjectVersion.trim() || 'batch-git',
+      });
+      return (Array.isArray(items) ? items : []).filter(
+        (item) => item.hasScanResults && item.reusableProject,
+      );
+    } catch {
+      // 预检失败不阻断提交，与既有提交路径的容错口径一致
+      return [];
+    }
+  };
+
+  const confirmBatchRescanReset = (resetTargets: BatchScanPrecheckItem[]) => {
+    const names = resetTargets.map((item) => item.systemName || `系统 #${item.systemId}`);
+    const shownNames = names.length > 5
+      ? `${names.slice(0, 5).join('、')} 等 ${names.length} 个系统`
+      : names.join('、');
+    const vulnerabilityTotal = resetTargets.reduce((sum, item) => sum + (item.vulnerabilityCount || 0), 0);
+    const aiConclusionTotal = resetTargets.reduce(
+      (sum, item) => sum + (item.aiAuditConclusionCount || 0), 0);
+    const isFullScan = batchTemplate.defaultScanMode === 'full';
+    const resetDescription = isFullScan
+      ? '本次为全量扫描：将删除上述项目旧漏洞快照、组件依赖与组件风险快照后重建，已写入漏洞台账的 AI 审计结论与人工处置状态会全部丢失。'
+      : '本次为增量扫描：将重建上述项目的漏洞台账，变更影响区内的漏洞 AI 审计结论与处置状态会丢失（未变更区结论保留）。';
+    Modal.confirm({
+      title: `重复扫描会重置 ${resetTargets.length} 个项目的漏洞信息，是否继续？`,
+      width: 560,
+      content: (
+        <div>
+          <p>以下系统此前已通过批量扫描生成漏洞数据，重复扫描会重置对应项目的漏洞信息：</p>
+          <p style={{ fontWeight: 600 }}>{shownNames}</p>
+          <p>
+            涉及漏洞记录共 {vulnerabilityTotal} 条
+            {aiConclusionTotal > 0 ? `，其中 ${aiConclusionTotal} 条已写入 AI 审计结论` : ''}。
+          </p>
+          <p>{resetDescription}</p>
+        </div>
+      ),
+      okText: '继续扫描',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => submitBatchScanJob(),
+    });
+  };
+
   const handleStartBatchScan = async () => {
-    const gitSystems = batchScanTargets;
-    if (gitSystems.length === 0) {
+    if (batchScanTargets.length === 0) {
       message.warning('请先勾选至少一个当前可提交的 Git 系统');
       return;
     }
@@ -842,6 +903,16 @@ const SystemManagement: React.FC = () => {
       message.error('保存模板时必须填写模板名称');
       return;
     }
+    const resetTargets = await fetchBatchResetTargets();
+    if (resetTargets.length > 0) {
+      confirmBatchRescanReset(resetTargets);
+      return;
+    }
+    await submitBatchScanJob();
+  };
+
+  const submitBatchScanJob = async () => {
+    const gitSystems = batchScanTargets;
     setBatchScanLoading(true);
     try {
       const normalizedTemplate = {

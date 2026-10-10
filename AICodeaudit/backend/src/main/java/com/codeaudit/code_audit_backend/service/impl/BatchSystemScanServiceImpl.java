@@ -5,6 +5,8 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineLanguageSupport;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.audit.AuditTaskProcessor;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanItemResult;
+import com.codeaudit.code_audit_backend.dto.BatchSystemScanPrecheckItem;
+import com.codeaudit.code_audit_backend.dto.BatchSystemScanPrecheckRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanResponse;
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
@@ -15,8 +17,11 @@ import com.codeaudit.code_audit_backend.entity.System;
 import com.codeaudit.code_audit_backend.model.BatchSystemScanJob;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.BatchSystemScanJobRepository;
+import com.codeaudit.code_audit_backend.repository.ComponentVulnerabilityRepository;
+import com.codeaudit.code_audit_backend.repository.ProjectComponentRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.repository.SystemRepository;
+import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
 import com.codeaudit.code_audit_backend.scan.MemoryPressureGuard;
 import com.codeaudit.code_audit_backend.scan.ScanPipelineService;
 import com.codeaudit.code_audit_backend.scan.ScanTaskCreateResult;
@@ -56,6 +61,9 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
     private final ScanConfigTemplateServiceImpl templateService;
     private final BatchSystemScanJobRepository jobRepository;
     private final MemoryPressureGuard memoryPressureGuard;
+    private final VulnerabilityRepository vulnerabilityRepository;
+    private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
+    private final ProjectComponentRepository projectComponentRepository;
 
     @org.springframework.beans.factory.annotation.Value("${batch-system-scan.max-submit-per-request:50}")
     private int maxSubmitPerRequest;
@@ -129,6 +137,50 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
             job.setUpdatedAt(LocalDateTime.now());
             jobRepository.save(job);
         });
+    }
+
+    @Override
+    public List<BatchSystemScanPrecheckItem> precheckResetImpact(BatchSystemScanPrecheckRequest request) {
+        String requestedVersion = resolveBatchProjectVersion(request == null ? null : request.getProjectVersion());
+        List<BatchSystemScanPrecheckItem> items = new ArrayList<BatchSystemScanPrecheckItem>();
+        for (System system : resolveTargetSystems(request == null ? null : request.getSystemIds())) {
+            BatchSystemScanPrecheckItem item = new BatchSystemScanPrecheckItem();
+            item.setSystemId(system.getId());
+            item.setSystemName(system.getSystemName());
+            if (!StringUtils.hasText(system.getRepositoryUrl())) {
+                // 未配置 Git 地址的系统会被批量扫描跳过，不存在重置既有数据的可能
+                items.add(item);
+                continue;
+            }
+            Project existing = projectRepository.findBySystemIdAndVersion(system.getId(), requestedVersion);
+            boolean reusable = isReusableBatchProject(existing);
+            item.setReusableProject(reusable);
+            if (reusable) {
+                item.setProjectId(existing.getId());
+                item.setVersion(existing.getVersion());
+                long vulnerabilityCount = vulnerabilityRepository.countByProject_Id(existing.getId());
+                long componentCount = componentVulnerabilityRepository.countByProject_Id(existing.getId())
+                        + projectComponentRepository.countByProject_Id(existing.getId());
+                item.setVulnerabilityCount(vulnerabilityCount);
+                item.setAiAuditConclusionCount(
+                        vulnerabilityRepository.countByProject_IdAndAiAuditConclusionIsNotNull(existing.getId()));
+                item.setComponentSnapshotCount(componentCount);
+                item.setHasScanResults(vulnerabilityCount > 0 || componentCount > 0
+                        || Boolean.TRUE.equals(existing.getAuditCompleted()));
+            }
+            items.add(item);
+        }
+        return items;
+    }
+
+    private boolean isReusableBatchProject(Project project) {
+        return project != null
+                && "批量扫描自动创建".equals(project.getDescription())
+                && DETECTION_METHOD_GIT.equals(project.getDetectionMethod());
+    }
+
+    private String resolveBatchProjectVersion(String requestedVersion) {
+        return StringUtils.hasText(requestedVersion) ? requestedVersion.trim() : "batch-git";
     }
 
     private ScanConfigTemplateDTO maybeSaveTemplate(BatchSystemScanRequest request, ScanConfigTemplateDTO template) {
@@ -368,12 +420,16 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
     }
 
     private List<System> resolveTargets(BatchSystemScanRequest request) {
-        if (request.getSystemIds() == null || request.getSystemIds().isEmpty()) {
+        return resolveTargetSystems(request.getSystemIds());
+    }
+
+    private List<System> resolveTargetSystems(List<Long> systemIds) {
+        if (systemIds == null || systemIds.isEmpty()) {
             List<System> all = systemRepository.findAll();
             all.sort(Comparator.comparing(System::getId));
             return all;
         }
-        Set<Long> uniqueIds = new LinkedHashSet<Long>(request.getSystemIds());
+        Set<Long> uniqueIds = new LinkedHashSet<Long>(systemIds);
         List<System> systems = new ArrayList<System>();
         for (Long id : uniqueIds) {
             if (id != null) {
@@ -385,14 +441,11 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
 
     private ProjectDTO createOrReuseProject(System system, ScanConfigTemplateDTO template,
             BatchSystemScanRequest request, Long jobId) {
-        String requestedVersion = StringUtils.hasText(request.getProjectVersion())
-                ? request.getProjectVersion().trim()
-                : "batch-git";
+        String requestedVersion = resolveBatchProjectVersion(request.getProjectVersion());
         String version = requestedVersion;
         Project existing = projectRepository.findBySystemIdAndVersion(system.getId(), version);
         if (existing != null) {
-            if ("批量扫描自动创建".equals(existing.getDescription())
-                    && DETECTION_METHOD_GIT.equals(existing.getDetectionMethod())) {
+            if (isReusableBatchProject(existing)) {
                 return toProjectDto(existing);
             }
 
@@ -406,8 +459,7 @@ public class BatchSystemScanServiceImpl implements BatchSystemScanService {
                     available = true;
                     break;
                 }
-                if ("批量扫描自动创建".equals(existing.getDescription())
-                        && DETECTION_METHOD_GIT.equals(existing.getDetectionMethod())) {
+                if (isReusableBatchProject(existing)) {
                     return toProjectDto(existing);
                 }
             }

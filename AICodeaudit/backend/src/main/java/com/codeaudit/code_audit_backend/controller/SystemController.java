@@ -3,6 +3,8 @@ package com.codeaudit.code_audit_backend.controller;
 import com.codeaudit.code_audit_backend.dto.SystemOverviewDto;
 import com.codeaudit.code_audit_backend.dto.SystemScanHealthDto;
 import com.codeaudit.code_audit_backend.dto.BatchSystemDeleteRequest;
+import com.codeaudit.code_audit_backend.dto.BatchSystemScanPrecheckItem;
+import com.codeaudit.code_audit_backend.dto.BatchSystemScanPrecheckRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanRequest;
 import com.codeaudit.code_audit_backend.dto.BatchSystemScanResponse;
 import com.codeaudit.code_audit_backend.entity.System;
@@ -235,6 +237,26 @@ public class SystemController {
         } catch (Exception e) {
             return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
                     .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "批量扫描创建失败: " + e.getMessage(), null));
+        }
+    }
+
+    /**
+     * 批量扫描预检：按与提交时一致的项目版本口径，返回所选系统中将被复用重扫的项目
+     * 及其已有扫描数据规模（漏洞数、AI 审计结论数、组件快照数），供前端在提交前
+     * 弹出「重复扫描会重置此项目的漏洞信息」确认。
+     */
+    @PostMapping("/batch-scan/precheck")
+    public ResponseEntity<?> precheckBatchScan(@RequestBody BatchSystemScanPrecheckRequest request) {
+        if (request == null || request.getSystemIds() == null || request.getSystemIds().isEmpty()) {
+            return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.BAD_REQUEST, "请至少选择一个系统", null));
+        }
+        try {
+            List<BatchSystemScanPrecheckItem> items = batchSystemScanService.precheckResetImpact(request);
+            return ResponseEntity.ok(items);
+        } catch (Exception e) {
+            return ResponseEntity.status(ErrorCode.INTERNAL_ERROR.getHttpStatus())
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "批量扫描预检失败: " + e.getMessage(), null));
         }
     }
 
