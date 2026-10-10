@@ -307,8 +307,10 @@ public class MavenPomParser {
                 if (coordinate == null) {
                     continue;
                 }
+                boolean versionFromBom = false;
                 if (!StringUtils.hasText(version) && dependencyManagement.containsKey(coordinate)) {
                     version = dependencyManagement.get(coordinate);
+                    versionFromBom = true;
                 }
                 boolean unresolved = PackageCoordinateNormalizer.isUnresolvedVersion(version);
                 String confidence = unresolved ? "unresolved" : "medium";
@@ -321,7 +323,9 @@ public class MavenPomParser {
                         .direct("dependencies".equals(sectionTag))
                         .versionResolved(!unresolved && StringUtils.hasText(version))
                         .resolutionConfidence(confidence)
-                        .resolutionSource("manifest")
+                        // 版本由 dependencyManagement（父 POM/BOM）补全时标注 bom，供 SCA/对话区分版本口径
+                        .resolutionSource(versionFromBom && StringUtils.hasText(version) && !unresolved
+                                ? "bom" : "manifest")
                         .build());
             }
         }

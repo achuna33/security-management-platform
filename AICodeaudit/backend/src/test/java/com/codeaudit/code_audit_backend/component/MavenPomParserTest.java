@@ -32,6 +32,7 @@ class MavenPomParserTest {
         assertEquals("org.apache.logging.log4j:log4j-core", deps.get(0).getPackageName());
         assertEquals("2.14.1", deps.get(0).getVersion());
         assertTrue(deps.get(0).isVersionResolved());
+        assertEquals("manifest", deps.get(0).getResolutionSource());
     }
 
     @Test
@@ -90,6 +91,8 @@ class MavenPomParserTest {
         assertEquals(1, deps.size());
         assertEquals("2.17.2", deps.get(0).getVersion());
         assertTrue(deps.get(0).isVersionResolved());
+        // 版本由父 POM dependencyManagement 补全 → 标注 bom（对话/SCA 区分版本口径）
+        assertEquals("bom", deps.get(0).getResolutionSource());
     }
 
     @Test

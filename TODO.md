@@ -879,9 +879,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：新增 PiAgentGrepBytecodeSupportTest(3)/PiAgentWalkCacheTest(5)/PiAgentReadDecompileTest(2)；aimem 回归 41 用例 + Taint 调用方 17 用例不改断言全绿；CfrDriver 与旧 CLI 在 inner/lambda/companion/嵌套路径四形态规范化等价；UnifiedFindingFingerprintTest 4/4。浏览器 E2E（项目 62，DeepSeek）：jar 上传→结构树→`/api/files/jar-file-content` 反编译完整源码；Pi Agent 实跑 grep 11 命中全为 `:const[i]:` 零乱码（Runtime/getRuntime/exec/executeQuery/SQL 串/jdbc 密码），read 返回 CFR 全文并 `startLine=13` 精准分段；修复后重扫 `Data too long` 清零。
 - 遗留（环境/模型侧，非本改动）：deepseek-v4-flash 三次扫描均未在轮次内产出合法 submit_findings JSON（建议 v4-pro 复测或调大 agent.max-turns）；本机代理 7891 退出后 env 残留致外网间歇超时；`LLM_RAG_MODEL=Qwen/Qwen3-0.6B` 与 DeepSeek 端点错配致聊天入口报错（未动配置）。四期可选增强 grep `mode="decompiled"` 按方案裁剪未做。
 
+### TODO-112 [x] 对话 SCA 补全——BOM 版本解析链接入（Nexus 优先/官方仓库回退）+ 报告开头数据口径 + CSV 未声明可见（2026-10-10）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户追问「第 4 段为什么有的组件没扫描」并指示：Maven 父 POM/BOM 解析**优先用平台设置 SCA 配置里的 Nexus 服务地址，失败回退官方 Maven 仓库**；随后要求落实此前建议的 ②（无快照/数据口径提示提前到报告开头）③（版本未声明条目进 CSV）。根因链：对话 dependencies 数据域回退解析用的是裸 `new MavenPomParser()`（两参 parse 不带 scanRoot，父 POM/BOM 解析链从未启用），且平台解析链本身只有「本地 → Nexus」没有官方仓库回退。
+- 改动（平台侧）：**MavenCentralPomClient**（新，repo1.maven.org POM 拉取，超时沿用 Nexus 设置）+ **MavenPomResolver 三级回退**（制品内/本地 ~/.m2 → Nexus 私服 → Maven Central）；**MavenPomParser** BOM 补全版本标注 `resolutionSource=bom`（区分版本口径）；**DependenciesContextProvider** 注入 resolver、zip 制品解压临时目录作 scanRoot 走父 POM 链、数据域新增 declaredCount/bomResolvedCount/unresolvedCount/unresolvedComponents 与组件级 versionResolved/resolutionSource/scope/sourcePath，注入段 markdown 增加「版本口径」行与版本解析列。SCA 快照路径组件行同步补 versionResolved/resolutionSource。
+- 改动（技能包 1.4.0，运行时数据）：osv_chat 以平台库存为权威合并（BOM 解析条目参与 OSV 匹配，`collect_findings` 对合并新增依赖补查）；`data_coverage` 数据块 + hints 首条「[数据口径]」（无快照建议/BOM 通道/未声明清单）；CSV 依赖清单增「版本来源」列（声明/BOM 解析）并纳入未声明行、概况增数据口径行；promptSection 要求报告开头先给「数据口径」段。Dep 增 origin 字段。
+- 验证：单测新增/扩展 7（resolver 三级回退顺序、parser bom 标签、central URL 拼装、provider 本地父 POM 集成含三分类统计与口径文案），相关六类 38 全绿。E2E（项目 61，消息 3498）：**12 个依赖全部入列（版本声明 5 / BOM 解析 7 / 未声明 0）**——spring-boot-starter-*@2.7.18、h2@2.1.214、mysql-connector-j@8.0.33、groovy@3.0.19 由父 POM 链经 Maven Central 解析（本环境 Nexus 未配置，直连官方回退生效）；**漏洞 5→7 条**（新增 mysql-connector-j 8.3 高危、h2 7.8 高危，含完整 CVSS 向量/CWE/双编号/修复版本/参考链接）；模型回复以「## 数据口径」开篇（数据来源/无快照建议/三类计数/Nexus→Central 通道）；CSV 32 行含口径行与版本来源列。两轮排障：①首轮容器跑旧 jar（tag 已在上轮修正）；②`findings` 局部引用在合并前取值致补查结果不进 hints/data/export——引用移到合并后修复并复验。
+- 备注：MavenPomParser 对「作为独立清单解析的父 POM」会把 dependencyManagement 条目计为声明依赖（getElementsByTagName 全文档匹配，多模块本地父 POM 场景存在重复计数可能，靠同版本 dedupe 兜底）——既有行为，登记待评估；BOM 解析无缓存（每次对话拉父 POM 链，2-4 个请求），频率低暂可接受；传递依赖仍未展开（快照/mvn dependency:tree 口径已在报告中提示）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-10 | 32a1412 | TODO-112 | 对话 SCA 补全：Maven BOM 版本解析三级回退（本地→Nexus→Maven Central）+ Provider 注入 resolver/zip scanRoot + 数据口径三分类 + 技能包 1.4.0（库存合并/补查/口径置顶/CSV 版本来源） | 单测 38 全绿；E2E 项目 61：12 依赖全入列（BOM 7）、漏洞 5→7、回复口径开篇、CSV 32 行 | 父 POM 独立解析重复计数登记待评估；BOM 拉取无缓存 |
 | 2026-10-10 | 5174a0c | TODO-111 | grep 对 jar/class 支持：常量池 `:const[i]:` 匹配 + 二进制嗅探 + SKILL 引导；ArtifactWalkCache 回放缓存；read 反编译 per-scan 缓存 + CfrDriver 进程内化；顺手修嵌套 `!/` 前导斜杠与 finding_fingerprint 超长两处既有缺陷 | 新增 10 测试 + aimem/Taint 回归 58 用例全绿；CfrDriver↔CLI 四形态等价；浏览器 E2E grep 11 命中零乱码、read CFR 全文+分段 | flash 模型未产出 submit JSON（换 pro 复测）；RAG 模型名错配待用户改配置 |
 | 2026-10-10 | eb921d3 | TODO-109 | 对话技能产物通用下载：脚本 data.export 声明式契约 + SkillExportCsvRenderer 唯一成文 + 消息级下载端点 + message_id 贯通 + 前端完整 CSV/回退双路（技能包 1.2.0 运行时数据） | 单测 44 全绿（新增 15）；npm run build；E2E 项目 61 完整 CSV（BOM+四节）下载、刷新后可下载、旧消息回退 | 问题①（promptSection 结论先行）待办 |
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
