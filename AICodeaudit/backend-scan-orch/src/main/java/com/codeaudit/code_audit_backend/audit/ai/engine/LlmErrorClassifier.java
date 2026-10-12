@@ -59,6 +59,11 @@ public final class LlmErrorClassifier {
                 || (lower.contains("authentication") && lower.contains("api"))) {
             return "模型供应商 API Key 无效或未配置，请在「设置 → AI 模型配置」检查对应供应商凭证。";
         }
+        // 中转站账户（成员）余额不足：与供应商资源包余额不足区分开，不要误导为 GLM 1113。
+        if (raw.contains("成员余额不足") || raw.contains("成员额度不足")
+                || lower.contains("member balance") || lower.contains("permission_error")) {
+            return "中转站账户余额不足，请到中转站平台充值或更换 API Key 后重试。";
+        }
         if (isQuotaExhausted(text)) {
             return "模型供应商余额不足或无可用资源包（GLM 错误码 1113），请充值或更换模型后重试。";
         }
@@ -94,11 +99,15 @@ public final class LlmErrorClassifier {
         return lower.contains("insufficient_quota")
                 || lower.contains("exceeded your current quota")
                 || lower.contains("billing")
-                || raw.contains("余额不足")
                 || raw.contains("无可用资源包")
+                || raw.contains("模型供应商余额不足")
+                || raw.contains("资源包余额不足")
                 || lower.contains("\"code\":\"1113\"")
                 || lower.contains("code: 1113")
-                || raw.contains("模型供应商余额不足");
+                || (raw.contains("余额不足")
+                        && !raw.contains("成员余额不足")
+                        && !raw.contains("成员额度不足")
+                        && !lower.contains("member balance"));
     }
 
     /**

@@ -46,4 +46,12 @@ class LlmErrorClassifierTest {
         assertTrue(human.contains("设置 → AI 模型配置"));
         assertFalse(human.contains("Dify 控制台"));
     }
+
+    @Test
+    void memberBalanceInsufficientIsNotGlm1113Quota() {
+        String raw = "{\"error\":{\"message\":\"成员余额不足\",\"type\":\"permission_error\"}}";
+        assertFalse(LlmErrorClassifier.isQuotaExhausted(raw));
+        String humanized = LlmErrorClassifier.humanize(raw);
+        assertEquals("中转站账户余额不足，请到中转站平台充值或更换 API Key 后重试。", humanized);
+    }
 }
