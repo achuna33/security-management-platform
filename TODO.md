@@ -980,7 +980,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
-| 2026-10-12 | 待提交 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
+| 2026-10-12 | 5aacd07 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
 | 2026-10-12 | 待提交 | TODO-122 | LlmErrorClassifier 误判修复：中转站「成员余额不足」不再被识别为「GLM 错误码 1113」，新增准确的账户余额提示；isQuotaExhausted 收紧「余额不足」匹配（排除成员余额，保留 code:1113 检测） | LlmErrorClassifier 相关单测待补跑 | PR 合并后回写完成状态与真实提交号 |
 | 2026-10-11 | 09115e8 | TODO-120 | 批量系统扫描提交前预检：/batch-scan/precheck（版本口径一致的复用重扫项目清单 + 漏洞/AI 结论/组件快照规模）+ 前端提交前重置确认弹窗（补登记——代码随 10-10 会话落地但漏登记台账） | BatchSystemScanServiceImplTest 回归全绿 | — |
 | 2026-10-10 | 4b76fe3 | TODO-119 | P2 告警接线：R1 fallback 率/R2 引擎队列深度/R3 引擎离线三规则 + 告警状态机（去抖/cooldown/恢复/alert_record 表）+ ops.alert.* webhook 外发 + Dispatcher 超时补强 + /api/system-monitor/alerts + OpsMonitor 告警面板 + contracts/alert-v1 契约 | 新增 26 测试全绿（状态机 8/规则 11/通知 2/超时 1/契约对拍 4）+ 开关治理 2 例随改全绿；JDK8 编译 + tsc + npm build；docker E2E 演练全过（三规则触发/恢复/验签/超时，含 @Transactional 事务缺陷修复） | 重试队列与双副本 leader 为登记遗留；存量库手工补 created_at 索引 |
