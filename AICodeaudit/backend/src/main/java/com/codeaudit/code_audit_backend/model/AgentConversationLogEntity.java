@@ -24,7 +24,8 @@ import java.time.LocalDateTime;
         @Index(name = "idx_conv_log_defect", columnList = "defect_id,turn_number"),
         @Index(name = "idx_conv_log_session", columnList = "session_id"),
         @Index(name = "idx_conv_log_project", columnList = "project_id"),
-        @Index(name = "idx_conv_run", columnList = "run_id,id")
+        @Index(name = "idx_conv_run", columnList = "run_id,id"),
+        @Index(name = "idx_conv_log_created", columnList = "created_at")
 })
 public class AgentConversationLogEntity {
 

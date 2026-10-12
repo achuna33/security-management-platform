@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Repository
@@ -37,4 +38,40 @@ public interface AgentConversationLogRepository extends JpaRepository<AgentConve
             + "where e.defectId = :defectId and e.runId is not null "
             + "group by e.runId order by max(e.id) desc")
     List<Object[]> aggregateRunsByDefect(@Param("defectId") Long defectId);
+
+    // ===== Token 用量统计（TODO-124）：仅统计 role='assistant' 行——token/模型/时延只在该角色消息上有值 =====
+
+    /** 时间范围内按场景聚合总量（audit=defectId 非空；chat_or_report=defectId 空）。 */
+    @Query("select case when e.defectId is null then 'chat_or_report' else 'audit' end, count(e), "
+            + "coalesce(sum(e.promptTokens), 0), coalesce(sum(e.completionTokens), 0), "
+            + "coalesce(sum(e.durationMs), 0) "
+            + "from AgentConversationLogEntity e "
+            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to "
+            + "group by case when e.defectId is null then 'chat_or_report' else 'audit' end")
+    List<Object[]> aggregateTokenUsageByScene(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
+    /** 时间范围内按日聚合（date 为 java.sql.Date，由 MySQL DATE() 经 JPQL function 透出）。 */
+    @Query("select function('date', e.createdAt), count(e), "
+            + "coalesce(sum(e.promptTokens), 0), coalesce(sum(e.completionTokens), 0) "
+            + "from AgentConversationLogEntity e "
+            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to "
+            + "group by function('date', e.createdAt) order by function('date', e.createdAt) asc")
+    List<Object[]> aggregateTokenUsageDaily(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
+    /** 时间范围内按模型聚合。 */
+    @Query("select e.model, count(e), "
+            + "coalesce(sum(e.promptTokens), 0), coalesce(sum(e.completionTokens), 0), "
+            + "coalesce(sum(e.durationMs), 0) "
+            + "from AgentConversationLogEntity e "
+            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to "
+            + "group by e.model")
+    List<Object[]> aggregateTokenUsageByModel(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
+
+    /** 时间范围内按项目聚合（projectId 可能为 null——无项目归因的调用单列）。 */
+    @Query("select e.projectId, count(e), "
+            + "coalesce(sum(e.promptTokens), 0), coalesce(sum(e.completionTokens), 0) "
+            + "from AgentConversationLogEntity e "
+            + "where e.role = 'assistant' and e.createdAt >= :from and e.createdAt < :to "
+            + "group by e.projectId")
+    List<Object[]> aggregateTokenUsageByProject(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 }

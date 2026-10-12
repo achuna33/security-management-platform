@@ -5,6 +5,7 @@ import {
   AuditOutlined,
   ClusterOutlined,
   DesktopOutlined,
+  FundOutlined,
   RadarChartOutlined,
 } from '@ant-design/icons';
 import TaskMonitor from './TaskMonitor';
@@ -13,9 +14,10 @@ import HostResourceMonitor from './HostResourceMonitor';
 import ConnectionStatusMonitor from './ConnectionStatusMonitor';
 import EngineStatusMonitor from './EngineStatusMonitor';
 import AlertPanel from './AlertPanel';
+import TokenUsagePanel from './TokenUsagePanel';
 import { hasMenu } from '../utils/authz';
 
-const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines'] as const;
+const OPS_TAB_KEYS = ['tasks', 'service', 'host', 'links', 'engines', 'tokens'] as const;
 export type OpsTabKey = (typeof OPS_TAB_KEYS)[number];
 
 const OPS_TABS: {
@@ -31,6 +33,7 @@ const OPS_TABS: {
   { key: 'host', index: '03', label: '主机', menuKey: 'system_monitor_host', hint: 'CPU / 内存', icon: <DesktopOutlined /> },
   { key: 'links', index: '04', label: '连接', menuKey: 'system_monitor_connection', hint: '依赖探活', icon: <ApiOutlined /> },
   { key: 'engines', index: '05', label: '扫描引擎', menuKey: 'system_monitor_connection', hint: '心跳存活', icon: <RadarChartOutlined /> },
+  { key: 'tokens', index: '06', label: 'Token 用量', menuKey: 'system_monitor_resource', hint: 'AI 调用消耗', icon: <FundOutlined /> },
 ];
 
 /**
@@ -98,7 +101,7 @@ const OpsMonitor: React.FC = () => {
             LIVE
           </span>
         </div>
-        <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活与扫描引擎存活</p>
+        <p className="ops-monitor__lede">扫描队列、服务并发、主机负载、依赖探活、扫描引擎存活与 AI 用量</p>
       </header>
 
       <AlertPanel />
@@ -151,6 +154,7 @@ const OpsMonitor: React.FC = () => {
           {activeTab === 'host' && <HostResourceMonitor embedded />}
           {activeTab === 'links' && <ConnectionStatusMonitor embedded />}
           {activeTab === 'engines' && <EngineStatusMonitor embedded />}
+          {activeTab === 'tokens' && <TokenUsagePanel embedded />}
         </div>
       </div>
     </div>

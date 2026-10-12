@@ -962,9 +962,25 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验收口径：项目 68 批次重跑，需复核中 `SUPPLEMENT_UNRESOLVED` 归零（EVIDENCE_GAP 保留），#92924 三轮对话 fixture 回放断言 turn3 fuzzy-hit 且终局可落库；批次报告可见命中率指标。
 - 明确不做：不为断链/假设入口造证据；不做跨制品/在线拉源（代码内容库另有设计）；不动 8 方法/24K 字符上限。
 
+### TODO-123 [x] verify_no_callers 调用点权威核查工具——制品全文检索补齐「零调用者=不可达」的证明能力（2026-10-12）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：TODO-121 收官后仅剩 AVUL-SAST-00015624（HttpUtils.sendPost SSRF）一条复核——模型已查图 total=0、识别引擎 ASSUMED 假设，但按规则「无证据≠证明不存在」不敢终局（无法自证图完备）。需把「零调用者」从"没查到"升级为"权威证明"。
+- 改动：`ProjectArchiveSession` 新增源码文本 grep（`grepSourceLines` 逐行 token 检索 + `countSourceTextEntries`/`listSourceTextEntryPaths` 覆盖统计，13 类源码扩展名、超大条目跳过）；新增 `VerifyNoCallersTool`（AgentTool SPI，context 注入同 SupplementMethodsTool 机制）——解析签名/FQN.方法，`.name(` 点调用形态启发式分类 call/mention，默认排除声明类文件，返回 `{scannedFiles, modules, declaringFilesExcluded, callSites, ambiguousMentions, zeroHit, hits}`，zeroHit 时 verdictHint 明示「引擎 ASSUMED + 图 total=0 + zeroHit ⇒ 可终局不是漏洞」；注册进 `auditAgentToolbox`（AUDIT 场景无白名单即全量可用）。
+- 验证：新增 `VerifyNoCallersToolTest` 4 用例（零命中带覆盖统计/真调用检出并排除声明类/上下文缺失拒绝/方法引用解析），连带回归 24 用例全绿；**实战胜收：重跑 92972，模型调用本工具获 zeroHit=true（342 文件/6 模块/排除 HttpUtils 声明文件 6 行/零调用零提及）后自行终局 ALL_PATHS_NOT_VULNERABLE——项目 68 需人工复核 12→0 全清**（误报 118、确认有风险 33）。小观察：本轮仍有 3 次图工具旧式缺参调用（别名未覆盖的参数形态），不阻断（后续可补 alias）。
+
+### TODO-124 [x] Token 消耗使用统计——运维监控「Token 用量」通道（2026-10-12）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：全库唯一逐条 token 明细表 `agent_conversation_log`（assistant 消息带 prompt/completion tokens、模型、时延，可按项目/缺陷/时间归因，覆盖审计/对话/报告三场景全部 LLM 调用）只有「按缺陷」维度聚合（defect 级对话端点），缺全局统计接口与面板——AI 用量无处可看。经确认：做成产品功能、挂运维监控页、第一版不做成本（¥）换算。
+- 改动（后端）：`AgentConversationLogRepository` 新增 4 个 JPQL 聚合（仅 role='assistant' 行——token 只在该角色有值）：按场景（defectId 非空=AI 审计 / 空=对话报告）、按日（`function('date', createdAt)`）、按模型、按项目；新建 `TokenUsageController`（`GET /api/system-monitor/token-usage?days=30`，days 钳制 [1,365]，自然日对齐 [from,to)，返回 summary/byScene/daily（缺失日补零）/byModel/byProject，项目名经 `ProjectRepository`（backend-scan-orch 同包）补齐、已删项目显示 #id，风格对齐 AlertController）；新建 `AgentConversationLogIndexMigration`（ApplicationRunner 幂等补建 `idx_conv_log_created(created_at)`，同 AiAuditResultColumnMigration 容错模式）+ 实体 @Index 声明（新装库 ddl 建表自带）。
+- 改动（前端）：新建 `TokenUsagePanel.tsx`（AlertPanel 模板）：7/30/90 天 Segmented + 手动刷新 + 60s 轮询（mounted 防泄漏）；KPI 条（总/输入/输出 Token、LLM 调用、模型数、项目数、累计时延，紧凑格式+悬停全值）；recharts 按日输入/输出堆叠柱状图；按模型表 + 按项目 Top10 表（合计列降序）；场景 Tag；OpsMonitor 注册 06 通道（menuKey=system_monitor_resource）+ lede 补「AI 用量」。
+- 验证：JDK8 编译 + tsc 零错误 + npm build 通过；接口实测（本机起后端）：30 天窗口 7 次调用/98,062 入/27,338 出/125,400 总，五维（summary/daily/byModel/byProject/byScene）交叉求和全一致；与缺陷级 runs 聚合（5 次/66,478/20,425）差异为 runId 空的存量行——缺陷级视图设计上排除 v1 存量（controller 注释明示），统计接口为全表口径即正确值；浏览器 E2E（临时 vite→8082）：运维页 06 通道出现、KPI/图表/两表数据渲染正确（deepseek-v4-flash、ztw-sso）、90 天切换生效（区间变 2026-07-15~10-12）、截图视觉检查通过。
+- 遗留：①按日分桶为 UTC 日界（DB 存储 serverTimezone=UTC，CST 晚间调用会落入前一日桶），与全站时间口径一致，未单独换算；②索引创建为 INFO 日志，WARN 级控制台不可见，可 `SHOW INDEX FROM agent_conversation_log` 复核；③指标仅统计 conversation-log 开启期间数据（开关关闭期无兜底计数）。
+- 明确不做（v1）：成本（¥）换算与模型单价配置；ai-mem 引擎用量（analysis_runs.metrics_json）并入；独立用量汇总表/预聚合任务；conversation-log 开关关闭期用量兜底。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-12 | 待提交 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
 | 2026-10-12 | 待提交 | TODO-122 | LlmErrorClassifier 误判修复：中转站「成员余额不足」不再被识别为「GLM 错误码 1113」，新增准确的账户余额提示；isQuotaExhausted 收紧「余额不足」匹配（排除成员余额，保留 code:1113 检测） | LlmErrorClassifier 相关单测待补跑 | PR 合并后回写完成状态与真实提交号 |
 | 2026-10-11 | 09115e8 | TODO-120 | 批量系统扫描提交前预检：/batch-scan/precheck（版本口径一致的复用重扫项目清单 + 漏洞/AI 结论/组件快照规模）+ 前端提交前重置确认弹窗（补登记——代码随 10-10 会话落地但漏登记台账） | BatchSystemScanServiceImplTest 回归全绿 | — |
 | 2026-10-10 | 4b76fe3 | TODO-119 | P2 告警接线：R1 fallback 率/R2 引擎队列深度/R3 引擎离线三规则 + 告警状态机（去抖/cooldown/恢复/alert_record 表）+ ops.alert.* webhook 外发 + Dispatcher 超时补强 + /api/system-monitor/alerts + OpsMonitor 告警面板 + contracts/alert-v1 契约 | 新增 26 测试全绿（状态机 8/规则 11/通知 2/超时 1/契约对拍 4）+ 开关治理 2 例随改全绿；JDK8 编译 + tsc + npm build；docker E2E 演练全过（三规则触发/恢复/验签/超时，含 @Transactional 事务缺陷修复） | 重试队列与双副本 leader 为登记遗留；存量库手工补 created_at 索引 |
