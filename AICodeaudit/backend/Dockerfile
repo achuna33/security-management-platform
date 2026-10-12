@@ -26,6 +26,7 @@ RUN apt-get -o Acquire::Retries=10 update \
         netcat-openbsd \
         docker.io \
         gosu \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
 
 # GID 999 matches the docker group on most Debian/Ubuntu hosts;

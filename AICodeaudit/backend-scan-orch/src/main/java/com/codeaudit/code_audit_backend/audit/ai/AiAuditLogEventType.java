@@ -13,6 +13,12 @@ public final class AiAuditLogEventType {
     public static final String BATCH_JOB_CREATED = "BATCH_JOB_CREATED";
     public static final String BATCH_JOB_CANCELLED = "BATCH_JOB_CANCELLED";
 
+    /** 启动恢复：后端重启遗留的 pending/running 批次被标记为 failed（details.originalStatus 记恢复前状态） */
+    public static final String BATCH_JOB_INTERRUPTED = "BATCH_JOB_INTERRUPTED";
+
+    /** TODO-121 S5a：单缺陷补码命中分类统计（details.supplementStats：requested/methodHit/classHit/fuzzyHit/candidates/miss） */
+    public static final String SUPPLEMENT_STATS = "SUPPLEMENT_STATS";
+
     public static final String DEFECT_AUDIT_START = "DEFECT_AUDIT_START";
     public static final String DEFECT_AUDIT_COMPLETE = "DEFECT_AUDIT_COMPLETE";
     public static final String DEFECT_AUDIT_FAILED = "DEFECT_AUDIT_FAILED";

@@ -60,10 +60,12 @@ public class ProjectFinding {
     @Column(columnDefinition = "TEXT")
     private String remark;
 
-    @Column(name = "ai_audit_result", columnDefinition = "TEXT")
+    // TT-21 同因：AI 审计结果聚合 JSON（多路径含逐链 callGraphJson）可超 TEXT 64KB，扩为 MEDIUMTEXT
+    @Column(name = "ai_audit_result", columnDefinition = "MEDIUMTEXT")
     private String aiAuditResult;
 
-    @Column(name = "ai_audit_conclusion", length = 64)
+    // 多路径缺陷的聚合结论同样可能超长，与 ai_audit_result 同步放宽（原 length=64 远不够）
+    @Column(name = "ai_audit_conclusion", columnDefinition = "MEDIUMTEXT")
     private String aiAuditConclusion;
 
     @Column(name = "ai_suggested_status", length = 32)

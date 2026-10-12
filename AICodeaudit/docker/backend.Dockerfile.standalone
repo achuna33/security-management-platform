@@ -34,6 +34,7 @@ RUN apt-get update \
         netcat-openbsd \
         docker.io \
         gosu \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd -g 999 dockersocket 2>/dev/null || true \
