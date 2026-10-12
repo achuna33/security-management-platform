@@ -34,9 +34,24 @@ public final class GraphTools {
 
             @Override
             public String description() {
-                return "展开调用图前沿：返回某方法节点的直接调用者（CALLERS 方向）。"
-                        + "断链断点处用它问『谁能到达这里』。参数：nodeKey（方法键）、"
+                return nodeKeyDescription("展开调用图前沿：返回某方法节点的直接调用者（CALLERS 方向）。")
+                        + "断链断点处用它问『谁能到达这里』。"
                         + "direction（CALLERS|CALLEES，v1 仅支持 CALLERS）、limit（默认 " + DEFAULT_LIMIT + "）。";
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                JSONObject schema = baseSchema();
+                JSONObject direction = new JSONObject();
+                direction.put("type", "string");
+                JSONArray directionEnum = new JSONArray();
+                directionEnum.add("CALLERS");
+                directionEnum.add("CALLEES");
+                direction.put("enum", directionEnum);
+                direction.put("description", "展开方向，v1 仅支持 CALLERS");
+                schema.getJSONObject("properties").put("direction", direction);
+                addLimit(schema);
+                return schema;
             }
 
             @Override
@@ -56,8 +71,15 @@ public final class GraphTools {
 
             @Override
             public String description() {
-                return "查询某方法的直接调用者列表（图邻接）。参数：nodeKey、limit（默认 "
-                        + DEFAULT_LIMIT + "）。";
+                return nodeKeyDescription("查询某方法的直接调用者列表（图邻接）。")
+                        + "limit（默认 " + DEFAULT_LIMIT + "）。";
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                JSONObject schema = baseSchema();
+                addLimit(schema);
+                return schema;
             }
 
             @Override
@@ -67,14 +89,53 @@ public final class GraphTools {
         };
     }
 
+    /**
+     * TODO-121 S7：nodeKey 契约文案——明确接受逻辑签名（模型唯一拿得到的东西），
+     * 服务端负责解析到图节点（含重载合并），修掉此前「缺 nodeKey 参数」20 连败的根因。
+     */
+    private static String nodeKeyDescription(String head) {
+        return head + "参数 nodeKey：方法逻辑签名，优先从调用栈「签名:」行原样复制"
+                + "（如 com.ruoyi.common.utils.http.HttpUtils.sendGet(Ljava/lang/String;Ljava/lang/String;)），"
+                + "也可传类 FQN.方法名（不带参数描述符，服务端按重载合并）。";
+    }
+
+    private static JSONObject baseSchema() {
+        JSONObject schema = new JSONObject();
+        schema.put("type", "object");
+        JSONObject properties = new JSONObject();
+        JSONObject nodeKey = new JSONObject();
+        nodeKey.put("type", "string");
+        nodeKey.put("description", "方法逻辑签名（从调用栈「签名:」行原样复制）或 类FQN.方法名；"
+                + "服务端自动解析到图节点并合并重载");
+        properties.put("nodeKey", nodeKey);
+        schema.put("properties", properties);
+        JSONArray required = new JSONArray();
+        required.add("nodeKey");
+        schema.put("required", required);
+        return schema;
+    }
+
+    private static void addLimit(JSONObject schema) {
+        JSONObject limit = new JSONObject();
+        limit.put("type", "integer");
+        limit.put("minimum", 1);
+        limit.put("maximum", MAX_LIMIT);
+        limit.put("description", "返回上限，默认 " + DEFAULT_LIMIT);
+        schema.getJSONObject("properties").put("limit", limit);
+    }
+
     private static String executeExpand(CallGraphAdjacency adjacency, Map<String, Object> args,
                                         boolean allowDirection) {
         if (adjacency == null) {
             return "GRAPH_UNAVAILABLE: 调用图邻接不可用（Neo4j 缺席或未迁移），本轮无法问图。";
         }
-        String nodeKey = args == null ? null : string(args.get("nodeKey"));
+        // TODO-121 S7：接受 nodeKey 及常见别名（logicalId/signature/method），修「无参工具」误判
+        String nodeKey = args == null ? null : firstNonBlank(
+                string(args.get("nodeKey")), string(args.get("logicalId")),
+                string(args.get("signature")), string(args.get("method")));
         if (!StringUtils.hasText(nodeKey)) {
-            return "BAD_REQUEST: 缺少 nodeKey 参数。";
+            return "BAD_REQUEST: 缺少 nodeKey 参数（传方法逻辑签名，"
+                    + "优先从调用栈「签名:」行原样复制，如 com.ruoyi.Xxx.foo(Ljava/lang/String;)）。";
         }
         String direction = "CALLERS";
         if (allowDirection && StringUtils.hasText(string(args.get("direction")))) {
@@ -128,5 +189,14 @@ public final class GraphTools {
 
     private static String string(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (StringUtils.hasText(v)) {
+                return v;
+            }
+        }
+        return null;
     }
 }

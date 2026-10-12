@@ -63,15 +63,27 @@ public class SupplementMethodService {
         int processed = 0;
         int sentThisRound = 0;
         int alreadyProvided = 0;
+        java.util.Map<String, Integer> stats = new java.util.LinkedHashMap<>();
+        stats.put("requested", hints.size());
 
+        int classQuota = 0;
         for (String methodHint : hints) {
             if (!StringUtils.hasText(methodHint)) {
                 continue;
             }
-            if (processed >= MAX_METHODS_PER_ROUND) {
+            // TODO-121 S4：整文件回传（类 FQN/资源路径/脚本/Go 源）不占 8 方法配额，单列 slot 每轮 ≤2
+            boolean wholeFileHint = ProjectArchiveSession.looksLikeClassFqnHint(methodHint)
+                    || ProjectArchiveSession.looksLikeXmlResourceHint(methodHint)
+                    || ProjectArchiveSession.looksLikeScriptSourceHint(methodHint)
+                    || ProjectArchiveSession.looksLikeGoSourceHint(methodHint);
+            if (wholeFileHint ? classQuota >= 2 : processed >= MAX_METHODS_PER_ROUND) {
                 break;
             }
-            processed++;
+            if (wholeFileHint) {
+                classQuota++;
+            } else {
+                processed++;
+            }
             String hint = methodHint.trim();
 
             AmbiguityCheck ambiguity = detectExactAmbiguity(ctx, hint);
@@ -163,6 +175,29 @@ public class SupplementMethodService {
             }
         }
 
+        // TODO-121 S5a：按解析结果状态累积命中分类
+        for (SupplementMethodItem item : items) {
+            String key;
+            if (item.getStatus() == SupplementMethodStatus.FOUND) {
+                String sig = item.getResolvedSignature() != null ? item.getResolvedSignature() : "";
+                String msg = item.getMessage() != null ? item.getMessage() : "";
+                if (sig.startsWith("fuzzy:") || msg.contains("模糊命中（唯一")) {
+                    key = "fuzzyHit";
+                } else if (msg.contains("多候选")) {
+                    key = "candidates";
+                } else if (sig.startsWith("class:") || msg.contains("类源码")) {
+                    key = "classHit";
+                } else {
+                    key = "methodHit";
+                }
+            } else if (item.getStatus() == SupplementMethodStatus.OUT_OF_CLOSURE
+                    || item.getStatus() == SupplementMethodStatus.MISSING) {
+                key = "miss";
+            } else {
+                continue;
+            }
+            stats.merge(key, 1, Integer::sum);
+        }
         if (chunks.length() == 0 && alreadyProvided > 0) {
             // 点名方法均已补发过：返回引导文案（保留 items 明细），让模型基于已有代码收束而不是拿到空补码
             return SupplementMethodResult.builder()
@@ -173,6 +208,7 @@ public class SupplementMethodService {
                     .maxPerRound(MAX_METHODS_PER_ROUND)
                     .sentThisRound(sentThisRound)
                     .totalSent(supplemented.size())
+                    .stats(stats)
                     .build();
         }
         return SupplementMethodResult.builder()
@@ -182,6 +218,7 @@ public class SupplementMethodService {
                 .maxPerRound(MAX_METHODS_PER_ROUND)
                 .sentThisRound(sentThisRound)
                 .totalSent(supplemented.size())
+                .stats(stats)
                 .build();
     }
 
@@ -234,14 +271,220 @@ public class SupplementMethodService {
                     .chunk(block)
                     .build();
         }
+        // TODO-121 S1/S2：精确链全部未命中 → 按类名 basename 模糊回退（模型猜错包路径的纠正）
+        SupplementMethodItem fuzzyItem = resolveViaClassBasename(archiveSession, methodHint, supplementedSignatures);
+        if (fuzzyItem != null) {
+            return fuzzyItem;
+        }
         // 证据闭包未命中帧：归档也无 → OUT_OF_CLOSURE（禁止当「不是漏洞」的未知）
-        String msg = "【无法提供请求方法: " + methodHint + "；未在项目代码包中找到该方法的实现】";
+        // TODO-121 S3：零命中时附相近类名候选，把模型从盲猜变定向重试
+        String near = nearClassCandidatesGuidance(archiveSession, methodHint);
+        String msg = "【无法提供请求方法: " + methodHint + "；未在项目代码包中找到该方法的实现】"
+                + (near.isEmpty() ? "" : "\n" + near);
         return SupplementMethodItem.builder()
                 .requested(methodHint)
                 .status(SupplementMethodStatus.OUT_OF_CLOSURE)
                 .message(msg)
                 .chunk(msg)
                 .build();
+    }
+
+    /** TODO-121 S1 每轮模糊回退的候选上限（双链路共用）。 */
+    public static final int FUZZY_MAX_CANDIDATES = 5;
+
+    /**
+     * TODO-121 S1/S2：按类名 basename 模糊回退。唯一命中 → 整类回传并标注位置修正
+     * （告知正确 entryPath/FQN，模型后续按此引用）；多命中 → 回候选清单让模型定向再选；
+     * 零命中/不可用 → 返回 null 走 OUT_OF_CLOSURE。
+     */
+    private SupplementMethodItem resolveViaClassBasename(ProjectArchiveSession archiveSession,
+                                                         String methodHint,
+                                                         Set<String> supplementedSignatures) {
+        String simpleName = classSimpleNameFromHint(methodHint);
+        if (archiveSession == null || simpleName == null) {
+            return null;
+        }
+        String dedupeKey = "fuzzy:" + simpleName;
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return null;
+        }
+        List<String> entries = archiveSession.fuzzyFindClassSourceEntries(simpleName, FUZZY_MAX_CANDIDATES);
+        if (entries.isEmpty()) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+        }
+        if (entries.size() == 1) {
+            ProjectArchiveSession.TextResourceResult resource =
+                    archiveSession.loadClassSourceByEntry(entries.get(0));
+            if (resource == null || !StringUtils.hasText(resource.getContent())) {
+                return null;
+            }
+            String correctedFqn = fqnFromEntry(resource.getEntryPath());
+            String chunk = "【位置修正】请求 " + methodHint + " 未按精确路径命中；按类名 " + simpleName
+                    + " 定位于 " + resource.getEntryPath() + "（后续请按此路径/FQN 引用）\n"
+                    + ProjectArchiveSession.formatClassSourceSupplementChunk(
+                            correctedFqn, resource.getEntryPath(), resource.getContent());
+            return SupplementMethodItem.builder()
+                    .requested(methodHint)
+                    .resolvedSignature(dedupeKey)
+                    .status(SupplementMethodStatus.FOUND)
+                    .message("类名模糊命中（唯一）：" + resource.getEntryPath())
+                    .chunk(chunk)
+                    .build();
+        }
+        StringBuilder candidates = new StringBuilder("【候选类】请求 ").append(methodHint)
+                .append(" 按类名 ").append(simpleName)
+                .append(" 命中多个条目，请指明其一（完整路径，或从调用栈「签名:」行原样复制）：");
+        for (String p : entries) {
+            candidates.append("\n- ").append(p);
+        }
+        return SupplementMethodItem.builder()
+                .requested(methodHint)
+                .resolvedSignature(dedupeKey)
+                .status(SupplementMethodStatus.FOUND)
+                .message("类名模糊命中（多候选 " + entries.size() + "）")
+                .chunk(candidates.toString())
+                .build();
+    }
+
+    /**
+     * TODO-121 S1/S2：从任意形态 hint（类 FQN / 源码文件路径 / 方法签名）提取类 simple name。
+     * 方法形态 {@code a.b.C.m} 取类段 C（末段小写开头视为方法名）；提取不出或非大写开头返回 null。
+     */
+    public static String classSimpleNameFromHint(String hint) {
+        if (hint == null) {
+            return null;
+        }
+        String h = hint.trim();
+        if (h.isEmpty()) {
+            return null;
+        }
+        int paren = h.indexOf('(');
+        if (paren > 0) {
+            h = h.substring(0, paren);
+        }
+        String lastSegment;
+        int slash = Math.max(h.lastIndexOf('/'), h.lastIndexOf('\\'));
+        if (slash >= 0) {
+            lastSegment = h.substring(slash + 1);
+        } else {
+            String[] parts = h.split("\\.");
+            lastSegment = parts[parts.length - 1];
+            if (!startsWithUpper(lastSegment) && parts.length >= 2) {
+                lastSegment = parts[parts.length - 2];
+            }
+        }
+        int dot = lastSegment.lastIndexOf('.');
+        if (dot >= 0) {
+            lastSegment = lastSegment.substring(0, dot);
+        }
+        return startsWithUpper(lastSegment) ? lastSegment : null;
+    }
+
+    private static boolean startsWithUpper(String s) {
+        return s != null && !s.isEmpty() && Character.isUpperCase(s.charAt(0));
+    }
+
+    /** 由条目路径推断类 FQN（识别 src/main/java、src/test/java 包根；推不出时退化为 basename）。 */
+    public static String fqnFromEntry(String entryPath) {
+        if (entryPath == null) {
+            return null;
+        }
+        String n = entryPath;
+        String packageRoot = null;
+        for (String marker : new String[]{"src/main/java/", "src/test/java/"}) {
+            int i = n.indexOf(marker);
+            if (i >= 0) {
+                packageRoot = n.substring(i + marker.length());
+                break;
+            }
+        }
+        if (packageRoot != null) {
+            // 标准 maven 布局：包根之后即包路径，整体转点号得到完整 FQN
+            String fqn = packageRoot.replace('\\', '/');
+            if (fqn.endsWith(".java")) {
+                fqn = fqn.substring(0, fqn.length() - ".java".length());
+            } else if (fqn.endsWith(".class")) {
+                fqn = fqn.substring(0, fqn.length() - ".class".length());
+            }
+            return fqn.replace('/', '.');
+        }
+        // 无包根标记：退化为 basename 作展示标签（完整路径已在 chunk 头部给出）
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        if (slash >= 0) {
+            n = n.substring(slash + 1);
+        }
+        if (n.endsWith(".java")) {
+            n = n.substring(0, n.length() - ".java".length());
+        } else if (n.endsWith(".class")) {
+            n = n.substring(0, n.length() - ".class".length());
+        }
+        return n.isEmpty() ? null : n;
+    }
+
+    /**
+     * TODO-121 S3：模糊回退零命中时，按「包含关系或编辑距离 ≤2」给出相近类名候选（≤3，带条目路径）。
+     */
+    public static String nearClassCandidatesGuidance(ProjectArchiveSession archiveSession, String methodHint) {
+        String simpleName = classSimpleNameFromHint(methodHint);
+        if (archiveSession == null || simpleName == null) {
+            return "";
+        }
+        List<String> names = archiveSession.listClassSimpleNames();
+        if (names == null || names.isEmpty()) {
+            return "";
+        }
+        List<String> near = new ArrayList<>();
+        for (String name : names) {
+            if (name.equals(simpleName) || name.indexOf('$') >= 0) {
+                continue;
+            }
+            if (name.contains(simpleName) || simpleName.contains(name)
+                    || editDistanceAtMost2(name, simpleName)) {
+                List<String> paths = archiveSession.fuzzyFindClassSourceEntries(name, 1);
+                near.add(paths.isEmpty() ? name : name + " → " + paths.get(0));
+                if (near.size() >= 3) {
+                    break;
+                }
+            }
+        }
+        if (near.isEmpty()) {
+            return "";
+        }
+        return "【相近类名候选】" + String.join("；", near) + "；请按正确名称/路径重新点名";
+    }
+
+    /** 朴素 Levenshtein，距离 ≤2 即返回 true（短字符串场景足够）。 */
+    public static boolean editDistanceAtMost2(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (Math.abs(a.length() - b.length()) > 2) {
+            return false;
+        }
+        int[] prev = new int[b.length() + 1];
+        int[] curr = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            prev[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            curr[0] = i;
+            int rowMin = curr[0];
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                curr[j] = Math.min(Math.min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                rowMin = Math.min(rowMin, curr[j]);
+            }
+            if (rowMin > 2) {
+                return false;
+            }
+            int[] tmp = prev;
+            prev = curr;
+            curr = tmp;
+        }
+        return prev[b.length()] <= 2;
     }
 
     private SupplementMethodItem resolveClassSource(ProjectArchiveSession archiveSession,

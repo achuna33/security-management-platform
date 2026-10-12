@@ -49,8 +49,15 @@ public final class SupplementMethodsTool implements AgentTool {
 
     private final SupplementMethodService supplementMethodService;
 
+    /** TODO-121 S5a：工具侧补码统计入审计日志（setter 注入，存量构造/测试零改动；null 容忍）。 */
+    private com.codeaudit.code_audit_backend.service.AiAuditLogService aiAuditLogService;
+
     public SupplementMethodsTool(SupplementMethodService supplementMethodService) {
         this.supplementMethodService = supplementMethodService;
+    }
+
+    public void setAiAuditLogService(com.codeaudit.code_audit_backend.service.AiAuditLogService aiAuditLogService) {
+        this.aiAuditLogService = aiAuditLogService;
     }
 
     @Override
@@ -131,9 +138,33 @@ public final class SupplementMethodsTool implements AgentTool {
         if (result == null) {
             return neverBlank(null, methods);
         }
+        recordSupplementStats(ctx, result);
         String text = StringUtils.hasText(result.getSupplementText())
                 ? result.getSupplementText() : result.getGuidance();
         return neverBlank(text, methods);
+    }
+
+    /**
+     * TODO-121 S5a：Agent 路径补码命中分类统计入审计日志（PI 主通道的观测面；
+     * 日志服务缺席或记录失败均不影响补码结果）。
+     */
+    private void recordSupplementStats(NativeAgentAuditContext ctx, SupplementMethodResult result) {
+        if (aiAuditLogService == null || result == null
+                || result.getStats() == null || result.getStats().isEmpty()) {
+            return;
+        }
+        try {
+            aiAuditLogService.record(com.codeaudit.code_audit_backend.audit.ai.AiAuditLogRecord.of(
+                            com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType.SUPPLEMENT_STATS,
+                            com.codeaudit.code_audit_backend.audit.ai.AiAuditLogEventType.STATUS_SUCCESS)
+                    .projectId(ctx.getProjectId())
+                    .defectId(ctx.getDefectId())
+                    .detail("supplementStats", result.getStats())
+                    .detail("sentThisRound", result.getSentThisRound())
+                    .detail("totalSent", result.getTotalSent()));
+        } catch (Exception ignored) {
+            // 观测失败不阻断补码
+        }
     }
 
     /** 参数形态宽松归一：List/JSONArray/逗号或换行分隔字符串 → 去空去重保序。 */

@@ -59,6 +59,11 @@ public class ProjectArchiveSession implements AutoCloseable {
     private final java.util.Set<String> failedClasses = ConcurrentHashMap.newKeySet();
     /** 首次查找依赖类时缓存外层归档中的嵌套 JAR/WAR 名称。 */
     private List<String> nestedArchiveEntryNames;
+    /**
+     * TODO-121 S1：类 simple name → 归档条目路径索引（懒构建一次）。
+     * 模型猜错包路径导致精确 FQN/文件路径未命中时，按类名 basename 模糊回退用。
+     */
+    private volatile Map<String, List<String>> classBasenameIndex;
 
     private ProjectArchiveSession(String fileUuid, ArchiveReadHandle archiveHandle, ZipFile zipFile, CodeParser parser) {
         this.fileUuid = fileUuid;
@@ -208,6 +213,139 @@ public class ProjectArchiveSession implements AutoCloseable {
     }
 
     /**
+     * TODO-121 S1：按类名 basename 模糊检索归档条目。
+     * 精确 FQN/文件路径未命中后调用（模型猜错包路径的纠正回退）：返回文件名为
+     * {@code <simpleName>.java/.class} 的条目路径（.java 优先，其余按索引序），最多 maxHits 条；
+     * 会话不可用或无命中返回空表。
+     */
+    public List<String> fuzzyFindClassSourceEntries(String simpleName, int maxHits) {
+        if (!isZipReady() || simpleName == null || simpleName.trim().isEmpty() || maxHits <= 0) {
+            return Collections.emptyList();
+        }
+        List<String> hits = classBasenameIndex().get(simpleName.trim());
+        if (hits == null || hits.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> javaFirst = new ArrayList<>(hits.size());
+        for (String p : hits) {
+            if (p.endsWith(".java")) {
+                javaFirst.add(p);
+            }
+        }
+        for (String p : hits) {
+            if (!p.endsWith(".java")) {
+                javaFirst.add(p);
+            }
+        }
+        return javaFirst.size() <= maxHits ? javaFirst : new ArrayList<>(javaFirst.subList(0, maxHits));
+    }
+
+    /**
+     * TODO-121 S1：按条目路径读取整类源码（.java 直读；.class 复用既有顶层类反编译管线）。
+     */
+    public TextResourceResult loadClassSourceByEntry(String entryName) {
+        if (!isZipReady() || entryName == null || entryName.trim().isEmpty()) {
+            return null;
+        }
+        synchronized (zipLock) {
+            try {
+                String normalized = ArchiveEntryUtils.normalizeEntryPath(entryName.trim());
+                ZipEntry entry = zipFile.getEntry(normalized);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                if (normalized.endsWith(".java")) {
+                    try (InputStream in = zipFile.getInputStream(entry)) {
+                        byte[] bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                        String content = new String(bytes, StandardCharsets.UTF_8);
+                        if (content.trim().isEmpty()) {
+                            return null;
+                        }
+                        return new TextResourceResult(normalized, content);
+                    }
+                }
+                String classRelPath = normalized.endsWith(".class")
+                        ? normalized.substring(0, normalized.length() - ".class".length())
+                        : normalized;
+                ArchiveClassContent classContent = loadTopLevelClassContent(classRelPath);
+                if (classContent == null) {
+                    return null;
+                }
+                String fullCode = classContent.javaSource
+                        ? new String(classContent.bytes, StandardCharsets.UTF_8)
+                        : FileUploadController.decompileClassFile(
+                                classContent.bytes, classContent.entryName, classContent.companionClasses);
+                if (fullCode == null || fullCode.trim().isEmpty()) {
+                    return null;
+                }
+                String entryPath = classContent.entryName != null
+                        ? ArchiveEntryUtils.normalizeEntryPath(classContent.entryName)
+                        : normalized;
+                return new TextResourceResult(entryPath, fullCode);
+            } catch (Exception e) {
+                log.warn("按条目读取类源码失败 entry={} fileUuid={}: {}", entryName, fileUuid, e.getMessage());
+                return null;
+            }
+        }
+    }
+
+    /**
+     * TODO-121 S3：归档内全部类 simple name（编辑距离相近候选用；复用 basename 索引）。
+     */
+    public List<String> listClassSimpleNames() {
+        if (!isZipReady()) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<>(classBasenameIndex().keySet());
+    }
+
+    private Map<String, List<String>> classBasenameIndex() {
+        Map<String, List<String>> idx = classBasenameIndex;
+        if (idx != null) {
+            return idx;
+        }
+        synchronized (zipLock) {
+            if (classBasenameIndex == null) {
+                Map<String, List<String>> built = new HashMap<>();
+                Enumeration<? extends ZipEntry> en = zipFile.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry ze = en.nextElement();
+                    if (ze.isDirectory()) {
+                        continue;
+                    }
+                    String name = ze.getName();
+                    if (name == null || name.startsWith("META-INF/")) {
+                        continue;
+                    }
+                    String base = classEntryBaseName(name);
+                    if (base == null) {
+                        continue;
+                    }
+                    built.computeIfAbsent(base, k -> new ArrayList<>(2))
+                            .add(ArchiveEntryUtils.normalizeEntryPath(name));
+                }
+                classBasenameIndex = built;
+            }
+            return classBasenameIndex;
+        }
+    }
+
+    /** 提取归档条目的类 basename（仅 .java/.class 条目；内部类保留 {@code Outer$Inner} 形态）。 */
+    private static String classEntryBaseName(String entryName) {
+        String n = entryName;
+        int slash = Math.max(n.lastIndexOf('/'), n.lastIndexOf('\\'));
+        String base = slash >= 0 ? n.substring(slash + 1) : n;
+        if (base.endsWith(".class")) {
+            base = base.substring(0, base.length() - ".class".length());
+        } else if (base.endsWith(".java")) {
+            base = base.substring(0, base.length() - ".java".length());
+        } else {
+            return null;
+        }
+        return base.isEmpty() ? null : base;
+    }
+
+    /**
      * 格式化为补码短消息中的类源码段落。
      */
     public static String formatClassSourceSupplementChunk(String classFqn, String entryPath, String content) {
@@ -224,7 +362,7 @@ public class ProjectArchiveSession implements AutoCloseable {
         if (hint == null) {
             return false;
         }
-        String h = hint.trim();
+        String h = stripLineAnchor(hint).trim();
         if (h.isEmpty()) {
             return false;
         }
@@ -233,17 +371,32 @@ public class ProjectArchiveSession implements AutoCloseable {
             return false;
         }
         String lower = h.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".xml");
+        // TODO-121 S8：配置类文本资源一并认领（yml/yaml/properties），
+        // 配置文件类 finding（硬编码凭证等）的证据文件才能进入补码
+        return lower.endsWith(".xml") || lower.endsWith(".yml") || lower.endsWith(".yaml")
+                || lower.endsWith(".properties");
     }
 
     /**
-     * 从代码包按路径读取 XML（或同名匹配）；找不到返回 null。
+     * TODO-121 S8：剥离模型常带的行位置锚（{@code path##11} 形态，如
+     * application-druid.yml##11），否则扩展名判定与条目匹配双双落空。
+     */
+    public static String stripLineAnchor(String hint) {
+        if (hint == null) {
+            return null;
+        }
+        int anchor = hint.lastIndexOf("##");
+        return anchor > 0 ? hint.substring(0, anchor) : hint;
+    }
+
+    /**
+     * 从代码包按路径读取 XML/配置文本资源（或同名匹配）；找不到返回 null。
      */
     public TextResourceResult loadXmlResource(String pathHint) {
         if (!isZipReady() || !looksLikeXmlResourceHint(pathHint)) {
             return null;
         }
-        String hint = pathHint.trim();
+        String hint = stripLineAnchor(pathHint).trim();
         synchronized (zipLock) {
             try {
                 ZipEntry entry = ArchiveEntryUtils.findZipEntry(zipFile, hint);
@@ -252,7 +405,8 @@ public class ProjectArchiveSession implements AutoCloseable {
                 }
                 String entryName = ArchiveEntryUtils.normalizeEntryPath(entry.getName());
                 String lowerName = entryName.toLowerCase(Locale.ROOT);
-                if (!lowerName.endsWith(".xml")) {
+                if (!(lowerName.endsWith(".xml") || lowerName.endsWith(".yml")
+                        || lowerName.endsWith(".yaml") || lowerName.endsWith(".properties"))) {
                     return null;
                 }
                 try (InputStream in = zipFile.getInputStream(entry)) {

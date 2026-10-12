@@ -38,6 +38,7 @@ import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptOutcome;
 import com.codeaudit.code_audit_backend.audit.ai.skill.SkillScriptRunner;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRuntimeStore;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
+import com.codeaudit.code_audit_backend.audit.ai.supplement.SupplementMethodService;
 import com.codeaudit.code_audit_backend.config.AuditPromptDefaults;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
@@ -89,7 +90,13 @@ public class HitDefectAuditOrchestrator {
 
     private final VulnerabilityService vulnerabilityService;
     private final ProjectConfigService projectConfigService;
-    private final CallChainCodeExtractor callChainCodeExtractor;
+    private final CallChainCodeExtractor callChainCodeExtractor;    /** TODO-121 S5b：补码对账告警落库与外发（复用 TODO-119 告警基础设施，直插一次性信号）。
+     * setter 注入（同 TODO-113 S2 先例）：存量手工构造（测试）零改动，缺省为 null 时对账仅记日志。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.repository.AlertRecordRepository alertRecordRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.alert.AlertWebhookNotifier alertWebhookNotifier;
+
     private final AuditEvidenceContextService auditEvidenceContextService;
     private final CallChainSendModeSelector callChainSendModeSelector;
     private final AuditPromptBuilder auditPromptBuilder;
@@ -130,6 +137,17 @@ public class HitDefectAuditOrchestrator {
 
     @Value("${ai.audit.max-iterations:3}")
     private int maxIterations;
+
+    /**
+     * TODO-121 S4：高危缺陷（CRITICAL/HIGH）放宽的补码轮次上限；
+     * 小于等于 max-iterations 时自动退回默认（不放宽）。
+     */
+    @Value("${ai.audit.max-iterations-high-sev:4}")
+    private int maxIterationsHighSev;
+
+    /** TODO-121 S5b：批末对账告警开关——SUPPLEMENT_UNRESOLVED 且制品内确有该文件时外发告警。 */
+    @Value("${ai.audit.supply-gap-alert-enabled:true}")
+    private boolean supplyGapAlertEnabled;
 
     @Value("${ai.audit.native-inner-supplement:true}")
     private boolean nativeInnerSupplement;
@@ -1053,6 +1071,8 @@ public class HitDefectAuditOrchestrator {
             long tokensIn = 0;
             long tokensOut = 0;
             Set<String> supplementedSignatures = new HashSet<>();
+            // TODO-121 S5a：本轮审计的补码命中分类统计，随 persistAuditAnswer 落审计日志
+            java.util.Map<String, Object> supplementStats = new java.util.LinkedHashMap<>();
             // 初始 prompt 已嵌入方法体的帧视为「已提供」：模型重复索要时按 ALREADY_SENT 处理，
             // 避免为初始上下文里已有的实现再消耗一整轮补码（如 RewardServiceImpl.getList 场景）
             seedAlreadyProvidedFrameSignatures(ctx, supplementedSignatures);
@@ -1065,6 +1085,10 @@ public class HitDefectAuditOrchestrator {
             int consecutiveGuidanceRounds = 0;
 
             int iterationLimit = maxIterations;
+            // TODO-121 S4：高危缺陷（CRITICAL/HIGH）放宽补码轮次，复核预算向高危倾斜
+            if (maxIterationsHighSev > maxIterations && isHighSeverity(vuln)) {
+                iterationLimit = maxIterationsHighSev;
+            }
             for (int iteration = 0; iteration < iterationLimit; iteration++) {
             mergeSupplementedSignatures(supplementedSignatures, supplementSession);
             if (reporter.isCancelled()) {
@@ -1166,7 +1190,7 @@ public class HitDefectAuditOrchestrator {
             lastParsed = parsed;
             if (!innerGraph && !timedOut && parsed.needsMoreInformation() && iteration < iterationLimit - 1) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
-                String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures);
+                String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, supplementStats);
                 if (chunk != null && !chunk.isEmpty()) {
                     if (isGuidanceOnlySupplementChunk(chunk)) {
                         consecutiveGuidanceRounds++;
@@ -1208,14 +1232,14 @@ public class HitDefectAuditOrchestrator {
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls,
                     lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
-                    parsed, ctx, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome)
+                    parsed, ctx, archiveSession, supplementStats, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome)
                     .withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
 
         if (lastFullAnswer != null && !lastFullAnswer.trim().isEmpty()) {
             log.warn("漏洞 AI 审计达到最大补码轮次，回退保存最后一次有效回复 defectId={} llmCalls={}",
                     defectId, llmCalls);
-            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                     reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
@@ -1277,7 +1301,8 @@ public class HitDefectAuditOrchestrator {
             AiAuditAnswerParser.ParsedAiAnswer lastParsed = null;
             // S3 last-resort 补码结果标记（PI 内工具链），供 review_reason 细分
             String lastSupplementOutcome = null;
-            Set<String> supplementedSignatures = new HashSet<>();
+            java.util.Map<String, Object> supplementStats = new java.util.LinkedHashMap<>();
+        Set<String> supplementedSignatures = new HashSet<>();
             boolean inConcludeRound = false;
 
             log.info("漏洞 AI 审计 SEGMENTED defectId={} batches={} frames={} reason={}",
@@ -1417,7 +1442,7 @@ public class HitDefectAuditOrchestrator {
                 if (repaired.parsed != null && repaired.fullAnswer != null) {
                     lastFullAnswer = repaired.fullAnswer;
                     lastParsed = repaired.parsed;
-                    return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                    return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                             reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                 }
             }
@@ -1425,7 +1450,7 @@ public class HitDefectAuditOrchestrator {
             // 点名补码：flag 打开时已由 Runtime 内工具完成；关闭时外循环补一轮
             if (!nativeInnerSupplement && parsed.needsMoreCode()) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
-                String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures);
+                String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, supplementStats);
                 chunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
                 if (chunk != null && !chunk.isEmpty()) {
                     // 模型明确点名方法时立即补发，不等待普通分段批次耗尽。
@@ -1482,7 +1507,7 @@ public class HitDefectAuditOrchestrator {
                                         lastParsed = repaired.parsed;
                                     }
                                 }
-                                return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+                                return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                                         reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
                             }
                         }
@@ -1507,7 +1532,7 @@ public class HitDefectAuditOrchestrator {
                         lastParsed = repaired.parsed;
                     }
                 }
-                return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, modelSnapshot,
+                return persistAuditAnswer(defectId, path, answerToSave, parsed, ctx, archiveSession, supplementStats, modelSnapshot,
                         reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
             }
 
@@ -1538,7 +1563,7 @@ public class HitDefectAuditOrchestrator {
             // S2/TODO-070 PR-2：主路径链契约执法（违规必触发 repair 轮，仍脏由落库闸标记）
             llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastFullAnswer);
-            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, modelSnapshot,
+            return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                     reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
         }
         return AuditOneResult.failed(ErrorCode.AUDIT_MAX_ITERATIONS_EXHAUSTED.getCode(),
@@ -1604,6 +1629,16 @@ public class HitDefectAuditOrchestrator {
                                            ProjectArchiveSession archiveSession,
                                            AiAuditAnswerParser.ParsedAiAnswer parsed,
                                            Set<String> supplementedSignatures) {
+        return resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, null);
+    }
+
+    /** TODO-121 S5a：补码命中分类统计（requested/methodHit/classHit/fuzzyHit/candidates/miss）随轮累积。 */
+    private String resolveSupplementChunks(Long projectId,
+                                           CallChainAuditContext ctx,
+                                           ProjectArchiveSession archiveSession,
+                                           AiAuditAnswerParser.ParsedAiAnswer parsed,
+                                           Set<String> supplementedSignatures,
+                                           java.util.Map<String, Object> supplementStats) {
         if (ctx == null || parsed == null) {
             return null;
         }
@@ -1617,12 +1652,28 @@ public class HitDefectAuditOrchestrator {
         if (hints.isEmpty()) {
             return AuditPromptDefaults.EMPTY_REQUESTED_METHODS_GUIDANCE;
         }
+        bumpStat(supplementStats, "requested", hints.size());
         StringBuilder chunks = new StringBuilder();
-        int requested = 0;
+        int methodQuota = 0;
+        int classQuota = 0;
         int alreadyProvided = 0;
         for (String methodHint : hints) {
-            if (methodHint == null || methodHint.trim().isEmpty() || requested++ >= 8) {
+            if (methodHint == null || methodHint.trim().isEmpty()) {
                 continue;
+            }
+            // TODO-121 S4：整文件回传（类 FQN / 资源路径 / 脚本 / Go 源）不占 8 方法配额，
+            // 单列 slot 每轮 ≤2，字符仍受 supplement-max-chars-per-round 约束
+            boolean wholeFileHint = ProjectArchiveSession.looksLikeClassFqnHint(methodHint)
+                    || ProjectArchiveSession.looksLikeXmlResourceHint(methodHint)
+                    || ProjectArchiveSession.looksLikeScriptSourceHint(methodHint)
+                    || ProjectArchiveSession.looksLikeGoSourceHint(methodHint);
+            if (wholeFileHint ? classQuota >= 2 : methodQuota >= 8) {
+                continue;
+            }
+            if (wholeFileHint) {
+                classQuota++;
+            } else {
+                methodQuota++;
             }
             CallChainFrame frame = ctx.resolveFrameByMethodHint(methodHint);
             if (frame == null || frame.getLogicalSignature() == null) {
@@ -1668,6 +1719,7 @@ public class HitDefectAuditOrchestrator {
                 }
                 if (resourceChunk != null && !resourceChunk.isEmpty()) {
                     appendSupplementLine(chunks, resourceChunk);
+                    bumpStat(supplementStats, "classHit", 1);
                     continue;
                 }
                 // The requested method is not in the call graph (e.g. an inner-class helper like
@@ -1677,9 +1729,21 @@ public class HitDefectAuditOrchestrator {
                         projectId, archiveSession, methodHint, ctx, supplementedSignatures);
                 if (fallbackBlock != null && !fallbackBlock.isEmpty()) {
                     appendSupplementLine(chunks, fallbackBlock);
+                    bumpStat(supplementStats, "methodHit", 1);
+                    continue;
+                }
+                // TODO-121 S1/S2：精确链全部未命中 → 按类名 basename 模糊回退
+                // （双链路纪律：与 SupplementMethodService#resolveViaClassBasename 同语义）
+                String fuzzyChunk = loadClassBasenameSupplement(archiveSession, methodHint, supplementedSignatures);
+                if (fuzzyChunk != null && !fuzzyChunk.isEmpty()) {
+                    appendSupplementLine(chunks, fuzzyChunk);
+                    bumpStat(supplementStats,
+                            fuzzyChunk.startsWith("【候选类】") ? "candidates" : "fuzzyHit", 1);
                 } else {
+                    String near = SupplementMethodService.nearClassCandidatesGuidance(archiveSession, methodHint);
                     appendSupplementLine(chunks, "【无法提供请求方法: " + methodHint
-                            + "；未在项目代码包中找到该方法的实现】");
+                            + "；未在项目代码包中找到该方法的实现】" + (near.isEmpty() ? "" : "\n" + near));
+                    bumpStat(supplementStats, "miss", 1);
                 }
                 continue;
             }
@@ -1722,12 +1786,23 @@ public class HitDefectAuditOrchestrator {
                 chunk = callChainCodeExtractor.buildMissingNotice(frame);
             }
             appendSupplementLine(chunks, chunk);
+            bumpStat(supplementStats, chunk != null && chunk.contains("未在项目代码包中找到") ? "miss" : "methodHit", 1);
         }
         if (chunks.length() == 0 && alreadyProvided > 0) {
             // 点名方法均已提供过（含初始 prompt 已嵌入的帧）：引导模型基于已有代码收束，而不是静默空转
             return AuditPromptDefaults.DUPLICATE_REQUESTED_METHODS_GUIDANCE;
         }
         return chunks.length() == 0 ? null : chunks.toString();
+    }
+
+    /** TODO-121 S5a：统计累加（null 容忍；set 语义按增量）。 */
+    private static void bumpStat(java.util.Map<String, Object> stats, String key, int delta) {
+        if (stats == null || delta == 0) {
+            return;
+        }
+        Object cur = stats.get(key);
+        int v = cur instanceof Integer ? (Integer) cur : 0;
+        stats.put(key, v + delta);
     }
 
     /**
@@ -1769,6 +1844,52 @@ public class HitDefectAuditOrchestrator {
             return;
         }
         session.getSupplementedSignatures().addAll(seeds);
+    }
+
+    /**
+     * TODO-121 S1/S2：按类名 basename 模糊回退（旧 Dify/native 批量路径；与
+     * {@code SupplementMethodService#resolveViaClassBasename} 同语义——唯一命中整类回传 +
+     * 位置修正标注，多命中回候选清单，未命中/已补过返回 null）。
+     */
+    private String loadClassBasenameSupplement(ProjectArchiveSession archiveSession,
+                                               String methodHint,
+                                               Set<String> supplementedSignatures) {
+        String simpleName = SupplementMethodService.classSimpleNameFromHint(methodHint);
+        if (archiveSession == null || simpleName == null) {
+            return null;
+        }
+        String dedupeKey = "fuzzy:" + simpleName;
+        if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            return null;
+        }
+        List<String> entries = archiveSession.fuzzyFindClassSourceEntries(
+                simpleName, SupplementMethodService.FUZZY_MAX_CANDIDATES);
+        if (entries.isEmpty()) {
+            return null;
+        }
+        if (supplementedSignatures != null) {
+            supplementedSignatures.add(dedupeKey);
+        }
+        if (entries.size() == 1) {
+            ProjectArchiveSession.TextResourceResult resource =
+                    archiveSession.loadClassSourceByEntry(entries.get(0));
+            if (resource == null || resource.getContent() == null
+                    || resource.getContent().trim().isEmpty()) {
+                return null;
+            }
+            return "【位置修正】请求 " + methodHint + " 未按精确路径命中；按类名 " + simpleName
+                    + " 定位于 " + resource.getEntryPath() + "（后续请按此路径/FQN 引用）\n"
+                    + ProjectArchiveSession.formatClassSourceSupplementChunk(
+                            SupplementMethodService.fqnFromEntry(resource.getEntryPath()),
+                            resource.getEntryPath(), resource.getContent());
+        }
+        StringBuilder candidates = new StringBuilder("【候选类】请求 ").append(methodHint)
+                .append(" 按类名 ").append(simpleName)
+                .append(" 命中多个条目，请指明其一（完整路径，或从调用栈「签名:」行原样复制）：");
+        for (String p : entries) {
+            candidates.append("\n- ").append(p);
+        }
+        return candidates.toString();
     }
 
     private String loadClassSourceSupplement(ProjectArchiveSession archiveSession,
@@ -2514,6 +2635,8 @@ public class HitDefectAuditOrchestrator {
                                               String fullAnswer,
                                               AiAuditAnswerParser.ParsedAiAnswer parsed,
                                               CallChainAuditContext auditContext,
+                                              ProjectArchiveSession archiveSession,
+                                              java.util.Map<String, Object> supplementStats,
                                               HitDefectAuditModelSnapshot modelSnapshot,
                                               HitDefectAuditProgressReporter reporter,
                                               int defectIndex,
@@ -2528,6 +2651,19 @@ public class HitDefectAuditOrchestrator {
         }
         toSave = enforceChainContract(defectId, fullAnswer, toSave, modelSnapshot);
         String conclusion = parsed != null ? parsed.isVulnerable : null;
+        // TODO-121 S5a：补码命中分类统计入审计日志（无补码行为的缺陷不记，控制日志量）
+        if (supplementStats != null && !supplementStats.isEmpty()) {
+            try {
+                aiAuditLogService.record(AiAuditLogRecord.of(
+                                AiAuditLogEventType.SUPPLEMENT_STATS, AiAuditLogEventType.STATUS_SUCCESS)
+                        .operator(LogUtils.resolveUsername())
+                        .projectId(path != null ? path.getProjectId() : null)
+                        .defectId(defectId)
+                        .detail("supplementStats", supplementStats));
+            } catch (Exception e) {
+                log.warn("SUPPLEMENT_STATS 事件记录失败 defectId={}：{}", defectId, e.getMessage());
+            }
+        }
         String guardReason = forcedReviewReason(auditContext, conclusion, evidenceGuardEnabled, parsed, supplementOutcome);
         if (guardReason != null) {
             log.warn("漏洞 AI 审计结论被强制改为人工复核 defectId={} reason={} originalConclusion={} "
@@ -2539,6 +2675,14 @@ public class HitDefectAuditOrchestrator {
                     AiAuditAnswerParser.previewForLog(toSave, 300));
             toSave = buildGuardedReviewAnswer(auditContext, guardReason, toSave);
             conclusion = AiAuditAnswerParser.CONCLUSION_NEEDS_REVIEW;
+            // TODO-121 S5b：送码失败强制复核时，立即对账「制品内是否其实存在该文件」并告警
+            if (guardReason.contains("SUPPLEMENT_UNRESOLVED")) {
+                try {
+                    reconcileSupplyGapAlert(defectId, path, guardReason, archiveSession);
+                } catch (Exception e) {
+                    log.warn("补码对账告警失败 defectId={}: {}", defectId, e.getMessage());
+                }
+            }
         } else {
             String normalized = AiAuditAnswerParser.normalizeConclusion(conclusion);
             if (normalized != null && !normalized.equals(conclusion)) {
@@ -2678,10 +2822,126 @@ public class HitDefectAuditOrchestrator {
         guarded.put("decision", "NEEDS_REVIEW");
         guarded.put("status", "success");
         guarded.put("review_reason", reason);
+        // TODO-121 S5c：机器可读分桶码——送码失败/证据缺口/模型未决/无法解析，前端与统计按此分桶
+        guarded.put("review_reason_code", reviewReasonCode(reason));
         AuditEvidenceContext evidence = auditContext != null ? auditContext.getAuditEvidence() : null;
         guarded.put("engine_proof_status", evidence != null ? evidence.getProofStatus() : null);
         guarded.put("original_model_answer", originalAnswer);
         return JSON.toJSONString(guarded);
+    }
+
+    /**
+     * TODO-121 S5c：review_reason → 机器可读分桶码。
+     * SUPPLEMENT_UNRESOLVED / SUPPLEMENT_EXHAUSTED（送码失败，可修）、EVIDENCE_GAP（证据客观
+     * 缺失，静态边界）、MODEL_UNCERTAIN（模型未决）、CONCLUSION_UNPARSEABLE（无法解析）。
+     */
+    public static String reviewReasonCode(String reason) {
+        if (reason == null) {
+            return "MODEL_UNCERTAIN";
+        }
+        if (reason.contains("SUPPLEMENT_UNRESOLVED")) {
+            return "SUPPLEMENT_UNRESOLVED";
+        }
+        if (reason.contains("SUPPLEMENT_EXHAUSTED")) {
+            return "SUPPLEMENT_EXHAUSTED";
+        }
+        if (reason.contains("CONCLUSION_UNPARSEABLE")) {
+            return "CONCLUSION_UNPARSEABLE";
+        }
+        if (reason.contains("MODEL_UNCERTAIN_NOT_TERMINAL")) {
+            return "MODEL_UNCERTAIN";
+        }
+        // 证据护栏族（EVIDENCE_INCOMPLETE/CONTEXT_TRUNCATED/缺码/关联方法缺失等）
+        return "EVIDENCE_GAP";
+    }
+
+    /** TODO-121 S4：CRITICAL/HIGH 判定（台账 severity 大小写混杂，忽略大小写）。 */
+    private static boolean isHighSeverity(VulnerabilityDTO vuln) {
+        if (vuln == null || vuln.getSeverity() == null) {
+            return false;
+        }
+        String sev = vuln.getSeverity().trim().toLowerCase(java.util.Locale.ROOT);
+        return "critical".equals(sev) || "high".equals(sev);
+    }
+
+    /**
+     * TODO-121 S5b：SUPPLEMENT_UNRESOLVED 对账——按模型点名的 hint 检索制品，
+     * 「文件在制品里却没送到」时落 alert_record 并 webhook 外发（一次性信号，不走防抖状态机；
+     * dedupKey 含小时窗，天然具备小时内冷却）。
+     */
+    private void reconcileSupplyGapAlert(Long defectId, VulnerabilityAuditPath path,
+                                         String guardReason, ProjectArchiveSession archiveSession) {
+        if (!supplyGapAlertEnabled || archiveSession == null || !archiveSession.isZipReady()) {
+            return;
+        }
+        if (alertRecordRepository == null || alertWebhookNotifier == null) {
+            log.info("补码对账跳过：告警组件未注入（测试/精简装配）defectId={}", defectId);
+            return;
+        }
+        int l = guardReason.indexOf("SUPPLEMENT_UNRESOLVED[");
+        int r = guardReason.indexOf(']', l);
+        if (l < 0 || r < 0) {
+            return;
+        }
+        String hint = guardReason.substring(l + "SUPPLEMENT_UNRESOLVED[".length(), r).trim();
+        boolean presentInArchive = false;
+        String resolvedEntry = null;
+        if (ProjectArchiveSession.looksLikeXmlResourceHint(hint)) {
+            ProjectArchiveSession.TextResourceResult resource = archiveSession.loadXmlResource(hint);
+            if (resource != null) {
+                presentInArchive = true;
+                resolvedEntry = resource.getEntryPath();
+            }
+        }
+        if (!presentInArchive) {
+            String simpleName = SupplementMethodService.classSimpleNameFromHint(hint);
+            if (simpleName != null) {
+                java.util.List<String> hits = archiveSession.fuzzyFindClassSourceEntries(simpleName, 1);
+                if (!hits.isEmpty()) {
+                    presentInArchive = true;
+                    resolvedEntry = hits.get(0);
+                }
+            }
+        }
+        if (!presentInArchive) {
+            // 制品内确实没有：合法的证据缺口，不打扰
+            return;
+        }
+        Long projectId = path != null ? path.getProjectId() : null;
+        String dedupKey = "supplygap:p" + projectId + ":d" + defectId + ":"
+                + java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHH")
+                        .withZone(java.time.ZoneOffset.systemDefault())
+                        .format(java.time.Instant.now());
+        com.codeaudit.code_audit_backend.alert.AlertSignal signal =
+                new com.codeaudit.code_audit_backend.alert.AlertSignal(
+                        com.codeaudit.code_audit_backend.model.AlertRecord.RULE_SUPPLY_GAP_FILE_PRESENT,
+                        dedupKey, true, com.codeaudit.code_audit_backend.model.AlertRecord.SEVERITY_WARNING)
+                        .dimension("projectId", projectId)
+                        .dimension("defectId", defectId)
+                        .dimension("requested", hint)
+                        .dimension("resolvedEntry", resolvedEntry)
+                        .metric("gapCount", 1)
+                        .summary("补码对账：模型点名 " + hint + " 未送达，但制品内存在 " + resolvedEntry
+                                + "——送码链路缺口，需人工介入");
+        try {
+            com.codeaudit.code_audit_backend.model.AlertRecord record =
+                    new com.codeaudit.code_audit_backend.model.AlertRecord();
+            record.setRuleKey(com.codeaudit.code_audit_backend.model.AlertRecord.RULE_SUPPLY_GAP_FILE_PRESENT);
+            record.setDedupKey(dedupKey);
+            record.setDimensionJson(com.alibaba.fastjson2.JSON.toJSONString(signal.getDimension()));
+            record.setSeverity(com.codeaudit.code_audit_backend.model.AlertRecord.SEVERITY_WARNING);
+            record.setStatus(com.codeaudit.code_audit_backend.model.AlertRecord.STATUS_FIRING);
+            record.setMetricName("gapCount");
+            record.setMetricValue(1D);
+            record.setThresholdValue(0D);
+            record.setWindowSummaryJson(com.alibaba.fastjson2.JSON.toJSONString(signal.getWindowSummary()));
+            record.setFirstTriggeredAt(java.time.Instant.now());
+            record = alertRecordRepository.save(record);
+            alertWebhookNotifier.notifyTriggered(record, signal, false);
+            log.warn("补码对账告警已外发 defectId={} hint={} resolvedEntry={}", defectId, hint, resolvedEntry);
+        } catch (Exception e) {
+            log.warn("补码对账告警落库/外发失败 defectId={}：{}", defectId, e.getMessage());
+        }
     }
 
     private static boolean isNegativeConclusion(String conclusion) {
@@ -2799,7 +3059,7 @@ public class HitDefectAuditOrchestrator {
         if (outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
             return AuditOneResult.failed(ErrorCode.AUDIT_MODEL_EMPTY_RESPONSE.getCode(), "模型未返回有效内容");
         }
-        return persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, modelSnapshot,
+        return persistAuditAnswer(defectId, null, outcome.fullAnswer, parsed, null, null, null, modelSnapshot,
                 reporter, defectIndex, defectTotal, 1, null);
     }
 

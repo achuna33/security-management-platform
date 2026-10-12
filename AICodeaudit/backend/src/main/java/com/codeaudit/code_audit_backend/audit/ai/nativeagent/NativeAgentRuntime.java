@@ -110,6 +110,14 @@ public class NativeAgentRuntime {
         this.aiChatSessionService = aiChatSessionService;
     }
 
+    /** TODO-121 S5a：可选注入审计日志服务（setter 注入，存量构造/测试零改动）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAiAuditLogService(com.codeaudit.code_audit_backend.service.AiAuditLogService aiAuditLogService) {
+        if (aiAuditLogService != null && this.supplementMethodsTool != null) {
+            this.supplementMethodsTool.setAiAuditLogService(aiAuditLogService);
+        }
+    }
+
     public NativeAgentOutcome run(NativeAgentRequest request, StreamDeltaListener listener) {
         return run(request, listener, null);
     }

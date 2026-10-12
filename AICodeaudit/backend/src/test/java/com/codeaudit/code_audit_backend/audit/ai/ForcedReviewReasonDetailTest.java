@@ -53,4 +53,21 @@ class ForcedReviewReasonDetailTest {
                 HitDefectAuditOrchestrator.forcedReviewReason(
                         null, "还不确定～", false, parsed, null));
     }
+    // TODO-121 S5c：review_reason_code 分桶口径锁定
+    @org.junit.jupiter.api.Test
+    void reviewReasonCode_buckets() {
+        org.junit.jupiter.api.Assertions.assertEquals("SUPPLEMENT_UNRESOLVED",
+                HitDefectAuditOrchestrator.reviewReasonCode(
+                        "MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_UNRESOLVED[com.foo.Bar]"));
+        org.junit.jupiter.api.Assertions.assertEquals("SUPPLEMENT_EXHAUSTED",
+                HitDefectAuditOrchestrator.reviewReasonCode(
+                        "MODEL_UNCERTAIN_NOT_TERMINAL;SUPPLEMENT_EXHAUSTED"));
+        org.junit.jupiter.api.Assertions.assertEquals("MODEL_UNCERTAIN",
+                HitDefectAuditOrchestrator.reviewReasonCode("MODEL_UNCERTAIN_NOT_TERMINAL"));
+        org.junit.jupiter.api.Assertions.assertEquals("CONCLUSION_UNPARSEABLE",
+                HitDefectAuditOrchestrator.reviewReasonCode("CONCLUSION_UNPARSEABLE"));
+        org.junit.jupiter.api.Assertions.assertEquals("EVIDENCE_GAP",
+                HitDefectAuditOrchestrator.reviewReasonCode("EVIDENCE_INCOMPLETE;RELATED_METHOD_UNRESOLVED"));
+    }
+
 }

@@ -34,6 +34,8 @@ public class AlertRecord {
     public static final String RULE_FALLBACK_RATE = "fallback_rate";
     public static final String RULE_ENGINE_QUEUE_DEPTH = "engine_queue_depth";
     public static final String RULE_ENGINE_OFFLINE = "engine_offline";
+    /** TODO-121 S5b：补码对账——模型点名未送达但制品内存在的送码链路缺口（一次性信号，非防抖规则）。 */
+    public static final String RULE_SUPPLY_GAP_FILE_PRESENT = "supply_gap_file_present";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

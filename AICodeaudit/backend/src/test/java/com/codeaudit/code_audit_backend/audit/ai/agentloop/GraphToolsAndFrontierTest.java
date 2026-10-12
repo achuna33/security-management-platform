@@ -26,6 +26,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -170,5 +171,54 @@ class GraphToolsAndFrontierTest {
             map.put(String.valueOf(keyValuePairs[i]), keyValuePairs[i + 1]);
         }
         return map;
+    }
+
+    // ------------------------------------------------------------------
+    // TODO-121 S7：图工具契约修复——schema 透传 + 逻辑签名别名 + 引导式 BAD_REQUEST
+    // ------------------------------------------------------------------
+
+    @Test
+    void graphTools_声明参数schema_不再是无参工具() {
+        JSONObject expandSchema = GraphTools.expandFrontierTool(ADJACENCY).parametersSchema();
+        assertNotNull(expandSchema);
+        JSONObject props = expandSchema.getJSONObject("properties");
+        assertNotNull(props);
+        assertNotNull(props.getJSONObject("nodeKey"));
+        assertNotNull(props.getJSONObject("direction"));
+        assertTrue(expandSchema.getJSONArray("required").contains("nodeKey"));
+
+        JSONObject querySchema = GraphTools.queryCallersTool(ADJACENCY).parametersSchema();
+        assertNotNull(querySchema);
+        assertNotNull(querySchema.getJSONObject("properties").getJSONObject("nodeKey"));
+
+        // AgentToolbox.definitions() 必须把 schema 带给模型（TODO-113 同款契约）
+        AgentToolbox toolbox = new AgentToolbox()
+                .register(GraphTools.expandFrontierTool(ADJACENCY));
+        JSONObject def = toolbox.definitions().getJSONObject(0);
+        JSONObject parameters = def.getJSONObject("function").getJSONObject("parameters");
+        assertNotNull(parameters);
+        assertTrue(parameters.getJSONArray("required").contains("nodeKey"));
+    }
+
+    @Test
+    void graphTools_接受逻辑签名别名() {
+        AgentToolbox toolbox = new AgentToolbox()
+                .register(GraphTools.queryCallersTool(ADJACENCY));
+        // 模型此前 20 连败的场景：只有签名没有 nodeKey 字段名
+        JSONObject bySignature = JSONObject.parseObject(
+                toolbox.dispatch("query_callers", args("signature", "sink")));
+        assertEquals(2, bySignature.getIntValue("total"));
+        JSONObject byLogicalId = JSONObject.parseObject(
+                toolbox.dispatch("query_callers", args("logicalId", "sink")));
+        assertEquals(2, byLogicalId.getIntValue("total"));
+    }
+
+    @Test
+    void graphTools_缺参提示给出格式示例() {
+        AgentToolbox toolbox = new AgentToolbox()
+                .register(GraphTools.queryCallersTool(ADJACENCY));
+        String bad = toolbox.dispatch("query_callers", Collections.<String, Object>emptyMap());
+        assertTrue(bad.startsWith("BAD_REQUEST"));
+        assertTrue(bad.contains("签名"));
     }
 }

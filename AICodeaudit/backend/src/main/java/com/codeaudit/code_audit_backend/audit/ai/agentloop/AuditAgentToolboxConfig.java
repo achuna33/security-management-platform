@@ -21,14 +21,25 @@ public class AuditAgentToolboxConfig {
     @Bean
     public AgentToolbox auditAgentToolbox(
             SupplementMethodService supplementMethodService,
-            @Autowired(required = false) CallGraphAdjacency graphAdjacency) {
+            @Autowired(required = false) CallGraphAdjacency graphAdjacency,
+            @Autowired(required = false) com.codeaudit.code_audit_backend.service.AiAuditLogService aiAuditLogService) {
         AgentToolbox toolbox = new AgentToolbox();
         toolbox.register(AgentToolAdapter.fromAgentTool(
-                new SupplementMethodsTool(supplementMethodService)));
+                withStatsLogging(new SupplementMethodsTool(supplementMethodService), aiAuditLogService)));
         if (graphAdjacency != null) {
             toolbox.register(GraphTools.expandFrontierTool(graphAdjacency));
             toolbox.register(GraphTools.queryCallersTool(graphAdjacency));
         }
         return toolbox;
+    }
+
+    /** TODO-121 S5a：工具实例挂上审计日志服务（可选注入，缺席时统计静默跳过）。 */
+    private static com.codeaudit.code_audit_backend.audit.ai.nativeagent.SupplementMethodsTool withStatsLogging(
+            com.codeaudit.code_audit_backend.audit.ai.nativeagent.SupplementMethodsTool tool,
+            com.codeaudit.code_audit_backend.service.AiAuditLogService aiAuditLogService) {
+        if (aiAuditLogService != null) {
+            tool.setAiAuditLogService(aiAuditLogService);
+        }
+        return tool;
     }
 }

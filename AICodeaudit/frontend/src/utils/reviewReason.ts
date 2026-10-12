@@ -43,3 +43,38 @@ export function formatReviewReason(reason?: string | null): string {
   }
   return details.length > 0 ? `${main}（${code}）｜${details.join('；')}` : `${main}（${code}）`;
 }
+
+
+/**
+ * TODO-121 S5c：复核原因分桶（与后端 reviewReasonCode 同口径）。
+ * supply=送码链路失败（可修，平台侧）；evidence=证据客观缺失（静态边界，人工裁决）；
+ * uncertain=模型未决；parse=结论无法解析。
+ */
+export type ReviewBucket = 'supply' | 'evidence' | 'uncertain' | 'parse';
+
+const REVIEW_BUCKET_LABELS: Record<ReviewBucket, string> = {
+  supply: '送码缺口',
+  evidence: '证据缺失',
+  uncertain: '模型未决',
+  parse: '无法解析',
+};
+
+export function reviewBucketOf(reason?: string | null): ReviewBucket {
+  if (!reason || !reason.trim()) {
+    return 'uncertain';
+  }
+  if (reason.includes('SUPPLEMENT_UNRESOLVED') || reason.includes('SUPPLEMENT_EXHAUSTED')) {
+    return 'supply';
+  }
+  if (reason.includes('CONCLUSION_UNPARSEABLE')) {
+    return 'parse';
+  }
+  if (reason.includes('MODEL_UNCERTAIN_NOT_TERMINAL')) {
+    return 'uncertain';
+  }
+  return 'evidence';
+}
+
+export function reviewBucketLabel(bucket: ReviewBucket): string {
+  return REVIEW_BUCKET_LABELS[bucket];
+}

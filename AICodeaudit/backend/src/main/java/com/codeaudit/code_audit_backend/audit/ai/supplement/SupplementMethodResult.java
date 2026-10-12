@@ -20,6 +20,10 @@ public class SupplementMethodResult {
     /** 模型未提供任何签名时的提示文案 */
     private String guidance;
 
+    /** TODO-121 S5a：本轮命中分类统计（requested/methodHit/classHit/fuzzyHit/candidates/miss），供观测面板消费 */
+    @Builder.Default
+    private java.util.Map<String, Integer> stats = new java.util.LinkedHashMap<>();
+
     public static SupplementMethodResult guidanceOnly(String guidance) {
         return SupplementMethodResult.builder()
                 .ok(true)
