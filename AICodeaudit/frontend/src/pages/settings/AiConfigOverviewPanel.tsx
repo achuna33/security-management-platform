@@ -355,8 +355,8 @@ const AiConfigOverviewPanel: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        AI 审计各用途与供应商条目的绑定关系与就绪状态。密钥仅显示后端脱敏摘要，不提供明文查看或复制；
-        新增/修改请到「模型与密钥」。
+        AI 审计各用途与供应商条目的绑定关系与就绪状态。密钥仅显示后端脱敏摘要，
+        明文查看请到「模型与密钥」Key 摘要旁的眼睛图标（仅 SUPER_ADMIN）；新增/修改同页。
       </Paragraph>
       {loadError ? (
         <Alert type="error" showIcon style={{ marginBottom: 16 }} message={loadError} />

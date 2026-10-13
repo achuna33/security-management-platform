@@ -60,6 +60,14 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, Lo
             "ORDER BY s.lastMessageAt DESC, s.id DESC")
     List<AiChatSession> findActiveDefectAuditSessionsByProject(@Param("projectId") Long projectId);
 
+    /** 批量审计动态会话：batch_audit:{jobId} 前缀（每个批次一个会话） */
+    @Query("SELECT s FROM AiChatSession s WHERE s.projectId = :projectId " +
+            "AND s.status = 'active' " +
+            "AND s.scene LIKE CONCAT(:scenePrefix, '%') " +
+            "ORDER BY s.lastMessageAt DESC, s.id DESC")
+    List<AiChatSession> findActiveByProjectAndScenePrefix(@Param("projectId") Long projectId,
+                                                          @Param("scenePrefix") String scenePrefix);
+
     @Query("SELECT s FROM AiChatSession s WHERE s.projectId = :projectId " +
             "AND s.status = 'active' " +
             "ORDER BY s.lastMessageAt DESC, s.id DESC")

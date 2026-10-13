@@ -25,6 +25,7 @@ import { hasMenu } from '../utils/authz';
 import { useHitDefectsAudit, type HitDefectsDonePayload } from '../hooks/useHitDefectsAudit';
 import ChatSessionPanel, { type ChatSessionSummary } from '../components/ChatSessionPanel';
 import BatchExecutionPanel from '../components/BatchExecutionPanel';
+import BatchAuditSessionView from '../components/BatchAuditSessionView';
 import VulnFindingsTable, { type VulnScriptResult } from '../components/VulnFindingsTable';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -411,8 +412,16 @@ const AIAudit: React.FC = () => {
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const sessionListReqSeqRef = useRef(0);
+  /**
+   * 本轮流式结束但后端尚未落库（异常收口/连接中断/后台仍在跑）时的兜底消息。
+   * 历史刷新用它做合并：后端出现对应回复/错误记录前，保留本地已流出的内容，
+   * 防止「看完 20 分钟流式回复，刷新后被冲得无影无踪」。
+   */
+  const unconfirmedTailRef = useRef<{ msg: ChatMessage; sessionId: number | null } | null>(null);
 
   const applyActiveSessionId = useCallback((id: number | null) => {
+    // 会话真正切换时清掉未确认兜底消息：它只属于发起它的那个会话
+    if (activeSessionIdRef.current !== id) unconfirmedTailRef.current = null;
     activeSessionIdRef.current = id;
     setActiveChatSessionId(id);
   }, []);
@@ -558,6 +567,29 @@ const AIAudit: React.FC = () => {
       const mapped = history.length > 0 ? mapHistoryToMessages(history) : [];
       const localActive = lastLocalMessageAtRef.current > requestStartedAt;
       if (!force && (isBusy() || localActive)) return;
+      // 未确认兜底合并：本轮回复/错误尚未落库（异常收口/连接中断/后台仍在跑）时，
+      // 历史刷新保留本地已流出的内容；后端一旦补上对应记录（含后台慢跑完成后的落库），
+      // 本地兜底让位，避免重复展示。
+      const tailEntry = unconfirmedTailRef.current;
+      const tailSessionId = opts?.sessionId != null
+        ? opts.sessionId
+        : (typeof data?.sessionId === 'number' ? data.sessionId : null);
+      let tail: ChatMessage | null = null;
+      if (scene === 'audit_chat' && tailEntry && tailEntry.sessionId === tailSessionId) {
+        const superseded = mapped.some((m) => {
+          if (m.role !== 'assistant') return false;
+          if (tailEntry.msg.backendId != null) return m.backendId === tailEntry.msg.backendId;
+          if (tailEntry.msg.category === 'error') {
+            return m.category === 'error' || isModelFailureText(m.content);
+          }
+          return m.content === tailEntry.msg.content;
+        });
+        if (superseded) {
+          unconfirmedTailRef.current = null;
+        } else {
+          tail = tailEntry.msg;
+        }
+      }
       if (mapped.length > 0) {
         setMessages((prev) => {
           // 历史行不含技能命中信息：按内容匹配把本地 skillHit 回填，避免刷新后「已命中技能」标签丢失
@@ -565,25 +597,31 @@ const AIAudit: React.FC = () => {
           for (const m of prev) {
             if (m.skillHit) hitsByKey.set(`${m.role}::${m.content}`, m.skillHit);
           }
-          return hitsByKey.size === 0
+          const base = hitsByKey.size === 0
             ? mapped
             : mapped.map((m) => (m.skillHit || !hitsByKey.has(`${m.role}::${m.content}`)
               ? m
               : { ...m, skillHit: hitsByKey.get(`${m.role}::${m.content}`) }));
+          return tail ? [...base, tail] : base;
         });
         setConversationId(data?.conversationId ?? null);
       } else if (!force) {
-        setMessages([WELCOME_MSG]);
+        setMessages(tail ? [WELCOME_MSG, tail] : [WELCOME_MSG]);
         setConversationId(data?.conversationId ?? null);
       } else {
-        setMessages([WELCOME_MSG]);
+        setMessages(tail ? [WELCOME_MSG, tail] : [WELCOME_MSG]);
         setConversationId(data?.conversationId ?? null);
       }
-      // 主聊天场景同步当前会话 id（草稿态显式传 null 时保持草稿，其余以后端返回为准）
+      // 主聊天场景同步当前会话 id：
+      // - 显式路由（切换/删除重定位）：以后端确认为准；
+      // - 冷启动回落：仅在尚无选中时采用——项目切换 effect 已按列表
+      //   （含进行中的批量审计会话）选中 list[0] 时不覆盖
       if (scene === 'audit_chat') {
-        applyActiveSessionId(
-          opts?.sessionId !== undefined ? opts.sessionId : (typeof data?.sessionId === 'number' ? data.sessionId : null)
-        );
+        if (opts?.sessionId !== undefined) {
+          applyActiveSessionId(opts.sessionId);
+        } else if (activeSessionIdRef.current == null && typeof data?.sessionId === 'number') {
+          applyActiveSessionId(data.sessionId);
+        }
       }
       if (force) lastLocalMessageAtRef.current = 0;
     } catch {
@@ -617,6 +655,7 @@ const AIAudit: React.FC = () => {
     setStreamingThinking('');
     setStreamingSkillHit(undefined);
     setStreamingToolTrace([]);
+    unconfirmedTailRef.current = null;
     chatEsRef.current?.close();
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     activeChatRequestIdRef.current = requestId;
@@ -651,14 +690,16 @@ const AIAudit: React.FC = () => {
           const errText = opts?.errorText?.trim();
           if (errText) {
             setLastFailedPrompt(text);
-            setMessages((prev) => [...prev, {
+            const errMsg: ChatMessage = {
               id: `err-${Date.now()}`,
               role: 'assistant',
               category: 'error',
               content: errText,
               toolTrace: currentToolTrace.length > 0 ? currentToolTrace : undefined,
               timestamp: nowHHMM(),
-            }]);
+            };
+            unconfirmedTailRef.current = { msg: errMsg, sessionId: activeSessionIdRef.current };
+            setMessages((prev) => [...prev, errMsg]);
           } else if (content || finalThinking) {
             const thinkingText = finalThinking ?? '';
             const fingerprint = `${conversationId ?? ''}::${content}::${thinkingText}`;
@@ -675,6 +716,7 @@ const AIAudit: React.FC = () => {
               toolTrace: currentToolTrace.length > 0 ? currentToolTrace : undefined,
               timestamp: nowHHMM(),
             };
+            unconfirmedTailRef.current = { msg: aiMsg, sessionId: activeSessionIdRef.current };
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role === 'assistant' && (last.content ?? '') === content) return prev;
@@ -682,6 +724,8 @@ const AIAudit: React.FC = () => {
               lastAssistantFingerprintRef.current = fingerprint;
               return [...prev, aiMsg];
             });
+          } else {
+            unconfirmedTailRef.current = null;
           }
           return null;
         });
@@ -1081,10 +1125,21 @@ const AIAudit: React.FC = () => {
     setStreamingContent(null);
     setStreamingThinking(null);
     setChatSceneView('audit_chat');
+    // 批量审计会话：过程视图自取数据（job 状态 + 会话历史回放），不走聊天历史链路
+    const target = chatSessions.find((s) => s.id === id);
+    if (target != null && (target.scene ?? '').startsWith('batch_audit:')) {
+      return;
+    }
     fetchChatHistory({ force: true, scene: 'audit_chat', sessionId: id });
-  }, [isSending, hitDefectsRunning, fetchChatHistory, applyActiveSessionId]);
+  }, [isSending, hitDefectsRunning, fetchChatHistory, applyActiveSessionId, chatSessions]);
 
   const handleDeleteSession = useCallback((session: ChatSessionSummary) => {
+    // 批量审计进行中的会话：消息仍被 BatchAuditSessionRecorder 持续写入，删除会话会造成孤儿消息
+    if ((session.scene ?? '').startsWith('batch_audit:')
+      && (session.jobStatus === 'running' || session.jobStatus === 'pending')) {
+      antdMessage.info('批量审计进行中，暂不能删除该会话（可先在会话内取消批次）');
+      return;
+    }
     Modal.confirm({
       title: `删除会话「${session.title || '未命名会话'}」？`,
       content: '删除后该会话的全部消息记录不可恢复。',
@@ -1441,6 +1496,29 @@ const AIAudit: React.FC = () => {
     );
   };
 
+  // ── 批量审计动态会话 ────────────────────────────────────────────────────
+  /** 当前选中会话为 batch_audit:{jobId} 时，消息区切换为批次过程视图（进度/思考流/工具调用） */
+  const activeBatchSession = useMemo(() => {
+    if (activeChatSessionId == null) return null;
+    const s = chatSessions.find((x) => x.id === activeChatSessionId);
+    return s != null && (s.scene ?? '').startsWith('batch_audit:') ? s : null;
+  }, [chatSessions, activeChatSessionId]);
+  const activeBatchJobId = activeBatchSession != null
+    ? (activeBatchSession.jobId ?? Number((activeBatchSession.scene ?? '').slice('batch_audit:'.length)))
+    : null;
+
+  /** 批量审计发起交棒：刷新会话列表并切换到新创建的批次会话（实时过程视图） */
+  const handleBatchStarted = useCallback((sessionId: number | null) => {
+    setBatchModalOpen(false);
+    if (sessionId == null) return;
+    void (async () => {
+      const list = await fetchChatSessions();
+      if (list.some((s) => s.id === sessionId)) {
+        applyActiveSessionId(sessionId);
+      }
+    })();
+  }, [fetchChatSessions, applyActiveSessionId]);
+
   // ── JSX ──────────────────────────────────────────────────────────────────
   return (
     <div className="audit-root">
@@ -1545,14 +1623,12 @@ const AIAudit: React.FC = () => {
             </Space>
           </header>
 
-          {/* 批量审计（job 化，任务持久化不中断）——自渲染确认弹窗，不离开对话页 */}
+          {/* 批量审计（job 化，任务持久化不中断）——发起确认弹窗；成功后交棒切换到「批量审计会话」 */}
           <BatchExecutionPanel
             open={batchModalOpen}
             projectId={resolvedProjectId ? Number(resolvedProjectId) : null}
             projectName={resolvedProjectName ?? undefined}
-            onViewAuditResult={
-              defectAuditPath && canViewDefectAudit ? () => navigate(defectAuditPath) : undefined
-            }
+            onStarted={(_startedJobId, startedSessionId) => handleBatchStarted(startedSessionId)}
             onClose={() => setBatchModalOpen(false)}
           />
 
@@ -1609,6 +1685,17 @@ const AIAudit: React.FC = () => {
               />
             )}
             <div className="audit-chat-stage">
+              {activeBatchSession != null && activeBatchJobId != null && Number.isFinite(activeBatchJobId) && resolvedProjectId ? (
+                <BatchAuditSessionView
+                  sessionId={activeBatchSession.id}
+                  jobId={Number(activeBatchJobId)}
+                  projectId={Number(resolvedProjectId)}
+                  onViewAuditResult={
+                    defectAuditPath && canViewDefectAudit ? () => defectAuditPath && navigate(defectAuditPath) : undefined
+                  }
+                />
+              ) : (
+                <>
               {showWorkspaceIntro && (
                 <div className="audit-intro-panel">
                   <div className="audit-intro-head">
@@ -1705,11 +1792,26 @@ const AIAudit: React.FC = () => {
                   )}
                 </div>
               )}
+                </>
+              )}
             </div>
           </div>
 
           <div className="audit-input-shell">
-            <div className="audit-input-panel">
+            {activeBatchSession != null ? (
+              <div
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8,
+                  padding: '14px 18px',
+                  borderTop: `1px solid ${T.border}`,
+                  fontSize: 12, color: T.textMuted, fontFamily: T.fontSans,
+                }}
+              >
+                <ThunderboltOutlined style={{ color: T.accent }} />
+                <span>批量审计会话为系统过程记录（只读）——实时进度见上方；如需对话追问，请切换或新建普通会话。</span>
+              </div>
+            ) : (
+              <div className="audit-input-panel">
               <Input.TextArea
                 ref={(el) => { inputRef.current = el?.resizableTextArea?.textArea ?? null; }}
                 rows={3}
@@ -1781,6 +1883,7 @@ const AIAudit: React.FC = () => {
                 </Button>
               </div>
             </div>
+            )}
           </div>
         </main>
 

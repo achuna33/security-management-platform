@@ -1,6 +1,9 @@
 import React from 'react';
 import { Button, Empty, Tooltip } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined, MessageOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined, EditOutlined, DeleteOutlined, MessageOutlined,
+  ThunderboltOutlined, LoadingOutlined, CheckCircleOutlined,
+} from '@ant-design/icons';
 import type { AiAuditTokens } from '../themes/aiAuditStyles';
 
 /** 后端 GET /api/ai-audit/projects/{projectId}/chat-sessions 返回的会话摘要 */
@@ -12,7 +15,16 @@ export type ChatSessionSummary = {
   lastMessageAt?: string | null;
   messageCount?: number | null;
   createdBy?: string | null;
+  /** 会话类别：普通对话（chat，缺省）/ 批量审计动态会话（batch） */
+  kind?: 'chat' | 'batch';
+  /** kind=batch 时的批次 id 与状态（scene=batch_audit:{jobId}） */
+  jobId?: number;
+  jobStatus?: string | null;
+  jobProgress?: number | null;
 };
+
+const BATCH_JOB_RUNNING = (s: ChatSessionSummary): boolean =>
+  s.jobStatus === 'pending' || s.jobStatus === 'running';
 
 const formatSessionTime = (raw?: string | null): string => {
   if (!raw) return '';
@@ -51,6 +63,8 @@ const ChatSessionPanel: React.FC<Props> = ({
 }) => {
   const renderSessionItem = (s: ChatSessionSummary) => {
     const active = s.id === activeSessionId;
+    const isBatch = s.kind === 'batch';
+    const batchRunning = isBatch && BATCH_JOB_RUNNING(s);
     const metaBits = [
       formatSessionTime(s.lastMessageAt || s.createdAt),
       typeof s.messageCount === 'number' ? `${s.messageCount} 条` : null,
@@ -67,24 +81,41 @@ const ChatSessionPanel: React.FC<Props> = ({
           cursor: busy ? 'not-allowed' : 'pointer',
         }}
         onClick={() => { if (!busy) onSelect(s.id); }}
-        title={s.title || '未命名会话'}
+        title={s.title || (isBatch ? '批量审计会话' : '未命名会话')}
       >
         <div className="audit-session-item-main">
-          <div className="audit-session-item-title">{s.title || '未命名会话'}</div>
+          <div className="audit-session-item-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {isBatch && (
+              batchRunning
+                ? <LoadingOutlined spin style={{ color: T.accent, fontSize: 12 }} />
+                : <ThunderboltOutlined style={{ color: T.accent, fontSize: 12 }} />
+            )}
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {s.title || (isBatch ? '批量审计会话' : '未命名会话')}
+            </span>
+            {isBatch && (
+              batchRunning
+                ? <span style={{ fontSize: 10, color: T.accent, fontFamily: T.fontMono, flexShrink: 0 }}>{s.jobProgress ?? 0}%</span>
+                : <CheckCircleOutlined style={{ fontSize: 11, color: T.green, flexShrink: 0 }} />
+            )}
+          </div>
           {metaBits.length > 0 && (
             <div className="audit-session-item-meta">{metaBits.join(' · ')}</div>
           )}
         </div>
         {!busy && (
           <div className="audit-session-item-actions" onClick={(e) => e.stopPropagation()}>
-            <Tooltip title="重命名">
-              <Button
-                type="text"
-                size="small"
-                icon={<EditOutlined />}
-                onClick={() => onRename(s)}
-              />
-            </Tooltip>
+            {/* 批量审计会话为系统过程记录，标题随批次生成，不开放重命名 */}
+            {!isBatch && (
+              <Tooltip title="重命名">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EditOutlined />}
+                  onClick={() => onRename(s)}
+                />
+              </Tooltip>
+            )}
             <Tooltip title="删除会话">
               <Button
                 type="text"
@@ -98,7 +129,7 @@ const ChatSessionPanel: React.FC<Props> = ({
         )}
       </div>
     );
-  };
+  };;
 
   return (
     <aside className="audit-session-panel">

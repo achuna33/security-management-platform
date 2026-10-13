@@ -88,6 +88,18 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
     @Value("${ai.audit.adaptive.probe-cooldown-ms:300000}")
     private long probeCooldownMs;
 
+    /**
+     * 交互夹逼下限：chat 模型调用在途时批量目标并发被夹到该值（默认 1），把 Provider
+     * 配额让给等着的用户；chat 结束立即恢复夹逼前档位（不走 AIMD 慢回爬）。
+     * 0=禁用夹逼（chat 与批量纯竞争，回到历史行为）。
+     */
+    @Value("${ai.audit.adaptive.interactive-floor:1}")
+    private int interactiveFloor;
+
+    /** 在途 chat 调用的兜底衰减（毫秒）：超过该时长仍未 end 的在途登记自动失效（防泄漏卡死批量）。 */
+    @Value("${ai.audit.adaptive.interactive-decay-ms:600000}")
+    private long interactiveDecayMs;
+
     private final AiAuditLogService aiAuditLogService;
 
     private final AtomicInteger activeBatchCount = new AtomicInteger(0);
@@ -95,6 +107,11 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
     private final AtomicInteger healthyStreak = new AtomicInteger(0);
     private final AtomicInteger rateLimitSignals = new AtomicInteger(0);
     private final AtomicInteger completionsTotal = new AtomicInteger(0);
+
+    /** 在途 chat 模型调用的开始时刻（lock 内；按插入时间有序，供超时衰减）。 */
+    private final Deque<Long> interactiveCallStarts = new ArrayDeque<>();
+    /** 夹逼前档位快照（lock 内；-1=未夹逼）。 */
+    private int preClampLevel = -1;
 
     private final Object lock = new Object();
     private final ResizableSemaphore permits = new ResizableSemaphore(1);
@@ -172,6 +189,12 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
         normalizeBounds();
     }
 
+    /** 测试注入交互夹逼配置（floor=0 禁用）。 */
+    void configureInteractiveForTest(int floor, long decayMs) {
+        this.interactiveFloor = floor;
+        this.interactiveDecayMs = decayMs;
+    }
+
     /**
      * 批次开始：引用计数；首个批次把许可重置为初始并发。
      * requestedInitial 为调用方显式传入的「初始并发提示」（0=用配置默认），仅作为起点、仍受 [min,max] 约束。
@@ -185,6 +208,18 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
                 int initial = requestedInitial > 0
                         ? Math.max(minConcurrency, Math.min(requestedInitial, maxConcurrency))
                         : initialConcurrency;
+                evictExpiredInteractiveLocked();
+                int ceiling = interactiveCeilingLocked();
+                if (ceiling < maxConcurrency) {
+                    // 批次启动时交互 chat 已在途：初始档受夹逼上限约束，
+                    // 未夹逼意图档记入快照，chat 结束时恢复（AIMD 从夹逼档继续）
+                    preClampLevel = initial;
+                    if (initial > ceiling) {
+                        initial = ceiling;
+                    }
+                } else {
+                    preClampLevel = -1;
+                }
                 resetPermitsLocked(initial);
                 currentConcurrency.set(initial);
                 healthyStreak.set(0);
@@ -194,8 +229,9 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
                 activeProbe = null;
                 probeCooldownUntil = 0L;
                 lastAdjustReason = "batch_start";
-                log.info("AI 审计自适应并发批次启动 projectId={} initial={}/[{}..{}] latencyAware={}",
-                        projectId, initial, minConcurrency, maxConcurrency, latencyAwareEnabled);
+                log.info("AI 审计自适应并发批次启动 projectId={} initial={}/[{}..{}] latencyAware={} interactiveClamped={}",
+                        projectId, initial, minConcurrency, maxConcurrency, latencyAwareEnabled,
+                        ceiling < maxConcurrency);
             }
             return permits;
         }
@@ -206,6 +242,83 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
         synchronized (lock) {
             activeBatchCount.decrementAndGet();
         }
+    }
+
+    /**
+     * chat 模型调用开始（粒度=单次模型调用，非整个会话）：在途数从 0→1 时把批量目标并发
+     * 夹到 {@code interactiveFloor}（在途批量调用不中断，仅阻塞新获取）。多轮 chat 在轮与轮
+     * 之间批量照常放行，不会反向饿死批量。无批量在跑时仅登记不动作。
+     */
+    public void onInteractiveCallStart() {
+        synchronized (lock) {
+            evictExpiredInteractiveLocked();
+            interactiveCallStarts.addLast(clock.getAsLong());
+            if (interactiveFloor <= 0 || activeBatchCount.get() == 0 || preClampLevel >= 0) {
+                return;
+            }
+            int current = currentConcurrency.get();
+            int floor = Math.max(1, Math.min(interactiveFloor, current));
+            preClampLevel = current;
+            if (floor >= current) {
+                return;
+            }
+            cancelProbeLocked(false);
+            resetPermitsLocked(floor);
+            currentConcurrency.set(floor);
+            lastAdjustReason = "CHAT_PRIORITY";
+            log.info("AI 审计并发夹逼（交互优先） {}→{} interactiveCalls={}", current, floor,
+                    interactiveCallStarts.size());
+            recordAdjustment(current, floor, "CHAT_PRIORITY", sampleEnvironment(),
+                    rateLimitSignals.get());
+        }
+    }
+
+    /** chat 模型调用结束：在途归零即解除夹逼，恢复 preClamp 快照档位（立即还原，不惩罚批量吞吐）。 */
+    public void onInteractiveCallEnd() {
+        synchronized (lock) {
+            evictExpiredInteractiveLocked();
+            if (!interactiveCallStarts.isEmpty()) {
+                interactiveCallStarts.removeLast();
+            }
+            restoreAfterInteractiveLocked();
+        }
+    }
+
+    /** 夹逼解除（lock 内）：在途归零且存在快照时恢复快照档位。 */
+    private void restoreAfterInteractiveLocked() {
+        if (preClampLevel < 0 || !interactiveCallStarts.isEmpty()) {
+            return;
+        }
+        int current = currentConcurrency.get();
+        int restore = Math.max(minConcurrency, Math.min(preClampLevel, maxConcurrency));
+        preClampLevel = -1;
+        if (restore == current) {
+            return;
+        }
+        resetPermitsLocked(restore);
+        currentConcurrency.set(restore);
+        lastAdjustReason = "CHAT_RESTORE";
+        log.info("AI 审计并发恢复（交互结束） {}→{}", current, restore);
+        recordAdjustment(current, restore, "CHAT_RESTORE", sampleEnvironment(), 0);
+    }
+
+    /** 交互在途兜底衰减（lock 内）：清理超过 decay 时长仍未 end 的登记——防泄漏 start 卡死批量。 */
+    private void evictExpiredInteractiveLocked() {
+        if (interactiveDecayMs <= 0 || interactiveCallStarts.isEmpty()) {
+            return;
+        }
+        long deadline = clock.getAsLong() - interactiveDecayMs;
+        while (!interactiveCallStarts.isEmpty() && interactiveCallStarts.peekFirst() <= deadline) {
+            interactiveCallStarts.pollFirst();
+        }
+    }
+
+    /** 夹逼期间批量档位上限（lock 内）：无交互在途=max，否则=floor（受 [1,max] 约束）。 */
+    private int interactiveCeilingLocked() {
+        if (interactiveFloor <= 0 || interactiveCallStarts.isEmpty()) {
+            return maxConcurrency;
+        }
+        return Math.max(1, Math.min(interactiveFloor, maxConcurrency));
     }
 
     /** SkillEngineInvoker 限流退避/终态 429 信号：立即触发一次乘性减（不等下个评估周期）。 */
@@ -303,11 +416,15 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
             if (activeBatchCount.get() == 0) {
                 return;
             }
+            evictExpiredInteractiveLocked();
+            // 泄漏的交互登记被衰减清空后，评估点兜底恢复夹逼前档位
+            restoreAfterInteractiveLocked();
             // 探测超时兜底：样本不足也强制评估（0 样本按失败回退）
             if (activeProbe != null && clock.getAsLong() - activeProbe.startedAt >= probeMaxWaitMs) {
                 evaluateProbeLocked("timeout");
             }
             int current = currentConcurrency.get();
+            int ceiling = interactiveCeilingLocked();
             int rateLimited = rateLimitSignals.getAndSet(0);
             int target = current;
             String reason = null;
@@ -326,7 +443,7 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
                 cancelProbeLocked(false);
             } else if (sample.cpuLoad <= cpuLowWatermark
                     && sample.heapUsedRatio < heapHighWatermark
-                    && current < maxConcurrency) {
+                    && current < ceiling) {
                 if (healthyStreak.incrementAndGet() >= healthyStreakToGrow) {
                     healthyStreak.set(0);
                     Integer grown = tryGrowLocked(current);
@@ -338,6 +455,11 @@ public class AiAuditConcurrencyGovernor implements SkillEngineInvoker.RateLimitS
                 }
             } else {
                 healthyStreak.set(0);
+            }
+            if (reason != null && ceiling < maxConcurrency) {
+                // 交互夹逼期间：降档 target 还须 ≤ 夹逼上限（min 与 floor 冲突时以更小者为准，
+                // 防止 rate_limit 减半公式把档位抬回 floor 之上）
+                target = Math.min(target, ceiling);
             }
             if (reason == null || target == current) {
                 return;

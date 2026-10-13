@@ -136,6 +136,28 @@ public class AiProviderRegistryService {
         LogUtils.logAudit("AI_PROVIDER_ENTRY_DELETE", "entryId=" + id + " name=" + entry.getEntryName());
     }
 
+    /** 明文查看已存密钥（SUPER_ADMIN 专属通道）：解密回显，每次查看落审计日志。 */
+    @Transactional(readOnly = true)
+    public Map<String, Object> revealApiKey(Long id) {
+        AiProviderEntry entry = requireEntry(id);
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (!StringUtils.hasText(entry.getApiKeyEncrypted())) {
+            result.put("apiKeyConfigured", false);
+            result.put("apiKey", "");
+            return result;
+        }
+        String apiKey;
+        try {
+            apiKey = secretCipher.decrypt(entry.getApiKeyEncrypted());
+        } catch (Exception e) {
+            throw new IllegalArgumentException("密钥解密失败，请重新保存 API Key");
+        }
+        result.put("apiKeyConfigured", true);
+        result.put("apiKey", apiKey);
+        LogUtils.logAudit("AI_PROVIDER_KEY_REVEAL", "entryId=" + id + " name=" + entry.getEntryName());
+        return result;
+    }
+
     /** 服务端测试连接：条目四元组 + 首个引用用途的模型名（无绑定时需显式传模型名）。 */
     @Transactional
     public Map<String, Object> testEntry(Long id, String overrideModel) {

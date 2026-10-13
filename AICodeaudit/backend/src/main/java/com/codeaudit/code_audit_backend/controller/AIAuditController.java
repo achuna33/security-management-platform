@@ -383,10 +383,11 @@ public class AIAuditController {
             skipFlag = !forceFlag;
         }
         boolean effectiveSkip = forceFlag ? false : (skipFlag || skipAuditedDefault);
-        Long jobId = aiAuditBatchJobService.createAndStart(projectId, effectiveSkip, forceFlag,
-                concurrency != null ? concurrency : 0);
+        AiAuditBatchJobService.BatchJobStartResult started = aiAuditBatchJobService.createAndStart(
+                projectId, effectiveSkip, forceFlag, concurrency != null ? concurrency : 0);
         Map<String, Object> body = new HashMap<>();
-        body.put("jobId", jobId);
+        body.put("jobId", started.getJobId());
+        body.put("sessionId", started.getChatSessionId());
         body.put("status", "running");
         body.put("mode", forceFlag ? "full" : "increment");
         return ResponseEntity.ok(body);
@@ -966,10 +967,19 @@ public class AIAuditController {
             return emitter;
         }
         markChatRequestStarted(chatRequestKey);
-        final ScheduledFuture<?> heartbeatTask = startHeartbeat(emitter, "chat");
+        // 断连兜底：连接超时/出错/心跳发送失败时取消该轮 Agent 循环（轮次边界收口，
+        // 取消分支会落库已流出的部分内容），防止客户端离开后循环继续空跑、结果永远无人接收。
+        // 优先挂 requestId（每轮唯一）：若挂 sessionId，取消标志可能与 finish() 清理竞态残留，
+        // 误杀同会话的下一轮循环
+        final String cancelRequestIdKey = requestId != null && !requestId.trim().isEmpty() ? requestId.trim() : null;
+        final Runnable cancelAgentOnDisconnect = () -> chatAgentCancelRegistry.cancel(
+                cancelRequestIdKey,
+                cancelRequestIdKey != null ? null
+                        : (chatSession.getId() != null ? String.valueOf(chatSession.getId()) : null));
+        final ScheduledFuture<?> heartbeatTask = startHeartbeat(emitter, "chat", cancelAgentOnDisconnect);
         emitter.onCompletion(() -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); });
-        emitter.onTimeout(() -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); });
-        emitter.onError((ex) -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); });
+        emitter.onTimeout(() -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); cancelAgentOnDisconnect.run(); });
+        emitter.onError((ex) -> { stopHeartbeat(heartbeatTask); markChatRequestFinished(chatRequestKey); cancelAgentOnDisconnect.run(); });
 
         // 用户消息在发起 Agent 请求前即入库，防止客户端断连导致数据丢失
         persistChatMessage(chatSession, "user", "prompt", message, null);
@@ -1228,7 +1238,26 @@ public class AIAuditController {
                         emitter.completeWithError(cancel);
                     }
                 } catch (Exception e) {
-                    logger.error("自建 Agent 对话失败: {}", e.getMessage());
+                    logger.error("自建 Agent 对话失败: {}", e.getMessage(), e);
+                    // 异常收口也必须落库：已流出的部分回答 + 错误说明一并入库，
+                    // 否则客户端断开后整轮对话无痕丢失（会话永远只剩 1 条用户消息）
+                    try {
+                        String readable = e.getMessage() == null ? null : LlmErrorClassifier.humanize(e.getMessage());
+                        if (readable == null || readable.trim().isEmpty()) {
+                            readable = "对话执行异常（" + e.getClass().getSimpleName() + "），详见后端日志";
+                        }
+                        String partial = fullAnswerBuilder.toString().trim();
+                        if (!partial.isEmpty()) {
+                            persistAssistantOutcome(chatSession, partial,
+                                    buildPersistedThinking(fullThinkingBuilder.toString(), null),
+                                    null, mergeToolTraceIntoMetadata(null, toolTrace, 0, 0));
+                        }
+                        persistChatMessage(chatSession, "assistant", "error", readable, null);
+                        chatSession.setLastMessageAt(new Date());
+                        aiChatSessionRepository.save(chatSession);
+                    } catch (Exception persistEx) {
+                        logger.error("异常收口落库失败 session={}: {}", chatSession.getId(), persistEx.getMessage());
+                    }
                     try {
                         sendModelErrorAsMessage(emitter, e.getMessage());
                         Map<String, Object> completeData = new HashMap<>();
@@ -1238,6 +1267,23 @@ public class AIAuditController {
                         emitter.complete();
                     } catch (Exception ex) {
                         emitter.completeWithError(e);
+                    }
+                } catch (Throwable t) {
+                    // Error 类兜底（OOM/StackOverflow 等）：catch(Exception) 接不住，曾导致线程静默死亡、
+                    // 既不落库也不发 complete。此处记录 + 尽力落库；吞掉 Error 是权衡——工作线程继续存活
+                    // 比线程池静默替换更可观测。
+                    logger.error("自建 Agent 对话发生 Error 级异常 session={}: {}", chatSession.getId(), String.valueOf(t), t);
+                    try {
+                        persistChatMessage(chatSession, "assistant", "error",
+                                "对话执行发生严重异常（" + t.getClass().getSimpleName() + "），详见后端日志", null);
+                        chatSession.setLastMessageAt(new Date());
+                        aiChatSessionRepository.save(chatSession);
+                    } catch (Exception persistEx) {
+                        logger.error("Error 收口落库失败 session={}: {}", chatSession.getId(), persistEx.getMessage());
+                    }
+                    try {
+                        emitter.complete();
+                    } catch (Exception ignored) {
                     }
                 } finally {
                     chatAgentCancelRegistry.finish(requestId, chatSession.getId() != null
@@ -1363,16 +1409,42 @@ public class AIAuditController {
     }
 
     private ScheduledFuture<?> startHeartbeat(SseEmitter emitter, String scope) {
-        return heartbeatScheduler.scheduleAtFixedRate(() -> {
+        return startHeartbeat(emitter, scope, null);
+    }
+
+    /**
+     * 带断连感知的心跳：SSE 发送失败即客户端已断开——停跳并回调 onDead（仅一次）。
+     * chat 用它触发 Agent 循环取消，避免连接已死后循环继续空跑烧 token。
+     */
+    private ScheduledFuture<?> startHeartbeat(SseEmitter emitter, String scope, Runnable onDead) {
+        final java.util.concurrent.atomic.AtomicReference<ScheduledFuture<?>> selfRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicBoolean deadNotified =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        ScheduledFuture<?> future = heartbeatScheduler.scheduleAtFixedRate(() -> {
             try {
                 Map<String, Object> hb = new HashMap<>();
                 hb.put("event", "heartbeat");
                 hb.put("scope", scope);
                 hb.put("ts", System.currentTimeMillis());
                 emitter.send(SseEmitter.event().name("heartbeat").data(hb));
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                if (deadNotified.compareAndSet(false, true)) {
+                    ScheduledFuture<?> self = selfRef.get();
+                    if (self != null) {
+                        self.cancel(false);
+                    }
+                    if (onDead != null) {
+                        try {
+                            onDead.run();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
             }
         }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
+        selfRef.set(future);
+        return future;
     }
 
     private void stopHeartbeat(ScheduledFuture<?> task) {
@@ -1671,20 +1743,80 @@ public class AIAuditController {
             if (rows.size() >= CHAT_SESSION_LIST_LIMIT) {
                 break;
             }
-            Map<String, Object> row = new HashMap<>();
-            row.put("id", s.getId());
-            row.put("title", aiChatSessionService.resolveTitle(s));
-            row.put("scene", s.getScene());
-            row.put("createdAt", s.getCreateTime());
-            row.put("lastMessageAt", s.getLastMessageAt());
-            row.put("messageCount", aiChatMessageRepository.countBySessionId(s.getId()));
-            row.put("createdBy", s.getCreatedBy());
+            Map<String, Object> row = chatSessionRow(s);
+            row.put("kind", "chat");
             rows.add(row);
         }
+        // 批量审计动态会话（batch_audit:{jobId}）：附批次状态/进度，供侧栏运行徽标与会话视图直取
+        if (rows.size() < CHAT_SESSION_LIST_LIMIT) {
+            List<AiChatSession> batchSessions = aiChatSessionRepository.findActiveByProjectAndScenePrefix(
+                    projectId, AiAuditRuntimeCacheService.SCENE_BATCH_AUDIT_PREFIX);
+            for (AiChatSession s : batchSessions) {
+                if (rows.size() >= CHAT_SESSION_LIST_LIMIT) {
+                    break;
+                }
+                Map<String, Object> row = chatSessionRow(s);
+                row.put("kind", "batch");
+                Long batchJobId = parseBatchJobIdFromScene(s.getScene());
+                if (batchJobId != null) {
+                    row.put("jobId", batchJobId);
+                    aiAuditBatchJobRepository.findById(batchJobId).ifPresent(j -> {
+                        row.put("jobStatus", j.getStatus() != null ? j.getStatus().name() : null);
+                        row.put("jobProgress", j.getProgressPercent());
+                    });
+                }
+                rows.add(row);
+            }
+        }
+        // 混合列表按最近活跃全局排序：批次运行中 lastMessageAt 持续更新，
+        // 项目进入时自动选中的 list[0] 应是最新活跃会话（含进行中的批次会话）
+        rows.sort((a, b) -> {
+            java.util.Date ta = asDate(a.get("lastMessageAt"));
+            java.util.Date tb = asDate(b.get("lastMessageAt"));
+            if (ta == null && tb == null) {
+                return 0;
+            }
+            if (ta == null) {
+                return 1;
+            }
+            if (tb == null) {
+                return -1;
+            }
+            return tb.compareTo(ta);
+        });
         result.put("sessions", rows);
         result.put("total", rows.size());
         result.put("scene", normalized);
         return ResponseEntity.ok(result);
+    }
+
+    private static java.util.Date asDate(Object value) {
+        return value instanceof java.util.Date ? (java.util.Date) value : null;
+    }
+
+    /** 会话列表行公共字段（kind/jobId/jobStatus 由调用方补充） */
+    private Map<String, Object> chatSessionRow(AiChatSession s) {
+        Map<String, Object> row = new HashMap<>();
+        row.put("id", s.getId());
+        row.put("title", aiChatSessionService.resolveTitle(s));
+        row.put("scene", s.getScene());
+        row.put("createdAt", s.getCreateTime());
+        row.put("lastMessageAt", s.getLastMessageAt());
+        row.put("messageCount", aiChatMessageRepository.countBySessionId(s.getId()));
+        row.put("createdBy", s.getCreatedBy());
+        return row;
+    }
+
+    /** batch_audit:{jobId} → jobId；非该形状返回 null */
+    private static Long parseBatchJobIdFromScene(String scene) {
+        if (scene == null || !AiAuditRuntimeCacheService.isBatchAuditScene(scene)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(scene.substring(AiAuditRuntimeCacheService.SCENE_BATCH_AUDIT_PREFIX.length()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /** 会话重命名（仅主聊天/流式聊天会话；标题 ≤100 字符） */
@@ -2043,6 +2175,10 @@ public class AIAuditController {
         if (AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT.equals(normalized)) return AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT;
         // 单漏洞会话：defect_audit:{vulnerabilityId}
         if (normalized.startsWith(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT_PREFIX)) {
+            return normalized;
+        }
+        // 批量审计动态过程会话：batch_audit:{jobId}
+        if (AiAuditRuntimeCacheService.isBatchAuditScene(normalized)) {
             return normalized;
         }
         if (AiAuditRuntimeCacheService.SCENE_RAG_CHAT.equals(normalized)) return AiAuditRuntimeCacheService.SCENE_RAG_CHAT;

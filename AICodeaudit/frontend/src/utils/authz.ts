@@ -62,3 +62,6 @@ export const canViewAiAuditLogs = (): boolean =>
 
 /** Agent 记录包含模型输入输出，沿用日志查看权限并要求对应菜单授权。 */
 export const canViewAgentRecords = (): boolean => hasMenu('agent_records') && canViewAiAuditLogs();
+
+/** 模型供应商密钥明文查看通道仅 SUPER_ADMIN（与后端 /ai-providers/{id}/key 的 @PreAuthorize 对齐）。 */
+export const canRevealAiProviderKey = (): boolean => isSuperAdmin();

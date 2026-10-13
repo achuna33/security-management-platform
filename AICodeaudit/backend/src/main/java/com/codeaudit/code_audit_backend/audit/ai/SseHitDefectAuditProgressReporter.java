@@ -92,6 +92,24 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         send("message", data);
     }
 
+    /** 批量审计动态会话的工具轨迹帧：extras 先铺底，标准键强制覆盖（模型侧不可伪造）。 */
+    @Override
+    public void onToolEvent(Long defectId, int turn, String toolName, long durationMs,
+                            boolean success, Map<String, Object> extras) {
+        Map<String, Object> data = new java.util.HashMap<>();
+        if (extras != null && !extras.isEmpty()) {
+            data.putAll(extras);
+        }
+        data.put("defectId", defectId);
+        data.put("activeDefectId", defectId);
+        data.put("turn", turn);
+        data.put("toolName", toolName);
+        data.put("tool", toolName);
+        data.put("durationMs", durationMs);
+        data.put("success", success);
+        send("tool", data);
+    }
+
     @Override
     public void onStreamMessageComplete(Long activeDefectId) {
         Map<String, Object> data = new java.util.HashMap<>();
@@ -216,6 +234,7 @@ public class SseHitDefectAuditProgressReporter implements HitDefectAuditProgress
         data.put("chainNodesProcessed", result.getChainNodesProcessed());
         data.put("reauditRounds", result.getReauditRounds());
         data.put("rateLimitRecovered", result.getRateLimitRecovered());
+        data.put("streamErrorRecovered", result.getStreamErrorRecovered());
         data.put("status", result.getStatus());
         send("audit_done", data);
         try {

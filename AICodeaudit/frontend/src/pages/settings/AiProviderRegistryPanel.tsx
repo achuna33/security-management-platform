@@ -22,10 +22,12 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
+  EyeOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
 import { del, get, post, put } from '../../utils/api';
+import { canRevealAiProviderKey } from '../../utils/authz';
 import { toastSettingsError, toastSettingsSuccess } from '../../utils/settingsUsage';
 
 const { Paragraph, Text } = Typography;
@@ -42,6 +44,7 @@ const protocolLabel = (protocol?: string | null) =>
 
 const PURPOSE_LABELS: Record<string, string> = {
   AUDIT_LLM: '代码审计模型',
+  CHAT_LLM: '交互对话模型',
   RAG_LLM: 'RAG 生成模型',
   RAG_EMBEDDING: 'RAG 嵌入模型',
 };
@@ -105,6 +108,9 @@ const AiProviderRegistryPanel: React.FC = () => {
   const [draftTestResult, setDraftTestResult] = useState<DraftTestResult | null>(null);
   const [draftModels, setDraftModels] = useState<{ value: string }[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [revealTarget, setRevealTarget] = useState<ProviderEntry | null>(null);
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState(false);
   const [form] = Form.useForm<EntryFormValues>();
 
   const load = useCallback(async () => {
@@ -303,6 +309,24 @@ const AiProviderRegistryPanel: React.FC = () => {
     }
   }, [editing, form]);
 
+  /** 查看已存密钥明文：SUPER_ADMIN 专属接口，服务端审计留痕。 */
+  const revealKey = useCallback(async (entry: ProviderEntry) => {
+    setRevealTarget(entry);
+    setRevealedKey(null);
+    setRevealing(true);
+    try {
+      const result = await get<{ apiKeyConfigured?: boolean; apiKey?: string }>(
+        `/api/system/ai-providers/${entry.id}/key`,
+      );
+      setRevealedKey(result?.apiKeyConfigured ? result.apiKey || '' : '');
+    } catch (error) {
+      setRevealTarget(null);
+      toastSettingsError('ai-providers', 'reveal', error instanceof Error ? error.message : '获取密钥失败');
+    } finally {
+      setRevealing(false);
+    }
+  }, []);
+
   const toggleEnabled = useCallback(
     async (entry: ProviderEntry, enabled: boolean) => {
       try {
@@ -346,10 +370,26 @@ const AiProviderRegistryPanel: React.FC = () => {
       {
         title: 'Key 摘要',
         dataIndex: 'apiKeyMasked',
-        width: 150,
+        width: 170,
         render: (v: string | null, record) =>
           record.apiKeyConfigured ? (
-            <Text style={{ fontFamily: 'ui-monospace, Menlo, monospace' }}>{v || '已配置'}</Text>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <Text
+                style={{ fontFamily: 'ui-monospace, Menlo, monospace', flex: '1 1 auto', minWidth: 0 }}
+                ellipsis={{ title: v || '已配置' }}
+              >
+                {v || '已配置'}
+              </Text>
+              {canRevealAiProviderKey() && (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EyeOutlined />}
+                  title="查看完整密钥"
+                  onClick={() => void revealKey(record)}
+                />
+              )}
+            </div>
           ) : (
             <Tag>未配置</Tag>
           ),
@@ -435,7 +475,7 @@ const AiProviderRegistryPanel: React.FC = () => {
         ),
       },
     ],
-    [openEdit, removeEntry, testEntry, testing, toggleEnabled],
+    [openEdit, revealKey, removeEntry, testEntry, testing, toggleEnabled],
   );
 
   return (
@@ -455,7 +495,8 @@ const AiProviderRegistryPanel: React.FC = () => {
         }
       >
         <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-          每个条目是一份供应商凭据（协议 + Endpoint + API Key，密钥加密存储、仅显示脱敏摘要）。
+          每个条目是一份供应商凭据（协议 + Endpoint + API Key，密钥加密存储、列表展示脱敏摘要
+          {canRevealAiProviderKey() ? '，SUPER_ADMIN 可点击 Key 摘要旁的眼睛图标查看明文' : ''}）。
           「被用途引用」列显示当前哪些用途在使用该条目，绑定关系可在「AI 配置总览」查看。
         </Paragraph>
         {loadError ? (
@@ -468,6 +509,7 @@ const AiProviderRegistryPanel: React.FC = () => {
           dataSource={entries}
           columns={columns}
           pagination={false}
+          scroll={{ x: 1360 }}
           locale={{ emptyText: '尚无条目——点击「新建条目」录入第一个模型供应商' }}
         />
       </Card>
@@ -521,7 +563,15 @@ const AiProviderRegistryPanel: React.FC = () => {
           <Form.Item
             name="apiKey"
             label="API Key"
-            extra={editing ? '留空表示不修改；密钥仅服务端加密存储，保存后不可查看明文' : '密钥仅服务端加密存储，保存后不可查看明文'}
+            extra={
+              canRevealAiProviderKey()
+                ? editing
+                  ? '留空表示不修改；密钥加密存储，可在列表 Key 摘要旁点击眼睛图标查看明文'
+                  : '密钥加密存储，保存后可在列表 Key 摘要旁点击眼睛图标查看明文'
+                : editing
+                  ? '留空表示不修改；密钥仅服务端加密存储'
+                  : '密钥仅服务端加密存储'
+            }
           >
             <Input.Password placeholder={editing ? '（不修改请留空）' : 'sk-...'} autoComplete="new-password" />
           </Form.Item>
@@ -580,6 +630,37 @@ const AiProviderRegistryPanel: React.FC = () => {
             />
           ) : null}
         </Form>
+      </Modal>
+
+      <Modal
+        title={revealTarget ? `完整密钥：${revealTarget.entryName}` : '完整密钥'}
+        open={revealTarget !== null}
+        footer={null}
+        onCancel={() => {
+          setRevealTarget(null);
+          setRevealedKey(null);
+        }}
+        destroyOnClose
+      >
+        <Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          仅 SUPER_ADMIN 可见，每次查看均记录审计日志，请勿外传。
+        </Paragraph>
+        {revealing ? (
+          <Text type="secondary">解密中…</Text>
+        ) : revealedKey ? (
+          <Paragraph
+            copyable={{ text: revealedKey }}
+            style={{
+              fontFamily: 'ui-monospace, Menlo, monospace',
+              wordBreak: 'break-all',
+              marginBottom: 0,
+            }}
+          >
+            {revealedKey}
+          </Paragraph>
+        ) : (
+          <Alert type="warning" showIcon message="该条目未配置密钥" />
+        )}
       </Modal>
     </Space>
   );

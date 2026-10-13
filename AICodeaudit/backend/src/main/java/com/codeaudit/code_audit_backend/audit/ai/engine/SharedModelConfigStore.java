@@ -239,11 +239,16 @@ public class SharedModelConfigStore {
     }
 
     /**
-     * 聊天（chat/stream-chat）SHARED 读路径：RAG_LLM 绑定的完整配置（端点+密钥+模型）优先，
-     * 实现跨 Provider 支持——平台设置中 RAG 条目测试通过，聊天即可直接使用该 Provider；
-     * RAG 未绑定（含仅旧 env 回退）时回退 AUDIT_LLM 共享配置。
+     * 聊天（chat/stream-chat）SHARED 读路径（chat-batch-quota-priority §7 方案 C）：
+     * CHAT_LLM 专用绑定优先——把交互流量指到独立通道（端点+密钥+模型），与批量审计隔离；
+     * 未绑定时回落既有链：RAG_LLM 绑定完整配置（跨 Provider）→ AUDIT_LLM → 旧中性键，
+     * 行为与历史版本零变化（未配置零感知）。
      */
     public SharedModelConfig readSharedForChat() {
+        SharedModelConfig chat = readFromRegistry(AiPurpose.CHAT_LLM);
+        if (chat != null) {
+            return chat;
+        }
         SharedModelConfig rag = readFromRegistry(AiPurpose.RAG_LLM);
         if (rag != null) {
             return rag;

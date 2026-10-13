@@ -289,6 +289,123 @@ public class ProjectArchiveSession implements AutoCloseable {
         }
     }
 
+    /** TODO-123：源码类文本条目扩展名（调用点 grep 的扫描面）。 */
+    private static final java.util.Set<String> SOURCE_TEXT_EXTENSIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "java", "kt", "scala", "php", "js", "mjs", "cjs", "ts", "jsx", "tsx",
+            "go", "py", "cs", "rb", "vue"));
+
+    private static boolean isSourceTextEntry(String entryName) {
+        if (entryName == null) {
+            return false;
+        }
+        String n = entryName;
+        int dot = n.lastIndexOf('.');
+        if (dot < 0 || dot == n.length() - 1) {
+            return false;
+        }
+        return SOURCE_TEXT_EXTENSIONS.contains(n.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+
+    /** TODO-123：源码类文本条目总数（verify_no_callers 覆盖统计）。 */
+    public int countSourceTextEntries() {
+        if (!isZipReady()) {
+            return 0;
+        }
+        synchronized (zipLock) {
+            int count = 0;
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                if (!ze.isDirectory() && isSourceTextEntry(ze.getName())) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    /** TODO-123：源码类文本条目路径清单（覆盖统计/模块清单用，上限 maxPaths）。 */
+    public List<String> listSourceTextEntryPaths(int maxPaths) {
+        if (!isZipReady() || maxPaths <= 0) {
+            return Collections.emptyList();
+        }
+        synchronized (zipLock) {
+            List<String> paths = new ArrayList<>();
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements() && paths.size() < maxPaths) {
+                ZipEntry ze = en.nextElement();
+                String n = ze.getName();
+                if (!ze.isDirectory() && isSourceTextEntry(n)) {
+                    paths.add(ArchiveEntryUtils.normalizeEntryPath(n));
+                }
+            }
+            return paths;
+        }
+    }
+
+    /**
+     * TODO-123：全制品文本行检索（调用点权威核查）——返回包含 token 的行（区分大小写）。
+     * 只扫源码类文本条目，超大条目跳过；上限 maxHits 条，行内容截断 240 字符。
+     */
+    public List<GrepHit> grepSourceLines(String token, int maxHits) {
+        if (!isZipReady() || token == null || token.trim().isEmpty() || maxHits <= 0) {
+            return Collections.emptyList();
+        }
+        String needle = token.trim();
+        synchronized (zipLock) {
+            List<GrepHit> hits = new ArrayList<>();
+            Enumeration<? extends ZipEntry> en = zipFile.entries();
+            while (en.hasMoreElements() && hits.size() < maxHits) {
+                ZipEntry ze = en.nextElement();
+                String name = ze.getName();
+                if (ze.isDirectory() || !isSourceTextEntry(name)) {
+                    continue;
+                }
+                try {
+                    byte[] bytes;
+                    try (InputStream in = zipFile.getInputStream(ze)) {
+                        bytes = readEntryBytes(in, MAX_TEXT_RESOURCE_BYTES);
+                    }
+                    String content = new String(bytes, StandardCharsets.UTF_8);
+                    String entryPath = ArchiveEntryUtils.normalizeEntryPath(name);
+                    int lineNo = 0;
+                    int from = 0;
+                    while (from <= content.length() && hits.size() < maxHits) {
+                        int lineEnd = content.indexOf('\n', from);
+                        String line = lineEnd >= 0 ? content.substring(from, lineEnd) : content.substring(from);
+                        lineNo++;
+                        if (line.contains(needle)) {
+                            String trimmed = line.trim();
+                            hits.add(new GrepHit(entryPath, lineNo,
+                                    trimmed.length() > 240 ? trimmed.substring(0, 240) : trimmed));
+                        }
+                        if (lineEnd < 0) {
+                            break;
+                        }
+                        from = lineEnd + 1;
+                    }
+                } catch (Exception e) {
+                    // 单条目读取失败跳过，不影响整体扫描
+                }
+            }
+            return hits;
+        }
+    }
+
+    /** TODO-123：文本行命中（路径 + 行号 + 行内容）。 */
+    @Getter
+    public static final class GrepHit {
+        private final String entryPath;
+        private final int lineNo;
+        private final String line;
+
+        GrepHit(String entryPath, int lineNo, String line) {
+            this.entryPath = entryPath;
+            this.lineNo = lineNo;
+            this.line = line;
+        }
+    }
+
     /**
      * TODO-121 S3：归档内全部类 simple name（编辑距离相近候选用；复用 basename 索引）。
      */

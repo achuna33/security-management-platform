@@ -30,6 +30,9 @@ public class AuditAgentToolboxConfig {
             toolbox.register(GraphTools.expandFrontierTool(graphAdjacency));
             toolbox.register(GraphTools.queryCallersTool(graphAdjacency));
         }
+        // TODO-123：调用点权威核查——制品全文检索，补齐「零调用者不可达」的证明能力
+        toolbox.register(AgentToolAdapter.fromAgentTool(
+                new com.codeaudit.code_audit_backend.audit.ai.nativeagent.VerifyNoCallersTool()));
         return toolbox;
     }
 

@@ -19,6 +19,8 @@ public class HitDefectAuditBatchResult {
     private int reauditRounds;
     /** TODO-116：经补审轮救回（failed→processed）的目标数。 */
     private int rateLimitRecovered;
+    /** TODO-126：经断流补审轮救回（failed→processed）的目标数。 */
+    private int streamErrorRecovered;
     private List<Map<String, Object>> defects;
     private String status;
 }

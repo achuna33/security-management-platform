@@ -323,6 +323,17 @@ public class NativeAgentRuntime {
                             }
                             execRecorder.toolResult(turn, toolName, durationMs, success,
                                     toolResultExtras(output));
+                            // 批量审计动态会话桥：工具帧旁路上报 job reporter（SSE tool 事件）
+                            if (request.getToolEventListener() != null) {
+                                try {
+                                    request.getToolEventListener().onToolExecuted(
+                                            ctx != null ? ctx.getDefectId() : null,
+                                            turn, toolName, durationMs, success,
+                                            toolResultExtras(output));
+                                } catch (Exception ignored) {
+                                    // 旁路监听失败不影响审计主流程
+                                }
+                            }
                         }
 
                         @Override

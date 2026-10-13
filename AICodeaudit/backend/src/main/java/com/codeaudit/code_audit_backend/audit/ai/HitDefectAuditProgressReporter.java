@@ -33,6 +33,14 @@ public interface HitDefectAuditProgressReporter {
      */
     void onPromptSent(Long activeDefectId, String prompt);
 
+    /**
+     * Agent 工具调用事件（批次 SSE {@code tool} 事件源，供批量审计动态会话逐缺陷展示工具轨迹）。
+     * 默认空实现：老链路（SSE 直连、单缺陷审计）不感知工具事件，不受影响。
+     */
+    default void onToolEvent(Long defectId, int turn, String toolName, long durationMs,
+                             boolean success, Map<String, Object> extras) {
+    }
+
     void onSaved(HitDefectAuditSavedPayload payload);
 
     default void onAggregateSaved(HitDefectAuditSavedPayload payload) {

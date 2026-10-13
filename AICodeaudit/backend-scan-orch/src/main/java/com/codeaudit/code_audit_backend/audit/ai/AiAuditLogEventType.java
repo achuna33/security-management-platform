@@ -108,6 +108,9 @@ public final class AiAuditLogEventType {
     /** 对话技能扫描快照落库（data.ingest → 组件风险） */
     public static final String CHAT_SKILL_SCAN_INGESTED = "CHAT_SKILL_SCAN_INGESTED";
 
+    /** 交互 chat 模型调用排队（details 记 waitMs/purpose；排队超时即快失败走落库错误路径） */
+    public static final String CHAT_CALL_QUEUED = "CHAT_CALL_QUEUED";
+
     public static final String STATUS_SUCCESS = "success";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_SKIPPED = "skipped";

@@ -81,9 +81,10 @@ public class PostScanAutoAiAuditListener {
             log.info("项目无待审漏洞，跳过自动派发 projectId={} taskId={}", projectId, taskId);
             return;
         }
-        Long jobId = aiAuditBatchJobService.createAndStart(projectId, true, false, 0);
+        AiAuditBatchJobService.BatchJobStartResult started =
+                aiAuditBatchJobService.createAndStart(projectId, true, false, 0);
         log.info("扫描成功自动发起 AI 漏洞审计 projectId={} taskId={} jobId={} 待审={} 条",
-                projectId, taskId, jobId, pending);
+                projectId, taskId, started.getJobId(), pending);
     }
 
     private boolean hasActiveBatchJob(Long projectId) {

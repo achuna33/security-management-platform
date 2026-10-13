@@ -2,9 +2,11 @@ package com.codeaudit.code_audit_backend.audit.ai;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.entity.AiChatSession;
 import com.codeaudit.code_audit_backend.model.AiAuditBatchJob;
 import com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository;
 import com.codeaudit.code_audit_backend.service.AiAuditLogService;
+import com.codeaudit.code_audit_backend.service.AiAuditRuntimeCacheService;
 import com.codeaudit.code_audit_backend.utils.LogUtils;
 import com.codeaudit.common.error.ErrorCode;
 import com.codeaudit.common.error.ErrorResponses;
@@ -13,6 +15,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -31,6 +35,7 @@ public class AiAuditBatchJobService {
     private final AiAuditBatchJobRepository jobRepository;
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditLogService aiAuditLogService;
+    private final AiChatSessionService aiChatSessionService;
 
     private final ConcurrentHashMap<Long, JobHitDefectAuditProgressReporter> activeReporters = new ConcurrentHashMap<>();
 
@@ -43,8 +48,27 @@ public class AiAuditBatchJobService {
             new ThreadPoolExecutor.CallerRunsPolicy()
     );
 
-    public Long createAndStart(Long projectId, boolean skipAudited, boolean force,
-                               int concurrency) {
+    /** createAndStart 结果：jobId + 动态会话 id（会话创建失败时 chatSessionId 为 null，不影响批次本身）。 */
+    public static final class BatchJobStartResult {
+        private final Long jobId;
+        private final Long chatSessionId;
+
+        public BatchJobStartResult(Long jobId, Long chatSessionId) {
+            this.jobId = jobId;
+            this.chatSessionId = chatSessionId;
+        }
+
+        public Long getJobId() {
+            return jobId;
+        }
+
+        public Long getChatSessionId() {
+            return chatSessionId;
+        }
+    }
+
+    public BatchJobStartResult createAndStart(Long projectId, boolean skipAudited, boolean force,
+                                              int concurrency) {
         AiAuditBatchJob job = new AiAuditBatchJob();
         job.setProjectId(projectId);
         job.setStatus(AiAuditBatchJob.JobStatus.pending);
@@ -65,9 +89,23 @@ public class AiAuditBatchJobService {
                 .detail("skipAudited", skipAudited)
                 .detail("force", force)
                 .detail("concurrency", concurrency));
+        // 批量审计动态会话：批次即会话（scene=batch_audit:{jobId}），供工作台实时展示与回放；
+        // 创建失败仅降级为无会话批次，不阻断审计
+        AiChatSession batchSession = null;
+        try {
+            long systemId = aiChatSessionService.resolveSystemIdByProject(projectId);
+            String title = "批量审计 · " + new SimpleDateFormat("MM-dd HH:mm").format(new Date());
+            batchSession = aiChatSessionService.createChatSession(systemId, projectId,
+                    AiAuditRuntimeCacheService.batchAuditScene(jobId), title, "batch-audit");
+        } catch (Exception e) {
+            log.warn("批量审计动态会话创建失败 jobId={}: {}", jobId, e.getMessage());
+        }
         AtomicBoolean cancelled = new AtomicBoolean(false);
         JobHitDefectAuditProgressReporter jobReporter =
                 new JobHitDefectAuditProgressReporter(jobId, jobRepository, cancelled);
+        if (batchSession != null) {
+            jobReporter.addDelegate(new BatchAuditSessionRecorder(aiChatSessionService, batchSession));
+        }
         activeReporters.put(jobId, jobReporter);
 
         HitDefectAuditOptions options = HitDefectAuditOptions.builder()
@@ -90,7 +128,7 @@ public class AiAuditBatchJobService {
             }
         });
 
-        return jobId;
+        return new BatchJobStartResult(jobId, batchSession != null ? batchSession.getId() : null);
     }
 
     public Map<String, Object> getJobStatus(Long jobId) {

@@ -34,12 +34,18 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import org.mockito.ArgumentCaptor;
 
 /**
  * 缺陷级 scene（defect_audit:{id}）的对话历史聚合行为：
@@ -55,6 +61,8 @@ class AIAuditControllerChatHistoryTest {
     private AiChatMessageRepository messageRepository;
     @Mock
     private AiChatSessionService chatSessionService;
+    @Mock
+    private NativeAgentRuntime nativeAgentRuntime;
 
     private AiAuditRuntimeCacheService runtimeCache;
     private AIAuditController controller;
@@ -63,7 +71,7 @@ class AIAuditControllerChatHistoryTest {
     void setUp() {
         runtimeCache = new AiAuditRuntimeCacheService();
         controller = new AIAuditController(
-                mock(NativeAgentRuntime.class),
+                nativeAgentRuntime,
                 mock(EnvVariableRepository.class),
                 sessionRepository,
                 messageRepository,
@@ -340,5 +348,33 @@ class AIAuditControllerChatHistoryTest {
         Map<?, ?> export = (Map<?, ?>) skillHit.get("export");
         assertTrue(export != null && "dep.csv".equals(export.get("filename")), "export 摘要应保留");
         assertEquals(3, ((Number) export.get("rows")).intValue());
+    }
+
+    @Test
+    void chatAgentFailurePersistsErrorAndUpdatesSession() {
+        // 线上事故回归：Agent 执行异常时旧实现只推 SSE 不落库——会话永远只剩 1 条用户消息，
+        // 前端历史刷新还会把已流出的内容冲掉（用户看到回复凭空消失）
+        AiChatSession chatSession = session(31L, "audit_chat", null, System.currentTimeMillis());
+        when(chatSessionService.resolveChatSession(any(), anyBoolean(), anyString(), any(), any(),
+                eq("audit_chat"), anyString(), any()))
+                .thenReturn(chatSession);
+        when(nativeAgentRuntime.run(any(), any(), any()))
+                .thenThrow(new RuntimeException("模型调用失败"));
+
+        controller.chat("测试消息", "project-7", "req-err-1", null, 7L, 7L, null, true);
+
+        // 用户消息在请求线程同步落库；异常收口在异步线程补落 assistant/error，
+        // 且会话被保存（lastMessageAt 更新）
+        ArgumentCaptor<AiChatMessage> msgCaptor = ArgumentCaptor.forClass(AiChatMessage.class);
+        verify(messageRepository, timeout(8000).atLeast(2)).save(msgCaptor.capture());
+        List<AiChatMessage> saved = msgCaptor.getAllValues();
+        assertTrue(saved.stream().anyMatch(m -> "user".equals(m.getRole())
+                        && "测试消息".equals(m.getContent())),
+                "用户消息应先落库");
+        assertTrue(saved.stream().anyMatch(m -> "assistant".equals(m.getRole())
+                        && "error".equals(m.getCategory())
+                        && m.getContent() != null && !m.getContent().trim().isEmpty()),
+                "Agent 异常必须落库 assistant/error 消息，实际落库: " + saved);
+        verify(sessionRepository, timeout(8000).atLeastOnce()).save(any(AiChatSession.class));
     }
 }

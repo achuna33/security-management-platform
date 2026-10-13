@@ -21,6 +21,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -35,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 校验 {@link AiProviderRegistryController} 的 @PreAuthorize（ADMIN/SUPER_ADMIN）
- * 与密钥脱敏回显（无明文通道）。{@link GlobalExceptionHandler} 把 AccessDeniedException 映射为 403。
+ * 与密钥脱敏回显（明文查看仅 SUPER_ADMIN）。{@link GlobalExceptionHandler} 把 AccessDeniedException 映射为 403。
  */
 @ExtendWith(SpringExtension.class)
 @ContextConfiguration(classes = AiProviderRegistryControllerSecurityTest.SecurityTestConfig.class)
@@ -107,6 +109,24 @@ class AiProviderRegistryControllerSecurityTest {
     }
 
     @Test
+    void superAdminCanRevealApiKey() throws Exception {
+        authenticate("ROLE_SUPER_ADMIN");
+        Map<String, Object> reveal = new LinkedHashMap<>();
+        reveal.put("apiKeyConfigured", true);
+        reveal.put("apiKey", "sk-plain-value");
+        when(registryService.revealApiKey(1L)).thenReturn(reveal);
+        mockMvc.perform(get("/api/system/ai-providers/1/key"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.apiKey").value("sk-plain-value"));
+    }
+
+    @Test
+    void adminCannotRevealApiKey() throws Exception {
+        authenticate("ROLE_ADMIN");
+        mockMvc.perform(get("/api/system/ai-providers/1/key")).andExpect(status().isForbidden());
+    }
+
+    @Test
     void plainUserGets403OnEveryWriteAndRead() throws Exception {
         authenticate("ROLE_USER");
         mockMvc.perform(get("/api/system/ai-providers")).andExpect(status().isForbidden());
@@ -119,6 +139,7 @@ class AiProviderRegistryControllerSecurityTest {
                         .content("{}"))
                 .andExpect(status().isForbidden());
         mockMvc.perform(delete("/api/system/ai-providers/1")).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/system/ai-providers/1/key")).andExpect(status().isForbidden());
         mockMvc.perform(get("/api/system/ai-providers/purpose-bindings")).andExpect(status().isForbidden());
         mockMvc.perform(put("/api/system/ai-providers/purpose-bindings/AUDIT_LLM")
                         .contentType("application/json")

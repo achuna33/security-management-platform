@@ -187,6 +187,18 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.rate-limit-reaudit-cooldown-seconds:60}")
     private int rateLimitReauditCooldownSeconds;
 
+    /** TODO-126：断流/瞬态失败（STREAM_ERROR 等）批末补审轮开关——短冷却重派抖动性失败。 */
+    @Value("${ai.audit.stream-error-reaudit-enabled:true}")
+    private boolean streamErrorReauditEnabled;
+
+    /** TODO-126：断流补审最大轮数（0 等价关闭）。 */
+    @Value("${ai.audit.stream-error-reaudit-max-rounds:3}")
+    private int streamErrorReauditMaxRounds;
+
+    /** TODO-126：断流补审每轮冷却秒数（断流多为秒级抖动，冷却远短于限流轮）。 */
+    @Value("${ai.audit.stream-error-reaudit-cooldown-seconds:10}")
+    private int streamErrorReauditCooldownSeconds;
+
     @Value("${ai.audit.evidence-guard-enabled:false}")
     private boolean evidenceGuardEnabled;
 
@@ -455,9 +467,26 @@ public class HitDefectAuditOrchestrator {
                 log.info("批量审计复用 ZIP 会话 projectId={} fileUuid={}", projectId, fileUuid);
             }
             ctx.archiveSession = archiveSession;
+            // TODO-T5 第三方库豁免闸门：minified/静态资源目录目标不派发 LLM，直接以豁免码落
+            // skipped（计入跳过数；计划单元同样推进，INV-1 守门不缺记账）
+            List<AuditTarget> dispatchTargets = new ArrayList<>(auditTargets.size());
+            int exemptedCount = 0;
+            for (AuditTarget target : auditTargets) {
+                VulnerabilityDTO exemptVuln = target.getVulnerability();
+                if (exemptVuln != null && ThirdPartyAssetGate.isExempt(exemptVuln.getFile())) {
+                    exemptOneTarget(ctx, target);
+                    exemptedCount++;
+                } else {
+                    dispatchTargets.add(target);
+                }
+            }
+            if (exemptedCount > 0) {
+                log.info("第三方库豁免闸门 projectId={} exempted={} dispatch={}",
+                        projectId, exemptedCount, dispatchTargets.size());
+            }
             AtomicInteger orderCounter = new AtomicInteger(0);
             List<CompletableFuture<Void>> futures = new ArrayList<>();
-            for (AuditTarget target : auditTargets) {
+            for (AuditTarget target : dispatchTargets) {
                 final int defectIndex = orderCounter.incrementAndGet();
                 futures.add(CompletableFuture.runAsync(
                         () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
@@ -493,6 +522,7 @@ public class HitDefectAuditOrchestrator {
                         .chainNodesProcessed(ctx.chainNodes.get())
                         .reauditRounds(ctx.reauditRounds)
                         .rateLimitRecovered(ctx.rateLimitRecovered.get())
+                        .streamErrorRecovered(ctx.streamErrorRecovered.get())
                         .defects(defectMaps)
                         .status("cancelled")
                         .build());
@@ -503,6 +533,13 @@ public class HitDefectAuditOrchestrator {
             runRateLimitReauditRounds(ctx, this::dispatchOneTarget, batchExecutor(),
                     resolveReauditCooldownMs(rateLimitReauditCooldownSeconds),
                     rateLimitReauditEnabled, rateLimitReauditMaxRounds);
+
+            // TODO-126：批末断流补审轮——STREAM_ERROR/瞬态失败短冷却重派（模型流秒级抖动的兜底，
+            // 压低「需要人工复核」的兜底率；限流轮先跑，其 60s 冷却期同时覆盖了断流时间窗）
+            runReauditRounds(ctx, ctx.streamErrorRequeue, REAUDIT_CLASS_STREAM_ERROR,
+                    ctx.streamErrorRecovered, this::dispatchOneTarget, batchExecutor(),
+                    resolveReauditCooldownMs(streamErrorReauditCooldownSeconds),
+                    streamErrorReauditEnabled, streamErrorReauditMaxRounds);
 
             // S6/TODO-074：INV-1 批末守门——mandatory 单元缺处置则响亮暴露（不静默关批）
             java.util.List<String> planMissing = planCoordinator.gateMissing();
@@ -563,6 +600,7 @@ public class HitDefectAuditOrchestrator {
                     .detail("failed", ctx.failed.get())
                     .detail("reauditRounds", ctx.reauditRounds)
                     .detail("rateLimitRecovered", ctx.rateLimitRecovered.get())
+                    .detail("streamErrorRecovered", ctx.streamErrorRecovered.get())
                     .detail("coverageReport", planCoordinator.coverageReport()));
             reporter.onDone(HitDefectAuditBatchResult.builder()
                     .sessionId(sessionId)
@@ -573,6 +611,7 @@ public class HitDefectAuditOrchestrator {
                     .chainNodesProcessed(ctx.chainNodes.get())
                     .reauditRounds(ctx.reauditRounds)
                     .rateLimitRecovered(ctx.rateLimitRecovered.get())
+                    .streamErrorRecovered(ctx.streamErrorRecovered.get())
                     .defects(defectMaps)
                     .status("done")
                     .build());
@@ -610,19 +649,38 @@ public class HitDefectAuditOrchestrator {
     int runRateLimitReauditRounds(BatchDispatchContext ctx, TargetDispatcher dispatcher,
                                   java.util.concurrent.Executor executor,
                                   long cooldownMs, boolean enabled, int maxRounds) {
+        return runReauditRounds(ctx, ctx.rateLimitRequeue, REAUDIT_CLASS_RATE_LIMIT,
+                ctx.rateLimitRecovered, dispatcher, executor, cooldownMs, enabled, maxRounds);
+    }
+
+    /**
+     * 泛化批末补审轮（TODO-126 在 TODO-116 限流轮之上抽出）：按错误类别驱动的有界重派循环。
+     * 恢复计数分流：dispatchOneTarget 写统一 {@code reattachRecovered}，本方法按轮内差值
+     * 累加到调用方指定的类别计数器（rateLimitRecovered / streamErrorRecovered），
+     * 批次收尾的 resultSummary 消费两个分类计数。
+     *
+     * @param queue            补审回灌队列（类别专属，轮内快照清空后重派）
+     * @param errorClass       日志/事件留痕的错误类别（rate_limit / stream_error）
+     * @param recoveredCounter 本类别的救回计数器
+     * @return 实际执行的补审轮数（累加写入 ctx.reauditRounds）
+     */
+    int runReauditRounds(BatchDispatchContext ctx, java.util.Queue<RequeueEntry> queue, String errorClass,
+                         java.util.concurrent.atomic.AtomicInteger recoveredCounter,
+                         TargetDispatcher dispatcher, java.util.concurrent.Executor executor,
+                         long cooldownMs, boolean enabled, int maxRounds) {
         int executedRounds = 0;
         int round = 1;
-        while (shouldRunReauditRound(ctx.rateLimitRequeue.size(), round, maxRounds, enabled, ctx.isCancelled())) {
-            List<RequeueEntry> roundTargets = new ArrayList<>(ctx.rateLimitRequeue);
-            ctx.rateLimitRequeue.clear();
-            int recoveredBefore = ctx.rateLimitRecovered.get();
+        while (shouldRunReauditRound(queue.size(), round, maxRounds, enabled, ctx.isCancelled())) {
+            List<RequeueEntry> roundTargets = new ArrayList<>(queue);
+            queue.clear();
+            int recoveredBefore = ctx.reattachRecovered.get();
             int cooldownSeconds = (int) Math.max(0L, cooldownMs / 1000L);
-            log.info("429 限流补审轮开始 projectId={} round={}/{} targets={} cooldownSeconds={}",
-                    ctx.projectId, round, maxRounds, roundTargets.size(), cooldownSeconds);
-            recordRateLimitReauditStart(ctx, round, roundTargets.size(), cooldownSeconds);
+            log.info("{} 补审轮开始 projectId={} round={}/{} targets={} cooldownSeconds={}",
+                    errorClass, ctx.projectId, round, maxRounds, roundTargets.size(), cooldownSeconds);
+            recordReauditRoundStart(ctx, errorClass, round, roundTargets.size(), cooldownSeconds);
             if (!sleepCancellable(ctx, cooldownMs)) {
                 // 批次取消：本轮不重派，目标保持主轮的 failed 落库状态
-                log.info("429 限流补审轮中止（批次取消）projectId={} round={}", ctx.projectId, round);
+                log.info("{} 补审轮中止（批次取消）projectId={} round={}", errorClass, ctx.projectId, round);
                 break;
             }
             List<CompletableFuture<Void>> futures = new ArrayList<>();
@@ -633,12 +691,13 @@ public class HitDefectAuditOrchestrator {
             }
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             executedRounds++;
-            ctx.reauditRounds = executedRounds;
-            int recoveredInRound = ctx.rateLimitRecovered.get() - recoveredBefore;
-            int remaining = ctx.rateLimitRequeue.size();
-            log.info("429 限流补审轮结束 projectId={} round={} dispatched={} recovered={} stillRateLimited={}",
-                    ctx.projectId, round, roundTargets.size(), recoveredInRound, remaining);
-            recordRateLimitReauditEnd(ctx, round, roundTargets.size(), recoveredInRound, remaining);
+            ctx.reauditRounds++;
+            int recoveredInRound = ctx.reattachRecovered.get() - recoveredBefore;
+            recoveredCounter.addAndGet(recoveredInRound);
+            int remaining = queue.size();
+            log.info("{} 补审轮结束 projectId={} round={} dispatched={} recovered={} stillPending={}",
+                    errorClass, ctx.projectId, round, roundTargets.size(), recoveredInRound, remaining);
+            recordReauditRoundEnd(ctx, errorClass, round, roundTargets.size(), recoveredInRound, remaining);
             round++;
         }
         return executedRounds;
@@ -656,6 +715,34 @@ public class HitDefectAuditOrchestrator {
      */
     static boolean isRateLimitErrorCode(String errorCode) {
         return ErrorCode.RATE_LIMITED.getCode().equals(errorCode) || "HTTP_429".equals(errorCode);
+    }
+
+    /** 补审错误类别：限流（长冷却）与断流/瞬态（短冷却），用于日志留痕与恢复计数分流。 */
+    static final String REAUDIT_CLASS_RATE_LIMIT = "rate_limit";
+    static final String REAUDIT_CLASS_STREAM_ERROR = "stream_error";
+
+    /**
+     * TODO-126：断流/瞬态失败码识别——STREAM_ERROR（空响应/未归类 IO 中断）、TRANSIENT、
+     * 各类超时与上游 5xx。明确排除限流（429 轮负责）、配额耗尽（充值才能解决）与
+     * HTTP_4xx（除 408/425 外多为确定性失败，重试无意义）。
+     */
+    static boolean isStreamErrorReauditable(String errorCode) {
+        if (errorCode == null || errorCode.trim().isEmpty()) {
+            return false;
+        }
+        if (isRateLimitErrorCode(errorCode)
+                || ErrorCode.LLM_QUOTA_EXHAUSTED.getCode().equals(errorCode)
+                || ErrorCode.LLM_ENGINE_ERROR.getCode().equals(errorCode)) {
+            return false;
+        }
+        if (ErrorCode.LLM_STREAM_ERROR.getCode().equals(errorCode)
+                || ErrorCode.LLM_TRANSIENT.getCode().equals(errorCode)
+                || ErrorCode.LLM_TIMEOUT.getCode().equals(errorCode)
+                || ErrorCode.AUDIT_TIMEOUT.getCode().equals(errorCode)
+                || ErrorCode.AUDIT_MODEL_REQUEST_FAILED.getCode().equals(errorCode)) {
+            return true;
+        }
+        return ErrorCode.isRetryableWire(errorCode);
     }
 
     /** 补审冷却毫秒（当前为固定配置秒数；Retry-After 头透传为后续 TODO-117 方向的扩展点）。 */
@@ -683,8 +770,8 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
-    private void recordRateLimitReauditStart(BatchDispatchContext ctx, int round, int targetCount,
-                                             int cooldownSeconds) {
+    private void recordReauditRoundStart(BatchDispatchContext ctx, String errorClass, int round,
+                                         int targetCount, int cooldownSeconds) {
         try {
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.RATE_LIMIT_REAUDIT_ROUND, AiAuditLogEventType.STATUS_RUNNING)
@@ -693,16 +780,17 @@ public class HitDefectAuditOrchestrator {
                     .systemId(ctx.batchSystemId)
                     .sessionId(ctx.sessionId)
                     .scene(ctx.scene)
+                    .detail("errorClass", errorClass)
                     .detail("round", round)
                     .detail("targetCount", targetCount)
                     .detail("cooldownSeconds", cooldownSeconds));
         } catch (Exception e) {
-            log.warn("RATE_LIMIT_REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
+            log.warn("REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
         }
     }
 
-    private void recordRateLimitReauditEnd(BatchDispatchContext ctx, int round, int dispatched,
-                                           int recovered, int remaining) {
+    private void recordReauditRoundEnd(BatchDispatchContext ctx, String errorClass, int round, int dispatched,
+                                       int recovered, int remaining) {
         try {
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.RATE_LIMIT_REAUDIT_ROUND,
@@ -712,12 +800,13 @@ public class HitDefectAuditOrchestrator {
                     .systemId(ctx.batchSystemId)
                     .sessionId(ctx.sessionId)
                     .scene(ctx.scene)
+                    .detail("errorClass", errorClass)
                     .detail("round", round)
                     .detail("dispatched", dispatched)
                     .detail("recovered", recovered)
-                    .detail("stillRateLimited", remaining));
+                    .detail("stillPending", remaining));
         } catch (Exception e) {
-            log.warn("RATE_LIMIT_REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
+            log.warn("REAUDIT_ROUND 事件记录失败：{}", e.getMessage());
         }
     }
 
@@ -758,7 +847,13 @@ public class HitDefectAuditOrchestrator {
         final AtomicInteger failed = new AtomicInteger(0);
         final AtomicInteger chainNodes = new AtomicInteger(0);
         final AtomicInteger rateLimitRecovered = new AtomicInteger(0);
+        /** 断流补审（STREAM_ERROR 语义）救回数：dispatchOneTarget 写统一计数，轮次层按类别分流到此。 */
+        final AtomicInteger streamErrorRecovered = new AtomicInteger(0);
+        /** 补审救回总数（不分类别）：dispatchOneTarget 在补审轮成功分支递增，轮次层取差值分流。 */
+        final AtomicInteger reattachRecovered = new AtomicInteger(0);
         final java.util.Queue<RequeueEntry> rateLimitRequeue =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final java.util.Queue<RequeueEntry> streamErrorRequeue =
                 new java.util.concurrent.ConcurrentLinkedQueue<>();
         int reauditRounds;
 
@@ -912,14 +1007,18 @@ public class HitDefectAuditOrchestrator {
                             .message(one.errorMessage)
                             .modelSnapshot(ctx.modelSnapshot)
                             .build());
-                    // TODO-116：仍限流失败的目标回灌补审队列（轮数耗尽后的残留即为终态仍限流数）
+                    // TODO-116/TODO-126：仍限流失败的目标回灌补审队列（轮数耗尽后的残留即为终态仍限流数）
                     if (isRateLimitErrorCode(one.errorCode)) {
                         ctx.rateLimitRequeue.add(new RequeueEntry(target, defectIndex));
+                    } else if (isStreamErrorReauditable(one.errorCode)) {
+                        // TODO-126：断流/瞬态失败回灌独立补审队列（冷却短于限流轮，与 429 轮顺序执行）
+                        ctx.streamErrorRequeue.add(new RequeueEntry(target, defectIndex));
                     }
                 } else {
                     if (reauditRound > 0) {
                         ctx.failed.decrementAndGet();
-                        ctx.rateLimitRecovered.incrementAndGet();
+                        // 统一救回计数：轮次层按补审类别分流到 rateLimitRecovered / streamErrorRecovered
+                        ctx.reattachRecovered.incrementAndGet();
                     }
                     ctx.processed.incrementAndGet();
                     ctx.chainNodes.addAndGet(one.llmCalls);
@@ -960,8 +1059,38 @@ public class HitDefectAuditOrchestrator {
         return result;
     }
 
-    /** 复盘缓存预热：单线程、队列满即丢弃（已有预热在跑时无需重复）。 */
-    private final java.util.concurrent.ExecutorService debriefWarmExecutor = new ThreadPoolExecutor(
+    /**
+     * TODO-T5 豁免目标处置：不派发 LLM，直接以 THIRD_PARTY_LIB_EXEMPT 落路径终态并聚合。
+     * 计数守恒：计入 skipped（total 已含豁免目标）；计划单元 dispatch+done 照记，守门不缺账。
+     */
+    private void exemptOneTarget(BatchDispatchContext ctx, AuditTarget target) {
+        VulnerabilityDTO vuln = target.getVulnerability();
+        VulnerabilityAuditPath path = target.getPath();
+        try {
+            ctx.planCoordinator.onDefectDispatch(vuln.getId());
+            ctx.planCoordinator.onDefectDone(vuln.getId(), true, false, 0, 0L);
+        } catch (Exception e) {
+            log.warn("豁免目标计划记账失败 defectId={}: {}", vuln.getId(), e.getMessage());
+        }
+        ctx.skipped.incrementAndGet();
+        ctx.completed.incrementAndGet();
+        savePathIssueAndAggregate(path, "skipped", ThirdPartyAssetGate.EXEMPT_CODE,
+                ThirdPartyAssetGate.EXEMPT_MESSAGE, ctx.modelSnapshot, 0, ctx.reporter);
+        ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                .defectId(vuln.getId())
+                .pathId(path != null ? path.getId() : null)
+                .pathIndex(path != null ? path.getPathIndex() : null)
+                .pathCount(target.getPathCount())
+                .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                .status("skipped")
+                .code(ThirdPartyAssetGate.EXEMPT_CODE)
+                .message(ThirdPartyAssetGate.EXEMPT_MESSAGE)
+                .modelSnapshot(ctx.modelSnapshot)
+                .build());
+        log.info("第三方库豁免 defectId={} file={}", vuln.getId(), vuln.getFile());
+    }
+
+    /** 复盘缓存预热：单线程、队列满即丢弃（已有预热在跑时无需重复）。 */    private final java.util.concurrent.ExecutorService debriefWarmExecutor = new ThreadPoolExecutor(
             0, 1, 60L, TimeUnit.SECONDS,
             new java.util.concurrent.LinkedBlockingQueue<Runnable>(4),
             new ThreadPoolExecutor.DiscardPolicy());
@@ -1229,22 +1358,6 @@ public class HitDefectAuditOrchestrator {
                             pendingDeltaChunk != null ? pendingDeltaChunk.length() : 0,
                             isGuidanceOnlySupplementChunk(chunk));
                     continue;
-                }
-            }
-
-            // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；已有「存在漏洞/不是漏洞」则不再续聊
-            if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
-                StructuredRepairResult repaired = tryStructuredRepair(
-                        inputs, difyUserId, conversationId, chatSession,
-                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
-                llmCalls = repaired.llmCalls;
-                if (repaired.conversationId != null) {
-                    conversationId = repaired.conversationId;
-                }
-                if (repaired.parsed != null && repaired.fullAnswer != null) {
-                    lastFullAnswer = repaired.fullAnswer;
-                    lastParsed = repaired.parsed;
-                    parsed = repaired.parsed;
                 }
             }
 
@@ -3345,7 +3458,8 @@ public class HitDefectAuditOrchestrator {
         NativeAgentOutcome agentOut = nativeAgentRuntime.run(
                 NativeAgentRequest.auditGraph(
                         chatSession != null ? chatSession.getId() : null,
-                        prompt, modelOverride, providerOverride, bindingOverride, agentCtx),
+                        prompt, modelOverride, providerOverride, bindingOverride, agentCtx)
+                        .withToolEventListener(toolEventBridge(defectId, reporter)),
                 new SkillEngineInvoker.StreamDeltaListener() {
                     @Override
                     public void onThinkingDelta(String delta) {
@@ -3388,6 +3502,19 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
+     * 批量审计动态会话桥：把 Agent 工具帧转 job reporter 的 onToolEvent。
+     * 缺陷维度以编排器闭包为准（单发路径的 request 不携带 auditContext）。
+     */
+    private NativeAgentRequest.ToolEventListener toolEventBridge(Long defectId,
+                                                                 HitDefectAuditProgressReporter reporter) {
+        if (reporter == null) {
+            return null;
+        }
+        return (ignoredDefectId, turn, toolName, durationMs, success, extras) ->
+                reporter.onToolEvent(defectId, turn, toolName, durationMs, success, extras);
+    }
+
+    /**
      * LLM 调用统一走自建 Agent（单 turn，不含内循环补码）。
      */
     private LlmStreamOutcome invokeLlmStream(Long projectId, String prompt,
@@ -3418,7 +3545,8 @@ public class HitDefectAuditOrchestrator {
             engineOutcome = NativeAgentOutcome.failed("自建 Agent 未装配", ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
         } else {
             engineOutcome = nativeAgentRuntime.run(
-                    NativeAgentRequest.audit(sessionId, prompt, modelOverride, providerOverride, bindingOverride),
+                    NativeAgentRequest.audit(sessionId, prompt, modelOverride, providerOverride, bindingOverride)
+                            .withToolEventListener(toolEventBridge(defectId, reporter)),
                     new SkillEngineInvoker.StreamDeltaListener() {
                         @Override
                         public void onThinkingDelta(String delta) {

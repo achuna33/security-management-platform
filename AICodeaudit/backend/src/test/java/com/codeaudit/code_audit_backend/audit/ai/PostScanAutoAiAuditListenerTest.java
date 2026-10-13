@@ -89,7 +89,8 @@ class PostScanAutoAiAuditListenerTest {
         noActiveJob();
         when(vulnerabilityService.getVulnerabilitiesByProjectId(68L))
                 .thenReturn(Arrays.asList(auditedVuln(1L), unauditedVuln(2L), unauditedVuln(3L)));
-        when(aiAuditBatchJobService.createAndStart(68L, true, false, 0)).thenReturn(9901L);
+        when(aiAuditBatchJobService.createAndStart(68L, true, false, 0))
+                .thenReturn(new AiAuditBatchJobService.BatchJobStartResult(9901L, 8801L));
 
         listener.onScanTaskSucceeded(event());
 

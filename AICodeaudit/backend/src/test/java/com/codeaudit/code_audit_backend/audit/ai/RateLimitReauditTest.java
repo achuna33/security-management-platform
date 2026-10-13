@@ -87,9 +87,10 @@ class RateLimitReauditTest {
                 c.rateLimitRequeue.add(new HitDefectAuditOrchestrator.RequeueEntry(null, index));
                 return null;
             }
-            // 补审轮成功：真实成功分支的计数回退（failed→processed，守恒 processed+skipped+failed）
+            // 补审轮成功：真实成功分支的计数回退（failed→processed，守恒 processed+skipped+failed；
+            // 救回计数写统一 reattachRecovered，由轮次层分流到 rateLimitRecovered）
             c.failed.decrementAndGet();
-            c.rateLimitRecovered.incrementAndGet();
+            c.reattachRecovered.incrementAndGet();
             c.processed.incrementAndGet();
             return null;
         }, Runnable::run, 1L, true, 2);

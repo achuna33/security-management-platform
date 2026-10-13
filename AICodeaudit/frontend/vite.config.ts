@@ -53,6 +53,22 @@ export default defineConfig(({ mode }) => {
               proxyReq.setHeader('X-Real-IP', clientIp)
             }
           })
+          // 后端重启/僵死时 keep-alive 套接字失效，若无 error 处理请求会被静默吞掉
+          // （页面表现为「点了没反应」，SSE 挂死无任何后端日志）。这里立即回 502，
+          // 让前端拿到明确失败：EventSource 即刻 error → 可见错误提示/重试，而非无限等待。
+          proxy.on('error', (err, req, res) => {
+            const code = (err as NodeJS.ErrnoException).code
+            console.error(`[vite proxy] ${req?.method} ${req?.url} 代理失败: ${code || ''} ${err.message}`)
+            const r = res as import('http').ServerResponse | undefined
+            if (r && typeof r.writeHead === 'function' && !r.headersSent) {
+              r.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+              r.end(JSON.stringify({
+                message: `代理目标不可达（后端可能正在重启）: ${code || err.message}`,
+              }))
+            } else if (r && typeof r.destroy === 'function') {
+              r.destroy()
+            }
+          })
         },
       },
       '/vuln-ops-app': {

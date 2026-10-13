@@ -46,9 +46,51 @@ public class SkillEngineInvoker {
     @Value("${ai.audit.rate-limit-retry-base-delay-seconds:20}")
     private int rateLimitRetryBaseDelaySeconds;
 
+    /** 交互 chat 重试档位：用户在等——短退避快失败（批量沿用上面两项，长退避等吞吐）。 */
+    @Value("${ai.audit.chat.retry-max:2}")
+    private int chatRetryMax;
+
+    @Value("${ai.audit.chat.retry-base-delay-seconds:3}")
+    private int chatRetryBaseDelaySeconds;
+
+    @Value("${ai.audit.chat.retry-max-delay-seconds:30}")
+    private int chatRetryMaxDelaySeconds;
+
+    /** 抖动（±50%）：防多路 chat 同步重试形成共振。 */
+    @Value("${ai.audit.chat.retry-jitter:true}")
+    private boolean chatRetryJitter;
+
     /** 限流信号监听（可选）：退避重试触发即通知——重试成功也说明已达 Provider 饱和点，供自适应并发降档。 */
     @Autowired(required = false)
     private RateLimitSignalListener rateLimitSignalListener;
+
+    /** 交互 chat 调用闸门（可选）：chatModelScope=true 的调用经此限并发+排队超时，批量路径不受影响。 */
+    @Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.ChatModelCallGate chatModelCallGate;
+
+    /** 档位缓存（@Value 启动后不变；懒建避免构造期依赖注入顺序问题）。 */
+    private volatile RetryProfile batchRetryProfile;
+    private volatile RetryProfile chatRetryProfile;
+    private final java.util.Random retryJitterRandom = new java.util.Random();
+
+    /**
+     * 重试档位选择：chatModelScope=true（CHAT 场景）用交互档——用户在等，短退避快失败；
+     * 其余（审计/报告/批量）用批量档——吞吐优先，行为与历史版本完全一致。
+     */
+    RetryProfile retryProfileFor(boolean chatModelScope) {
+        if (!chatModelScope) {
+            if (batchRetryProfile == null) {
+                batchRetryProfile = new RetryProfile(
+                        rateLimitMaxRetries, rateLimitRetryBaseDelaySeconds, 120L, false);
+            }
+            return batchRetryProfile;
+        }
+        if (chatRetryProfile == null) {
+            chatRetryProfile = new RetryProfile(
+                    chatRetryMax, chatRetryBaseDelaySeconds, chatRetryMaxDelaySeconds, chatRetryJitter);
+        }
+        return chatRetryProfile;
+    }
 
     public SkillEngineInvoker(SkillEngineConfigService configService,
                               AuditChatHistoryReplayer historyReplayer,
@@ -156,6 +198,24 @@ public class SkillEngineInvoker {
         LlmProtocol protocol = resolved.getProtocol();
         AuditLlmClient client = clientFor(protocol);
         List<AuditLlmMessage> messages = historyReplayer.buildMessages(sessionId, prompt);
+        // chat 调用闸门：限并发 + 排队超时快失败（GateTimeoutException 沿调用链上传，
+        // 由 controller 异常收口落库为友好错误）；批量/报告（chatModelScope=false）不经过闸门
+        com.codeaudit.code_audit_backend.audit.ai.ChatModelCallGate.Lease chatGateLease =
+                chatModelScope && chatModelCallGate != null
+                        ? chatModelCallGate.acquire("chat-single-shot") : null;
+        try {
+            return sendWithRetry(client, messages, resolved, config, chatModelScope, listener);
+        } finally {
+            if (chatGateLease != null) {
+                chatGateLease.close();
+            }
+        }
+    }
+
+    /** stream() 的发送+重试主体（chat 场景在闸门租约内执行）。 */
+    private EngineStreamOutcome sendWithRetry(AuditLlmClient client, List<AuditLlmMessage> messages,
+                                              SharedModelConfig resolved, SkillEngineConfig config,
+                                              boolean chatModelScope, StreamDeltaListener listener) {
         AuditLlmRequest request = AuditLlmRequest.builder()
                 .messages(messages)
                 .model(resolved.getModel())
@@ -168,7 +228,8 @@ public class SkillEngineInvoker {
                 .userId("skill-engine")
                 .build();
 
-        int attemptLimit = Math.max(0, rateLimitMaxRetries);
+        RetryProfile retryProfile = retryProfileFor(chatModelScope);
+        int attemptLimit = retryProfile.getMaxRetries();
         for (int attempt = 0; ; attempt++) {
             // 每次尝试前刷新解析结果（配置可能并发变更；预览与真实调用同源）
             StreamThinkAnswerSplitter splitter = new StreamThinkAnswerSplitter();
@@ -220,16 +281,15 @@ public class SkillEngineInvoker {
                 outcome.setProviderCheck(resolved.getProviderCheck());
                 return outcome;
             }
-            long backoffSeconds = Math.min(120L,
-                    (long) rateLimitRetryBaseDelaySeconds * (1L << attempt));
-            log.warn("技能引擎调用可重试错误，退避重试 attempt={}/{} backoff={}s error={}",
-                    attempt + 1, attemptLimit, backoffSeconds, result.getError());
+            long backoffMs = retryProfile.backoffDelayMs(attempt, retryJitterRandom);
+            log.warn("技能引擎调用可重试错误，退避重试 attempt={}/{} backoffMs={} profile={} error={}",
+                    attempt + 1, attemptLimit, backoffMs, retryProfile, result.getError());
             if (listener != null) {
-                listener.onRetryNotice(String.format("【限流退避】技能引擎调用被限流/瞬时错误，%d 秒后第 %d 次重试…",
-                        backoffSeconds, attempt + 1));
+                listener.onRetryNotice(String.format("【限流退避】技能引擎调用被限流/瞬时错误，%.1f 秒后第 %d 次重试…",
+                        backoffMs / 1000.0, attempt + 1));
             }
             try {
-                Thread.sleep(backoffSeconds * 1000L);
+                Thread.sleep(backoffMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return outcome;
@@ -268,6 +328,25 @@ public class SkillEngineInvoker {
             return failed;
         }
         AuditLlmClient client = clientFor(resolved.getProtocol());
+        // chat 调用闸门（chat Agent 循环逐轮经过）：限并发 + 排队超时快失败；
+        // 批量/审计路径（chatModelScope=false）不经过闸门
+        com.codeaudit.code_audit_backend.audit.ai.ChatModelCallGate.Lease chatGateLease =
+                chatModelScope && chatModelCallGate != null
+                        ? chatModelCallGate.acquire("chat-agent-turn") : null;
+        try {
+            return completeTurnWithRetry(client, messages, tools, resolved, config, chatModelScope, listener);
+        } finally {
+            if (chatGateLease != null) {
+                chatGateLease.close();
+            }
+        }
+    }
+
+    /** completeTurn() 的发送+重试主体（chat 场景在闸门租约内执行）。 */
+    private AuditLlmResult completeTurnWithRetry(AuditLlmClient client, List<AuditLlmMessage> messages,
+                                                 JSONArray tools, SharedModelConfig resolved,
+                                                 SkillEngineConfig config, boolean chatModelScope,
+                                                 StreamDeltaListener listener) {
         AuditLlmRequest request = AuditLlmRequest.builder()
                 .messages(messages)
                 .tools(tools)
@@ -280,7 +359,8 @@ public class SkillEngineInvoker {
                 .apiKey(resolved.getApiKey())
                 .userId("pi-agent")
                 .build();
-        int attemptLimit = Math.max(0, rateLimitMaxRetries);
+        RetryProfile retryProfile = retryProfileFor(chatModelScope);
+        int attemptLimit = retryProfile.getMaxRetries();
         for (int attempt = 0; ; attempt++) {
             StreamThinkAnswerSplitter splitter = new StreamThinkAnswerSplitter();
             AuditLlmStreamCallback streamCallback = new AuditLlmStreamCallback() {
@@ -322,12 +402,11 @@ public class SkillEngineInvoker {
                     // 信号通知失败不影响重试主流程
                 }
             }
-            long backoffSeconds = Math.min(120L,
-                    (long) rateLimitRetryBaseDelaySeconds * (1L << attempt));
-            log.warn("Pi Agent 调用可重试错误，退避重试 attempt={}/{} backoff={}s error={}",
-                    attempt + 1, attemptLimit, backoffSeconds, result.getError());
+            long backoffMs = retryProfile.backoffDelayMs(attempt, retryJitterRandom);
+            log.warn("Pi Agent 调用可重试错误，退避重试 attempt={}/{} backoffMs={} profile={} error={}",
+                    attempt + 1, attemptLimit, backoffMs, retryProfile, result.getError());
             try {
-                Thread.sleep(backoffSeconds * 1000L);
+                Thread.sleep(backoffMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return result;
@@ -444,5 +523,54 @@ public class SkillEngineInvoker {
     public interface RateLimitSignalListener {
 
         void onRateLimitRetry(String error);
+    }
+
+    /**
+     * 限流/瞬时错误重试档位：批量与交互 chat 共用 Provider 配额但容忍度不同——
+     * 批量吞吐优先（长退避等待，值与历史版本一致），chat 时延优先（短退避快失败）。
+     * 退避 = base × 2^attempt 封顶 max；jitter 开启时在 [capped/2, capped] 内均匀抖动。
+     */
+    public static final class RetryProfile {
+
+        private final int maxRetries;
+        private final long baseDelaySeconds;
+        private final long maxDelaySeconds;
+        private final boolean jitter;
+
+        public RetryProfile(int maxRetries, long baseDelaySeconds, long maxDelaySeconds, boolean jitter) {
+            this.maxRetries = Math.max(0, maxRetries);
+            this.baseDelaySeconds = Math.max(1L, baseDelaySeconds);
+            this.maxDelaySeconds = Math.max(this.baseDelaySeconds, maxDelaySeconds);
+            this.jitter = jitter;
+        }
+
+        public int getMaxRetries() {
+            return maxRetries;
+        }
+
+        public boolean isJitter() {
+            return jitter;
+        }
+
+        /** 指定轮次的重试等待（毫秒）。 */
+        public long backoffDelayMs(int attempt, java.util.Random random) {
+            long cappedSeconds = Math.min(maxDelaySeconds,
+                    baseDelaySeconds * (1L << Math.min(Math.max(attempt, 0), 20)));
+            if (!jitter) {
+                return cappedSeconds * 1000L;
+            }
+            // 毫秒级抖动，避免秒级整除把下界截短（如 3s 的半程 1.5s）
+            long cappedMs = cappedSeconds * 1000L;
+            long lowMs = Math.max(500L, cappedMs / 2);
+            long spanMs = cappedMs - lowMs + 1;
+            long pickedMs = lowMs + (long) ((random == null ? 0.5d : random.nextDouble()) * spanMs);
+            return Math.max(1L, Math.min(cappedMs, pickedMs));
+        }
+
+        @Override
+        public String toString() {
+            return "RetryProfile{retries=" + maxRetries + ", base=" + baseDelaySeconds
+                    + "s, max=" + maxDelaySeconds + "s, jitter=" + jitter + "}";
+        }
     }
 }

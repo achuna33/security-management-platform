@@ -120,6 +120,12 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
     }
 
     @Override
+    public void onToolEvent(Long defectId, int turn, String toolName, long durationMs,
+                            boolean success, Map<String, Object> extras) {
+        broadcast(r -> r.onToolEvent(defectId, turn, toolName, durationMs, success, extras));
+    }
+
+    @Override
     public void onSaved(HitDefectAuditSavedPayload payload) {
         updateJob(j -> j.setProcessedCount(safe(j.getProcessedCount()) + 1));
         broadcast(r -> r.onSaved(payload));
@@ -205,6 +211,7 @@ public class JobHitDefectAuditProgressReporter implements HitDefectAuditProgress
                 .chainNodesProcessed(result.getChainNodesProcessed())
                 .reauditRounds(result.getReauditRounds())
                 .rateLimitRecovered(result.getRateLimitRecovered())
+                .streamErrorRecovered(result.getStreamErrorRecovered())
                 .status(result.getStatus())
                 .build());
         return slimJson.length() <= SUMMARY_SAFE_LIMIT

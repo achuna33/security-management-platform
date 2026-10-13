@@ -24,6 +24,9 @@ public class AiAuditRuntimeCacheService {
     public static final String SCENE_RAG_CHAT = "rag_chat";
     /** RAG 知识库构建 LLM 轮次，与漏洞审计会话隔离 */
     public static final String SCENE_RAG_BUILD = "rag_build";
+    /** 批量审计会话的 scene 前缀，完整键为 batch_audit:{jobId}（每个批次一个动态过程会话） */
+    public static final String SCENE_BATCH_AUDIT = "batch_audit";
+    public static final String SCENE_BATCH_AUDIT_PREFIX = "batch_audit:";
 
     private final Map<String, List<Map<String, Object>>> responseQueue = new ConcurrentHashMap<>();
     private final Map<String, Boolean> processingFlags = new ConcurrentHashMap<>();
@@ -91,6 +94,15 @@ public class AiAuditRuntimeCacheService {
     public static boolean isDefectAuditScene(String scene) {
         return scene != null
                 && (SCENE_DEFECT_AUDIT.equals(scene) || scene.startsWith(SCENE_DEFECT_AUDIT_PREFIX));
+    }
+
+    /** 批量审计动态会话 scene（batch_audit:{jobId}）。 */
+    public static String batchAuditScene(Long jobId) {
+        return SCENE_BATCH_AUDIT_PREFIX + jobId;
+    }
+
+    public static boolean isBatchAuditScene(String scene) {
+        return scene != null && scene.startsWith(SCENE_BATCH_AUDIT_PREFIX);
     }
 
     /**

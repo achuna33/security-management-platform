@@ -14,6 +14,12 @@ public enum AiPurpose {
 
     /** 代码审计主模型（NativeAgent 直连 + SKILL 引擎与 Security Agent 复核共享同一绑定） */
     AUDIT_LLM("代码审计模型"),
+    /**
+     * 交互对话模型（chat/stream-chat 专用，chat-batch-quota-priority §7 方案 C）：
+     * 有第二把 Key/更高配额时把交互流量指到独立通道，与批量审计彻底隔离；
+     * 未绑定时透明回落 RAG_LLM → AUDIT_LLM（行为零变化），绑定层协议约束与审计一致。
+     */
+    CHAT_LLM("交互对话模型"),
     /** RAG 生成模型 */
     RAG_LLM("RAG 生成模型"),
     /** RAG 嵌入模型（OpenAI 兼容 /embeddings；不支持时消费方回退哈希向量） */

@@ -10,6 +10,10 @@ services:
     environment:
       AI_AUDIT_AGENT_RUNTIME: "PI"
       AI_AUDIT_CHAIN_CONTRACT_ENABLED: "true"
+      # T6 验收：22MB 级制品 ×14 检测器 180s 超时不足（task=334 实测超时丢 findings），
+      # 本地测试栈放宽到 600s + 检测线程 4→8（Spring 松绑定 scan.artifact-detector.stage-timeout-seconds）
+      SCAN_ARTIFACTDETECTOR_STAGETIMEOUTSECONDS: "600"
+      SCAN_STAGEEXECUTOR_ARTIFACTDETECTORTHREADS: "8"
       # JSON 日志模式会触发 logstash-logback-encoder 7.4 调 ILoggingEvent.getInstant()
       # （需 logback 1.3+，Boot 2.7 管理的是 1.2.12）→ 第一条日志即 NoSuchMethodError
       # 拒绝起服。本地测试栈与历史部署一致用 text；修复 encoder/logback 版本配套后方可回 json。

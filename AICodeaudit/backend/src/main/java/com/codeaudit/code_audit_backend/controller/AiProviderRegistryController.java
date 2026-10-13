@@ -26,7 +26,7 @@ import java.util.Map;
 
 /**
  * 模型注册表 + 用途绑定 API（§3.3）：ADMIN/SUPER_ADMIN 专属；
- * 密钥仅回显脱敏摘要，测试连接服务端发起。
+ * 密钥默认仅回显脱敏摘要，明文查看仅 SUPER_ADMIN 且审计留痕，测试连接服务端发起。
  */
 @RestController
 @RequestMapping("/api/system/ai-providers")
@@ -67,6 +67,13 @@ public class AiProviderRegistryController {
             @PathVariable Long id,
             @RequestParam(required = false) String model) {
         return ResponseEntity.ok(registryService.testEntry(id, model));
+    }
+
+    /** 明文查看已存密钥：仅 SUPER_ADMIN，每次查看写审计日志（AI_PROVIDER_KEY_REVEAL）。 */
+    @GetMapping("/{id}/key")
+    @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
+    public ResponseEntity<Map<String, Object>> revealApiKey(@PathVariable Long id) {
+        return ResponseEntity.ok(registryService.revealApiKey(id));
     }
 
     /** 配置草稿试连：不落库，供新建/编辑弹窗内「测试连接」使用。 */

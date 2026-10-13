@@ -1,9 +1,18 @@
 package com.codeaudit.code_audit_backend.audit.ai.nativeagent;
 
+import java.util.Map;
+
 /**
  * 自建 Agent 一次调用的入参。审计走上下文链校验；聊天/报告走自由会话。
  */
 public final class NativeAgentRequest {
+
+    /** Agent 工具调用监听（批量审计动态会话的 tool 轨迹源；仅批量审计链路挂载，可为 null）。 */
+    @FunctionalInterface
+    public interface ToolEventListener {
+        void onToolExecuted(Long defectId, int turn, String toolName, long durationMs,
+                            boolean success, Map<String, Object> extras);
+    }
 
     public enum Scene {
         AUDIT,
@@ -21,6 +30,8 @@ public final class NativeAgentRequest {
     private final Long projectId;
     /** 对话技能注入段（controller 解析命中后传入；runtime 层在 CHAT/REPORT 场景前置到 prompt）。 */
     private final String chatSkillSection;
+    /** 工具调用旁路监听（批量审计 job SSE 的 tool 事件桥；null = 无监听）。 */
+    private final ToolEventListener toolEventListener;
 
     private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
                                String snapshotModel, String snapshotProvider, String snapshotBinding,
@@ -32,6 +43,14 @@ public final class NativeAgentRequest {
     private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
                                String snapshotModel, String snapshotProvider, String snapshotBinding,
                                NativeAgentAuditContext auditContext, Long projectId, String chatSkillSection) {
+        this(scene, sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding,
+                auditContext, projectId, chatSkillSection, null);
+    }
+
+    private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
+                               String snapshotModel, String snapshotProvider, String snapshotBinding,
+                               NativeAgentAuditContext auditContext, Long projectId, String chatSkillSection,
+                               ToolEventListener toolEventListener) {
         this.scene = scene == null ? Scene.CHAT : scene;
         this.sessionId = sessionId;
         this.prompt = prompt;
@@ -41,6 +60,13 @@ public final class NativeAgentRequest {
         this.auditContext = auditContext;
         this.projectId = projectId;
         this.chatSkillSection = chatSkillSection;
+        this.toolEventListener = toolEventListener;
+    }
+
+    /** 挂载工具调用监听（不可变对象：返回携带监听器的副本）。 */
+    public NativeAgentRequest withToolEventListener(ToolEventListener listener) {
+        return new NativeAgentRequest(scene, sessionId, prompt, snapshotModel, snapshotProvider,
+                snapshotBinding, auditContext, projectId, chatSkillSection, listener);
     }
 
     public static NativeAgentRequest audit(Long sessionId, String prompt,
@@ -119,6 +145,10 @@ public final class NativeAgentRequest {
 
     public String getChatSkillSection() {
         return chatSkillSection;
+    }
+
+    public ToolEventListener getToolEventListener() {
+        return toolEventListener;
     }
 
     public boolean requireIntactContextChain() {
