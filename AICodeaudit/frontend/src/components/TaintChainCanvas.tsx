@@ -76,7 +76,13 @@ function shortKey(key: string): string {
   return parts.length > 2 ? parts.slice(-2).join('.') : head;
 }
 
-const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverlay }> = ({ chain, overlay }) => {
+const TaintChainCanvas: React.FC<{
+  chain: TaintChainModel;
+  overlay?: ChainOverlay;
+  /** TODO-132：节点点击（右侧详情展开）；source 区分主链节点/邻域调用者。 */
+  onSelectNode?: (key: string, source: 'chain' | 'neighbor') => void;
+  selectedKey?: string | null;
+}> = ({ chain, overlay, onSelectNode, selectedKey }) => {
   const { nodes, fate, cutIndex, verdict } = chain;
   const outerRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
@@ -210,10 +216,15 @@ const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverla
           return (
             <div
               key={n.key + i}
+              onClick={onSelectNode ? () => onSelectNode(n.key, 'chain') : undefined}
+              title={onSelectNode ? '点击查看节点详情' : n.key}
               style={{
                 position: 'absolute',
                 left: p.x,
                 top: p.y,
+                cursor: onSelectNode ? 'pointer' : undefined,
+                outline: selectedKey === n.key ? '2px solid #1677ff' : undefined,
+                outlineOffset: 1,
                 width: NODE_W,
                 height: NODE_H,
                 background: n.role === 'SINK' ? 'linear-gradient(180deg,#ffffff,#fff1f0)'
@@ -276,11 +287,14 @@ const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverla
                       />
                     </svg>
                     <div
-                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? `（审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮）` : ''}`}
+                      onClick={onSelectNode ? () => onSelectNode(nb.fromKey, 'neighbor') : undefined}
+                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? `（审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮）` : ''}${onSelectNode ? '（点击查看详情）' : ''}`}
                       style={{
                         position: 'absolute',
                         left: p.x + 4,
                         top: cy,
+                        cursor: onSelectNode ? 'pointer' : undefined,
+                        outline: selectedKey === nb.fromKey ? '2px solid #1677ff' : undefined,
                         width: NODE_W - 8,
                         height: CHIP_H,
                         display: 'flex',

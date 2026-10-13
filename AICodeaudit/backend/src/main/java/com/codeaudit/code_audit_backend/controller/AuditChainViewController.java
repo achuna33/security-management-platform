@@ -48,6 +48,12 @@ public class AuditChainViewController {
     /** TODO-131：内容库源文件仓库（邻域项目/依赖库分区与长链发现的项目内过滤；可选装配）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.repository.CodeStoreSourceFileRepository codeStoreSourceFileRepository;
+    /** TODO-132：方法块仓库（节点详情右侧展开的方法级源码定位；可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.repository.CodeStoreMethodBlockRepository codeStoreMethodBlockRepository;
+    /** TODO-132：正文 blob 读取（方法体源码；可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.codestore.ContentBlobStoreFactory contentBlobStoreFactory;
 
     // ---- TODO-131：键 → 类 FQN / 项目成员 / Controller 判定（邻域分区与长链发现共用） ----
 
@@ -441,6 +447,72 @@ public class AuditChainViewController {
         }
         paths.sort((a, b) -> Integer.compare((Integer) b.get("hops"), (Integer) a.get("hops")));
         discovered.addAll(paths.subList(0, Math.min(paths.size(), 5)));
+        return ResponseEntity.ok(body);
+    }
+
+    /**
+     * TODO-132：节点源码定位——链图节点点击右侧展开的数据源。
+     * 类 FQN → 内容库源文件路径 → method_block 方法级行号（重载前缀聚合）→ blob 方法体。
+     * 任一环缺失降级（返回 path 无源码 / 404 语义的空体），不报错。
+     */
+    @GetMapping("/projects/{projectId}/node-source")
+    public ResponseEntity<Map<String, Object>> nodeSource(@PathVariable("projectId") Long projectId,
+            @RequestParam("key") String key) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("success", Boolean.TRUE);
+        String classFqn = classFqnOfKey(key);
+        if (classFqn == null || codeStoreSourceFileRepository == null) {
+            body.put("found", Boolean.FALSE);
+            return ResponseEntity.ok(body);
+        }
+        String suffix = sourceSuffixOf(classFqn);
+        com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile file = null;
+        try {
+            for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
+                    : codeStoreSourceFileRepository.findByProjectId(projectId)) {
+                if (f.getPath() != null && f.getPath().endsWith(suffix)) {
+                    file = f;
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("节点源码：源文件解析失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        if (file == null) {
+            body.put("found", Boolean.FALSE);
+            body.put("message", "项目源码中未定位到该类（可能为依赖库或第三方类）");
+            return ResponseEntity.ok(body);
+        }
+        body.put("found", Boolean.TRUE);
+        body.put("path", file.getPath());
+        body.put("classFqn", classFqn);
+        // 方法块匹配：签名以「类.方法(」开头（重载/影子形态统一前缀口径）
+        String methodPrefix = null;
+        int paren = key.indexOf('(');
+        if (paren > 0) {
+            methodPrefix = key.substring(0, paren + 1);
+        }
+        if (methodPrefix != null && codeStoreMethodBlockRepository != null && contentBlobStoreFactory != null) {
+            try {
+                for (com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb
+                        : codeStoreMethodBlockRepository.findByProjectIdAndFileUuid(projectId, file.getFileUuid())) {
+                    if (mb.getSignature() != null && mb.getSignature().startsWith(methodPrefix)
+                            && mb.getContentKey() != null) {
+                        body.put("signature", mb.getSignature());
+                        body.put("startLine", mb.getStartLine());
+                        body.put("endLine", mb.getEndLine());
+                        String text = contentBlobStoreFactory.active()
+                                .getText(projectId, mb.getContentKey());
+                        if (text != null && !text.isEmpty()) {
+                            body.put("methodSource", text);
+                        }
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("节点源码：方法块解析失败 key={}: {}", key, e.getMessage());
+            }
+        }
         return ResponseEntity.ok(body);
     }
 

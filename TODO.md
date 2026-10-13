@@ -1039,6 +1039,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：tsc 零错 + 编译部署 healthy；E2E（96235）：主链标签「FreemarkerParseFactory.parseTemplateContent(2参)」全显、邻域仅项目内（5 依赖库折叠）、重载参数角标可辨（findListByHash(4参)/(3参)）、长链切换渲染「SysCommentController.addText(1参)→saveOne→sendTemplateMessage→parseTemplateContent(2参)」4 节点 + HTTP_ROUTE 标注，截图留档；discovered-chains 实测返回 3 条（与人工分析完全一致）。
 - 遗留：①存量测试 ComponentIgnoreMatcherTest 编译失败（非本次改动，package 需 -Dmaven.test.skip=true 绕过，待单独排查）；②callersOf 单键版「精确命中即跳过前缀回退」的漏边问题影响 chain-context 邻域完整性（sendTemplateMessage 边曾漏），可在后续统一改走批量口径。
 
+### TODO-132 [x] 链图节点详情右侧展开——点击节点滑出抽屉（对齐单漏洞 AI 审计交互，2026-10-14）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户要求「点击节点后右侧详细信息展开，与单个漏洞 AI 审计的右侧展开一致」。
+- 改动（后端）：`GET /api/ai-audit/projects/{projectId}/node-source?key=`——类 FQN → 内容库源文件路径 → method_block 方法级行号（重载前缀聚合）→ blob 方法体；任一环缺失诚实降级（found=false + 提示），依赖库类明确标注。
+- 改动（前端）：TaintChainCanvas 节点/chip 可点（cursor+outline 选中态，onSelectNode 回调区分主链/邻域来源）；BlackboardChainPage 右侧 Drawer（placement right / size 640，与 VulnerabilityAiAuditDrawer 同形态）——完整签名（可读换行）、来源 Tags、上游调用者清单（主链节点）、审计轨迹命中列表（轮次/工具/total/zeroHit）、源码定位（path:L起-止 + 方法体 pre 展示）。
+- 验证：tsc 零错 + 部署 healthy；端点实测 sendTemplateMessage → SysBaseApiImpl.java:L1194-1230 + 完整方法体（含 :1204 parseTemplateContent 渲染调用）；E2E：长链视图点击节点 → Drawer 滑出（标题/签名/来源/9 条轨迹/源码块全部渲染），截图留档。
+- 遗留：无（邻居 chip 点击同样可用）。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

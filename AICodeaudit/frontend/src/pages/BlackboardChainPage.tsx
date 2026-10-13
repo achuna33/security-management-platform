@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Button, Card, Checkbox, Col, Empty, Radio, Row, Spin, Tag, Typography } from 'antd';
+import { Breadcrumb, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Radio, Row, Spin, Tag, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -20,7 +20,7 @@ import {
   CHAIN_VERDICT_META,
   type ChainDispositionView,
 } from '../utils/chainDispositions';
-import { toTaintChainModel } from '../utils/taintChain';
+import { nodeLabelOf, toTaintChainModel } from '../utils/taintChain';
 import TaintChainCanvas from '../components/TaintChainCanvas';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { get } from '../utils/api';
@@ -57,6 +57,18 @@ interface DiscoveredChainView {
   entryKey?: string;
 }
 
+/** TODO-132：节点源码定位（node-source 端点）。 */
+interface NodeSourceView {
+  found?: boolean;
+  path?: string;
+  classFqn?: string;
+  signature?: string;
+  startLine?: number;
+  endLine?: number;
+  methodSource?: string;
+  message?: string;
+}
+
 const { Text, Title } = Typography;
 
 interface DefectStateHint {
@@ -86,6 +98,32 @@ const BlackboardChainPage: React.FC = () => {
   /** TODO-131：长链发现（入口→Sink 完整路径）。 */
   const [discovered, setDiscovered] = React.useState<DiscoveredChainView[] | null>(null);
   const [activeView, setActiveView] = React.useState<string>('reported');
+  /** TODO-132：节点详情右侧展开（对齐单漏洞 AI 审计抽屉交互）。 */
+  const [selectedNode, setSelectedNode] = React.useState<{ key: string; source: 'chain' | 'neighbor' } | null>(null);
+  const [nodeSource, setNodeSource] = React.useState<NodeSourceView | null>(null);
+  const [nodeSourceLoading, setNodeSourceLoading] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!selectedNode || !projectId) {
+      setNodeSource(null);
+      return;
+    }
+    let cancelled = false;
+    setNodeSourceLoading(true);
+    get<NodeSourceView>(`/api/ai-audit/projects/${projectId}/node-source?key=${encodeURIComponent(selectedNode.key)}`)
+      .then((data) => {
+        if (!cancelled) setNodeSource(data ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setNodeSource(null);
+      })
+      .finally(() => {
+        if (!cancelled) setNodeSourceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedNode, projectId]);
 
   React.useEffect(() => {
     if (!defectId || !projectId) return;
@@ -327,20 +365,24 @@ const BlackboardChainPage: React.FC = () => {
                     </div>
                   )}
                   {activeView === 'reported' ? (
-                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />
+                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} />
                   ) : (() => {
                     const idx = Number(activeView.slice(3));
                     const dc = (discovered ?? [])[idx];
-                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />;
+                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} />;
                     return (
                       <>
-                        <TaintChainCanvas chain={toTaintChainModel({
-                          nodeKeys: dc.nodeKeys,
-                          verdict: null,
-                          refuteReason: null,
-                          evidenceRefs: null,
-                          entryType: 'HTTP_ROUTE',
-                        })} />
+                        <TaintChainCanvas
+                          chain={toTaintChainModel({
+                            nodeKeys: dc.nodeKeys,
+                            verdict: null,
+                            refuteReason: null,
+                            evidenceRefs: null,
+                            entryType: 'HTTP_ROUTE',
+                          })}
+                          onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })}
+                          selectedKey={selectedNode?.key ?? null}
+                        />
                         <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
                           长链由实时图 BFS 发现（项目内类、HTTP Controller 终止）；污点语义以上报链判定为准
                           {dc.entryKey ? `；入口 ${dc.entryKey}` : ''}。
@@ -377,6 +419,82 @@ const BlackboardChainPage: React.FC = () => {
           </Col>
         </Row>
       )}
+
+      {/* TODO-132：节点详情右侧展开（对齐单漏洞 AI 审计抽屉：placement right / ~640） */}
+      <Drawer
+        title={<span style={{ fontSize: 14 }}>{selectedNode ? nodeLabelOf(selectedNode.key) : '节点详情'}</span>}
+        placement="right"
+        size={Math.min(640, typeof window !== 'undefined' ? window.innerWidth * 0.92 : 640)}
+        open={!!selectedNode}
+        onClose={() => setSelectedNode(null)}
+        styles={{ body: { padding: '12px 16px' } }}
+      >
+        {selectedNode && (() => {
+          const isChain = selectedNode.source === 'chain';
+          const traceHits = (context?.trace ?? []).filter(
+            (t) => t.nodeKey === selectedNode.key || (t.fromKeys ?? []).includes(selectedNode.key),
+          );
+          const nb = (context?.neighborhood ?? []).find((n) => n.nodeKey === selectedNode.key);
+          return (
+            <div>
+              <Descriptions size="small" column={1} bordered style={{ marginBottom: 12 }}>
+                <Descriptions.Item label="完整签名">
+                  <span style={{ fontFamily: 'monospace', fontSize: 11, wordBreak: 'break-all' }}>{selectedNode.key}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label="节点来源">
+                  {isChain ? <Tag color="blue">主链节点（检测快照）</Tag> : <Tag>实时图调用者</Tag>}
+                  {traceHits.length > 0 && <Tag color="geekblue">审计轨迹 {traceHits.length} 条</Tag>}
+                </Descriptions.Item>
+                {!isChain && nb && (
+                  <Descriptions.Item label="调用对象">{nodeLabelOf(nb.nodeKey)}</Descriptions.Item>
+                )}
+                {isChain && nb && (
+                  <Descriptions.Item label="上游调用者">
+                    {(nb.callers ?? []).map((c) => nodeLabelOf(c.fromKey)).join('、') || '无'}
+                    {(nb.externalCount ?? 0) > 0 ? `（另 ${nb.externalCount} 个依赖库内）` : ''}
+                  </Descriptions.Item>
+                )}
+              </Descriptions>
+              {traceHits.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <Text strong style={{ fontSize: 12 }}>审计轨迹</Text>
+                  {traceHits.slice(0, 6).map((t, i) => (
+                    <div key={i} style={{ fontSize: 11, color: '#5b6472', marginTop: 2 }}>
+                      第 {t.turn ?? '?'} 轮 · {t.tool}
+                      {t.total != null ? ` · 共 ${t.total} 条` : ''}
+                      {t.zeroHit ? ' · 零调用者' : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <Text strong style={{ fontSize: 12 }}>源码定位</Text>
+              {nodeSourceLoading ? (
+                <div style={{ padding: 16, textAlign: 'center' }}><Spin /></div>
+              ) : nodeSource?.found ? (
+                <div style={{ marginTop: 6 }}>
+                  <Text code style={{ fontSize: 11 }}>
+                    {nodeSource.path}{nodeSource.startLine != null ? `:L${nodeSource.startLine}-${nodeSource.endLine ?? '?'}` : ''}
+                  </Text>
+                  {nodeSource.methodSource ? (
+                    <pre style={{
+                      marginTop: 6, maxHeight: 420, overflow: 'auto', fontSize: 11.5, lineHeight: 1.55,
+                      background: '#f7f9fb', border: '1px solid #e9edf2', borderRadius: 8, padding: '10px 12px',
+                    }}>{nodeSource.methodSource}</pre>
+                  ) : (
+                    <Text type="secondary" style={{ fontSize: 11 }}>已定位文件，方法体块未入内容库（可整类补码后重试）。</Text>
+                  )}
+                </div>
+              ) : (
+                <div style={{ marginTop: 6 }}>
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    {nodeSource?.message ?? '项目源码中未定位到该类（可能为依赖库或第三方方法）。'}
+                  </Text>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Drawer>
     </div>
   );
 };
