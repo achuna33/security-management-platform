@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.alert;
 
+import com.codeaudit.code_audit_backend.alert.rule.CodeStoreImportFailedRule;
 import com.codeaudit.code_audit_backend.alert.rule.EngineOfflineRule;
 import com.codeaudit.code_audit_backend.alert.rule.EngineQueueDepthRule;
 import com.codeaudit.code_audit_backend.alert.rule.FallbackRateRule;
@@ -28,6 +29,7 @@ public class AlertScheduler {
     private final FallbackRateRule fallbackRateRule;
     private final EngineQueueDepthRule engineQueueDepthRule;
     private final EngineOfflineRule engineOfflineRule;
+    private final CodeStoreImportFailedRule codestoreImportFailedRule;
     private final AlertRecordRepository recordRepository;
     private final Clock clock;
 
@@ -37,9 +39,10 @@ public class AlertScheduler {
                           FallbackRateRule fallbackRateRule,
                           EngineQueueDepthRule engineQueueDepthRule,
                           EngineOfflineRule engineOfflineRule,
+                          CodeStoreImportFailedRule codestoreImportFailedRule,
                           AlertRecordRepository recordRepository) {
         this(properties, stateMachine, fallbackRateRule, engineQueueDepthRule, engineOfflineRule,
-                recordRepository, Clock.systemUTC());
+                codestoreImportFailedRule, recordRepository, Clock.systemUTC());
     }
 
     public AlertScheduler(AlertProperties properties,
@@ -47,6 +50,7 @@ public class AlertScheduler {
                           FallbackRateRule fallbackRateRule,
                           EngineQueueDepthRule engineQueueDepthRule,
                           EngineOfflineRule engineOfflineRule,
+                          CodeStoreImportFailedRule codestoreImportFailedRule,
                           AlertRecordRepository recordRepository,
                           Clock clock) {
         this.properties = properties;
@@ -54,6 +58,7 @@ public class AlertScheduler {
         this.fallbackRateRule = fallbackRateRule;
         this.engineQueueDepthRule = engineQueueDepthRule;
         this.engineOfflineRule = engineOfflineRule;
+        this.codestoreImportFailedRule = codestoreImportFailedRule;
         this.recordRepository = recordRepository;
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
@@ -74,6 +79,14 @@ public class AlertScheduler {
     public void evaluateEngineOffline() {
         run(AlertRecord.RULE_ENGINE_OFFLINE, properties.getEngineOffline().isEnabled(),
                 () -> stateMachine.submitBatch(AlertRecord.RULE_ENGINE_OFFLINE, engineOfflineRule.collect()));
+    }
+
+    /** TODO-128 L1：内容库导入失败告警（FAILED 即触发，回灌 READY 即恢复）。 */
+    @Scheduled(fixedDelayString = "${ops.alert.codestore-import.evaluate-interval-ms:60000}")
+    public void evaluateCodestoreImport() {
+        run(AlertRecord.RULE_CODESTORE_IMPORT_FAILED, properties.getCodestoreImport().isEnabled(),
+                () -> stateMachine.submitBatch(AlertRecord.RULE_CODESTORE_IMPORT_FAILED,
+                        codestoreImportFailedRule.collect()));
     }
 
     @Scheduled(cron = "${ops.alert.cleanup-cron:0 40 3 * * *}")

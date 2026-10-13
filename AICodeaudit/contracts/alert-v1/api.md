@@ -11,7 +11,7 @@
 - 返回 `{ summary: { firingCount, criticalFiringCount }, alerts: [...] }`
 - `alerts[]`：`id / ruleKey / severity / status / dimension / metricName / metricValue /
   thresholdValue / windowSummary / firstTriggeredAt / lastNotifiedAt / resolvedAt / lastedMinutes / createdAt`
-- `ruleKey` 枚举：`fallback_rate` / `engine_queue_depth` / `engine_offline`；
+- `ruleKey` 枚举：`fallback_rate` / `engine_queue_depth` / `engine_offline` / `supply_gap_file_present`（TODO-121 S5b 一次性对账信号）/ `codestore_import_failed`（TODO-128 R4：内容库导入 FAILED 即 warning，回灌 READY 即恢复）；
   `severity` 枚举：`critical` / `warning` / `info`；`status` 枚举：`firing` / `resolved`
 
 ## GET /api/system-monitor/alerts/summary

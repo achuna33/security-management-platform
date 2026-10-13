@@ -35,6 +35,9 @@ public class HttpObjectBlobStore implements ContentBlobStore {
     private static final String EMPTY_SHA256 =
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+    /** TODO-128 L1：探测超时（连接/读各 3s，健康探测无需等待业务超时口径）。 */
+    public static final int PROBE_TIMEOUT_MS = 3000;
+
     private final String endpoint;
     private final String bucket;
     private final String accessKey;
@@ -259,5 +262,52 @@ public class HttpObjectBlobStore implements ContentBlobStore {
         SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'");
         fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
         return fmt.format(new Date());
+    }
+
+    /**
+     * TODO-128 L1：endpoint 连通性探测（GET {endpoint}/minio/health/live，匿名健康端点）。
+     * 供设置保存防呆与状态页红绿展示使用；不签名、不触碰桶数据。
+     */
+    public static ProbeResult probe(String endpoint) {
+        long start = System.currentTimeMillis();
+        String base = endpoint == null ? "" : endpoint.trim().replaceAll("/+$", "");
+        if (base.isEmpty() || !base.startsWith("http://") && !base.startsWith("https://")) {
+            return new ProbeResult(false, -1, "endpoint 为空或非 http(s) 地址", 0);
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(base + "/minio/health/live");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(PROBE_TIMEOUT_MS);
+            conn.setReadTimeout(PROBE_TIMEOUT_MS);
+            conn.setRequestMethod("GET");
+            int status = conn.getResponseCode();
+            boolean ok = status >= 200 && status < 300;
+            return new ProbeResult(ok, status, ok ? null : "HTTP " + status,
+                    System.currentTimeMillis() - start);
+        } catch (IOException e) {
+            return new ProbeResult(false, -1,
+                    e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
+                    System.currentTimeMillis() - start);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    /** TODO-128 L1：探测结果（reachable / HTTP 状态 / 错误信息 / 耗时 ms）。 */
+    public static final class ProbeResult {
+        public final boolean reachable;
+        public final int httpStatus;
+        public final String error;
+        public final long latencyMs;
+
+        public ProbeResult(boolean reachable, int httpStatus, String error, long latencyMs) {
+            this.reachable = reachable;
+            this.httpStatus = httpStatus;
+            this.error = error;
+            this.latencyMs = latencyMs;
+        }
     }
 }

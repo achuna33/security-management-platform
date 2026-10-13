@@ -7,7 +7,7 @@
     "alertId": { "type": "integer" },
     "ruleKey": {
       "type": "string",
-      "enum": ["fallback_rate", "engine_queue_depth", "engine_offline"]
+      "enum": ["fallback_rate", "engine_queue_depth", "engine_offline", "supply_gap_file_present", "codestore_import_failed"]
     },
     "severity": {
       "type": "string",

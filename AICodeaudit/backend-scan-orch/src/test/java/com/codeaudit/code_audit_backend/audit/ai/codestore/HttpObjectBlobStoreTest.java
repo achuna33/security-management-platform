@@ -82,4 +82,24 @@ class HttpObjectBlobStoreTest {
         org.junit.jupiter.api.Assertions.assertNull(store.getText(9003L, SignatureKeys.sha256Hex("x")));
         assertFalse(store.containsText(9003L, SignatureKeys.sha256Hex("x")));
     }
+
+    /** TODO-128 L1：endpoint 连通性探测——拒连地址/非法地址/真实 MinIO 三态。 */
+    @Test
+    void probe_classifiesReachability() {
+        HttpObjectBlobStore.ProbeResult refused = HttpObjectBlobStore.probe("http://127.0.0.1:1");
+        assertFalse(refused.reachable);
+        assertTrue(refused.error != null && !refused.error.isEmpty());
+
+        HttpObjectBlobStore.ProbeResult malformed = HttpObjectBlobStore.probe("not-a-url");
+        assertFalse(malformed.reachable);
+
+        HttpObjectBlobStore.ProbeResult blank = HttpObjectBlobStore.probe("");
+        assertFalse(blank.reachable);
+
+        Assumptions.assumeTrue(endpointReachable(), "本地 MinIO 不可达,跳过可达分支");
+        HttpObjectBlobStore.ProbeResult ok = HttpObjectBlobStore.probe(ENDPOINT);
+        assertTrue(ok.reachable);
+        assertEquals(200, ok.httpStatus);
+        assertTrue(ok.latencyMs >= 0);
+    }
 }

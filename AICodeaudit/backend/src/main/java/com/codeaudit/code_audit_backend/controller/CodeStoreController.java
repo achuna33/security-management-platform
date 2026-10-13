@@ -75,6 +75,18 @@ public class CodeStoreController {
         return ResponseEntity.ok(result);
     }
 
+    /**
+     * TODO-128 L1：正文层生效配置 + 实时连通性（免 projectId，设置页/运维直查）。
+     * probe 由 describe() 现场探测（3s 超时），失败不影响配置展示。
+     */
+    @GetMapping("/blob-status")
+    public ResponseEntity<Map<String, Object>> blobStatus() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("blobStore", blobStoreFactory.describe());
+        result.put("success", true);
+        return ResponseEntity.ok(result);
+    }
+
     /** §5.4:手动导入记 CODE_STORE_IMPORT 审计事件(旁路触发在 scan-orch,仅日志)。 */
     private void recordImportLog(Long projectId, ArtifactContentImporter.ImportResult imported) {
         try {
@@ -94,8 +106,7 @@ public class CodeStoreController {
     }
 
     @GetMapping("/status")
-    public ResponseEntity<Map<String, Object>> status(@RequestParam Long projectId) {
-        Map<String, Object> result = new LinkedHashMap<>();
+    public ResponseEntity<Map<String, Object>> status(@RequestParam Long projectId) {        Map<String, Object> result = new LinkedHashMap<>();
         String err = validateProject(projectId, result);
         if (err != null) {
             ErrorResultMaps.markFailed(result, ErrorCode.BAD_REQUEST, err);

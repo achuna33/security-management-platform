@@ -6,6 +6,7 @@ import {
   Input,
   Select,
   Space,
+  Tag,
   Typography,
   message,
 } from 'antd';
@@ -35,9 +36,11 @@ interface CodeStoreFormValues {
   secretKey: string;
 }
 
+/** TODO-128：endpoint 默认留空——空值回落部署环境配置（容器 minio:9000 / 本机 localhost:9000），
+ *  杜绝把本机语义地址固化进 DB（曾致容器内导入 Connection refused 潜伏一个月）。 */
 const DEFAULTS: CodeStoreFormValues = {
   backend: 'file',
-  endpoint: 'http://localhost:9000',
+  endpoint: '',
   bucket: 'aicodeaudit-derived',
   accessKey: '',
   secretKey: '',
@@ -49,10 +52,27 @@ interface SettingRow {
   enabled?: boolean;
 }
 
+interface BlobProbe {
+  reachable?: boolean;
+  httpStatus?: number;
+  error?: string | null;
+  latencyMs?: number;
+}
+
+interface BlobStatus {
+  blobStore?: {
+    backend?: string;
+    endpoint?: string;
+    probe?: BlobProbe;
+  };
+}
+
 const CodeStoreSettingsPanel: React.FC = () => {
   const [form] = Form.useForm<CodeStoreFormValues>();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [probe, setProbe] = useState<BlobProbe | null>(null);
+  const [effectiveEndpoint, setEffectiveEndpoint] = useState<string>('');
   const tokens = useThemeTokens();
 
   const loadSettings = useCallback(async () => {
@@ -76,29 +96,54 @@ const CodeStoreSettingsPanel: React.FC = () => {
     }
   }, [form]);
 
+  /** TODO-128 L1：实时连通性（当前生效 endpoint 的健康探测）。 */
+  const loadProbe = useCallback(async () => {
+    try {
+      const status = await get<BlobStatus>('/api/ai-audit/code-store/blob-status');
+      setProbe(status?.blobStore?.probe ?? null);
+      setEffectiveEndpoint(status?.blobStore?.endpoint ?? '');
+    } catch {
+      setProbe(null);
+      setEffectiveEndpoint('');
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
-  }, [loadSettings]);
+    void loadProbe();
+  }, [loadSettings, loadProbe]);
 
   const handleSave = useCallback(
     async (values: CodeStoreFormValues) => {
       setSaving(true);
       try {
-        await put('/api/system-settings/batch', {
+        const result = await put<Record<string, boolean>>('/api/system-settings/batch', {
           [SETTING_KEYS.backend]: values.backend,
           [SETTING_KEYS.endpoint]: values.endpoint.trim(),
           [SETTING_KEYS.bucket]: values.bucket.trim(),
           [SETTING_KEYS.accessKey]: values.accessKey.trim(),
           [SETTING_KEYS.secretKey]: values.secretKey.trim(),
         });
-        toastSettingsSuccess('code-store', 'save', '已保存');
+        const failed = Object.entries(result ?? {}).filter(([, ok]) => !ok).map(([k]) => k);
+        if (failed.length > 0) {
+          toastSettingsError(
+            'code-store',
+            'save',
+            failed.includes(SETTING_KEYS.endpoint)
+              ? '对象存储地址探测不可达已拒绝保存，请修正地址或留空跟随部署环境配置'
+              : '部分设置保存失败: ' + failed.join(', '),
+          );
+        } else {
+          toastSettingsSuccess('code-store', 'save', '已保存');
+        }
+        void loadProbe();
       } catch (error) {
         toastSettingsError('code-store', 'save', '保存失败,请检查后端服务状态');
       } finally {
         setSaving(false);
       }
     },
-    [],
+    [loadProbe],
   );
 
   return (
@@ -111,7 +156,14 @@ const CodeStoreSettingsPanel: React.FC = () => {
       }
       extra={
         <Space>
-          <Button icon={<ReloadOutlined />} onClick={() => void loadSettings()} loading={loading}>
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              void loadSettings();
+              void loadProbe();
+            }}
+            loading={loading}
+          >
             刷新
           </Button>
           <Button
@@ -152,10 +204,33 @@ const CodeStoreSettingsPanel: React.FC = () => {
                 <Form.Item
                   name="endpoint"
                   label="对象存储地址(path-style)"
-                  rules={[{ required: true, message: '请输入对象存储地址' }]}
+                  extra="留空 = 跟随部署环境配置(容器内 minio:9000 / 本机 localhost:9000)；填写的地址保存前会做连通性探测,不可达将拒绝保存"
+                  rules={[
+                    {
+                      validator: (_, value) =>
+                        !value || value.trim() === '' || /^https?:\/\//.test(value.trim())
+                          ? Promise.resolve()
+                          : Promise.reject(new Error('地址需以 http:// 或 https:// 开头')),
+                    },
+                  ]}
                 >
-                  <Input placeholder="http://localhost:9000" />
+                  <Input placeholder="留空跟随部署环境；或如 http://minio:9000" />
                 </Form.Item>
+                {probe !== null && (
+                  <Paragraph style={{ marginBottom: 16 }}>
+                    <Tag color={probe.reachable ? 'success' : 'error'}>
+                      {probe.reachable ? '对象存储可达' : '对象存储不可达'}
+                    </Tag>
+                    <Text type="secondary">
+                      生效地址 {effectiveEndpoint || '(未配置)'}
+                      {probe.reachable
+                        ? ` · ${probe.latencyMs ?? '-'}ms`
+                        : probe.error
+                          ? ` · ${probe.error}`
+                          : ''}
+                    </Text>
+                  </Paragraph>
+                )}
                 <Form.Item
                   name="bucket"
                   label="桶名(保持私有)"
@@ -191,8 +266,10 @@ const CodeStoreSettingsPanel: React.FC = () => {
       <Paragraph type="secondary" style={{ marginBottom: 0 }}>
         <Text type="secondary">
           验证入口:{' '}
+          <Text code>GET /api/ai-audit/code-store/blob-status</Text>{' '}
+          显示当前生效后端/地址与实时连通性；
           <Text code>GET /api/ai-audit/code-store/status?projectId=&lt;id&gt;</Text>{' '}
-          的 blobStore 字段显示当前生效后端与打码凭据。
+          另含项目导入状态与查询命中计数。
         </Text>
       </Paragraph>
     </Card>

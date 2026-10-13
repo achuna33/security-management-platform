@@ -95,6 +95,7 @@
 | `ops.alert.fallback-rate.enabled` | 增强（R1 fallback 率：1h 窗口 >5% 按引擎告警） | `true` | 全局 | properties / `OPS_ALERT_FALLBACK_RATE_ENABLED` | P2 告警接线 | ZCode | 同上 | 待定 |
 | `ops.alert.engine-load.enabled` | 增强（R2 引擎队列深度：>75% 容量持续 10min 按实例告警，心跳 15s 近似决策 D1） | `true` | 全局 | properties / `OPS_ALERT_ENGINE_LOAD_ENABLED` | P2 告警接线 | ZCode | worker `/worker/v1/metrics` 上线后切数据源并评估收敛 | P2-放量翻转后 |
 | `ops.alert.engine-offline.enabled` | 增强（R3 引擎离线：HEARTBEAT_TIMEOUT 即 critical；GRACEFUL_SHUTDOWN 只记表不外发） | `true` | 全局 | properties / `OPS_ALERT_ENGINE_OFFLINE_ENABLED` | P2 告警接线 | ZCode | 同上 | 待定 |
+| `ops.alert.codestore-import.enabled` | 增强（R4 内容库导入失败：code_store_import_state FAILED 即 warning，回灌 READY 即恢复；TODO-128——endpoint 跨环境固化曾致导入静默失败一个月） | `true` | 全局 | properties / `OPS_ALERT_CODESTORE_IMPORT_ENABLED` | TODO-128 内容库连通性修复 | ZCode | 不适用（事实性状态告警） | — |
 
 ## 6. 边界说明（不属于本台账）
 

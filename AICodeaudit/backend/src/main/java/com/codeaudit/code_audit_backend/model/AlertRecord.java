@@ -36,6 +36,8 @@ public class AlertRecord {
     public static final String RULE_ENGINE_OFFLINE = "engine_offline";
     /** TODO-121 S5b：补码对账——模型点名未送达但制品内存在的送码链路缺口（一次性信号，非防抖规则）。 */
     public static final String RULE_SUPPLY_GAP_FILE_PRESENT = "supply_gap_file_present";
+    /** TODO-128 L1：内容库导入失败——blob 连通断/配置错导致制品导入 FAILED，回灌 READY 即恢复。 */
+    public static final String RULE_CODESTORE_IMPORT_FAILED = "codestore_import_failed";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

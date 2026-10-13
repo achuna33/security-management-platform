@@ -84,7 +84,7 @@ public class ContentBlobStoreFactory {
         return instance;
     }
 
-    /** status API 展示:当前后端 + 生效配置(密钥打码)。 */
+    /** status API 展示:当前后端 + 生效配置(密钥打码) + 实时连通性(TODO-128 L1)。 */
     public Map<String, Object> describe() {
         ResolvedConfig config = resolve();
         Map<String, Object> out = new LinkedHashMap<>();
@@ -93,6 +93,16 @@ public class ContentBlobStoreFactory {
         out.put("bucket", config.bucket);
         out.put("accessKey", mask(config.accessKey));
         out.put("secretKey", mask(config.secretKey));
+        if ("object".equalsIgnoreCase(config.backend)) {
+            HttpObjectBlobStore.ProbeResult probe =
+                    HttpObjectBlobStore.probe(config.endpoint);
+            Map<String, Object> probeMap = new LinkedHashMap<>();
+            probeMap.put("reachable", probe.reachable);
+            probeMap.put("httpStatus", probe.httpStatus);
+            probeMap.put("error", probe.error);
+            probeMap.put("latencyMs", probe.latencyMs);
+            out.put("probe", probeMap);
+        }
         return out;
     }
 

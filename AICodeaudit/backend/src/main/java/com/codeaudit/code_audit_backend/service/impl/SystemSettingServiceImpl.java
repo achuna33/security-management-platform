@@ -54,8 +54,10 @@ public class SystemSettingServiceImpl implements SystemSettingService {
         // 补码内容库正文层(docs/supplement-code-store-design.md §17;系统设置运行时切换,免重启)
         DEFAULT_SETTINGS.put("ai.audit.code-store-blob-backend",
                 createDefaultConfig("file", "补码内容库正文后端:file(本地文件)/object(对象存储)", "codestore"));
+        // TODO-128：默认留空——空值在解析链中回落 application.properties(容器=minio:9000/本机=localhost:9000)，
+        // 避免跨环境固化（2026-09-10 种子把 localhost:9000 固化进 DB 导致容器内导入 Connection refused 一个月）
         DEFAULT_SETTINGS.put("ai.audit.code-store-blob-endpoint",
-                createDefaultConfig("http://localhost:9000", "对象存储地址(path-style)", "codestore"));
+                createDefaultConfig("", "对象存储地址(path-style);留空=跟随部署环境配置", "codestore"));
         DEFAULT_SETTINGS.put("ai.audit.code-store-blob-bucket",
                 createDefaultConfig("aicodeaudit-derived", "对象存储桶名", "codestore"));
         DEFAULT_SETTINGS.put("ai.audit.code-store-blob-access-key",
@@ -99,6 +101,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
         if (systemSettingRepository.findBySettingKey(setting.getSettingKey()).isPresent()) {
             throw new IllegalArgumentException("Setting key already exists: " + setting.getSettingKey());
         }
+        validateCodestoreBlobEndpoint(setting.getSettingKey(), setting.getSettingValue());
         return systemSettingRepository.save(setting);
     }
 
@@ -111,6 +114,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             existingSetting.setDescription(setting.getDescription());
             existingSetting.setSettingType(setting.getSettingType());
             existingSetting.setEnabled(setting.isEnabled());
+            validateCodestoreBlobEndpoint(existingSetting.getSettingKey(), existingSetting.getSettingValue());
             return systemSettingRepository.save(existingSetting);
         }
         return null;
@@ -128,6 +132,7 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             String key = entry.getKey();
             String value = entry.getValue();
             try {
+                validateCodestoreBlobEndpoint(key, value);
                 SystemSetting setting = systemSettingRepository.findBySettingKey(key).orElseGet(() -> createDefaultSetting(key));
                 setting.setSettingValue(value);
                 systemSettingRepository.save(setting);
@@ -137,6 +142,29 @@ public class SystemSettingServiceImpl implements SystemSettingService {
             }
         }
         return resultMap;
+    }
+
+    /**
+     * TODO-128 L1：codestore 对象存储地址保存防呆——非空值必须探测可达
+     * （GET {endpoint}/minio/health/live），杜绝把「本机直跑语义的 localhost」固化进
+     * 跨环境部署（2026-09-10 种子固化导致容器内导入 Connection refused 潜伏一个月）。
+     * 空值放行：解析链回落 application.properties（容器 minio:9000 / 本机 localhost:9000）。
+     */
+    private void validateCodestoreBlobEndpoint(String key, String value) {
+        if (!"ai.audit.code-store-blob-endpoint".equals(key) || value == null) {
+            return;
+        }
+        String candidate = value.trim();
+        if (candidate.isEmpty()) {
+            return;
+        }
+        com.codeaudit.code_audit_backend.audit.ai.codestore.HttpObjectBlobStore.ProbeResult probe =
+                com.codeaudit.code_audit_backend.audit.ai.codestore.HttpObjectBlobStore.probe(candidate);
+        if (!probe.reachable) {
+            throw new IllegalArgumentException("对象存储地址不可达(" + probe.error + ", "
+                    + probe.latencyMs + "ms): " + candidate
+                    + "；请确认 MinIO/S3 已启动且地址在当前部署环境内可解析，或留空以跟随部署环境配置");
+        }
     }
 
     @Override

@@ -22,6 +22,8 @@ public class AlertProperties {
     private final FallbackRate fallbackRate = new FallbackRate();
     private final EngineLoad engineLoad = new EngineLoad();
     private final EngineOffline engineOffline = new EngineOffline();
+    /** TODO-128 L1：内容库导入失败告警（FAILED 即触发，回灌 READY 即恢复）。 */
+    private final CodeStoreImport codestoreImport = new CodeStoreImport();
 
     public static class FallbackRate {
         private boolean enabled = true;
@@ -220,6 +222,32 @@ public class AlertProperties {
         return engineOffline;
     }
 
+    public CodeStoreImport getCodestoreImport() {
+        return codestoreImport;
+    }
+
+    /** TODO-128 L1：内容库导入失败告警参数（FAILED 状态即事实，无需去抖）。 */
+    public static class CodeStoreImport {
+        private boolean enabled = true;
+        private long evaluateIntervalMs = 60000L;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public long getEvaluateIntervalMs() {
+            return evaluateIntervalMs;
+        }
+
+        public void setEvaluateIntervalMs(long evaluateIntervalMs) {
+            this.evaluateIntervalMs = evaluateIntervalMs;
+        }
+    }
+
     public int debounceRoundsFor(String ruleKey) {
         if (AlertRecord.RULE_FALLBACK_RATE.equals(ruleKey)) {
             return Math.max(1, fallbackRate.getDebounceRounds());
@@ -229,6 +257,10 @@ public class AlertProperties {
         }
         if (AlertRecord.RULE_ENGINE_OFFLINE.equals(ruleKey)) {
             return Math.max(1, engineOffline.getDebounceRounds());
+        }
+        if (AlertRecord.RULE_CODESTORE_IMPORT_FAILED.equals(ruleKey)) {
+            // TODO-128：FAILED 是落库事实而非采样抖动，1 轮即触发
+            return 1;
         }
         return 2;
     }
