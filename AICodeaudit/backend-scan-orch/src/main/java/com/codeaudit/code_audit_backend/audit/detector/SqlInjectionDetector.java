@@ -110,15 +110,15 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
             "(?i)\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\.\\s*append\\s*\\("
     );
     private static final Pattern JAVA_METHOD_PATTERN = Pattern.compile(
-            "(?s)(?:public|protected|private)?\\s*(?:static\\s+)?(?:final\\s+)?(?:synchronized\\s+)?"
-                    + "[\\w$\\[\\]<>., ?]+\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(([^)]*)\\)"
+            "(?:public|protected|private)?\\s*(?:static\\s+)?(?:final\\s+)?(?:synchronized\\s+)?"
+                    + "[\\w$\\[\\]<>,.]++\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(([^)]*)\\)"
                     + "\\s*(?:throws[^{]+)?\\{"
     );
     private static final Pattern JAVASCRIPT_FUNCTION_PATTERN = Pattern.compile(
-            "(?s)(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\([^)]*\\)\\s*\\{"
+            "(?:async\\s+)?function\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\([^)]*\\)\\s*\\{"
     );
     private static final Pattern JAVASCRIPT_ARROW_PATTERN = Pattern.compile(
-            "(?s)(?:(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*)?"
+            "(?:(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*=\\s*)?"
                     + "(?:async\\s*)?\\([^)]*\\)\\s*=>\\s*\\{"
     );
     private static final Pattern PYTHON_FUNCTION_PATTERN = Pattern.compile(
@@ -923,6 +923,11 @@ public class SqlInjectionDetector implements SecurityIssueDetector {
     }
 
     private String declaredMethodName(String statement, String language, int lineNumber) {
+        // 方法签名不可能出现在超长逻辑语句里；同时防御极端内容形态的回溯放大
+        //（实测 room.js 2KB 级语句曾令旧 JAVA_METHOD_PATTERN 单核回溯数分钟）
+        if (statement == null || statement.length() > 4000) {
+            return null;
+        }
         if ("python".equals(language)) {
             Matcher python = PYTHON_FUNCTION_PATTERN.matcher(statement);
             return python.find() ? python.group(1) : null;

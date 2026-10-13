@@ -296,7 +296,7 @@ export const phpRuleVulnType = (ruleName?: string): string | undefined =>
 
 export const JS_RULE_VULN_TYPES: Record<string, string> = {
   'js-command-injection': 'COMMAND_INJECTION',
-  'js-code-execution': 'CODE_EXECUTION',
+  'js-code-execution': 'DOM_XSS',
   'js-path-traversal': 'PATH_TRAVERSAL',
   'js-ssrf': 'SSRF',
   'js-sql-injection': 'SQL_INJECTION',

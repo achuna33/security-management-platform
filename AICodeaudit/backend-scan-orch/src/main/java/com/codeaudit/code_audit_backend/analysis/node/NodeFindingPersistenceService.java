@@ -44,6 +44,11 @@ public class NodeFindingPersistenceService {
     }
 
     public static boolean persistVulnerabilityRow(UnifiedFinding finding) {
+        // TODO-T1 兜底：minified 产物路径一律不落库（防 worker 未升级/旧产物扫描的静态库误报）
+        String file = finding.getFile() == null ? "" : finding.getFile();
+        if (file.toLowerCase(Locale.ROOT).matches(".*\\.min\\.(js|mjs|cjs|ts)$")) {
+            return false;
+        }
         FindingVerdict verdict = finding.getProofStatus();
         if (verdict == FindingVerdict.SANITIZED
                 || verdict == FindingVerdict.NOT_REACHABLE
@@ -56,7 +61,17 @@ public class NodeFindingPersistenceService {
         if (isSqlInjectionFinding(finding)) {
             return verdict == FindingVerdict.PROVEN;
         }
+        // TODO-T2：客户端脚本注入（DOM_XSS）降为候选级证据，仅 PROVEN 才值得进台账
+        if (isDomXssFinding(finding)) {
+            return verdict == FindingVerdict.PROVEN;
+        }
         return true;
+    }
+
+    static boolean isDomXssFinding(UnifiedFinding finding) {
+        String type = finding.getType() == null ? ""
+                : finding.getType().trim().replace('-', '_').toUpperCase(Locale.ROOT);
+        return "DOM_XSS".equals(type);
     }
 
     static boolean isSqlInjectionFinding(UnifiedFinding finding) {

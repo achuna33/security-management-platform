@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.audit.detector.SecurityIssueDetector;
 import com.codeaudit.code_audit_backend.audit.detector.ConfigHardcodedCredentialDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoAuthMiddlewareBypassDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoCommandInjectionDetector;
+import com.codeaudit.code_audit_backend.audit.detector.MyBatisPlusQueryWrapperDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoHardcodedCredentialDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoInsecureTlsDetector;
 import com.codeaudit.code_audit_backend.audit.detector.GoJwtAuthMisuseDetector;
@@ -59,6 +60,7 @@ public class SimpleAuditEngine implements AuditEngine {
         return Arrays.<SecurityIssueDetector>asList(
                 new SqlInjectionDetector(),
                 new MyBatisSqlInjectionDetector(),
+                new MyBatisPlusQueryWrapperDetector(),
                 new JavaDangerousApiDetector(),
                 new JavaSpringAccessControlDetector(),
                 new ConfigHardcodedCredentialDetector(),

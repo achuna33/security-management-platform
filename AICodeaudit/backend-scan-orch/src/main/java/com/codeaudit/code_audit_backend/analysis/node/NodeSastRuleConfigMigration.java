@@ -18,7 +18,7 @@ public class NodeSastRuleConfigMigration implements ApplicationRunner {
 
     public static final List<String[]> NODE_RULES = Arrays.asList(
             new String[]{"js-command-injection", "critical", "TAINT", "COMMAND_INJECTION", "child_process.exec|spawn|execSync"},
-            new String[]{"js-code-execution", "critical", "TAINT", "CODE_EXECUTION", "eval|Function|vm"},
+            new String[]{"js-code-execution", "medium", "TAINT", "DOM_XSS", "eval|Function|vm"},
             new String[]{"js-path-traversal", "high", "TAINT", "PATH_TRAVERSAL", "fs.readFile|writeFile"},
             new String[]{"js-ssrf", "high", "TAINT", "SSRF", "http.get|https.get|fetch|axios"},
             new String[]{"js-sql-injection", "high", "TAINT", "SQL_INJECTION", "query string concat"},
@@ -43,8 +43,11 @@ public class NodeSastRuleConfigMigration implements ApplicationRunner {
                 return;
             }
             int inserted = 0;
+            int upgraded = 0;
             for (String[] rule : NODE_RULES) {
                 if (exists(conn, rule[0])) {
+                    // 存量行升级：类型/严重度与目录漂移时对齐（如 js-code-execution 旧值 CODE_EXECUTION/critical → DOM_XSS/medium）
+                    upgraded += alignExistingRule(conn, rule);
                     continue;
                 }
                 try (PreparedStatement ps = conn.prepareStatement(
@@ -59,7 +62,7 @@ public class NodeSastRuleConfigMigration implements ApplicationRunner {
                     inserted++;
                 }
             }
-            log.info("[NODE_SAST] 规则种子完成 新增={} 总量={}", inserted, NODE_RULES.size());
+            log.info("[NODE_SAST] 规则种子完成 新增={} 对齐={} 总量={}", inserted, upgraded, NODE_RULES.size());
         } catch (Exception e) {
             log.warn("NODE sast_rules 种子失败（不阻断启动）: {}", e.getMessage());
         }
@@ -77,6 +80,20 @@ public class NodeSastRuleConfigMigration implements ApplicationRunner {
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
+        }
+    }
+
+    /** 存量行的 severity/rule_type 与目录漂移时对齐（用户改过 description/pattern/enabled 的不动）。 */
+    private int alignExistingRule(Connection conn, String[] rule) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE sast_rules SET severity = ?, rule_type = ?, update_time = CURRENT_TIMESTAMP "
+                        + "WHERE rule_name = ? AND (severity <> ? OR rule_type <> ?)")) {
+            ps.setString(1, rule[1]);
+            ps.setString(2, rule[3]);
+            ps.setString(3, rule[0]);
+            ps.setString(4, rule[1]);
+            ps.setString(5, rule[3]);
+            return ps.executeUpdate();
         }
     }
 }

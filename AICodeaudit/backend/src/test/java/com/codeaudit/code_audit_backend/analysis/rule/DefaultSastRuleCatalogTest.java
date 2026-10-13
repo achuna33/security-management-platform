@@ -23,6 +23,13 @@ class DefaultSastRuleCatalogTest {
                 "java.sql.PreparedStatement.execute()Z",
                 "request.getParameter(\"id\")",
                 "statement.setString(1, input)"));
+        fixtures.put("MyBatis-Plus动态SQL注入检测", new Fixture(
+                "com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.last(Ljava/lang/String;)Lcom/baomidou/mybatisplus/core/conditions/AbstractWrapper;",
+                "request.getParameter(\"sortField\")",
+                "",
+                "com.baomidou.mybatisplus.core.conditions.query.QueryWrapper.orderByDesc(Ljava/lang/String;)Lcom/baomidou/mybatisplus/core/conditions/AbstractWrapper;",
+                "request.getParameter(\"sortField\")",
+                "checkSql(sortField)"));
         fixtures.put("XSS攻击检测", new Fixture(
                 "java.io.PrintWriter.write(Ljava/lang/String;)V",
                 "request.getParameter(\"name\")",
@@ -121,6 +128,13 @@ class DefaultSastRuleCatalogTest {
                 "javax.naming.Context.lookup(Ljava/lang/String;)Ljava/lang/Object;",
                 "request.getHeader(\"x-jndi\")",
                 "validateJndiName(input)"));
+        fixtures.put("JDBC连接注入检测", new Fixture(
+                "java.sql.DriverManager.getConnection(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/sql/Connection;",
+                "request.getParameter(\"jdbcUrl\")",
+                "",
+                "com.zaxxer.hikari.HikariConfig.setJdbcUrl(Ljava/lang/String;)V",
+                "request.getParameter(\"jdbcUrl\")",
+                "allowlistJdbcUrl(input)"));
         fixtures.put("NoSQL注入检测", new Fixture(
                 "com.mongodb.client.MongoCollection.find(Lorg/bson/conversions/Bson;)Lcom/mongodb/client/FindIterable;",
                 "request.getParameter(\"q\")",

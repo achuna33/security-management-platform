@@ -65,6 +65,17 @@ public final class DefaultSastRuleCatalog {
                     "(?:setString|setInt|setLong|setObject)",
                     "SELECT.*FROM.*WHERE.*=.*\\$"),
             new Definition(
+                    "MyBatis-Plus动态SQL注入检测",
+                    "检测 QueryWrapper/UpdateWrapper 的 last/apply/having/orderByXxx 拼接或变量直传绕过参数化的注入风险"
+                            + "（原型：JeecgBoot SysAnnouncementSendController.last 拼接）",
+                    "SQL_INJECTION",
+                    "HIGH",
+                    "\\.last\\s*\\(\\s*\"[^\"]*\"\\s*\\+",
+                    "(?:com\\.baomidou\\.mybatisplus\\.core\\.conditions\\..*\\.(?:last|apply|having|orderByAsc|orderByDesc)).*",
+                    "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody|getString|get\\()",
+                    "(?:checkSql|sqlFilter|validate\\w+|ALLOWED_\\w+)",
+                    "\\.last\\s*\\(\\s*\"[^\"]*\"\\s*\\+"),
+            new Definition(
                     "XSS攻击检测",
                     "检测不可信输入写入 HTTP/HTML 输出 API 的跨站脚本风险",
                     "XSS",
@@ -206,6 +217,27 @@ public final class DefaultSastRuleCatalog {
                     "(?:getParameter|getHeader|@RequestParam|@PathVariable|@RequestBody)",
                     "(?:allowlistJndiName|whitelistJndiName|validateJndiName|rejectRemoteJndi)",
                     "(?:InitialContext|lookup\\(|ldap://|rmi://)"),
+            new Definition(
+                    "JDBC连接注入检测",
+                    "检测不可信输入进入 DriverManager.getConnection 或数据源 setUrl/setJdbcUrl 配置 API 的"
+                            + " JDBC 连接串注入风险（连接恶意数据库服务器触发 autoDeserialize 反序列化 RCE、"
+                            + " allowLoadLocalInfile 任意文件读取、凭据中继）",
+                    "JDBC_URL_INJECTION",
+                    "CRITICAL",
+                    "DriverManager.*getConnection",
+                    "(?:java\\.sql\\.DriverManager\\.getConnection"
+                            + "|java\\.sql\\.Driver\\.connect"
+                            + "|com\\.mysql\\.cj\\.jdbc\\.(?:MysqlDataSource|MysqlConnectionPoolDataSource)\\.(?:setUrl|setURL)"
+                            + "|com\\.mysql\\.jdbc\\.(?:MysqlDataSource|MysqlConnectionPoolDataSource)\\.(?:setUrl|setURL)"
+                            + "|org\\.postgresql\\.ds\\.(?:PGSimpleDataSource|PGPoolingDataSource)\\.setURL"
+                            + "|com\\.zaxxer\\.hikari\\.HikariConfig\\.setJdbcUrl"
+                            + "|org\\.apache\\.commons\\.dbcp2\\.BasicDataSource\\.setUrl"
+                            + "|com\\.alibaba\\.druid\\.pool\\.(?:DruidAbstractDataSource|DruidDataSource)\\.setUrl"
+                            + "|org\\.springframework\\.boot\\.autoconfigure\\.jdbc\\.DataSourceProperties\\.setUrl).*",
+                    "(?:getParameter|getHeader|getCookies|getInputStream|queryParam|pathVariable"
+                            + "|@RequestParam|@PathVariable|@RequestBody|@RequestHeader|@CookieValue|@QueryParam|@FormParam)",
+                    "(?:allowlistJdbcUrl|whitelistJdbcUrl|validateJdbcUrl|isTrustedDatabaseHost|ALLOWED_JDBC_HOSTS)",
+                    "(?:DriverManager\\.getConnection|setJdbcUrl|autoDeserialize|allowLoadLocalInfile|queryInterceptors)"),
             new Definition(
                     "NoSQL注入检测",
                     "检测不可信输入进入 MongoDB 查询、聚合或原生命令 API 的 NoSQL 注入风险",

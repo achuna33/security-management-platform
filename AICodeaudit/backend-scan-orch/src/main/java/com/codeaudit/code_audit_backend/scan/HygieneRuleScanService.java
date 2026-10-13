@@ -73,6 +73,24 @@ public class HygieneRuleScanService {
     private static final Pattern DEBUG_ON_CONFIG = Pattern.compile(
             "['\"](app_)?debug['\"]\\s*=>\\s*true");
 
+    // ---- T6/配置面规则（仅 application*/bootstrap* 主配置 yml/properties）----
+    /** actuator 暴露：include 含 * 或敏感端点。 */
+    private static final Pattern ACTUATOR_INCLUDE = Pattern.compile(
+            "(?i)^\\s*include\\s*:\\s*(.+?)\\s*$");
+    private static final List<String> SENSITIVE_ACTUATOR_ENDPOINTS = Arrays.asList(
+            "env", "heapdump", "httptrace", "threaddump", "loggers", "shutdown", "gateway", "mappings");
+    /** 管理控制台弱口令：druid loginPassword 弱字典 + 空值 + xxl-job 默认 token。 */
+    private static final Pattern CONSOLE_PASSWORD_LINE = Pattern.compile(
+            "(?i)^\\s*(?:login[-]?password|password)\\s*:\\s*(.*?)\\s*$");
+    private static final List<String> WEAK_PASSWORD_DICT = Arrays.asList(
+            "123456", "admin", "admin123", "password", "druid", "888888", "666666", "12345678",
+            "root", "123123", "admin@123", "jeecg", "111111");
+    private static final Pattern XXLJOB_DEFAULT_TOKEN = Pattern.compile(
+            "(?i)^\\s*accessToken\\s*:\\s*[\"']?default_token[\"']?\\s*$");
+    /** 配置明文密钥：secret/token/accessKey/signatureSecret/privateKey/password 类键的明文值。 */
+    private static final Pattern PLAIN_SECRET_LINE = Pattern.compile(
+            "(?i)^\\s*[\\w-]*(secret|token|access_?key|secret_?key|private_?key|password)[\\w-]*\\s*:\\s*(.+?)\\s*$");
+
     @Value("${analysis.hygiene-rules-enabled:true}")
     private boolean hygieneRulesEnabled;
 
@@ -94,6 +112,15 @@ public class HygieneRuleScanService {
                 "Cookie 安全属性显式关闭（httponly/secure/samesite）。XSS 窃取会话、明文传输、跨站携带的攻击面全部打开。");
         RULE_DESCRIPTIONS.put("hygiene-debug-enabled",
                 "调试模式显式开启（APP_DEBUG=true / debug=>true）。生产环境将泄露堆栈、路径、SQL 与环境变量。");
+        RULE_DESCRIPTIONS.put("hygiene-actuator-endpoint-exposure",
+                "Spring Boot Actuator 暴露敏感端点（include 含 * 或 env/heapdump/httptrace/loggers 等）。"
+                        + "env/heapdump 可直接读取环境变量与内存中的数据库凭据、密钥；应仅暴露 health/info 并接入鉴权。");
+        RULE_DESCRIPTIONS.put("hygiene-weak-console-credential",
+                "管理控制台/调度中心使用弱口令或默认令牌（druid loginPassword 弱字典、xxl-job default_token）。"
+                        + "Druid 控制台可查看 SQL 与数据源 URI，xxl-job 默认 token 可接管任务执行，均为常见入侵入口。");
+        RULE_DESCRIPTIONS.put("hygiene-config-plain-secret",
+                "主配置文件中的 secret/token/accessKey/password 类字段为明文值（非 ${} 引用、非占位符）。"
+                        + "配置随源码仓库分发即等同公开；应改为环境变量注入或独立的密钥管理。");
     }
 
     /** 扫描结果（findings + 计数，供管线 stage 透出）。 */
@@ -180,7 +207,7 @@ public class HygieneRuleScanService {
                 || entryName.startsWith(".git/") || entryName.contains("__MACOSX");
     }
 
-    /** 目标文件：源代码与配置（.php/.js/.ts/.go 与 .env 系环境文件）。 */
+    /** 目标文件：源代码与配置（.php/.js/.ts/.go、.env 系环境文件、application 与 bootstrap 前缀主配置）。 */
     private static boolean isTargetFile(String entryName) {
         String lower = entryName.toLowerCase();
         if (lower.endsWith(".php") || lower.endsWith(".js") || lower.endsWith(".ts")
@@ -189,7 +216,23 @@ public class HygieneRuleScanService {
         }
         // .env / .env.example / .env.local 等环境文件
         String fileName = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
-        return fileName.equals(".env") || fileName.startsWith(".env.");
+        if (fileName.equals(".env") || fileName.startsWith(".env.")) {
+            return true;
+        }
+        // T6：主配置文件（application*/bootstrap* 的 yml/yaml/properties）——配置面规则的输入
+        boolean mainConfig = fileName.startsWith("application") || fileName.startsWith("bootstrap");
+        return mainConfig && (lower.endsWith(".yml") || lower.endsWith(".yaml") || lower.endsWith(".properties"));
+    }
+
+    /** 主配置文件判定（T6 配置面规则仅在这类文件执行，排除 src/test 与模板目录）。 */
+    private static boolean isMainConfigFile(String entryName) {
+        String lower = entryName.toLowerCase();
+        if (lower.contains("/src/test/") || lower.contains("code-template") || lower.contains("/test/resources/")) {
+            return false;
+        }
+        String fileName = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
+        boolean mainConfig = fileName.startsWith("application") || fileName.startsWith("bootstrap");
+        return mainConfig && (lower.endsWith(".yml") || lower.endsWith(".yaml") || lower.endsWith(".properties"));
     }
 
     /** 逐文件规则执行（行号级证据；弱随机规则带 ±3 行语境窗口）。 */
@@ -210,6 +253,7 @@ public class HygieneRuleScanService {
                 ? lowerFile.substring(lowerFile.lastIndexOf('/') + 1) : lowerFile;
         boolean envLike = fileName.equals(".env") || fileName.startsWith(".env.");
         boolean configLike = lowerFile.contains("/config/") || fileName.contains("config");
+        boolean mainConfig = isMainConfigFile(file);
 
         Map<String, Integer> hits = new LinkedHashMap<String, Integer>();
         Map<String, Integer> firstLines = new LinkedHashMap<String, Integer>();
@@ -249,6 +293,30 @@ public class HygieneRuleScanService {
                 record(hits, firstLines, "hygiene-debug-enabled", i);
             } else if (!envLike && configLike && firstMatch(DEBUG_ON_CONFIG, current) != null) {
                 record(hits, firstLines, "hygiene-debug-enabled", i);
+            }
+            // T6：配置面规则（仅主配置 yml/properties；排除注释行）
+            if (mainConfig && !current.trim().startsWith("#") && !current.trim().startsWith("//")) {
+                Matcher actuatorInclude = ACTUATOR_INCLUDE.matcher(current);
+                if (actuatorInclude.find() && previousNonCommentLineMentionsEndpoints(lines, i)) {
+                    String exposed = actuatorInclude.group(1);
+                    if (exposed.contains("*") || SENSITIVE_ACTUATOR_ENDPOINTS.stream().anyMatch(exposed::contains)) {
+                        record(hits, firstLines, "hygiene-actuator-endpoint-exposure", i);
+                    }
+                }
+                Matcher consolePwd = CONSOLE_PASSWORD_LINE.matcher(current);
+                if (consolePwd.find() && current.toLowerCase().contains("login")) {
+                    String value = stripQuotes(consolePwd.group(1));
+                    if (value.isEmpty() || WEAK_PASSWORD_DICT.contains(value.toLowerCase())) {
+                        record(hits, firstLines, "hygiene-weak-console-credential", i);
+                    }
+                }
+                if (XXLJOB_DEFAULT_TOKEN.matcher(current).matches()) {
+                    record(hits, firstLines, "hygiene-weak-console-credential", i);
+                }
+                Matcher plainSecret = PLAIN_SECRET_LINE.matcher(current);
+                if (plainSecret.find() && isPlainSecretValue(plainSecret.group(2))) {
+                    record(hits, firstLines, "hygiene-config-plain-secret", i);
+                }
             }
         }
         for (Map.Entry<String, Integer> entry : hits.entrySet()) {
@@ -295,6 +363,39 @@ public class HygieneRuleScanService {
         return matcher.find() ? matcher.group() : null;
     }
 
+    /** actuator 的 include: 值行之前（≤3 行内）应出现 endpoints/exposure 语境，避免误配普通 include 键。 */
+    private static boolean previousNonCommentLineMentionsEndpoints(List<String> lines, int index) {
+        for (int i = index; i >= Math.max(0, index - 3); i--) {
+            String l = lines.get(i).toLowerCase();
+            if (l.contains("endpoints") || l.contains("exposure") || l.contains("management")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripQuotes(String value) {
+        String v = value == null ? "" : value.trim();
+        if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\""))
+                || (v.startsWith("'") && v.endsWith("'")))) {
+            v = v.substring(1, v.length() - 1);
+        }
+        return v;
+    }
+
+    /** 明文密钥值判定：非空、非 ${} 引用、非占位符、非纯数字/布尔，长度 ≥8。 */
+    static boolean isPlainSecretValue(String rawValue) {
+        String v = stripQuotes(rawValue);
+        if (v.length() < 8) {
+            return false;
+        }
+        String lower = v.toLowerCase();
+        if (v.startsWith("${") || v.matches("[0-9]+") || "true".equals(lower) || "false".equals(lower)) {
+            return false;
+        }
+        return !isLikelyPlaceholder(v);
+    }
+
     private static VulnerabilityDTO buildFinding(String ruleCode, String file, int line,
                                                  int hits, Long projectId) {
         VulnerabilityDTO dto = new VulnerabilityDTO();
@@ -328,6 +429,12 @@ public class HygieneRuleScanService {
                 return "COOKIE_SECURITY";
             case "hygiene-debug-enabled":
                 return "INFO_EXPOSURE";
+            case "hygiene-actuator-endpoint-exposure":
+                return "INFO_EXPOSURE";
+            case "hygiene-weak-console-credential":
+                return "WEAK_CREDENTIAL";
+            case "hygiene-config-plain-secret":
+                return "HARDCODED_SECRET";
             default:
                 return "HYGIENE";
         }
@@ -338,6 +445,8 @@ public class HygieneRuleScanService {
             case "hygiene-tls-verify-disabled":
                 return "high";
             case "hygiene-weak-random-in-auth":
+                return "high";
+            case "hygiene-weak-console-credential":
                 return "high";
             case "hygiene-hardcoded-default-key":
                 return "medium";
@@ -360,6 +469,12 @@ public class HygieneRuleScanService {
                 return "Cookie 安全属性关闭";
             case "hygiene-debug-enabled":
                 return "调试模式开启";
+            case "hygiene-actuator-endpoint-exposure":
+                return "Actuator 敏感端点暴露";
+            case "hygiene-weak-console-credential":
+                return "管理控制台弱口令/默认令牌";
+            case "hygiene-config-plain-secret":
+                return "配置文件明文密钥";
             default:
                 return "卫生规则命中";
         }
