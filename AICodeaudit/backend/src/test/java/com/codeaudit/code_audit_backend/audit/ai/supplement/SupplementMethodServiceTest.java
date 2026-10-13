@@ -129,6 +129,36 @@ class SupplementMethodServiceTest {
         assertEquals(0, result.getSentThisRound());
     }
 
+    /**
+     * TODO-129：模糊去重命中后的裸名重点名——必须如实告知「已回传」，
+     * 不得落入「未在项目代码包中找到」的误导文案（AVUL-SAST-00016209 三审教训：
+     * 模型据此错误否证 SysBaseApiImpl 调查方向）。
+     */
+    @Test
+    void fuzzyDedupe_bareNameRerequest_returnsAlreadySentGuidance_notNotFound() {
+        CallChainFrame f = frame("com.example.Foo.bar()V", "com.example.Foo", "bar", "code");
+        CallChainAuditContext ctx = baseCtx(f);
+        Set<String> already = new LinkedHashSet<>();
+        already.add("fuzzy:SysBaseApiImpl");
+
+        SupplementMethodResult result = service.resolve(ctx, archiveSession,
+                SupplementMethodRequest.builder()
+                        .requestedMethods(Collections.singletonList(
+                                "org.jeecg.modules.system.service.impl.SysBaseApiImpl.sendTemplateMessage"))
+                        .alreadySupplemented(already)
+                        .build());
+
+        SupplementMethodItem item = result.getItems().get(0);
+        assertEquals(SupplementMethodStatus.ALREADY_SENT, item.getStatus());
+        assertNotNull(item.getChunk());
+        assertTrue(item.getChunk().contains("未重复回传"));
+        assertTrue(item.getChunk().contains("SysBaseApiImpl"));
+        assertFalse(item.getChunk().contains("未在项目代码包中找到"));
+        // chunk 送达模型（supplementText 非空），不静默
+        assertTrue(result.getSupplementText().contains("未重复回传"));
+        assertEquals(0, result.getSentThisRound());
+    }
+
     @Test
     void quota_capsAtEight() {
         List<CallChainFrame> frames = new ArrayList<>();

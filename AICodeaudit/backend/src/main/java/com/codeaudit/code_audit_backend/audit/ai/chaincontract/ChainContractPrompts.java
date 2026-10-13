@@ -91,7 +91,13 @@ public final class ChainContractPrompts {
         sb.append("1. `expand_frontier`（工具）：查询断点节点的直接调用者，基于图事实判断；\n");
         sb.append("2. `proposed_edges`（输出字段）：给出你依据代码证据提议的新边，每条必须携带")
                 .append("`from`/`to`/`kind`/`file`/`lineStart`/`snippet`——证据将机械复验，")
-                .append("通过才入图；\n");
+                .append("通过才入图。证据口径（**够用即提，不要因「图上无边」而放弃——图上没有正需要你补**）：\n");
+        sb.append("   - `from`/`to`：用你在 expand_frontier / 查调用者 结果或已读代码中看到的完整方法签名；\n");
+        sb.append("   - `file`/`lineStart`/`snippet`：从你已读过的补码方法体**原样引用**——调用所在的")
+                .append("文件路径（补码块头标注的路径）、该调用行号、那一行代码即 snippet；机械复验是")
+                .append("「文件存在 + 片段落在该行附近」的包含匹配，从代码里原样抄一行即可通过；\n");
+        sb.append("   - 只提交你在前文代码/工具输出中**亲眼看到**的调用关系，不得凭记忆或推测编造；")
+                .append("已核实的调用即使图上无边也应提交（由复验裁决）。\n");
         sb.append("3. 判定 `INCONCLUSIVE` 并说明缺少什么信息。\n");
         sb.append("<broken_frontiers count=\"").append(Math.min(frontiers.size(), limit)).append("\"");
         if (frontiers.size() > limit) {

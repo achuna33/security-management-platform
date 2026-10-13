@@ -1767,7 +1767,7 @@ public class HitDefectAuditOrchestrator {
         return resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, null);
     }
 
-    /** TODO-121 S5a：补码命中分类统计（requested/methodHit/classHit/fuzzyHit/candidates/miss）随轮累积。 */
+    /** TODO-121 S5a：补码命中分类统计（requested/methodHit/classHit/fuzzyHit/candidates/alreadySent/miss）随轮累积。 */
     private String resolveSupplementChunks(Long projectId,
                                            CallChainAuditContext ctx,
                                            ProjectArchiveSession archiveSession,
@@ -1854,7 +1854,9 @@ public class HitDefectAuditOrchestrator {
                 }
                 if (resourceChunk != null && !resourceChunk.isEmpty()) {
                     appendSupplementLine(chunks, resourceChunk);
-                    bumpStat(supplementStats, "classHit", 1);
+                    // TODO-129：类 FQN 去重告知（【请求 …未重复回传】）单列 alreadySent
+                    bumpStat(supplementStats,
+                            resourceChunk.startsWith("【请求 ") ? "alreadySent" : "classHit", 1);
                     continue;
                 }
                 // The requested method is not in the call graph (e.g. an inner-class helper like
@@ -1872,8 +1874,10 @@ public class HitDefectAuditOrchestrator {
                 String fuzzyChunk = loadClassBasenameSupplement(archiveSession, methodHint, supplementedSignatures);
                 if (fuzzyChunk != null && !fuzzyChunk.isEmpty()) {
                     appendSupplementLine(chunks, fuzzyChunk);
+                    // TODO-129：去重告知（【请求 …未重复回传】）单列 alreadySent，不混入 fuzzyHit/miss
                     bumpStat(supplementStats,
-                            fuzzyChunk.startsWith("【候选类】") ? "candidates" : "fuzzyHit", 1);
+                            fuzzyChunk.startsWith("【候选类】") ? "candidates"
+                                    : fuzzyChunk.startsWith("【请求 ") ? "alreadySent" : "fuzzyHit", 1);
                 } else {
                     String near = SupplementMethodService.nearClassCandidatesGuidance(archiveSession, methodHint);
                     appendSupplementLine(chunks, "【无法提供请求方法: " + methodHint
@@ -1995,7 +1999,8 @@ public class HitDefectAuditOrchestrator {
         }
         String dedupeKey = "fuzzy:" + simpleName;
         if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
-            return null;
+            // TODO-129（双链路纪律）：去重命中 ≠ 不存在——如实告知，防模型误读为「代码包中不存在」
+            return SupplementMethodService.alreadySentByClassBasenameGuidance(methodHint, simpleName);
         }
         List<String> entries = archiveSession.fuzzyFindClassSourceEntries(
                 simpleName, SupplementMethodService.FUZZY_MAX_CANDIDATES);
@@ -2039,7 +2044,8 @@ public class HitDefectAuditOrchestrator {
         String classFqn = ProjectArchiveSession.normalizeClassFqnHint(classHint);
         String dedupeKey = "class:" + classFqn;
         if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
-            return null;
+            // TODO-129（双链路纪律）：去重命中如实告知
+            return SupplementMethodService.alreadySentClassFqnGuidance(classHint);
         }
         ProjectArchiveSession.TextResourceResult resource = archiveSession.loadClassSource(classHint);
         if (resource == null || resource.getContent() == null || resource.getContent().trim().isEmpty()) {

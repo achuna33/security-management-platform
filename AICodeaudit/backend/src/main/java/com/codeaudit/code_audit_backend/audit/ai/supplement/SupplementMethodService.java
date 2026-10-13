@@ -101,10 +101,15 @@ public class SupplementMethodService {
                 SupplementMethodItem fallback = resolveViaArchiveFallback(
                         request.getProjectId(), archiveSession, hint, ctx, supplemented);
                 items.add(fallback);
-                if (fallback.getStatus() == SupplementMethodStatus.FOUND
-                        && StringUtils.hasText(fallback.getChunk())) {
+                // TODO-129：ALREADY_SENT（去重）也携带 chunk（如实告知已回传）——必须送达模型，
+                // 否则轮次沉默会被误读为「代码包中不存在」
+                if (StringUtils.hasText(fallback.getChunk())
+                        && (fallback.getStatus() == SupplementMethodStatus.FOUND
+                            || fallback.getStatus() == SupplementMethodStatus.ALREADY_SENT)) {
                     appendSupplementLine(chunks, fallback.getChunk());
-                    sentThisRound++;
+                    if (fallback.getStatus() == SupplementMethodStatus.FOUND) {
+                        sentThisRound++;
+                    }
                 }
                 continue;
             }
@@ -293,6 +298,25 @@ public class SupplementMethodService {
     public static final int FUZZY_MAX_CANDIDATES = 5;
 
     /**
+     * TODO-129：去重命中 ≠ 不存在——如实告知已回传（双链路共用文案）。
+     * 防止模型把「已补过」误读为「项目代码包中不存在」而否证正确调查方向
+     * （AVUL-SAST-00016209 三审实测：SysBaseApiImpl 假设被错误否证）。
+     */
+    public static String alreadySentByClassBasenameGuidance(String methodHint, String simpleName) {
+        return "【请求 " + methodHint + " 未重复回传：类 " + simpleName
+                + " 的完整源码本会话此前已按类名模糊命中回传（见前文「补充类源码」块），"
+                + "其中已包含其方法实现，请直接引用前文内容分析；"
+                + "如需其他类或特定重载，请以完整签名（从调用栈「签名:」行原样复制）重新点名】";
+    }
+
+    /** TODO-129：类 FQN 精确命中的去重告知（双链路共用文案，语义同上）。 */
+    public static String alreadySentClassFqnGuidance(String classHint) {
+        return "【请求 " + classHint + " 未重复回传：该类完整源码本会话此前已补发"
+                + "（见前文「补充类源码」块），请直接引用前文内容分析；"
+                + "如需其他类或特定方法，请以完整签名重新点名】";
+    }
+
+    /**
      * TODO-121 S1/S2：按类名 basename 模糊回退。唯一命中 → 整类回传并标注位置修正
      * （告知正确 entryPath/FQN，模型后续按此引用）；多命中 → 回候选清单让模型定向再选；
      * 零命中/不可用 → 返回 null 走 OUT_OF_CLOSURE。
@@ -306,7 +330,15 @@ public class SupplementMethodService {
         }
         String dedupeKey = "fuzzy:" + simpleName;
         if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
-            return null;
+            // TODO-129：去重命中 ≠ 不存在——如实告知已回传（见 alreadySentByClassBasenameGuidance）
+            String msg = alreadySentByClassBasenameGuidance(methodHint, simpleName);
+            return SupplementMethodItem.builder()
+                    .requested(methodHint)
+                    .resolvedSignature(dedupeKey)
+                    .status(SupplementMethodStatus.ALREADY_SENT)
+                    .message("该类已按模糊命中整类回传过（去重）")
+                    .chunk(msg)
+                    .build();
         }
         List<String> entries = archiveSession.fuzzyFindClassSourceEntries(simpleName, FUZZY_MAX_CANDIDATES);
         if (entries.isEmpty()) {
@@ -496,11 +528,13 @@ public class SupplementMethodService {
         String classFqn = ProjectArchiveSession.normalizeClassFqnHint(classHint);
         String dedupeKey = "class:" + classFqn;
         if (supplementedSignatures != null && supplementedSignatures.contains(dedupeKey)) {
+            // TODO-129：去重命中带如实 chunk，防「已补过」被误读为「不存在」
             return SupplementMethodItem.builder()
                     .requested(classHint)
                     .resolvedSignature(dedupeKey)
                     .status(SupplementMethodStatus.ALREADY_SENT)
                     .message("本会话已补发过该类源码")
+                    .chunk(alreadySentClassFqnGuidance(classHint))
                     .build();
         }
         ProjectArchiveSession.TextResourceResult resource = archiveSession.loadClassSource(classHint);

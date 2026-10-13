@@ -1011,6 +1011,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证口径：随 TODO-127 会话回归 audit.ai+supplement 全包 256 例全绿（含本批全部在途改动）；子项各有单测。端到端验收与逐项台账细化待后续会话补齐。
 - 下一步：按子项拆分细化验收并回写。
 
+### TODO-129 [x] 边提案激活与去重文案如实化——链契约证据口径 + OUT_OF_CLOSURE 去重分支（2026-10-13）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：AVUL-SAST-00016209 四轮审计 0 边提案（「模型发现→机械复验→准入图」卡在第一步）；三审暴露裸名点名被 fuzzy 去重时返回「未在项目代码包中找到」误导文案，模型据此错误否证 SysBaseApiImpl 调查方向。
+- 改动①（ChainContractPrompts.buildFrontierSection）：proposed_edges 证据口径明示——图查询边 + 补码方法体原样引用（文件/行号/一行代码即 snippet）即充分，机械复验为包含匹配；「够用即提，不要因图上无边而放弃」；保留不得编造纪律。
+- 改动②（SupplementMethodService + HitDefectAuditOrchestrator 双链路）：fuzzy:/class: 去重命中返回如实「未重复回传（已见前文补充类源码块）」chunk（ALREADY_SENT），不再落入「未在项目代码包中找到」；编排器统计新增 alreadySent 分类（不混入 miss/fuzzyHit）。
+- 验证：新增 ChainContractFrontierEvidenceGuidanceTest 2 例 + SupplementMethodServiceTest 去重文案 1 例，定向回归 52 例全绿（JDK8）。
+- E2E（四审 96235，新镜像）：模型仍 0 提案——但归因不同：本轮断链方向（parseTemplateContent 入口之上）模型经图工具+补码核查后确实未发现「代码里有、图上没有」的新边（expand_frontier 返回的边提了也是 CORROBORATED，无意义），0 提案为诚实行为。提案通道与文件复验腿（内容库 11,019 文件）已就绪，VERIFIED_INJECTED 首现待「代码可见、图断链」型漏洞的真实流量；去重文案修复待裸名重复点名场景自然命中。
+- 附带观察：模型在长上下文中遗忘已补码内容（四审 note 称 FreemarkerParseFactory 类源码缺失，实际 8768 已回传 47KB）——补码块位置标注/会话摘要为后续改进方向，未立项。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
