@@ -1017,7 +1017,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 改动①（ChainContractPrompts.buildFrontierSection）：proposed_edges 证据口径明示——图查询边 + 补码方法体原样引用（文件/行号/一行代码即 snippet）即充分，机械复验为包含匹配；「够用即提，不要因图上无边而放弃」；保留不得编造纪律。
 - 改动②（SupplementMethodService + HitDefectAuditOrchestrator 双链路）：fuzzy:/class: 去重命中返回如实「未重复回传（已见前文补充类源码块）」chunk（ALREADY_SENT），不再落入「未在项目代码包中找到」；编排器统计新增 alreadySent 分类（不混入 miss/fuzzyHit）。
 - 验证：新增 ChainContractFrontierEvidenceGuidanceTest 2 例 + SupplementMethodServiceTest 去重文案 1 例，定向回归 52 例全绿（JDK8）。
-- E2E（四审 96235，新镜像）：模型仍 0 提案——但归因不同：本轮断链方向（parseTemplateContent 入口之上）模型经图工具+补码核查后确实未发现「代码里有、图上没有」的新边（expand_frontier 返回的边提了也是 CORROBORATED，无意义），0 提案为诚实行为。提案通道与文件复验腿（内容库 11,019 文件）已就绪，VERIFIED_INJECTED 首现待「代码可见、图断链」型漏洞的真实流量；去重文案修复待裸名重复点名场景自然命中。
+- E2E 补记（五审 96235，2026-10-13 17:05）：**终局「不是漏洞！」（ALL_PATHS_NOT_VULNERABLE）**——模型显式输出 proposed_edges:null（考虑过、无图上缺失的新边可提），链 verdict REFUTED 带完整证据链（static 块 TemplateClassResolver.SAFER_RESOLVER 条件C防护成立 + 4 调用点实测：updateByHash 零调用者/findListByHash 仅内部/sendTemplateMessage 模板来自DB管理员维护），链契约一轮通过；悬置五轮的复核案收官，review_reason 空（终局落库）。四审仍 0 提案——但归因不同：本轮断链方向（parseTemplateContent 入口之上）模型经图工具+补码核查后确实未发现「代码里有、图上没有」的新边（expand_frontier 返回的边提了也是 CORROBORATED，无意义），0 提案为诚实行为。提案通道与文件复验腿（内容库 11,019 文件）已就绪，VERIFIED_INJECTED 首现待「代码可见、图断链」型漏洞的真实流量；去重文案修复待裸名重复点名场景自然命中。
 - 附带观察：模型在长上下文中遗忘已补码内容（四审 note 称 FreemarkerParseFactory 类源码缺失，实际 8768 已回传 47KB）——补码块位置标注/会话摘要为后续改进方向，未立项。
 
 ## 提交记录
