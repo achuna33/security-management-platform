@@ -8,7 +8,7 @@
 import React from 'react';
 import { Tag } from 'antd';
 import type { TaintChainModel, TaintNode } from '../utils/taintChain';
-import { TAINT_ROLE_META } from '../utils/taintChain';
+import { TAINT_ROLE_META, nodeLabelOf } from '../utils/taintChain';
 
 const NODE_W = 168;
 const NODE_H = 62;
@@ -77,7 +77,7 @@ function shortKey(key: string): string {
 }
 
 const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverlay }> = ({ chain, overlay }) => {
-  const { nodes, fate, cutIndex } = chain;
+  const { nodes, fate, cutIndex, verdict } = chain;
   const outerRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
 
@@ -276,7 +276,7 @@ const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverla
                       />
                     </svg>
                     <div
-                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? '（审计中查询过）' : ''}`}
+                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? `（审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮）` : ''}`}
                       style={{
                         position: 'absolute',
                         left: p.x + 4,
@@ -296,13 +296,13 @@ const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverla
                     >
                       <span style={{ fontSize: 9, color: '#5b6472', fontFamily: 'monospace',
                         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
-                        {shortKey(nb.fromKey)}
+                        {nodeLabelOf(nb.fromKey)}
                       </span>
                       {llm && <span style={{ fontSize: 8, color: '#d46b08', fontWeight: 700, flexShrink: 0 }}>LLM</span>}
                       {traced && (
-                        <span style={{ fontSize: 8, color: '#1677ff', flexShrink: 0 }}>
-                          查{traceByFrom.get(nb.fromKey)?.turn != null ? `·T${traceByFrom.get(nb.fromKey)!.turn}` : ''}
-                        </span>
+                        <span title={`审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮`}
+                          style={{ width: 7, height: 7, borderRadius: 999, background: '#1677ff',
+                            border: '1.5px solid #91caff', flexShrink: 0 }} />
                       )}
                     </div>
                   </React.Fragment>
@@ -331,7 +331,7 @@ const TaintChainCanvas: React.FC<{ chain: TaintChainModel; overlay?: ChainOverla
           fontSize: 9.5, color: '#8a93a3', zIndex: 3,
           background: 'rgba(255,255,255,.82)', padding: '2px 8px', borderRadius: 999, border: '1px solid #eef1f5',
         }}>
-          <span>{FATE_TEXT[fate]}</span>
+          <span>{verdict === 'REFUTED' ? '已否决（判定依据见下方卡片，非净化截断）' : FATE_TEXT[fate]}</span>
         </div>
 
         <style>{`@keyframes tc-dash { to { stroke-dashoffset: -10; } }`}</style>

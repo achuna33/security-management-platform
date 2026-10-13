@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Button, Card, Checkbox, Col, Empty, Row, Spin, Tag, Typography } from 'antd';
+import { Breadcrumb, Button, Card, Checkbox, Col, Empty, Radio, Row, Spin, Tag, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -46,8 +46,15 @@ interface ChainContextTraceEntry {
 }
 interface ChainContextView {
   nodeKeys?: string[];
-  neighborhood?: { nodeKey: string; callers?: ChainContextNeighbor[] }[];
+  neighborhood?: { nodeKey: string; callers?: ChainContextNeighbor[]; externalCount?: number }[];
   trace?: ChainContextTraceEntry[];
+}
+
+/** TODO-131：长链发现（入口 → … → Sink，BFS 实时图）。 */
+interface DiscoveredChainView {
+  nodeKeys?: string[];
+  hops?: number;
+  entryKey?: string;
 }
 
 const { Text, Title } = Typography;
@@ -76,6 +83,25 @@ const BlackboardChainPage: React.FC = () => {
   const [chains, setChains] = React.useState<ChainDispositionView[] | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [activeChainId, setActiveChainId] = React.useState<string | null>(null);
+  /** TODO-131：长链发现（入口→Sink 完整路径）。 */
+  const [discovered, setDiscovered] = React.useState<DiscoveredChainView[] | null>(null);
+  const [activeView, setActiveView] = React.useState<string>('reported');
+
+  React.useEffect(() => {
+    if (!defectId || !projectId) return;
+    let cancelled = false;
+    get<{ chains?: DiscoveredChainView[] | null }>(`/api/ai-audit/defects/${defectId}/discovered-chains?projectId=${projectId}`)
+      .then((data) => {
+        if (!cancelled) setDiscovered((data?.chains ?? []).filter((c) => (c.nodeKeys?.length ?? 0) > 1));
+      })
+      .catch(() => {
+        if (!cancelled) setDiscovered([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [defectId, projectId]);
+
   /** TODO-130：链图统一——实时邻域与审计轨迹叠加层。 */
   const [showNeighbors, setShowNeighbors] = React.useState(true);
   const [showTrace, setShowTrace] = React.useState(true);
@@ -84,7 +110,7 @@ const BlackboardChainPage: React.FC = () => {
   React.useEffect(() => {
     if (!defectId) return;
     let cancelled = false;
-    get<ChainContextView>(`/api/ai-audit/defects/${defectId}/chain-context`)
+    get<ChainContextView>(`/api/ai-audit/defects/${defectId}/chain-context${projectId ? `?projectId=${projectId}` : ''}`)
       .then((data) => {
         if (!cancelled) setContext(data ?? null);
       })
@@ -290,13 +316,48 @@ const BlackboardChainPage: React.FC = () => {
                   }
                   styles={{ body: { padding: 12 } }}
                 >
-                  <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />
-                  {(overlay?.neighbors?.length ?? 0) > 0 && (
-                    <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
-                      灰=实时图一跳调用者；<span style={{ color: '#d46b08' }}>橙虚线=LLM 提案边（机械复验后入图）</span>；
-                      <span style={{ color: '#1677ff' }}>蓝框=审计中查询过的调用者</span>；主链为检测时快照（证据层）。
-                    </Text>
+                  {(discovered ?? []).length > 0 && (
+                    <div style={{ marginBottom: 8 }}>
+                      <Radio.Group size="small" value={activeView} onChange={(e) => setActiveView(e.target.value)}>
+                        <Radio.Button value="reported">上报链</Radio.Button>
+                        {(discovered ?? []).slice(0, 3).map((c, i) => (
+                          <Radio.Button key={i} value={`dc-${i}`}>长链{i + 1} · {(c.hops ?? 0)}跳</Radio.Button>
+                        ))}
+                      </Radio.Group>
+                    </div>
                   )}
+                  {activeView === 'reported' ? (
+                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />
+                  ) : (() => {
+                    const idx = Number(activeView.slice(3));
+                    const dc = (discovered ?? [])[idx];
+                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />;
+                    return (
+                      <>
+                        <TaintChainCanvas chain={toTaintChainModel({
+                          nodeKeys: dc.nodeKeys,
+                          verdict: null,
+                          refuteReason: null,
+                          evidenceRefs: null,
+                          entryType: 'HTTP_ROUTE',
+                        })} />
+                        <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
+                          长链由实时图 BFS 发现（项目内类、HTTP Controller 终止）；污点语义以上报链判定为准
+                          {dc.entryKey ? `；入口 ${dc.entryKey}` : ''}。
+                        </Text>
+                      </>
+                    );
+                  })()}
+                  {(overlay?.neighbors?.length ?? 0) > 0 && (() => {
+                    const extTotal = (context?.neighborhood ?? []).reduce((m, nb) => m + (nb.externalCount ?? 0), 0);
+                    return (
+                      <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
+                        灰=实时图一跳调用者；<span style={{ color: '#d46b08' }}>橙虚线=LLM 提案边（机械复验后入图）</span>；
+                        <span style={{ color: '#1677ff' }}>蓝点=审计中查询过的调用者（悬停见轮次）</span>；主链为检测时快照（证据层）
+                        {extTotal > 0 ? `；另 ${extTotal} 个依赖库内调用者已折叠（与本项目入口无关）` : ''}。
+                      </Text>
+                    );
+                  })()}
                 </Card>
                 {(active.refuteReason || (active.evidenceRefs?.length ?? 0) > 0 || active.note) && (
                   <Card size="small" title={<span style={{ fontSize: 13 }}>判定依据</span>} style={{ marginTop: 12 }} styles={{ body: { padding: '8px 16px' } }}>

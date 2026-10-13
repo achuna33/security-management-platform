@@ -58,6 +58,40 @@ public class Neo4jAdjacencyProvider implements CallGraphAdjacency {
 
     private final Neo4jService neo4jService;
 
+    /** TODO-131：批量上游邻域（长链发现逐层 BFS 用）——一次查询替代逐 key 往返。
+     * 前缀展开口径与 {@link #callersOf} 的重载回退一致：同一方法在图中可能存在
+     * 「调用点参数化形态」影子节点（声明 (Map) vs 调用处 (MessageDTO)），精确 IN 匹配
+     * 会漏边，须按「类.方法(」前缀聚合。 */
+    private static final String CALLERS_BATCH_CYPHER =
+            "MATCH (from:Method)-[r:CALLS]->(to:Method) "
+                    + "WHERE (to.key IN $keys OR to.logicalId IN $keys OR to.id IN $keys) "
+                    + "OR any(p IN $prefixes WHERE to.key STARTS WITH p OR to.logicalId STARTS WITH p) "
+                    + "RETURN coalesce(from.key, from.logicalId, from.id) AS fromKey, "
+                    + "coalesce(to.key, to.logicalId, to.id) AS toKey, "
+                    + "r.kind AS kind, r.origin AS origin, r.heuristic AS heuristic";
+
+    /** 批量查上游边：keys 为节点键集合，前缀由「类.方法(」派生（重载/影子节点聚合）。 */
+    public List<Map<String, Object>> callersOfBatch(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty() || neo4jService == null) {
+            return Collections.emptyList();
+        }
+        Map<String, Object> params = new HashMap<String, Object>();
+        params.put("keys", new java.util.ArrayList<String>(keys));
+        java.util.List<String> prefixes = new java.util.ArrayList<String>();
+        for (String key : keys) {
+            int paren = key.indexOf('(');
+            if (paren > 0) {
+                String prefix = key.substring(0, paren + 1);
+                if (!prefixes.contains(prefix)) {
+                    prefixes.add(prefix);
+                }
+            }
+        }
+        params.put("prefixes", prefixes);
+        List<Map<String, Object>> rows = neo4jService.executeQuery(CALLERS_BATCH_CYPHER, params);
+        return rows == null ? Collections.<Map<String, Object>>emptyList() : rows;
+    }
+
     @Override
     public List<CallerEdge> callersOf(String nodeKey) {
         if (!StringUtils.hasText(nodeKey) || neo4jService == null) {

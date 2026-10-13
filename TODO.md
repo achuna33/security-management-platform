@@ -1029,6 +1029,16 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：chaincontract 定向 19 例全绿 + tsc 零错（AuditChainContractConformanceTest 2 例为台账登记的存量黄金 fixture 失败，与本次无关）；**E2E（96235 黑板链图页）**：邻域 3 节点全查到（5+1+8 调用者）、轨迹 27 条解析成功、页面渲染「查·T1」蓝框与「+N 个调用者」折叠、REFUTED 判定依据带证据行号，截图留档。
 - 遗留：①LLM_PROPOSED 橙虚线样式已就绪但等待首条 VERIFIED_INJECTED 流量；②快照小图（DefectAuditContent）保持不动——若后续要小图也实时化，复用 chain-context 即可。
 
+### TODO-131 [x] 黑板链图可分辨性四修——JVM 标签根因修复 + 依赖库降噪 + REFUTED 图例语义 + 长链发现视图（2026-10-14）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户反馈链图「内容不太好分辨」。诊断四问题：①nodeLabelOf 只认 file#method 形态，JVM 签名按 '/' 取末段把主链标签截成"Map;)"（TODO-095 存量 bug）；②Template.process 的 8 个 GeoServer 依赖库邻居是噪音（信噪比 1:5）；③「查·T1」文本冗余、重载 chip 无区分；④REFUTED 被映射成「净化点阻断」语义误导。另按用户要求补齐「入口长链」视图（此前长链只存在于人工分析）。
+- 改动（前端）：nodeLabelOf JVM 签名形态（类短名.方法名(参数数)，jvmParamCountOf 解析描述符）；chip 参数数角标 + 轨迹蓝点化（悬停见轮次）；FATE 图例按 verdict 区分（REFUTED→「已否决·依据见判定依据卡片，非净化截断」）。
+- 改动（后端）：chain-context 依赖库分区折叠（内容库路径索引判定项目内/依赖库，externalCount）；新端点 discovered-chains（BFS 实时图：项目内类·Controller 终止·前缀展开聚合影子节点·有界 5 层/24 叉/200 节点）；Neo4jAdjacencyProvider.callersOfBatch 批量前缀口径（修 callersOf 精确命中即跳过前缀回退导致影子边漏查的同族问题）。
+- 改动（页面）：视图切换（上报链/长链N·跳数，Radio）+ 依赖库折叠计数说明 + 长链 BFS 语义注记（污点语义以上报链判定为准）。
+- 过程修复：BFS 路径重构方向 bug（下行反查被误包在 callersOfNode.get(cur) 非空判断内，controller 叶子恒 null 短路——定向诊断定位）；debug 诊断代码已清理。
+- 验证：tsc 零错 + 编译部署 healthy；E2E（96235）：主链标签「FreemarkerParseFactory.parseTemplateContent(2参)」全显、邻域仅项目内（5 依赖库折叠）、重载参数角标可辨（findListByHash(4参)/(3参)）、长链切换渲染「SysCommentController.addText(1参)→saveOne→sendTemplateMessage→parseTemplateContent(2参)」4 节点 + HTTP_ROUTE 标注，截图留档；discovered-chains 实测返回 3 条（与人工分析完全一致）。
+- 遗留：①存量测试 ComponentIgnoreMatcherTest 编译失败（非本次改动，package 需 -Dmaven.test.skip=true 绕过，待单独排查）；②callersOf 单键版「精确命中即跳过前缀回退」的漏边问题影响 chain-context 邻域完整性（sendTemplateMessage 边曾漏），可在后续统一改走批量口径。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

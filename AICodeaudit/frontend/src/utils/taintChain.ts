@@ -27,10 +27,51 @@ export interface TaintChainModel {
   cutIndex: number | null;
 }
 
-/** file#method 键 → 短类名.方法名；无 # 时按路径段取末段。 */
+/** JVM 逻辑签名（类.方法(描述符)）→ 参数个数；非 JVM 描述符形态返回 null。 */
+export function jvmParamCountOf(key: string): number | null {
+  const raw = (key || '').trim();
+  const l = raw.indexOf('(');
+  const r = raw.lastIndexOf(')');
+  if (l < 0 || r <= l) return null;
+  const desc = raw.slice(l + 1, r);
+  if (!desc) return 0;
+  let count = 0;
+  let i = 0;
+  while (i < desc.length) {
+    const c = desc[i];
+    if (c === 'L') {
+      const semi = desc.indexOf(';', i);
+      if (semi < 0) return null;
+      i = semi + 1;
+      count++;
+    } else if ('ZBCDFIJS'.includes(c)) {
+      i++;
+      count++;
+    } else if (c === '[') {
+      i++;
+    } else {
+      return null;
+    }
+  }
+  return count;
+}
+
+/** file#method / JVM 签名 / 路径 → 可读标签：类短名.方法名(参数数)。 */
 export function nodeLabelOf(key: string): string {
   const raw = (key || '').trim();
   if (!raw) return '(空)';
+  // TODO-131：JVM 逻辑签名形态（a.b.C.m(Lx/y;I)）优先——原先按 '/' 取末段会把
+  // 标签截成参数描述符尾巴（"Map;)"），主链节点完全不可辨
+  const paren = raw.indexOf('(');
+  if (paren > 0) {
+    const params = jvmParamCountOf(raw);
+    if (params != null) {
+      const parts = raw.slice(0, paren).split('.');
+      if (parts.length >= 2) {
+        return `${parts[parts.length - 2]}.${parts[parts.length - 1]}(${params}参)`;
+      }
+    }
+  }
   const hash = raw.indexOf('#');
   let file = hash >= 0 ? raw.slice(0, hash) : raw;
   const method = hash >= 0 ? raw.slice(hash + 1) : null;

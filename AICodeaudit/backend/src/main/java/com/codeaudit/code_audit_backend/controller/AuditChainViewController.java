@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
@@ -44,6 +45,74 @@ public class AuditChainViewController {
     /** TODO-130：审计轨迹数据源（agent_conversation_log；可选装配，缺席时轨迹为空）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentConversationLogService conversationLogService;
+    /** TODO-131：内容库源文件仓库（邻域项目/依赖库分区与长链发现的项目内过滤；可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.repository.CodeStoreSourceFileRepository codeStoreSourceFileRepository;
+
+    // ---- TODO-131：键 → 类 FQN / 项目成员 / Controller 判定（邻域分区与长链发现共用） ----
+
+    /** JVM 逻辑签名（a.b.C.m(...)）→ 类全名；非该形态返回 null。 */
+    static String classFqnOfKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        int paren = key.indexOf('(');
+        String head = paren > 0 ? key.substring(0, paren) : key;
+        int dot = head.lastIndexOf('.');
+        return dot > 0 ? head.substring(0, dot) : null;
+    }
+
+    /** 类全名 → 源码路径后缀（a.b.C → a/b/C.java），与内容库 path 末段匹配。 */
+    private static String sourceSuffixOf(String classFqn) {
+        return classFqn.replace('.', '/') + ".java";
+    }
+
+    private static boolean isControllerClass(String classFqn) {
+        if (classFqn == null) {
+            return false;
+        }
+        int dot = classFqn.lastIndexOf('.');
+        String simple = dot >= 0 ? classFqn.substring(dot + 1) : classFqn;
+        return simple.contains("Controller");
+    }
+
+    /** 项目源文件路径索引（endsWith 匹配用：取 path 中首个源码根后的部分直接比对后缀集合）。 */
+    private java.util.Set<String> loadProjectSourceSuffixes(Long projectId) {
+        java.util.Set<String> suffixes = new java.util.HashSet<String>();
+        if (codeStoreSourceFileRepository == null || projectId == null) {
+            return suffixes;
+        }
+        try {
+            for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
+                    : codeStoreSourceFileRepository.findByProjectId(projectId)) {
+                String p = f.getPath();
+                if (p != null && p.endsWith(".java")) {
+                    suffixes.add(p);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("内容库源文件索引加载失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        return suffixes;
+    }
+
+    private static boolean pathEndsWith(String path, java.util.Set<String> paths) {
+        // 精确集合命中之外的兜底：遍历 endsWith（11k 量级一次性开销可接受）
+        if (paths.contains(path)) {
+            return true;
+        }
+        for (String p : paths) {
+            if (p.endsWith(path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isProjectKey(String key, java.util.Set<String> sourcePaths) {
+        String fqn = classFqnOfKey(key);
+        return fqn != null && pathEndsWith(sourceSuffixOf(fqn), sourcePaths);
+    }
 
     @GetMapping("/defects/{defectId}/chains")
     public ResponseEntity<Map<String, Object>> defectChains(@PathVariable("defectId") Long defectId) {
@@ -95,7 +164,8 @@ public class AuditChainViewController {
      * 的 nodeKey/direction/total/返回边），供轨迹叠加层。两项失败均降级为空（不阻塞链图渲染）。
      */
     @GetMapping("/defects/{defectId}/chain-context")
-    public ResponseEntity<Map<String, Object>> defectChainContext(@PathVariable("defectId") Long defectId) {
+    public ResponseEntity<Map<String, Object>> defectChainContext(@PathVariable("defectId") Long defectId,
+            @RequestParam(value = "projectId", required = false) Long projectId) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         List<Map<String, Object>> neighborhood = new ArrayList<Map<String, Object>>();
         List<Map<String, Object>> trace = new ArrayList<Map<String, Object>>();
@@ -119,6 +189,9 @@ public class AuditChainViewController {
         } catch (Exception e) {
             log.warn("链节点收集失败 defectId={}: {}", defectId, e.getMessage());
         }
+        // TODO-131：项目/依赖库分区索引（projectId 缺席时不分区，全部按项目内展示）
+        java.util.Set<String> sourcePaths = projectId != null ? loadProjectSourceSuffixes(projectId)
+                : new java.util.HashSet<String>();
         if (adjacencyProvider != null) {
             for (String nodeKey : nodeKeys) {
                 try {
@@ -129,12 +202,18 @@ public class AuditChainViewController {
                     }
                     List<Map<String, Object>> edges = new ArrayList<Map<String, Object>>();
                     java.util.Set<String> seen = new java.util.LinkedHashSet<String>();
+                    int externalCount = 0;
                     for (com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency.CallerEdge ce : callers) {
                         if (ce.getFromKey() == null || !seen.add(ce.getFromKey() + "|" + ce.getKind())) {
                             continue;
                         }
+                        // TODO-131：依赖库调用者折叠（共享 sink 的三方类是噪音，只计数）
+                        if (projectId != null && !isProjectKey(ce.getFromKey(), sourcePaths)) {
+                            externalCount++;
+                            continue;
+                        }
                         if (edges.size() >= 10) {
-                            break;
+                            continue;
                         }
                         Map<String, Object> ev = new LinkedHashMap<String, Object>();
                         ev.put("fromKey", ce.getFromKey());
@@ -143,10 +222,13 @@ public class AuditChainViewController {
                         ev.put("heuristic", ce.isHeuristic());
                         edges.add(ev);
                     }
-                    if (!edges.isEmpty()) {
+                    if (!edges.isEmpty() || externalCount > 0) {
                         Map<String, Object> nb = new LinkedHashMap<String, Object>();
                         nb.put("nodeKey", nodeKey);
                         nb.put("callers", edges);
+                        if (externalCount > 0) {
+                            nb.put("externalCount", externalCount);
+                        }
                         neighborhood.add(nb);
                     }
                 } catch (Exception e) {
@@ -211,6 +293,169 @@ public class AuditChainViewController {
         body.put("trace", trace);
         body.put("success", Boolean.TRUE);
         return ResponseEntity.ok(body);
+    }
+
+    /**
+     * TODO-131：长链发现——从该缺陷的链节点向上做有界 BFS（项目内类、Controller 终止），
+     * 返回「HTTP 入口 → … → Sink」的完整长链（按跳数取前 5），供黑板链页切换展示。
+     * 与上报链快照互补：上报链是断链视角（假定 Source 直入），本端点给出真实入口纵深。
+     */
+    @GetMapping("/defects/{defectId}/discovered-chains")
+    public ResponseEntity<Map<String, Object>> discoveredChains(@PathVariable("defectId") Long defectId,
+            @RequestParam("projectId") Long projectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        List<Map<String, Object>> discovered = new ArrayList<Map<String, Object>>();
+        body.put("chains", discovered);
+        body.put("success", Boolean.TRUE);
+        if (adjacencyProvider == null) {
+            return ResponseEntity.ok(body);
+        }
+        java.util.Set<String> seeds = new java.util.LinkedHashSet<String>();
+        try {
+            for (AuditChain chain : auditChainStoreService.findByVulnerabilityId(defectId)) {
+                if (chain.getEdges() == null) {
+                    continue;
+                }
+                for (AuditChainEdge edge : chain.getEdges()) {
+                    String from = edgeKey(edge, true);
+                    String to = edgeKey(edge, false);
+                    if (from != null) {
+                        seeds.add(from);
+                    }
+                    if (to != null) {
+                        seeds.add(to);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("长链发现：链节点收集失败 defectId={}: {}", defectId, e.getMessage());
+            return ResponseEntity.ok(body);
+        }
+        if (seeds.isEmpty()) {
+            return ResponseEntity.ok(body);
+        }
+        java.util.Set<String> sourcePaths = loadProjectSourceSuffixes(projectId);
+        // TODO-131：前缀→seed 归一映射——同一方法存在「调用点参数化形态」影子节点
+        // （声明 (Map) vs 调用处 (MessageDTO)），边挂在影子节点上；按「类.方法(」前缀
+        // 把 toKey 归一回 seed 声明形态，BFS 层间才能对上
+        Map<String, String> seedByPrefix = new java.util.HashMap<String, String>();
+        for (String seed : seeds) {
+            int paren = seed.indexOf('(');
+            if (paren > 0) {
+                seedByPrefix.putIfAbsent(seed.substring(0, paren + 1), seed);
+            }
+        }
+        // dist(node) = 距最近 seed 的上游跳数；callersOf 记录 from→to 供路径重构
+        Map<String, Integer> dist = new java.util.HashMap<String, Integer>();
+        Map<String, List<String>> callersOfNode = new java.util.HashMap<String, List<String>>();
+        java.util.Set<String> visited = new java.util.HashSet<String>(seeds);
+        java.util.Set<String> controllers = new java.util.LinkedHashSet<String>();
+        for (String s : seeds) {
+            dist.put(s, 0);
+        }
+        List<String> frontier = new ArrayList<String>(seeds);
+        int maxDepth = 5;
+        int maxNodes = 200;
+        for (int level = 1; level <= maxDepth && !frontier.isEmpty() && visited.size() < maxNodes; level++) {
+            List<Map<String, Object>> rows = adjacencyProvider.callersOfBatch(frontier);
+            Map<String, List<String>> levelCallers = new java.util.LinkedHashMap<String, List<String>>();
+            for (Map<String, Object> row : rows) {
+                String fromKey = String.valueOf(row.get("fromKey"));
+                String toKey = String.valueOf(row.get("toKey"));
+                if (fromKey == null || toKey == null || "null".equals(fromKey) || "null".equals(toKey)) {
+                    continue;
+                }
+                // 影子节点归一：toKey 前缀命中 seed 时换回声明形态（dist/visited 均以声明形态记账）
+                int toParen = toKey.indexOf('(');
+                if (toParen > 0) {
+                    String normalized = seedByPrefix.get(toKey.substring(0, toParen + 1));
+                    if (normalized != null) {
+                        toKey = normalized;
+                    }
+                }
+                // 仅项目内类可继续向上（依赖库类不会通向本项目 HTTP 入口）
+                if (!isProjectKey(fromKey, sourcePaths)) {
+                    continue;
+                }
+                List<String> list = levelCallers.get(toKey);
+                if (list == null) {
+                    list = new ArrayList<String>();
+                    levelCallers.put(toKey, list);
+                }
+                if (!list.contains(fromKey)) {
+                    list.add(fromKey);
+                }
+            }
+            List<String> nextFrontier = new ArrayList<String>();
+            for (Map.Entry<String, List<String>> en : levelCallers.entrySet()) {
+                String toKey = en.getKey();
+                Integer baseDist = dist.get(toKey);
+                if (baseDist == null) {
+                    continue;
+                }
+                for (String fromKey : en.getValue()) {
+                    callersOfNode.computeIfAbsent(toKey, k -> new ArrayList<String>()).add(fromKey);
+                    if (isControllerClass(classFqnOfKey(fromKey))) {
+                        controllers.add(fromKey);
+                        if (!dist.containsKey(fromKey)) {
+                            dist.put(fromKey, baseDist + 1);
+                        }
+                        continue; // Controller 终止，不再向上
+                    }
+                    if (visited.add(fromKey)) {
+                        dist.put(fromKey, baseDist + 1);
+                        nextFrontier.add(fromKey);
+                    }
+                }
+            }
+            if (nextFrontier.size() > 24) {
+                nextFrontier = nextFrontier.subList(0, 24);
+            }
+            frontier = nextFrontier;
+        }
+        // 路径重构：从 Controller 沿 callersOfNode 走回 seed（每步 dist 递减）
+        List<Map<String, Object>> paths = new ArrayList<Map<String, Object>>();
+        for (String controller : controllers) {
+            List<String> path = new ArrayList<String>();
+            String cur = controller;
+            int guard = 0;
+            path.add(cur);
+            Integer d = dist.get(controller);
+            while (d != null && d > 0 && guard++ < maxDepth + 2) {
+                // 下行反查：找 n 使「n 的调用者列表含 cur」且 dist(n)==d-1（callersOfNode 按 to 聚合）
+                String next = findCalleeTowardSeed(cur, d - 1, dist, callersOfNode);
+                if (next == null) {
+                    break; // 反查断链（理论上不达：controller 的 dist 由 BFS 赋值）
+                }
+                path.add(next);
+                cur = next;
+                d = dist.get(next);
+            }
+            if (path.size() >= 2 && seeds.contains(path.get(path.size() - 1))) {
+                Map<String, Object> pc = new LinkedHashMap<String, Object>();
+                pc.put("nodeKeys", path);
+                pc.put("hops", path.size() - 1);
+                pc.put("entryKey", controller);
+                paths.add(pc);
+            }
+        }
+        paths.sort((a, b) -> Integer.compare((Integer) b.get("hops"), (Integer) a.get("hops")));
+        discovered.addAll(paths.subList(0, Math.min(paths.size(), 5)));
+        return ResponseEntity.ok(body);
+    }
+
+    /** 反查 cur 调用了谁且该目标距 seed 为 targetDist（供长链路径重构逐跳下行）。 */
+    private static String findCalleeTowardSeed(String cur, int targetDist,
+            Map<String, Integer> dist, Map<String, List<String>> callersOfNode) {
+        for (Map.Entry<String, List<String>> en : callersOfNode.entrySet()) {
+            if (en.getValue().contains(cur)) {
+                Integer d = dist.get(en.getKey());
+                if (d != null && d == targetDist) {
+                    return en.getKey();
+                }
+            }
+        }
+        return null;
     }
 
     /** 轨迹条目解析：expand_frontier 结果 {nodeKey,direction,total,edges[]} / verify_no_callers {method,zeroHit,...}。 */
