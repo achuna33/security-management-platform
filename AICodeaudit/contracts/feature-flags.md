@@ -51,7 +51,7 @@
 | `ai.audit.skill-mode` | 路由（审计执行模式 `DIFY`/`SKILL`） | `DIFY` | 全局 + 按项目（见下行） | properties | 技能引擎分离方案 | ZCode | 与 `ai.audit.orchestrator` 合并为单一编排开关 | M2 末 |
 | `ai.audit.skill-mode-gray-project-ids` | 灰度（DIFY 全局下按项目走 SKILL） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行合并 | M2 末 |
 | `ai.audit.orchestrator` | 路由（编排归属 `JAVA`/`GO`，与 DIFY\|SKILL 正交） | `JAVA` | 按项目 | properties（契约已固化：contracts/ai-audit-v1 §4） | M2（实现随拆分落地） | ZCode | Go 编排全量且对拍达标后退役，Go 转默认 | M3 |
-| `ai.audit.native-inner-supplement` | 路由（点名补码内循环归属 NativeAgent） | `true` | 全局 | properties | 自建 Agent 加深 | ZCode | Runtime 内循环稳定后可去掉 false 回滚枝 | 下一大版本 |
+| `ai.audit.native-inner-supplement` | 路由（点名补码内循环归属 NativeAgent；TODO-127 起外层循环不再与之互斥——内层图提前收束时由外层兜底服务遗留 requested_methods，AVUL-SAST-00016209） | `true` | 全局 | properties | 自建 Agent 加深 | ZCode | Runtime 内循环稳定后可去掉 false 回滚枝 | 下一大版本 |
 | `ai.audit.code-store-enabled` | 灰度（补码内容库查询层：内容库优先/归档兜底，docs/supplement-code-store-design.md v2.1） | `false` | 全局；true 时见下行白名单 | properties | TODO-014 批次保留性合入 | ZCode | `CodeStoreParityGateTest` 对拍连续达标后固化 true 或删除 | M2 末 |
 | `ai.audit.code-store-project-ids` | 灰度（按项目启用内容库查询） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行 | M2 末 |
 | `ai.audit.sibling-verdict-digest-enabled` | 增强（11-跨缺陷上下文：同文件既有判定摘要有界注入，仅供参照须独立复核） | `true` | 全局 | properties | 跨缺陷上下文方案 | ZCode | 注入段随链契约注入口径评估，稳定一个版本后转固定行为删开关 | 下一大版本 |

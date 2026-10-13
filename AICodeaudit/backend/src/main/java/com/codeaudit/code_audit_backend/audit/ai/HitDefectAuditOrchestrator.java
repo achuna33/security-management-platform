@@ -1188,7 +1188,28 @@ public class HitDefectAuditOrchestrator {
             AiAuditAnswerParser.ParsedAiAnswer parsed = lastParsed != null && innerGraph
                     ? lastParsed : AiAuditAnswerParser.parse(outcome.fullAnswer);
             lastParsed = parsed;
-            if (!innerGraph && !timedOut && parsed.needsMoreInformation() && iteration < iterationLimit - 1) {
+
+            // 无结构化 JSON 且尚无是/否终局 → 同一会话强制补全一轮；已有「存在漏洞/不是漏洞」则不再续聊
+            // （先于补码判定：内层图常以纯文本收束，其 requested_methods 要先经结构化补全显形）
+            if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
+                StructuredRepairResult repaired = tryStructuredRepair(
+                        inputs, difyUserId, conversationId, chatSession,
+                        defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
+                llmCalls = repaired.llmCalls;
+                if (repaired.conversationId != null) {
+                    conversationId = repaired.conversationId;
+                }
+                if (repaired.parsed != null && repaired.fullAnswer != null) {
+                    lastFullAnswer = repaired.fullAnswer;
+                    lastParsed = repaired.parsed;
+                    parsed = repaired.parsed;
+                }
+            }
+
+            // TODO-127（AVUL-SAST-00016209 整改）：外层补码轮不再以「本轮跑过内层图」为由短路——
+            // 内层 Agent 图因模型纯文本输出提前收束时，其（或结构化补全产出的）requested_methods
+            // 仍由外层 resolveSupplementChunks 兜底服务，否则 SUPPLEMENT_UNRESOLVED 无人接手。
+            if (shouldRunOuterSupplementRound(timedOut, parsed, iteration, iterationLimit)) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
                 String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, supplementStats);
                 if (chunk != null && !chunk.isEmpty()) {
@@ -1447,8 +1468,9 @@ public class HitDefectAuditOrchestrator {
                 }
             }
 
-            // 点名补码：flag 打开时已由 Runtime 内工具完成；关闭时外循环补一轮
-            if (!nativeInnerSupplement && parsed.needsMoreCode()) {
+            // 点名补码（TODO-127/AVUL-SAST-00016209 整改）：内循环（Runtime 内工具）未收束时
+            // 外层同样兜底——不再因 flag 开启而跳过，避免 requested_methods 无人服务
+            if (parsed.needsMoreCode()) {
                 mergeSupplementedSignatures(supplementedSignatures, supplementSession);
                 String chunk = resolveSupplementChunks(projectId, ctx, archiveSession, parsed, supplementedSignatures, supplementStats);
                 chunk = applySupplementCharCap(chunk, supplementMaxCharsPerRound);
@@ -2133,6 +2155,20 @@ public class HitDefectAuditOrchestrator {
             return;
         }
         target.addAll(session.getSupplementedSignatures());
+    }
+
+    /**
+     * TODO-127（AVUL-SAST-00016209）：外层补码轮判定。原 {@code !innerGraph} 守卫假定
+     * 「内层图跑过 = 补码已由内循环完成」，但内层图可因模型纯文本输出提前收束，遗留的
+     * requested_methods（含结构化补全产出的）无人服务，直接 SUPPLEMENT_UNRESOLVED 落
+     * 「需要人工复核」——制品内文件实际可取（supply_gap_file_present 告警为此复发 3 起）。
+     * 判定不再关心本轮是否跑过内层图，只看超时/结论态/轮次预算。
+     */
+    static boolean shouldRunOuterSupplementRound(boolean timedOut,
+                                                 AiAuditAnswerParser.ParsedAiAnswer parsed,
+                                                 int iteration, int iterationLimit) {
+        return !timedOut && parsed != null
+                && parsed.needsMoreInformation() && iteration < iterationLimit - 1;
     }
 
     static boolean isGuidanceOnlySupplementChunk(String chunk) {
