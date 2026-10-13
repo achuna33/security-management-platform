@@ -120,7 +120,9 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
            "              rel.pendingBindingSource = r.bindingSource, " +
            "              rel.pendingBindingStrong = r.bindingStrong, " +
            "              rel.pendingBindingResolution = r.bindingResolution " +
-           "ON MATCH SET rel.sources = CASE " +
+           // 边已存在但历史批次未携带调用点行号时回填（SINK 调用点定位依赖 rel.line）
+           "ON MATCH SET rel.line = coalesce(rel.line, r.line), " +
+           "             rel.sources = CASE " +
            "               WHEN r.pendingGraphBuildId IS NOT NULL THEN rel.sources " +
            "               ELSE coalesce(rel.sources, []) + " +
            "                 [s IN coalesce(r.sources, []) " +

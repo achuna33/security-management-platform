@@ -274,6 +274,7 @@ class ArtifactFindingCallGraphResolverTest {
             Record record = mock(Record.class);
             Value value = mock(Value.class);
             when(record.get("pathNodes")).thenReturn(value);
+            when(record.containsKey("pathLines")).thenReturn(false);
             List<Object> nodes = new ArrayList<Object>();
             for (String logicalId : path) {
                 nodes.add(node(id++, logicalId));

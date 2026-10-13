@@ -128,6 +128,13 @@ public class MethodCallGraphGenerator {
     private final Map<String, Map<String, Object>> edgeBindingHints = new HashMap<>();
 
     /**
+     * 调用边上的调用点行号。key 为 callerId + NUL + calleeId，value 为调用表达式所在行
+     * （同一 caller→callee 多处调用保留首个，作为代表调用点）。
+     * 供 SINK 调用点定位使用：逻辑方法节点（如 Logger.error）共享，行号只能来自边。
+     */
+    private final Map<String, Integer> edgeCallSites = new HashMap<>();
+
+    /**
      * 解析期字符串去重池（与 globalDeclarationIndex 同生命周期）。
      * 索引 key 由「前缀 + 类名」或「类名 + 方法签名」拼接而来，同一个类名会出现在
      * TYPE 键、IMPL 键、METHOD 键、关系 value 等多处，各处字面内容相同但对象各异。
@@ -157,6 +164,32 @@ public class MethodCallGraphGenerator {
             snapshot.put(entry.getKey(), new HashMap<String, Object>(entry.getValue()));
         }
         return snapshot;
+    }
+
+    public Map<String, Integer> snapshotEdgeCallSites() {
+        return new HashMap<>(edgeCallSites);
+    }
+
+    protected void clearEdgeCallSites() {
+        edgeCallSites.clear();
+    }
+
+    /**
+     * 记录调用点行号。行号非正（未知）时静默跳过；
+     * 同一 caller→callee 已有记录时保留首个（方法体内的首个调用点）。
+     */
+    protected void recordCallSite(String callerId, String calleeId, int line) {
+        if (callerId == null || calleeId == null || line <= 0) {
+            return;
+        }
+        edgeCallSites.putIfAbsent(callerId + '\u0000' + calleeId, line);
+    }
+
+    private Integer callSiteLine(String callerId, String calleeId) {
+        if (callerId == null || calleeId == null) {
+            return null;
+        }
+        return edgeCallSites.get(callerId + '\u0000' + calleeId);
     }
 
     protected void clearEdgeBindingHints() {
@@ -1267,6 +1300,7 @@ public class MethodCallGraphGenerator {
     public Map<String, Set<String>> analyzeClass(byte[] classBytes, String className) {
         methodCallGraph.clear();
         clearEdgeBindingHints();
+        clearEdgeCallSites();
         currentInjectionBindings = Collections.emptyMap();
         currentClassName = className;
         try {
@@ -1283,7 +1317,12 @@ public class MethodCallGraphGenerator {
                 Set<String> callees = methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<String>());
 
                 if (method.instructions != null) {
+                    int currentLine = 0;
                     for (org.objectweb.asm.tree.AbstractInsnNode insn : method.instructions) {
+                        if (insn instanceof org.objectweb.asm.tree.LineNumberNode) {
+                            currentLine = ((org.objectweb.asm.tree.LineNumberNode) insn).line;
+                            continue;
+                        }
                         if (insn instanceof MethodInsnNode) {
                             MethodInsnNode min = (MethodInsnNode) insn;
                             if ("<clinit>".equals(min.name)) {
@@ -1293,6 +1332,7 @@ public class MethodCallGraphGenerator {
                             String calledMethodFullName = ownerClassName + "." + min.name + min.desc;
                             callees.add(calledMethodFullName);
                             methodCallGraph.putIfAbsent(calledMethodFullName, new HashSet<String>());
+                            recordCallSite(callerKey, calledMethodFullName, currentLine);
                             addBytecodeImplementationTargets(
                                     callees, calledMethodFullName, ownerClassName, min.name, min.desc);
                         }
@@ -1354,6 +1394,9 @@ public class MethodCallGraphGenerator {
     }
 
     private class MethodCallMethodVisitor extends MethodVisitor {
+        /** 当前指令行号（由 visitLineNumber 滚动更新，供调用点行号记录使用）。 */
+        private int currentLine = 0;
+
         public MethodCallMethodVisitor(int api, MethodVisitor mv) { super(api, mv); }
 
         @Override
@@ -1365,6 +1408,7 @@ public class MethodCallGraphGenerator {
             String currentMethodFullName = currentClassName + "." + currentMethodName;
             methodCallGraph.get(currentMethodFullName).add(calledMethodFullName);
             methodCallGraph.putIfAbsent(calledMethodFullName, new HashSet<>());
+            recordCallSite(currentMethodFullName, calledMethodFullName, currentLine);
             addBytecodeImplementationTargets(
                     methodCallGraph.get(currentMethodFullName),
                     calledMethodFullName, ownerClassName, name, descriptor);
@@ -1372,6 +1416,7 @@ public class MethodCallGraphGenerator {
 
         @Override
         public void visitLineNumber(int line, org.objectweb.asm.Label start) {
+            currentLine = line;
             methodLine.putIfAbsent(currentClassName + "." + currentMethodName, String.valueOf(line));
             super.visitLineNumber(line, start);
         }
@@ -1422,6 +1467,7 @@ public class MethodCallGraphGenerator {
     public Map<String, Set<String>> analyzeJavaSource(byte[] javaSourceBytes, String className) {
         methodCallGraph.clear();
         clearEdgeBindingHints();
+        clearEdgeCallSites();
         currentInjectionBindings = Collections.emptyMap();
         currentClassName = className;
         try {
@@ -1436,6 +1482,7 @@ public class MethodCallGraphGenerator {
     public Map<String, Set<String>> analyzeJavaSource(String sourceCode, String className) {
         methodCallGraph.clear();
         clearEdgeBindingHints();
+        clearEdgeCallSites();
         currentInjectionBindings = Collections.emptyMap();
         currentClassName = className;
         try {
@@ -1630,6 +1677,7 @@ public class MethodCallGraphGenerator {
                         : "super.<init>" + desc;                   // super(...)
                 methodCallGraph.computeIfAbsent(ctorKey, k -> new HashSet<>()).add(delegateName);
                 methodCallGraph.putIfAbsent(delegateName, new HashSet<>());
+                recordCallSite(ctorKey, delegateName, eci.getBegin().map(p -> p.line).orElse(0));
             });
         }
 
@@ -1661,6 +1709,7 @@ public class MethodCallGraphGenerator {
             String calledKey = buildCalledMethodKey(callerClass, call, importMap, localTypeMap);
             methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<>()).add(calledKey);
             methodCallGraph.putIfAbsent(calledKey, new HashSet<>());
+            recordCallSite(callerKey, calledKey, call.getBegin().map(p -> p.line).orElse(0));
             addSourceImplementationTargets(callerKey, calledKey, call, resolveCallBinding(call));
         });
 
@@ -1677,10 +1726,12 @@ public class MethodCallGraphGenerator {
                 String anonCtorKey = anonClass + ".<init>()V";
                 methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<>()).add(anonCtorKey);
                 methodCallGraph.putIfAbsent(anonCtorKey, new HashSet<>());
+                recordCallSite(callerKey, anonCtorKey, oce.getBegin().map(p -> p.line).orElse(0));
             } else {
                 String ctorKey = buildObjectCreationKey(oce, importMap);
                 methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<>()).add(ctorKey);
                 methodCallGraph.putIfAbsent(ctorKey, new HashSet<>());
+                recordCallSite(callerKey, ctorKey, oce.getBegin().map(p -> p.line).orElse(0));
             }
         });
 
@@ -1690,6 +1741,7 @@ public class MethodCallGraphGenerator {
             String refKey = buildMethodReferenceKey(callerClass, mre, importMap, localTypeMap);
             methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<>()).add(refKey);
             methodCallGraph.putIfAbsent(refKey, new HashSet<>());
+            recordCallSite(callerKey, refKey, mre.getBegin().map(p -> p.line).orElse(0));
         });
 
         Set<String> callerCallees = methodCallGraph.computeIfAbsent(callerKey, k -> new HashSet<>());
@@ -1734,8 +1786,10 @@ public class MethodCallGraphGenerator {
         if (binding != null && isIndexedInterfaceType(globalDeclarationIndex, owner)) {
             recordBindingHint(callerKey, calledKey, binding, !targets.isEmpty());
         }
+        int callLine = callExpr.getBegin().map(p -> p.line).orElse(0);
         for (String target : targets) {
             callees.add(target);
+            recordCallSite(callerKey, target, callLine);
             if (!calledKey.equals(target)) {
                 dispatchCallees.add(target);
                 if (binding != null) {

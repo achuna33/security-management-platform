@@ -110,6 +110,7 @@ public class MethodCallGraphService {
         Map<String, String> syntheticReasons =
                 ReflectionCallGraphEnhancer.snapshotSyntheticEdgeReasons();
         Map<String, Map<String, Object>> bindingHints = generator.snapshotEdgeBindingHints();
+        Map<String, Integer> edgeCallSites = generator.snapshotEdgeCallSites();
 
         for (Map.Entry<String, Set<String>> entry : callGraph.entrySet()) {
             String callerId = entry.getKey();
@@ -135,6 +136,10 @@ public class MethodCallGraphService {
                     rel.put("syntheticReason", syntheticReason);
                 } else {
                     rel.put("sources", Collections.singletonList(resolveRelationshipSource(entryName)));
+                }
+                Integer callSiteLine = edgeCallSites.get(callerId + '\u0000' + calleeId);
+                if (callSiteLine != null && callSiteLine > 0) {
+                    rel.put("line", callSiteLine);
                 }
                 Map<String, Object> hint = bindingHints.get(callerId + '\u0000' + calleeId);
                 if (hint != null) {

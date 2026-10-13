@@ -12,6 +12,8 @@ type CallGraphNodeInfo = {
   className: string;
   methodName: string;
   line: number;
+  /** 进入该节点的 CALLS 边行号（共享逻辑 sink 如 Logger.error 的调用点定位来源）。 */
+  callSiteLine?: number;
 };
 
 export type ResolvedDefectLocation = CallGraphNodeInfo & {
@@ -94,6 +96,7 @@ const nodeInfo = (node: unknown): CallGraphNodeInfo => {
       positiveLine(properties.lineNumber)
       || positiveLine(properties.startLine)
       || positiveLine(properties.line),
+    callSiteLine: positiveLine(properties.callSiteLine),
   };
 };
 
@@ -135,6 +138,21 @@ export const callGraphPathKey = (graph: Record<string, unknown>): string => {
     .join('->');
 };
 
+/** 链末跳是否带调用点行号（进入 sink 的 CALLS 边 line）——有定位证据的链优先展示。 */
+const hasSinkCallSiteLine = (graph: Record<string, unknown>): boolean => {
+  if (typeof graph.relationship !== 'string') return false;
+  const keys = graph.relationship.split('->').map((key) => key.trim()).filter(Boolean);
+  if (!keys.length) return false;
+  const last = graph[keys[keys.length - 1]];
+  if (!last || typeof last !== 'object') return false;
+  const record = last as Record<string, unknown>;
+  const properties =
+    record.properties && typeof record.properties === 'object'
+      ? (record.properties as Record<string, unknown>)
+      : {};
+  return positiveLine(properties.callSiteLine) > 0;
+};
+
 const selectLongestCallGraph = (graph: Record<string, unknown>): Record<string, unknown> => {
   const mapperGraph = graph.mapperCallerGraph;
   const chains = mapperGraph && typeof mapperGraph === 'object'
@@ -153,6 +171,10 @@ const selectLongestCallGraph = (graph: Record<string, unknown>): Record<string, 
   return candidates.slice(1).reduce((longest, candidate) => {
     const longestDepth = String(longest.relationship).split('->').length;
     const candidateDepth = String(candidate.relationship).split('->').length;
+    // 带 SINK 调用点行号的链优先于纯最长链：最长链往往是共享逻辑 sink 的旁路误报链
+    const longestLocated = hasSinkCallSiteLine(longest);
+    const candidateLocated = hasSinkCallSiteLine(candidate);
+    if (candidateLocated !== longestLocated) return candidateLocated ? candidate : longest;
     if (candidateDepth > longestDepth) return candidate;
     if (candidateDepth < longestDepth) return longest;
     return callGraphPathKey(candidate).localeCompare(callGraphPathKey(longest)) < 0
@@ -172,13 +194,27 @@ const callGraphLocations = (
 
   const nodes = nodeKeys.map((key) => nodeInfo(displayGraph[key]));
   const sink = nodes[nodes.length - 1];
-  const sinkIsFileBacked = sink.line > 0 && /[\\/]/.test(sink.className);
+  const sinkHasOwnLocation = sink.line > 0 && /[\\/]/.test(sink.className);
+  // 共享逻辑 sink（如 Logger.error，无自有文件/行号）带调用点行号时，
+  // 位置合成到「调用方类 + 调用行」——侧栏/标题展示真实调用点而非退回链首
+  const callerHop = nodes.length > 1 ? nodes[nodes.length - 2] : null;
+  const callSitePrimary =
+    !sinkHasOwnLocation
+    && (sink.callSiteLine ?? 0) > 0
+    && callerHop?.className
+      ? {
+          className: callerHop.className,
+          methodName: callerHop.methodName || sink.methodName,
+          line: sink.callSiteLine ?? 0,
+        }
+      : null;
+  const sinkIsFileBacked = Boolean(callSitePrimary) || sinkHasOwnLocation;
   const primaryCandidates = nodes.length > 1 ? nodes.slice(0, -1) : nodes;
   const primary = sinkIsFileBacked
-    ? sink
+    ? (callSitePrimary || sink)
     : primaryCandidates.find((node) => node.className || node.methodName) || sink;
   if (!primary.className && !primary.methodName) return null;
-  return { primary, sink, primaryIsSink: primary === sink };
+  return { primary, sink, primaryIsSink: sinkIsFileBacked };
 };
 
 export const resolveDefectDisplayLocation = (

@@ -51,6 +51,7 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
+import AiAuditSummaryCard from '../components/AiAuditSummaryCard';
 import HttpRequestTemplatePanel from '../components/HttpRequestTemplatePanel';
 import DefectSidebarVirtualList, {
   type DefectSidebarItem,
@@ -317,6 +318,16 @@ const QUICK_FILTER_PRESETS: Array<{
     label: '建议状态待确认',
     filters: { suggestionMismatch: true },
   },
+  {
+    key: 'multi-path',
+    label: '多路径漏洞',
+    filters: { pathMulti: true },
+  },
+  {
+    key: 'partial-path',
+    label: '部分路径走通',
+    filters: { pathPartial: true },
+  },
 ];
 
 const filtersMatchPreset = (
@@ -332,6 +343,8 @@ const filtersMatchPreset = (
     && filters.statuses.join('|') === candidate.statuses.join('|')
     && filters.aiConclusions.join('|') === candidate.aiConclusions.join('|')
     && filters.hits.join('|') === candidate.hits.join('|')
+    && filters.pathMulti === candidate.pathMulti
+    && filters.pathPartial === candidate.pathPartial
   );
 };
 
@@ -343,11 +356,27 @@ type CallGraphNodeInfo = {
 
 const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number => {
   if (!methodName || !code) return 0;
+  const needle = `${methodName}(`;
   const lines = code.split('\n');
   for (let i = afterLine; i < lines.length; i++) {
-    if (lines[i].includes(`${methodName}(`)) {
-      return i + 1;
+    let from = 0;
+    for (;;) {
+      const idx = lines[i].indexOf(needle, from);
+      if (idx < 0) break;
+      const prev = idx > 0 ? lines[i][idx - 1] : '';
+      // 词边界：调用点形如 `log.error(` / `error(`，排除 someError( 这类后缀撞名
+      if (!/[\w$]/.test(prev)) return i + 1;
+      from = idx + 1;
     }
+  }
+  return 0;
+};
+
+const readPositiveInt = (value: unknown): number => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string') {
+    const parsed = parseInt(value, 10);
+    if (parsed > 0) return parsed;
   }
   return 0;
 };
@@ -711,6 +740,40 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       typeof nextNode?.properties?.logicalId === 'string'
         ? nextNode.properties.logicalId
         : undefined;
+    // 下一跳节点上的调用点行号（CALLS 边 line，"上一跳在何处调用它"），优先于一切猜测兜底
+    const nextCallSiteLine = readPositiveInt(nextNode?.properties?.callSiteLine);
+
+    // SINK 跳特判：共享逻辑 sink（如 Logger.error）无自有源码文件——
+    // 打开调用方（上一跳）文件并高亮真实调用行，而不是展示取不到源码的库类名
+    if (!nextNode && hopIndex > 0) {
+      const callSiteLine = readPositiveInt(node.properties?.callSiteLine);
+      const prevNode = callGraph[nodeOrder[hopIndex - 1]] as {
+        properties?: Record<string, unknown>;
+        name?: string;
+      } | undefined;
+      const prevHop = extractCallGraphNodeInfo(prevNode);
+      if (callSiteLine > 0 && prevHop.className) {
+        applyCodeHighlight(
+          callSiteLine,
+          prevHop.methodName || undefined,
+          undefined,
+          { callChainHop: hopIndex }
+        );
+        openCodePanel();
+        void fetchSourceCode(projectId, prevHop.className, {
+          methodName: prevHop.methodName || undefined,
+          primaryLine: prevHop.line > 0 ? prevHop.line : undefined,
+        }).then(() => {
+          applyCodeHighlight(
+            callSiteLine,
+            prevHop.methodName || undefined,
+            undefined,
+            { callChainHop: hopIndex }
+          );
+        });
+        return;
+      }
+    }
 
     let secondaryMethod: string | undefined;
     if (nextHop.methodName && !nextLogicalId) {
@@ -722,7 +785,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       currentHop.methodName || undefined,
       nextHop.methodName
         ? {
-            line: 0,
+            line: nextCallSiteLine > 0 ? nextCallSiteLine : 0,
             methodName: secondaryMethod,
             afterLine: currentHop.line > 0 ? currentHop.line : 0,
           }
@@ -734,14 +797,16 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
     void fetchSourceCode(projectId, filePath, {
       methodName: currentHop.methodName || undefined,
-      calleeLogicalId: nextLogicalId,
+      calleeLogicalId: nextCallSiteLine > 0 ? undefined : nextLogicalId,
       primaryLine: currentHop.line > 0 ? currentHop.line : undefined,
-    }).then((callSiteLine) => {
-      if (callSiteLine > 0) {
+    }).then((fetchedCallSiteLine) => {
+      const resolvedCallSiteLine =
+        nextCallSiteLine > 0 ? nextCallSiteLine : fetchedCallSiteLine;
+      if (resolvedCallSiteLine > 0) {
         applyCodeHighlight(
           currentHop.line,
           currentHop.methodName || undefined,
-          { line: callSiteLine },
+          { line: resolvedCallSiteLine },
           { callChainHop: hopIndex }
         );
       } else if (nextHop.methodName) {
@@ -1020,6 +1085,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   } = props;
   // S2/TODO-070 PR-3：选中漏洞的链级处置（拉取失败/无链不渲染——与现状一致）
   const [selectedChainDispositions, setSelectedChainDispositions] = useState<ChainDispositionView[] | null>(null);
+  // AI 评审结果默认折叠（长 Markdown 不撑爆详情面板），展开状态不随切换漏洞重置
+  const [aiResultCollapseKeys, setAiResultCollapseKeys] = useState<string[]>([]);
   // TODO-095 黑板链视角独立页导航
   const navigateToBlackboard = useNavigate();
   useEffect(() => {
@@ -1080,7 +1147,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         return;
       }
       setVisibleAdvancedFilterKeys(nextKeys);
-      savePreferenceKeys(advancedFilterPreferenceStorageKey, nextKeys);
+      savePreferenceKeys(
+        advancedFilterPreferenceStorageKey,
+        nextKeys,
+        DEFECT_ADVANCED_FILTER_OPTIONS.map((item) => item.key)
+      );
     },
     [advancedFilterPreferenceStorageKey]
   );
@@ -1088,7 +1159,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
   const updateVisibleQuickFilterKeys = useCallback(
     (nextKeys: DefectQuickFilterKey[]) => {
       setVisibleQuickFilterKeys(nextKeys);
-      savePreferenceKeys(quickFilterPreferenceStorageKey, nextKeys);
+      savePreferenceKeys(
+        quickFilterPreferenceStorageKey,
+        nextKeys,
+        DEFECT_QUICK_FILTER_OPTIONS.map((item) => item.key)
+      );
     },
     [quickFilterPreferenceStorageKey]
   );
@@ -1558,7 +1633,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
               <Input
                 allowClear
                 size="small"
-                placeholder="搜索名称/类型/文件/方法"
+                placeholder="搜索名称/类型/文件/方法/编号"
                 prefix={<SearchOutlined />}
                 value={filters.keyword}
                 onChange={(e) => setFilters((prev) => ({ ...prev, keyword: e.target.value }))}
@@ -1583,6 +1658,23 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                   筛选配置
                 </Button>
               </Popover>
+            </div>
+
+            <div className="defect-audit-conclusion-filter-row">
+              <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                AI 结论
+              </Text>
+              <Select
+                mode="multiple"
+                allowClear
+                size="small"
+                maxTagCount="responsive"
+                placeholder="按 AI 审计结论筛选：存在漏洞 / 不是漏洞 / 待确认"
+                value={filters.aiConclusions}
+                options={AI_CONCLUSION_FILTER_OPTIONS}
+                onChange={(value) => setFilters((prev) => ({ ...prev, aiConclusions: value }))}
+                style={{ flex: 1, minWidth: 0 }}
+              />
             </div>
 
             {visibleQuickFilterKeys.length > 0 && (
@@ -1865,7 +1957,9 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                           state: {
                             defect: selectedVulnerability
                               ? {
-                                  label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} #${selectedVulnerability.id}`,
+                                  label: `${selectedVulnerability.methodName ?? selectedVulnerability.name ?? ''} ${
+                                    selectedVulnerability.vulnNo ?? `#${selectedVulnerability.id}`
+                                  }`,
                                   severity: selectedVulnerability.severity,
                                   file: selectedVulnerability.filePath ?? selectedVulnerability.file,
                                   line: selectedVulnerability.line,
@@ -2302,6 +2396,21 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                             overflow: 'hidden',
                           }}
                         >
+                          <InfoRow
+                            tokens={tokens}
+                            label="漏洞编号"
+                            value={(() => {
+                              const no = selectedVulnerability.vulnNo
+                                || (selectedVulnerability.findingId != null
+                                  ? `#${selectedVulnerability.findingId}`
+                                  : `#${selectedVulnerability.id}`);
+                              return (
+                                <Text copyable={{ text: no, tooltips: false }} style={{ fontFamily: 'monospace' }}>
+                                  {no}
+                                </Text>
+                              );
+                            })()}
+                          />
                           <InfoRow tokens={tokens} label="文件路径" value={selectedVulnerability.file || '未知'} />
                           <InfoRow tokens={tokens} label="漏洞方法" value={selectedVulnerability.methodName || '未知'} />
                           <InfoRow
@@ -2366,25 +2475,28 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         </div>
                       </div>
 
-                      {/* AI评审结果 */}
+                      {/* AI评审结果（默认折叠） */}
                       {selectedVulnerability.aiAuditResult && (
-                        <div style={{ marginBottom: 16 }}>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              color: tokens.color.text.tertiary,
-                              fontWeight: 500,
-                              letterSpacing: 0.3,
-                              display: 'block',
-                              marginBottom: 8,
-                            }}
-                          >
-                            AI 评审结果
-                          </Text>
-                          <div style={s.aiResultBox}>
-                            {selectedVulnerability.aiAuditResult}
-                          </div>
-                        </div>
+                        <Collapse
+                          style={{ marginBottom: 16 }}
+                          activeKey={aiResultCollapseKeys}
+                          onChange={(keys) => setAiResultCollapseKeys(keys as string[])}
+                          items={[
+                            {
+                              key: 'ai-result',
+                              label: (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <FileTextOutlined style={{ color: tokens.color.text.tertiary }} />
+                                  <span style={{ fontSize: 13, color: tokens.color.text.primary }}>AI 评审结果</span>
+                                </div>
+                              ),
+                              style: { border: `1px solid ${tokens.color.border.default}`, borderRadius: 8 },
+                              children: (
+                                <AiAuditSummaryCard aiAuditResult={selectedVulnerability.aiAuditResult} />
+                              ),
+                            },
+                          ]}
+                        />
                       )}
 
                       {/* AI评审结论 */}

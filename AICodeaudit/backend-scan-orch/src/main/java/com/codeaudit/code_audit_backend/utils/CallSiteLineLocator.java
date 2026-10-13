@@ -88,6 +88,7 @@ public final class CallSiteLineLocator {
 
             for (MethodDeclaration md : methods) {
                 Map<String, String> variableTypes = buildVariableTypes(md, importMap, packageName);
+                mergeFieldTypes(typeDecl, variableTypes, importMap, packageName);
                 md.accept(new VoidVisitorAdapter<Void>() {
                     @Override
                     public void visit(MethodCallExpr call, Void arg) {
@@ -155,6 +156,22 @@ public final class CallSiteLineLocator {
             });
         }
         return variableTypes;
+    }
+
+    /**
+     * 补充类级字段（含 static 字段，如 private static final Logger log）的类型映射，
+     * 否则 log.error(...) 的 receiver 类型解析失败导致调用点行号定位恒为 0。
+     * 局部变量/参数已存在的键不覆盖（就近优先）。
+     */
+    private static void mergeFieldTypes(ClassOrInterfaceDeclaration typeDecl,
+                                        Map<String, String> variableTypes,
+                                        Map<String, String> importMap,
+                                        String packageName) {
+        typeDecl.getFields().forEach(field ->
+                field.getVariables().forEach(varDecl ->
+                        variableTypes.putIfAbsent(
+                                varDecl.getNameAsString(),
+                                resolveTypeName(varDecl.getTypeAsString(), importMap, packageName))));
     }
 
     private static Candidate matchMethodCall(MethodCallExpr call,

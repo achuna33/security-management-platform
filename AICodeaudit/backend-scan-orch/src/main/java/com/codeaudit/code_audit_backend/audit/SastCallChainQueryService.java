@@ -423,16 +423,21 @@ public class SastCallChainQueryService {
                     + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
                     + "AND all(rel IN relationships(path) "
                     + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                    // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序
-                    + "WITH reverse(nodes(path)) AS pathNodes "
+                    // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序；
+                    // pathLines 与 reverse 后节点序对齐：第 j 条边即「节点 j 调用节点 j+1」的 CALLS 边
+                    + "WITH reverse(nodes(path)) AS pathNodes, "
+                    + "[r IN reverse(relationships(path)) | r.line] AS pathLines "
                     + "ORDER BY size(pathNodes) DESC, "
                     + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
-                    + "RETURN pathNodes LIMIT $queryLimit";
+                    + "RETURN pathNodes, pathLines LIMIT $queryLimit";
             List<Map<String, Object>> pageRows = new ArrayList<Map<String, Object>>();
             Result result = tx.run(cypher, pathParams);
             while (result.hasNext()) {
                 Record record = result.next();
                 List<Object> pathNodesObj = record.get("pathNodes").asList();
+                List<Object> pathLinesObj = record.containsKey("pathLines")
+                        ? record.get("pathLines").asList(v -> v.asObject())
+                        : new ArrayList<Object>();
                 List<Node> pathNodes = new ArrayList<Node>();
                 for (Object item : pathNodesObj) {
                     if (item instanceof Node) {
@@ -440,7 +445,7 @@ public class SastCallChainQueryService {
                     }
                 }
                 if (!pathNodes.isEmpty()) {
-                    pageRows.add(pathNodesToRow(pathNodes));
+                    pageRows.add(pathNodesToRow(pathNodes, pathLinesObj));
                 }
             }
             return pageRows;
@@ -606,10 +611,11 @@ public class SastCallChainQueryService {
                 + "AND all(rel IN relationships(path) "
                 + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
                 // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序
-                + "WITH sink, reverse(nodes(path)) AS pathNodes "
+                + "WITH sink, reverse(nodes(path)) AS pathNodes, "
+                + "[r IN reverse(relationships(path)) | r.line] AS pathLines "
                 + "ORDER BY coalesce(sink.logicalId, sink.id), size(pathNodes) DESC, "
                 + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
-                + "RETURN sink, pathNodes LIMIT $queryLimit";
+                + "RETURN sink, pathNodes, pathLines LIMIT $queryLimit";
 
         TransactionConfig txConfig = TransactionConfig.builder()
                 .withTimeout(Duration.ofSeconds(Math.max(3,
@@ -630,6 +636,9 @@ public class SastCallChainQueryService {
                 while (result.hasNext()) {
                     Record record = result.next();
                     List<Object> pathNodesObj = record.get("pathNodes").asList();
+                    List<Object> pathLinesObj = record.containsKey("pathLines")
+                            ? record.get("pathLines").asList(v -> v.asObject())
+                            : new ArrayList<Object>();
                     List<Node> pathNodes = new ArrayList<Node>();
                     for (Object item : pathNodesObj) {
                         if (item instanceof Node) {
@@ -637,7 +646,7 @@ public class SastCallChainQueryService {
                         }
                     }
                     if (!pathNodes.isEmpty()) {
-                        rows.add(pathNodesToRow(pathNodes));
+                        rows.add(pathNodesToRow(pathNodes, pathLinesObj));
                     }
                 }
                 return rows;
@@ -756,6 +765,18 @@ public class SastCallChainQueryService {
     }
 
     private Map<String, Object> pathNodesToRow(List<Node> pathNodes) {
+        return pathNodesToRow(pathNodes, null);
+    }
+
+    /**
+     * 路径节点 → a/b/c/d 行结构。
+     *
+     * @param pathEdgeLines 与 pathNodes 对齐的调用边行号列表（root→sink 语义序），
+     *                      第 j 项为「节点 j 调用节点 j+1」那条 CALLS 边的 line，可为 null；
+     *                      存在时给第 i≥1 个节点挂 properties.callSiteLine（该节点被上一跳调用的行号），
+     *                      供共享逻辑 SINK 节点（如 Logger.error）的调用点定位使用。
+     */
+    private Map<String, Object> pathNodesToRow(List<Node> pathNodes, List<Object> pathEdgeLines) {
         Map<String, Object> row = new HashMap<String, Object>();
         StringBuilder relationship = new StringBuilder();
         for (int i = 0; i < pathNodes.size(); i++) {
@@ -764,6 +785,23 @@ public class SastCallChainQueryService {
             }
             String var = String.valueOf(VAR_ALPHABET.charAt(i));
             row.put(var, Neo4jRowMapper.toMethodNodeMap(pathNodes.get(i)));
+            if (i > 0 && pathEdgeLines != null && i - 1 < pathEdgeLines.size()) {
+                Object line = pathEdgeLines.get(i - 1);
+                if (line instanceof Number) {
+                    int callSiteLine = ((Number) line).intValue();
+                    if (callSiteLine > 0) {
+                        Object nodeObject = row.get(var);
+                        if (nodeObject instanceof Map) {
+                            Object propertiesObject = ((Map<?, ?>) nodeObject).get("properties");
+                            if (propertiesObject instanceof Map) {
+                                @SuppressWarnings("unchecked")
+                                Map<String, Object> properties = (Map<String, Object>) propertiesObject;
+                                properties.put("callSiteLine", callSiteLine);
+                            }
+                        }
+                    }
+                }
+            }
             if (relationship.length() > 0) {
                 relationship.append("->");
             }
@@ -797,10 +835,46 @@ public class SastCallChainQueryService {
             queryString = extendQueryString(queryString, i);
         }
         List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(allRaw);
+        attachIterativeCallSiteLines(deduped);
         int safeLimit = Math.max(1, limit);
         return deduped.size() > safeLimit
                 ? new ArrayList<Map<String, Object>>(deduped.subList(0, safeLimit))
                 : deduped;
+    }
+
+    /**
+     * 兼容回退路径的调用点行号挂载：迭代展开的行结构为 node,rel,node,rel,...（变量按字母表交替），
+     * 把 CALLS 边 properties.line 挂到紧随其后的节点 properties.callSiteLine，
+     * 与主路径 {@link #pathNodesToRow(List, List)} 的语义保持一致。
+     */
+    private static void attachIterativeCallSiteLines(List<Map<String, Object>> rows) {
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            for (int i = 0; i + 1 < VAR_ALPHABET.length(); i++) {
+                Object edgeObj = row.get(String.valueOf(VAR_ALPHABET.charAt(i)));
+                Object nodeObj = row.get(String.valueOf(VAR_ALPHABET.charAt(i + 1)));
+                if (!(edgeObj instanceof Map) || !(nodeObj instanceof Map)) {
+                    continue;
+                }
+                Map<?, ?> edge = (Map<?, ?>) edgeObj;
+                if (!"CALLS".equals(edge.get("type"))) {
+                    continue;
+                }
+                Object lineObj = edge.get("properties") instanceof Map
+                        ? ((Map<?, ?>) edge.get("properties")).get("line") : null;
+                if (!(lineObj instanceof Number) || ((Number) lineObj).intValue() <= 0) {
+                    continue;
+                }
+                Object propsObj = ((Map<?, ?>) nodeObj).get("properties");
+                if (propsObj instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> props = (Map<String, Object>) propsObj;
+                    props.putIfAbsent("callSiteLine", ((Number) lineObj).intValue());
+                }
+            }
+        }
     }
 
     private List<Map<String, Object>> queryIterativeSingleNodeExpansion(int projectId,

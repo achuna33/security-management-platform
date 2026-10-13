@@ -101,9 +101,23 @@ public final class DefaultEngineFindingFactory {
         if (hasLocalMethodAnalysis && localSinkLine != null) {
             sink = new PathNode(sink.file, localSinkLine, sink.methodName, sink.logicalId);
         }
+        // SINK 调用点合成：sink 是共享逻辑方法节点（如 Logger.error，无源码行号）时，
+        // 用「进入 sink 的 CALLS 边」行号 + 调用方（倒数第二跳）文件还原真实调用点，
+        // 避免漏洞主位置回退到链首 SOURCE（AVUL-SAST-00015541 案例：error 定位到 SysUserServiceImpl:500）
+        boolean callSiteResolved = false;
+        if (!isFileBackedSink(sink) && path.size() >= 2) {
+            PathNode callerHop = path.get(path.size() - 2);
+            Integer callSiteLine = sink.callSiteLine;
+            if (callSiteLine != null && callSiteLine.intValue() > 0
+                    && StringUtils.hasText(callerHop.file)) {
+                sink = new PathNode(callerHop.file, callSiteLine, callerHop.methodName,
+                        sink.logicalId, callerHop.className, callSiteLine);
+                callSiteResolved = true;
+            }
+        }
         PathNode primaryLocation = hasLocalMethodAnalysis && localSinkLine != null
                 ? sink
-                : isFileBackedSink(sink)
+                : callSiteResolved || isFileBackedSink(sink)
                 ? sink
                 : source;
         PathNode sanitizerHeuristic = findSanitizer(path, rule != null ? rule.getSanitizerPattern() : null);
@@ -279,6 +293,10 @@ public final class DefaultEngineFindingFactory {
         }
         if ("SINK".equals(role)) {
             attributes.put("sinkPattern", sinkPattern);
+            if (node.callSiteLine != null && node.callSiteLine.intValue() > 0) {
+                attributes.put("callSiteLine", node.callSiteLine);
+                attributes.put("callSiteResolved", Boolean.TRUE);
+            }
         }
         if ("TAINT_BREAK".equals(kind) || "SANITIZER_HEURISTIC".equals(kind)) {
             attributes.put("sanitizerPattern", rule != null ? rule.getSanitizerPattern() : null);
@@ -372,7 +390,14 @@ public final class DefaultEngineFindingFactory {
             if (!StringUtils.hasText(logicalId)) {
                 logicalId = text(properties.get("id"));
             }
-            path.add(new PathNode(file, integer(properties.get("line")), methodName, logicalId, className));
+            // 调用点行号优先：节点自身 line（几乎恒缺）→ startLine（方法声明行），
+            // callSiteLine 单独存放（进入该节点的 CALLS 边行号，仅用于 sink 调用点合成）
+            Integer line = integer(properties.get("line"));
+            if (line == null || line.intValue() <= 0) {
+                line = integer(properties.get("startLine"));
+            }
+            path.add(new PathNode(file, line, methodName, logicalId, className,
+                    integer(properties.get("callSiteLine"))));
         }
         return path;
     }
@@ -422,17 +447,29 @@ public final class DefaultEngineFindingFactory {
         private final String methodName;
         private final String logicalId;
         private final String className;
+        /**
+         * 该节点作为 callee 被上一跳调用的行号（CALLS 边 line）。
+         * 共享逻辑 sink 节点（如 org.slf4j.Logger.error）自身无源码行号，
+         * 调用点定位只能来自这条边。null 表示边未携带行号。
+         */
+        private final Integer callSiteLine;
 
         private PathNode(String file, Integer line, String methodName, String logicalId) {
-            this(file, line, methodName, logicalId, null);
+            this(file, line, methodName, logicalId, null, null);
         }
 
         private PathNode(String file, Integer line, String methodName, String logicalId, String className) {
+            this(file, line, methodName, logicalId, className, null);
+        }
+
+        private PathNode(String file, Integer line, String methodName, String logicalId,
+                         String className, Integer callSiteLine) {
             this.file = file;
             this.line = line;
             this.methodName = methodName;
             this.logicalId = logicalId;
             this.className = className;
+            this.callSiteLine = callSiteLine;
         }
     }
 }
