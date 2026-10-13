@@ -960,6 +960,18 @@ body {
   margin: 0;
 }
 
+.defect-audit-conclusion-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.defect-audit-conclusion-filter-row .ant-select {
+  flex: 1;
+  min-width: 0;
+}
+
 .defect-audit-filter-summary {
   display: flex;
   align-items: center;

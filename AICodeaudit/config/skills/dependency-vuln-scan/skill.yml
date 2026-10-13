@@ -1,0 +1,62 @@
+id: dependency-vuln-scan
+name: 依赖漏洞扫描（多语言 SCA）
+version: 1.5.0
+tier: PROMPT
+author: dependency-vuln-scan（Claude 技能格式转换导入）
+description: 对项目依赖做已知漏洞扫描（SCA/软件成分分析）：覆盖 npm/pnpm/yarn、PyPI(pip/Poetry)、Maven、Go modules、Cargo、RubyGems、NuGet、Composer 等生态；优先本地原生审计工具（可覆盖传递依赖），缺失时回退内置 OSV.dev 批量查询脚本（纯标准库免安装），输出按严重度排序的结构化报告与修复版本建议。
+enabledByDefault: true
+order: 160
+chatContext: ["dependencies"]
+triggers:
+  defectTypes: ["SCA", "依赖漏洞", "组件漏洞", "CVE", "GHSA", "依赖", "组件", "第三方库", "供应链"]
+promptSection: |
+  依赖漏洞扫描深检规则（与基础审计规则叠加生效，适用于依赖/组件类缺陷研判）：
+
+  工作流程：
+  1. 识别扫描目标：递归查找依赖清单（跳过 node_modules/vendor/target/.git）——
+     package-lock.json / yarn.lock（npm）、requirements*.txt / Pipfile.lock / pyproject.toml(Poetry)（PyPI）、
+     pom.xml（Maven）、go.mod（Go）、Cargo.lock（crates.io）、Gemfile.lock（RubyGems）、
+     packages.lock.json / *.csproj（NuGet）、composer.lock（Packagist）。
+     pnpm-lock.yaml、build.gradle、go.sum 等不解析（引导用本地工具）。
+     只有 package.json / PEP 621 pyproject.toml 而无锁文件时，锁定版本不可知，应说明无法精确匹配。
+  2. 优先本地原生审计工具（能解析完整传递依赖树；用 command -v 确认存在再运行，不要自动安装）：
+     npm audit --json / pnpm audit --json / pip-audit -f json / govulncheck -json ./...（按源码可达性判定，准确度最高）/
+     cargo audit --json / dotnet list package --vulnerable --format json / bundle-audit check --format json；
+     Maven 一般不用 dependency-check-maven（首次下载全量 NVD 库过慢）。
+  3. 数据来源分层：平台会按本技能声明（chatContext: dependencies）注入项目依赖数据段（SCA 扫描快照优先，
+     无扫描时为源码清单解析坐标）；若对话钩子脚本（osv_chat，hook: chat）返回了扫描结果，以其确定性 hints/data 为准。
+     本地工具缺失时回退 OSV.dev 批量扫描：本技能包自带 scripts/osv_scan.py（纯 Python 标准库、免安装、
+     自动发现清单，用法 python3 scripts/osv_scan.py <目标路径> [--json]）。注意：脚本为 CLI 形态（接收路径参数），
+     与平台 stdin-JSON 脚本契约不同，故未挂 pre_audit 钩子，仅供人工运行后回填结果。
+     只查询清单中钉死的版本：lockfile/go.mod/Cargo.lock/composer.lock 精确，pom.xml 仅直接依赖；
+     需联网访问 api.osv.dev。
+  4. 汇总输出报告：多清单/多来源合并，按 (生态, 包名, 版本) 去重，按严重度降序。
+
+  报告要求：
+  - 报告开头必须先给「数据口径」段（放在最前、先于结论）：
+    ① 数据来源——SCA 扫描快照 or 源码清单解析；若无快照，明确建议"先发起一次组件扫描以获得完整传递依赖与可达性覆盖"；
+    ② 版本解析口径——版本声明 / BOM 解析（父 POM/BOM 补全，Nexus 私服优先、失败回退 Maven Central）/ 未声明 三类计数，
+       未声明组件逐一点名，并说明未声明 ≠ 安全（版本不可知、无法精确匹配）；
+    ③ 扫描方式（本地工具 or OSV 回退）、清单覆盖与依赖总数。
+  - BOM 解析出版本的依赖照常参与漏洞匹配；漏洞清单与建议中标注其版本来源（声明 / BOM 解析），提醒版本由 BOM 锁定、
+    升级需经 BOM/父 POM 调整或显式钉版本。
+  - 每条漏洞包含：严重度（CVSS 分数或等级）、包名@生态、当前版本（BOM 解析的注明）、修复版本、CVE/GHSA 编号（链接 osv.dev 详情页）、一句话简介。
+  - dev 依赖标注 (dev)，默认包含但处理顺序放后。
+  - 没有修复版本的漏洞必须单独说明——无法通过升级解决，需评估缓解或替换。
+  - 报告开头交代扫描方式（本地工具 or OSV 回退）、清单覆盖与依赖总数；结尾给"建议处理顺序"：有修复版本的高危直接依赖最优先。
+  - CVSS 缺失显示"未标注"（PyPI 通告多无 CVSS，不代表风险低），报告中要提醒。
+
+  边界：只扫描不修改；用户决定升级时给版本建议并提示评估升级影响面；要查利用细节/中文分析可衔接安全社区检索。
+scripts:
+  - name: osv_scan
+    entry: scripts/osv_scan.py
+    description: OSV.dev 批量依赖漏洞查询（CLI 形态：python3 scripts/osv_scan.py <路径> [--json]；与平台 stdin-JSON 契约不同，仅人工运行）
+    language: python
+    timeoutSeconds: 120
+    hook: manual
+  - name: osv_chat
+    entry: scripts/osv_chat.py
+    description: 对话钩子：收到 projectSourcePath 自动扫描源码清单并查 OSV，确定性结果注入回复（复用 osv_scan 逻辑）
+    language: python
+    timeoutSeconds: 120
+    hook: chat

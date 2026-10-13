@@ -33,6 +33,10 @@ export type DefectAuditRecord = {
   hit?: boolean | number | string | null;
   proofStatus?: string | null;
   confidenceScore?: number | null;
+  /** 污点路径统计（无证据时为空，视为单路径） */
+  pathTotal?: number | null;
+  pathCompleted?: number | null;
+  pathSinkConfirmed?: number | null;
   findingFingerprint?: string | null;
   aiAuditConclusion?: string | null;
   aiAuditResult?: string | null;

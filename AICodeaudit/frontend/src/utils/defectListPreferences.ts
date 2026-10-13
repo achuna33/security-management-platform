@@ -1,5 +1,11 @@
 /**
  * 漏洞列表：展示列 / 高级筛选项 / 快捷筛选项的用户偏好（localStorage）。
+ *
+ * 存储格式 v2 保存“隐藏项”（{ version: 2, hidden: [...] }）而非可见项：
+ * 后续代码新增筛选项/列时，已保存过偏好的浏览器默认能看到新键，
+ * 不会因旧快照里缺少新键而永远不显示（v1 可见列表格式的缺陷）。
+ * v1 的可见列表数据在首次读取时一次性迁移为 v2（按全部可见处理，
+ * 曾被手动隐藏的项会重新出现一次，重新隐藏后以 v2 精确记录）。
  */
 
 export type DefectColumnKey =
@@ -76,6 +82,31 @@ export const DEFAULT_DEFECT_ADVANCED_FILTER_KEYS: DefectAdvancedFilterKey[] =
 export const DEFAULT_DEFECT_QUICK_FILTER_KEYS: DefectQuickFilterKey[] =
   DEFECT_QUICK_FILTER_OPTIONS.map((item) => item.key);
 
+const PREFERENCE_STORAGE_VERSION = 2;
+
+type HiddenPreferencePayload = {
+  version: number;
+  hidden: unknown;
+};
+
+const isHiddenPreferencePayload = (value: unknown): value is HiddenPreferencePayload =>
+  typeof value === 'object'
+  && value !== null
+  && !Array.isArray(value)
+  && (value as HiddenPreferencePayload).version === PREFERENCE_STORAGE_VERSION
+  && Array.isArray((value as HiddenPreferencePayload).hidden);
+
+const writeHiddenPreference = (storageKey: string, hiddenKeys: string[]): void => {
+  try {
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({ version: PREFERENCE_STORAGE_VERSION, hidden: hiddenKeys })
+    );
+  } catch {
+    // 忽略配额等写入失败
+  }
+};
+
 export function loadPreferenceKeys<T extends string>(
   storageKey: string | null,
   validKeys: readonly T[],
@@ -89,25 +120,35 @@ export function loadPreferenceKeys<T extends string>(
     if (!stored) {
       return [...defaults];
     }
-    const parsed = JSON.parse(stored);
-    if (!Array.isArray(parsed)) {
-      return [...defaults];
+    const parsed: unknown = JSON.parse(stored);
+    if (isHiddenPreferencePayload(parsed)) {
+      const hiddenSet = new Set(
+        parsed.hidden.filter((key): key is T =>
+          typeof key === 'string' && validKeys.includes(key as T)
+        )
+      );
+      const visible = validKeys.filter((key) => !hiddenSet.has(key));
+      return visible.length > 0 ? visible : [...defaults];
     }
-    const validSet = new Set(validKeys);
-    const next = parsed.filter((key): key is T => typeof key === 'string' && validSet.has(key as T));
-    return next.length > 0 ? next : [...defaults];
+    if (Array.isArray(parsed)) {
+      // v1 可见列表：一次性迁移为 v2 隐藏格式，按全部可见处理，让新增键浮出
+      writeHiddenPreference(storageKey, []);
+      return [...validKeys];
+    }
+    return [...defaults];
   } catch {
     return [...defaults];
   }
 }
 
-export function savePreferenceKeys(storageKey: string | null, keys: string[]): void {
+export function savePreferenceKeys<T extends string>(
+  storageKey: string | null,
+  visibleKeys: T[],
+  allKeys: readonly T[]
+): void {
   if (!storageKey) {
     return;
   }
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(keys));
-  } catch {
-    // 忽略配额等写入失败
-  }
+  const visibleSet = new Set(visibleKeys);
+  writeHiddenPreference(storageKey, allKeys.filter((key) => !visibleSet.has(key)));
 }

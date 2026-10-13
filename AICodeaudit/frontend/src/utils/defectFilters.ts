@@ -4,6 +4,10 @@ export type AiConclusionFilter = 'vulnerable' | 'not_vulnerable' | 'uncertain' |
 export type HitFilter = 'proven' | 'candidate' | 'sanitized' | 'not_reachable' | 'inconclusive';
 
 export type DefectFilterable = {
+  id?: number;
+  findingId?: number | null;
+  /** 统一漏洞编号：AVUL-{KIND}-{8位findingId} */
+  vulnNo?: string;
   name?: string;
   title?: string;
   ruleName?: string;
@@ -54,7 +58,7 @@ export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
 export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
   { label: '存在漏洞', value: 'vulnerable' },
   { label: '不是漏洞', value: 'not_vulnerable' },
-  { label: '需人工复核/不确定', value: 'uncertain' },
+  { label: '待确认/需人工复核', value: 'uncertain' },
   { label: '结论待解析', value: 'pending' },
   { label: '未审查', value: 'unaudited' },
 ];
@@ -155,6 +159,7 @@ export const filterDefects = <T extends DefectFilterable>(
     }
 
     if (!keyword) return true;
+    // 编号支持三种输入习惯：完整编号 avul-sast-00001042、纯数字 1042、井号 #1042
     const searchableFields = [
       item.name,
       item.title,
@@ -163,6 +168,11 @@ export const filterDefects = <T extends DefectFilterable>(
       item.file,
       item.methodName,
       item.className,
+      item.vulnNo,
+      item.findingId != null ? `#${item.findingId}` : undefined,
+      item.findingId != null ? String(item.findingId) : undefined,
+      item.id != null ? `#${item.id}` : undefined,
+      item.id != null ? String(item.id) : undefined,
     ]
       .filter(Boolean)
       .join(' ')

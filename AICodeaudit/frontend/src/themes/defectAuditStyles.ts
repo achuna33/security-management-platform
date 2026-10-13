@@ -17,7 +17,6 @@ export interface DefectAuditStyles {
   statMedium: CSSProperties;
   statLow: CSSProperties;
   statLabel: CSSProperties;
-  aiResultBox: CSSProperties;
   aiConclusionBox: CSSProperties;
   connectorLine: CSSProperties;
   emptyIconColor: string;
@@ -108,15 +107,6 @@ export function getDefectAuditStyles(tokens: ThemeTokens): DefectAuditStyles {
       fontSize: 12,
       color: color.text.tertiary,
       marginTop: 5,
-    },
-    aiResultBox: {
-      borderRadius: radius.md + 2,
-      padding: '14px 16px',
-      background: color.interactive.selectedBg,
-      border: `1px solid ${color.interactive.selectedBorder}`,
-      fontSize: 13,
-      color: color.text.primary,
-      lineHeight: 1.8,
     },
     aiConclusionBox: {
       borderRadius: radius.md + 2,

@@ -23,8 +23,16 @@ function loadTypescript() {
   }
 }
 
+// 第三方前端产物目录：内容为构建产物/拷贝的类库，不是项目源码（污点分析不适用，是误报重灾区）
+const STATIC_ASSET_DIR_NAMES = new Set(['static', 'public', 'webjars', 'assets', 'vendor']);
+// 逃生口：确有项目把自有源码放 static/ 下时置 NODE_WORKER_KEEP_STATIC_ASSETS=true
+const KEEP_STATIC_ASSETS = String(process.env.NODE_WORKER_KEEP_STATIC_ASSETS || '').toLowerCase() === 'true';
+const MINIFIED_NAME_RE = /\.min\.(js|mjs|cjs|ts|mts|cts)$/i;
+
 function walkSourceFiles(root) {
   const out = [];
+  const skipped = { minified: 0, assetDirs: 0 };
+  const excludeAssetDirs = !KEEP_STATIC_ASSETS;
   function rec(dir) {
     let entries;
     try {
@@ -39,17 +47,45 @@ function walkSourceFiles(root) {
         if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist') {
           continue;
         }
+        if (excludeAssetDirs && STATIC_ASSET_DIR_NAMES.has(ent.name.toLowerCase())) {
+          skipped.assetDirs++;
+          continue;
+        }
         rec(full);
       } else if (ent.isFile()) {
         const ext = path.extname(ent.name).toLowerCase();
         if (JS_EXTS.has(ext)) {
+          // minified 产物（jquery.min.js 等）对污点分析无意义且不可读，无条件跳过
+          if (MINIFIED_NAME_RE.test(ent.name)) {
+            skipped.minified++;
+            continue;
+          }
           out.push(full);
         }
       }
     }
   }
   rec(root);
+  // 统计挂数组不可枚举属性，调用方按需读取（walkSourceFiles 的返回语义保持为纯文件数组）
+  Object.defineProperty(out, 'skippedStats', { value: skipped, enumerable: false });
   return out;
+}
+
+/** minified 内容特征兜底（文件名无 .min 标记的压缩产物，如打包器改名的 bundle）：超长单行。 */
+function isLikelyMinifiedText(text) {
+  if (!text) return false;
+  let maxLine = 0;
+  let lines = 0;
+  let idx = 0;
+  while (idx < text.length && lines < 50) {
+    const nl = text.indexOf('\n', idx);
+    const end = nl === -1 ? text.length : nl;
+    if (end - idx > maxLine) maxLine = end - idx;
+    lines++;
+    if (nl === -1) break;
+    idx = nl + 1;
+  }
+  return maxLine > 1500;
 }
 
 function relFile(root, file) {
@@ -175,6 +211,7 @@ function analyzeProject(projectPath, options) {
   }
   const ts = loadTypescript();
   let files = walkSourceFiles(root);
+  const skippedStats = files.skippedStats || { minified: 0, assetDirs: 0 };
   if (options.changedFiles && options.changedFiles.length) {
     const allow = {};
     options.changedFiles.forEach((f) => { allow[String(f).replace(/\\/g, '/')] = true; });
@@ -202,6 +239,10 @@ function analyzeProject(projectPath, options) {
     }
     const text = fs.readFileSync(file, 'utf8');
     const rel = relFile(root, file);
+    if (isLikelyMinifiedText(text)) {
+      skippedStats.minified++;
+      continue;
+    }
     if (ts) {
       extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile);
     } else {
@@ -209,7 +250,19 @@ function analyzeProject(projectPath, options) {
     }
   }
   resolveProjectCallees(root, functions, calls, importsByFile);
+  // TODO-T2：imports 收集完毕后计算 MongoDB 语境文件集（.find/aggregate 判 NoSQL 的前置门）
+  MONGO_FILES = computeMongoFiles(importsByFile);
+  try {
+    return analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
+      symbols, calls, functions, findings, importsByFile, parseErrors);
+  } finally {
+    MONGO_FILES = null;
+  }
+}
 
+/** analyzeProject 主体（文件已收集、语境已计算）；拆出以便 MONGO_FILES 生命周期收口。 */
+function analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
+  symbols, calls, functions, findings, importsByFile, parseErrors) {
   const summaries = {};
   // M1-4 两遍分析：第一遍无包装名单（算出各函数 sinkHits），第二遍把
   // 「自身无 sink 且所有 return 均为 sanitize 家族表达式」的本地函数注册为 sanitizer 包装，
@@ -289,6 +342,7 @@ function analyzeProject(projectPath, options) {
       parser: ts ? 'typescript-api' : 'text-fallback',
       lockfilePackages: lockfile.packages,
       lockfileDependencies: lockfile.dependencies,
+      thirdPartySkipped: skippedStats,
     },
     symbols: symbols,
     routes: functions.filter((f) => f.isHandler).map((f) => ({
@@ -933,6 +987,24 @@ function isSanitizerExpr(s, sanitizerFnNames) {
   return false;
 }
 
+// TODO-T2 MongoDB 语境：`.find()/.findOne()/.aggregate()` 在 DOM/数组（jQuery/lodash/原生）里是
+// 查询/遍历而非 NoSQL 查询——仅当所在文件引入 mongodb/mongoose 才按 NoSQL 判定（同步分析，模块级安全）
+let MONGO_FILES = null;
+function computeMongoFiles(importsByFile) {
+  const s = new Set();
+  const re = /(^|\/)(mongodb|mongoose)(\/|$)/;
+  Object.keys(importsByFile || {}).forEach((rel) => {
+    const specs = importsByFile[rel] || [];
+    for (let i = 0; i < specs.length; i++) {
+      if (re.test(String(specs[i].specifier || ''))) {
+        s.add(rel);
+        return;
+      }
+    }
+  });
+  return s;
+}
+
 function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, sanitizerFnNames) {
   const c = callee.replace(/\s/g, '');
   const loc = { file: fn.file, line: line || fn.startLine, methodName: fn.logicalId };
@@ -977,7 +1049,12 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     if (spawnArr) return;
     hit('js-command-injection', 'COMMAND_INJECTION', 'critical', 'PROVEN', ['cmd'], 0);
   }
-  if (/(^|\.)(eval|Function)$/.test(c) || c === 'vm.runInNewContext' || c === 'vm.runInThisContext') {
+  if (/(^|\.)(eval|Function)$/.test(c)) {
+    // TODO-T2 客户端动态求值归 DOM_XSS（medium）：浏览器/通用代码里的 eval(new Function) 是
+    // XSS 链路而非服务端代码执行；服务端 vm.* 单独按 CODE_EXECUTION critical 处理
+    hit('js-code-execution', 'DOM_XSS', 'medium', 'PROVEN', ['code'], 0);
+  }
+  if (c === 'vm.runInNewContext' || c === 'vm.runInThisContext') {
     hit('js-code-execution', 'CODE_EXECUTION', 'critical', 'PROVEN', ['code'], 0);
   }
   if (/(^|\.)(readFile|readFileSync|createReadStream|writeFile|writeFileSync)$/.test(c)) {
@@ -996,8 +1073,11 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     hit('js-sql-injection', 'SQL_INJECTION', 'high', 'PROVEN', ['sql'], 0);
   }
   if (/\.find$|\.findOne$|\.aggregate$/.test(c)) {
-    const v = (argTaint[0] || []).length ? 'CANDIDATE' : 'INCONCLUSIVE';
-    hit('js-nosql-injection', 'NOSQL_INJECTION', 'high', v === 'CANDIDATE' ? 'CANDIDATE' : 'INCONCLUSIVE', ['nosql'], 0);
+    // TODO-T2 MongoDB 语境门：无 mongodb/mongoose 引用的文件里 .find() 是 DOM/数组遍历，不产 NoSQL finding
+    if (MONGO_FILES && MONGO_FILES.has(fn.file)) {
+      const v = (argTaint[0] || []).length ? 'CANDIDATE' : 'INCONCLUSIVE';
+      hit('js-nosql-injection', 'NOSQL_INJECTION', 'high', v === 'CANDIDATE' ? 'CANDIDATE' : 'INCONCLUSIVE', ['nosql'], 0);
+    }
   }
   if (/compile$|render$/.test(c) && /template|ejs|pug|handlebars/i.test(fn.text + callee)) {
     hit('js-template-injection', 'TEMPLATE_INJECTION', 'high', 'CANDIDATE', ['tmpl'], 0);
@@ -1107,7 +1187,8 @@ function collectFindings(logicalId, summaries, functions, findings, depth, stack
 function ruleType(code) {
   const map = {
     'js-command-injection': 'COMMAND_INJECTION',
-    'js-code-execution': 'CODE_EXECUTION',
+    // 客户端 eval/Function 主场景为 DOM XSS（直击 vm.* 时已在 finding 层标 CODE_EXECUTION）
+    'js-code-execution': 'DOM_XSS',
     'js-path-traversal': 'PATH_TRAVERSAL',
     'js-ssrf': 'SSRF',
     'js-sql-injection': 'SQL_INJECTION',

@@ -968,6 +968,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 改动：`ProjectArchiveSession` 新增源码文本 grep（`grepSourceLines` 逐行 token 检索 + `countSourceTextEntries`/`listSourceTextEntryPaths` 覆盖统计，13 类源码扩展名、超大条目跳过）；新增 `VerifyNoCallersTool`（AgentTool SPI，context 注入同 SupplementMethodsTool 机制）——解析签名/FQN.方法，`.name(` 点调用形态启发式分类 call/mention，默认排除声明类文件，返回 `{scannedFiles, modules, declaringFilesExcluded, callSites, ambiguousMentions, zeroHit, hits}`，zeroHit 时 verdictHint 明示「引擎 ASSUMED + 图 total=0 + zeroHit ⇒ 可终局不是漏洞」；注册进 `auditAgentToolbox`（AUDIT 场景无白名单即全量可用）。
 - 验证：新增 `VerifyNoCallersToolTest` 4 用例（零命中带覆盖统计/真调用检出并排除声明类/上下文缺失拒绝/方法引用解析），连带回归 24 用例全绿；**实战胜收：重跑 92972，模型调用本工具获 zeroHit=true（342 文件/6 模块/排除 HttpUtils 声明文件 6 行/零调用零提及）后自行终局 ALL_PATHS_NOT_VULNERABLE——项目 68 需人工复核 12→0 全清**（误报 118、确认有风险 33）。小观察：本轮仍有 3 次图工具旧式缺参调用（别名未覆盖的参数形态），不阻断（后续可补 alias）。
 
+### TODO-125 [~] 污点链 SINK 调用点定位整改——CALLS 边行号贯通建图/查询/契约/前端（2026-10-12）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：AVUL-SAST-00015541（RuoYi LOG_INJECTION）审计中，链的 SINK 是全项目共享的逻辑方法节点（`org.slf4j.Logger.error`，无调用点行号），前端"最后一跳"反解到与链无关的调用点（Md5Utils 的 `log.error("MD5 Error...", e)`），误导链级评审。行号在建图/查询/契约/后端兜底/前端兜底五层连续丢失（详见《开发设计方案-污点链SINK调用点定位整改.md》§1）。本次只做定位贯通，不做假链剪枝（用户决策，假链继续靠链级评审兜底）。
+- 改动（backend-scan-orch）：`MethodCallGraphGenerator` 新增 `edgeCallSites` 调用点行号收集（JavaParser range + ASM visitLineNumber 滚动行号，覆盖三类调用/构造器委托/动态分派目标边）；`MethodCallGraphService.parseCallGraphFile` 填 `rel.line`；`MethodRepository` ON MATCH 补 `rel.line=coalesce(rel.line,r.line)` 回填；`SastCallChainQueryService` 两处 Cypher 投影 `relationships(path)` 行号 + `pathNodesToRow` 挂节点 `properties.callSiteLine`（iterative 回退同步）+ 消费侧 `containsKey` 防御；`DefaultEngineFindingFactory` readPath 行号优先级修正（line→startLine）+ 共享逻辑 sink 主位置合成「倒数第二跳文件+边行号」+ SINK EvidenceStep 带 callSiteLine/callSiteResolved；`CallSiteLineLocator` 补类级 static 字段类型解析（`log` receiver 可解析）。
+- 改动（frontend）：`DefectAuditContent.tsx` navigateCallChainHop 优先消费 callSiteLine + SINK 跳特判（打开调用方文件高亮调用行）+ findMethodLineInCode 词边界；`defectLocation.ts` sink 位置合成 + 带调用点行号的链优先于纯最长链；新增 `defectLocation.callSite.test.mjs`。
+- 验证：JDK8 mvn 编译/新增单测 11 项全绿（含 RuoYi 真实源码锚点 `importUser→Logger.error` 边=第 500 行，`MethodCallGraphGeneratorRuoYiSourceIT` 本地无扫描包自动跳过）；前端 tsc + node --test 3 项全绿；本次引入的 `ArtifactFindingCallGraphResolverTest` mock 缺 key NPE 已同步修复（5/5）。存量失败 2 类与本次无关（AuditChainContractConformanceTest 黄金 fixture 缺 vulnerabilityId/verdictInherited——TODO-070/095 遗留；ProjectGraphMutationGuardTest mockito 严格 stub）。
+- 遗留：① 部署后需重建 scan-orch 并重扫项目 68 做端到端验收（方案文档 §6）；② 重扫会使共享逻辑 sink 类 finding 指纹迁移（15541 将按调用点拆为两指纹，方案文档 §4.3），需低峰期执行并预告运营；③ 假链剪枝（末跳方法体内污点入参验证）未立项。
+
 ### TODO-124 [x] Token 消耗使用统计——运维监控「Token 用量」通道（2026-10-12）
 - 负责人：本轮开发（ZCode 会话）
 - 背景：全库唯一逐条 token 明细表 `agent_conversation_log`（assistant 消息带 prompt/completion tokens、模型、时延，可按项目/缺陷/时间归因，覆盖审计/对话/报告三场景全部 LLM 调用）只有「按缺陷」维度聚合（defect 级对话端点），缺全局统计接口与面板——AI 用量无处可看。经确认：做成产品功能、挂运维监控页、第一版不做成本（¥）换算。
@@ -977,9 +985,37 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 遗留：①按日分桶为 UTC 日界（DB 存储 serverTimezone=UTC，CST 晚间调用会落入前一日桶），与全站时间口径一致，未单独换算；②索引创建为 INFO 日志，WARN 级控制台不可见，可 `SHOW INDEX FROM agent_conversation_log` 复核；③指标仅统计 conversation-log 开启期间数据（开关关闭期无兜底计数）。
 - 明确不做（v1）：成本（¥）换算与模型单价配置；ai-mem 引擎用量（analysis_runs.metrics_json）并入；独立用量汇总表/预聚合任务；conversation-log 开关关闭期用量兜底。
 
+### TODO-127 [x] 外层补码轮兜底——内层 Agent 图提前收束后 requested_methods 无人服务（AVUL-SAST-00016209，2026-10-13）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：AVUL-SAST-00016209（项目 69 JeecgBoot，FreemarkerParseFactory 模板注入）审计以 `SUPPLEMENT_UNRESOLVED[SysMessageTemplateController]` 落「需要人工复核」。完整证据链：内层 Agent 图 4 轮（预算 5）后模型第 4 轮纯文本输出（进度叙述、无工具调用）→ `AgentGraphRunner` 无工具调用即收束 → 结构化补全产出「还不确定～」+ requested_methods（5 个类 FQN）→ FULL_ONCE 外层 `!innerGraph` 守卫（1320 行）永久跳过外层补码 → 链契约修复 → 落库闸强制人工复核。**制品内文件全部存在**（unzip 核实），S5b 对账告警 `supply_gap_file_present` 为此复发 3 起（95941/95943/96470）——「检测到缺口」有，「回补」无。SEGMENTED 路径 1580 行 `!nativeInnerSupplement` 同病根。
+- 改动（backend）：`HitDefectAuditOrchestrator` FULL_ONCE 轮内顺序重排——结构化补全先于补码判定（内层图常以纯文本收束，requested_methods 需先经补全显形），守卫抽为 `shouldRunOuterSupplementRound(timedOut, parsed, iteration, iterationLimit)` 且不再关心本轮是否跑过内层图；SEGMENTED 点名补码守卫去掉 `!nativeInnerSupplement` 互斥。命中去重（supplementedSignatures 含内层图已补签名）、`MAX_CONSECUTIVE_GUIDANCE_ROUNDS`、字符上限等既有防线全部保留，无新增无界轮次风险。
+- 改动（契约/文档）：`contracts/feature-flags.md` native-inner-supplement 行补「TODO-127 起外层循环不再与之互斥」说明。
+- 验证：新增 `HitDefectAuditOuterSupplementFallbackTest` 7 用例（事故原样形态：类 FQN 点名应触发/预算边界/超时/终局结论阻断/纯文本不直接触发/null 防御）全绿；audit.ai + supplement 全包回归 **256 例全绿**（含树上 TODO-126 在途改动，JDK8 编译）。
+- **端到端实证（2026-10-13 12:03，newcode 镜像重审 96235/AVUL-SAST-00016209）**：外层补码轮在旧断点位置（内层图输出「还不确定～」后 7ms）成功接管，共 3 轮外层补码；补码总账 `requested=10, methodHit=3 + fuzzyHit=2 + classHit=2`（Controller 类源码、SysBaseApiImpl.sendTemplateMessage、ShiroConfig 模糊位置修正全部送达，旧版为 5 个类 FQN 零送达）；review_reason 由 `SUPPLEMENT_UNRESOLVED[SysMessageTemplateController]` 变为 `SUPPLEMENT_EXHAUSTED`（预算用尽的诚实兜底，非送码失败）；模型基于补到的代码证伪直接注入（testData→paras）、确认二阶存储型路径条件（/add、/edit 无 @RequiresPermissions + Shiro anon 白名单不含 /sys/message/** + yml excludeUrls 部署态未知）；修复部署后**零新增 supply_gap 告警**；单缺陷成本 4 轮 LLM / 62,744 in / 5,742 out / 142s。
+- 遗留：①`AgentGraphRunner` 对「进度叙述型纯文本收束」的 nudge 增强（方向 2）未做，留观察——外层兜底已能接住这类收束；②`supply_gap_file_present` 告警量应随本修复下降，运维侧关注；③SUPPLEMENT_EXHAUSTED 型复核若需进一步压降，可评估 max-iterations-high-sev 再放宽一档（本轮 4 轮用满，模型末轮仍在收敛中）。
+
+### TODO-128 [x] 内容库导入连通性修复——system_settings 固化 localhost endpoint 压过 docker profile（2026-10-13）
+- 负责人：本轮开发（ZCode 会话）
+- 根因（已排查闭环）：`system_settings` 五行 `ai.audit.code-store-blob-*`（2026-09-10 设置页初始化写入）把 endpoint 固化为 `http://localhost:9000`，按解析链（DB 设置 enabled=1 → properties/env）永久覆盖 `http://minio:9000`；后端容器内 localhost:9000 无服务 → 导入 PUT `Connection refused`（6 制品全 FAILED、code_store_source_file 空）。下游：补码内容库层永远走归档回退、边提案文件复验腿失效（63/74 REJECTED_FILE_NOT_FOUND）、`VERIFIED_INJECTED` 全库 0 次。MinIO 本身完全就绪（网络 200/凭据匹配/bucket 存在）。
+- 方案：`AICodeaudit/内容库导入连通性修复方案.md`。
+- **L0（数据修正）**：endpoint 设置行置空回落 profile 解析链（容器 minio:9000 / 本机 localhost:9000）；项目 69 立即回灌验证 **READY/1572 文件/7983 方法块/1.36MB**。
+- **L1（防复发，同批落地）**：①`HttpObjectBlobStore.probe()` 健康探测 + `describe()` 附 probe + 新端点 `GET /api/ai-audit/code-store/blob-status`（免 projectId，实测 endpoint=minio:9000 reachable 200/1ms）；②设置保存防呆——`SystemSettingServiceImpl` 三写入口对 endpoint 键非空值探测可达否则拒绝（实测保存 http://127.0.0.1:1 → 该键 false），种子默认值 localhost:9000 改空串根除固化源；③R4 告警 `codestore_import_failed`（CodeStoreImportFailedRule + AlertScheduler + AlertProperties 去抖 1 轮，FAILED 即 warning、回灌 READY 即 RESOLVED；契约 alert-v1 双 schema enum + api.md + feature-flags.md 登记）。
+- **前端**：CodeStoreSettings endpoint 可空（留空跟随部署环境）+ 保存前探测语义提示 + 实时连通性红绿 Tag（blob-status）+ batch 分键成败提示；tsc 零错。
+- 验证：新增 `CodeStoreImportFailedRuleTest` 5 例 + `SystemSettingCodestoreEndpointGuardTest` 4 例 + `HttpObjectBlobStoreTest` probe 1 例全绿；告警全家/契约对拍/开关治理 36 例全绿（JDK8）；**生产实证**：R4 对 10 个 FAILED 项目各触发一条 FIRING（07:36:46 批量落表）、blob-status 探测 200、防呆拒绝生效；L2 回灌 10 项目后告警转 RESOLVED（见提交记录行）。
+- 部署插曲（与本次改动无关）：重建后端容器时撞 MySQL 僵尸事务（旧实例残留连接 25 分钟持有 279 行锁致 vulnIntelSyncService 启动锁超时），`KILL` 锁持有连接后恢复 healthy——排查时注意 processlist 最老 Sleep 连接 ≠ innodb_trx 锁持有者，以 innodb_trx.trx_mysql_thread_id 为准。
+- 遗留：①历史 63 条 FILE_NOT_FOUND 提案是「卷宗柜为空」时期的产物，不可作为模型引用质量的依据；②下一条自然边提案出现时观察文件复验腿真实判定（出现首条 VERIFIED_INJECTED 或语义正确的拒绝即闭环）。
+
+### TODO-126 [~] 审计运维能力批次——断流补审/第三方豁免闸门/verify_no_callers/Chat 模型调用闸门/供应商注册表（2026-10-13 补记）
+- 负责人：前序 ZCode 会话（本会话代提交并补台账）
+- 内容：STREAM_ERROR 批末短冷却补审轮（runReauditRounds 泛化）；第三方库豁免闸门（minified/静态资源不派发 LLM）；verify_no_callers 权威零调用者核查工具（实战胜收：项目 68 需人工复核 12→0）；Chat 模型调用闸门与并发钳制；批次会话录像；AI 供应商注册表与 AI 配置总览面板。代码已随 2026-10-13 fc74f5f5 提交（检测器/规则目录批次随 c198eda2，未单列台账编号）。
+- 验证口径：随 TODO-127 会话回归 audit.ai+supplement 全包 256 例全绿（含本批全部在途改动）；子项各有单测。端到端验收与逐项台账细化待后续会话补齐。
+- 下一步：按子项拆分细化验收并回写。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-13 | 待提交 | TODO-128 | 内容库导入连通性修复：L0 endpoint 设置置空回落 profile + L1 probe/describe/blob-status 端点 + 设置保存防呆（种子 localhost 根除）+ R4 codestore_import_failed 告警（规则/调度/契约/开关登记）+ 前端 endpoint 可空与连通红绿 | 新增 10 用例 + 告警/契约/治理 36 例全绿（JDK8+tsc）；生产实证：blob-status 探测 200、防呆拒存 127.0.0.1:1、R4 对 10 FAILED 项目 FIRING→回灌全 READY→10 条 RESOLVED、内容库 11,019 文件/60,849 块 | 观察下一条边提案的文件复验腿真实判定（首条 VERIFIED_INJECTED 即终极闭环） |
+| 2026-10-13 | 待提交 | TODO-127 | 外层补码轮兜底：FULL_ONCE 结构化补全先于补码判定 + shouldRunOuterSupplementRound 去除 !innerGraph 互斥；SEGMENTED 去 !nativeInnerSupplement 互斥；feature-flags.md 说明更新 | 新增 7 用例全绿；audit.ai+supplement 全包 256 例全绿（JDK8）；E2E 重审 96235：SUPPLEMENT_UNRESOLVED→EXHAUSTED，补码 10 请求 7 命中，零新增 supply_gap 告警 | 提交号回填待定；观察 supply_gap 告警下降 |
 | 2026-10-12 | 5aacd07 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
 | 2026-10-12 | 待提交 | TODO-122 | LlmErrorClassifier 误判修复：中转站「成员余额不足」不再被识别为「GLM 错误码 1113」，新增准确的账户余额提示；isQuotaExhausted 收紧「余额不足」匹配（排除成员余额，保留 code:1113 检测） | LlmErrorClassifier 相关单测待补跑 | PR 合并后回写完成状态与真实提交号 |
 | 2026-10-11 | 09115e8 | TODO-120 | 批量系统扫描提交前预检：/batch-scan/precheck（版本口径一致的复用重扫项目清单 + 漏洞/AI 结论/组件快照规模）+ 前端提交前重置确认弹窗（补登记——代码随 10-10 会话落地但漏登记台账） | BatchSystemScanServiceImplTest 回归全绿 | — |
