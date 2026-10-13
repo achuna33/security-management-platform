@@ -365,11 +365,11 @@ const BlackboardChainPage: React.FC = () => {
                     </div>
                   )}
                   {activeView === 'reported' ? (
-                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} />
+                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} layoutKey={`${defectId}:${active?.chainId ?? 'chain'}`} />
                   ) : (() => {
                     const idx = Number(activeView.slice(3));
                     const dc = (discovered ?? [])[idx];
-                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} />;
+                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} layoutKey={`${defectId}:${active?.chainId ?? 'chain'}`} />;
                     return (
                       <>
                         <TaintChainCanvas
@@ -382,6 +382,7 @@ const BlackboardChainPage: React.FC = () => {
                           })}
                           onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })}
                           selectedKey={selectedNode?.key ?? null}
+                          layoutKey={`${defectId}:dc-${idx}`}
                         />
                         <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
                           长链由实时图 BFS 发现（项目内类、HTTP Controller 终止）；污点语义以上报链判定为准

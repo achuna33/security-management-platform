@@ -82,7 +82,9 @@ const TaintChainCanvas: React.FC<{
   /** TODO-132：节点点击（右侧详情展开）；source 区分主链节点/邻域调用者。 */
   onSelectNode?: (key: string, source: 'chain' | 'neighbor') => void;
   selectedKey?: string | null;
-}> = ({ chain, overlay, onSelectNode, selectedKey }) => {
+  /** TODO-133：布局持久化键（defectId:chainId/视图）；提供时拖拽布局存 localStorage。 */
+  layoutKey?: string;
+}> = ({ chain, overlay, onSelectNode, selectedKey, layoutKey }) => {
   const { nodes, fate, cutIndex, verdict } = chain;
   const outerRef = React.useRef<HTMLDivElement>(null);
   const [scale, setScale] = React.useState(1);
@@ -125,7 +127,101 @@ const TaintChainCanvas: React.FC<{
   }, [nodes, neighborsByNode]);
 
   const topOffset = maxChips > 0 ? maxChips * (CHIP_H + CHIP_GAP) + 8 : 0;
-  const { pos, width, height } = React.useMemo(() => chainLayout(nodes, topOffset), [nodes, topOffset]);
+  const { pos } = React.useMemo(() => chainLayout(nodes, topOffset), [nodes, topOffset]);
+
+  // ---- TODO-133：节点可拖动——布局算法不动，位移以 offset 叠加；拖拽与点击以 4px 阈值区分 ----
+  const LAYOUT_STORE_PREFIX = 'bbchain-layout-v1:';
+  const [offsets, setOffsets] = React.useState<Record<string, { x: number; y: number }>>({});
+  const [draggingKey, setDraggingKey] = React.useState<string | null>(null);
+  const dragRef = React.useRef<{ key: string; startX: number; startY: number; orig: { x: number; y: number }; moved: boolean } | null>(null);
+  // ref 镜像：pointerup 持久化时取最新位移（同步连发事件下闭包 state 可能滞后一批）
+  const offsetsRef = React.useRef<Record<string, { x: number; y: number }>>({});
+  const applyOffsets = React.useCallback((next: Record<string, { x: number; y: number }>) => {
+    offsetsRef.current = next;
+    setOffsets(next);
+  }, []);
+
+  React.useEffect(() => {
+    if (!layoutKey) return;
+    try {
+      const raw = window.localStorage.getItem(LAYOUT_STORE_PREFIX + layoutKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, { x: number; y: number }>;
+        const clean: Record<string, { x: number; y: number }> = {};
+        Object.entries(parsed).forEach(([k, v]) => {
+          if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) clean[k] = { x: v.x, y: v.y };
+        });
+        applyOffsets(clean);
+        return;
+      }
+    } catch { /* 忽略坏数据 */ }
+    applyOffsets({});
+  }, [layoutKey, applyOffsets]);
+
+  const persistOffsets = React.useCallback((next: Record<string, { x: number; y: number }>) => {
+    if (!layoutKey) return;
+    try {
+      window.localStorage.setItem(LAYOUT_STORE_PREFIX + layoutKey, JSON.stringify(next));
+    } catch { /* 存储满等场景静默 */ }
+  }, [layoutKey]);
+
+  /** 布局基础位 + 拖拽位移（节点与 chip 通用）。 */
+  const off = (key: string) => offsets[key] ?? { x: 0, y: 0 };
+  const eff = (i: number) => {
+    const p = pos[i];
+    const o = off(nodes[i].key);
+    return { x: p.x + o.x, y: p.y + o.y };
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLElement>, key: string) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch { /* 合成/非活跃 pointer 下忽略，拖拽逻辑不依赖 capture */ }
+    dragRef.current = { key, startX: e.clientX, startY: e.clientY, orig: off(key), moved: false };
+    setDraggingKey(key);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = (e.clientX - d.startX) / scale;
+    const dy = (e.clientY - d.startY) / scale;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) d.moved = true;
+    applyOffsets({ ...offsetsRef.current, [d.key]: { x: d.orig.x + dx, y: d.orig.y + dy } });
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLElement>, key: string, clickAction?: () => void) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDraggingKey(null);
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch { /* 忽略 */ }
+    if (d && !d.moved && clickAction) {
+      clickAction();
+      return;
+    }
+    persistOffsets(offsetsRef.current);
+  };
+
+  /** 画布边界按拖拽后的实际占位扩展。 */
+  const bounds = (() => {
+    let maxX = 0;
+    let maxY = 0;
+    nodes.forEach((_, i) => {
+      const p = eff(i);
+      maxX = Math.max(maxX, p.x + NODE_W);
+      maxY = Math.max(maxY, p.y + NODE_H);
+      (neighborsByNode.get(nodes[i].key) ?? []).slice(0, MAX_NEIGHBOR_CHIPS).forEach((nb) => {
+        const o = off(nb.fromKey);
+        maxX = Math.max(maxX, p.x + o.x + NODE_W);
+        maxY = Math.max(maxY, p.y + o.y - CHIP_H);
+      });
+    });
+    return { width: maxX + MARGIN, height: maxY + MARGIN + 24 };
+  })();
+  const width = bounds.width;
+  const height = bounds.height;
 
   React.useEffect(() => {
     const el = outerRef.current;
@@ -163,8 +259,8 @@ const TaintChainCanvas: React.FC<{
       <div style={{ width, height, position: 'relative', transform: `scale(${scale})`, transformOrigin: '0 0' }}>
         <svg width={width} height={height} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
           {nodes.slice(0, -1).map((_, i) => {
-            const a = pos[i];
-            const b = pos[i + 1];
+            const a = eff(i);
+            const b = eff(i + 1);
             const st = edgeStyle(i);
             const ltr = b.x >= a.x;
             const x1 = ltr ? a.x + NODE_W : a.x;
@@ -212,17 +308,21 @@ const TaintChainCanvas: React.FC<{
 
         {nodes.map((n, i) => {
           const meta = TAINT_ROLE_META[n.role];
-          const p = pos[i];
+          const p = eff(i);
           return (
             <div
               key={n.key + i}
-              onClick={onSelectNode ? () => onSelectNode(n.key, 'chain') : undefined}
-              title={onSelectNode ? '点击查看节点详情' : n.key}
+              onPointerDown={(e) => onPointerDown(e, n.key)}
+              onPointerMove={onPointerMove}
+              onPointerUp={(e) => onPointerUp(e, n.key, onSelectNode ? () => onSelectNode(n.key, 'chain') : undefined)}
+              title={onSelectNode ? '拖动调整布局 · 点击查看节点详情' : '拖动调整布局'}
               style={{
                 position: 'absolute',
                 left: p.x,
                 top: p.y,
-                cursor: onSelectNode ? 'pointer' : undefined,
+                touchAction: 'none',
+                userSelect: 'none',
+                cursor: draggingKey === n.key ? 'grabbing' : 'grab',
                 outline: selectedKey === n.key ? '2px solid #1677ff' : undefined,
                 outlineOffset: 1,
                 width: NODE_W,
@@ -265,20 +365,22 @@ const TaintChainCanvas: React.FC<{
         {nodes.map((n, i) => {
           const neighbors = neighborsByNode.get(n.key) ?? [];
           if (neighbors.length === 0) return null;
-          const p = pos[i];
+          const p = eff(i);
           const shown = neighbors.slice(0, MAX_NEIGHBOR_CHIPS);
           const more = neighbors.length - shown.length;
           return (
             <React.Fragment key={`nb-${n.key}-${i}`}>
               {shown.map((nb, j) => {
-                const cy = p.y - (shown.length - j) * (CHIP_H + CHIP_GAP) + CHIP_GAP;
+                const o = off(nb.fromKey);
+                const cx = p.x + 4 + o.x;
+                const cy = p.y - (shown.length - j) * (CHIP_H + CHIP_GAP) + CHIP_GAP + o.y;
                 const llm = nb.origin === 'LLM_PROPOSED';
                 const traced = traceByFrom.has(nb.fromKey);
                 return (
                   <React.Fragment key={nb.fromKey}>
                     <svg width={width} height={height} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
                       <path
-                        d={`M ${p.x + NODE_W / 2} ${p.y - 2} L ${p.x + NODE_W / 2} ${cy + CHIP_H}`}
+                        d={`M ${p.x + NODE_W / 2} ${p.y - 2} L ${cx + (NODE_W - 8) / 2} ${cy + CHIP_H}`}
                         fill="none"
                         stroke={llm ? '#fa8c16' : '#c6ccd6'}
                         strokeWidth={llm ? 1.6 : 1}
@@ -287,13 +389,17 @@ const TaintChainCanvas: React.FC<{
                       />
                     </svg>
                     <div
-                      onClick={onSelectNode ? () => onSelectNode(nb.fromKey, 'neighbor') : undefined}
-                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? `（审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮）` : ''}${onSelectNode ? '（点击查看详情）' : ''}`}
+                      onPointerDown={(e) => onPointerDown(e, nb.fromKey)}
+                      onPointerMove={onPointerMove}
+                      onPointerUp={(e) => onPointerUp(e, nb.fromKey, onSelectNode ? () => onSelectNode(nb.fromKey, 'neighbor') : undefined)}
+                      title={`${nb.fromKey}${llm ? '（LLM 提案边，机械复验后入图）' : ''}${traced ? `（审计中查询过·第 ${traceByFrom.get(nb.fromKey)?.turn ?? '?'} 轮）` : ''}（拖动调整 · 点击查看详情）`}
                       style={{
                         position: 'absolute',
-                        left: p.x + 4,
+                        left: cx,
                         top: cy,
-                        cursor: onSelectNode ? 'pointer' : undefined,
+                        touchAction: 'none',
+                        userSelect: 'none',
+                        cursor: draggingKey === nb.fromKey ? 'grabbing' : 'grab',
                         outline: selectedKey === nb.fromKey ? '2px solid #1677ff' : undefined,
                         width: NODE_W - 8,
                         height: CHIP_H,
@@ -323,7 +429,7 @@ const TaintChainCanvas: React.FC<{
                 );
               })}
               {more > 0 && (
-                <div style={{ position: 'absolute', left: p.x + 8, top: p.y - (shown.length + 1) * (CHIP_H + CHIP_GAP) + CHIP_GAP,
+                <div style={{ position: 'absolute', left: p.x + 8 + off(n.key).x, top: p.y - (shown.length + 1) * (CHIP_H + CHIP_GAP) + CHIP_GAP + off(n.key).y,
                   fontSize: 8.5, color: '#98a1ae', zIndex: 2 }}>
                   +{more} 个调用者
                 </div>
@@ -338,6 +444,23 @@ const TaintChainCanvas: React.FC<{
             </React.Fragment>
           );
         })}
+
+        {/* TODO-133：重置布局（存在拖拽位移时显示） */}
+        {Object.keys(offsets).length > 0 && (
+          <button
+            onClick={() => {
+              applyOffsets({});
+              persistOffsets({});
+            }}
+            style={{
+              position: 'absolute', right: 10, top: 8, zIndex: 4, fontSize: 11,
+              padding: '2px 10px', borderRadius: 999, cursor: 'pointer',
+              color: '#4b5563', background: 'rgba(255,255,255,.9)', border: '1px solid #dde2e9',
+            }}
+          >
+            重置布局
+          </button>
+        )}
 
         {/* 命运图例 */}
         <div style={{

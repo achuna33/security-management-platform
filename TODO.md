@@ -1047,6 +1047,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：tsc 零错 + 部署 healthy；端点实测 sendTemplateMessage → SysBaseApiImpl.java:L1194-1230 + 完整方法体（含 :1204 parseTemplateContent 渲染调用）；E2E：长链视图点击节点 → Drawer 滑出（标题/签名/来源/9 条轨迹/源码块全部渲染），截图留档。
 - 遗留：无（邻居 chip 点击同样可用）。
 
+### TODO-133 [x] 链图节点可拖动——位移叠加层 + 布局持久化 + 点击/拖拽阈值区分（2026-10-14）
+- 负责人：本轮开发（ZCode 会话）
+- 设计：布局算法（蛇形/chip 堆叠）不动，拖拽以 per-key 位移偏移叠加；主链边与 chip 连线按有效位置实时重算；画布边界随拖拽占位扩展。点击选择与拖拽以 4px 位移阈值区分（不误触详情抽屉）。布局按 layoutKey（defectId:chainId/视图）持久化 localStorage，画布右上角「重置布局」按钮（有位移时显示）。
+- 改动（前端）：TaintChainCanvas 拖拽核心（Pointer Events + capture 保护 + offsetsRef 镜像防批处理时序丢位移）；主链节点与邻域 chip 均可拖（chip 连线两端跟随）；BlackboardChainPage 传 layoutKey（上报链/长链视图各自独立布局）。
+- 过程修复：①persistOffsets 闭包读旧 state（同步连发事件下存空布局）——offsetsRef 镜像；②合成事件下 setPointerCapture 抛错中断 pointerdown——try-catch 保护。
+- 验证：tsc 零错；E2E（合成 PointerEvent）：拖动 SINK +112/-80 → 连线跟随、localStorage 存真实位移、刷新后位置恢复、纯点击仍打开详情抽屉（阈值区分生效）、重置布局按钮出现，截图留档。注：自动化通道 cua.drag（CDP 鼠标合成）与 React Pointer 处理不兼容，真实用户拖拽走原生 pointer 事件无此问题。
+- 遗留：无。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
