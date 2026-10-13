@@ -230,6 +230,9 @@ public class AgentGraphRunner {
                             System.currentTimeMillis() - toolStart, toolOk, output);
                 }
                 messages.add(AuditLlmMessage.tool(call.getId(), cappedOutput));
+                // TODO-130：工具名落库（agent_conversation_log.tool_name）——链图审计轨迹
+                // 解析依赖此字段；此前 PI 主路径漏设导致全 NULL（PiAgentLoop 旧循环有设）。
+                messages.get(messages.size() - 1).setName(call.getName());
                 emitMessage(turn, messages.get(messages.size() - 1), null);
             }
             if (emitted) {

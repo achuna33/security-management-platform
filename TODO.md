@@ -1020,6 +1020,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - E2E 补记（五审 96235，2026-10-13 17:05）：**终局「不是漏洞！」（ALL_PATHS_NOT_VULNERABLE）**——模型显式输出 proposed_edges:null（考虑过、无图上缺失的新边可提），链 verdict REFUTED 带完整证据链（static 块 TemplateClassResolver.SAFER_RESOLVER 条件C防护成立 + 4 调用点实测：updateByHash 零调用者/findListByHash 仅内部/sendTemplateMessage 模板来自DB管理员维护），链契约一轮通过；悬置五轮的复核案收官，review_reason 空（终局落库）。四审仍 0 提案——但归因不同：本轮断链方向（parseTemplateContent 入口之上）模型经图工具+补码核查后确实未发现「代码里有、图上没有」的新边（expand_frontier 返回的边提了也是 CORROBORATED，无意义），0 提案为诚实行为。提案通道与文件复验腿（内容库 11,019 文件）已就绪，VERIFIED_INJECTED 首现待「代码可见、图断链」型漏洞的真实流量；去重文案修复待裸名重复点名场景自然命中。
 - 附带观察：模型在长上下文中遗忘已补码内容（四审 note 称 FreemarkerParseFactory 类源码缺失，实际 8768 已回传 47KB）——补码块位置标注/会话摘要为后续改进方向，未立项。
 
+### TODO-130 [x] 链路图统一——黑板链图叠加实时邻域与审计轨迹（大图小图同源一致，2026-10-13）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户指出「确定性的图应统一，大图与小图同一链路保持一致」。原状：3 节点链图为检测时快照、黑板大图为实时 Neo4j、审计探索只存在对话日志——三个事实来源互不可见。
+- 方案：小图保留为检测证据层（不可变留痕）；统一入口收敛到黑板链图页（/blackboard-chain，TODO-095 资产）叠加两层——实时图邻域（链节点一跳 CALLERS，origin 溯源）与审计轨迹（expand_frontier/query_callers/verify_no_callers 查询记录）。
+- 改动（后端）：`AuditChainViewController` 新增 `GET /api/ai-audit/defects/{id}/chain-context`（邻域聚合 ≤10 边/节点带 origin/kind/heuristic + 轨迹解析含 toolCallId→工具名回退）；`AgentGraphRunner` 工具结果消息补 setName（**顺带修复观测缺口**：PI 主路径 tool_name 全 NULL，存量轨迹靠 toolCallId 回退解析）。
+- 改动（前端）：`TaintChainCanvas` 可选 overlay 叠加层（邻居 chip 挂主链上方：灰=SAST 边/橙虚线+LLM 徽标=提案边/蓝框+查·T轮=审计查询过；zeroHit 目标「零调用者·已证」；每节点 ≤3 chip+N 提示）；`BlackboardChainPage` 图层 Checkbox 开关 + 图例 + chain-context 拉取。
+- 验证：chaincontract 定向 19 例全绿 + tsc 零错（AuditChainContractConformanceTest 2 例为台账登记的存量黄金 fixture 失败，与本次无关）；**E2E（96235 黑板链图页）**：邻域 3 节点全查到（5+1+8 调用者）、轨迹 27 条解析成功、页面渲染「查·T1」蓝框与「+N 个调用者」折叠、REFUTED 判定依据带证据行号，截图留档。
+- 遗留：①LLM_PROPOSED 橙虚线样式已就绪但等待首条 VERIFIED_INJECTED 流量；②快照小图（DefectAuditContent）保持不动——若后续要小图也实时化，复用 chain-context 即可。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

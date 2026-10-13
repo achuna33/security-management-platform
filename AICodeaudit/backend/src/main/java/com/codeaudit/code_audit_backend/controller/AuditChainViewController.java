@@ -24,6 +24,11 @@ import java.util.Map;
  * S2/TODO-070 PR-3：链级处置只读端点——前端链处置 UI 的数据源。
  * 返回漏洞视角的链（含节点键序列，供前端与调用链路径按 logicalId 序列匹配）与
  * 每链最新判定；无链时返回空集合（前端渲染与现状一致）。
+ * <p>
+ * TODO-130：另提供 {@code /defects/{id}/chain-context}——链图统一直读上下文：
+ * ①链节点一跳 CALLERS 邻域（实时 Neo4j，带 origin/kind/heuristic 溯源）；
+ * ②审计轨迹（agent_conversation_log 中 expand_frontier/查调用者/verify_no_callers
+ * 的结构化查询记录）。小图快照保留为检测证据层，实时图景以本端点为准。
  */
 @RestController
 @RequestMapping("/api/ai-audit")
@@ -33,6 +38,12 @@ public class AuditChainViewController {
 
     private final AuditChainStoreService auditChainStoreService;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+    /** TODO-130：链邻域实时查询（可选装配；缺 Neo4j 时端点降级返回空邻域）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider adjacencyProvider;
+    /** TODO-130：审计轨迹数据源（agent_conversation_log；可选装配，缺席时轨迹为空）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentConversationLogService conversationLogService;
 
     @GetMapping("/defects/{defectId}/chains")
     public ResponseEntity<Map<String, Object>> defectChains(@PathVariable("defectId") Long defectId) {
@@ -75,6 +86,174 @@ public class AuditChainViewController {
             body.put("summary", null);
         }
         return ResponseEntity.ok(body);
+    }
+
+    /**
+     * TODO-130：链图统一直读上下文——「确定性的图」的实时侧。
+     * ①邻域：该缺陷全部链节点的一跳 CALLERS（实时 Neo4j，origin 透传——SAST_SEEDED/LLM_PROPOSED
+     * 前端可溯源标注）；②轨迹：审计中模型的图查询记录（expand_frontier/查调用者/verify_no_callers
+     * 的 nodeKey/direction/total/返回边），供轨迹叠加层。两项失败均降级为空（不阻塞链图渲染）。
+     */
+    @GetMapping("/defects/{defectId}/chain-context")
+    public ResponseEntity<Map<String, Object>> defectChainContext(@PathVariable("defectId") Long defectId) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        List<Map<String, Object>> neighborhood = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> trace = new ArrayList<Map<String, Object>>();
+        java.util.Set<String> nodeKeys = new java.util.LinkedHashSet<String>();
+        try {
+            for (AuditChain chain : auditChainStoreService.findByVulnerabilityId(defectId)) {
+                if (chain.getEdges() == null) {
+                    continue;
+                }
+                for (AuditChainEdge edge : chain.getEdges()) {
+                    String from = edgeKey(edge, true);
+                    String to = edgeKey(edge, false);
+                    if (from != null) {
+                        nodeKeys.add(from);
+                    }
+                    if (to != null) {
+                        nodeKeys.add(to);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("链节点收集失败 defectId={}: {}", defectId, e.getMessage());
+        }
+        if (adjacencyProvider != null) {
+            for (String nodeKey : nodeKeys) {
+                try {
+                    List<com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency.CallerEdge> callers =
+                            adjacencyProvider.callersOf(nodeKey);
+                    if (callers == null || callers.isEmpty()) {
+                        continue;
+                    }
+                    List<Map<String, Object>> edges = new ArrayList<Map<String, Object>>();
+                    java.util.Set<String> seen = new java.util.LinkedHashSet<String>();
+                    for (com.codeaudit.code_audit_backend.analysis.chain.graph.CallGraphAdjacency.CallerEdge ce : callers) {
+                        if (ce.getFromKey() == null || !seen.add(ce.getFromKey() + "|" + ce.getKind())) {
+                            continue;
+                        }
+                        if (edges.size() >= 10) {
+                            break;
+                        }
+                        Map<String, Object> ev = new LinkedHashMap<String, Object>();
+                        ev.put("fromKey", ce.getFromKey());
+                        ev.put("kind", ce.getKind());
+                        ev.put("origin", ce.getOrigin());
+                        ev.put("heuristic", ce.isHeuristic());
+                        edges.add(ev);
+                    }
+                    if (!edges.isEmpty()) {
+                        Map<String, Object> nb = new LinkedHashMap<String, Object>();
+                        nb.put("nodeKey", nodeKey);
+                        nb.put("callers", edges);
+                        neighborhood.add(nb);
+                    }
+                } catch (Exception e) {
+                    log.debug("邻域查询失败 nodeKey={}: {}", nodeKey, e.getMessage());
+                }
+            }
+        }
+        if (conversationLogService != null) {
+            try {
+                List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> rows =
+                        conversationLogService.findByDefect(defectId);
+                // TODO-130：存量数据的 tool_name 全空（AgentGraphRunner 漏设，已修）——
+                // 从 assistant 行的 tool_args 解析 toolCallId→工具名 映射做回退
+                Map<String, String> toolNameByCallId = new java.util.HashMap<String, String>();
+                for (com.codeaudit.code_audit_backend.model.AgentConversationLogEntity row : rows) {
+                    if (!"assistant".equals(row.getRole()) || row.getToolArgs() == null) {
+                        continue;
+                    }
+                    try {
+                        com.alibaba.fastjson2.JSONArray calls =
+                                com.alibaba.fastjson2.JSON.parseArray(row.getToolArgs());
+                        if (calls == null) {
+                            continue;
+                        }
+                        for (int i = 0; i < calls.size(); i++) {
+                            com.alibaba.fastjson2.JSONObject call = calls.getJSONObject(i);
+                            if (call != null && call.getString("id") != null
+                                    && call.getString("name") != null) {
+                                toolNameByCallId.put(call.getString("id"), call.getString("name"));
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // tool_args 非数组形态（如裸串），跳过
+                    }
+                }
+                for (com.codeaudit.code_audit_backend.model.AgentConversationLogEntity logRow : rows) {
+                    if (!"tool".equals(logRow.getRole()) || logRow.getContent() == null) {
+                        continue;
+                    }
+                    String toolName = logRow.getToolName() != null ? logRow.getToolName()
+                            : (logRow.getToolCallId() != null
+                                    ? toolNameByCallId.get(logRow.getToolCallId()) : null);
+                    if (toolName == null) {
+                        continue;
+                    }
+                    String tool = toolName.toLowerCase();
+                    if (!tool.contains("frontier") && !tool.contains("verify_no_callers")
+                            && !tool.contains("callers")) {
+                        continue;
+                    }
+                    Map<String, Object> entry = parseTraceEntry(logRow, toolName);
+                    if (entry != null) {
+                        trace.add(entry);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("审计轨迹解析失败 defectId={}: {}", defectId, e.getMessage());
+            }
+        }
+        body.put("nodeKeys", new ArrayList<String>(nodeKeys));
+        body.put("neighborhood", neighborhood);
+        body.put("trace", trace);
+        body.put("success", Boolean.TRUE);
+        return ResponseEntity.ok(body);
+    }
+
+    /** 轨迹条目解析：expand_frontier 结果 {nodeKey,direction,total,edges[]} / verify_no_callers {method,zeroHit,...}。 */
+    private Map<String, Object> parseTraceEntry(
+            com.codeaudit.code_audit_backend.model.AgentConversationLogEntity row, String toolName) {
+        try {
+            com.alibaba.fastjson2.JSONObject obj = com.alibaba.fastjson2.JSON.parseObject(row.getContent());
+            if (obj == null) {
+                return null;
+            }
+            Map<String, Object> entry = new LinkedHashMap<String, Object>();
+            entry.put("id", row.getId());
+            entry.put("turn", row.getTurnNumber());
+            entry.put("tool", toolName);
+            if (obj.containsKey("nodeKey")) {
+                entry.put("nodeKey", obj.getString("nodeKey"));
+                entry.put("direction", obj.getString("direction"));
+                entry.put("total", obj.getInteger("total"));
+                com.alibaba.fastjson2.JSONArray edges = obj.getJSONArray("edges");
+                List<String> fromKeys = new ArrayList<String>();
+                if (edges != null) {
+                    for (int i = 0; i < edges.size() && fromKeys.size() < 10; i++) {
+                        String from = edges.getJSONObject(i) == null ? null
+                                : edges.getJSONObject(i).getString("from");
+                        if (from != null) {
+                            fromKeys.add(from);
+                        }
+                    }
+                }
+                entry.put("fromKeys", fromKeys);
+                return entry;
+            }
+            if (obj.containsKey("method")) {
+                entry.put("nodeKey", obj.getString("method"));
+                entry.put("toolKind", "verify_no_callers");
+                entry.put("zeroHit", obj.getBoolean("zeroHit"));
+                entry.put("scannedFiles", obj.getInteger("scannedFiles"));
+                return entry;
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**

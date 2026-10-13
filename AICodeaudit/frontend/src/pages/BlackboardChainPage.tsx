@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Button, Card, Col, Empty, Row, Spin, Tag, Typography } from 'antd';
+import { Breadcrumb, Button, Card, Checkbox, Col, Empty, Row, Spin, Tag, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -24,6 +24,31 @@ import { toTaintChainModel } from '../utils/taintChain';
 import TaintChainCanvas from '../components/TaintChainCanvas';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { get } from '../utils/api';
+
+/** TODO-130：chain-context 端点视图（实时邻域 + 审计轨迹）。 */
+interface ChainContextNeighbor {
+  fromKey: string;
+  kind?: string;
+  origin?: string;
+  heuristic?: boolean;
+}
+interface ChainContextTraceEntry {
+  id?: number;
+  turn?: number;
+  tool?: string;
+  nodeKey: string;
+  direction?: string;
+  total?: number;
+  fromKeys?: string[];
+  toolKind?: string;
+  zeroHit?: boolean;
+  scannedFiles?: number;
+}
+interface ChainContextView {
+  nodeKeys?: string[];
+  neighborhood?: { nodeKey: string; callers?: ChainContextNeighbor[] }[];
+  trace?: ChainContextTraceEntry[];
+}
 
 const { Text, Title } = Typography;
 
@@ -51,6 +76,65 @@ const BlackboardChainPage: React.FC = () => {
   const [chains, setChains] = React.useState<ChainDispositionView[] | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [activeChainId, setActiveChainId] = React.useState<string | null>(null);
+  /** TODO-130：链图统一——实时邻域与审计轨迹叠加层。 */
+  const [showNeighbors, setShowNeighbors] = React.useState(true);
+  const [showTrace, setShowTrace] = React.useState(true);
+  const [context, setContext] = React.useState<ChainContextView | null>(null);
+
+  React.useEffect(() => {
+    if (!defectId) return;
+    let cancelled = false;
+    get<ChainContextView>(`/api/ai-audit/defects/${defectId}/chain-context`)
+      .then((data) => {
+        if (!cancelled) setContext(data ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setContext(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [defectId]);
+
+  /** 叠加层组装：邻域边 + 轨迹边（含 verify_no_callers 的 zeroHit 目标）。 */
+  const overlay = React.useMemo(() => {
+    if (!context) return undefined;
+    const neighbors = showNeighbors
+      ? (context.neighborhood ?? []).flatMap((nb) =>
+          (nb.callers ?? []).map((c) => ({
+            nodeKey: nb.nodeKey,
+            fromKey: c.fromKey,
+            kind: c.kind,
+            origin: c.origin,
+            heuristic: c.heuristic,
+          })),
+        )
+      : [];
+    const trace = showTrace
+      ? (context.trace ?? []).flatMap((t) =>
+          (t.fromKeys ?? []).map((fromKey) => ({
+            nodeKey: t.nodeKey,
+            fromKey,
+            tool: t.tool ?? '',
+            turn: t.turn ?? undefined,
+            total: t.total ?? undefined,
+          })),
+        )
+      : [];
+    return (neighbors.length > 0 || trace.length > 0 || (context.trace ?? []).length > 0)
+      ? {
+          neighbors,
+          trace: [
+            ...trace,
+            ...(showTrace
+              ? (context.trace ?? [])
+                  .filter((t) => t.zeroHit)
+                  .map((t) => ({ nodeKey: t.nodeKey, tool: t.tool ?? '', turn: t.turn ?? undefined, zeroHit: true as const }))
+              : []),
+          ],
+        }
+      : undefined;
+  }, [context, showNeighbors, showTrace]);
 
   React.useEffect(() => {
     if (!defectId) return;
@@ -188,9 +272,31 @@ const BlackboardChainPage: React.FC = () => {
                       {active.model && <Text type="secondary" style={{ fontSize: 12 }}>模型 {active.model}</Text>}
                     </span>
                   }
+                  extra={
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, fontSize: 12 }}>
+                      <Checkbox
+                        checked={showNeighbors}
+                        onChange={(e) => setShowNeighbors(e.target.checked)}
+                      >
+                        邻域（实时图）
+                      </Checkbox>
+                      <Checkbox
+                        checked={showTrace}
+                        onChange={(e) => setShowTrace(e.target.checked)}
+                      >
+                        审计轨迹
+                      </Checkbox>
+                    </span>
+                  }
                   styles={{ body: { padding: 12 } }}
                 >
-                  <TaintChainCanvas chain={toTaintChainModel(active)} />
+                  <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} />
+                  {(overlay?.neighbors?.length ?? 0) > 0 && (
+                    <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
+                      灰=实时图一跳调用者；<span style={{ color: '#d46b08' }}>橙虚线=LLM 提案边（机械复验后入图）</span>；
+                      <span style={{ color: '#1677ff' }}>蓝框=审计中查询过的调用者</span>；主链为检测时快照（证据层）。
+                    </Text>
+                  )}
                 </Card>
                 {(active.refuteReason || (active.evidenceRefs?.length ?? 0) > 0 || active.note) && (
                   <Card size="small" title={<span style={{ fontSize: 13 }}>判定依据</span>} style={{ marginTop: 12 }} styles={{ body: { padding: '8px 16px' } }}>
