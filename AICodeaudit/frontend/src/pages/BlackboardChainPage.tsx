@@ -6,7 +6,7 @@
  */
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Radio, Row, Spin, Tag, Typography } from 'antd';
+import { Breadcrumb, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Radio, Row, Select, Spin, Tag, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -55,7 +55,20 @@ interface DiscoveredChainView {
   nodeKeys?: string[];
   hops?: number;
   entryKey?: string;
+  entryType?: string;
+  entryConfidence?: string;
+  viaInterface?: string | null;
 }
+
+/** TODO-135：入口类型徽标（色板与 Canvas SOURCE 标注一致）。 */
+const ENTRY_TYPE_META: Record<string, { label: string; color: string }> = {
+  HTTP_ROUTE: { label: 'HTTP', color: 'blue' },
+  CRON: { label: '定时', color: 'orange' },
+  MQ_LISTENER: { label: 'MQ', color: 'purple' },
+  RPC: { label: 'RPC', color: 'cyan' },
+  CLI: { label: 'CLI', color: 'green' },
+  UNKNOWN: { label: '未知', color: 'default' },
+};
 
 /** TODO-132：节点源码定位（node-source 端点）。 */
 interface NodeSourceView {
@@ -355,13 +368,44 @@ const BlackboardChainPage: React.FC = () => {
                   styles={{ body: { padding: 12 } }}
                 >
                   {(discovered ?? []).length > 0 && (
-                    <div style={{ marginBottom: 8 }}>
-                      <Radio.Group size="small" value={activeView} onChange={(e) => setActiveView(e.target.value)}>
-                        <Radio.Button value="reported">上报链</Radio.Button>
-                        {(discovered ?? []).slice(0, 3).map((c, i) => (
-                          <Radio.Button key={i} value={`dc-${i}`}>长链{i + 1} · {(c.hops ?? 0)}跳</Radio.Button>
-                        ))}
-                      </Radio.Group>
+                    <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {(discovered ?? []).length <= 3 ? (
+                        <Radio.Group size="small" value={activeView} onChange={(e) => setActiveView(e.target.value)}>
+                          <Radio.Button value="reported">上报链</Radio.Button>
+                          {(discovered ?? []).map((c, i) => (
+                            <Radio.Button key={i} value={`dc-${i}`}>
+                              长链{i + 1} · {(c.hops ?? 0)}跳{c.entryType && c.entryType !== 'UNKNOWN' ? ` · ${(ENTRY_TYPE_META[c.entryType] ?? {}).label ?? ''}` : ''}
+                            </Radio.Button>
+                          ))}
+                        </Radio.Group>
+                      ) : (
+                        <>
+                          <Radio.Group size="small" value={activeView} onChange={(e) => setActiveView(e.target.value)}>
+                            <Radio.Button value="reported">上报链</Radio.Button>
+                          </Radio.Group>
+                          <Select
+                            size="small"
+                            style={{ minWidth: 300 }}
+                            value={activeView}
+                            onChange={(v) => setActiveView(v)}
+                            options={[
+                              ...(discovered ?? []).map((c, i) => {
+                                const meta = c.entryType ? ENTRY_TYPE_META[c.entryType] : undefined;
+                                return {
+                                  value: `dc-${i}`,
+                                  label: (
+                                    <span>
+                                      长链{i + 1} · {(c.hops ?? 0)}跳
+                                      {meta && <Tag color={meta.color} style={{ marginLeft: 6, marginRight: 0, fontSize: 10 }}>{meta.label}</Tag>}
+                                      {c.viaInterface ? <Tag style={{ marginLeft: 4, marginRight: 0, fontSize: 10 }}>经 {c.viaInterface}</Tag> : null}
+                                    </span>
+                                  ),
+                                };
+                              }),
+                            ]}
+                          />
+                        </>
+                      )}
                     </div>
                   )}
                   {activeView === 'reported' ? (
@@ -385,8 +429,9 @@ const BlackboardChainPage: React.FC = () => {
                           layoutKey={`${defectId}:dc-${idx}`}
                         />
                         <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
-                          长链由实时图 BFS 发现（项目内类、HTTP Controller 终止）；污点语义以上报链判定为准
-                          {dc.entryKey ? `；入口 ${dc.entryKey}` : ''}。
+                          长链由实时图 BFS 发现（项目内类，多入口类型：HTTP/定时/MQ/RPC/CLI/自然终点）；污点语义以上报链判定为准
+                          {dc.entryKey ? `；入口 ${dc.entryKey}` : ''}
+                          {dc.entryType ? ` · 类型 ${dc.entryType}` : ''}{dc.entryConfidence === 'NATURAL' ? '（自然终点推断）' : ''}。
                         </Text>
                       </>
                     );

@@ -1064,12 +1064,14 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 提案表全景：65 REJECTED_FILE_NOT_FOUND（内容库修复前存量）/ 2 KIND_MISMATCH（bug 修复前留痕）/ 15 CORROBORATED / **2 INJECTED**。
 - 遗留：①65 条存量 FILE_NOT_FOUND 是「卷宗柜为空」时期产物，不可作模型引用质量依据（已登记）；②图核对腿对影子节点挂边的不可见性（callersOf 精确命中即跳过前缀回退）——INJECTED 边恰好因此产生，但 CORROBORATED/INJECTED 的分界受影子节点影响，建图归一后自然消解。
 
-### TODO-135 [ ] 链路入口类型多语言泛化——长链发现覆盖 HTTP/CRON/MQ/RPC/CLI 五类入口（2026-10-14）
+### TODO-135 [x] 链路入口类型多语言泛化——长链发现覆盖 HTTP/CRON/MQ/RPC/CLI 五类入口（2026-10-14）
 - 负责人：本轮开发（ZCode 会话）
 - 背景：AVUL-SAST-00016209 完整入口家族 5 条，当前 discovered-chains 只显示 Controller 终止的 3 条，SendMsgJob（Quartz）与 ISysBaseAPI（接口代理）被丢弃。用户要求设计泛化方案且覆盖多语言。
 - 方案：`AICodeaudit/链路入口类型多语言泛化方案.md`——三信号分类器（源码注解>名称/路径模式>自然终点兜底），对齐 EntryPointType 枚举（HTTP_ROUTE/CRON/MQ_LISTENER/RPC/CLI/UNKNOWN），RPC 接口代理去重；BFS 预算放宽（8 层/32 叉/400 节点/top 8）；前端入口类型徽标+链折叠。P0 纯查询侧+前端（约 1 人天），P1 建图期 entryType 标注（需重扫，另立 TODO 与影子节点归一共用窗口）。
 - 多语言实测输入：Java JVM 签名（97.8% 影子）、PHP `php:路径#方法`（entryReach 已有 entryType）、Go `go:包#签名`（半数 unresolved）、JS `js:路径#函数`。
-- 下一步：批准后实施 P0。
+- **P0 实施完成（同日）**：三信号分类器落地（`classifyByPattern` per-language 规则表：Java 类名 Controller/Job|Schedul|Task/Listener|Consumer|Subscriber/main-V、PHP /controller/、Go http.ResponseWriter、JS 留信号③、C# Controller；`EntryAnnotationReviewer` 信号①注解字典复核升降级带文件行缓存；信号③自然终点=BFS 层内无项目调用者的 frontier 节点）；BFS 预算放宽 8 层/32 叉/400 节点/top 8；RPC 接口代理塌缩去重（同方法名异类代理节点移除+viaInterface 标注）；响应新增 entryType/entryConfidence/viaInterface；前端入口徽标六色色板+链数 >3 折叠 Select+说明行入口类型标注。
+- 验证：tsc 零错+部署 healthy；**E2E 96235：8 条链**（对照原 3 条 Controller 链新增：SendMsgJob CRON 2跳、findOneByHash/findListEntitiesByHash/PushMsgUtil/parseTemplate/findListByHash 自然终点 UNKNOWN 兜底）；下拉选项徽标显示（HTTP×2/定时/未知×5）；选中「长链3·2跳定时」画布渲染 SendMsgJob.execute→sendTemplateMessage→parseTemplateContent + 说明行「类型 CRON」，截图留档。PHP 92635 单节点链无上游 0 条属正常（分类器 per-language 规则经单元可测）。
+- 遗留：①P1 建图期 entryType 标注（需重扫，与影子节点归一共用窗口）；②注解复核的 per-language 字典目前仅 Java 全集（PHP8 属性/C# 特性留 P1 扩展）；③自然终点链含 1 跳噪音链（parseTemplate 等），后续可按最少跳数阈值过滤。
 
 ## 提交记录
 

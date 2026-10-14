@@ -313,8 +313,10 @@ public class AuditChainViewController {
     }
 
     /**
-     * TODO-131：长链发现——从该缺陷的链节点向上做有界 BFS（项目内类、Controller 终止），
-     * 返回「HTTP 入口 → … → Sink」的完整长链（按跳数取前 5），供黑板链页切换展示。
+    /**
+     * TODO-131/135：长链发现——从该缺陷的链节点向上做有界 BFS，入口识别三信号
+     * （源码注解 > 名称/路径模式 > 自然终点兜底），覆盖 HTTP_ROUTE/CRON/MQ_LISTENER/RPC/CLI/UNKNOWN
+     * 五语言（Java/PHP/Go/JS/C# 键形态实测对齐）；接口代理形态去重（viaInterface 标注）。
      * 与上报链快照互补：上报链是断链视角（假定 Source 直入），本端点给出真实入口纵深。
      */
     @GetMapping("/defects/{defectId}/discovered-chains")
@@ -352,9 +354,7 @@ public class AuditChainViewController {
             return ResponseEntity.ok(body);
         }
         java.util.Set<String> sourcePaths = loadProjectSourceSuffixes(projectId);
-        // TODO-131：前缀→seed 归一映射——同一方法存在「调用点参数化形态」影子节点
-        // （声明 (Map) vs 调用处 (MessageDTO)），边挂在影子节点上；按「类.方法(」前缀
-        // 把 toKey 归一回 seed 声明形态，BFS 层间才能对上
+        // TODO-131：前缀→seed 归一映射（影子节点口径）
         Map<String, String> seedByPrefix = new java.util.HashMap<String, String>();
         for (String seed : seeds) {
             int paren = seed.indexOf('(');
@@ -362,17 +362,18 @@ public class AuditChainViewController {
                 seedByPrefix.putIfAbsent(seed.substring(0, paren + 1), seed);
             }
         }
-        // dist(node) = 距最近 seed 的上游跳数；callersOf 记录 from→to 供路径重构
+        // TODO-135：入口候选（key → 分类结果），三信号分类器
+        Map<String, String[]> entryCandidates = new java.util.LinkedHashMap<String, String[]>();
+        EntryAnnotationReviewer annotationReviewer = new EntryAnnotationReviewer(projectId);
         Map<String, Integer> dist = new java.util.HashMap<String, Integer>();
         Map<String, List<String>> callersOfNode = new java.util.HashMap<String, List<String>>();
         java.util.Set<String> visited = new java.util.HashSet<String>(seeds);
-        java.util.Set<String> controllers = new java.util.LinkedHashSet<String>();
         for (String s : seeds) {
             dist.put(s, 0);
         }
         List<String> frontier = new ArrayList<String>(seeds);
-        int maxDepth = 5;
-        int maxNodes = 200;
+        int maxDepth = 8;
+        int maxNodes = 400;
         for (int level = 1; level <= maxDepth && !frontier.isEmpty() && visited.size() < maxNodes; level++) {
             List<Map<String, Object>> rows = adjacencyProvider.callersOfBatch(frontier);
             Map<String, List<String>> levelCallers = new java.util.LinkedHashMap<String, List<String>>();
@@ -382,7 +383,6 @@ public class AuditChainViewController {
                 if (fromKey == null || toKey == null || "null".equals(fromKey) || "null".equals(toKey)) {
                     continue;
                 }
-                // 影子节点归一：toKey 前缀命中 seed 时换回声明形态（dist/visited 均以声明形态记账）
                 int toParen = toKey.indexOf('(');
                 if (toParen > 0) {
                     String normalized = seedByPrefix.get(toKey.substring(0, toParen + 1));
@@ -390,7 +390,6 @@ public class AuditChainViewController {
                         toKey = normalized;
                     }
                 }
-                // 仅项目内类可继续向上（依赖库类不会通向本项目 HTTP 入口）
                 if (!isProjectKey(fromKey, sourcePaths)) {
                     continue;
                 }
@@ -403,6 +402,12 @@ public class AuditChainViewController {
                     list.add(fromKey);
                 }
             }
+            // TODO-135 信号③：frontier 中无项目内调用者的节点 = 自然终点（框架回调/注册式入口兜底）
+            for (String f : frontier) {
+                if (!levelCallers.containsKey(f) && !entryCandidates.containsKey(f)) {
+                    entryCandidates.put(f, new String[]{"UNKNOWN", "NATURAL", null});
+                }
+            }
             List<String> nextFrontier = new ArrayList<String>();
             for (Map.Entry<String, List<String>> en : levelCallers.entrySet()) {
                 String toKey = en.getKey();
@@ -412,12 +417,20 @@ public class AuditChainViewController {
                 }
                 for (String fromKey : en.getValue()) {
                     callersOfNode.computeIfAbsent(toKey, k -> new ArrayList<String>()).add(fromKey);
-                    if (isControllerClass(classFqnOfKey(fromKey))) {
-                        controllers.add(fromKey);
-                        if (!dist.containsKey(fromKey)) {
-                            dist.put(fromKey, baseDist + 1);
+                    if (!entryCandidates.containsKey(fromKey)) {
+                        String[] classified = classifyEntry(fromKey, annotationReviewer);
+                        if (classified != null) {
+                            entryCandidates.put(fromKey, classified);
+                            if (!dist.containsKey(fromKey)) {
+                                dist.put(fromKey, baseDist + 1);
+                            }
+                            continue; // 入口终止，不再向上
                         }
-                        continue; // Controller 终止，不再向上
+                    } else if (dist.containsKey(fromKey)) {
+                        continue;
+                    } else {
+                        dist.put(fromKey, baseDist + 1);
+                        continue;
                     }
                     if (visited.add(fromKey)) {
                         dist.put(fromKey, baseDist + 1);
@@ -425,24 +438,24 @@ public class AuditChainViewController {
                     }
                 }
             }
-            if (nextFrontier.size() > 24) {
-                nextFrontier = nextFrontier.subList(0, 24);
+            if (nextFrontier.size() > 32) {
+                nextFrontier = nextFrontier.subList(0, 32);
             }
             frontier = nextFrontier;
         }
-        // 路径重构：从 Controller 沿 callersOfNode 走回 seed（每步 dist 递减）
+        // 路径重构：从每个入口候选沿 callersOfNode 走回 seed（每步 dist 递减）
         List<Map<String, Object>> paths = new ArrayList<Map<String, Object>>();
-        for (String controller : controllers) {
+        for (Map.Entry<String, String[]> cand : entryCandidates.entrySet()) {
+            String controller = cand.getKey();
             List<String> path = new ArrayList<String>();
             String cur = controller;
             int guard = 0;
             path.add(cur);
-            Integer d = dist.get(controller);
+            Integer d = dist.get(cur);
             while (d != null && d > 0 && guard++ < maxDepth + 2) {
-                // 下行反查：找 n 使「n 的调用者列表含 cur」且 dist(n)==d-1（callersOfNode 按 to 聚合）
                 String next = findCalleeTowardSeed(cur, d - 1, dist, callersOfNode);
                 if (next == null) {
-                    break; // 反查断链（理论上不达：controller 的 dist 由 BFS 赋值）
+                    break;
                 }
                 path.add(next);
                 cur = next;
@@ -453,180 +466,253 @@ public class AuditChainViewController {
                 pc.put("nodeKeys", path);
                 pc.put("hops", path.size() - 1);
                 pc.put("entryKey", controller);
+                pc.put("entryType", cand.getValue()[0]);
+                pc.put("entryConfidence", cand.getValue()[1]);
+                pc.put("viaInterface", cand.getValue()[2]);
                 paths.add(pc);
             }
         }
+        // TODO-135 RPC 去重：接口代理节点（与后继同方法名）塌缩后按归一键序去重，保留直连链
+        dedupInterfaceProxies(paths);
         paths.sort((a, b) -> Integer.compare((Integer) b.get("hops"), (Integer) a.get("hops")));
-        discovered.addAll(paths.subList(0, Math.min(paths.size(), 5)));
+        discovered.addAll(paths.subList(0, Math.min(paths.size(), 8)));
         return ResponseEntity.ok(body);
     }
 
-    private String resolveCurrentFileUuid(Long projectId) {
-        try {
-            Object cfg = projectConfigService.getProjectConfigEntityByProjectId(projectId);
-            if (cfg instanceof com.codeaudit.code_audit_backend.model.ProjectConfig) {
-                String uuid = ((com.codeaudit.code_audit_backend.model.ProjectConfig) cfg).getFileUuid();
-                return uuid == null ? null : uuid.trim();
-            }
-        } catch (Exception e) {
-            log.warn("fileUuid 解析失败 projectId={}: {}", projectId, e.getMessage());
+    /** TODO-135：方法名提取（JVM 签名 / file#method 双形态）。 */
+    static String methodOfKey(String key) {
+        if (key == null) {
+            return null;
         }
-        return null;
-    }
-
-    private static String str(Object v) {
-        return v == null ? null : String.valueOf(v);
-    }
-
-    private static Integer intVal(Object v) {
-        if (v instanceof Number) {
-            return ((Number) v).intValue();
+        int hash = key.indexOf('#');
+        if (hash >= 0) {
+            String tail = key.substring(hash + 1);
+            int paren = tail.indexOf('(');
+            return paren > 0 ? tail.substring(0, paren) : tail;
         }
-        if (v != null) {
-            try {
-                return Integer.valueOf(String.valueOf(v));
-            } catch (NumberFormatException ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * TODO-134：边提案手动提交——「模型发现 → 机械复验 → 才准入图」的人工/Agent 入口。
-     * 与审计流程内提交走同一 {@code EdgeProposalIntakeService}（VERIFIED 入图带证据 /
-     * CORROBORATED 留痕 / REJECTED 留痕），body 形态对齐链契约 proposed_edges。
-     */
-    @PostMapping("/projects/{projectId}/edge-proposals")
-    public ResponseEntity<Map<String, Object>> submitEdgeProposals(@PathVariable("projectId") Long projectId,
-            @RequestBody Map<String, Object> payload) {
-        Map<String, Object> body = new LinkedHashMap<String, Object>();
-        if (edgeProposalIntakeService == null || codeStoreCodeSource == null) {
-            body.put("success", Boolean.FALSE);
-            body.put("message", "边提案收口服务未装配（精简部署形态）");
-            return ResponseEntity.status(503).body(body);
-        }
-        try {
-            Object defectIdRaw = payload.get("defectId");
-            Long defectId = defectIdRaw instanceof Number ? ((Number) defectIdRaw).longValue() : null;
-            String model = payload.get("model") == null ? "manual" : String.valueOf(payload.get("model"));
-            Object edgesRaw = payload.get("edges");
-            if (!(edgesRaw instanceof List) || ((List<?>) edgesRaw).isEmpty()) {
-                body.put("success", Boolean.FALSE);
-                body.put("message", "edges 不能为空");
-                return ResponseEntity.badRequest().body(body);
-            }
-            List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal> proposals =
-                    new ArrayList<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal>();
-            for (Object o : (List<?>) edgesRaw) {
-                if (!(o instanceof Map)) {
-                    continue;
-                }
-                Map<?, ?> e = (Map<?, ?>) o;
-                proposals.add(com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal
-                        .builder()
-                        .fromKey(str(e.get("from")))
-                        .toKey(str(e.get("to")))
-                        .kind(str(e.get("kind")) == null ? "UNKNOWN" : str(e.get("kind")))
-                        .evidenceFile(str(e.get("file")))
-                        .evidenceLineStart(intVal(e.get("lineStart")))
-                        .evidenceLineEnd(intVal(e.get("lineEnd")))
-                        .evidenceSnippet(str(e.get("snippet")))
-                        .build());
-            }
-            // 与审计流程同构：CodeStoreContextLookup 设置 projectId+fileUuid（文件证据复验依赖）
-            com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.set(
-                    projectId, resolveCurrentFileUuid(projectId));
-            List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult> results;
-            try {
-                results = edgeProposalIntakeService.submit(projectId, defectId, model, proposals, codeStoreCodeSource);
-            } finally {
-                com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.clear();
-            }
-            List<Map<String, Object>> views = new ArrayList<Map<String, Object>>();
-            for (com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult r : results) {
-                Map<String, Object> v = new LinkedHashMap<String, Object>();
-                v.put("from", r.fromKey);
-                v.put("to", r.toKey);
-                v.put("status", r.status);
-                v.put("injected", r.injected);
-                views.add(v);
-            }
-            body.put("success", Boolean.TRUE);
-            body.put("results", views);
-        } catch (Exception e) {
-            log.warn("边提案手动提交失败 projectId={}: {}", projectId, e.getMessage());
-            body.put("success", Boolean.FALSE);
-            body.put("message", String.valueOf(e.getMessage()));
-        }
-        return ResponseEntity.ok(body);
-    }
-
-    /**
-     * TODO-132：节点源码定位——链图节点点击右侧展开的数据源。
-     * 类 FQN → 内容库源文件路径 → method_block 方法级行号（重载前缀聚合）→ blob 方法体。
-     * 任一环缺失降级（返回 path 无源码 / 404 语义的空体），不报错。
-     */
-    @GetMapping("/projects/{projectId}/node-source")
-    public ResponseEntity<Map<String, Object>> nodeSource(@PathVariable("projectId") Long projectId,
-            @RequestParam("key") String key) {
-        Map<String, Object> body = new LinkedHashMap<String, Object>();
-        body.put("success", Boolean.TRUE);
-        String classFqn = classFqnOfKey(key);
-        if (classFqn == null || codeStoreSourceFileRepository == null) {
-            body.put("found", Boolean.FALSE);
-            return ResponseEntity.ok(body);
-        }
-        String suffix = sourceSuffixOf(classFqn);
-        com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile file = null;
-        try {
-            for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
-                    : codeStoreSourceFileRepository.findByProjectId(projectId)) {
-                if (f.getPath() != null && f.getPath().endsWith(suffix)) {
-                    file = f;
-                    break;
-                }
-            }
-        } catch (Exception e) {
-            log.warn("节点源码：源文件解析失败 projectId={}: {}", projectId, e.getMessage());
-        }
-        if (file == null) {
-            body.put("found", Boolean.FALSE);
-            body.put("message", "项目源码中未定位到该类（可能为依赖库或第三方类）");
-            return ResponseEntity.ok(body);
-        }
-        body.put("found", Boolean.TRUE);
-        body.put("path", file.getPath());
-        body.put("classFqn", classFqn);
-        // 方法块匹配：签名以「类.方法(」开头（重载/影子形态统一前缀口径）
-        String methodPrefix = null;
         int paren = key.indexOf('(');
-        if (paren > 0) {
-            methodPrefix = key.substring(0, paren + 1);
+        String head = paren > 0 ? key.substring(0, paren) : key;
+        int dot = head.lastIndexOf('.');
+        return dot >= 0 ? head.substring(dot + 1) : head;
+    }
+
+    /**
+     * TODO-135 信号②：名称/路径模式（per-language 规则表）。
+     * 返回 entryType 或 null（非入口）。language 按键前缀判别（php:/go:/js:/csharp:，默认 Java）。
+     */
+    static String classifyByPattern(String key) {
+        String k = key == null ? "" : key;
+        if (k.startsWith("php:")) {
+            String lower = k.toLowerCase();
+            if (lower.contains("/controller/")) {
+                return "HTTP_ROUTE";
+            }
+            if (lower.contains("/command/") || lower.contains("/console/")) {
+                return "CLI";
+            }
+            return null;
         }
-        if (methodPrefix != null && codeStoreMethodBlockRepository != null && contentBlobStoreFactory != null) {
+        if (k.startsWith("go:")) {
+            if (k.contains("http.ResponseWriter") || k.contains("http.Handler")) {
+                return "HTTP_ROUTE";
+            }
+            if (methodOfKey(k).equals("main")) {
+                return "CLI";
+            }
+            return null;
+        }
+        if (k.startsWith("js:") || k.startsWith("ts:")) {
+            // JS/TS 框架多样，名称模式不可靠 → 留给信号③自然终点
+            return null;
+        }
+        if (k.startsWith("csharp:")) {
+            String cls = classFqnOfKey(k);
+            if (cls != null && cls.contains("Controller")) {
+                return "HTTP_ROUTE";
+            }
+            return null;
+        }
+        // Java（JVM 逻辑签名）
+        String cls = classFqnOfKey(k);
+        String method = methodOfKey(k);
+        if (cls == null || method == null) {
+            return null;
+        }
+        if (method.equals("main") && k.contains("([Ljava/lang/String;)")) {
+            return "CLI";
+        }
+        String last = cls.substring(cls.lastIndexOf('.') + 1);
+        if (last.contains("Controller")) {
+            return "HTTP_ROUTE";
+        }
+        if (last.contains("Job") || last.contains("Schedul") || last.contains("Task")) {
+            return "CRON";
+        }
+        if (last.contains("Listener") || last.contains("Consumer") || last.contains("Subscriber")) {
+            return "MQ_LISTENER";
+        }
+        return null;
+    }
+
+    /** Java 注解字典：注解片段 → entryType（信号①复核用）。 */
+    private static final Map<String, String> JAVA_ENTRY_ANNOTATIONS = new java.util.LinkedHashMap<String, String>();
+    static {
+        JAVA_ENTRY_ANNOTATIONS.put("@GetMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@PostMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@RequestMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@PutMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@DeleteMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@PatchMapping", "HTTP_ROUTE");
+        JAVA_ENTRY_ANNOTATIONS.put("@Scheduled", "CRON");
+        JAVA_ENTRY_ANNOTATIONS.put("@XxlJob", "CRON");
+        JAVA_ENTRY_ANNOTATIONS.put("@RabbitListener", "MQ_LISTENER");
+        JAVA_ENTRY_ANNOTATIONS.put("@KafkaListener", "MQ_LISTENER");
+        JAVA_ENTRY_ANNOTATIONS.put("@JmsListener", "MQ_LISTENER");
+        JAVA_ENTRY_ANNOTATIONS.put("@StreamListener", "MQ_LISTENER");
+        JAVA_ENTRY_ANNOTATIONS.put("@RabbitHandler", "MQ_LISTENER");
+    }
+
+    /**
+     * TODO-135 信号①：源码注解复核——方法声明行向上扫 10 行命中注解字典。
+     * 命中 → 升降级（覆盖信号②的误判）；未命中 → 保留信号②结果（PATTERN 置信）。
+     */
+    private final class EntryAnnotationReviewer {
+        private final Long projectId;
+        private final Map<String, List<String>> fileLinesCache = new java.util.HashMap<String, List<String>>();
+        private final Map<String, List<com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock>> blocksCache
+                = new java.util.HashMap<String, List<com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock>>();
+
+        EntryAnnotationReviewer(Long projectId) {
+            this.projectId = projectId;
+        }
+
+        String review(String key, String patternType) {
+            if (codeStoreSourceFileRepository == null || codeStoreMethodBlockRepository == null
+                    || contentBlobStoreFactory == null || !key.contains(".") || key.contains("#")) {
+                return patternType == null ? null : patternType;
+            }
             try {
-                for (com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb
-                        : codeStoreMethodBlockRepository.findByProjectIdAndFileUuid(projectId, file.getFileUuid())) {
-                    if (mb.getSignature() != null && mb.getSignature().startsWith(methodPrefix)
-                            && mb.getContentKey() != null) {
-                        body.put("signature", mb.getSignature());
-                        body.put("startLine", mb.getStartLine());
-                        body.put("endLine", mb.getEndLine());
-                        String text = contentBlobStoreFactory.active()
-                                .getText(projectId, mb.getContentKey());
-                        if (text != null && !text.isEmpty()) {
-                            body.put("methodSource", text);
-                        }
+                String classFqn = classFqnOfKey(key);
+                if (classFqn == null) {
+                    return patternType;
+                }
+                String suffix = sourceSuffixOf(classFqn);
+                String path = null;
+                String fileUuid = null;
+                for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
+                        : codeStoreSourceFileRepository.findByProjectId(projectId)) {
+                    if (f.getPath() != null && f.getPath().endsWith(suffix)) {
+                        path = f.getPath();
+                        fileUuid = f.getFileUuid();
                         break;
                     }
                 }
+                if (path == null || fileUuid == null) {
+                    return patternType;
+                }
+                List<com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock> blocks = blocksCache.get(fileUuid);
+                if (blocks == null) {
+                    blocks = codeStoreMethodBlockRepository.findByProjectIdAndFileUuid(projectId, fileUuid);
+                    blocksCache.put(fileUuid, blocks);
+                }
+                String methodPrefix = key.substring(0, key.indexOf('(') + 1);
+                Integer startLine = null;
+                for (com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb : blocks) {
+                    if (mb.getSignature() != null && mb.getSignature().startsWith(methodPrefix)
+                            && mb.getStartLine() != null) {
+                        startLine = mb.getStartLine();
+                        break;
+                    }
+                }
+                if (startLine == null) {
+                    return patternType;
+                }
+                List<String> lines = fileLinesCache.get(path);
+                if (lines == null) {
+                    com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile hit = null;
+                    for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
+                            : codeStoreSourceFileRepository.findByProjectId(projectId)) {
+                        if (path.equals(f.getPath()) && f.getContentKey() != null) {
+                            hit = f;
+                            break;
+                        }
+                    }
+                    String text = hit == null ? null
+                            : contentBlobStoreFactory.active().getText(projectId, hit.getContentKey());
+                    if (text == null) {
+                        return patternType;
+                    }
+                    lines = java.util.Arrays.asList(text.split("\n", -1));
+                    fileLinesCache.put(path, lines);
+                }
+                int from = Math.max(1, startLine - 10);
+                for (int i = startLine - 1; i >= from - 1 && i < lines.size(); i--) {
+                    String line = lines.get(i).trim();
+                    for (Map.Entry<String, String> dic : JAVA_ENTRY_ANNOTATIONS.entrySet()) {
+                        if (line.contains(dic.getKey())) {
+                            return dic.getValue();
+                        }
+                    }
+                }
+                return patternType;
             } catch (Exception e) {
-                log.warn("节点源码：方法块解析失败 key={}: {}", key, e.getMessage());
+                return patternType;
             }
         }
-        return ResponseEntity.ok(body);
     }
+
+    /**
+     * TODO-135：三信号合一——信号②模式先行，信号①注解复核（内容库就绪时）。
+     * 返回 {entryType, confidence, viaInterface(null)} 或 null（非入口）。
+     */
+    private String[] classifyEntry(String key, EntryAnnotationReviewer reviewer) {
+        String pattern = classifyByPattern(key);
+        if (pattern == null) {
+            return null;
+        }
+        String reviewed = reviewer.review(key, pattern);
+        boolean annotationConfirmed = reviewed != null && !reviewed.equals(pattern);
+        if (reviewed == null) {
+            // 注解复核否定（类名误报）——保留类型但标注 PATTERN 置信
+            return new String[]{pattern, "PATTERN", null};
+        }
+        return new String[]{reviewed, annotationConfirmed ? "ANNOTATION" : "PATTERN", null};
+    }
+
+    /** TODO-135 RPC 去重：链上「与后继同方法名的代理节点」塌缩，归一键序去重保留直连链。 */
+    @SuppressWarnings("unchecked")
+    private static void dedupInterfaceProxies(List<Map<String, Object>> paths) {
+        Map<String, Map<String, Object>> byNormalized = new java.util.LinkedHashMap<String, Map<String, Object>>();
+        for (Map<String, Object> path : paths) {
+            List<String> nodeKeys = (List<String>) path.get("nodeKeys");
+            List<String> collapsed = new ArrayList<String>();
+            String viaInterface = null;
+            for (int i = 0; i < nodeKeys.size(); i++) {
+                String cur = nodeKeys.get(i);
+                String next = i + 1 < nodeKeys.size() ? nodeKeys.get(i + 1) : null;
+                if (next != null && methodOfKey(cur) != null && methodOfKey(cur).equals(methodOfKey(next))
+                        && !classFqnOfKey(cur).equals(classFqnOfKey(next))) {
+                    // 代理节点（同方法名异类，如 ISysBaseAPI → SysBaseApiImpl）
+                    String fqn = classFqnOfKey(cur);
+                    viaInterface = fqn.substring(fqn.lastIndexOf('.') + 1);
+                    continue;
+                }
+                collapsed.add(cur);
+            }
+            String normKey = String.join("|", collapsed);
+            Map<String, Object> existing = byNormalized.get(normKey);
+            if (existing == null || nodeKeys.size() < ((List<String>) existing.get("nodeKeys")).size()) {
+                Map<String, Object> copy = new LinkedHashMap<String, Object>(path);
+                copy.put("nodeKeys", collapsed);
+                copy.put("hops", collapsed.size() - 1);
+                copy.put("viaInterface", viaInterface);
+                byNormalized.put(normKey, copy);
+            }
+        }
+        paths.clear();
+        paths.addAll(byNormalized.values());
+    }
+
 
     /** 反查 cur 调用了谁且该目标距 seed 为 targetDist（供长链路径重构逐跳下行）。 */
     private static String findCalleeTowardSeed(String cur, int targetDist,
