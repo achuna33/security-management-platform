@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
@@ -54,6 +56,15 @@ public class AuditChainViewController {
     /** TODO-132：正文 blob 读取（方法体源码；可选装配）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.audit.ai.codestore.ContentBlobStoreFactory contentBlobStoreFactory;
+    /** TODO-134：边提案手动提交通道（人工/Agent 分析成果走同一守门复验；可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService edgeProposalIntakeService;
+    /** TODO-134：生产 CodeSource（文件证据 re-grep 复验；可选装配）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreCodeSource codeStoreCodeSource;
+    /** TODO-134：fileUuid 解析（CodeStoreContextLookup 装配用）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
 
     // ---- TODO-131：键 → 类 FQN / 项目成员 / Controller 判定（邻域分区与长链发现共用） ----
 
@@ -447,6 +458,107 @@ public class AuditChainViewController {
         }
         paths.sort((a, b) -> Integer.compare((Integer) b.get("hops"), (Integer) a.get("hops")));
         discovered.addAll(paths.subList(0, Math.min(paths.size(), 5)));
+        return ResponseEntity.ok(body);
+    }
+
+    private String resolveCurrentFileUuid(Long projectId) {
+        try {
+            Object cfg = projectConfigService.getProjectConfigEntityByProjectId(projectId);
+            if (cfg instanceof com.codeaudit.code_audit_backend.model.ProjectConfig) {
+                String uuid = ((com.codeaudit.code_audit_backend.model.ProjectConfig) cfg).getFileUuid();
+                return uuid == null ? null : uuid.trim();
+            }
+        } catch (Exception e) {
+            log.warn("fileUuid 解析失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        return null;
+    }
+
+    private static String str(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static Integer intVal(Object v) {
+        if (v instanceof Number) {
+            return ((Number) v).intValue();
+        }
+        if (v != null) {
+            try {
+                return Integer.valueOf(String.valueOf(v));
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * TODO-134：边提案手动提交——「模型发现 → 机械复验 → 才准入图」的人工/Agent 入口。
+     * 与审计流程内提交走同一 {@code EdgeProposalIntakeService}（VERIFIED 入图带证据 /
+     * CORROBORATED 留痕 / REJECTED 留痕），body 形态对齐链契约 proposed_edges。
+     */
+    @PostMapping("/projects/{projectId}/edge-proposals")
+    public ResponseEntity<Map<String, Object>> submitEdgeProposals(@PathVariable("projectId") Long projectId,
+            @RequestBody Map<String, Object> payload) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        if (edgeProposalIntakeService == null || codeStoreCodeSource == null) {
+            body.put("success", Boolean.FALSE);
+            body.put("message", "边提案收口服务未装配（精简部署形态）");
+            return ResponseEntity.status(503).body(body);
+        }
+        try {
+            Object defectIdRaw = payload.get("defectId");
+            Long defectId = defectIdRaw instanceof Number ? ((Number) defectIdRaw).longValue() : null;
+            String model = payload.get("model") == null ? "manual" : String.valueOf(payload.get("model"));
+            Object edgesRaw = payload.get("edges");
+            if (!(edgesRaw instanceof List) || ((List<?>) edgesRaw).isEmpty()) {
+                body.put("success", Boolean.FALSE);
+                body.put("message", "edges 不能为空");
+                return ResponseEntity.badRequest().body(body);
+            }
+            List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal> proposals =
+                    new ArrayList<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal>();
+            for (Object o : (List<?>) edgesRaw) {
+                if (!(o instanceof Map)) {
+                    continue;
+                }
+                Map<?, ?> e = (Map<?, ?>) o;
+                proposals.add(com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeEvidenceVerifier.EdgeProposal
+                        .builder()
+                        .fromKey(str(e.get("from")))
+                        .toKey(str(e.get("to")))
+                        .kind(str(e.get("kind")) == null ? "UNKNOWN" : str(e.get("kind")))
+                        .evidenceFile(str(e.get("file")))
+                        .evidenceLineStart(intVal(e.get("lineStart")))
+                        .evidenceLineEnd(intVal(e.get("lineEnd")))
+                        .evidenceSnippet(str(e.get("snippet")))
+                        .build());
+            }
+            // 与审计流程同构：CodeStoreContextLookup 设置 projectId+fileUuid（文件证据复验依赖）
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.set(
+                    projectId, resolveCurrentFileUuid(projectId));
+            List<com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult> results;
+            try {
+                results = edgeProposalIntakeService.submit(projectId, defectId, model, proposals, codeStoreCodeSource);
+            } finally {
+                com.codeaudit.code_audit_backend.audit.ai.chaincontract.CodeStoreContextLookup.clear();
+            }
+            List<Map<String, Object>> views = new ArrayList<Map<String, Object>>();
+            for (com.codeaudit.code_audit_backend.analysis.chain.evidence.EdgeProposalIntakeService.IntakeResult r : results) {
+                Map<String, Object> v = new LinkedHashMap<String, Object>();
+                v.put("from", r.fromKey);
+                v.put("to", r.toKey);
+                v.put("status", r.status);
+                v.put("injected", r.injected);
+                views.add(v);
+            }
+            body.put("success", Boolean.TRUE);
+            body.put("results", views);
+        } catch (Exception e) {
+            log.warn("边提案手动提交失败 projectId={}: {}", projectId, e.getMessage());
+            body.put("success", Boolean.FALSE);
+            body.put("message", String.valueOf(e.getMessage()));
+        }
         return ResponseEntity.ok(body);
     }
 

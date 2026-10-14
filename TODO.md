@@ -1055,6 +1055,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：tsc 零错；E2E（合成 PointerEvent）：拖动 SINK +112/-80 → 连线跟随、localStorage 存真实位移、刷新后位置恢复、纯点击仍打开详情抽屉（阈值区分生效）、重置布局按钮出现，截图留档。注：自动化通道 cua.drag（CDP 鼠标合成）与 React Pointer 处理不兼容，真实用户拖拽走原生 pointer 事件无此问题。
 - 遗留：无。
 
+### TODO-134 [x] 边提案手动提交通道 + 复验器 JVM 签名 bug 修复——「模型发现→机械复验→准入图」全库首次走通（2026-10-14）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户要求真实验证三条长链能否通过「模型发现→机械复验→准入图」。审计流程内是唯一提交入口，人工/Agent 分析成果无通道；真实流量首次走过文件证据腿暴露复验器潜伏 bug。
+- 改动①：`POST /api/ai-audit/projects/{id}/edge-proposals` 手动提交端点（defectId/model/edges，与链契约 proposed_edges 同形态；CodeStoreContextLookup 装配对齐审计流程；Jackson 反序列化适配）。
+- 改动②（复验器 bug 修复，EdgeEvidenceVerifier.methodNameOf）：JVM 逻辑签名键（无 #）原实现把整键当方法名——证据行永不含完整小写签名串，Java 项目 STATIC_CALL/DYNAMIC_DISPATCH 的 kind 校验全灭（REJECTED_KIND_PATTERN_MISMATCH）。修复：取 '(' 前最后一段为方法名。
+- 验证（6 条边真实证据提交，file:line:snippet 全部来自制品源码核对）：4 条 `VERIFIED_CORROBORATED`（图核对通过：addText→saveOne/saveOne→sendTemplateMessage/sendMessage→sendTemplateMessage/findListByHash→parseTemplateContent）；2 条 **`VERIFIED_INJECTED`（全库首例）**——sendTemplateMessage→parseTemplateContent(3参) 与 updateByHash→parseTemplateContent(3参)：图核对未命中（影子节点精确查询不可见）→ 文件证据腿命中（内容库 SysBaseApiImpl.java:1204 / DynamicDBUtil.java:311 snippet 定位）→ 以 origin=LLM_PROPOSED 写入 Neo4j（Cypher 实证边在图、kind=STATIC_CALL、evidence_json 含 file/line/snippet 留痕）。
+- 提案表全景：65 REJECTED_FILE_NOT_FOUND（内容库修复前存量）/ 2 KIND_MISMATCH（bug 修复前留痕）/ 15 CORROBORATED / **2 INJECTED**。
+- 遗留：①65 条存量 FILE_NOT_FOUND 是「卷宗柜为空」时期产物，不可作模型引用质量依据（已登记）；②图核对腿对影子节点挂边的不可见性（callersOf 精确命中即跳过前缀回退）——INJECTED 边恰好因此产生，但 CORROBORATED/INJECTED 的分界受影子节点影响，建图归一后自然消解。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |

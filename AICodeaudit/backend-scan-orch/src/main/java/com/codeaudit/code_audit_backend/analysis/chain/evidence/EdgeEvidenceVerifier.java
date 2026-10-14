@@ -182,7 +182,19 @@ public final class EdgeEvidenceVerifier {
     private static String methodNameOf(String key) {
         int hash = key.indexOf('#');
         int paren = key.indexOf('(');
-        String name = hash >= 0 ? key.substring(hash + 1, paren > hash ? paren : key.length()) : key;
+        String name;
+        if (hash >= 0) {
+            // file#method 形态（PHP/JS 家族）
+            name = key.substring(hash + 1, paren > hash ? paren : key.length());
+        } else if (paren > 0) {
+            // TODO-134：JVM 逻辑签名（a.b.C.m(描述符)）——取 '(' 前最后一段即方法名；
+            // 原实现把整键当方法名，证据行永不含完整签名小写串，Java 项目 STATIC_CALL 全灭
+            String head = key.substring(0, paren);
+            int dot = head.lastIndexOf('.');
+            name = dot >= 0 ? head.substring(dot + 1) : head;
+        } else {
+            name = key;
+        }
         return name.toLowerCase(Locale.ROOT);
     }
 
