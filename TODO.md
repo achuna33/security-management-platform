@@ -1105,9 +1105,23 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：新增用例 15 个全绿（PHP 4 + Java collector 4 + 聚合 7）+ Go 4 + Node fixture 3 路；全量回归 scan-orch 776 例仅 4 例存量基线红（与 TODO-137 台账登记一致，零新增）、PHP 225 绿、Node npm test 绿、Go analyzer 绿、C# build 0 错（测试器环境存量限制）；tsc 零错 + vite build 过。Go `internal/model` 契约漂移为 contracts fixture 存量不同步（另流在途，与本任务无关）。
 - 残留：①worker 改动需重部署+重扫惠及存量；②浏览器 E2E 截图留档待验证环境；③排序偏好开关另立项。
 
+### TODO-139 [x] 调用链同名方法定位消歧——logicalId 参数描述符驱动 + node-source 端点恢复（2026-10-15）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.10`（沿用外科手术式暂存；DefectAuditContent.tsx 在途反编译退化机制 hunks 原样保留未提交）
+- 背景：用户报告调用链节点源码定位异常——代码存在同名方法时定位错方法体（实例：混淆类 `JmReportUtil.a(List)` L145 / `a(JSONObject)` L149，链走 JSONObject 跳，高亮恒落 L145）。
+- 根因（两处同源「按名匹配命中第一个」）：
+  - 前端 pending 高亮：反编译/未加载场景退化为方法名文本锚定，`findMethodLineInCode` 首个词边界命中，节点 `logicalId`（含 JVM 参数描述符）被丢弃；
+  - 后端 node-source 端点方法块匹配用「类.方法(」前缀聚合 break 首中；且 TODO-135 重构时该端点被整段**误删**，黑板链图节点抽屉 404 静默退化。
+- 完成（66f77b3d）：
+  - 前端：新增 `utils/methodLocation.ts`（`jvmParamTypesOf` JNI 描述符→参数简单类型名；`findMethodDefinitionLine` 候选全收集按参数个数+逐位类型名打分，无期望参数保持旧口径）；`DefectAuditContent` pending 携带 `paramTypes`，`navigateCallChainHop` 本跳/上一跳（sink 特判）全路径穿透；`findMethodLineInCode` 委托新实现。
+  - 后端：恢复 `GET /api/ai-audit/projects/{projectId}/node-source`；新增 `matchNodeMethodBlock` 全签名优先（`CallChainSignatureUtils.allLookupKeys` 变体对齐：含/不含返回、构造器别名、拆装箱），前缀口径兜底；`EntryAnnotationReviewer` 复用同口径（重载方法注解复核不再错位扫错方法）。
+- 验证：索引树导出独立编译——新增 7 用例全绿（全签名命中/无返回变体/兜底/异名 null/畸形 key/(String,int) vs (String,String) 多参区分）；backend 721 例零新增红（6 存量基线红，其中 ProjectGraphMutationGuardTest 经纯 HEAD 归档比对确认存量）；tsc 零错 + vite build 过。
+- 残留：①缺陷选中无调用图兜底路径（`highlightDefectWithoutChain`）无 logicalId 可用，仍按名定位；②跨行方法签名（反编译少见）不参与打分走旧口径；③黑板链图抽屉端点恢复后需浏览器复验。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-15 | 66f77b3d | TODO-139 | 调用链同名方法定位消歧：前端 methodLocation（jvmParamTypesOf + findMethodDefinitionLine 参数打分）+ pending paramTypes 全路径穿透；后端恢复被 TODO-135 误删的 node-source 端点 + matchNodeMethodBlock 全签名优先匹配 + EntryAnnotationReviewer 同口径（外科手术式暂存，在途改动原样保留） | 新增 7 用例全绿；backend 721 例零新增红（6 存量基线，ProjectGraphMutationGuard 纯 HEAD 比对确认存量）；tsc 零错 + vite build 过；索引树导出独立编译复验 | 部署后浏览器复验链图抽屉与调用链高亮 |
 | 2026-10-15 | d8f869fc | TODO-138 | 修复「有 Web 输入源」筛选恒空：DefectController toDefectRow 白名单补 inputSourceMark/Categories（根因——列表接口逐字段映射丢新字段，行恒无标记全按 UNKNOWN）；/api/vulnerabilities/{id} 改走 getVulnerabilityDetail 富化变体；接口+实现补 getVulnerabilityDetail（与在途流同签名，hunk 自然吸收） | 索引树导出独立编译过 + 聚合 7 用例绿；FileUploadControllerAstTest test-compile 破坏为在途存量（构造器变更测试未跟） | 部署后复验筛选 |
 | 2026-10-15 | 075daafe | TODO-138 | SAST 发现的 Web 输入源标记：S1 PHP taxonomy header 错判修复 + getallheaders 补源；S2 Java sourceCategories 透传（collector→CPGGraph→ChainSnapshot）；S3 Go 裸 body/Node ctx.headers+multer/C# 细档；S4 resolveInputSourceMark 四态聚合 + 前端筛选/徽标/排序/判定卡/导出（外科手术式暂存，5 重叠文件索引重构造，在途改动原样保留） | 新增 15 用例全绿 + Go 4 + Node 3 路；scan-orch 全量 776 例仅 4 例存量基线红（零新增）；PHP 225 绿；tsc 零错 + vite build 过；索引树导出独立编译复验 | worker 重部署+重扫惠及存量；E2E 截图留档 |
 | 2026-10-15 | 4e345d03 | TODO-137 | S2/S3：Stage.PARSE 池 + 派发前 FQN 分批并行预热（批超时/512MB 熔断）+ AdaptiveParseParallelism 三层自适应（数量/内存/CPU 档 + 批间 AIMD）+ 配置开关与 event 日志 + 四象限回归 | 新增 13 用例全绿；scan-orch 762 例仅 4 例既有基线红；backend test-compile 过；JDK 1.8.0_461 | 验证环境翻预热开关；实扫决策日志留档 |
