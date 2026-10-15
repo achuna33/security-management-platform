@@ -2,6 +2,12 @@ import { extractAiAuditConclusion } from './aiAuditContent';
 
 export type AiConclusionFilter = 'vulnerable' | 'not_vulnerable' | 'uncertain' | 'pending' | 'unaudited';
 export type HitFilter = 'proven' | 'candidate' | 'sanitized' | 'not_reachable' | 'inconclusive';
+/**
+ * TODO-138 Web 输入源标记（攻击者可控性分层）：
+ * WEB=污点数据源自 HTTP 请求面（参数/路径变量/请求体/Header/Cookie/上传）；
+ * OTHER_SOURCE=有输入源但非 Web；UNKNOWN=未发现输入源（未发现≠不存在）；NOT_APPLICABLE=非污点型规则。
+ */
+export type InputSourceMarkFilter = 'WEB' | 'OTHER_SOURCE' | 'UNKNOWN' | 'NOT_APPLICABLE';
 
 export type DefectFilterable = {
   id?: number;
@@ -27,6 +33,8 @@ export type DefectFilterable = {
   pathTotal?: number | null;
   pathCompleted?: number | null;
   pathSinkConfirmed?: number | null;
+  /** TODO-138：Web 输入源标记（后端聚合；null/缺省按 UNKNOWN 口径） */
+  inputSourceMark?: string | null;
 };
 
 export type DefectFilterState = {
@@ -41,6 +49,8 @@ export type DefectFilterState = {
   pathMulti: boolean;
   /** 部分路径走通：0 < pathCompleted < pathTotal（重点排查对象） */
   pathPartial: boolean;
+  /** TODO-138：Web 输入源标记筛选（空=全部） */
+  inputSourceMark: InputSourceMarkFilter[];
 };
 
 export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
@@ -53,6 +63,7 @@ export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
   suggestionMismatch: false,
   pathMulti: false,
   pathPartial: false,
+  inputSourceMark: [],
 };
 
 export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
@@ -70,6 +81,72 @@ export const HIT_FILTER_OPTIONS: { label: string; value: HitFilter }[] = [
   { label: '不可达', value: 'not_reachable' },
   { label: '证据不足', value: 'inconclusive' },
 ];
+
+/** TODO-138：输入源标记展示口径（null/缺省按 UNKNOWN——未发现 ≠ 不存在）。 */
+export const INPUT_SOURCE_MARK_OPTIONS: { label: string; value: InputSourceMarkFilter }[] = [
+  { label: 'Web 输入源', value: 'WEB' },
+  { label: '其他输入源', value: 'OTHER_SOURCE' },
+  { label: '未发现输入源', value: 'UNKNOWN' },
+  { label: '不适用（非污点型）', value: 'NOT_APPLICABLE' },
+];
+
+export const normalizeInputSourceMark = (mark?: string | null): InputSourceMarkFilter => {
+  switch (mark) {
+    case 'WEB':
+    case 'OTHER_SOURCE':
+    case 'NOT_APPLICABLE':
+      return mark;
+    default:
+      return 'UNKNOWN';
+  }
+};
+
+/** TODO-138：标记徽标口径（色板对齐 TODO-135 入口徽标：Web 蓝 / 其他青 / 未知灰）。 */
+export const INPUT_SOURCE_MARK_META: Record<
+  InputSourceMarkFilter,
+  { label: string; color: string; title: string }
+> = {
+  WEB: {
+    label: 'Web 输入源',
+    color: 'blue',
+    title: '污点数据源自攻击者可控的 Web 输入面（参数/请求体/Header/Cookie/路径变量/上传），优先复核',
+  },
+  OTHER_SOURCE: {
+    label: '其他输入源',
+    color: 'cyan',
+    title: '有输入源但非 Web 信任边界（RPC/MQ/定时任务/反序列化/环境配置）',
+  },
+  UNKNOWN: {
+    label: '未发现输入源',
+    color: 'default',
+    title: '静态分析未识别到可达输入源（未发现 ≠ 不存在），仅降低优先级、不作为关闭依据',
+  },
+  NOT_APPLICABLE: {
+    label: '不适用',
+    color: 'default',
+    title: '非污点型规则（弱加密/硬编码等），无输入源概念',
+  },
+};
+
+/** TODO-138：细档类别的中文展示。 */
+export const INPUT_SOURCE_CATEGORY_LABELS: Record<string, string> = {
+  HTTP_PARAMETER: '参数',
+  HTTP_BODY: '请求体',
+  HTTP_HEADER: 'Header',
+  COOKIE: 'Cookie',
+  PATH_VARIABLE: '路径变量',
+  FILE_UPLOAD: '文件上传',
+  SERVER_META: '请求元信息',
+  ENVIRONMENT_VARIABLE: '环境变量',
+  CONFIG_FILE: '配置',
+  DATABASE_INPUT: '数据库',
+  EXTERNAL_API_INPUT: '外部 API',
+  FILE_INPUT: '文件读取',
+  OTHER: '其他',
+};
+
+export const inputSourceCategoryLabel = (category: string): string =>
+  INPUT_SOURCE_CATEGORY_LABELS[category] ?? category;
 
 export const SEVERITY_FILTER_OPTIONS = [
   { label: '严重', value: 'CRITICAL' },
@@ -122,6 +199,7 @@ export const countActiveDefectFilters = (filters: DefectFilterState): number => 
   if (filters.suggestionMismatch) count += 1;
   if (filters.pathMulti) count += 1;
   if (filters.pathPartial) count += 1;
+  if (filters.inputSourceMark.length) count += 1;
   return count;
 };
 
@@ -135,6 +213,7 @@ export const filterDefects = <T extends DefectFilterable>(
   const ruleTypeSet = new Set(filters.ruleTypes);
   const aiConclusionSet = new Set(filters.aiConclusions);
   const hitSet = new Set(filters.hits);
+  const inputSourceMarkSet = new Set(filters.inputSourceMark);
 
   return defects.filter((item) => {
     const ruleType = item.ruleType || item.type || '';
@@ -143,6 +222,10 @@ export const filterDefects = <T extends DefectFilterable>(
     if (statusSet.size > 0 && !statusSet.has(item.status || 'open')) return false;
     if (aiConclusionSet.size > 0 && !aiConclusionSet.has(classifyAiConclusion(item))) return false;
     if (hitSet.size > 0 && !hitSet.has(classifyHit(item.hit, item.proofStatus))) return false;
+    // TODO-138：输入源标记筛选（null/缺省按 UNKNOWN 口径）
+    if (inputSourceMarkSet.size > 0 && !inputSourceMarkSet.has(normalizeInputSourceMark(item.inputSourceMark))) {
+      return false;
+    }
     if (
       filters.suggestionMismatch &&
       !(item.aiSuggestedStatus && item.aiSuggestedStatus !== (item.status || 'open'))

@@ -20,6 +20,8 @@ public final class ChainTrace {
     private boolean sinkConfirmed;
     private boolean entryAssumed;
     private String sourceKind;
+    /** TODO-138：链首 Web 输入源细档类别（SourceType 名称）。 */
+    private java.util.List<String> sourceCategories = java.util.Collections.emptyList();
     private FindingVerdict verdict = FindingVerdict.INCONCLUSIVE;
     /** Phase A：逐跳绑定失败原因（去重，按发生顺序）。 */
     private final java.util.List<String> bindingCauses = new java.util.ArrayList<String>();
@@ -120,6 +122,20 @@ public final class ChainTrace {
 
     public void setSourceKind(String sourceKind) {
         this.sourceKind = sourceKind;
+    }
+
+    /**
+     * TODO-138：链首 Web 输入源细档类别（TaintSource.SourceType 名称，如 HTTP_HEADER/COOKIE）。
+     * 空列表表示未识别到带细档的 Web 源；null 容错为空。
+     */
+    public java.util.List<String> getSourceCategories() {
+        return sourceCategories;
+    }
+
+    public void setSourceCategories(java.util.List<String> sourceCategories) {
+        this.sourceCategories = sourceCategories == null
+                ? java.util.Collections.<String>emptyList()
+                : java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(sourceCategories));
     }
 
     public FindingVerdict getVerdict() {

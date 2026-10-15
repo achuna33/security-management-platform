@@ -72,6 +72,10 @@ public final class SingleMethodTaintAnalyzer {
         // 供置信度多档基础分使用（此前单方法链恒走两档回退，同一入口两种分数）
         final String entryKind = SourceClassifier.classify(
                 webSources, method.getParameters(), fullCode, assumedSource, frameworkSourceEntries).name();
+        // TODO-138：Web 源细档类别（header/cookie/param/body/...），与多跳链首同口径
+        final java.util.Set<String> entryCategories = webSources.isEmpty()
+                ? java.util.Collections.<String>emptySet()
+                : parser.collectWebInputTaintSourceCategories(method, fullCode);
 
         List<CodeParser.DataFlowRelation> relations = fullCode != null
                 ? parser.analyzeDataFlow(method, fullCode)
@@ -194,7 +198,7 @@ public final class SingleMethodTaintAnalyzer {
             reason = "污点未进入 Sink 危险参数槽位";
         }
         return withEntryKind(Result.withFlags(new Result(verdict, reason, sinkLine),
-                assumedSource, incomplete), entryKind);
+                assumedSource, incomplete), entryKind, entryCategories);
     }
 
     /** 早退路径（Source 未识别）兜底分类：method 可用时按其形参/源码分类，否则 UNKNOWN。 */
@@ -206,12 +210,18 @@ public final class SingleMethodTaintAnalyzer {
                                         List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
         return withEntryKind(result, SourceClassifier.classify(
                 webSources, method != null ? method.getParameters() : null,
-                fullCode, assumedSource, frameworkSourceEntries).name());
+                fullCode, assumedSource, frameworkSourceEntries).name(),
+                java.util.Collections.<String>emptySet());
     }
 
     /** 把入口 taxonomy 分类附到结果上（供引擎写入链轨迹，多档基础分用）。 */
     private static Result withEntryKind(Result result, String entryKind) {
         return Result.withSourceKind(result, entryKind);
+    }
+
+    /** TODO-138：入口分类 + Web 源细档类别一并附到结果上。 */
+    private static Result withEntryKind(Result result, String entryKind, java.util.Set<String> categories) {
+        return Result.withSourceKindAndCategories(result, entryKind, categories);
     }
 
     private static CodeParser.MethodInfo findMethod(CodeParser.ParseResult parseResult, String methodEntry) {
@@ -445,6 +455,8 @@ public final class SingleMethodTaintAnalyzer {
         private final boolean incompleteBinding;
         /** 入口 taxonomy 分类（SourceClassifier.SourceKind 名称，可空；空时按两档回退）。 */
         private final String sourceKind;
+        /** TODO-138：Web 源细档类别（SourceType 名称，不可变，空集表示未识别到 Web 源）。 */
+        private final java.util.Set<String> sourceCategories;
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine) {
             this(verdict, reason, sinkLine, false, false);
@@ -457,24 +469,42 @@ public final class SingleMethodTaintAnalyzer {
 
         private Result(FindingVerdict verdict, String reason, Integer sinkLine,
                        boolean assumedSource, boolean incompleteBinding, String sourceKind) {
+            this(verdict, reason, sinkLine, assumedSource, incompleteBinding, sourceKind,
+                    java.util.Collections.<String>emptySet());
+        }
+
+        private Result(FindingVerdict verdict, String reason, Integer sinkLine,
+                       boolean assumedSource, boolean incompleteBinding, String sourceKind,
+                       java.util.Set<String> sourceCategories) {
             this.verdict = verdict;
             this.reason = reason;
             this.sinkLine = sinkLine;
             this.assumedSource = assumedSource;
             this.incompleteBinding = incompleteBinding;
             this.sourceKind = sourceKind;
+            this.sourceCategories = sourceCategories == null
+                    ? java.util.Collections.<String>emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new java.util.LinkedHashSet<String>(sourceCategories));
         }
 
         /** 保留判定/原因/行号，附加 Source/Sink 绑定标志。 */
         private static Result withFlags(Result result, boolean assumedSource, boolean incompleteBinding) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    assumedSource, incompleteBinding, result.sourceKind);
+                    assumedSource, incompleteBinding, result.sourceKind, result.sourceCategories);
         }
 
         /** 保留既有字段，附加入口 taxonomy 分类。 */
         private static Result withSourceKind(Result result, String sourceKind) {
             return new Result(result.verdict, result.reason, result.sinkLine,
-                    result.assumedSource, result.incompleteBinding, sourceKind);
+                    result.assumedSource, result.incompleteBinding, sourceKind, result.sourceCategories);
+        }
+
+        /** TODO-138：入口分类 + Web 源细档类别一并附加。 */
+        private static Result withSourceKindAndCategories(Result result, String sourceKind,
+                java.util.Set<String> sourceCategories) {
+            return new Result(result.verdict, result.reason, result.sinkLine,
+                    result.assumedSource, result.incompleteBinding, sourceKind, sourceCategories);
         }
 
         public static Result proven(String reason) { return proven(reason, null); }
@@ -499,5 +529,6 @@ public final class SingleMethodTaintAnalyzer {
         public boolean isAssumedSource() { return assumedSource; }
         public boolean isIncompleteBinding() { return incompleteBinding; }
         public String getSourceKind() { return sourceKind; }
+        public java.util.Set<String> getSourceCategories() { return sourceCategories; }
     }
 }

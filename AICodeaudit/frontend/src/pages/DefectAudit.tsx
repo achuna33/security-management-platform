@@ -52,6 +52,9 @@ import {
   countActiveDefectFilters,
   EMPTY_DEFECT_FILTERS,
   filterDefects,
+  INPUT_SOURCE_MARK_META,
+  inputSourceCategoryLabel,
+  normalizeInputSourceMark,
   type DefectFilterState,
 } from '../utils/defectFilters';
 import { get } from '../utils/api';
@@ -474,6 +477,8 @@ const DefectAudit: React.FC = () => {
           diffStatus: item.diffStatus,
           entryReach: item.entryReach,
           httpRequests: item.httpRequests,
+          inputSourceMark: item.inputSourceMark,
+          inputSourceCategories: item.inputSourceCategories,
         };
       });
 
@@ -951,6 +956,32 @@ const DefectAudit: React.FC = () => {
           {risk}
         </Tag>
       )
+    },
+    {
+      title: '输入源',
+      dataIndex: 'inputSourceMark',
+      key: 'inputSourceMark',
+      width: 110,
+      render: (_: string, record: DefectAuditRecord) => {
+        const mark = normalizeInputSourceMark(record.inputSourceMark);
+        if (mark === 'NOT_APPLICABLE') {
+          return <Text type="secondary" style={{ fontSize: 11 }}>不适用</Text>;
+        }
+        const meta = INPUT_SOURCE_MARK_META[mark];
+        const categories = (record.inputSourceCategories ?? [])
+          .filter(Boolean)
+          .map(inputSourceCategoryLabel)
+          .join(' + ');
+        return (
+          <Tag
+            color={meta.color}
+            style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, margin: 0 }}
+            title={categories ? `${meta.label}：${categories}` : meta.title}
+          >
+            {categories ? `${meta.label} · ${categories}` : meta.label}
+          </Tag>
+        );
+      }
     },
     {
       title: '漏洞标题',

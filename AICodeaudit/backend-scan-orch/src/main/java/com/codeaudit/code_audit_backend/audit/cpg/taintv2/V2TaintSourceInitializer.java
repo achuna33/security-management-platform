@@ -65,7 +65,11 @@ public final class V2TaintSourceInitializer {
             // 入口层：链首 Source 分类（taxonomy 多档化），随结果透出供可信度基础分使用
             SourceClassifier.SourceKind sourceKind = SourceClassifier.classify(
                     webSources, paramList, fullCode, assumed, frameworkSourceEntries);
-            return new InitialSourceResult(assumed, false, sourceKind);
+            // TODO-138：链首 Web 源细档类别（header/cookie/param/body/...），供 finding 级输入源标记
+            Set<String> sourceCategories = webSources.isEmpty()
+                    ? java.util.Collections.<String>emptySet()
+                    : parser.collectWebInputTaintSourceCategories(method, fullCode);
+            return new InitialSourceResult(assumed, false, sourceKind, sourceCategories);
         }
         CrossHopTaintState hop = crossHopState != null ? crossHopState : CrossHopTaintState.empty();
         Set<Integer> effectiveIncoming = buildEffectiveIncomingIndices(incomingTaintedParamIndices, hop);
@@ -153,12 +157,24 @@ public final class V2TaintSourceInitializer {
         private final boolean assumedSource;
         private final boolean nameMatchedOnlyBinding;
         private final SourceClassifier.SourceKind sourceKind;
+        /** TODO-138：链首 Web 源细档类别（SourceType 名称，非链首跳或无 Web 源为空集）。 */
+        private final Set<String> sourceCategories;
 
         InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
                             SourceClassifier.SourceKind sourceKind) {
+            this(assumedSource, nameMatchedOnlyBinding, sourceKind,
+                    java.util.Collections.<String>emptySet());
+        }
+
+        InitialSourceResult(boolean assumedSource, boolean nameMatchedOnlyBinding,
+                            SourceClassifier.SourceKind sourceKind, Set<String> sourceCategories) {
             this.assumedSource = assumedSource;
             this.nameMatchedOnlyBinding = nameMatchedOnlyBinding;
             this.sourceKind = sourceKind;
+            this.sourceCategories = sourceCategories == null
+                    ? java.util.Collections.<String>emptySet()
+                    : java.util.Collections.unmodifiableSet(
+                            new LinkedHashSet<String>(sourceCategories));
         }
 
         public boolean isAssumedSource() {
@@ -173,6 +189,11 @@ public final class V2TaintSourceInitializer {
         /** 链首入口分类（非链首跳为 null）。 */
         public SourceClassifier.SourceKind getSourceKind() {
             return sourceKind;
+        }
+
+        /** TODO-138：链首 Web 源细档类别（不可变，空集表示未识别到 Web 源）。 */
+        public Set<String> getSourceCategories() {
+            return sourceCategories;
         }
     }
 

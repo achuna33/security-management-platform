@@ -341,9 +341,16 @@ public class StainTrackingEngineV2 {
                     entryAssumed = hopResult.isAssumedTaintSource();
                     diagTrace.setEntryAssumed(entryAssumed);
                     diagTrace.setSourceKind(hopResult.getSourceKind());
+                    if (hopResult.getSourceCategories() != null && !hopResult.getSourceCategories().isEmpty()) {
+                        diagTrace.setSourceCategories(
+                                new java.util.ArrayList<String>(hopResult.getSourceCategories()));
+                    }
                     firstHop = false;
                     if (hopResult.getSourceKind() != null) {
                         hop.put("sourceKind", hopResult.getSourceKind());
+                    }
+                    if (hopResult.getSourceCategories() != null && !hopResult.getSourceCategories().isEmpty()) {
+                        hop.put("sourceCategories", new java.util.ArrayList<String>(hopResult.getSourceCategories()));
                     }
                 }
 
@@ -415,6 +422,9 @@ public class StainTrackingEngineV2 {
         diagnostics.put("totalHops", Integer.valueOf(totalHops));
         if (trace.getSourceKind() != null) {
             diagnostics.put("sourceKind", trace.getSourceKind());
+        }
+        if (!trace.getSourceCategories().isEmpty()) {
+            diagnostics.put("sourceCategories", new java.util.ArrayList<String>(trace.getSourceCategories()));
         }
     }
 
@@ -573,6 +583,11 @@ public class StainTrackingEngineV2 {
                 if (local.getSourceKind() != null) {
                     trace.setSourceKind(local.getSourceKind());
                 }
+                // TODO-138：单方法链同口径透出 Web 源细档类别
+                if (local.getSourceCategories() != null && !local.getSourceCategories().isEmpty()) {
+                    trace.setSourceCategories(
+                            new java.util.ArrayList<String>(local.getSourceCategories()));
+                }
                 trace.setSinkConfirmed(local.getVerdict() == FindingVerdict.PROVEN);
                 trace.setFullyPropagated(local.getVerdict() == FindingVerdict.PROVEN
                         || local.getVerdict() == FindingVerdict.CANDIDATE);
@@ -640,6 +655,11 @@ public class StainTrackingEngineV2 {
                     trace.setEntryAssumed(hopResult.isAssumedTaintSource());
                     // 入口层：链首 taxonomy 分类（多档基础分）
                     trace.setSourceKind(hopResult.getSourceKind());
+                    // TODO-138：链首 Web 源细档类别（仅链首跳有值）
+                    if (hopResult.getSourceCategories() != null && !hopResult.getSourceCategories().isEmpty()) {
+                        trace.setSourceCategories(
+                                new java.util.ArrayList<String>(hopResult.getSourceCategories()));
+                    }
                     assumedSource = hopResult.isAssumedTaintSource();
                     firstHop = false;
                 }

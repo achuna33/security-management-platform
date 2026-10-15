@@ -17,7 +17,8 @@ export type DefectColumnKey =
   | 'aiAudit'
   | 'aiSuggestedStatus'
   | 'status'
-  | 'hit';
+  | 'hit'
+  | 'inputSource';
 
 export type DefectAdvancedFilterKey =
   | 'ruleTypes'
@@ -25,7 +26,8 @@ export type DefectAdvancedFilterKey =
   | 'statuses'
   | 'aiConclusions'
   | 'hits'
-  | 'suggestionMismatch';
+  | 'suggestionMismatch'
+  | 'inputSourceMark';
 
 export type DefectQuickFilterKey =
   | 'high-pending'
@@ -34,7 +36,8 @@ export type DefectQuickFilterKey =
   | 'ai-pending'
   | 'suggestion-mismatch'
   | 'multi-path'
-  | 'partial-path';
+  | 'partial-path'
+  | 'web-source';
 
 export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string }> = [
   { key: 'vulnNo', label: '漏洞编号' },
@@ -46,6 +49,7 @@ export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string 
   { key: 'aiSuggestedStatus', label: '建议状态' },
   { key: 'status', label: '处理状态' },
   { key: 'hit', label: '分析判定' },
+  { key: 'inputSource', label: '输入源' },
 ];
 
 export const DEFECT_ADVANCED_FILTER_OPTIONS: Array<{
@@ -58,6 +62,7 @@ export const DEFECT_ADVANCED_FILTER_OPTIONS: Array<{
   { key: 'aiConclusions', label: 'AI 结论' },
   { key: 'hits', label: '分析判定（污点）' },
   { key: 'suggestionMismatch', label: '建议状态不一致' },
+  { key: 'inputSourceMark', label: 'Web 输入源' },
 ];
 
 export const DEFECT_QUICK_FILTER_OPTIONS: Array<{
@@ -71,6 +76,7 @@ export const DEFECT_QUICK_FILTER_OPTIONS: Array<{
   { key: 'suggestion-mismatch', label: '建议状态待确认' },
   { key: 'multi-path', label: '多路径漏洞' },
   { key: 'partial-path', label: '部分路径走通' },
+  { key: 'web-source', label: '有 Web 输入源' },
 ];
 
 export const DEFAULT_DEFECT_COLUMN_KEYS: DefectColumnKey[] =

@@ -51,6 +51,18 @@ public class TaintSource {
          */
         COOKIE,
         /**
+         * URL 路径变量（@PathVariable 绑定）
+         */
+        PATH_VARIABLE,
+        /**
+         * 文件上传（multipart；TODO-138：同为攻击者可控 Web 输入面）
+         */
+        FILE_UPLOAD,
+        /**
+         * 请求元信息（getQueryString 等原始请求行/元数据读取）
+         */
+        SERVER_META,
+        /**
          * 环境变量
          */
         ENVIRONMENT_VARIABLE,

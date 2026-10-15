@@ -68,6 +68,15 @@ public interface CodeParser {
     default Map<String, String> collectWebInputTaintSources(MethodInfo method, String fullCode) {
         return Collections.emptyMap();
     }
+
+    /**
+     * TODO-138：收集本方法 Web 输入污点源的细档类别（{@link TaintSource.SourceType} 名称集合：
+     * HTTP_PARAMETER/HTTP_BODY/HTTP_HEADER/COOKIE/PATH_VARIABLE/FILE_UPLOAD/SERVER_META），
+     * 与 {@link #collectWebInputTaintSources} 同源识别、正交透出，供 finding 级输入源标记使用。
+     */
+    default java.util.Set<String> collectWebInputTaintSourceCategories(MethodInfo method, String fullCode) {
+        return Collections.emptySet();
+    }
     
     /**
      * 数据流关系类

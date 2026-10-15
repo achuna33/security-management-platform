@@ -13,7 +13,10 @@ const CANDIDATE = 0.45;
 const SANITIZED = 0.4;
 const INCONCLUSIVE = 0.3;
 const HTTP_SOURCE_KINDS = ['generic', 'cmd', 'path', 'ssrf', 'sql', 'nosql', 'tmpl', 'pp', 'code'];
-const REQ_SOURCE_PROPS = { query: true, body: true, params: true, headers: true, cookie: true };
+// cookie(s) 为 cookie-parser 原生属性；file/files 不入此表——req.file 是
+// 中间件自定义属性机制（带 sanitized 跟踪，见 collectReqPropertyTaint），
+// multer 原生上传经 handler 的 nativeUpload 别名覆盖（TODO-138）
+const REQ_SOURCE_PROPS = { query: true, body: true, params: true, headers: true, cookie: true, cookies: true };
 
 function loadTypescript() {
   try {
@@ -820,6 +823,18 @@ function analyzeFunction(fn, sanitizerFnNames, reqProps) {
     taint[fn.params[0] + '.query'] = taint[fn.params[0]];
     taint[fn.params[0] + '.body'] = taint[fn.params[0]];
     taint[fn.params[0] + '.params'] = taint[fn.params[0]];
+    taint[fn.params[0] + '.headers'] = taint[fn.params[0]];
+    taint[fn.params[0] + '.cookie'] = taint[fn.params[0]];
+    taint[fn.params[0] + '.cookies'] = taint[fn.params[0]];
+    // TODO-138：multer 文件上传（req.file/req.files 由库中间件填充，项目代码不可见）。
+    // 项目中间件若自定义了同名属性（reqProps 有条目，含 sanitized 语义），以项目证据优先。
+    const uploadProps = ['file', 'files'];
+    for (let i = 0; i < uploadProps.length; i++) {
+      const key = fn.params[0] + '.' + uploadProps[i];
+      if (!reqProps || !Object.prototype.hasOwnProperty.call(reqProps, key)) {
+        taint[key] = { kinds: HTTP_SOURCE_KINDS.slice(), nativeUpload: true };
+      }
+    }
   }
   if (reqProps) {
     Object.keys(reqProps).forEach((k) => {
@@ -883,7 +898,10 @@ function propagateAssignments(body, taint, sanitizerFnNames) {
   let m;
   while ((m = re.exec(body))) {
     const kinds = exprTaint(m[2], taint, sanitizerFnNames);
-    if (kinds.length) taint[m[1]] = { kinds: kinds };
+    if (kinds.length) {
+      // TODO-138：RHS 直接引用 req/ctx 属性时记录细档，供 sink 实参为变量别名时回查
+      taint[m[1]] = { kinds: kinds, category: exprSourceCategory(m[2]) };
+    }
   }
 }
 
@@ -897,17 +915,47 @@ function exprTaint(expr, taint, sanitizerFnNames) {
   }
   const kinds = new Set();
   Object.keys(taint).forEach((k) => {
-    if (k.indexOf('req.') === 0 && !REQ_SOURCE_PROPS[k.slice(4)]) {
+    if (k.indexOf('req.') === 0 && !REQ_SOURCE_PROPS[k.slice(4)]
+      // TODO-138：multer 原生上传别名（非项目自定义 reqProps）不按通用 req.* 过滤
+      && !(taint[k] && taint[k].nativeUpload)) {
       return;
     }
     if (s.indexOf(k) >= 0 && taint[k] && taint[k].kinds) {
       taint[k].kinds.forEach((x) => kinds.add(x));
     }
   });
-  if (/\breq\.(query|body|params|headers|cookie)/.test(s) || /\bctx\.(query|request|params)/.test(s)) {
+  if (/\breq\.(query|body|params|headers|cookie|cookies)/.test(s)
+    || /\bctx\.(query|request|params|headers|header)/.test(s)) {
     HTTP_SOURCE_KINDS.forEach((x) => kinds.add(x));
   }
   return Array.from(kinds);
+}
+
+// TODO-138：Web 输入源细档（header/cookie 与参数/请求体/上传同为攻击者可控输入面）。
+function propToCategory(prop) {
+  if (/^headers?$/.test(prop)) return 'HTTP_HEADER';
+  if (/^cookies?$/.test(prop)) return 'COOKIE';
+  if (/^files?$/.test(prop)) return 'FILE_UPLOAD';
+  if (/^body$/.test(prop)) return 'HTTP_BODY';
+  if (/^(query|params)$/.test(prop)) return 'HTTP_PARAMETER';
+  return null;
+}
+
+// 表达式文本中的 req/ctx 属性形态 → 细档（直接引用 req.headers['x'] 等）
+function exprSourceCategory(expr) {
+  const m = /\b(?:req|ctx|request)\.(headers?|cookies?|file|files|body|query|params)\b/.exec(String(expr || ''));
+  return m ? propToCategory(m[1]) : null;
+}
+
+// sink 实参的细档：直接 req.* 引用看文本；纯变量引用回查声明扫描记录的 category 别名
+function sourceCategoryOf(expr, taint) {
+  const direct = exprSourceCategory(expr);
+  if (direct) return direct;
+  const s = String(expr || '').trim();
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s) && taint[s] && taint[s].category) {
+    return taint[s].category;
+  }
+  return null;
 }
 
 function reqPropertyKey(expr) {
@@ -1042,7 +1090,10 @@ function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, 
     const conf = v === 'PROVEN' ? PROVEN : v === 'CANDIDATE' ? CANDIDATE : INCONCLUSIVE;
     const sourceKind = (hasHttp || fn.isHandler) ? 'WEB_REQUEST'
       : (fromParams.length ? 'ASSUMED_ALL_PARAMS' : 'UNKNOWN');
-    findings.push(finding(ruleCode, type, severity, v, conf, loc, fn, null, sourceKind));
+    // TODO-138：WEB_REQUEST 档附带输入位置细档（HTTP_HEADER/COOKIE/...）
+    const sourceCategory = sourceKind === 'WEB_REQUEST'
+      ? sourceCategoryOf(args[argIndex] || '', taint) : null;
+    findings.push(finding(ruleCode, type, severity, v, conf, loc, fn, null, sourceKind, sourceCategory));
   }
   if (/(^|\.)(exec|execSync|spawn|spawnSync|execFile)$/.test(c) || c === 'child_process.exec') {
     const spawnArr = /spawn/.test(c) && args[1] && args[1].trim().startsWith('[');
@@ -1124,9 +1175,10 @@ function sanitizerLabel(s, sanitizerFnNames) {
   return 'sanitize';
 }
 
-function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName, sourceKind) {
+function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName, sourceKind, sourceCategory) {
   const proven = verdict === 'PROVEN';
   const kind = sourceKind || 'UNKNOWN';
+  const category = sourceCategory || null;
   return {
     ruleCode: ruleCode,
     type: type,
@@ -1139,6 +1191,7 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
     trace: [{ file: loc.file, line: loc.line, logicalId: fn.logicalId }],
     sanitizers: verdict === 'SANITIZED' ? [sanitizerName || 'JSON.parse(JSON.stringify)'] : [],
     sourceKind: kind,
+    sourceCategory: category,
     scoreBreakdown: {
       score: confidence,
       propagationRatio: proven ? 1.0 : 0.0,
@@ -1149,6 +1202,7 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
       sinkConfirmedChains: proven ? 1 : 0,
       formula: 'staticVerdict',
       sourceKind: kind,
+      sourceCategory: category,
     },
   };
 }

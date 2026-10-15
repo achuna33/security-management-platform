@@ -338,7 +338,9 @@ public sealed class CompilationTaintEngine
                 new[]
                 {
                     FindingBuilder.TraceStep("sink", _relative, line, sinkName, logicalId)
-                }));
+                },
+                // TODO-138：sink 语句文本通常内联源表达式（如 Request.Headers[..]），供细档推断
+                syntax.ToString()));
         }
 
         private string? LogicalId(SyntaxNode syntax)

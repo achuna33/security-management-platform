@@ -1782,6 +1782,8 @@ func (s *analysisState) sourceOriginsForCall(function *function, call *ast.CallE
 	line := s.fset.Position(call.Pos()).Line
 	expression := formatNode(s.fset, call)
 	sourceKind := s.classifySource(function, call)
+	compact := strings.ToLower(strings.ReplaceAll(expression, " ", ""))
+	sourceCategory := classifySourceCategory(compact)
 	provenance := "BUILTIN_CATALOG"
 	if ruleCode != "" {
 		provenance = "RULE_PATTERN"
@@ -1799,10 +1801,17 @@ func (s *analysisState) sourceOriginsForCall(function *function, call *ast.CallE
 			MethodSignature: function.signature, LogicalID: function.id,
 			Variable: expression, TaintState: "TAINTED",
 			Description: "入口/Source: " + expression + "（不可信输入进入 Go 数据流）。",
-			Attributes: map[string]any{
-				"sourceKind":       sourceKind,
-				"sourceProvenance": provenance,
-			},
+			Attributes: func() map[string]any {
+				attrs := map[string]any{
+					"sourceKind":       sourceKind,
+					"sourceProvenance": provenance,
+				}
+				// TODO-138：Web 源细档（header/cookie/param/body/...），非 Web 源不带
+				if sourceCategory != "" {
+					attrs["sourceCategory"] = sourceCategory
+				}
+				return attrs
+			}(),
 		}},
 	}
 	origins := newOriginSet()
@@ -1825,6 +1834,10 @@ func (s *analysisState) isSourceCall(function *function, call *ast.CallExpr) (st
 				return "", true
 			}
 		}
+	}
+	// TODO-138：裸请求体读取（io/ioutil.ReadAll(r.Body) 族）是 Web 输入源
+	if bodyReadSourceCall(compact) {
+		return "", true
 	}
 	// go-information-leak 规则作用域的敏感数据源（非"不可信输入"，而是
 	// "不应离开服务端的内部细节"）：完整堆栈、含内部错误详情的格式化串。
@@ -2870,6 +2883,37 @@ var deserializationSourceIndicators = []string{
 	"json.unmarshal(", "xml.unmarshal(", "gob.newdecoder(", "json.decode(",
 }
 
+// bodyReadSourceCall 裸请求体读取（TODO-138）：io.ReadAll(r.Body)/ioutil.ReadAll(req.Body)
+// 族——readall( 与 .body 同时出现视为请求体 Web 输入源（此前裸 body 流读完全漏判）。
+func bodyReadSourceCall(compact string) bool {
+	return strings.Contains(compact, "readall(") && strings.Contains(compact, ".body")
+}
+
+// classifySourceCategory TODO-138：Web 源细档类别（与 Java TaintSource.SourceType 对齐：
+// HTTP_PARAMETER/HTTP_BODY/HTTP_HEADER/COOKIE/PATH_VARIABLE/FILE_UPLOAD）。
+// header/cookie 与参数/请求体同为攻击者可控输入面；非 Web 源返回空串（细档仅对 Web 输入面有意义）。
+func classifySourceCategory(compact string) string {
+	switch {
+	case strings.Contains(compact, ".header.get(") || strings.Contains(compact, ".getheader("):
+		return "HTTP_HEADER"
+	case strings.Contains(compact, ".cookie("):
+		return "COOKIE"
+	case strings.Contains(compact, ".pathvalue("):
+		return "PATH_VARIABLE"
+	case strings.Contains(compact, ".formfile(") || strings.Contains(compact, "multipart."):
+		return "FILE_UPLOAD"
+	case strings.Contains(compact, ".bind(") || strings.Contains(compact, ".shouldbind") || bodyReadSourceCall(compact):
+		return "HTTP_BODY"
+	}
+	for _, indicator := range []string{".url.query().get(", ".query(", ".defaultquery(", ".param(",
+		".formvalue(", ".postformvalue(", ".postform("} {
+		if strings.Contains(compact, indicator) {
+			return "HTTP_PARAMETER"
+		}
+	}
+	return ""
+}
+
 // classifySource 源产生处的 sourceKind 分类（设计 §3.2 taxonomy）：
 // 具体调用形态优先于函数签名兜底；跨函数传播继承源头的 sourceKind。
 // 无法识别时 UNKNOWN（基础分 20），禁止把未知入口抬成 Web 50。
@@ -2882,6 +2926,10 @@ func (s *analysisState) classifySource(function *function, call *ast.CallExpr) s
 	}
 	if strings.Contains(compact, "multipart.") {
 		return sourceKindFileUpload
+	}
+	// TODO-138：裸请求体读取归 Web 入口档（gapCredit 同样适用）
+	if bodyReadSourceCall(compact) {
+		return sourceKindWebRequest
 	}
 	for _, indicator := range deserializationSourceIndicators {
 		if strings.Contains(compact, indicator) {

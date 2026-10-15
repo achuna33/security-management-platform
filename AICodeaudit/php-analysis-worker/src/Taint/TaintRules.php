@@ -40,8 +40,11 @@ final class TaintRules
     ];
     public const REQUEST_BAG_METHODS = ['get', 'all', 'getstring', 'getint', 'getboolean'];
 
-    /** 全局函数 Source（小写函数名；ThinkPHP input()/param()，Laravel 助手 request()）。 */
-    public const SOURCE_FUNCTIONS = ['request', 'input', 'param'];
+    /**
+     * 全局函数 Source（小写函数名；ThinkPHP input()/param()，Laravel 助手 request()；
+     * TODO-138：getallheaders()/apache_request_headers() 返回全部 HTTP 请求头，Header 是一等 Web 输入源）。
+     */
+    public const SOURCE_FUNCTIONS = ['request', 'input', 'param', 'getallheaders', 'apache_request_headers'];
 
     /**
      * 高阶函数表（T-02）：fn => [回调实参下标, 数据实参下标]。

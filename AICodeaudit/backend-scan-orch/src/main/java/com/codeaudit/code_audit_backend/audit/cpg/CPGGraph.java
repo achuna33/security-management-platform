@@ -47,6 +47,9 @@ public class CPGGraph {
     /** 入口层：链首入口分类（SourceClassifier.SourceKind 名称，仅链首跳有值）。 */
     private String sourceKind;
 
+    /** TODO-138：链首 Web 输入源细档类别（TaintSource.SourceType 名称集合，仅链首跳有值）。 */
+    private java.util.Set<String> sourceCategories;
+
     /** 本跳绑定/续链失败的具体原因（NONE=未失败或未判定），供诊断与断因分布统计。 */
     private TaintBindingCause bindingFailCause = TaintBindingCause.NONE;
 

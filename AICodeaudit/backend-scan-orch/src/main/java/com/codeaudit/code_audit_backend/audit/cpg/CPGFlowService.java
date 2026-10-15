@@ -178,6 +178,10 @@ public class CPGFlowService {
                         // 入口层：链首入口分类（taxonomy 多档化基础分）
                         cpgGraph.setSourceKind(initialSources.getSourceKind().name());
                     }
+                    if (!initialSources.getSourceCategories().isEmpty()) {
+                        // TODO-138：链首 Web 源细档类别（header/cookie/param/body/...）
+                        cpgGraph.setSourceCategories(initialSources.getSourceCategories());
+                    }
                     for (int i = 0; i < paramList.size(); i++) {
                         CodeParser.ParameterInfo parameterInfo = paramList.get(i);
                         parameters = parameters.equals("")

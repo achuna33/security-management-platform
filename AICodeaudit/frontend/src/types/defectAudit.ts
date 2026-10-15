@@ -52,6 +52,12 @@ export type DefectAuditRecord = {
   diffStatus?: string;
   entryReach?: EntryReachChain[] | null;
   httpRequests?: Array<Record<string, unknown>> | null;
+  /** TODO-138：Web 输入源标记（WEB/OTHER_SOURCE/UNKNOWN/NOT_APPLICABLE；null 按 UNKNOWN 口径） */
+  inputSourceMark?: string | null;
+  /** TODO-138：标记细档类别（HTTP_PARAMETER/HTTP_BODY/HTTP_HEADER/COOKIE/PATH_VARIABLE/FILE_UPLOAD/SERVER_META） */
+  inputSourceCategories?: string[] | null;
+  /** TODO-138：逐链精简信息（含链级 sourceKind/sourceCategories，供「输入源判定」卡） */
+  pathChains?: Array<Record<string, unknown>> | null;
 };
 
 export type DefectTypeOption = {

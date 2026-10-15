@@ -594,6 +594,15 @@ public class DefaultCodeParser implements CodeParser {
     public Map<String, String> collectWebInputTaintSources(MethodInfo method, String fullCode) {
         return WebFrameworkTaintSourceCollector.collect(method, fullCode);
     }
+
+    @Override
+    public java.util.Set<String> collectWebInputTaintSourceCategories(MethodInfo method, String fullCode) {
+        // TODO-138：与 collectWebInputTaintSources 同一识别口径，仅多收集细档类别
+        if (fullCode == null || method == null) {
+            return new java.util.LinkedHashSet<>();
+        }
+        return WebFrameworkTaintSourceCollector.collectCategories(method, fullCode);
+    }
     
     /**
      * 从完整代码中提取导入信息

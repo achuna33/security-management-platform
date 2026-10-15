@@ -3212,6 +3212,7 @@ final class TaintEngine
                 'formula' => 'php-hops',
                 'totalHops' => $originHops,
                 'sourceKind' => $kindAndBase['kind'],
+                'sourceCategory' => $kindAndBase['category'],
             ];
             return ['confidence' => $confidence, 'breakdown' => $breakdown];
         }
@@ -3231,26 +3232,54 @@ final class TaintEngine
 
     /**
      * @param list<array<string, mixed>> $originTrace
-     * @return array{kind: string, base: int}
+     * @return array{kind: string, base: int, category: string|null}
      */
     private function taxonomyFromOrigin(array $originTrace): array
     {
         foreach ($originTrace as $step) {
             $expr = strtolower((string) ($step['expr'] ?? $step['kind'] ?? ''));
-            if (str_contains($expr, '_files') || str_contains($expr, 'uploadedfile')) {
-                return ['kind' => 'FILE_UPLOAD', 'base' => 45];
+            if ($expr === '') {
+                continue;
             }
-            if (str_contains($expr, '_get') || str_contains($expr, '_post')
-                || str_contains($expr, '_request') || str_contains($expr, '_cookie')
+            if (str_contains($expr, '_files') || str_contains($expr, 'uploadedfile')) {
+                return ['kind' => 'FILE_UPLOAD', 'base' => 45, 'category' => 'FILE_UPLOAD'];
+            }
+            // TODO-138：Header 是一等 Web 输入源——getallheaders()/$_SERVER['HTTP_*']/
+            // Symfony ->headers bag/CI3 user_agent 此前不命中任何关键词，落 UNKNOWN（base 20），
+            // 漏掉攻击者可控的 header 载荷面
+            if (str_contains($expr, 'getallheaders') || str_contains($expr, 'apache_request_headers')
+                || str_contains($expr, '->headers') || str_contains($expr, 'user_agent')
+                || ((str_contains($expr, '_server') || str_contains($expr, '->server')) && str_contains($expr, 'http_'))) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_HEADER'];
+            }
+            if (str_contains($expr, '_cookie') || str_contains($expr, '->cookies')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'COOKIE'];
+            }
+            // ThinkPHP param()/getpost() 为 GET/POST 混合读取，先于 ->request 接收者模式判参数档
+            if (str_contains($expr, '->param(') || str_contains($expr, '->getpost')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_PARAMETER'];
+            }
+            if (str_contains($expr, '_post') || str_contains($expr, 'php://input')
+                || str_contains($expr, '->request') || str_contains($expr, '->post(')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_BODY'];
+            }
+            // $_SERVER 非 HTTP_* 项（REQUEST_URI/PATH_INFO 等）仍为攻击者可影响面：kind 保持
+            // WEB_REQUEST（召回优先），细档标 SERVER_META；HTTP_* 前缀精确化留 P1
+            if (str_contains($expr, '_server') || str_contains($expr, '->server')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'SERVER_META'];
+            }
+            if (str_contains($expr, '_get') || str_contains($expr, '_request')
                 || str_contains($expr, '->query(') || str_contains($expr, '->input(')
-                || str_contains($expr, 'request::')) {
-                return ['kind' => 'WEB_REQUEST', 'base' => 50];
+                || str_contains($expr, 'request::')
+                || str_contains($expr, '->all(')
+                || str_contains($expr, '->only(') || str_contains($expr, '->except(')) {
+                return ['kind' => 'WEB_REQUEST', 'base' => 50, 'category' => 'HTTP_PARAMETER'];
             }
             if (str_contains($expr, 'unserialize') || str_contains($expr, 'json_decode')) {
-                return ['kind' => 'DESERIALIZATION', 'base' => 35];
+                return ['kind' => 'DESERIALIZATION', 'base' => 35, 'category' => 'DESERIALIZATION'];
             }
         }
-        return ['kind' => 'UNKNOWN', 'base' => 20];
+        return ['kind' => 'UNKNOWN', 'base' => 20, 'category' => null];
     }
 
     // ---------------------------------------------------------------- Source / 解析辅助

@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.parser;
 
+import com.codeaudit.code_audit_backend.audit.taint.TaintSource;
 import com.codeaudit.code_audit_backend.utils.JavaParsers;
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ast.CompilationUnit;
@@ -122,6 +123,49 @@ public final class WebFrameworkTaintSourceCollector {
             "getOriginalFilename"
     ));
 
+    /**
+     * TODO-138：绑定注解 → Web 输入细档类别（{@link TaintSource.SourceType} 名称）。
+     * Header/Cookie 与参数/请求体同为攻击者可控输入面，一等标注。
+     */
+    private static final Map<String, TaintSource.SourceType> WEB_BINDING_ANNOTATION_CATEGORIES
+            = new HashMap<String, TaintSource.SourceType>() {
+        {
+            put("RequestParam", TaintSource.SourceType.HTTP_PARAMETER);
+            put("ModelAttribute", TaintSource.SourceType.HTTP_PARAMETER);
+            put("MatrixVariable", TaintSource.SourceType.HTTP_PARAMETER);
+            put("PathVariable", TaintSource.SourceType.PATH_VARIABLE);
+            put("RequestBody", TaintSource.SourceType.HTTP_BODY);
+            put("CookieValue", TaintSource.SourceType.COOKIE);
+            put("RequestHeader", TaintSource.SourceType.HTTP_HEADER);
+            put("RequestPart", TaintSource.SourceType.FILE_UPLOAD);
+        }
+    };
+
+    /**
+     * TODO-138：Web 读取方法 → 输入细档类别。键集与 {@link #WEB_INPUT_READ_METHODS} 对齐。
+     */
+    private static final Map<String, TaintSource.SourceType> WEB_READ_METHOD_CATEGORIES
+            = new HashMap<String, TaintSource.SourceType>() {
+        {
+            put("getParameter", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getParameterValues", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getParameterMap", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getParameterNames", TaintSource.SourceType.HTTP_PARAMETER);
+            put("getQueryString", TaintSource.SourceType.SERVER_META);
+            put("getHeader", TaintSource.SourceType.HTTP_HEADER);
+            put("getHeaders", TaintSource.SourceType.HTTP_HEADER);
+            put("getDateHeader", TaintSource.SourceType.HTTP_HEADER);
+            put("getIntHeader", TaintSource.SourceType.HTTP_HEADER);
+            put("getHeaderValues", TaintSource.SourceType.HTTP_HEADER);
+            put("getInputStream", TaintSource.SourceType.HTTP_BODY);
+            put("getReader", TaintSource.SourceType.HTTP_BODY);
+            put("getPart", TaintSource.SourceType.FILE_UPLOAD);
+            put("getParts", TaintSource.SourceType.FILE_UPLOAD);
+            put("getOriginalFilename", TaintSource.SourceType.FILE_UPLOAD);
+            put("getCookies", TaintSource.SourceType.COOKIE);
+        }
+    };
+
     public static Map<String, String> collect(CodeParser.MethodInfo method, String fullCode) {
         Map<String, String> out = new LinkedHashMap<>();
         if (fullCode == null || fullCode.trim().isEmpty() || method == null) {
@@ -133,7 +177,60 @@ public final class WebFrameworkTaintSourceCollector {
             if (!parseResult.isSuccessful() || !parseResult.getResult().isPresent()) {
                 return out;
             }
-            CompilationUnit cu = parseResult.getResult().get();
+            return collect(method, parseResult.getResult().get());
+        } catch (Exception e) {
+            log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * TODO-138：收集本方法 Web 输入源的细档类别集合（SourceType 名称，出现序）。
+     * 与 {@link #collect} 同一识别口径，供 finding 级输入源标记与链证据透出。
+     */
+    public static Set<String> collectCategories(CodeParser.MethodInfo method, String fullCode) {
+        if (fullCode == null || fullCode.trim().isEmpty() || method == null) {
+            return Collections.emptySet();
+        }
+        try {
+            JavaParser parser = JavaParsers.light();
+            ParseResult<CompilationUnit> parseResult = parser.parse(fullCode);
+            if (!parseResult.isSuccessful() || !parseResult.getResult().isPresent()) {
+                return Collections.emptySet();
+            }
+            return collectCategories(method, parseResult.getResult().get());
+        } catch (Exception e) {
+            log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
+        }
+        return Collections.emptySet();
+    }
+
+    /** {@link #collectCategories(CodeParser.MethodInfo, String)} 的已解析上下文重载。 */
+    public static Set<String> collectCategories(CodeParser.MethodInfo method, CompilationUnit cu) {
+        Map<String, String> categories = new LinkedHashMap<>();
+        collectInto(method, cu, new LinkedHashMap<String, String>(), categories);
+        return new LinkedHashSet<>(categories.values());
+    }
+
+    /** 基于已解析 CompilationUnit 的重载：调用方（分析上下文缓存）一次解析多方复用。 */
+    public static Map<String, String> collect(CodeParser.MethodInfo method, CompilationUnit cu) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (cu == null || method == null) {
+            return out;
+        }
+        return collectInto(method, cu, out, null);
+    }
+
+    /**
+     * 统一收集内核：out 为变量名→类型污点表（非空）；categoriesOut 为变量名→细档类别
+     * （可空，null 表示调用方不需要细档，跳过记录不产生额外开销语义）。
+     */
+    private static Map<String, String> collectInto(CodeParser.MethodInfo method, CompilationUnit cu,
+            Map<String, String> out, Map<String, String> categoriesOut) {
+        if (cu == null || method == null) {
+            return out;
+        }
+        try {
             Optional<MethodDeclaration> mdOpt = findMatchingMethod(cu, method);
             if (!mdOpt.isPresent()) {
                 return out;
@@ -147,16 +244,16 @@ public final class WebFrameworkTaintSourceCollector {
                 localTypes.put(p.getNameAsString(), resolveType(p.getType().asString(), importMap));
             }
 
-            collectFromAnnotatedParameters(md, importMap, out);
-            collectFromImplicitHandlerParameters(md, importMap, out);
+            collectFromAnnotatedParameters(md, importMap, out, categoriesOut);
+            collectFromImplicitHandlerParameters(md, importMap, out, categoriesOut);
             if (md.getBody().isPresent()) {
                 for (Statement stmt : md.getBody().get().getStatements()) {
-                    visitStatement(stmt, out, localTypes, importMap);
+                    visitStatement(stmt, out, categoriesOut, localTypes, importMap);
                 }
                 // 接收者标记：若某方法调用的实参中内联了 Web 读取（如 dao.query(request.getParameter("id"))），
                 // 将该调用的接收者对象变量也标记为污点源，防止追踪在「实参→方法」边处断路。
                 // 场景：后续跳方法体直接将 Web 读取作为实参传给 Sink，不经过中间变量赋值。
-                collectFromInlineWebArgReceivers(md, out, localTypes);
+                collectFromInlineWebArgReceivers(md, out, categoriesOut, localTypes);
             }
         } catch (Exception e) {
             log.debug("WebFrameworkTaintSourceCollector: {}", e.getMessage());
@@ -169,22 +266,25 @@ public final class WebFrameworkTaintSourceCollector {
      * 将该调用的接收者对象（scope 变量名）加入污点表。
      */
     private static void collectFromInlineWebArgReceivers(MethodDeclaration md,
-            Map<String, String> out, Map<String, String> localTypes) {
+            Map<String, String> out, Map<String, String> categoriesOut, Map<String, String> localTypes) {
         for (MethodCallExpr mce : md.findAll(MethodCallExpr.class)) {
-            boolean hasWebArg = false;
+            String argCategory = null;
             for (Expression arg : mce.getArguments()) {
                 if (expressionReadsWebInput(arg)) {
-                    hasWebArg = true;
+                    argCategory = categoryOfWebRead(arg);
                     break;
                 }
             }
-            if (!hasWebArg) {
+            if (argCategory == null) {
                 continue;
             }
             String receiverName = resolveReceiverName(mce.getScope().orElse(null));
             if (receiverName != null) {
                 String receiverType = localTypes.getOrDefault(receiverName, "java.lang.Object");
                 out.put(receiverName, receiverType);
+                if (categoriesOut != null) {
+                    categoriesOut.putIfAbsent(receiverName, argCategory);
+                }
                 log.debug("WebFrameworkTaintSourceCollector: 实参内联 Web 读取，标记接收者 receiver={}",
                         receiverName);
             }
@@ -257,13 +357,20 @@ public final class WebFrameworkTaintSourceCollector {
         return importMap;
     }
 
-    private static void collectFromAnnotatedParameters(MethodDeclaration md, Map<String, String> importMap, Map<String, String> out) {
+    private static void collectFromAnnotatedParameters(MethodDeclaration md, Map<String, String> importMap,
+            Map<String, String> out, Map<String, String> categoriesOut) {
         for (Parameter param : md.getParameters()) {
             for (AnnotationExpr ann : param.getAnnotations()) {
                 String simple = simpleName(ann.getNameAsString());
                 if (WEB_BINDING_PARAM_ANNOTATIONS.contains(simple)) {
                     String type = resolveType(param.getType().asString(), importMap);
                     out.putIfAbsent(param.getNameAsString(), type);
+                    if (categoriesOut != null) {
+                        TaintSource.SourceType category = WEB_BINDING_ANNOTATION_CATEGORIES.get(simple);
+                        if (category != null) {
+                            categoriesOut.putIfAbsent(param.getNameAsString(), category.name());
+                        }
+                    }
                     break;
                 }
             }
@@ -271,7 +378,7 @@ public final class WebFrameworkTaintSourceCollector {
     }
 
     private static void collectFromImplicitHandlerParameters(MethodDeclaration md,
-            Map<String, String> importMap, Map<String, String> out) {
+            Map<String, String> importMap, Map<String, String> out, Map<String, String> categoriesOut) {
         if (!hasAnyAnnotation(md.getAnnotations(), WEB_HANDLER_METHOD_ANNOTATIONS)) {
             return;
         }
@@ -282,6 +389,10 @@ public final class WebFrameworkTaintSourceCollector {
             String type = resolveType(param.getType().asString(), importMap);
             if (isSimpleWebBindableType(type)) {
                 out.putIfAbsent(param.getNameAsString(), type);
+                if (categoriesOut != null) {
+                    categoriesOut.putIfAbsent(param.getNameAsString(),
+                            TaintSource.SourceType.HTTP_PARAMETER.name());
+                }
             }
         }
     }
@@ -328,7 +439,8 @@ public final class WebFrameworkTaintSourceCollector {
         return SIMPLE_WEB_BINDABLE_TYPES.contains(simple);
     }
 
-    private static void visitStatement(Statement stmt, Map<String, String> out, Map<String, String> variableTypes, Map<String, String> importMap) {
+    private static void visitStatement(Statement stmt, Map<String, String> out,
+            Map<String, String> categoriesOut, Map<String, String> variableTypes, Map<String, String> importMap) {
         if (stmt == null) {
             return;
         }
@@ -344,6 +456,7 @@ public final class WebFrameworkTaintSourceCollector {
                         Expression init = vd.getInitializer().get();
                         if (expressionReadsWebInput(init)) {
                             out.put(varName, typeStr);
+                            recordCategory(categoriesOut, varName, categoryOfWebRead(init));
                         }
                     }
                 }
@@ -354,74 +467,75 @@ public final class WebFrameworkTaintSourceCollector {
                     String type = variableTypes.getOrDefault(name, "java.lang.Object");
                     if (expressionReadsWebInput(ae.getValue())) {
                         out.put(name, type);
+                        recordCategory(categoriesOut, name, categoryOfWebRead(ae.getValue()));
                     }
                 }
             }
         } else if (stmt.isBlockStmt()) {
             for (Statement s : stmt.asBlockStmt().getStatements()) {
-                visitStatement(s, out, variableTypes, importMap);
+                visitStatement(s, out, categoriesOut, variableTypes, importMap);
             }
         } else if (stmt.isIfStmt()) {
             IfStmt ifStmt = stmt.asIfStmt();
             if (ifStmt.getThenStmt().isBlockStmt()) {
                 for (Statement s : ifStmt.getThenStmt().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             } else {
-                visitStatement(ifStmt.getThenStmt(), out, variableTypes, importMap);
+                visitStatement(ifStmt.getThenStmt(), out, categoriesOut, variableTypes, importMap);
             }
             if (ifStmt.getElseStmt().isPresent()) {
                 Statement el = ifStmt.getElseStmt().get();
                 if (el.isBlockStmt()) {
                     for (Statement s : el.asBlockStmt().getStatements()) {
-                        visitStatement(s, out, variableTypes, importMap);
+                        visitStatement(s, out, categoriesOut, variableTypes, importMap);
                     }
                 } else if (el.isIfStmt()) {
-                    visitStatement(el, out, variableTypes, importMap);
+                    visitStatement(el, out, categoriesOut, variableTypes, importMap);
                 } else {
-                    visitStatement(el, out, variableTypes, importMap);
+                    visitStatement(el, out, categoriesOut, variableTypes, importMap);
                 }
             }
         } else if (stmt.isForStmt()) {
             ForStmt forStmt = stmt.asForStmt();
             if (forStmt.getBody().isBlockStmt()) {
                 for (Statement s : forStmt.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             } else {
-                visitStatement(forStmt.getBody(), out, variableTypes, importMap);
+                visitStatement(forStmt.getBody(), out, categoriesOut, variableTypes, importMap);
             }
         } else if (stmt.isForEachStmt()) {
             ForEachStmt fe = stmt.asForEachStmt();
             if (fe.getBody().isBlockStmt()) {
                 for (Statement s : fe.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             } else {
-                visitStatement(fe.getBody(), out, variableTypes, importMap);
+                visitStatement(fe.getBody(), out, categoriesOut, variableTypes, importMap);
             }
         } else if (stmt.isWhileStmt()) {
             WhileStmt w = stmt.asWhileStmt();
             if (w.getBody().isBlockStmt()) {
                 for (Statement s : w.getBody().asBlockStmt().getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             } else {
-                visitStatement(w.getBody(), out, variableTypes, importMap);
+                visitStatement(w.getBody(), out, categoriesOut, variableTypes, importMap);
             }
         } else if (stmt.isTryStmt()) {
             TryStmt t = stmt.asTryStmt();
             for (Statement s : t.getTryBlock().getStatements()) {
-                visitStatement(s, out, variableTypes, importMap);
+                visitStatement(s, out, categoriesOut, variableTypes, importMap);
             }
             for (CatchClause c : t.getCatchClauses()) {
                 for (Statement s : c.getBody().getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             }
             t.getFinallyBlock().ifPresent(fb -> {
                 for (Statement s : fb.getStatements()) {
-                    visitStatement(s, out, variableTypes, importMap);
+                    visitStatement(s, out, categoriesOut, variableTypes, importMap);
                 }
             });
         }
@@ -458,6 +572,47 @@ public final class WebFrameworkTaintSourceCollector {
             }
         }
         return mc.getScope().map(WebFrameworkTaintSourceCollector::expressionReadsWebInput).orElse(false);
+    }
+
+    /**
+     * TODO-138：Web 读取表达式的细档类别（SourceType 名称）；非 Web 读取返回 null。
+     * 与 {@link #expressionReadsWebInput} 同结构镜像，首个命中的读取方法决定类别。
+     */
+    static String categoryOfWebRead(Expression expr) {
+        if (expr.isMethodCallExpr()) {
+            MethodCallExpr mc = expr.asMethodCallExpr();
+            TaintSource.SourceType category = WEB_READ_METHOD_CATEGORIES.get(mc.getNameAsString());
+            if (category != null) {
+                return category.name();
+            }
+            for (Expression arg : mc.getArguments()) {
+                String inner = categoryOfWebRead(arg);
+                if (inner != null) {
+                    return inner;
+                }
+            }
+            return mc.getScope().map(WebFrameworkTaintSourceCollector::categoryOfWebRead).orElse(null);
+        }
+        if (expr.isCastExpr()) {
+            return expr.asCastExpr().getExpression() != null ? categoryOfWebRead(expr.asCastExpr().getExpression()) : null;
+        }
+        if (expr.isEnclosedExpr()) {
+            return categoryOfWebRead(expr.asEnclosedExpr().getInner());
+        }
+        if (expr.isConditionalExpr()) {
+            com.github.javaparser.ast.expr.ConditionalExpr c = expr.asConditionalExpr();
+            String then = categoryOfWebRead(c.getThenExpr());
+            return then != null ? then : categoryOfWebRead(c.getElseExpr());
+        }
+        return null;
+    }
+
+    /** 细档记录：categoriesOut 为空（调用方不需要细档）或类别未识别（null）时跳过。 */
+    private static void recordCategory(Map<String, String> categoriesOut, String varName, String category) {
+        if (categoriesOut == null || category == null) {
+            return;
+        }
+        categoriesOut.putIfAbsent(varName, category);
     }
 
     /**

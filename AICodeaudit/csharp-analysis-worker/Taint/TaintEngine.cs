@@ -215,7 +215,8 @@ public sealed class TaintEngine
                         logicalId?.Split('#').LastOrDefault(),
                         "Use parameterized APIs / encode output / validate paths.",
                         effectiveSanitizers,
-                        trace));
+                        trace,
+                        src.Expr));
                 }
             }
         }

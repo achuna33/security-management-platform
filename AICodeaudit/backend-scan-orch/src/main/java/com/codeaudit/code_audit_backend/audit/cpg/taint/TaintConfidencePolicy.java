@@ -489,6 +489,8 @@ public final class TaintConfidencePolicy {
         private final boolean sinkConfirmed;
         private final boolean entryAssumed;
         private final String sourceKind;
+        /** TODO-138：链首 Web 源细档类别（SourceType 名称，空列表不落 JSON）。 */
+        private final java.util.List<String> sourceCategories;
         private final int totalHops;
         private final int propagatedHops;
         private final Integer brokenHopIndex;
@@ -504,6 +506,10 @@ public final class TaintConfidencePolicy {
             this.sinkConfirmed = trace.isSinkConfirmed();
             this.entryAssumed = trace.isEntryAssumed();
             this.sourceKind = trace.getSourceKind();
+            this.sourceCategories = trace.getSourceCategories() == null
+                    ? java.util.Collections.<String>emptyList()
+                    : java.util.Collections.unmodifiableList(
+                            new java.util.ArrayList<String>(trace.getSourceCategories()));
             this.totalHops = trace.getTotalHops();
             this.propagatedHops = trace.getPropagatedHops();
             this.brokenHopIndex = trace.getBrokenHopIndex();
@@ -526,6 +532,9 @@ public final class TaintConfidencePolicy {
             map.put("entryAssumed", entryAssumed);
             if (sourceKind != null) {
                 map.put("sourceKind", sourceKind);
+            }
+            if (sourceCategories != null && !sourceCategories.isEmpty()) {
+                map.put("sourceCategories", sourceCategories);
             }
             map.put("totalHops", totalHops);
             map.put("propagatedHops", propagatedHops);

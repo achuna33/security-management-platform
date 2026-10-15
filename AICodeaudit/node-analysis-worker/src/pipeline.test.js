@@ -27,6 +27,7 @@ function run() {
   testMiddlewareBasenameOntoReqIsSanitized();
   testCrossFileRequireBindsImportedCalleeNotSameNameDecoy();
   testCrossFileImportBindsImportedCalleeNotSameNameDecoy();
+  testHeaderSourceCarriesCategory();
   console.log('pipeline tests ok');
 }
 
@@ -118,6 +119,27 @@ function testCrossFileRequireBindsImportedCalleeNotSameNameDecoy() {
 
 function testCrossFileImportBindsImportedCalleeNotSameNameDecoy() {
   assertCrossFileImportedRunCmd('cross-file-import');
+}
+
+// TODO-138：Header/Cookie/上传与参数、请求体同为攻击者可控 Web 输入面，
+// sourceCategory 细档须正确落到 finding 与 scoreBreakdown。
+function testHeaderSourceCarriesCategory() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'header-source'));
+  const cmd = (facts.findings || []).filter((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN');
+  assert.ok(cmd.length >= 3, 'header/cookie/upload 三路均应 PROVEN，got: '
+    + JSON.stringify(facts.findings));
+  const byCategory = {};
+  cmd.forEach((f) => {
+    assert.strictEqual(f.sourceKind, 'WEB_REQUEST', 'header 族 sourceKind: ' + JSON.stringify(f));
+    assert.strictEqual(f.scoreBreakdown.sourceKind, 'WEB_REQUEST');
+    byCategory[f.sourceCategory] = (byCategory[f.sourceCategory] || 0) + 1;
+    assert.strictEqual(f.scoreBreakdown.sourceCategory, f.sourceCategory,
+      'scoreBreakdown 细档须与顶层一致: ' + JSON.stringify(f));
+  });
+  assert.ok(byCategory.HTTP_HEADER >= 1, 'req.headers 应标 HTTP_HEADER，got: ' + JSON.stringify(byCategory));
+  assert.ok(byCategory.COOKIE >= 1, 'req.cookie 应标 COOKIE，got: ' + JSON.stringify(byCategory));
+  assert.ok(byCategory.FILE_UPLOAD >= 1, 'req.file 应标 FILE_UPLOAD，got: ' + JSON.stringify(byCategory));
 }
 
 run();

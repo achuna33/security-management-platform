@@ -69,8 +69,14 @@ public sealed class FindingBuilder
         string? methodName = null,
         string? fix = null,
         IEnumerable<string>? sanitizers = null,
-        IEnumerable<Dictionary<string, object?>>? trace = null) =>
-        new()
+        IEnumerable<Dictionary<string, object?>>? trace = null,
+        string? sourceBlob = null)
+    {
+        var sourceKind = InferSourceKind(message, file);
+        var sourceCategory = sourceKind == "WEB_REQUEST"
+            ? InferSourceCategory(sourceBlob ?? message, file)
+            : null;
+        var finding = new Dictionary<string, object?>
         {
             ["ruleCode"] = ruleCode,
             ["type"] = type,
@@ -86,9 +92,16 @@ public sealed class FindingBuilder
             ["fix"] = fix,
             ["sanitizers"] = sanitizers?.ToList() ?? new List<string>(),
             ["trace"] = trace?.ToList() ?? new List<Dictionary<string, object?>>(),
-            ["scoreBreakdown"] = StaticBreakdown(verdict, confidence, InferSourceKind(message, file)),
-            ["sourceKind"] = InferSourceKind(message, file)
+            ["scoreBreakdown"] = StaticBreakdown(verdict, confidence, sourceKind, sourceCategory),
+            ["sourceKind"] = sourceKind
         };
+        if (sourceCategory != null)
+        {
+            // TODO-138：Web 输入源细档（header/cookie 与参数/请求体同为攻击者可控面）
+            finding["sourceCategory"] = sourceCategory;
+        }
+        return finding;
+    }
 
     static string InferSourceKind(string message, string file)
     {
@@ -101,10 +114,47 @@ public sealed class FindingBuilder
         return "UNKNOWN";
     }
 
-    static Dictionary<string, object?> StaticBreakdown(string verdict, double confidence, string sourceKind)
+    /// <summary>TODO-138：Web 源细档（与 Java TaintSource.SourceType 对齐）；无法判定返回 null。</summary>
+    static string? InferSourceCategory(string sourceBlob, string file)
+    {
+        var blob = ((sourceBlob ?? "") + " " + (file ?? "")).ToLowerInvariant();
+        if (blob.Contains("headers") || blob.Contains("getheader") || blob.Contains("fromheader]"))
+        {
+            return "HTTP_HEADER";
+        }
+        if (blob.Contains("cookies"))
+        {
+            return "COOKIE";
+        }
+        if (blob.Contains("frombody") || blob.Contains(".form") || blob.Contains("inputstream")
+            || blob.Contains(".body"))
+        {
+            return "HTTP_BODY";
+        }
+        if (blob.Contains("fromroute") || blob.Contains("routedata"))
+        {
+            return "PATH_VARIABLE";
+        }
+        if (blob.Contains("postedfile") || blob.Contains(".files") || blob.Contains("fromformfile"))
+        {
+            return "FILE_UPLOAD";
+        }
+        if (blob.Contains("servervariables"))
+        {
+            return "SERVER_META";
+        }
+        if (blob.Contains("query") || blob.Contains("params") || blob.Contains("fromquery"))
+        {
+            return "HTTP_PARAMETER";
+        }
+        return null;
+    }
+
+    static Dictionary<string, object?> StaticBreakdown(string verdict, double confidence,
+        string sourceKind, string? sourceCategory)
     {
         var proven = string.Equals(verdict, "PROVEN", StringComparison.OrdinalIgnoreCase);
-        return new Dictionary<string, object?>
+        var breakdown = new Dictionary<string, object?>
         {
             ["score"] = confidence,
             ["propagationRatio"] = proven ? 1.0 : 0.0,
@@ -116,6 +166,11 @@ public sealed class FindingBuilder
             ["formula"] = "staticVerdict",
             ["sourceKind"] = sourceKind
         };
+        if (sourceCategory != null)
+        {
+            breakdown["sourceCategory"] = sourceCategory;
+        }
+        return breakdown;
     }
 
     public static Dictionary<string, object?> TraceStep(
