@@ -1,6 +1,6 @@
 # 污点阶段 AST 解析并行化方案（TODO-137）
 
-> 状态：Draft（2026-10-15），待评审。评审通过前不改业务代码。
+> 状态：已实施（2026-10-15）。S1 锁拆分 = 提交 4221b46f；S2/S3 预热+自适应 = 提交 4e345d03。
 > 范围：Java 主引擎污点追踪阶段（`StainTrackingEngineV2` → `TaintArtifactSession` → `DefaultCodeParser`）。
 > 不改判定语义：本方案所有改动对 verdict / confidence / 断因的输出**逐比特一致**，只动"谁在哪个线程上做加载与解析"。
 
@@ -230,9 +230,9 @@ memTier   = max(1, inflightCharsBudget / max(avgItemChars, 1))  // 内存档
 - **内存档（memTier）**：反编译产物单类可达 2MB（解析上限），按"在飞字符预算 / 实测均值"
   压并发，防止 N × 2MB 在飞源码把堆打爆。均值来源：首批用保守默认 256KB/项，
   之后按已加载项滚动平均。
-- **CPU 档（coresTier）**：保留既有 cores/2 封顶作为天花板之一（JDK 1.8.0_461 容器感知
-  cgroup CPU 配额，与 `TaintTrackingProperties.resolvedParallelism()` 现状同源，容器小配额
-  自动缩）。
+- **CPU 档（coresTier）**：保留既有 cores/2 封顶作为天花板之一（与
+  `TaintTrackingProperties.resolvedParallelism()` 现状同源；JDK ≥8u191 容器感知 cgroup CPU 配额，
+  容器小配额自动缩——部署 JDK 低于 8u191 时按宿主核数）。
 
 实现落点：新类 `audit/cpg/taintv2/AdaptiveParseParallelism`——纯函数式解析 + 可注入的
 堆余量采样（`LongSupplier`，测试免真的吃内存），无状态、可穷举单测。
@@ -353,3 +353,15 @@ memTier   = max(1, inflightCharsBudget / max(avgItemChars, 1))  // 内存档
   多任务隔离；池按上限固定，自适应只发生在每次调用的并行度解析与在飞准入（§6）；
 - 预热结果落库/跨任务持久化——`cacheByFqn` 会话级语义保持（反编译结果已有跨任务的
   `ClassDecompileCacheService` 兜着，无需加层）。
+
+## 12. 实施记录（2026-10-15）
+
+| 项 | 结果 |
+| ---- | ---- |
+| S1 锁拆分 + ParseBudget 准入 + fqnOfMethodEntry + 死字段清理 | 提交 4221b46f |
+| S2/S3 Stage.PARSE + 预热 + 三层自适应 + AIMD + 配置/日志 | 提交 4e345d03 |
+| 新增测试 | TaintArtifactSessionConcurrentLoadTest 6 例（同/异 FQN 并发、负缓存、紧预算正确性、ParseBudget 数学与中断）、AdaptiveParseParallelismTest 5 例（机器无关断言）、ScanStageExecutorServiceTest PARSE 用例、StainTrackingEngineV2DetailedTest 四象限回归 |
+| 模块回归 | backend-scan-orch 167 套件 762 例，仅 4 例既有基线红（chain 黄金未重生成×2、C#/Node worker 门禁×2，与本改动无关，改动前已复现）；backend 模块 test-compile 通过；JDK 1.8.0_461 |
+| 提交方式 | 工作区含 102 文件无关在途改动，采用 git 底层命令外科手术式暂存——提交只含本任务 hunks，在途改动原样留在工作区 |
+| 与方案的偏差 | ①11 参构造器兼容重载保留（既有测试在用，未改调用方）；②设计 5.2 中"parse-threads 默认 max(4, cores/2)"落地为默认 4（@Value 字面量默认，部署可调）；③负缓存并发语义修正为"仅首个进锁者记 missing，其余记 cacheHits"（断言锁定） |
+| 残留 | ①预热开关默认 false，验证环境确认收益后翻 true；②端到端实扫对比（wall-time 与 `event=taint.parse-parallelism` 决策日志留档）待真实制品扫描环境；③既有 4 例基线红属其他在途工作，随其收口 |
