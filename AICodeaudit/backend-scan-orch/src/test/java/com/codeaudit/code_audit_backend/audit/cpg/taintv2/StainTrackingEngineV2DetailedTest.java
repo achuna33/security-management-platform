@@ -229,6 +229,86 @@ class StainTrackingEngineV2DetailedTest {
         assertEquals(Double.valueOf(0.4d), report.lookupConfidence(11L, "app.A:entry:5"));
     }
 
+    /**
+     * TODO-137 回归锁：预热（S2）× 自适应（§6）四象限下判定零变化——
+     * verdict/confidence/reason 与全关基线完全一致。预热用 direct() 真实例驱动。
+     */
+    @Test
+    void prefetchAndAdaptiveQuadrantsProduceIdenticalVerdicts() throws Exception {
+        Map<String, String> sources = new HashMap<String, String>();
+        sources.put("app/A.java", "class A {\n  void entry() {}\n}\n");
+        sources.put("app/B.java",
+                "class B {\n"
+                        + "  void run(javax.servlet.http.HttpServletRequest request) throws Exception {\n"
+                        + "    String command = request.getParameter(\"cmd\");\n"
+                        + "    Runtime.getRuntime().exec(command);\n"
+                        + "  }\n"
+                        + "}\n");
+        writeArtifact(sources);
+
+        CPGFlowService cpgFlowService = mock(CPGFlowService.class);
+        when(cpgFlowService.buildAndSaveFlowGraphFull(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new RuntimeException("模拟链级反编译异常"));
+
+        Map<Long, List<Map<String, Object>>> relationships =
+                new HashMap<Long, List<Map<String, Object>>>();
+        Map<String, Object> brokenRow = new HashMap<String, Object>();
+        brokenRow.put("relationship", "a->b");
+        brokenRow.put("a", node("app.A", "entry", "10", "app.A.entry"));
+        brokenRow.put("b", node("java.lang.Runtime", "exec", "44", "java.lang.Runtime.exec"));
+        Map<String, Object> singleRow = new HashMap<String, Object>();
+        singleRow.put("relationship", "c");
+        singleRow.put("c", node("app.B", "run", "20", "app.B.run"));
+        singleRow.put("sinkPattern", "(?:java\\.lang\\.Runtime\\.exec).*");
+        relationships.put(11L, Arrays.asList(brokenRow, singleRow));
+
+        Map<String, Boolean> baselineVerdicts = null;
+        String baselineBrokenReason = null;
+        for (boolean prefetch : new boolean[] {false, true}) {
+            for (boolean adaptive : new boolean[] {false, true}) {
+                StainTrackingEngineV2 engine = newEngine(cpgFlowService, prefetch, adaptive);
+                TaintTrackingReport report = engine.parseDetailed(7, relationships);
+
+                assertEquals(FindingVerdict.INCONCLUSIVE, report.lookupVerdict(11L, "app.A:entry:10"));
+                assertEquals(FindingVerdict.PROVEN, report.lookupVerdict(11L, "app.B:run:20"));
+                assertEquals(Double.valueOf(1.0d), report.lookupConfidence(11L, "app.B:run:20"));
+
+                if (baselineVerdicts == null) {
+                    baselineVerdicts = new HashMap<String, Boolean>(report.getLegacyVerdicts());
+                    baselineBrokenReason = report.lookupReason(11L, "app.A:entry:10");
+                } else {
+                    assertEquals(baselineVerdicts, report.getLegacyVerdicts(),
+                            "prefetch=" + prefetch + " adaptive=" + adaptive + " 判定必须零变化");
+                    assertEquals(baselineBrokenReason, report.lookupReason(11L, "app.A:entry:10"),
+                            "断因口径必须零变化");
+                }
+            }
+        }
+    }
+
+    /** TODO-137 四象限专用：direct() 真实例执行器 + 预热/自适应开关与 parallelism=4。 */
+    private StainTrackingEngineV2 newEngine(CPGFlowService cpgFlowService,
+                                            boolean parsePrefetchEnabled,
+                                            boolean parseAdaptiveEnabled) {
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setFileUuid("artifact.zip");
+        ProjectConfigService projectConfigService = mock(ProjectConfigService.class);
+        when(projectConfigService.getProjectConfigByProjectId(7L)).thenReturn(config);
+
+        TaintTrackingProperties properties = new TaintTrackingProperties();
+        properties.setParallelism(4);
+        properties.setParsePrefetchEnabled(parsePrefetchEnabled);
+        properties.setParseAdaptiveEnabled(parseAdaptiveEnabled);
+        StainTrackingEngineV2 engine = new StainTrackingEngineV2(
+                projectConfigService,
+                cpgFlowService,
+                properties,
+                new ClassDecompileCacheService(256),
+                ScanStageExecutorService.direct());
+        ReflectionTestUtils.setField(engine, "uploadFilePath", tempDir.toString());
+        return engine;
+    }
+
     private StainTrackingEngineV2 newEngine(CPGFlowService cpgFlowService) {
         ProjectConfigDTO config = new ProjectConfigDTO();
         config.setFileUuid("artifact.zip");

@@ -36,7 +36,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 污点追踪引擎（2026-09 整合后为唯一引擎，原 V1 StainTrackingEngine 已删除）。
@@ -82,9 +84,14 @@ public class StainTrackingEngineV2 {
 
         final List<ChainWork> works = collectChainWorks(projectId, relationships);
         try (TaintArtifactSession artifactSession = TaintArtifactSession.open(
-                uploadFilePath, filename, classDecompileCacheService)) {
+                uploadFilePath, filename, classDecompileCacheService,
+                taintTrackingProperties.getParseInflightCharsBudget())) {
             // H3 修复：超时标志透出给链任务 —— 超时后残余任务不得再写非线程安全的 resultRow
             final AtomicBoolean timeoutFlag = new AtomicBoolean(false);
+            // TODO-137 S2：派发前并行预热（开关默认关）；幂等，未热类由链内加载兜底（S1 已使其并行）
+            if (taintTrackingProperties.isParsePrefetchEnabled() && !works.isEmpty()) {
+                prefetchClassSources(artifactSession, works);
+            }
             List<TaintChainParallelExecutor.DetailedChainTracker> tasks =
                     new ArrayList<TaintChainParallelExecutor.DetailedChainTracker>();
             for (final ChainWork work : works) {
@@ -101,8 +108,14 @@ public class StainTrackingEngineV2 {
                     }
                 });
             }
+            // TODO-137 §6.1：链并行度按链数自适应（数量档；关闭回退固定 resolvedParallelism()）
+            int chainParallelism = taintTrackingProperties.isParseAdaptiveEnabled()
+                    ? new AdaptiveParseParallelism(taintTrackingProperties,
+                            AdaptiveParseParallelism.heapSampler())
+                            .resolve(works.size(), AdaptiveParseParallelism.DEFAULT_AVG_ITEM_CHARS)
+                    : taintTrackingProperties.resolvedParallelism();
             TaintTrackingReport result = TaintChainParallelExecutor.runDetailed(
-                    tasks, artifactSession, taintTrackingProperties.resolvedParallelism(), scanStageExecutorService,
+                    tasks, artifactSession, chainParallelism, scanStageExecutorService,
                     timeoutFlag);
             log.info("污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
             logTaintBindingCauseSummary(projectId, result);
@@ -139,6 +152,89 @@ public class StainTrackingEngineV2 {
         log.info("event=taint.binding-causes projectId={} chains={} causes={}", projectId, chains, causes);
     }
 
+    /**
+     * TODO-137 S2：派发前按 FQN 集合分批并行预热 cacheByFqn。FQN 提取与
+     * loadForMethodEntry 同口径（fqnOfMethodEntry，禁止第二份实现）。设计约束（方案 §5.5）：
+     * 预热由调用方线程在链派发前驱动，绝不在 SAST_RULE 池任务内向 PARSE 池提交并同步等待。
+     */
+    private void prefetchClassSources(TaintArtifactSession session, List<ChainWork> works) {
+        Set<String> fqns = new LinkedHashSet<String>();
+        for (ChainWork work : works) {
+            for (String entry : work.stainClassTrack) {
+                String fqn = TaintArtifactSession.fqnOfMethodEntry(entry);
+                if (fqn != null) {
+                    fqns.add(fqn);
+                }
+            }
+        }
+        if (fqns.isEmpty()) {
+            return;
+        }
+
+        AdaptiveParseParallelism adaptive = new AdaptiveParseParallelism(
+                taintTrackingProperties, AdaptiveParseParallelism.heapSampler());
+        boolean adaptiveEnabled = taintTrackingProperties.isParseAdaptiveEnabled();
+        int parallelism = adaptiveEnabled
+                ? adaptive.resolveInitial(fqns.size())
+                : adaptive.fallback();
+        long budgetChars = taintTrackingProperties.getParsePrefetchMaxSourceChars();
+        long batchTimeoutSeconds = Math.max(1, taintTrackingProperties.getParsePrefetchBatchTimeoutSeconds());
+
+        List<String> pending = new ArrayList<String>(fqns);
+        int cursor = 0;
+        int batches = 0;
+        long loadedChars = 0L;
+        boolean budgetExhausted = false;
+        boolean aborted = false;
+        while (cursor < pending.size() && !budgetExhausted && !aborted) {
+            int batchSize = Math.max(1, parallelism * 2);
+            int end = Math.min(cursor + batchSize, pending.size());
+            final List<String> batch = pending.subList(cursor, end);
+            final AtomicLong batchChars = new AtomicLong();
+            List<Runnable> tasks = new ArrayList<Runnable>(batch.size());
+            for (final String fqn : batch) {
+                tasks.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            TaintArtifactSession.ClassSource source = session.loadForMethodEntry(fqn);
+                            if (source != null) {
+                                batchChars.addAndGet(source.fullCode.length());
+                            }
+                        } catch (Exception loadFailure) {
+                            // 预热失败不阻断：该类由链内加载兜底重试
+                            log.warn("预热加载失败（链内将兜底重试）：{}", fqn);
+                        }
+                    }
+                });
+            }
+            boolean completed;
+            try {
+                completed = scanStageExecutorService.invokeAll(
+                        ScanStageExecutorService.Stage.PARSE, tasks, parallelism,
+                        batchTimeoutSeconds, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                aborted = true;
+                break;
+            }
+            batches++;
+            cursor = end;
+            loadedChars += batchChars.get();
+            if (!completed) {
+                aborted = true;
+            } else if (loadedChars > budgetChars) {
+                budgetExhausted = true;
+            } else if (adaptiveEnabled) {
+                long observedAvg = Math.max(1, batchChars.get() / Math.max(1, batch.size()));
+                parallelism = adaptive.nextBatch(pending.size() - cursor, observedAvg);
+            }
+        }
+        log.info("event=taint.parse-prefetch fqns={} batches={} prefetched={} loadedChars={} "
+                        + "budgetExhausted={} aborted={}",
+                fqns.size(), batches, cursor, loadedChars, budgetExhausted, aborted);
+    }
+
     public Map<String, Object> diagnoseChain(int projectId, List<String> stainClassTrack) throws IOException {
         Map<String, Object> diagnostics = new HashMap<String, Object>();
         diagnostics.put("version", "V2");
@@ -170,7 +266,8 @@ public class StainTrackingEngineV2 {
         String lastSinkMethod = null;
         List<Integer> lastTaintedArgIndices = null;
         try (TaintArtifactSession artifactSession =
-                     TaintArtifactSession.open(uploadFilePath, projectConfigDTO.getFileUuid(), classDecompileCacheService)) {
+                     TaintArtifactSession.open(uploadFilePath, projectConfigDTO.getFileUuid(),
+                             classDecompileCacheService, taintTrackingProperties.getParseInflightCharsBudget())) {
             CrossHopTaintState crossHopState = null;
             boolean nextHopV1Fallback = false;
 

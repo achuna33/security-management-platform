@@ -36,7 +36,10 @@ public class ScanStageExecutorService {
         SAST_RULE,
         ARTIFACT_DETECTOR,
         COMPONENT,
-        ARTIFACT_COORDINATOR
+        ARTIFACT_COORDINATOR,
+        /** TODO-137：污点类加载（zip 读+反编译+AST 解析）预热。池按上限配置，实际并发由
+         *  每次调用的自适应并行度压低（方案 §6），不动态伸缩。 */
+        PARSE
     }
 
     private final boolean enabled;
@@ -54,7 +57,9 @@ public class ScanStageExecutorService {
             @Value("${scan.stage-executor.component-threads:2}") int componentThreads,
             @Value("${scan.stage-executor.component-queue-capacity:32}") int componentQueueCapacity,
             @Value("${scan.stage-executor.artifact-coordinator-threads:2}") int artifactCoordinatorThreads,
-            @Value("${scan.stage-executor.artifact-coordinator-queue-capacity:32}") int artifactCoordinatorQueueCapacity) {
+            @Value("${scan.stage-executor.artifact-coordinator-queue-capacity:32}") int artifactCoordinatorQueueCapacity,
+            @Value("${scan.stage-executor.parse-threads:4}") int parseThreads,
+            @Value("${scan.stage-executor.parse-queue-capacity:256}") int parseQueueCapacity) {
         this.enabled = enabled;
         executors.put(Stage.CALL_GRAPH, newBoundedExecutor(
                 "scan-callgraph-worker-", callGraphThreads, callGraphQueueCapacity,
@@ -71,6 +76,37 @@ public class ScanStageExecutorService {
         executors.put(Stage.ARTIFACT_COORDINATOR, newBoundedExecutor(
                 "scan-artifact-coordinator-worker-", artifactCoordinatorThreads, artifactCoordinatorQueueCapacity,
                 new ThreadPoolExecutor.AbortPolicy()));
+        // CallerRunsPolicy：预热由调用方线程在链派发前驱动，退回调用方只是变慢不死锁（方案 §5.5）
+        executors.put(Stage.PARSE, newBoundedExecutor(
+                "scan-parse-worker-", parseThreads, parseQueueCapacity,
+                new ThreadPoolExecutor.CallerRunsPolicy()));
+    }
+
+    /** 兼容重载：TODO-137 前的五阶段签名（既有测试在用），PARSE 池取默认 (4, 256)。 */
+    public ScanStageExecutorService(boolean enabled,
+                                    int callGraphThreads,
+                                    int callGraphQueueCapacity,
+                                    int sastRuleThreads,
+                                    int sastRuleQueueCapacity,
+                                    int artifactDetectorThreads,
+                                    int artifactDetectorQueueCapacity,
+                                    int componentThreads,
+                                    int componentQueueCapacity,
+                                    int artifactCoordinatorThreads,
+                                    int artifactCoordinatorQueueCapacity) {
+        this(enabled,
+                callGraphThreads,
+                callGraphQueueCapacity,
+                sastRuleThreads,
+                sastRuleQueueCapacity,
+                artifactDetectorThreads,
+                artifactDetectorQueueCapacity,
+                componentThreads,
+                componentQueueCapacity,
+                artifactCoordinatorThreads,
+                artifactCoordinatorQueueCapacity,
+                4,
+                256);
     }
 
     public ScanStageExecutorService(boolean enabled,
@@ -90,7 +126,9 @@ public class ScanStageExecutorService {
                 2,
                 32,
                 2,
-                32);
+                32,
+                4,
+                256);
     }
 
     private ScanStageExecutorService(boolean enabled) {

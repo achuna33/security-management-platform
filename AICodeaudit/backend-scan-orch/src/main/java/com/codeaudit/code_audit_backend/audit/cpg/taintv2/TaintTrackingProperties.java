@@ -17,8 +17,26 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "audit.taint-tracking")
 public class TaintTrackingProperties {
 
-    /** 并行追踪的调用链数上限（0/1=串行） */
+    /** 并行追踪的调用链数上限（0/1=串行）；TODO-137 起语义升级为自适应并行度的硬顶 */
     private int parallelism = 4;
+
+    /** TODO-137 §6.4：并行度自适应总开关；false = 固定 resolvedParallelism() 现状行为 */
+    private boolean parseAdaptiveEnabled = true;
+
+    /** TODO-137 §6.1 数量档：每线程最少待解析项数（项太少时高并发是纯亏） */
+    private int parseMinItemsPerThread = 4;
+
+    /** TODO-137 §6.2：在飞源码字符预算（chunk 化准入，默认 128MB） */
+    private long parseInflightCharsBudget = 128L * 1024L * 1024L;
+
+    /** TODO-137 S2：派发前并行预热开关（默认关，灰度验证后翻 true） */
+    private boolean parsePrefetchEnabled = false;
+
+    /** TODO-137 S2：预热单批超时秒数；超时中止剩余批次，未热类由链内加载兜底 */
+    private long parsePrefetchBatchTimeoutSeconds = 120;
+
+    /** TODO-137 S2：预热累计源码字符预算（只约束"提前集中驻留"的增量，链内兜底不受限） */
+    private long parsePrefetchMaxSourceChars = 512L * 1024L * 1024L;
 
     /** L4：压低日志只打一次，避免每条链重复输出。 */
     private volatile boolean clampLogged;
