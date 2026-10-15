@@ -17,20 +17,38 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * 单次污点追踪扫描的制品会话：共享 ZipFile 与类级 ParseResult 缓存，避免重复 IO/反编译/解析。
+ *
+ * <p>TODO-137：类加载临界区拆分——{@code synchronized(zipFile)} 只包 zip IO，
+ * CFR 反编译 + AST 解析在锁外执行（并发安全依据见 docs/污点阶段AST解析并行化方案.md §2），
+ * 并受 chunk 化在飞体量准入（{@link ParseBudget}）约束：大类自动压低在飞并发。
  */
 public final class TaintArtifactSession implements AutoCloseable {
 
+    private static final Logger log = LoggerFactory.getLogger(TaintArtifactSession.class);
+
     private static final int MAX_CLASS_ENTRY_BYTES = 50 * 1024 * 1024;
+
+    /** 在飞源码字符预算默认值（TODO-137 §6.2；可经 open(...) 重载覆盖）。 */
+    static final long DEFAULT_INFLIGHT_SOURCE_CHARS = 128L * 1024L * 1024L;
+
+    /** .class 反编译产物相对字节码的膨胀估计（准入估算用，宁保守勿冒进）。 */
+    static final int DECOMPILE_EXPANSION_ESTIMATE = 8;
 
     public static final class ClassSource {
         public final String fullCode;
@@ -55,15 +73,27 @@ public final class TaintArtifactSession implements AutoCloseable {
     private final Map<String, List<ZipEntry>> companionIndex = new HashMap<String, List<ZipEntry>>();
     private List<String> nestedArchiveEntryNames;
 
+    /** TODO-137：在飞体量准入（锁外反编译+解析段的并发内存护栏）。 */
+    private final ParseBudget parseBudget;
+
+    /** TODO-137 S3：会话级加载统计（close 时一次性 INFO，event=taint.artifact-load）。 */
+    private final AtomicLong loads = new AtomicLong();
+    private final AtomicLong cacheHits = new AtomicLong();
+    private final AtomicLong missingCount = new AtomicLong();
+    private final AtomicLong duplicateLoads = new AtomicLong();
+    private final AtomicLong decompileCount = new AtomicLong();
+
     private TaintArtifactSession(ArchiveReadHandle handle,
                                  ZipFile zipFile,
                                  String artifactKey,
-                                 ClassDecompileCacheService classDecompileCacheService) {
+                                 ClassDecompileCacheService classDecompileCacheService,
+                                 long inflightSourceCharsBudget) {
         this.handle = handle;
         this.zipFile = zipFile;
         this.parser = new DefaultCodeParser();
         this.artifactKey = artifactKey;
         this.classDecompileCacheService = classDecompileCacheService;
+        this.parseBudget = new ParseBudget(inflightSourceCharsBudget);
         buildEntryIndexes();
     }
 
@@ -104,12 +134,21 @@ public final class TaintArtifactSession implements AutoCloseable {
     public static TaintArtifactSession open(String uploadFilePath,
                                             String filename,
                                             ClassDecompileCacheService classDecompileCacheService) throws IOException {
+        return open(uploadFilePath, filename, classDecompileCacheService, DEFAULT_INFLIGHT_SOURCE_CHARS);
+    }
+
+    /** TODO-137：带在飞预算的开门重载（污点引擎从 TaintTrackingProperties 透传；测试用小预算验证准入）。 */
+    public static TaintArtifactSession open(String uploadFilePath,
+                                            String filename,
+                                            ClassDecompileCacheService classDecompileCacheService,
+                                            long inflightSourceCharsBudget) throws IOException {
         Path filePath = Paths.get(uploadFilePath, filename);
         ArchiveReadHandle handle = ArchiveResolver.resolveForRead(filePath);
         try {
             // M7 修复：new ZipFile 抛异常时必须关闭 handle（可能持有解压临时目录），否则资源泄漏
             ZipFile zipFile = new ZipFile(handle.getEffectivePath().toFile());
-            return new TaintArtifactSession(handle, zipFile, filename, classDecompileCacheService);
+            return new TaintArtifactSession(handle, zipFile, filename, classDecompileCacheService,
+                    inflightSourceCharsBudget);
         } catch (IOException openFailure) {
             handle.close();
             throw openFailure;
@@ -124,6 +163,83 @@ public final class TaintArtifactSession implements AutoCloseable {
      * @return 类源码与 AST；找不到类文件时返回 {@code null}
      */
     public ClassSource loadForMethodEntry(String methodLogicalEntry) throws IOException {
+        String fqn = fqnOfMethodEntry(methodLogicalEntry);
+        if (fqn == null) {
+            return null;
+        }
+        loads.incrementAndGet();
+
+        // TODO-137：快路径无锁读（ConcurrentHashMap）
+        ClassSource cached = cacheByFqn.get(fqn);
+        if (cached != null) {
+            cacheHits.incrementAndGet();
+            return cached;
+        }
+        if (missingByFqn.containsKey(fqn)) {
+            cacheHits.incrementAndGet();
+            return null;
+        }
+
+        final ClassArtifactContent content;
+        String basePath = fqn.replace('.', '/');
+        synchronized (zipFile) {
+            // double-check：并发首载的后来者在此直接拿到先到者结果
+            cached = cacheByFqn.get(fqn);
+            if (cached != null) {
+                cacheHits.incrementAndGet();
+                return cached;
+            }
+            if (missingByFqn.containsKey(fqn)) {
+                cacheHits.incrementAndGet();
+                return null;
+            }
+            ClassArtifactContent resolved = loadTopLevelContent(basePath);
+            if (resolved == null) {
+                resolved = loadNestedArchiveContent(basePath);
+            }
+            if (resolved == null) {
+                missingByFqn.putIfAbsent(fqn, Boolean.TRUE);
+                missingCount.incrementAndGet();
+                return null;
+            }
+            content = resolved;
+        }
+
+        // 临界区②（锁外）：在飞准入 + CFR 反编译 + AST 解析。调用序列与锁拆分前逐字一致
+        // （含 getOrDecompile 返回 null 的既有行为），不夹带行为修正
+        int permits = parseBudget.permitsFor(estimatedSourceChars(content));
+        parseBudget.acquire(permits);
+        final String fullCode;
+        final CodeParser.ParseResult parseResult;
+        try {
+            fullCode = content.javaSource
+                    ? new String(content.bytes, StandardCharsets.UTF_8)
+                    : classDecompileCacheService.getOrDecompile(
+                            artifactKey, content.entryName, content.bytes, content.companionClasses);
+            parseResult = parser.parseSourceCode(fullCode);
+        } finally {
+            parseBudget.release(permits);
+        }
+        ClassSource source = new ClassSource(fullCode, parseResult);
+
+        ClassSource winner = cacheByFqn.putIfAbsent(fqn, source);
+        if (winner != null) {
+            duplicateLoads.incrementAndGet();
+            return winner;
+        }
+        if (!content.javaSource) {
+            decompileCount.incrementAndGet();
+        }
+        return source;
+    }
+
+    /**
+     * 方法逻辑键 → 类 FQN。与 loadForMethodEntry 历史解析口径逐字同源（TODO-137 抽出公共实现，
+     * 预热侧 FQN 收集复用，禁止出现第二份拷贝）。
+     *
+     * @return null = 入口格式无效（空/无类前缀），调用方按缺类处理
+     */
+    public static String fqnOfMethodEntry(String methodLogicalEntry) {
         if (methodLogicalEntry == null || methodLogicalEntry.isEmpty()) {
             return null;
         }
@@ -131,43 +247,25 @@ public final class TaintArtifactSession implements AutoCloseable {
         if (lastDotIdx <= 0) {
             return null;
         }
-        String fqn = methodLogicalEntry.substring(0, lastDotIdx);
-        ClassSource cached = cacheByFqn.get(fqn);
-        if (cached != null) {
-            return cached;
-        }
-        if (missingByFqn.containsKey(fqn)) {
-            return null;
-        }
+        return methodLogicalEntry.substring(0, lastDotIdx);
+    }
 
-        synchronized (zipFile) {
-            cached = cacheByFqn.get(fqn);
-            if (cached != null) {
-                return cached;
-            }
-            if (missingByFqn.containsKey(fqn)) {
-                return null;
-            }
+    /** 在飞准入的体量估算：.java 用字节近似字符；.class 按反编译膨胀系数放大（宁保守）。 */
+    private static long estimatedSourceChars(ClassArtifactContent content) {
+        return content.javaSource
+                ? content.bytes.length
+                : (long) content.bytes.length * DECOMPILE_EXPANSION_ESTIMATE;
+    }
 
-            String basePath = fqn.replace('.', '/');
-            ClassArtifactContent content = loadTopLevelContent(basePath);
-            if (content == null) {
-                content = loadNestedArchiveContent(basePath);
-            }
-            if (content == null) {
-                missingByFqn.put(fqn, Boolean.TRUE);
-                return null;
-            }
-
-            String fullCode = content.javaSource
-                    ? new String(content.bytes, StandardCharsets.UTF_8)
-                    : classDecompileCacheService.getOrDecompile(
-                            artifactKey, content.entryName, content.bytes, content.companionClasses);
-            CodeParser.ParseResult parseResult = parser.parseSourceCode(fullCode);
-            ClassSource source = new ClassSource(fullCode, parseResult);
-            cacheByFqn.put(fqn, source);
-            return source;
-        }
+    /** TODO-137 §6.2：测试与运维口径的会话加载统计快照。 */
+    Map<String, Long> statsSnapshot() {
+        Map<String, Long> stats = new LinkedHashMap<String, Long>();
+        stats.put("loads", loads.get());
+        stats.put("cacheHits", cacheHits.get());
+        stats.put("missing", missingCount.get());
+        stats.put("duplicateLoads", duplicateLoads.get());
+        stats.put("decompile", decompileCount.get());
+        return stats;
     }
 
     private ClassArtifactContent loadTopLevelContent(String classRelPath) throws IOException {
@@ -363,12 +461,65 @@ public final class TaintArtifactSession implements AutoCloseable {
         }
     }
 
+    /**
+     * TODO-137 §6.2：chunk 化在飞体量准入。预算按源码字符折算成固定 chunk 的许可数，
+     * 大类（反编译产物可近 2MB）自动多占许可 → 在飞并发被压低；单类许可上限 clamp 到总许可数，
+     * 保证独跑的超预算大类永远拿得到至少全部许可，不会自锁。
+     *
+     * <p>并发语义：acquire 在退出 zipFile 锁之后调用、release 不持任何锁——锁序唯一，
+     * 预算紧张时等待线程不占住 zip 临界区（方案 §4.2 不变量 2）。</p>
+     */
+    static final class ParseBudget {
+        static final int CHUNK_CHARS = 256 * 1024;
+
+        private final Semaphore permits;
+        private final int maxPermits;
+
+        ParseBudget(long budgetChars) {
+            long chunks = Math.max(1, budgetChars / CHUNK_CHARS);
+            this.maxPermits = (int) Math.min(Integer.MAX_VALUE, chunks);
+            this.permits = new Semaphore(this.maxPermits);
+        }
+
+        /** 该体量应占的许可数：[1, maxPermits]，向上取整。 */
+        int permitsFor(long sourceChars) {
+            if (sourceChars <= CHUNK_CHARS) {
+                return 1;
+            }
+            long chunks = (sourceChars + CHUNK_CHARS - 1) / CHUNK_CHARS;
+            return (int) Math.max(1, Math.min(chunks, maxPermits));
+        }
+
+        void acquire(int permitCount) throws IOException {
+            try {
+                permits.acquire(permitCount);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("解析在飞预算等待被中断");
+            }
+        }
+
+        /** 非阻塞尝试（测试与探测用）。 */
+        boolean tryAcquire(int permitCount) {
+            return permits.tryAcquire(permitCount);
+        }
+
+        void release(int permitCount) {
+            permits.release(permitCount);
+        }
+    }
+
     @Override
     public void close() throws IOException {
+        Map<String, Long> stats = statsSnapshot();
         try {
             zipFile.close();
         } finally {
             handle.close();
         }
+        // TODO-137 S3：会话级一次性统计（duplicateLoads 高 = 预热未覆盖或链并发踩同一类）
+        log.info("event=taint.artifact-load loads={} cacheHits={} missing={} duplicateLoads={} decompile={}",
+                stats.get("loads"), stats.get("cacheHits"), stats.get("missing"),
+                stats.get("duplicateLoads"), stats.get("decompile"));
     }
 }

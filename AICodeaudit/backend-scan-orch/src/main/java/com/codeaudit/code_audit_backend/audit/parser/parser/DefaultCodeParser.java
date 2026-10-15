@@ -38,7 +38,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 public class DefaultCodeParser implements CodeParser {
-    private Map<String, String> importMap = new HashMap<>();
 
     /** java.lang 包下无需 import 即可使用的常见类（用于类名全限定解析） */
     private static final Set<String> JAVA_LANG_CLASSES = new HashSet<>(Arrays.asList(
