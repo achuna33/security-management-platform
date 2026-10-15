@@ -58,6 +58,15 @@
 
 ## 待办
 
+### TODO-137 [~] 污点阶段 AST 解析并行化——锁拆分 + 并行预热 + 自适应并行度
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.10`（随月在途分支推进，未另开 feature 分支——工作区另有 102 文件在途改动，避免拆分混入）
+- 方案：`AICodeaudit/docs/污点阶段AST解析并行化方案.md`（2026-10-15，含自适应并行度 §6）
+- 背景：链级并行已存在（默认 4 路），但 `TaintArtifactSession.loadForMethodEntry` 的 `synchronized(zipFile)` 把「zip 读 + CFR 反编译 + AST 解析」整体串行化，反编译/解析是污点阶段公认时间黑洞——Amdahl 瓶颈。
+- 目标：S1 临界区收缩到仅 zip IO（语义等价改造，判定结果逐比特一致）；S2 链派发前按 FQN 集合分批并行预热 `cacheByFqn`（新 `Stage.PARSE` 阶段池，开关默认关）；S3 观测日志 + 内存熔断；并行度**不写死**——按任务三层信号自适应（数量档/内存档/CPU 档 + 在飞体量准入 + 批间反馈，池固定不动态伸缩），开关 `parse-adaptive-enabled` 默认 true、关闭回退现状。
+- 验收标准：方案 §9——并发加载与自适应解析单测（数量档边界/内存档/准入并发上限/批间反馈注入）、四象限（预热×自适应）同制品 verdict diff 为空、scan-orch 全量回归绿 + JDK 8 编译；多类链样本 wall time 下降与 `event=taint.parse-parallelism` 决策日志留档。
+- 下一步：方案评审通过后按 §10 顺序开工（S1 单提交可 revert；自适应异常可免发版回退）。评审前不改业务代码。
+
 ### TODO-060 [ ] 跨引擎可信度评分对齐 Java 主引擎
 - 负责人：未认领
 - 分支：待开 `feat/todo-060-cross-engine-confidence`
@@ -1076,6 +1085,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-14 | 待提交 | TODO-136 | AI 启用时扫描入口收敛：CodeAuditPage 读 aiAuditEnabled 隐藏传统发起控件并替换为工作台指引入口 + 上传指引 Alert；BatchExecutionPanel 新增「先重扫再审计」勾选（不传 force，幂等键含制品 sha256：未变复用/已变真扫） | tsc 两文件零错 + vite build；E2E：61（AI 开）旧入口消失/指引就位、62（AI 关）原样、跳转带参、弹窗勾选项渲染 | 审计任务页 legacy 上传扫描入口另立项治理；提交号待回填 |
 | 2026-10-13 | 23bd782e | TODO-128 | 内容库导入连通性修复：L0 endpoint 设置置空回落 profile + L1 probe/describe/blob-status 端点 + 设置保存防呆（种子 localhost 根除）+ R4 codestore_import_failed 告警（规则/调度/契约/开关登记）+ 前端 endpoint 可空与连通红绿 | 新增 10 用例 + 告警/契约/治理 36 例全绿（JDK8+tsc）；生产实证：blob-status 探测 200、防呆拒存 127.0.0.1:1、R4 对 10 FAILED 项目 FIRING→回灌全 READY→10 条 RESOLVED、内容库 11,019 文件/60,849 块 | 观察下一条边提案的文件复验腿真实判定（首条 VERIFIED_INJECTED 即终极闭环） |
 | 2026-10-13 | 1643a86f | TODO-127 | 外层补码轮兜底：FULL_ONCE 结构化补全先于补码判定 + shouldRunOuterSupplementRound 去除 !innerGraph 互斥；SEGMENTED 去 !nativeInnerSupplement 互斥；feature-flags.md 说明更新 | 新增 7 用例全绿；audit.ai+supplement 全包 256 例全绿（JDK8）；E2E 重审 96235：SUPPLEMENT_UNRESOLVED→EXHAUSTED，补码 10 请求 7 命中，零新增 supply_gap 告警 | 提交号回填待定；观察 supply_gap 告警下降 |
 | 2026-10-12 | 5aacd07 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
