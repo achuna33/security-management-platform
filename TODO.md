@@ -1133,9 +1133,24 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：新增 5 用例全绿（归档供给完整反编译 / 无 lookup 优雅降级不占位 / JDK 兜底不进降级清单 / 直查平铺+嵌套+未命中 / 索引式嵌套读取）；索引树 scan-orch 全量 726 例仅 6 例存量基线红（零新增）；JDK8。
 - 残留：①getJarFileContent 索引式接线待在途反编译治理流合并；②部署后需重启使 Caffeine 反编译缓存清空（旧占位不再命中，新键已 |ctx 隔离）；③浏览器 E2E 复验 16753 节点源码面板。
 
+### TODO-141 [x] 污点追踪入口识别两修——Spring 隐式 POJO 绑定 + 同名重载涂抹消歧（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.10`（四个目标文件均无在途改动，常规暂存）
+- 现象（AVUL-SAST-00016749，docker 库 finding 16749/项目 72/任务 357）：`desreport.b.a.a(JmreportDynamicDataSourceVo, HttpServletRequest)` → `DriverManager.getConnection`，链 entryAssumed=true、ASSUMED_SOURCE_ALL_PARAMS、METHOD_PATH_ONLY、sinkConfirmedChains=0 → INCONCLUSIVE，前端呈「污点追踪失败」。
+- 三层根因（Neo4j/DEBUG 日志/引擎代码逐层实证）：
+  - MVC 反射派发零入边：方法节点无 CALLS 入边（全图亦无 entryType），引擎只能自证链首入口；
+  - web 输入载体是无注解 POJO：`dbSource.getDbUrl() → dbUrl → getConnection(...)`（日志 L1436-1438），但隐式 handler 收集只认简单类型、proven-type 只标 request 对象——`dbSource` 不污，汇参数绑定失败；
+  - 重载涂抹：JNI 前缀（反编译简单类型名生成）与图 logicalId（FQ 描述符）不一致 → 前缀兜底命中全部 ~20 个 `a` 重载 → 无 request 的兄弟重载各自 ASSUMED（日志同 trace 反复「V2 链首无识别入口 method=a」）→ 节点级 entryAssumed 置真。
+- 完成（e6f56af8）：
+  - `WebFrameworkTaintSourceCollector`：隐式收集守卫放宽（handler 注解 或 携带 Servlet 请求/响应型参数——覆盖混淆构建注解剥离）；无注解 POJO 按 Spring 数据绑定标污（HTTP_PARAMETER）；排除集（Servlet API/Model/BindingResult/Principal/IO/HandlerMethod 等简单名 + javax/jakarta.servlet、spring web/ui/validation/security、java.security/io 前缀）；容器/数组/jdk 承载不启用。
+  - `CPGFlowService.matchesMethodFilter`：前缀兜底升级「参数个数 + 逐位简单类型名」（`descriptorParamSimpleNames`）；内部类构造器差一保护（合成 this$0）；无描述符键维持旧口径；转 static 包私有可测。
+- 验证：collector 4 新用例 + filter 6 用例全绿；索引树 scan-orch 全量 736 例仅 6 例存量基线红（零新增，V2 引擎全套件保持绿——POJO 规则未破坏既有口径）。
+- 残留：①需重部署+重扫项目 72 验证 16749 链由 INCONCLUSIVE 升为可确认（真实 WEB_REQUEST 源 + dbSource 起污）；②`pollutionMethod` 键（如 `dbSource.getDbUrl`）的对象级 getter 传播依赖既有机制，如仍有 sink 绑定缺口另立项；③入口徽标（TODO-135 分类器）对「request 签名即 handler」口径的同步复用可另评估。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-16 | e6f56af8 | TODO-141 | 污点追踪入口识别两修：collector 隐式 POJO 绑定标污（守卫放宽 + 排除集 + HTTP_PARAMETER 细档）+ matchesMethodFilter 前缀兜底参数消歧（descriptorParamSimpleNames + 构造器差一保护） | 新增 10 用例全绿；索引树 scan-orch 736 例零新增红（6 存量基线，V2 引擎套件保持绿） | 重部署重扫项目 72 复验 16749 链升级 |
 | 2026-10-16 | f302953b | TODO-140 | 反编译归档上下文：ArchiveContextClassFileSource 注入（temp树→归档→JDK前缀受控回退，其余 CFR 内建降级）+ ArchiveClassContext 索引/直查双形态 + 静态4参/缓存五参重载（|ctx 键隔离）+ loadArchiveEntryContent 接线（getJarFileContent 索引式随在途流） | 新增 5 用例全绿；索引树 scan-orch 726 例零新增红（6 存量基线）；本地复现三模式对照（默认逃逸/自定义降级/归档完整） | 部署重启后复验 16753 源码面板 |
 | 2026-10-15 | 66f77b3d | TODO-139 | 调用链同名方法定位消歧：前端 methodLocation（jvmParamTypesOf + findMethodDefinitionLine 参数打分）+ pending paramTypes 全路径穿透；后端恢复被 TODO-135 误删的 node-source 端点 + matchNodeMethodBlock 全签名优先匹配 + EntryAnnotationReviewer 同口径（外科手术式暂存，在途改动原样保留） | 新增 7 用例全绿；backend 721 例零新增红（6 存量基线，ProjectGraphMutationGuard 纯 HEAD 比对确认存量）；tsc 零错 + vite build 过；索引树导出独立编译复验 | 部署后浏览器复验链图抽屉与调用链高亮 |
 | 2026-10-15 | d8f869fc | TODO-138 | 修复「有 Web 输入源」筛选恒空：DefectController toDefectRow 白名单补 inputSourceMark/Categories（根因——列表接口逐字段映射丢新字段，行恒无标记全按 UNKNOWN）；/api/vulnerabilities/{id} 改走 getVulnerabilityDetail 富化变体；接口+实现补 getVulnerabilityDetail（与在途流同签名，hunk 自然吸收） | 索引树导出独立编译过 + 聚合 7 用例绿；FileUploadControllerAstTest test-compile 破坏为在途存量（构造器变更测试未跟） | 部署后复验筛选 |
