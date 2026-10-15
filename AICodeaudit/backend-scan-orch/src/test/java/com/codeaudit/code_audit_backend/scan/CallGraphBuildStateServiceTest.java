@@ -81,4 +81,21 @@ class CallGraphBuildStateServiceTest {
         assertTrue(config.getCallGraphBuildFinishedAt() != null);
         verify(projectConfigRepository).save(config);
     }
+
+    @Test
+    void markEvictedSetsEvictedStatusAndClearsFingerprint() {
+        ProjectConfig config = new ProjectConfig();
+        config.setCallGraphContentSha256("old");
+        config.setCallGraphCacheMetadataJson("{}");
+        when(projectConfigRepository.findByProjectId(7L)).thenReturn(config);
+
+        service.markEvicted(7L, "项目超过 90 天无扫描活动");
+
+        assertEquals(CallGraphBuildStateService.STATUS_EVICTED, config.getCallGraphBuildStatus());
+        assertNull(config.getCallGraphContentSha256());
+        assertNull(config.getCallGraphCacheMetadataJson());
+        assertEquals("项目超过 90 天无扫描活动", config.getCallGraphBuildError());
+        assertTrue(config.getCallGraphBuildFinishedAt() != null);
+        verify(projectConfigRepository).save(config);
+    }
 }

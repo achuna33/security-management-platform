@@ -36,10 +36,11 @@ class AnalysisRequestTest {
     }
 
     @Test
-    void derivesDependencyCodeAnalysisOnlyFromComponentScanSwitch() {
+    void derivesDependencyCodeAnalysisFromAnalyzeSwitchOnly() {
         ScanOptions options = new ScanOptions();
         options.setScanDependencies(true);
         options.setScanComponentVulnerabilities(false);
+        options.setAnalyzeDependencyCode(true);
         options.setUnzipFileBlacklist("");
         ScanExecutionContext ctx = ScanExecutionContext.builder()
                 .taskId(3L)
@@ -50,8 +51,21 @@ class AnalysisRequestTest {
 
         AnalysisRequest request = AnalysisRequest.fromScanContext(ctx, IncrementalScanPlan.fullScan("test"));
 
-        assertFalse((Boolean) request.getAnalyzerOptions().get("scanDependencies"));
+        // 派生值（worker 依赖代码入口）由 analyzeDependencyCode 单独决定：SCA 关也包含
+        assertTrue((Boolean) request.getAnalyzerOptions().get("scanDependencies"));
         assertFalse((Boolean) request.getAnalyzerOptions().get("scanComponentVulnerabilities"));
+
+        // 分析开关关：派生值 false（SCA 原始值不再合取）
+        ScanOptions analyzeOff = new ScanOptions();
+        analyzeOff.setScanComponentVulnerabilities(true);
+        analyzeOff.setAnalyzeDependencyCode(false);
+        analyzeOff.setUnzipFileBlacklist("");
+        AnalysisRequest off = AnalysisRequest.fromScanContext(ScanExecutionContext.builder()
+                        .taskId(3L).projectId(4L).engine(AnalysisEngineCodes.JAVA_DEEP)
+                        .scanOptions(analyzeOff).build(),
+                IncrementalScanPlan.fullScan("test"));
+        assertFalse((Boolean) off.getAnalyzerOptions().get("scanDependencies"));
+        assertTrue((Boolean) off.getAnalyzerOptions().get("scanComponentVulnerabilities"));
     }
 
     @Test

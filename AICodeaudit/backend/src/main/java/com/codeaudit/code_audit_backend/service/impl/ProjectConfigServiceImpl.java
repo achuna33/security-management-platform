@@ -17,12 +17,16 @@ import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.service.GitSourceService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
+import com.codeaudit.code_audit_backend.service.UploadedDependencyPackageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.List;
 
 @Slf4j
 @Service
@@ -33,6 +37,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
     private final GitConfigRepository gitConfigRepository;
     private final ProjectRepository projectRepository;
     private final GitSourceService gitSourceService;
+    private final UploadedDependencyPackageService uploadedDependencyPackageService;
     private final UploadStorageCleanupService uploadStorageCleanupService;
     // ObjectProvider 延迟解析，避免 FindingMergeService -> ProjectService 与本服务形成构造器循环依赖
     private final ObjectProvider<FindingMergeService> findingMergeServiceProvider;
@@ -55,19 +60,24 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         ProjectConfig existingConfig = projectConfigRepository.findByProjectId(projectConfigDTO.getProjectId());
         String previousEngine = existingConfig != null ? existingConfig.getEngine() : null;
         ProjectConfig projectConfig;
+        List<String> sourceSyncWarnings = new ArrayList<>();
 
         if (existingConfig != null) {
-            updateEntityFromDTO(existingConfig, projectConfigDTO);
+            updateEntityFromDTO(existingConfig, projectConfigDTO, sourceSyncWarnings);
             projectConfig = projectConfigRepository.save(existingConfig);
         } else {
-            projectConfig = convertToEntity(projectConfigDTO);
+            projectConfig = convertToEntity(projectConfigDTO, sourceSyncWarnings);
             projectConfig = projectConfigRepository.save(projectConfig);
         }
 
         syncProjectFromConfig(projectConfigDTO.getProjectId(), projectConfigDTO, true);
         retireFindingsIfEngineSwitched(projectConfigDTO.getProjectId(), previousEngine, projectConfig.getEngine());
 
-        return convertToDTO(projectConfig);
+        ProjectConfigDTO result = convertToDTO(projectConfig);
+        if (!sourceSyncWarnings.isEmpty()) {
+            result.setSourceSyncWarning(String.join("；", sourceSyncWarnings));
+        }
+        return result;
     }
 
     @Override
@@ -137,6 +147,11 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setSdkSourceSearchEnabled(Boolean.TRUE.equals(projectConfig.getSdkSourceSearchEnabled()));
         dto.setForceGitRefresh(Boolean.TRUE.equals(projectConfig.getForceGitRefresh()));
         dto.setScanComponentVulnerabilities(Boolean.TRUE.equals(projectConfig.getScanComponentVulnerabilities()));
+        dto.setFetchDependencies(Boolean.TRUE.equals(projectConfig.getFetchDependencies()));
+        dto.setAnalyzeDependencyCode(Boolean.TRUE.equals(projectConfig.getAnalyzeDependencyCode()));
+        dto.setDependencyScanMode(normalizeDependencyScanMode(projectConfig.getDependencyScanMode()));
+        dto.setDependencyCustomPatterns(projectConfig.getDependencyCustomPatterns());
+        dto.setDepFetchFailures(projectConfig.getDepFetchFailures());
         dto.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(projectConfig.getAiAuditConfidenceThreshold()));
         dto.setAiAuditEnabled(!Boolean.FALSE.equals(projectConfig.getAiAuditEnabled()));
         dto.setAiAuditModel(projectConfig.getAiAuditModel());
@@ -153,13 +168,14 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         return dto;
     }
 
-    private ProjectConfig convertToEntity(ProjectConfigDTO projectConfigDTO) {
+    private ProjectConfig convertToEntity(ProjectConfigDTO projectConfigDTO, List<String> sourceSyncWarnings) {
         ProjectConfig projectConfig = new ProjectConfig();
-        updateEntityFromDTO(projectConfig, projectConfigDTO);
+        updateEntityFromDTO(projectConfig, projectConfigDTO, sourceSyncWarnings);
         return projectConfig;
     }
 
-    private void updateEntityFromDTO(ProjectConfig projectConfig, ProjectConfigDTO projectConfigDTO) {
+    private void updateEntityFromDTO(ProjectConfig projectConfig, ProjectConfigDTO projectConfigDTO,
+            List<String> sourceSyncWarnings) {
         projectConfig.setProjectId(projectConfigDTO.getProjectId());
         projectConfig.setProjectName(projectConfigDTO.getProjectName());
         projectConfig.setSystemId(projectConfigDTO.getSystemId());
@@ -176,22 +192,67 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
                 previousGitConfig = gitConfigRepository.findById(projectConfig.getGitConfigId()).orElse(null);
             }
             GitConfig nextGitConfig = buildGitConfig(projectConfigDTO);
-            boolean shouldRefreshGitSource = shouldRefreshGitSource(projectConfig, projectConfigDTO, previousGitConfig,
+            boolean gitPointerChanged = shouldRefreshGitSource(projectConfig, projectConfigDTO, previousGitConfig,
                     nextGitConfig);
+            boolean fetchDependencies = resolveFetchDependencies(projectConfig, projectConfigDTO);
+            boolean dependenciesScopeFlipped = dependenciesFetchFlipped(projectConfig, projectConfigDTO);
             Long gitConfigId = saveOrUpdateGitConfig(projectConfig, nextGitConfig);
             projectConfig.setGitConfigId(gitConfigId);
-            if (shouldRefreshGitSource) {
-                String packageFilename = gitSourceService.fetchAndPackage(
+            if (gitPointerChanged) {
+                // Git 指针变化/首次配置/勾选强制刷新：同步拉取，Git 失败阻断保存（保存语义即"换源"）；
+                // 依赖拉取为尽力语义——失败明细落库，进页气泡提示
+                GitSourceService.GitFetchOutcome outcome = gitSourceService.fetchAndPackage(
                         projectConfigDTO.getProjectId(),
                         projectConfigDTO.getGitUrl(),
                         projectConfigDTO.getGitBranch(),
-                        projectConfigDTO.getCredentialId()
+                        projectConfigDTO.getCredentialId(),
+                        fetchDependencies,
+                        Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
                 );
-                projectConfig.setFileUuid(packageFilename);
+                projectConfig.setFileUuid(outcome.getPackageFilename());
+                projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
+            } else if (dependenciesScopeFlipped) {
+                // 仅依赖口径翻转（地址/分支/凭证未变）：尽力重打包；失败保留旧源码包并回传告警，
+                // 不阻断保存——否则开关永远落不了库，每次保存都会重试拉取
+                try {
+                    GitSourceService.GitFetchOutcome outcome = gitSourceService.fetchAndPackage(
+                            projectConfigDTO.getProjectId(),
+                            projectConfigDTO.getGitUrl(),
+                            projectConfigDTO.getGitBranch(),
+                            projectConfigDTO.getCredentialId(),
+                            fetchDependencies,
+                            Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())
+                    );
+                    projectConfig.setFileUuid(outcome.getPackageFilename());
+                    projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
+                } catch (RuntimeException ex) {
+                    log.warn("Git source repackage after dependency toggle failed, keep old package projectId={}: {}",
+                            projectConfigDTO.getProjectId(), ex.getMessage());
+                    sourceSyncWarnings.add("依赖开关变更后的源码重新打包失败，已保留原源码包（可勾选\"保存时重新拉取源码\"重试）："
+                            + ex.getMessage());
+                }
             }
         } else {
             projectConfig.setGitConfigId(null);
-            projectConfig.setFileUuid(projectConfigDTO.getFileUuid());
+            // 本地上传：开启开关时解压→拉依赖→重打包（换 uuid 并同步 FileInfo），关闭时还原源包；
+            // 加工失败同样不阻断保存，回退为源上传包并回传告警
+            String targetFileUuid;
+            try {
+                UploadedDependencyPackageService.ProcessOutcome outcome =
+                        uploadedDependencyPackageService.ensureProcessed(
+                                projectConfigDTO.getProjectId(),
+                                projectConfigDTO.getFileUuid(),
+                                resolveFetchDependencies(projectConfig, projectConfigDTO));
+                targetFileUuid = outcome.getPackageFilename();
+                projectConfig.setDepFetchFailures(serializeFailures(outcome.getDependencyFetchFailures()));
+            } catch (RuntimeException ex) {
+                log.warn("Uploaded package dependency processing failed, keep source package projectId={}: {}",
+                        projectConfigDTO.getProjectId(), ex.getMessage());
+                targetFileUuid = projectConfigDTO.getFileUuid();
+                sourceSyncWarnings.add("上传包依赖拉取失败，已保留原上传包（可勾选\"保存时重新拉取源码\"重试）："
+                        + ex.getMessage());
+            }
+            projectConfig.setFileUuid(targetFileUuid);
         }
         if (StringUtils.hasText(projectConfigDTO.getDefaultScanMode())) {
             String mode = CallGraphSettingsDefaults.normalizeScanMode(projectConfigDTO.getDefaultScanMode());
@@ -210,6 +271,21 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             boolean enabled = Boolean.TRUE.equals(projectConfigDTO.getScanComponentVulnerabilities());
             projectConfig.setScanComponentVulnerabilities(enabled);
             projectConfig.setScanDependencies(enabled);
+        }
+        if (projectConfigDTO.getFetchDependencies() != null) {
+            projectConfig.setFetchDependencies(
+                    Boolean.TRUE.equals(projectConfigDTO.getFetchDependencies()));
+        }
+        if (projectConfigDTO.getAnalyzeDependencyCode() != null) {
+            projectConfig.setAnalyzeDependencyCode(
+                    Boolean.TRUE.equals(projectConfigDTO.getAnalyzeDependencyCode()));
+        }
+        if (projectConfigDTO.getDependencyScanMode() != null) {
+            projectConfig.setDependencyScanMode(
+                    normalizeDependencyScanMode(projectConfigDTO.getDependencyScanMode()));
+        }
+        if (projectConfigDTO.getDependencyCustomPatterns() != null) {
+            projectConfig.setDependencyCustomPatterns(projectConfigDTO.getDependencyCustomPatterns());
         }
         if (projectConfigDTO.getAiAuditConfidenceThreshold() != null) {
             projectConfig.setAiAuditConfidenceThreshold(normalizeAiAuditThreshold(
@@ -310,6 +386,7 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         return gitConfigRepository.save(gitConfig).getId();
     }
 
+    /** Git 源码是否需要同步拉取：仅看 Git 指针（地址/分支/凭证）、首次配置、强制刷新与源码包缺失。 */
     private boolean shouldRefreshGitSource(ProjectConfig projectConfig, ProjectConfigDTO projectConfigDTO,
             GitConfig previousGitConfig, GitConfig nextGitConfig) {
         if (Boolean.TRUE.equals(projectConfigDTO.getForceGitRefresh())) {
@@ -328,6 +405,25 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
                 || !safeEquals(previousGitConfig.getRepoUrl(), nextGitConfig.getRepoUrl())
                 || !safeEquals(previousGitConfig.getBranchName(), nextGitConfig.getBranchName())
                 || !safeEquals(previousGitConfig.getCredentialId(), nextGitConfig.getCredentialId());
+    }
+
+    /**
+     * 依赖拉取开关是否翻转（包内容口径变化：依赖目录有无）。
+     * 该情形不视为"换源"，重打包失败不应阻断配置保存——否则开关翻转落不了库，
+     * 每次保存都会重试拉取。调用时机须在实体 fetchDependencies 被本次请求覆盖之前。
+     */
+    private boolean dependenciesFetchFlipped(ProjectConfig projectConfig, ProjectConfigDTO projectConfigDTO) {
+        return projectConfigDTO.getFetchDependencies() != null
+                && Boolean.TRUE.equals(projectConfigDTO.getFetchDependencies())
+                        != Boolean.TRUE.equals(projectConfig.getFetchDependencies());
+    }
+
+    /** 依赖拉取开关取值：请求未携带时沿用实体当前值（该字段赋值在 git 分支之后，此处仍为旧值）。 */
+    private boolean resolveFetchDependencies(ProjectConfig projectConfig, ProjectConfigDTO projectConfigDTO) {
+        if (projectConfigDTO.getFetchDependencies() != null) {
+            return Boolean.TRUE.equals(projectConfigDTO.getFetchDependencies());
+        }
+        return Boolean.TRUE.equals(projectConfig.getFetchDependencies());
     }
 
     private boolean safeEquals(Object left, Object right) {
@@ -349,5 +445,22 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             return null;
         }
         return value.trim();
+    }
+
+    /** 依赖代码扫描模式归一化：仅 ALL / CUSTOM，其余回退 ALL。 */
+    public static String normalizeDependencyScanMode(String value) {
+        if ("CUSTOM".equalsIgnoreCase(value)) {
+            return "CUSTOM";
+        }
+        return "ALL";
+    }
+
+    /** 尽力拉取失败明细序列化落库：空清单写 null（气泡不出现）。 */
+    private static String serializeFailures(
+            java.util.List<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO> failures) {
+        if (failures == null || failures.isEmpty()) {
+            return null;
+        }
+        return com.alibaba.fastjson2.JSON.toJSONString(failures);
     }
 }

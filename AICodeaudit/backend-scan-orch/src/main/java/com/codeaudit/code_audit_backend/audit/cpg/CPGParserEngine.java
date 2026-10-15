@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit.cpg;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 import com.codeaudit.code_audit_backend.neo4j.entity.Method;
+import com.codeaudit.code_audit_backend.neo4j.repository.PhpSemanticGraphRepository;
 import com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService;
 import com.codeaudit.code_audit_backend.neo4j.service.MethodCallGraphService;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
@@ -31,6 +32,7 @@ public class CPGParserEngine {
     private final CodeParser codeParser = new DefaultCodeParser();
     private final MethodCallGraphService methodCallGraphService;
     private final CPGNeo4jService cpgNeo4jService;
+    private final PhpSemanticGraphRepository phpSemanticGraphRepository;
     private final MethodCallGraphGenerator methodCallGraphGenerator = new MethodCallGraphGenerator();
     private final CPGBuilder cpgBuilder = new CPGBuilder();
     
@@ -304,6 +306,8 @@ public class CPGParserEngine {
         log.info("Clearing CPG data for project {}", projectId);
         methodCallGraphService.deleteMethodCallGraphByProjectId(projectId);
         cpgNeo4jService.deleteCPGByProjectId(projectId);
+        // PHP 语义层（PhpFile/PhpClass/PhpRoute）此前不在清理范围，删项目会整层残留
+        phpSemanticGraphRepository.deleteAllByProjectId(projectId);
     }
     
     /**

@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.scan.incremental;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -48,10 +49,31 @@ class ScanScopeSnapshotTest {
     private static ScanOptions options(String ruleVersion, String modelVersion) {
         ScanOptions options = new ScanOptions();
         options.setScanComponentVulnerabilities(false);
+        options.setAnalyzeDependencyCode(false);
         options.setUnzipFileBlacklist("");
         options.setRuleSetVersion(ruleVersion);
         options.setAnalysisModelVersion(modelVersion);
         options.setCallGraphSemanticVersion("graph-v1");
         return options;
+    }
+
+    @Test
+    void analyzeDependencyCodeToggleChangesFingerprintAndDepth() {
+        ScanOptions off = options("rules-1", "model-1");
+        off.setScanComponentVulnerabilities(true);
+        off.setAnalyzeDependencyCode(false);
+        ScanOptions on = options("rules-1", "model-1");
+        on.setScanComponentVulnerabilities(true);
+        on.setAnalyzeDependencyCode(true);
+
+        ScanScopeSnapshot offSnapshot = ScanScopeSnapshot.from("INTERNAL", off, 3);
+        ScanScopeSnapshot onSnapshot = ScanScopeSnapshot.from("INTERNAL", on, 3);
+
+        assertTrue(offSnapshot.isComplete());
+        assertTrue(onSnapshot.isComplete());
+        assertEquals(1, offSnapshot.getUnpackMaxDepth());
+        assertEquals(3, onSnapshot.getUnpackMaxDepth());
+        assertNotEquals(offSnapshot.getFingerprint(), onSnapshot.getFingerprint());
+        assertFalse(offSnapshot.compatibleWith(onSnapshot));
     }
 }

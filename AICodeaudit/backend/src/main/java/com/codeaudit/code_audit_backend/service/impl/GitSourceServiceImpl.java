@@ -26,6 +26,7 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -55,6 +56,7 @@ public class GitSourceServiceImpl implements GitSourceService {
     private final CredentialRepository credentialRepository;
     private final FileInfoService fileInfoService;
     private final ArtifactStore artifactStore;
+    private final MultiEcosystemDependencyFetcher dependencyFetcher;
 
     @Value("${uploadFilePath}")
     private String uploadFilePath;
@@ -71,7 +73,8 @@ public class GitSourceServiceImpl implements GitSourceService {
     private final ConcurrentMap<Long, Object> projectLocks = new ConcurrentHashMap<Long, Object>();
 
     @Override
-    public String fetchAndPackage(Long projectId, String gitUrl, String gitBranch, Long credentialId) {
+    public GitSourceService.GitFetchOutcome fetchAndPackage(Long projectId, String gitUrl, String gitBranch, Long credentialId,
+            boolean fetchDependencies, boolean forceRefresh) {
         if (projectId == null) {
             throw new IllegalArgumentException("项目ID不能为空");
         }
@@ -99,22 +102,27 @@ public class GitSourceServiceImpl implements GitSourceService {
                     Path metadataPath = projectCacheDir.resolve(CACHE_METADATA_NAME);
                     Files.createDirectories(projectCacheDir);
 
-                    String sourceKey = buildSourceKey(rawUrl, branch);
+                    String sourceKey = buildSourceKey(rawUrl, branch, fetchDependencies);
                     CacheMetadata previousMetadata = readCacheMetadata(metadataPath);
+                    List<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO> depFetchFailures = new ArrayList<com.codeaudit.code_audit_backend.dto.DependencyFetchFailureDTO>();
                     String fetchedCommit = fetchBranchIncrementally(projectCacheDir, sourceDir, auth, branch);
                     Optional<FileInfo> existingFileInfo = fileInfoService.getFileInfoByProjectId(projectId);
 
-                    if (previousMetadata.matches(sourceKey, fetchedCommit)) {
+                    if (!forceRefresh && previousMetadata.matches(sourceKey, fetchedCommit)) {
                         Optional<String> reusablePackage = reusablePackageFilename(existingFileInfo, rawUrl, branch);
                         if (reusablePackage.isPresent()) {
                             log.info("Git source unchanged, reusing package projectId={} branch={} commit={}",
                                     projectId, branch, shortCommit(fetchedCommit));
                             clearCachedWorkTree(sourceDir);
-                            return reusablePackage.get();
+                            return new GitSourceService.GitFetchOutcome(reusablePackage.get(), depFetchFailures);
                         }
                     }
 
                     checkoutFetchedCommit(sourceDir);
+                    if (fetchDependencies) {
+                        // 尽力拉取：失败转明细（不阻断打包与保存），进入项目时气泡提示
+                        depFetchFailures = dependencyFetcher.fetchDependencies(sourceDir, dependencyCacheRoot(uploadDir));
+                    }
                     String uuid = UUID.randomUUID().toString();
                     String packageFilename = uuid + ".zip";
                     Path zipPath = uploadDir.resolve(packageFilename);
@@ -123,11 +131,13 @@ public class GitSourceServiceImpl implements GitSourceService {
                     validateZipSize(zipPath, packageFilename);
 
                     upsertFileInfo(projectId, uuid, packageFilename, zipPath, rawUrl, branch, existingFileInfo);
-                    writeCacheMetadata(metadataPath, sourceKey, fetchedCommit);
+                    // 元数据仅是缓存复用键；此处失败若上抛，FileInfo 已换新而调用方可能保留旧 uuid（保存软路径），
+                    // 二者将指向不一致——降级为告警，代价只是下次拉取无法复用、重新打包
+                    writeCacheMetadataQuietly(metadataPath, sourceKey, fetchedCommit);
                     clearCachedWorkTree(sourceDir);
-                    log.info("Git source cache updated projectId={} branch={} commit={}",
-                            projectId, branch, shortCommit(fetchedCommit));
-                    return packageFilename;
+                    log.info("Git source cache updated projectId={} branch={} commit={} depFailures={}",
+                            projectId, branch, shortCommit(fetchedCommit), depFetchFailures.size());
+                    return new GitSourceService.GitFetchOutcome(packageFilename, depFetchFailures);
                 }
             } catch (IllegalStateException e) {
                 throw new IllegalStateException(buildGitFetchFailureMessage(e.getMessage()), e);
@@ -331,12 +341,20 @@ public class GitSourceServiceImpl implements GitSourceService {
         }
     }
 
-    private String buildSourceKey(String gitUrl, String branch) {
+    /** 开关参与 sourceKey：依赖拉取开关翻转后缓存元数据失配，强制重新打包。 */
+    private String buildSourceKey(String gitUrl, String branch, boolean fetchDependencies) {
         MessageDigest digest = FileContentHashUtil.newDigest();
         digest.update(gitUrl.trim().getBytes(StandardCharsets.UTF_8));
         digest.update((byte) '\n');
         digest.update(normalizeBranch(branch).getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) '\n');
+        digest.update(("fetchDeps=" + fetchDependencies).getBytes(StandardCharsets.UTF_8));
         return FileContentHashUtil.toHex(digest.digest());
+    }
+
+    /** 依赖拉取共享缓存根：各生态子目录（m2-repo/npm/go/composer），随 uploads 卷持久化。 */
+    private Path dependencyCacheRoot(Path uploadDir) {
+        return uploadDir.resolve(".dep-cache");
     }
 
     private CacheMetadata readCacheMetadata(Path metadataPath) {
@@ -359,6 +377,15 @@ public class GitSourceServiceImpl implements GitSourceService {
         properties.setProperty("commit", commit);
         try (OutputStream output = Files.newOutputStream(metadataPath)) {
             properties.store(output, "Git source cache metadata");
+        }
+    }
+
+    private void writeCacheMetadataQuietly(Path metadataPath, String sourceKey, String commit) {
+        try {
+            writeCacheMetadata(metadataPath, sourceKey, commit);
+        } catch (IOException ex) {
+            log.warn("Failed to persist Git source cache metadata (next fetch will repackage): {} ({})",
+                    metadataPath, ex.getMessage());
         }
     }
 

@@ -37,6 +37,20 @@ public final class ErrorResponses {
                 safeMessage, details, requestId);
     }
 
+    /**
+     * 宽松脱敏变体：供已在本层做过凭证掩码、且消息中的仓库 URL 属排障必需信息的业务错误
+     * （Git/依赖拉取等外部工具链输出）使用；URL 仅掩码查询串与内嵌凭证，不整条替换。
+     */
+    public static Map<String, Object> ofPreservingUrls(ErrorCode errorCode, String message,
+            Object details, String requestId) {
+        if (errorCode == null) {
+            errorCode = ErrorCode.INTERNAL_ERROR;
+        }
+        String safeMessage = MessageSanitizer.sanitizePreservingUrls(message, errorCode.getDefaultMessage());
+        return build(errorCode.getCode(), errorCode.getHttpStatus(), errorCode.isRetryable(),
+                safeMessage, details, requestId);
+    }
+
     public static Map<String, Object> of(AppException ex) {
         return of(ex, null);
     }
@@ -126,6 +140,13 @@ public final class ErrorResponses {
     /** 返回可直接写入 ResponseEntity 的干净 body（无内部字段）。 */
     public static Map<String, Object> toHttpBody(ErrorCode errorCode, String message, Object details) {
         Map<String, Object> body = of(errorCode, message, details, null);
+        takeHttpStatus(body);
+        return body;
+    }
+
+    /** 同 {@link #toHttpBody}，但走宽松脱敏（保留仓库 URL，见 {@link #ofPreservingUrls}）。 */
+    public static Map<String, Object> toHttpBodyPreservingUrls(ErrorCode errorCode, String message, Object details) {
+        Map<String, Object> body = ofPreservingUrls(errorCode, message, details, null);
         takeHttpStatus(body);
         return body;
     }

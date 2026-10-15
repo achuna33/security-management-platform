@@ -135,7 +135,10 @@ public class AuditTaskController {
 
     @PatchMapping("/{id:[0-9]+}/cancel")
     public ResponseEntity<AuditTaskDTO> cancelAuditTask(@PathVariable Long id) {
-        return ResponseEntity.ok(auditTaskService.cancelAuditTask(id));
+        AuditTaskDTO cancelled = auditTaskService.cancelAuditTask(id);
+        // 置标记后立即中断运行中的流水线线程（未在运行时无效果，标记由任务开始前检查兜底）
+        auditTaskProcessor.requestInterrupt(id);
+        return ResponseEntity.ok(cancelled);
     }
 
     @PostMapping("/{id:[0-9]+}/retry")

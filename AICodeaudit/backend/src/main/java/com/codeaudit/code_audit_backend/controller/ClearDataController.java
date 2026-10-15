@@ -4,15 +4,21 @@ import com.codeaudit.code_audit_backend.audit.cpg.CPGParserEngine;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.scan.ProjectGraphMutationGuard;
+import com.codeaudit.code_audit_backend.scan.hygiene.HygieneSweepResult;
+import com.codeaudit.code_audit_backend.scan.hygiene.Neo4jGraphHygieneService;
 import com.codeaudit.code_audit_backend.service.AuditTaskService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 清空数据控制器，用于清空数据库中的数据
@@ -28,6 +34,19 @@ public class ClearDataController {
     private final ProjectRepository projectRepository;
     private final ProjectService projectService;
     private final ProjectGraphMutationGuard projectGraphMutationGuard;
+    private final Neo4jGraphHygieneService graphHygieneService;
+
+    @Value("${scan.graph-hygiene.pending-stale-minutes:60}")
+    private long pendingStaleMinutes;
+
+    @Value("${scan.graph-hygiene.snapshot-retention-days:30}")
+    private int snapshotRetentionDays;
+
+    @Value("${scan.graph-hygiene.snapshot-keep-per-project:20}")
+    private int snapshotKeepPerProject;
+
+    @Value("${scan.graph-hygiene.cold-evict-days:0}")
+    private int coldEvictDays;
 
     /**
      * 清空所有审计任务和关联的漏洞数据
@@ -65,6 +84,30 @@ public class ClearDataController {
             }
         }
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 手动触发一轮 Neo4j 图治理（pending 半成品清扫 + 孤儿图回收 + 冷图驱逐 +
+     * PHP 快照裁剪），参数取值与定时任务一致，返回各子任务计数。验收与运维用。
+     * 冷图驱逐阈值 cold-evict-days 默认 0（关闭），需开启时通过配置注入。
+     */
+    @PostMapping("/neo4j/hygiene")
+    public ResponseEntity<Map<String, Object>> runGraphHygiene() {
+        HygieneSweepResult result = graphHygieneService.sweepAll(
+                pendingStaleMinutes, snapshotRetentionDays, snapshotKeepPerProject, coldEvictDays);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("pendingProjectsConsidered", result.getPendingProjectsConsidered());
+        body.put("pendingProjectsSwept", result.getPendingProjectsSwept());
+        body.put("pendingBuildsRolledBack", result.getPendingBuildsRolledBack());
+        body.put("staleRunningMarkedFailed", result.getStaleRunningMarkedFailed());
+        body.put("orphanProjectsPurged", result.getOrphanProjectsPurged());
+        if (result.getOrphanSweepSkippedReason() != null) {
+            body.put("orphanSweepSkippedReason", result.getOrphanSweepSkippedReason());
+        }
+        body.put("evictedProjects", result.getEvictedProjects());
+        body.put("snapshotProjectsConsidered", result.getSnapshotProjectsConsidered());
+        body.put("snapshotsDeleted", result.getSnapshotsDeleted());
+        return ResponseEntity.ok(body);
     }
 
     /**

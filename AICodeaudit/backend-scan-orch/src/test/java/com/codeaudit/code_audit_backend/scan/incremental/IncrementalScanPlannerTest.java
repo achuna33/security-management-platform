@@ -75,8 +75,9 @@ class IncrementalScanPlannerTest {
                 .thenAnswer(invocation -> scopeOptions("", true, true));
         lenient().when(scanOptionsCodec.decode("scope-blacklist"))
                 .thenAnswer(invocation -> scopeOptions("target/generated-sources", true, true));
+        // 失配点 = analyzeDependencyCode（SCA 开关不再参与 dependencyCodeAnalysis 指纹）
         lenient().when(scanOptionsCodec.decode("scope-mismatch"))
-                .thenAnswer(invocation -> scopeOptions("", true, false));
+                .thenAnswer(invocation -> scopeOptions("", false, true));
     }
 
     @Test
@@ -594,6 +595,7 @@ class IncrementalScanPlannerTest {
         options.setScanMode(ScanOptions.MODE_INCREMENTAL);
         options.setScanDependencies(scanDependencies);
         options.setScanComponentVulnerabilities(scanComponentVulnerabilities);
+        options.setAnalyzeDependencyCode(scanDependencies);
         options.setUnzipFileBlacklist(blacklist);
         options.setRuleSetVersion("rules-v1");
         options.setAnalysisModelVersion("model-v1");

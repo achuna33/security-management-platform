@@ -2429,7 +2429,7 @@ const SystemManagement: React.FC = () => {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <Form.Item label="组件漏洞扫描" style={{ marginBottom: 12 }}>
+            <Form.Item label="启用SCA" style={{ marginBottom: 12 }}>
               <Switch
                 checked={Boolean(batchTemplate.scanComponentVulnerabilities)}
                 onChange={(checked) => updateBatchTemplate({

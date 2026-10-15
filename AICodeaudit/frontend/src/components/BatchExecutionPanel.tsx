@@ -5,7 +5,7 @@
  * 已有进行中的批次时不再允许叠加发起（对齐旧弹窗的恢复保护语义），提示前往会话列表查看。
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Modal, Space, Tag, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Modal, Space, Tag, Typography, message } from 'antd';
 import { PlayCircleOutlined } from '@ant-design/icons';
 import HoverExpandAlert from './HoverExpandAlert';
 import { get, post } from '../utils/api';
@@ -51,10 +51,14 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
   const [preScan, setPreScan] = useState<PreScanState | null>(null);
   const [runningBatch, setRunningBatch] = useState<JobBrief | null>(null);
   const [checking, setChecking] = useState(false);
+  /** 从未扫描（true 时发起即自动补扫，「先重扫」勾选无意义，不展示） */
+  const [neverScanned, setNeverScanned] = useState(false);
+  /** 代码已更新场景的显式重扫：先重新扫描最新制品再进审计批次 */
+  const [rescanFirst, setRescanFirst] = useState(false);
 
   // 打开时检查进行中的批次（防重复发起；进行中的批次在会话列表里有实时会话）
   useEffect(() => {
-    if (!open || projectId == null) { setRunningBatch(null); return; }
+    if (!open || projectId == null) { setRunningBatch(null); setRescanFirst(false); return; }
     let active = true;
     setChecking(true);
     get<{ batches?: JobBrief[] }>(`/api/ai-audit/projects/${projectId}/batch-jobs?limit=5`)
@@ -70,10 +74,14 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
 
   // 只读展示项目配置的默认扫描模式（发起时后端按同一配置解析，此处仅提示）
   useEffect(() => {
-    if (projectId == null) { setConfigMode(null); return; }
+    if (projectId == null) { setConfigMode(null); setNeverScanned(false); return; }
     let active = true;
     fetchScanTaskDefaults(projectId)
-      .then((d) => { if (active) setConfigMode(d.defaultScanMode === 'full' ? 'full' : 'incremental'); })
+      .then((d) => {
+        if (!active) return;
+        setConfigMode(d.defaultScanMode === 'full' ? 'full' : 'incremental');
+        setNeverScanned(d.firstScan === true);
+      })
       .catch(() => {});
     return () => { active = false; };
   }, [projectId]);
@@ -101,19 +109,21 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
     setLaunching(true);
     try {
       // 入口保底：从未扫描的项目没有 SAST 命中缺陷，AI 审计会得到 0 条候选的空批次；
-      // 先自动发起全量 SAST 扫描并等待完成，再进入审计批次（SAST 底座语义）
+      // 先自动发起全量 SAST 扫描并等待完成，再进入审计批次（SAST 底座语义）。
+      // 勾选「先重扫」（代码已更新）走同一前置，但不传 force：扫描任务幂等键含制品 sha256——
+      // 制品未变时后端直接复用最近成功任务（秒回），已更新时才真实重扫
       let firstScan = false;
       try {
         const defaults = await fetchScanTaskDefaults(projectId);
         firstScan = defaults?.firstScan === true;
       } catch { /* 检查失败不阻断：按现状直接发起，空批次提示兜底 */ }
-      if (firstScan) {
+      if (firstScan || rescanFirst) {
         const task = await createScanTask({
           projectId,
           revision: 'latest',
-          force: true,
+          force: firstScan,
           triggerSource: 'ai-audit-prescan',
-          scanMode: 'full',
+          scanMode: firstScan ? 'full' : undefined,
         });
         setPreScan({ taskId: task.id });
         const final = await pollScanTaskUntilDone(
@@ -200,6 +210,20 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             模式跟随项目配置 · 并发由系统自动分配
           </Text>
         </Space>
+        {!neverScanned && !preScan && (
+          <div style={{ marginTop: 12 }}>
+            <Checkbox
+              checked={rescanFirst}
+              disabled={launching}
+              onChange={(e) => setRescanFirst(e.target.checked)}
+            >
+              代码已更新——先重新扫描最新制品再审计
+            </Checkbox>
+            <Text type="secondary" style={{ fontSize: 12, display: 'block', marginLeft: 24 }}>
+              制品未变化时自动复用最近一次扫描结果，不会重复扫描
+            </Text>
+          </div>
+        )}
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
           发起后将自动创建「批量审计会话」：实时展示百分比进度、每条缺陷的 AI 思考过程与工具调用，
           全程可切换会话或离开页面，任务后台持久化。
@@ -235,7 +259,7 @@ const BatchExecutionPanel: React.FC<BatchExecutionPanelProps> = ({
             type="info"
             showIcon
             style={{ marginTop: 12 }}
-            message="项目尚未执行 SAST 扫描，正在自动补扫（AI 审计以 SAST 命中缺陷为输入）"
+            message="正在执行前置 SAST 扫描（AI 审计以 SAST 命中缺陷为输入）"
             description={preScan.label || '正在创建扫描任务…'}
           />
         ) : null}

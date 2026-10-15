@@ -13,6 +13,8 @@ public final class DependencyExtractorTestSupport {
     public static DependencyExtractor createExtractor(ScaRuntimeConfig scaRuntimeConfig) {
         BazelModuleParser bazelModuleParser = new BazelModuleParser();
         MavenPomParser mavenPomParser = new MavenPomParser();
+        PackageJsonParser packageJsonParser = new PackageJsonParser();
+        ComposerJsonParser composerJsonParser = new ComposerJsonParser();
         JavaBuildManifestParser manifestParser = new JavaBuildManifestParser(
                 mavenPomParser,
                 new GradleLockParser(),
@@ -28,14 +30,14 @@ public final class DependencyExtractorTestSupport {
         PolyglotManifestParser polyglot = new PolyglotManifestParser(
                 new YarnLockParser(),
                 new PnpmLockParser(),
-                new PackageJsonParser(),
+                packageJsonParser,
                 new RequirementsTxtParser(),
                 new PoetryLockParser(),
                 new PipfileLockParser(),
                 new PipfileParser(),
                 new PyprojectTomlParser(),
                 new ComposerLockParser(),
-                new ComposerJsonParser(),
+                composerJsonParser,
                 new GoModParser(),
                 new GoSumParser(),
                 new CargoLockParser(),
@@ -55,6 +57,8 @@ public final class DependencyExtractorTestSupport {
                 new NpmLockParser(),
                 new BunLockParser(),
                 polyglot,
+                packageJsonParser,
+                composerJsonParser,
                 new SyftCliScanner(scaRuntimeConfig, syftJsonParser),
                 scaRuntimeConfig);
     }

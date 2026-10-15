@@ -54,6 +54,9 @@ public class ScaSettingsService {
         overlay.setNexusRepository(readString("sca.nexus.repository"));
         overlay.setNexusUsername(readString("sca.nexus.username"));
         overlay.setNexusTimeoutSeconds(readInteger("sca.nexus.timeout-seconds"));
+        overlay.setNexusNpmRepository(readString("sca.nexus.npm-repository"));
+        overlay.setNexusGoRepository(readString("sca.nexus.go-repository"));
+        overlay.setNexusComposerRepository(readString("sca.nexus.composer-repository"));
         runtimeConfig.apply(overlay);
         String savedPassword = readString("sca.nexus.password");
         if (savedPassword != null) {
@@ -155,6 +158,9 @@ public class ScaSettingsService {
         values.put("sca.nexus.repository", current.getNexusRepository() != null ? current.getNexusRepository() : "");
         values.put("sca.nexus.username", current.getNexusUsername() != null ? current.getNexusUsername() : "");
         values.put("sca.nexus.timeout-seconds", String.valueOf(current.getNexusTimeoutSeconds()));
+        values.put("sca.nexus.npm-repository", current.getNexusNpmRepository() != null ? current.getNexusNpmRepository() : "");
+        values.put("sca.nexus.go-repository", current.getNexusGoRepository() != null ? current.getNexusGoRepository() : "");
+        values.put("sca.nexus.composer-repository", current.getNexusComposerRepository() != null ? current.getNexusComposerRepository() : "");
 
         for (Map.Entry<String, String> entry : values.entrySet()) {
             upsertSetting(entry.getKey(), entry.getValue(), describe(entry.getKey()));
@@ -252,6 +258,12 @@ public class ScaSettingsService {
                 return "Nexus Basic Auth 密码";
             case "sca.nexus.timeout-seconds":
                 return "Nexus 请求超时秒数";
+            case "sca.nexus.npm-repository":
+                return "依赖拉取 npm 代理仓库名";
+            case "sca.nexus.go-repository":
+                return "依赖拉取 Go 代理仓库名";
+            case "sca.nexus.composer-repository":
+                return "依赖拉取 Composer 代理仓库名";
             default:
                 return "SCA 设置";
         }

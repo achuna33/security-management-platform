@@ -38,6 +38,33 @@ public class PackageJsonParser {
         return deps;
     }
 
+    /**
+     * node_modules 内已安装包自身份：根级 name+version 是安装事实（精确版本），
+     * 不再解析其 dependencies 声明段（传递依赖 range 声明是噪声）。
+     */
+    public List<ResolvedDependency> parseSelfIdentity(byte[] bytes, String sourcePath) {
+        List<ResolvedDependency> deps = new ArrayList<ResolvedDependency>();
+        if (bytes == null || bytes.length == 0) {
+            return deps;
+        }
+        try {
+            JSONObject root = JSON.parseObject(new String(bytes, StandardCharsets.UTF_8));
+            if (root == null) {
+                return deps;
+            }
+            String name = root.getString("name");
+            String version = root.getString("version");
+            if (StringUtils.hasText(name) && StringUtils.hasText(version)
+                    && looksLikeExactVersion(version)) {
+                deps.add(DependencyBuilders.installed(
+                        EcosystemNormalizer.NPM, name, version.trim(), sourcePath));
+            }
+        } catch (Exception ex) {
+            log.debug("Failed to read installed package.json identity {}: {}", sourcePath, ex.getMessage());
+        }
+        return deps;
+    }
+
     private void collectSection(
             JSONObject section,
             String sourcePath,

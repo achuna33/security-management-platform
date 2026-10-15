@@ -11,6 +11,7 @@ import com.codeaudit.code_audit_backend.dto.ScanTaskCreateRequest;
 import com.codeaudit.code_audit_backend.entity.FileInfo;
 import com.codeaudit.code_audit_backend.model.AuditTask;
 import com.codeaudit.code_audit_backend.repository.AuditTaskRepository;
+import com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService;
 import com.codeaudit.code_audit_backend.service.FileInfoService;
 import com.codeaudit.code_audit_backend.service.ProjectConfigService;
 import com.codeaudit.code_audit_backend.service.ProjectService;
@@ -18,8 +19,10 @@ import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptionsCodec;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeSnapshot;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanScopeVersionService;
+import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -45,6 +48,10 @@ public class ScanPipelineService {
     private final CallGraphRuntimeConfig callGraphRuntimeConfig;
     private final ScanScopeVersionService scanScopeVersionService;
     private final ArtifactLanguageDetectionService artifactLanguageDetectionService;
+
+    /** 组件忽略名单：任务创建时冻结（scan-orch-app 最小装配时为 null，降级空名单）。 */
+    @Autowired(required = false)
+    private ComponentIgnoreRuleService componentIgnoreRuleService;
 
     /** M3/TODO-098：制品事实驱动的多引擎 fan-out 开关（用户显式指定引擎时不 fan-out）。 */
     @org.springframework.beans.factory.annotation.Value("${analysis.polyglot-fanout-enabled:true}")
@@ -418,13 +425,26 @@ public class ScanPipelineService {
         ScanOptions persistedOptions = scanOptions != null ? scanOptions : new ScanOptions();
         boolean scanComponentVulnerabilities = config != null
                 && Boolean.TRUE.equals(config.getScanComponentVulnerabilities());
-        // 保留旧字段用于任务 JSON 兼容，但其值只能由组件漏洞开关派生。
-        persistedOptions.setScanDependencies(scanComponentVulnerabilities);
+        boolean analyzeDependencyCode = config != null
+                && Boolean.TRUE.equals(config.getAnalyzeDependencyCode());
+        // 保留旧字段用于任务 JSON 兼容；scanDependencies = 依赖代码进分析（analyzeDependencyCode 单独决定）。
+        persistedOptions.setScanDependencies(analyzeDependencyCode);
         persistedOptions.setScanComponentVulnerabilities(scanComponentVulnerabilities);
+        persistedOptions.setAnalyzeDependencyCode(analyzeDependencyCode);
         persistedOptions.setUnzipFileBlacklist(
                 config != null && config.getUnzipFileBlacklist() != null
                         ? config.getUnzipFileBlacklist()
                         : "");
+        // 依赖代码扫描模式冻结（analyzeDependencyCode 开启时生效；CUSTOM 规则进指纹——变化触发全量重扫）
+        String depScanMode = config != null && config.getDependencyScanMode() != null
+                ? com.codeaudit.code_audit_backend.utils.archive.DependencyScanModes
+                        .normalize(config.getDependencyScanMode())
+                : com.codeaudit.code_audit_backend.utils.archive.DependencyScanModes.ALL;
+        persistedOptions.setDependencyScanMode(depScanMode);
+        persistedOptions.setDependencyCustomPatterns(
+                config != null ? config.getDependencyCustomPatterns() : null);
+        freezeComponentIgnoreRules(persistedOptions,
+                com.codeaudit.code_audit_backend.utils.archive.DependencyScanModes.CUSTOM.equals(depScanMode));
         scanScopeVersionService.capture(engine, config != null ? config.getLanguage() : null, persistedOptions);
         ScanScopeSnapshot scopeSnapshot = ScanScopeSnapshot.from(
                 engine,
@@ -432,6 +452,36 @@ public class ScanPipelineService {
                 callGraphRuntimeConfig.resolvedUnpackMaxDepth());
         persistedOptions.setScopeFingerprint(scopeSnapshot.getFingerprint());
         return persistedOptions;
+    }
+
+    /**
+     * 组件忽略名单冻结进任务：目录前缀追加到 unzipFileBlacklist（黑名单/指纹/worker 统一生效），
+     * jar 名主干单独存 componentIgnoreJarStems 并进扫描范围指纹——名单变化触发全量重扫。
+     * CUSTOM 白名单模式下忽略名单不参与（白名单即完整规则），冻结为空。
+     */
+    private void freezeComponentIgnoreRules(ScanOptions persistedOptions, boolean dependencyCustomMode) {
+        persistedOptions.setComponentIgnoreJarStems(java.util.Collections.<String>emptyList());
+        if (dependencyCustomMode) {
+            return;
+        }
+        ComponentIgnoreMatcher matcher = ComponentIgnoreMatcher.empty();
+        if (componentIgnoreRuleService != null) {
+            try {
+                matcher = ComponentIgnoreMatcher.fromRules(componentIgnoreRuleService.findEnabledEntries());
+            } catch (Exception ex) {
+                log.warn("组件忽略名单加载失败，任务按无名单冻结: {}", ex.getMessage());
+            }
+        }
+        if (matcher.isEmpty()) {
+            return;
+        }
+        String existing = persistedOptions.getUnzipFileBlacklist() != null
+                ? persistedOptions.getUnzipFileBlacklist() : "";
+        String joinedPrefixes = String.join(",", matcher.directoryPrefixes());
+        persistedOptions.setUnzipFileBlacklist(
+                existing.isEmpty() ? joinedPrefixes : existing + "," + joinedPrefixes);
+        persistedOptions.setComponentIgnoreJarStems(
+                new java.util.ArrayList<String>(matcher.jarStems()));
     }
 
     private AuditTaskDTO createAndEnqueue(AuditTaskDTO dto) {

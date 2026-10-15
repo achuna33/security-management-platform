@@ -36,6 +36,33 @@ public class ComposerJsonParser {
         return deps;
     }
 
+    /**
+     * vendor 内已安装包自身份：根级 name+version 是安装事实（精确版本），
+     * 不再解析其 require 声明段。
+     */
+    public List<ResolvedDependency> parseSelfIdentity(byte[] bytes, String sourcePath) {
+        List<ResolvedDependency> deps = new ArrayList<ResolvedDependency>();
+        if (bytes == null || bytes.length == 0) {
+            return deps;
+        }
+        try {
+            JSONObject root = JSON.parseObject(new String(bytes, StandardCharsets.UTF_8));
+            if (root == null) {
+                return deps;
+            }
+            String name = root.getString("name");
+            String version = root.getString("version");
+            if (StringUtils.hasText(name) && StringUtils.hasText(version)
+                    && looksLikeExactComposerVersion(version)) {
+                deps.add(DependencyBuilders.installed(
+                        EcosystemNormalizer.PACKAGIST, name, version.trim(), sourcePath));
+            }
+        } catch (Exception ex) {
+            log.debug("Failed to read installed composer.json identity {}: {}", sourcePath, ex.getMessage());
+        }
+        return deps;
+    }
+
     private void collectSection(
             JSONObject section,
             String sourcePath,

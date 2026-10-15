@@ -190,7 +190,21 @@ public class ScanStageExecutorService {
             }
         }
 
-        boolean completed = latch.await(timeout, unit);
+        // 1s 粒度分段等待：等待期间检查取消探针（标记式取消秒级生效，不必等整个 invokeAll 结束）。
+        // 探针未绑定的线程只感知线程中断，行为与原先一致
+        long deadlineNanos = System.nanoTime() + unit.toNanos(timeout);
+        boolean completed = false;
+        while (!completed) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                break;
+            }
+            long sliceNanos = Math.min(remainingNanos, TimeUnit.SECONDS.toNanos(1));
+            completed = latch.await(sliceNanos, TimeUnit.NANOSECONDS);
+            if (!completed) {
+                Neo4jCancellationGuard.throwIfCancelled();
+            }
+        }
         RuntimeException failure = firstFailure.get();
         if (failure != null) {
             throw failure;

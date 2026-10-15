@@ -32,6 +32,9 @@ public class SystemSettingController {
     @Autowired
     private ProjectGraphMutationGuard projectGraphMutationGuard;
 
+    @Autowired
+    private com.codeaudit.code_audit_backend.scan.hygiene.Neo4jGraphHygieneService graphHygieneService;
+
     @Value("${spring.neo4j.uri}")
     private String neo4jUri;
 
@@ -195,6 +198,22 @@ public class SystemSettingController {
             return ResponseEntity.ok(response);
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR, "操作失败", null));
+        }
+    }
+
+    /**
+     * Neo4j 图数据盘点（只读）：各项目图规模、构建状态、最后活跃时间与孤儿标记，
+     * 用于评估冷图占比、决定是否开启驱逐（scan.graph-hygiene.cold-evict-days）。
+     */
+    @GetMapping("/graph-inventory")
+    public ResponseEntity<Map<String, Object>> graphInventory() {
+        try {
+            return ResponseEntity.ok(graphHygieneService.graphInventory());
+        } catch (Exception e) {
+            log.warn("图数据盘点失败: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(ErrorResponses.toHttpBody(ErrorCode.INTERNAL_ERROR,
+                            "图数据盘点失败: " + e.getMessage(), null));
         }
     }
 

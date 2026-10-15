@@ -28,8 +28,9 @@ import java.util.stream.Stream;
 public class ArtifactManifestService {
 
     private static final String MANIFEST_FORMAT_VERSION = "v3";
-    static final long MAX_MANIFEST_ENTRY_BYTES = 50L * 1024L * 1024L;
-    static final long MAX_MANIFEST_TOTAL_BYTES = 256L * 1024L * 1024L;
+    static final long MAX_MANIFEST_ENTRY_BYTES = 256L * 1024L * 1024L;
+    // 依赖入包后制品常态 300MB+，清单总量闸同步放宽（工作量闸，内存由单 entry 上限约束）
+    static final long MAX_MANIFEST_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
 
     private final CallGraphRuntimeConfig callGraphRuntimeConfig;
 

@@ -27,6 +27,7 @@ import { createAuthHeaders, del, get, post, put } from '../utils/api';
 import WebhookSettings from './settings/WebhookSettings';
 import LicenseSettings from './settings/LicenseSettings';
 import ScaSettingsPanel from './settings/ScaSettings';
+import ComponentIgnoreRulesPanel from './settings/ComponentIgnoreRulesPanel';
 import CodeStoreSettingsPanel from './settings/CodeStoreSettings';
 import SastSettingsPanel from './settings/SastSettings';
 import VulnOpsSettingsPanel from './settings/VulnOpsSettings';
@@ -52,6 +53,7 @@ import {
   KeyOutlined,
   SafetyCertificateOutlined,
   ScanOutlined,
+  StopOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
@@ -119,6 +121,7 @@ const SETTINGS_TAB_KEYS = [
   'codeql',
   'sast',
   'sca',
+  'component-ignore',
   'ai-providers',
   'ai-config-overview',
   'ai-model',
@@ -167,6 +170,7 @@ const SETTINGS_NAV_GROUPS: {
       { key: 'codeql', label: 'CodeQL 引擎', icon: <CodeOutlined /> },
       { key: 'sast', label: 'SAST 设置', icon: <ScanOutlined /> },
       { key: 'sca', label: 'SCA 设置', icon: <AppstoreOutlined /> },
+      { key: 'component-ignore', label: '组件忽略名单', icon: <StopOutlined /> },
     ],
   },
   {
@@ -910,6 +914,10 @@ const Settings: React.FC = () => {
           {
             key: 'sca',
             content: <ScaSettingsPanel />,
+          },
+          {
+            key: 'component-ignore',
+            content: <ComponentIgnoreRulesPanel />,
           },
           {
             key: 'sast',

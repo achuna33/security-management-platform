@@ -34,6 +34,10 @@ public class ScaRuntimeConfig {
     private volatile String nexusUsername;
     private volatile String nexusPassword;
     private volatile int nexusTimeoutSeconds;
+    /** 依赖拉取用各生态 Nexus 代理仓库名（可选；空=不接管该生态，走各生态默认源）。 */
+    private volatile String nexusNpmRepository;
+    private volatile String nexusGoRepository;
+    private volatile String nexusComposerRepository;
 
     public ScaRuntimeConfig(
             @Value("${scan.component.enabled:" + ScaSettingsDefaults.STR_TRUE + "}") boolean scanEnabled,
@@ -71,6 +75,9 @@ public class ScaRuntimeConfig {
         this.nexusUsername = ScaSettingsDefaults.NEXUS_USERNAME;
         this.nexusPassword = "";
         this.nexusTimeoutSeconds = ScaSettingsDefaults.NEXUS_TIMEOUT_SECONDS;
+        this.nexusNpmRepository = ScaSettingsDefaults.NEXUS_NPM_REPOSITORY;
+        this.nexusGoRepository = ScaSettingsDefaults.NEXUS_GO_REPOSITORY;
+        this.nexusComposerRepository = ScaSettingsDefaults.NEXUS_COMPOSER_REPOSITORY;
     }
 
     public boolean isScanEnabled() {
@@ -161,6 +168,18 @@ public class ScaRuntimeConfig {
         return nexusTimeoutSeconds;
     }
 
+    public String getNexusNpmRepository() {
+        return nexusNpmRepository;
+    }
+
+    public String getNexusGoRepository() {
+        return nexusGoRepository;
+    }
+
+    public String getNexusComposerRepository() {
+        return nexusComposerRepository;
+    }
+
     public void apply(ScaSettingsUpdateDTO update) {
         if (update.getScanEnabled() != null) {
             scanEnabled = update.getScanEnabled();
@@ -225,6 +244,15 @@ public class ScaRuntimeConfig {
         if (update.getNexusTimeoutSeconds() != null) {
             nexusTimeoutSeconds = normalizeNexusTimeoutSeconds(update.getNexusTimeoutSeconds());
         }
+        if (update.getNexusNpmRepository() != null) {
+            nexusNpmRepository = update.getNexusNpmRepository().trim();
+        }
+        if (update.getNexusGoRepository() != null) {
+            nexusGoRepository = update.getNexusGoRepository().trim();
+        }
+        if (update.getNexusComposerRepository() != null) {
+            nexusComposerRepository = update.getNexusComposerRepository().trim();
+        }
     }
 
     /** 启动加载持久化密码（仅内部调用）。 */
@@ -255,6 +283,9 @@ public class ScaRuntimeConfig {
         dto.setNexusUsername(nexusUsername);
         dto.setNexusPasswordConfigured(isNexusPasswordConfigured());
         dto.setNexusTimeoutSeconds(nexusTimeoutSeconds);
+        dto.setNexusNpmRepository(nexusNpmRepository);
+        dto.setNexusGoRepository(nexusGoRepository);
+        dto.setNexusComposerRepository(nexusComposerRepository);
         return dto;
     }
 

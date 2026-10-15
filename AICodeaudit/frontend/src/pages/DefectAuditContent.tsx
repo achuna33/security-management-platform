@@ -49,6 +49,7 @@ import {
   FilterOutlined,
   SearchOutlined,
   SettingOutlined,
+  DownOutlined,
 } from '@ant-design/icons';
 import CodeBlock from '../components/CodeBlock';
 import AiAuditSummaryCard from '../components/AiAuditSummaryCard';
@@ -74,6 +75,7 @@ import {
   EMPTY_DEFECT_FILTERS,
   HIT_FILTER_OPTIONS,
   SEVERITY_FILTER_OPTIONS,
+  filterDefects,
   type DefectFilterState,
 } from '../utils/defectFilters';
 import {
@@ -107,6 +109,17 @@ const { Text } = Typography;
 /** Go 源文件路径（缺陷页代码面板对 Go 文件按归档路径加载） */
 const isGoSourcePath = (path: string | null | undefined): boolean =>
   !!path && path.toLowerCase().endsWith('.go');
+
+/** 大文件虚拟视图的语法着色语言（refractor 注册名），按当前源文件类型解析 */
+const resolveViewerLanguage = (path: string | null | undefined): string => {
+  const lower = (path || '').toLowerCase();
+  if (lower.endsWith('.go')) return 'go';
+  if (lower.endsWith('.php')) return 'php';
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript';
+  if (lower.endsWith('.js') || lower.endsWith('.jsx')) return 'javascript';
+  if (lower.endsWith('.py')) return 'python';
+  return 'java';
+};
 
 /** UTF-16 code-unit 偏移 → UTF-8 字节偏移（Worker go/parser 按字节定位 token） */
 const goByteOffset = (content: string, utf16Offset: number): number =>
@@ -193,6 +206,11 @@ type DefectAuditContentProps = {
     className: string,
     options?: import('./DefectAudit').FetchSourceCodeOptions | string
   ) => Promise<number>;
+  /** 当前展示源码元信息（同步可读）：decompiled=true 时图行号是字节码行号，与展示文本错位，只能文本锚定 */
+  loadedSourceRef: React.MutableRefObject<
+    | { projectId: string; className: string; content: string; decompiled: boolean }
+    | null
+  >;
   /** 当前代码面板对应的类名 / Go 文件路径（Go 跳转定义需要） */
   currentSourceClass: string | null;
 
@@ -201,6 +219,8 @@ type DefectAuditContentProps = {
   columns: ColumnsType<DefectAuditRecord>;
   filteredDefects: DefectAuditRecord[];
   loading: boolean;
+  /** 渐进加载进度（null=已全部加载）——列表头显示「已加载 x/y」。 */
+  defectsLoadProgress?: { loaded: number; total: number } | null;
 
   rightTabKey: string;
   totalDefects: number;
@@ -519,7 +539,78 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     searchParams: currentSearchParams,
     fetchSourceCode: fetchSourceCodeForProject,
     sourceCode: currentSourceCode,
+    loadedSourceRef,
   } = props;
+
+  /**
+   * 目标类内容是否为反编译产物（同步读 ref，跳转回调里没有重渲染可等）。
+   * 反编译内容的行号与调用图/漏洞携带的字节码行号错位（如 sink 字节码 L1942
+   * 在 CFR 输出中实际位于 L1441 附近），此时图行号不可用作高亮锚点，
+   * 需退化为文本锚定：方法名定义行（pending 机制）或后端 AST 调用点行（callSiteLine）。
+   */
+  const isDecompiledSource = useCallback(
+    (className?: string | null) => {
+      const meta = loadedSourceRef.current;
+      return !!meta && meta.decompiled && (!className || meta.className === className);
+    },
+    [loadedSourceRef]
+  );
+
+  /**
+   * 图行号锚点是否可立即用于目标类：
+   * - 已加载且非反编译 → true（行号与展示文本一致）
+   * - 已加载且反编译 → false（字节码行号与 CFR 文本错位）
+   * - 未加载（未知）→ false：先按方法名文本锚定，拉取完成后再升级精确行号，
+   *   避免大文件慢拉取期间在旧内容上按字节码行号闪错位高亮
+   */
+  const graphLineUsableFor = useCallback(
+    (className?: string | null): boolean => {
+      const meta = loadedSourceRef.current;
+      return !!meta && !!className && meta.className === className && !meta.decompiled;
+    },
+    [loadedSourceRef]
+  );
+
+  // 反编译文本锚定行登记：类::方法 → 该类反编译文本中的精确行。
+  // 侧栏角标等展示位用它与代码块行号对齐（记录携带的是字节码行号，反编译场景错位）
+  const [textAnchorByClassMethod, setTextAnchorByClassMethod] = useState<Map<string, number>>(
+    new Map()
+  );
+  const textAnchorKey = (className?: string | null, methodName?: string | null) =>
+    className && methodName
+      ? `${String(className).trim().toLowerCase()}::${String(methodName).trim().toLowerCase()}`
+      : null;
+  const recordTextAnchor = useCallback(
+    (className: string | null | undefined, methodName: string | null | undefined, line: number) => {
+      if (!(line > 0)) return;
+      const key = textAnchorKey(className, methodName);
+      if (!key) return;
+      setTextAnchorByClassMethod((prev) => {
+        if (prev.get(key) === line) return prev;
+        const next = new Map(prev);
+        next.set(key, line);
+        return next;
+      });
+    },
+    []
+  );
+  // 任务/引擎切换后反编译产物可能变化，登记表随之失效
+  useEffect(() => {
+    setTextAnchorByClassMethod(new Map());
+  }, [props.taskId, props.engine]);
+
+  const lookupTextAnchor = useCallback(
+    (className?: string | null, methodName?: string | null): number | null =>
+      textAnchorByClassMethod.get(textAnchorKey(className, methodName) ?? '') ?? null,
+    [textAnchorByClassMethod]
+  );
+
+  // 选中漏洞的侧栏角标行号：反编译类上有文本锚定时替代字节码行号
+  const selectedSidebarLineOverride = useMemo(() => {
+    const sv = props.selectedVulnerability;
+    if (!sv) return null;
+    return lookupTextAnchor(sv.className || sv.file, sv.methodName);
+  }, [props.selectedVulnerability, lookupTextAnchor]);
 
   const handleCodeWindowModeChange = useCallback(
     (info: {
@@ -760,10 +851,17 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       } | undefined;
       const prevHop = extractCallGraphNodeInfo(prevNode);
       if (callSiteLine > 0 && prevHop.className) {
-        // 同名重载消歧：上一跳方法定义行定位优先用 logicalId 参数描述符
+        // sink 节点的 logicalId 交给后端在调用方源码里做 AST 调用点定位：
+        // 反编译内容上行号错位，文本锚定是唯一可信的精确定位方式
+        const sinkLogicalId =
+          typeof node.properties?.logicalId === 'string'
+            ? node.properties.logicalId
+            : undefined;
+        // 反编译或未加载完成：图行号不可信，先退化为方法名 pending 高亮
+        const sinkGraphUsable = graphLineUsableFor(prevHop.className);
         const prevParamTypes = paramTypesOfNodeLogicalId(prevHop.logicalId);
         applyCodeHighlight(
-          callSiteLine,
+          sinkGraphUsable ? callSiteLine : 0,
           prevHop.methodName || undefined,
           undefined,
           { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
@@ -771,14 +869,26 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         openCodePanel();
         void fetchSourceCode(projectId, prevHop.className, {
           methodName: prevHop.methodName || undefined,
+          calleeLogicalId: sinkLogicalId,
           primaryLine: prevHop.line > 0 ? prevHop.line : undefined,
-        }).then(() => {
-          applyCodeHighlight(
-            callSiteLine,
-            prevHop.methodName || undefined,
-            undefined,
-            { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
-          );
+        }).then((fetchedCallSiteLine) => {
+          if (isDecompiledSource(prevHop.className)) {
+            // 反编译：有 AST 调用点行则以它为主高亮；否则退化为方法名 pending（文本定位）
+            recordTextAnchor(prevHop.className, prevHop.methodName, fetchedCallSiteLine);
+            applyCodeHighlight(
+              fetchedCallSiteLine > 0 ? fetchedCallSiteLine : 0,
+              prevHop.methodName || undefined,
+              undefined,
+              { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
+            );
+          } else {
+            applyCodeHighlight(
+              callSiteLine,
+              prevHop.methodName || undefined,
+              undefined,
+              { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
+            );
+          }
         });
         return;
       }
@@ -789,10 +899,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       secondaryMethod = nextHop.methodName;
     }
 
+    // 主锚点：已加载且非反编译时用节点行号；反编译或未加载时行号不可信，
+    // 退化为方法名 pending（文本定位），拉取完成后按结果升级
+    const hopGraphUsable = graphLineUsableFor(filePath);
     applyCodeHighlight(
-      currentHop.line,
+      hopGraphUsable ? currentHop.line : 0,
       currentHop.methodName || undefined,
-      nextHop.methodName
+      nextHop.methodName && hopGraphUsable
         ? {
             line: nextCallSiteLine > 0 ? nextCallSiteLine : 0,
             methodName: secondaryMethod,
@@ -806,9 +919,22 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
 
     void fetchSourceCode(projectId, filePath, {
       methodName: currentHop.methodName || undefined,
-      calleeLogicalId: nextCallSiteLine > 0 ? undefined : nextLogicalId,
+      // 始终带上 callee logicalId：反编译场景它是唯一精确锚定手段（后端 AST 调用点定位）
+      calleeLogicalId: nextLogicalId,
       primaryLine: currentHop.line > 0 ? currentHop.line : undefined,
     }).then((fetchedCallSiteLine) => {
+      if (isDecompiledSource(filePath)) {
+        // 反编译内容：调用表达式行（文本锚定）优先为主高亮；
+        // 拿不到时同样不能用字节码行号，退化为方法名 pending（文本定位）
+        recordTextAnchor(filePath, currentHop.methodName, fetchedCallSiteLine);
+        applyCodeHighlight(
+          fetchedCallSiteLine > 0 ? fetchedCallSiteLine : 0,
+          currentHop.methodName || undefined,
+          undefined,
+          { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
+        );
+        return;
+      }
       const resolvedCallSiteLine =
         nextCallSiteLine > 0 ? nextCallSiteLine : fetchedCallSiteLine;
       if (resolvedCallSiteLine > 0) {
@@ -826,6 +952,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             methodName: nextHop.methodName,
             afterLine: currentHop.line > 0 ? currentHop.line : 0,
           },
+          { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
+        );
+      } else if (currentHop.line > 0) {
+        // 原始源码但拿不到调用点行：恢复节点自身行号作为主高亮
+        applyCodeHighlight(
+          currentHop.line,
+          currentHop.methodName || undefined,
+          undefined,
           { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
         );
       }
@@ -1057,12 +1191,57 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       } catch (error) {
         console.error('解析 callGraph 失败:', error);
       }
+    } else if (defect.id != null) {
+      // 分页行不携带 callGraph（大字段按需加载）：点击时单条拉取后再走链路导航，
+      // 保证 calleeLogicalId 调用点锚定可用；父级的选中回填 effect 会另行补全记录
+      void (async () => {
+        try {
+          const token = localStorage.getItem('token');
+          const res = await fetch(`/api/defects/${defect.id}/callGraph`,
+            token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+          if (res.ok) {
+            const body = await res.json() as { callGraph?: string | null };
+            const raw = typeof body.callGraph === 'string' && body.callGraph
+              ? JSON.parse(body.callGraph) as CallGraphRecord
+              : null;
+            const longest = raw ? selectLongestCallGraph(raw) : null;
+            if (longest?.relationship) {
+              navigateCallChainHop(
+                projectId,
+                longest as unknown as { relationship: string; [key: string]: unknown },
+                0
+              );
+              return;
+            }
+          }
+        } catch {
+          // 拉取失败走行号/方法名兜底
+        }
+        highlightDefectWithoutChain(defect, projectId, className);
+      })();
+      return;
     }
 
+    highlightDefectWithoutChain(defect, projectId, className);
+  };
+
+  const highlightDefectWithoutChain = (
+    defect: DefectAuditRecord,
+    projectId: string,
+    className: string
+  ) => {
     const lineNumber = resolveDefectLineNumber(defect);
-    applyCodeHighlight(lineNumber, defect.methodName || undefined);
+    // 反编译内容上漏洞行号是字节码行号，与展示文本错位；
+    // 未加载完成前未知真伪——统一先退化为方法名文本锚定，拉取后再升级
+    const graphUsable = graphLineUsableFor(className);
+    applyCodeHighlight(graphUsable ? lineNumber : 0, defect.methodName || undefined);
     void fetchSourceCode(projectId, className, {
       methodName: defect.methodName || undefined,
+    }).then(() => {
+      if (!graphUsable && !isDecompiledSource(className) && lineNumber > 0) {
+        // 拉取结果为原始源码：升级为漏洞精确行号
+        applyCodeHighlight(lineNumber, defect.methodName || undefined);
+      }
     });
   };
 
@@ -1088,6 +1267,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     columns,
     filteredDefects,
     loading,
+    defectsLoadProgress,
     rightTabKey,
     totalDefects,
     setDefects,
@@ -1274,6 +1454,105 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       value: type,
     }));
   }, [allDefects]);
+
+  // 快捷芯片的实时命中数：点按前先看到每个范围还剩多少待处理
+  const scopeCounts = useMemo(() => {
+    const counts = {} as Record<DefectQuickFilterKey, number>;
+    QUICK_FILTER_PRESETS
+      .filter((preset) => visibleQuickFilterKeys.includes(preset.key))
+      .forEach((preset) => {
+        counts[preset.key] = filterDefects(
+          allDefects,
+          { ...EMPTY_DEFECT_FILTERS, ...preset.filters }
+        ).length;
+      });
+    return counts;
+  }, [allDefects, visibleQuickFilterKeys]);
+
+  // 状态条上的活动条件令牌：每个条件可单独移除
+  const activeFilterTokens = useMemo(() => {
+    const tokens: Array<{ key: string; label: string; clear: () => void }> = [];
+    const keyword = filters.keyword.trim();
+    if (keyword) {
+      tokens.push({
+        key: 'keyword',
+        label: `关键词「${keyword}」`,
+        clear: () => setFilters((prev) => ({ ...prev, keyword: '' })),
+      });
+    }
+    filters.ruleTypes.forEach((value) => {
+      tokens.push({
+        key: `ruleType:${value}`,
+        label: getVulnerabilityTypeLabel(value) || value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          ruleTypes: prev.ruleTypes.filter((item) => item !== value),
+        })),
+      });
+    });
+    filters.severities.forEach((value) => {
+      tokens.push({
+        key: `severity:${value}`,
+        label: SEVERITY_FILTER_OPTIONS.find((item) => item.value === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          severities: prev.severities.filter((item) => item !== value),
+        })),
+      });
+    });
+    filters.statuses.forEach((value) => {
+      tokens.push({
+        key: `status:${value}`,
+        label: VULNERABILITY_STATUS_OPTIONS.find((item) => item.key === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          statuses: prev.statuses.filter((item) => item !== value),
+        })),
+      });
+    });
+    filters.aiConclusions.forEach((value) => {
+      tokens.push({
+        key: `aiConclusion:${value}`,
+        label: AI_CONCLUSION_FILTER_OPTIONS.find((item) => item.value === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          aiConclusions: prev.aiConclusions.filter((item) => item !== value),
+        })),
+      });
+    });
+    filters.hits.forEach((value) => {
+      tokens.push({
+        key: `hit:${value}`,
+        label: HIT_FILTER_OPTIONS.find((item) => item.value === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          hits: prev.hits.filter((item) => item !== value),
+        })),
+      });
+    });
+    if (filters.suggestionMismatch) {
+      tokens.push({
+        key: 'suggestionMismatch',
+        label: '建议状态不一致',
+        clear: () => setFilters((prev) => ({ ...prev, suggestionMismatch: false })),
+      });
+    }
+    if (filters.pathMulti) {
+      tokens.push({
+        key: 'pathMulti',
+        label: '多路径漏洞',
+        clear: () => setFilters((prev) => ({ ...prev, pathMulti: false })),
+      });
+    }
+    if (filters.pathPartial) {
+      tokens.push({
+        key: 'pathPartial',
+        label: '部分路径走通',
+        clear: () => setFilters((prev) => ({ ...prev, pathPartial: false })),
+      });
+    }
+    return tokens;
+  }, [filters, setFilters]);
 
   const resetFilters = useCallback(() => {
     setFilters(EMPTY_DEFECT_FILTERS);
@@ -1641,180 +1920,220 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             <SectionTitle tokens={tokens}>漏洞审计视图</SectionTitle>
           }
         >
-          {/* 筛选条件 */}
+          {/* 筛选条件：搜索 → 快捷范围芯片 → 高级抽屉 → 状态反馈条 */}
           <div className="defect-audit-filter-block">
-            <div className="defect-audit-filter-primary">
-              <Input
-                allowClear
-                size="small"
-                placeholder="搜索名称/类型/文件/方法/编号"
-                prefix={<SearchOutlined />}
-                value={filters.keyword}
-                onChange={(e) => setFilters((prev) => ({ ...prev, keyword: e.target.value }))}
-              />
-              <Button
-                size="small"
-                icon={<FilterOutlined />}
-                type={isFilterVisible || activeFilterCount > 0 ? 'primary' : 'default'}
-                ghost={isFilterVisible || activeFilterCount > 0}
-                onClick={() => setIsFilterVisible((prev) => !prev)}
-              >
-                {isFilterVisible ? '收起筛选' : '高级筛选'}
-                {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-              </Button>
-              <Popover
-                trigger="click"
-                placement="bottomLeft"
-                title="筛选配置"
-                content={filterSettingsContent}
-              >
-                <Button size="small" icon={<SettingOutlined />}>
-                  筛选配置
-                </Button>
-              </Popover>
-            </div>
-
-            <div className="defect-audit-conclusion-filter-row">
-              <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                AI 结论
-              </Text>
-              <Select
-                mode="multiple"
-                allowClear
-                size="small"
-                maxTagCount="responsive"
-                placeholder="按 AI 审计结论筛选：存在漏洞 / 不是漏洞 / 待确认"
-                value={filters.aiConclusions}
-                options={AI_CONCLUSION_FILTER_OPTIONS}
-                onChange={(value) => setFilters((prev) => ({ ...prev, aiConclusions: value }))}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-            </div>
+            <Input
+              allowClear
+              size="small"
+              placeholder="搜索名称/类型/文件/方法/编号"
+              prefix={<SearchOutlined />}
+              value={filters.keyword}
+              onChange={(e) => setFilters((prev) => ({ ...prev, keyword: e.target.value }))}
+            />
 
             {visibleQuickFilterKeys.length > 0 && (
-              <div className="defect-audit-quick-filter-row">
-                <Text type="secondary" style={{ fontSize: 12 }}>快捷筛选</Text>
-                <div className="defect-audit-quick-filters">
+              <div className="defect-filter-scope">
+                <div className="defect-filter-scope-rail">
                   {QUICK_FILTER_PRESETS.filter((preset) =>
                     visibleQuickFilterKeys.includes(preset.key)
                   ).map((preset) => {
                     const active = filtersMatchPreset(filters, preset.filters);
+                    const count = scopeCounts[preset.key] ?? 0;
+                    const chipClass = [
+                      'defect-scope-chip',
+                      active ? 'is-active' : '',
+                      preset.key === 'high-pending' ? 'is-risk' : '',
+                      count === 0 && !active ? 'is-empty' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
                     return (
-                      <Button
+                      <button
                         key={preset.key}
-                        size="small"
-                        type={active ? 'primary' : 'default'}
-                        ghost={active}
+                        type="button"
+                        className={chipClass}
                         aria-pressed={active}
+                        title={active ? '点击取消该范围' : '点击按此范围筛选'}
                         onClick={() => (active ? resetFilters() : applyQuickFilter(preset.filters))}
                       >
-                        {preset.label}
-                      </Button>
+                        <span className="defect-scope-chip__label">{preset.label}</span>
+                        <span className="defect-scope-chip__count">
+                          {count > 9999 ? '9999+' : count}
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
+                <Popover
+                  trigger="click"
+                  placement="bottomRight"
+                  title="筛选配置"
+                  content={filterSettingsContent}
+                >
+                  <Button
+                    className="defect-filter-scope-gear"
+                    size="small"
+                    type="text"
+                    icon={<SettingOutlined />}
+                    aria-label="筛选配置"
+                  />
+                </Popover>
               </div>
             )}
 
-            {activeFilterCount > 0 && (
-              <div className="defect-audit-filter-summary">
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  筛选结果 {defects.length}/{totalDefects}
-                </Text>
-                <Button type="link" size="small" onClick={resetFilters}>
-                  清除筛选
-                </Button>
-              </div>
-            )}
+            <div className="defect-filter-drawer">
+              <button
+                type="button"
+                className="defect-filter-drawer__head"
+                aria-expanded={isFilterVisible}
+                onClick={() => setIsFilterVisible((prev) => !prev)}
+              >
+                <FilterOutlined className="defect-filter-drawer__icon" />
+                <span className="defect-filter-drawer__title">高级筛选</span>
+                {activeFilterCount > 0 && (
+                  <span className="defect-filter-drawer__badge">{activeFilterCount}</span>
+                )}
+                <DownOutlined className="defect-filter-drawer__chevron" />
+              </button>
 
-            {isFilterVisible && (
-              <div className="defect-audit-advanced-filters">
-                {showAdvancedFilter('ruleTypes') && (
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    size="small"
-                    maxTagCount="responsive"
-                    placeholder="漏洞类型"
-                    value={filters.ruleTypes}
-                    options={ruleTypeOptions}
-                    onChange={(value) => setFilters((prev) => ({ ...prev, ruleTypes: value }))}
-                    style={{ width: '100%' }}
-                  />
+              {isFilterVisible && (
+                <div className="defect-filter-drawer__body">
+                  {showAdvancedFilter('ruleTypes') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">漏洞类型</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部类型"
+                        value={filters.ruleTypes}
+                        options={ruleTypeOptions}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, ruleTypes: value }))}
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('severities') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">严重程度</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部程度"
+                        value={filters.severities}
+                        options={SEVERITY_FILTER_OPTIONS}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, severities: value }))}
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('statuses') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">处理状态</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部状态"
+                        value={filters.statuses}
+                        options={VULNERABILITY_STATUS_OPTIONS.map((item) => ({
+                          label: item.label,
+                          value: item.key,
+                        }))}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, statuses: value }))}
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('aiConclusions') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">AI 结论</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部结论"
+                        value={filters.aiConclusions}
+                        options={AI_CONCLUSION_FILTER_OPTIONS}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, aiConclusions: value }))}
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('hits') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">分析判定</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部判定"
+                        value={filters.hits}
+                        options={HIT_FILTER_OPTIONS}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, hits: value }))}
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('suggestionMismatch') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">建议状态</span>
+                      <Select
+                        allowClear
+                        size="small"
+                        placeholder="不限"
+                        value={filters.suggestionMismatch ? 'mismatch' : undefined}
+                        options={[{ label: '与当前状态不一致', value: 'mismatch' }]}
+                        onChange={(value) =>
+                          setFilters((prev) => ({ ...prev, suggestionMismatch: value === 'mismatch' }))
+                        }
+                      />
+                    </div>
+                  )}
+                  <div className="defect-filter-drawer__foot">
+                    <Button size="small" onClick={resetFilters}>
+                      重置筛选
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="defect-filter-statusbar">
+              <span className="defect-filter-statusbar__hit">
+                {activeFilterCount > 0 ? (
+                  <>
+                    命中 <b>{defects.length}</b>
+                    <span className="defect-filter-statusbar__total"> / {totalDefects}</span>
+                  </>
+                ) : (
+                  <>共 <b>{totalDefects}</b> 条漏洞</>
                 )}
-                {showAdvancedFilter('severities') && (
-                  <Select
-                    mode="multiple"
-                    allowClear
+              </span>
+              {activeFilterTokens.length > 0 && (
+                <div className="defect-filter-statusbar__tokens">
+                  {activeFilterTokens.map((token) => (
+                    <Tag
+                      key={token.key}
+                      className="defect-filter-token"
+                      closable
+                      onClose={token.clear}
+                    >
+                      {token.label}
+                    </Tag>
+                  ))}
+                  <Button
+                    type="link"
                     size="small"
-                    maxTagCount="responsive"
-                    placeholder="严重程度"
-                    value={filters.severities}
-                    options={SEVERITY_FILTER_OPTIONS}
-                    onChange={(value) => setFilters((prev) => ({ ...prev, severities: value }))}
-                    style={{ width: '100%' }}
-                  />
-                )}
-                {showAdvancedFilter('statuses') && (
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    size="small"
-                    maxTagCount="responsive"
-                    placeholder="处理状态"
-                    value={filters.statuses}
-                    options={VULNERABILITY_STATUS_OPTIONS.map((item) => ({
-                      label: item.label,
-                      value: item.key,
-                    }))}
-                    onChange={(value) => setFilters((prev) => ({ ...prev, statuses: value }))}
-                    style={{ width: '100%' }}
-                  />
-                )}
-                {showAdvancedFilter('aiConclusions') && (
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    size="small"
-                    maxTagCount="responsive"
-                    placeholder="AI 结论"
-                    value={filters.aiConclusions}
-                    options={AI_CONCLUSION_FILTER_OPTIONS}
-                    onChange={(value) => setFilters((prev) => ({ ...prev, aiConclusions: value }))}
-                    style={{ width: '100%' }}
-                  />
-                )}
-                {showAdvancedFilter('hits') && (
-                  <Select
-                    mode="multiple"
-                    allowClear
-                    size="small"
-                    maxTagCount="responsive"
-                    placeholder="分析判定"
-                    value={filters.hits}
-                    options={HIT_FILTER_OPTIONS}
-                    onChange={(value) => setFilters((prev) => ({ ...prev, hits: value }))}
-                    style={{ width: '100%' }}
-                  />
-                )}
-                {showAdvancedFilter('suggestionMismatch') && (
-                  <Select
-                    allowClear
-                    size="small"
-                    placeholder="建议状态"
-                    value={filters.suggestionMismatch ? 'mismatch' : undefined}
-                    options={[{ label: '与当前状态不一致', value: 'mismatch' }]}
-                    onChange={(value) =>
-                      setFilters((prev) => ({ ...prev, suggestionMismatch: value === 'mismatch' }))
-                    }
-                    style={{ width: '100%' }}
-                  />
-                )}
-                <Button size="small" onClick={resetFilters}>
-                  重置筛选
-                </Button>
-              </div>
-            )}
+                    className="defect-filter-clear-all"
+                    onClick={resetFilters}
+                  >
+                    清除全部
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 缺陷类型选择 */}
@@ -1887,6 +2206,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                       <DefectSidebarVirtualList
                         items={sidebarItems}
                         selectedId={selectedVulnerability?.id ?? null}
+                        selectedLineOverride={selectedSidebarLineOverride}
                         expandedItemId={selectedVulnerability?.id ?? null}
                         expandedPaths={
                           selectedVulnerability
@@ -2321,8 +2641,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                                       {codeWindowInfo?.enabled || isUltraLargeCode
                                         ? `超大文件模式：仅展示目标行附近 ±${ULTRA_CODE_WINDOW_RADIUS} 行（第 ${
                                             codeWindowInfo?.startLine ?? 1
-                                          }-${codeWindowInfo?.endLine ?? sourceCodeMetrics.lineCount} 行），关闭整文件渲染与语法高亮`
-                                        : '大文件模式：已切换为按行虚拟渲染，关闭整文件语法高亮以避免页面卡顿'}
+                                          }-${codeWindowInfo?.endLine ?? sourceCodeMetrics.lineCount} 行），语法着色仅覆盖可视区所在块`
+                                        : '大文件模式：已切换为按行虚拟渲染，语法着色仅覆盖可视区（100 行分块），避免整文件高亮卡顿'}
                                     </Text>
                                     <Text
                                       style={{
@@ -2346,6 +2666,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                                     windowRadius={ULTRA_CODE_WINDOW_RADIUS}
                                     ultraLineThreshold={ULTRA_CODE_LINE_THRESHOLD}
                                     onWindowModeChange={handleCodeWindowModeChange}
+                                    language={resolveViewerLanguage(props.currentSourceClass)}
                                   />
                                 ) : (
                                   <CodeBlock
@@ -2580,7 +2901,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       style={cardStyle}
       styles={{ header: s.cardHeader, body: { padding: '0 0 4px 0' } }}
       title={<SectionTitle tokens={tokens} accentColor={tokens.color.accent.success}>漏洞列表</SectionTitle>}
-      extra={<Text type="secondary" style={{ fontSize: 12 }}>共 {filteredDefects.length} 个</Text>}
+      extra={
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          共 {filteredDefects.length} 个
+          {defectsLoadProgress ? ` · 已加载 ${defectsLoadProgress.loaded}/${defectsLoadProgress.total}` : ''}
+        </Text>
+      }
     >
       <Table
         columns={columns}

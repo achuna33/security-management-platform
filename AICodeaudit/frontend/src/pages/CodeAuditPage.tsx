@@ -8,6 +8,7 @@ import {
   Card,
   Dropdown,
   Input,
+  Popconfirm,
   Progress,
   Space,
   Switch,
@@ -31,6 +32,7 @@ import {
   SearchOutlined,
   HomeOutlined,
   CloseOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import {
   type JarTreeNode,
@@ -51,6 +53,7 @@ import { extractCallRelationshipLines } from '../utils/neo4jRelationGraphUtils';
 import { sha256HexFromFile } from '../utils/fileContentHash';
 import { detectCodeLanguage, isTextPreviewFile } from '../utils/codePreview';
 import {
+  cancelScanTask,
   createScanTask,
   fetchScanTaskDefaults,
   formatScanButtonLabel,
@@ -135,6 +138,8 @@ interface ProjectConfigEngineResponse {
   engine?: string | null;
   /** 项目配置绑定的制品（Git 打包/上传产物）；URL 未带 fileUuid 时按此回源 */
   fileUuid?: string | null;
+  /** AI 能力口径（TODO-091）：项目配置「AI 审计」开关；开启时扫描发起收敛到 AI 审计工作台 */
+  aiAuditEnabled?: boolean | null;
 }
 
 /** Server 聚合的交互能力（Inspect SPI） */
@@ -426,6 +431,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const [error, setError] = useState<string | null>(null);
   /** 最近一次发起/恢复的扫描任务 id：失败态「查看 worker 日志」入口指向它 */
   const [lastTrackedTaskId, setLastTrackedTaskId] = useState<number | null>(null);
+  /** 终止扫描请求在途（按钮防重复点击） */
+  const [cancellingScan, setCancellingScan] = useState<boolean>(false);
   const [workerLogOpen, setWorkerLogOpen] = useState<boolean>(false);
   const [projectId, setProjectId] = useState<number | null>(null);
   /** Inspect SPI：Server 聚合的 Tab 能力（Go 等语言优先；失败时回退扩展名兜底） */
@@ -439,6 +446,8 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>('full');
   const [isFirstScan, setIsFirstScan] = useState<boolean>(true);
+  /** AI 能力（项目配置「AI 审计」开关）开启时，本页隐藏传统「发起扫描」入口，发起收敛到 AI 审计工作台 */
+  const [aiAuditEnabled, setAiAuditEnabled] = useState<boolean>(false);
   const scanPollSeqRef = useRef(0);
 
   const scanModeStorageKey = useMemo(
@@ -575,6 +584,25 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
       });
   }, [projectId]);
 
+  // AI 能力开关只影响入口呈现，不参与扫描执行：拉取失败按未开启处理，保留传统发起入口
+  useEffect(() => {
+    if (projectId == null) {
+      setAiAuditEnabled(false);
+      return;
+    }
+    let cancelled = false;
+    void get<ProjectConfigEngineResponse>(`/api/project-configs/project/${projectId}`)
+      .then((cfg) => {
+        if (!cancelled) setAiAuditEnabled(cfg?.aiAuditEnabled === true);
+      })
+      .catch(() => {
+        if (!cancelled) setAiAuditEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
   const handleScanModeChange = (value: ScanMode) => {
     if (isFirstScan) {
       return;
@@ -696,6 +724,23 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
   }, [notifyScanSuccess]);
 
+  /** 终止扫描中任务：后端置取消标记并中断流水线线程，任务通常数秒内转 cancelled */
+  const handleCancelScan = useCallback(async () => {
+    if (lastTrackedTaskId == null) {
+      return;
+    }
+    const taskId = lastTrackedTaskId;
+    setCancellingScan(true);
+    try {
+      await cancelScanTask(taskId);
+      message.info(`已请求终止任务 #${taskId}，正在停止…`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '终止请求失败');
+    } finally {
+      setCancellingScan(false);
+    }
+  }, [lastTrackedTaskId]);
+
   const trackScanTaskUntilDone = useCallback(
     async (taskId: number, targetProjectId: number, engineKind: ScanEngineKind, restored = false) => {
       const seq = ++scanPollSeqRef.current;
@@ -736,6 +781,11 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
 
         if (finalProgress.status === 'success') {
           await showScanSuccessSummary(taskId, targetProjectId);
+        } else if (finalProgress.status === 'cancelled') {
+          notification.info({
+            message: '扫描已终止',
+            description: `任务 #${taskId} 已停止，本次扫描作废；可重新发起扫描。`,
+          });
         } else {
           const failMsg = formatScanErrorMessage(
             finalProgress.errorMessage || finalProgress.message || `扫描失败（${finalProgress.status}）`,
@@ -2044,6 +2094,17 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
     }
   };
 
+  // AI 审计启用后的统一发起入口：带项目定位参数跳 AI 审计工作台（SystemProjects「开始审计」同款落点）
+  const goAiAuditWorkbench = () => {
+    const params = new URLSearchParams();
+    if (projectId != null) params.set('projectId', String(projectId));
+    ['systemId', 'systemName', 'projectName'].forEach((key) => {
+      const value = searchParams.get(key);
+      if (value) params.set(key, value);
+    });
+    navigate(`/ai-audit?${params.toString()}`);
+  };
+
   // 获取审计结果
   const fetchAuditResults = () => {
     if (!projectId) {
@@ -2062,35 +2123,50 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
         title="代码上传扫描"
         description="上传项目代码，按项目配置选择扫描引擎，并在执行后查看漏洞结果。"
         actions={<div className="scan-header-actions">
-          <Segmented<ScanMode>
-            value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
-            onChange={handleScanModeChange}
-            disabled={isScanning || scanEngineKind === 'ai-mem'}
-            options={[
-              { label: '全量扫描', value: 'full' },
-              {
-                label: '增量扫描',
-                value: 'incremental',
-                disabled: isFirstScan || scanEngineKind === 'ai-mem',
-              },
-            ]}
-          />
-          {scanEngineKind === 'ai-mem' ? (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              AI 巡检每次重新执行，不复用上次结果
-            </Text>
-          ) : isFirstScan ? (
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              首次扫描将使用全量模式
-            </Text>
-          ) : null}
-          {/* 扫描发起降级为次要动作，主 CTA 让位给结果处理（UX 整改 #10） */}
-          <Button
-            onClick={handleStartAutoAudit}
-            disabled={!uploadedFile || isScanning || loading || !projectId}
-          >
-            {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
-          </Button>
+          {aiAuditEnabled ? (
+            <>
+              {/* AI 能力（TODO-091 口径）开启：扫描发起收敛到 AI 审计工作台，本页不再保留
+                  传统「全量/增量 + 发起扫描」入口，避免同一件事双入口（2026-10-14 用户反馈整改） */}
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                已启用 AI 审计：扫描与审计在工作台统一发起
+              </Text>
+              <Button disabled={projectId == null} onClick={goAiAuditWorkbench}>
+                前往 AI 审计工作台
+              </Button>
+            </>
+          ) : (
+            <>
+              <Segmented<ScanMode>
+                value={scanEngineKind === 'ai-mem' ? 'full' : scanMode}
+                onChange={handleScanModeChange}
+                disabled={isScanning || scanEngineKind === 'ai-mem'}
+                options={[
+                  { label: '全量扫描', value: 'full' },
+                  {
+                    label: '增量扫描',
+                    value: 'incremental',
+                    disabled: isFirstScan || scanEngineKind === 'ai-mem',
+                  },
+                ]}
+              />
+              {scanEngineKind === 'ai-mem' ? (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  AI 巡检每次重新执行，不复用上次结果
+                </Text>
+              ) : isFirstScan ? (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  首次扫描将使用全量模式
+                </Text>
+              ) : null}
+              {/* 扫描发起降级为次要动作，主 CTA 让位给结果处理（UX 整改 #10） */}
+              <Button
+                onClick={handleStartAutoAudit}
+                disabled={!uploadedFile || isScanning || loading || !projectId}
+              >
+                {formatScanButtonLabel(isScanning, scanStep, scanEngineKind)}
+              </Button>
+            </>
+          )}
           <Button
             type="primary"
             onClick={() => (onViewAuditResult ? onViewAuditResult() : fetchAuditResults())}
@@ -2124,6 +2200,27 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
                 : undefined
             }
           />
+          <div style={{ marginTop: 8 }}>
+            <Popconfirm
+              title="终止本次扫描？"
+              description="终止后本次扫描作废，可重新发起。"
+              okText="终止"
+              cancelText="继续扫描"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => void handleCancelScan()}
+              disabled={cancellingScan || lastTrackedTaskId == null}
+            >
+              <Button
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                loading={cancellingScan}
+                disabled={lastTrackedTaskId == null}
+              >
+                终止扫描
+              </Button>
+            </Popconfirm>
+          </div>
         </div>
       )}
 
@@ -2164,6 +2261,15 @@ const CodeAuditPage: React.FC<CodeAuditPageProps> = ({ onScanTaskSettled, onView
               message={`文件上传成功：${uploadedFile.originalFilename} (${(uploadedFile.size / 1024).toFixed(2)} KB)`}
               showIcon
               style={{ marginTop: 16 }}
+            />
+          )}
+          {uploadedFile && aiAuditEnabled && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: 8 }}
+              message="已启用 AI 审计：请前往 AI 审计工作台发起审计"
+              description="首次发起会自动完成 SAST 扫描；若本文件是新版本代码，发起时在弹窗勾选「先重新扫描最新制品」。"
             />
           )}
         </Card>

@@ -214,7 +214,7 @@ class ProjectGraphMutationGuardTest {
         }
         assertNull(failure.get());
         assertNoRetainedLocks(guard);
-        when(auditTaskRepository.findByStatusIn(anyList())).thenReturn(Collections.emptyList());
+        when(auditTaskRepository.existsByStatusIn(anyList())).thenReturn(false);
         try (ProjectGraphMutationGuard.Lease ignored = guard.acquireAll()) {
             // An interrupted project waiter must not block subsequent global cleanup.
         }

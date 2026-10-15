@@ -34,6 +34,8 @@ export type DefectSidebarPath = {
 type DefectSidebarVirtualListProps = {
   items: DefectSidebarItem[];
   selectedId?: number | null;
+  /** 选中条目的展示行号覆盖：反编译内容上字节码行号与文本错位，用文本锚定行替代 */
+  selectedLineOverride?: number | null;
   expandedItemId?: number | null;
   expandedPaths?: DefectSidebarPath[];
   selectedPathKey?: string | null;
@@ -55,6 +57,7 @@ const AI_AUDIT_PATH_MENU_KEY = '__ai_audit_path__';
 const DefectSidebarRow = memo(function DefectSidebarRow({
   item,
   selected,
+  lineOverride,
   tokens,
   canUpdateStatus,
   statusDotColor,
@@ -68,6 +71,8 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
 }: {
   item: DefectSidebarItem;
   selected: boolean;
+  /** 反编译文本锚定行（仅选中行传入）：优先于记录携带的字节码行号 */
+  lineOverride?: number;
   tokens: ThemeTokens;
   canUpdateStatus: boolean;
   statusDotColor: (status: string | undefined) => string;
@@ -79,7 +84,9 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
   onAiAudit?: (id: number) => void;
   onPathAiAudit?: (id: number, pathKey: string, displayIndex: number) => void;
 }) {
-  const lineLabel = item.line > 0 ? `L${item.line}` : '';
+  const shownLine =
+    typeof lineOverride === 'number' && lineOverride > 0 ? lineOverride : item.line;
+  const lineLabel = shownLine > 0 ? `L${shownLine}` : '';
   const titleText = `${item.displayTitle}${lineLabel ? `  ${lineLabel}` : ''}`;
   const tooltipText = [vulnerabilityStatusLabel(item.status), titleText, item.displaySubtitle]
     .filter(Boolean)
@@ -221,6 +228,7 @@ const DefectSidebarRow = memo(function DefectSidebarRow({
 const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
   items,
   selectedId,
+  selectedLineOverride,
   expandedItemId,
   expandedPaths,
   selectedPathKey,
@@ -362,6 +370,7 @@ const DefectSidebarVirtualList: React.FC<DefectSidebarVirtualListProps> = ({
               <DefectSidebarRow
                 item={item}
                 selected={selectedId === item.id}
+                lineOverride={selectedId === item.id ? selectedLineOverride : undefined}
                 tokens={tokens}
                 canUpdateStatus={canUpdateStatus}
                 statusDotColor={statusDotColor}

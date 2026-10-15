@@ -6,8 +6,11 @@ import com.codeaudit.code_audit_backend.config.ReflectionCallGraphProperties;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
+import com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -45,10 +48,18 @@ public class CallGraphSemanticProfileProvider {
         this.reflectionProperties = reflectionProperties;
     }
 
+    /** 组件忽略名单：目录前缀并入黑名单进语义指纹（名单变化→指纹变化→调用图重建）。 */
+    @Autowired(required = false)
+    private ComponentIgnoreRuleService componentIgnoreRuleService;
+
     public CallGraphSemanticProfile resolve(ScanOptions options, ProjectConfig config) {
         boolean includeDependencies = DependencyScanPolicy.includesDependencyCode(options, config);
         int unpackDepth = DependencyScanPolicy.effectiveArchiveDepth(
                 runtimeConfig.resolvedUnpackMaxDepth(), includeDependencies);
+        // 组件忽略名单前缀并入全局黑名单（进 canonical/指纹：名单变化→语义指纹变化→调用图重建）
+        List<String> globalBlacklist = new ArrayList<String>(
+                envVariableService.getValueAsList("Unzip_file_blackList"));
+        globalBlacklist.addAll(componentIgnoreDirectoryPrefixes());
         return new CallGraphSemanticProfile(
                 resolveJavaSourceAlgorithm(),
                 parserVersion,
@@ -63,10 +74,24 @@ public class CallGraphSemanticProfileProvider {
                 reflectionProperties.isBytecodeRequireProjectClass(),
                 reflectionProperties.getBytecodeMethodNameWindow(),
                 reflectionProperties.isDynamicMethodNameFallback(),
-                normalize(envVariableService.getValueAsList("Unzip_file_blackList")),
+                normalize(globalBlacklist),
                 normalizeConfigured(options != null && options.getUnzipFileBlacklist() != null
                         ? options.getUnzipFileBlacklist()
                         : config != null ? config.getUnzipFileBlacklist() : null));
+    }
+
+    /** 组件忽略名单目录前缀（服务缺失/加载失败降级为空）。 */
+    private List<String> componentIgnoreDirectoryPrefixes() {
+        if (componentIgnoreRuleService == null) {
+            return java.util.Collections.emptyList();
+        }
+        try {
+            return ComponentIgnoreMatcher
+                    .fromRules(componentIgnoreRuleService.findEnabledEntries())
+                    .directoryPrefixes();
+        } catch (Exception ex) {
+            return java.util.Collections.emptyList();
+        }
     }
 
     private String resolveJavaSourceAlgorithm() {

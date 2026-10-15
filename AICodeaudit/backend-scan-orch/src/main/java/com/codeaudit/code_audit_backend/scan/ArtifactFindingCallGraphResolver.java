@@ -46,8 +46,9 @@ import java.util.zip.ZipInputStream;
 public class ArtifactFindingCallGraphResolver {
 
     private static final String VAR_ALPHABET = "abcdefghijklmnopqrstuvwxyz";
-    static final long MAX_ENTRY_BYTES = 50L * 1024L * 1024L;
-    static final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
+    static final long MAX_ENTRY_BYTES = 256L * 1024L * 1024L;
+    // 依赖入包后制品常态 300MB+，总量闸放宽到 2GB（工作量闸，内存由单 entry 上限约束）
+    static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
     private static final Pattern XML_NAMESPACE_PATTERN = Pattern.compile(
             "<\\s*mapper\\b[^>]*\\bnamespace\\s*=\\s*[\"']([^\"']+)[\"']",
             Pattern.CASE_INSENSITIVE

@@ -1,6 +1,8 @@
 package com.codeaudit.code_audit_backend.scan;
 
 import com.codeaudit.code_audit_backend.config.CallGraphRuntimeConfig;
+import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyScanFilter;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Test;
 
@@ -63,6 +65,7 @@ class CallGraphParseServiceTest {
                 () -> callGraphParseService().readDirectoryEntries(
                         root,
                         Collections.<String>emptyList(),
+                        DependencyScanFilter.all(ComponentIgnoreMatcher.empty()),
                         8L,
                         64L));
 
@@ -80,6 +83,7 @@ class CallGraphParseServiceTest {
                 () -> callGraphParseService().readDirectoryEntries(
                         root,
                         Collections.<String>emptyList(),
+                        DependencyScanFilter.all(ComponentIgnoreMatcher.empty()),
                         8L,
                         10L));
 

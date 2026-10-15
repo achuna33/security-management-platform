@@ -52,6 +52,8 @@ public class DataInitializer implements ApplicationRunner {
     private RolePermissionRepository rolePermissionRepository;
     @Autowired
     private UserRepository userRepository;
+    @Autowired
+    private com.codeaudit.code_audit_backend.repository.ComponentIgnoreRuleRepository componentIgnoreRuleRepository;
 
     @Override
     public void run(ApplicationArguments args) throws Exception {
@@ -143,6 +145,12 @@ public class DataInitializer implements ApplicationRunner {
             initEnvVariableDefaults();
         } catch (Exception e) {
             log.error("Error initializing env variable defaults: {}", e.getMessage(), e);
+        }
+
+        try {
+            seedComponentIgnoreRules();
+        } catch (Exception e) {
+            log.error("Error initializing component ignore rules: {}", e.getMessage(), e);
         }
     }
 
@@ -705,5 +713,64 @@ public class DataInitializer implements ApplicationRunner {
         return permissionRepository.findByEnabledTrueOrderByIdAsc().stream()
                 .map(PermissionEntity::getPermissionCode)
                 .collect(java.util.stream.Collectors.toList());
+    }
+
+    /**
+     * 组件忽略名单内置种子：大而稳的基础框架——开启「SAST 与 AI 分析依赖代码」时，
+     * 这些组件的代码不进 Neo4j 调用图与 SAST/AI，控制图规模（资源墙）。
+     * 仅在表完全为空时播种（管理员的增删结果不被覆盖）；SCA 组件清单/CVE 比对不受忽略影响。
+     */
+    private void seedComponentIgnoreRules() {
+        if (componentIgnoreRuleRepository.count() > 0) {
+            return;
+        }
+        String remark = "内置种子：大而稳的基础框架，控制依赖分析图规模；SCA 漏洞比对不受影响";
+        String[][] seeds = {
+                // Spring 全家桶
+                {"MAVEN", "spring-core"}, {"MAVEN", "spring-beans"}, {"MAVEN", "spring-context"},
+                {"MAVEN", "spring-aop"}, {"MAVEN", "spring-expression"}, {"MAVEN", "spring-web"},
+                {"MAVEN", "spring-webmvc"}, {"MAVEN", "spring-webflux"}, {"MAVEN", "spring-jdbc"},
+                {"MAVEN", "spring-tx"}, {"MAVEN", "spring-orm"}, {"MAVEN", "spring-messaging"},
+                {"MAVEN", "spring-context-support"},
+                {"MAVEN", "spring-security-core"}, {"MAVEN", "spring-security-web"},
+                {"MAVEN", "spring-security-config"}, {"MAVEN", "spring-security-crypto"},
+                {"MAVEN", "spring-boot"}, {"MAVEN", "spring-boot-autoconfigure"},
+                {"MAVEN", "spring-data-commons"}, {"MAVEN", "spring-data-jpa"},
+                // 日志
+                {"MAVEN", "logback-classic"}, {"MAVEN", "logback-core"}, {"MAVEN", "slf4j-api"},
+                {"MAVEN", "log4j-api"}, {"MAVEN", "log4j-core"}, {"MAVEN", "jul-to-slf4j"},
+                // 序列化
+                {"MAVEN", "jackson-core"}, {"MAVEN", "jackson-databind"}, {"MAVEN", "jackson-annotations"},
+                {"MAVEN", "jackson-datatype-jsr310"}, {"MAVEN", "snakeyaml"}, {"MAVEN", "gson"},
+                // Web 容器与网络
+                {"MAVEN", "tomcat-embed-core"}, {"MAVEN", "tomcat-embed-el"}, {"MAVEN", "tomcat-embed-websocket"},
+                {"MAVEN", "netty-common"}, {"MAVEN", "netty-handler"}, {"MAVEN", "netty-codec"},
+                {"MAVEN", "netty-buffer"}, {"MAVEN", "netty-transport"}, {"MAVEN", "reactor-core"},
+                // 通用工具
+                {"MAVEN", "commons-lang3"}, {"MAVEN", "commons-io"}, {"MAVEN", "commons-codec"},
+                {"MAVEN", "commons-collections4"}, {"MAVEN", "commons-text"}, {"MAVEN", "guava"},
+                {"MAVEN", "caffeine"}, {"MAVEN", "byte-buddy"}, {"MAVEN", "asm"},
+                {"MAVEN", "antlr4-runtime"}, {"MAVEN", "micrometer-commons"}, {"MAVEN", "micrometer-core"},
+                {"MAVEN", "micrometer-observation"}, {"MAVEN", "hikaricp"},
+                // ORM / 校验 / Servlet API
+                {"MAVEN", "hibernate-core"}, {"MAVEN", "jakarta.persistence-api"},
+                {"MAVEN", "javax.persistence-api"}, {"MAVEN", "hibernate-validator"},
+                {"MAVEN", "jakarta.validation-api"}, {"MAVEN", "mybatis"}, {"MAVEN", "mybatis-spring"},
+                {"MAVEN", "jakarta.servlet-api"}, {"MAVEN", "javax.servlet-api"},
+                // 常见前端基础库（node_modules 体积大头）
+                {"NPM", "react"}, {"NPM", "react-dom"}, {"NPM", "vue"}, {"NPM", "core-js"},
+                {"NPM", "tslib"}, {"NPM", "axios"}, {"NPM", "moment"}, {"NPM", "dayjs"},
+                {"NPM", "lodash"},
+        };
+        for (String[] seed : seeds) {
+            com.codeaudit.code_audit_backend.entity.ComponentIgnoreRule rule =
+                    new com.codeaudit.code_audit_backend.entity.ComponentIgnoreRule();
+            rule.setEcosystem(seed[0]);
+            rule.setComponentName(seed[1]);
+            rule.setRemark(remark);
+            rule.setEnabled(true);
+            componentIgnoreRuleRepository.save(rule);
+        }
+        log.info("Component ignore rules seeded: {} entries", seeds.length);
     }
 }

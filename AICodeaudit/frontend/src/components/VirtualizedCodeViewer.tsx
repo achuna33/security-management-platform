@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useThemeTokens } from '../hooks/useThemeTokens';
+import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { ghcolors } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import type { CodeHighlightTheme } from '../themes';
+import {
+  highlightChunk,
+  HIGHLIGHT_CHUNK_LINES,
+  type HighlightLine,
+} from '../utils/chunkHighlight';
 
 export type VirtualizedHighlightRole = 'primary' | 'secondary';
 
@@ -25,6 +34,8 @@ export type VirtualizedCodeViewerProps = {
     startLine: number;
     endLine: number;
   }) => void;
+  /** 语法着色语言（refractor 注册名，如 java/go/php）；缺省 java。仅对可视区所在块着色 */
+  language?: string;
 };
 
 const DEFAULT_HEIGHT = 500;
@@ -37,6 +48,13 @@ const DEFAULT_ULTRA_LINE_THRESHOLD = 5000;
 const SCROLL_THROTTLE_MS = 32;
 
 const EMPTY_HIGHLIGHT_TARGETS: Array<{ line: number; role: VirtualizedHighlightRole }> = [];
+
+// 与 CodeBlockHighlighter 同一套主题，保证虚拟视图与小文件 CodeBlock 的着色观感一致
+const HIGHLIGHT_STYLES: Record<CodeHighlightTheme, typeof vscDarkPlus> = {
+  vscDarkPlus,
+  oneLight,
+  ghcolors,
+};
 
 const MONOSPACE_FONT_FAMILY =
   'SFMono-Regular, Consolas, "Liberation Mono", Menlo, Courier, monospace';
@@ -52,6 +70,7 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
   windowRadius = DEFAULT_WINDOW_RADIUS,
   ultraLineThreshold = DEFAULT_ULTRA_LINE_THRESHOLD,
   onWindowModeChange,
+  language = 'java',
 }) => {
   const tokens = useThemeTokens();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -108,6 +127,31 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
     return map;
   }, [highlightTargets]);
 
+  // 可视区语法着色：token 类型 → 主题样式对象（与 CodeBlock 同主题）
+  const themeName: CodeHighlightTheme = tokens.code.theme;
+  const styleRecord = HIGHLIGHT_STYLES[themeName] ?? vscDarkPlus;
+  const spanStyleFor = useMemo(() => {
+    const record = styleRecord as unknown as Record<string, React.CSSProperties>;
+    const cache = new Map<string, React.CSSProperties | undefined>();
+    return (types: string[]): React.CSSProperties | undefined => {
+      const key = types.join('.');
+      if (cache.has(key)) return cache.get(key);
+      let style: React.CSSProperties = {};
+      for (const tokenType of types) {
+        // react-syntax-highlighter v16 主题键为裸类型名（keyword/comment/...），兼容带 token. 前缀的变体
+        const s = record[tokenType] ?? record[`token.${tokenType}`];
+        if (s) style = { ...style, ...s };
+      }
+      const resolved = Object.keys(style).length > 0 ? style : undefined;
+      cache.set(key, resolved);
+      return resolved;
+    };
+  }, [themeName]); // styleRecord 随 themeName 确定
+  const baseCodeColor = useMemo(() => {
+    const base = (styleRecord as unknown as Record<string, React.CSSProperties>)['code[class*="language-"]'];
+    return base?.color as string | undefined;
+  }, [themeName]);
+
   const lines = windowInfo.lines;
   const totalHeight = lines.length * lineHeight;
   const gutterWidth = useMemo(
@@ -118,6 +162,45 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
   const visibleCount = Math.max(1, Math.ceil(height / lineHeight));
   const startIndex = Math.max(0, Math.floor(scrollTop / lineHeight) - overscan);
   const endIndex = Math.min(lines.length, startIndex + visibleCount + overscan * 2);
+
+  // 可视区所在块的惰性语法着色：100 行对齐块（refractor 懒加载）；可视窗口跨块时
+  // 取覆盖窗口的连续块切片（1~2 块），滚动跨块时重取，避免整文件 tokenize 卡顿
+  const [highlightedChunk, setHighlightedChunk] = useState<{
+    key: string;
+    blockStart: number;
+    lines: HighlightLine[];
+  } | null>(null);
+  const requestedHighlightKeyRef = useRef<string | null>(null);
+  const highlightBlockStart = Math.max(
+    0,
+    Math.floor(startIndex / HIGHLIGHT_CHUNK_LINES) * HIGHLIGHT_CHUNK_LINES
+  );
+  const highlightBlockEnd = Math.min(
+    lines.length,
+    Math.max(
+      highlightBlockStart + HIGHLIGHT_CHUNK_LINES,
+      Math.ceil((endIndex + 1) / HIGHLIGHT_CHUNK_LINES) * HIGHLIGHT_CHUNK_LINES
+    )
+  );
+  const highlightKey = `${themeName}:${language}:${windowInfo.lineOffset}:${highlightBlockStart}:${highlightBlockEnd}:${content.length}`;
+  useEffect(() => {
+    if (!language) return;
+    const chunkCode = lines.slice(highlightBlockStart, highlightBlockEnd).join('\n');
+    if (!chunkCode) return;
+    if (requestedHighlightKeyRef.current === highlightKey && highlightedChunk?.key === highlightKey) {
+      return;
+    }
+    requestedHighlightKeyRef.current = highlightKey;
+    let cancelled = false;
+    void highlightChunk(chunkCode, language, { cancelled }).then((hl) => {
+      if (!cancelled) {
+        setHighlightedChunk({ key: highlightKey, blockStart: highlightBlockStart, lines: hl });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [content, language, highlightBlockStart, highlightBlockEnd, highlightKey, windowInfo.lineOffset, lines, highlightedChunk?.key]);
 
   const visibleRows = useMemo(() => {
     const rows: Array<{ absoluteLine: number; content: string }> = [];
@@ -165,6 +248,12 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
     });
   };
 
+  // 当前着色块覆盖的本地行区间（窗口模式下行号有 lineOffset，块区间按窗口内本地行计算）
+  const highlightedRange = useMemo(() => {
+    if (!highlightedChunk) return null;
+    return { start: highlightedChunk.blockStart, end: highlightedChunk.blockStart + highlightedChunk.lines.length };
+  }, [highlightedChunk]);
+
   return (
     <div
       ref={containerRef}
@@ -190,6 +279,12 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
           const role = highlightMap.get(row.absoluteLine);
           const highlight = role ? tokens.code.lineHighlight[role] : null;
           const localIndex = row.absoluteLine - windowInfo.lineOffset - 1;
+          const spanList =
+            highlightedRange &&
+            localIndex >= highlightedRange.start &&
+            localIndex < highlightedRange.end
+              ? highlightedChunk!.lines[localIndex - highlightedRange.start]
+              : null;
           return (
             <div
               key={row.absoluteLine}
@@ -227,13 +322,29 @@ const VirtualizedCodeViewer: React.FC<VirtualizedCodeViewerProps> = ({
                 style={{
                   display: 'block',
                   padding: '0 12px',
-                  color: tokens.color.text.primary,
+                  color: spanList && spanList.length
+                    ? (baseCodeColor ?? tokens.color.text.primary)
+                    : tokens.color.text.primary,
                   whiteSpace: 'pre',
                   minWidth: 'max-content',
                   lineHeight: `${lineHeight}px`,
                 }}
               >
-                {row.content.length > 0 ? row.content : ' '}
+                {spanList && spanList.length
+                  ? spanList.map((span, spanIdx) => {
+                      const spanStyle = spanStyleFor(span.types);
+                      if (!spanStyle) {
+                        return <React.Fragment key={spanIdx}>{span.text}</React.Fragment>;
+                      }
+                      return (
+                        <span key={spanIdx} style={spanStyle}>
+                          {span.text}
+                        </span>
+                      );
+                    })
+                  : row.content.length > 0
+                    ? row.content
+                    : ' '}
               </span>
             </div>
           );

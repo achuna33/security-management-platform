@@ -30,6 +30,9 @@ public class MethodCallGraphService {
     private static final long NEO4J_WRITE_RETRY_BASE_DELAY_MS = 150L;
     private static final long NEO4J_WRITE_RETRY_MAX_DELAY_MS = 2000L;
     private static final long NEO4J_WRITE_RETRY_JITTER_MS = 75L;
+    /** 回滚分批：每批删除量与最大轮次（5000 × 1000 = 500 万上限，防御性兜底）。 */
+    private static final int ROLLBACK_BATCH_LIMIT = 5000;
+    private static final int ROLLBACK_MAX_ROUNDS = 1000;
     static final String REL_SOURCE_SOURCE = "SOURCE";
     static final String REL_SOURCE_BYTECODE = "BYTECODE";
     static final String REL_SOURCE_SYNTHETIC = "SYNTHETIC";
@@ -287,16 +290,25 @@ public class MethodCallGraphService {
         log.info("[Phase2b] 旧调用图清理完成: projectId={} graphBuildId={}", projectId, graphBuildId);
     }
 
-    @Transactional
+    /**
+     * 失败构建回滚：删除本代 pending 新建数据并清存量节点的 pending 标记。
+     *
+     * <p>边与节点的删除走分批循环、每批独立事务——单事务全量删除在数十万边量级
+     * 会撞 dbms.memory.transaction.total.max（正是当初构建失败的同一根因，回滚
+     * 不能重蹈）。批间失败会留下部分删除，但回滚幂等，下轮图治理清扫继续收敛。
+     * 末尾的 pending 属性清理只动存量节点标记，量小，维持单事务。</p>
+     */
     public void rollbackProjectGraphBuild(Long projectId, String graphBuildId) {
         if (projectId == null || !StringUtils.hasText(graphBuildId)) {
             return;
         }
         try {
-            methodRepository.deleteNewPendingCallRelationshipsForGraphBuild(projectId, graphBuildId);
-            methodRepository.deleteNewPendingMethodNodesForGraphBuild(projectId, graphBuildId);
+            long deletedRels = deleteInBatches(graphBuildId, projectId, true);
+            long deletedNodes = deleteInBatches(graphBuildId, projectId, false);
             methodRepository.clearPendingCallBuildForProject(projectId, graphBuildId);
             methodRepository.clearPendingMethodBuildForProject(projectId, graphBuildId);
+            log.info("[Phase2b] 失败调用图回滚完成: projectId={} graphBuildId={} rels={} nodes={}",
+                    projectId, graphBuildId, deletedRels, deletedNodes);
         } catch (Exception e) {
             throw new CallGraphFileSaveException(
                     "project-" + projectId,
@@ -304,7 +316,24 @@ public class MethodCallGraphService {
                     "Neo4j 失败调用图回滚失败: " + failureMessage(e),
                     e);
         }
-        log.info("[Phase2b] 失败调用图回滚完成: projectId={} graphBuildId={}", projectId, graphBuildId);
+    }
+
+    private long deleteInBatches(String graphBuildId, Long projectId, boolean relationships) {
+        long total = 0L;
+        for (int round = 0; round < ROLLBACK_MAX_ROUNDS; round++) {
+            long deleted = relationships
+                    ? methodRepository.deleteNewPendingCallRelationshipsForGraphBuildBatch(
+                            projectId, graphBuildId, ROLLBACK_BATCH_LIMIT)
+                    : methodRepository.deleteNewPendingMethodNodesForGraphBuildBatch(
+                            projectId, graphBuildId, ROLLBACK_BATCH_LIMIT);
+            total += deleted;
+            if (deleted < ROLLBACK_BATCH_LIMIT) {
+                return total;
+            }
+        }
+        log.warn("[Phase2b] 回滚分批达到轮次上限，未删净（下轮图治理继续）: projectId={} graphBuildId={}",
+                projectId, graphBuildId);
+        return total;
     }
 
     private static List<Map<String, Object>> withPendingGraphBuildId(List<Map<String, Object>> rows,

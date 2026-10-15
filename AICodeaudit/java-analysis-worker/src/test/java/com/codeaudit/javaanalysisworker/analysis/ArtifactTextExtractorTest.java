@@ -139,14 +139,15 @@ class ArtifactTextExtractorTest {
     }
 
     @Test
-    void ignoresLegacyDependencyFlagWhenComponentScanDisabled() throws Exception {
+    void derivedScanDependenciesIsAuthoritativeEvenWhenScaDisabled() throws Exception {
         byte[] dependencyJar = jar(Collections.singletonMap(
                 "thirdparty/Helper.class",
                 classBytes("thirdparty/Helper", Collections.<String>emptyList())));
-        Path sourceBundle = tempDir.resolve("legacy-flag.zip");
+        Path sourceBundle = tempDir.resolve("derived-authoritative.zip");
         Files.write(sourceBundle, jar(Collections.singletonMap(
                 "DB/update/v1/update.jar", dependencyJar)));
 
+        // SCA 原始值 false，但派生值 scanDependencies=true（分析依赖代码开启，两开关独立）→ 包含依赖
         AnalysisRequest request = request(sourceBundle);
         Map<String, Object> analyzerOptions = new HashMap<String, Object>();
         analyzerOptions.put("scanDependencies", Boolean.TRUE);
@@ -155,9 +156,9 @@ class ArtifactTextExtractorTest {
 
         ArtifactExtractionResult extraction = new ArtifactTextExtractor().extractDetailed(request);
 
-        assertEquals(0, extraction.getClassFileCount());
-        assertEquals(0, extraction.getNestedArchiveCount());
-        assertFalse(extraction.getDeclaredClassNames().contains("thirdparty.Helper"));
+        assertEquals(1, extraction.getClassFileCount());
+        assertEquals(1, extraction.getNestedArchiveCount());
+        assertTrue(extraction.getDeclaredClassNames().contains("thirdparty.Helper"));
     }
 
     @Test
@@ -241,6 +242,34 @@ class ArtifactTextExtractorTest {
         assertTrue(hasWarning(result.getWarnings(), "TEXT_FILE_LIMIT_REACHED"));
     }
 
+    @Test
+    void scanDependenciesDerivedKeyTakesPrecedenceOverRawSwitch() throws Exception {
+        byte[] dependencyJar = jar(Collections.singletonMap(
+                "dep/Helper.class",
+                classBytes("dep/Helper", Collections.<String>emptyList())));
+        byte[] applicationClass = classBytes(
+                "app/Main",
+                Collections.singletonList("run(Ldep/Helper;)Ljava/lang/String;"));
+
+        Path applicationJar = tempDir.resolve("application-derived.jar");
+        Files.write(applicationJar, jar(Map.of(
+                "BOOT-INF/classes/app/Main.class", applicationClass,
+                "BOOT-INF/lib/dependency.jar", dependencyJar)));
+
+        // SCA 原始值 true，但 AND 派生值 scanDependencies=false（分析依赖代码开关关闭）→ 跳过依赖
+        AnalysisRequest request = request(applicationJar);
+        Map<String, Object> options = new HashMap<String, Object>();
+        options.put("scanComponentVulnerabilities", Boolean.TRUE);
+        options.put("scanDependencies", Boolean.FALSE);
+        request.setAnalyzerOptions(options);
+        ArtifactExtractionResult extraction = new ArtifactTextExtractor().extractDetailed(request);
+
+        String archive = applicationJar.toAbsolutePath().normalize().toString();
+        assertEquals(1, extraction.getClassFileCount());
+        assertEquals(0, extraction.getNestedArchiveCount());
+        assertFalse(extraction.getClasspathEntries().contains(archive + "!/BOOT-INF/lib/dependency.jar"));
+    }
+
     private AnalysisRequest request(Path path) {
         AnalysisRequest request = new AnalysisRequest();
         request.setAnalysisRunId("artifact-index-test");
@@ -249,6 +278,43 @@ class ArtifactTextExtractorTest {
         request.setArtifactPath(path.toString());
         request.setAnalyzerOptions(Collections.<String, Object>emptyMap());
         return request;
+    }
+
+    @Test
+    void skipsComponentIgnoredJarAndDirectoryFromOptions() throws Exception {
+        byte[] ignoredJar = jar(Collections.singletonMap(
+                "dep/Helper.class",
+                classBytes("dep/Helper", Collections.<String>emptyList())));
+        byte[] applicationClass = classBytes(
+                "app/Main",
+                Collections.singletonList("run(Ljava/lang/String;)Ljava/lang/String;"));
+
+        Path applicationJar = tempDir.resolve("application-ignored.jar");
+        Files.write(applicationJar, jar(Map.of(
+                "BOOT-INF/classes/app/Main.class", applicationClass,
+                "BOOT-INF/classes/app/Main.java", "class Main {}".getBytes(StandardCharsets.UTF_8),
+                "node_modules/lodash/src/x.java", "var x".getBytes(StandardCharsets.UTF_8),
+                "BOOT-INF/lib/spring-core-5.3.20.jar", ignoredJar,
+                "BOOT-INF/lib/keep.jar", ignoredJar)));
+
+        Map<String, Object> options = new HashMap<String, Object>();
+        options.put("scanComponentVulnerabilities", Boolean.TRUE);
+        options.put("unzipFileBlacklist", "node_modules/lodash/");
+        options.put("componentIgnoreJarStems", List.of("spring-core"));
+        AnalysisRequest request = request(applicationJar);
+        request.setAnalyzerOptions(options);
+        ArtifactExtractionResult extraction = new ArtifactTextExtractor().extractDetailed(request);
+
+        String archive = applicationJar.toAbsolutePath().normalize().toString();
+        // Main.java 存活；node_modules/lodash/src/x.java 被名单前缀跳过
+        assertEquals(1, extraction.getTextArtifacts().size());
+        // app.Main + keep.jar 内 dep.Helper；spring-core jar 未下钻不重复计入
+        assertEquals(2, extraction.getClassFileCount());
+        // spring-core 被名单忽略（不下钻）；keep.jar 正常进入类路径
+        assertEquals(1, extraction.getNestedArchiveCount());
+        assertTrue(extraction.getClasspathEntries().contains(archive + "!/BOOT-INF/lib/keep.jar"));
+        assertFalse(extraction.getClasspathEntries().contains(archive + "!/BOOT-INF/lib/spring-core-5.3.20.jar"));
+        assertTrue(extraction.getDeclaredClassNames().contains("app.Main"));
     }
 
     private boolean hasWarning(List<?> warnings, String code) {

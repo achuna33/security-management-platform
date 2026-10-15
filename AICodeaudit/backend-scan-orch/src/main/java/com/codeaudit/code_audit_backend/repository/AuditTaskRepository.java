@@ -75,6 +75,14 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
 
     List<AuditTask> findByProjectIdIn(List<Long> projectIds);
 
+    /** 图治理：项目最近一次扫描结束时间（冷图判定的活跃信号）。 */
+    @Query("select max(t.endTime) from AuditTask t where t.project.id = :projectId")
+    java.time.LocalDateTime findLastEndTimeByProjectId(@Param("projectId") Long projectId);
+
+    /** 图治理：项目最近一次扫描开始时间（endTime 为空时兜底）。 */
+    @Query("select max(t.startTime) from AuditTask t where t.project.id = :projectId")
+    java.time.LocalDateTime findLastStartTimeByProjectId(@Param("projectId") Long projectId);
+
     @Modifying
     @Transactional
     @Query(value = "DELETE FROM audit_tasks WHERE project_id = :projectId", nativeQuery = true)

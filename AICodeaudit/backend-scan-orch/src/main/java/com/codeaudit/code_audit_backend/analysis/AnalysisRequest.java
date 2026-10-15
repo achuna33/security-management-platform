@@ -105,6 +105,18 @@ public class AnalysisRequest {
             options.put("scanComponentVulnerabilities",
                     Boolean.TRUE.equals(ctx.getScanOptions().getScanComponentVulnerabilities()));
             options.put("unzipFileBlacklist", ctx.getScanOptions().getUnzipFileBlacklist());
+            // 组件忽略名单：目录前缀已并入 unzipFileBlacklist；jar 主干单独下发（worker 跳过对应归档）
+            options.put("componentIgnoreJarStems",
+                    ctx.getScanOptions().getComponentIgnoreJarStems() != null
+                            ? ctx.getScanOptions().getComponentIgnoreJarStems()
+                            : java.util.Collections.emptyList());
+            // 依赖白名单模式：CUSTOM 时 worker 仅分析匹配规则的依赖条目
+            options.put("dependencyScanMode",
+                    ctx.getScanOptions().getDependencyScanMode() != null
+                            ? ctx.getScanOptions().getDependencyScanMode() : "ALL");
+            options.put("dependencyCustomPatterns",
+                    ctx.getScanOptions().getDependencyCustomPatterns() != null
+                            ? ctx.getScanOptions().getDependencyCustomPatterns() : "");
         }
         return options;
     }

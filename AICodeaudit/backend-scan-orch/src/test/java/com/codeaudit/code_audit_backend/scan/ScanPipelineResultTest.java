@@ -53,6 +53,7 @@ class ScanPipelineResultTest {
         ScanOptions options = new ScanOptions();
         options.setScanDependencies(true);
         options.setScanComponentVulnerabilities(true);
+        options.setAnalyzeDependencyCode(true);
         options.setRuleSetVersion("rules-v1");
         options.setAnalysisModelVersion("model-v1");
         options.setCallGraphSemanticVersion("graph-v1");

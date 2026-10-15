@@ -123,6 +123,29 @@ public class AuditTaskProcessor {
     private final AtomicLong totalQueueWaitMs = new AtomicLong(0);
     private final AtomicLong queueWaitSamples = new AtomicLong(0);
 
+    /** 运行中流水线 Future（taskId → 提交到 cpu/io 扫描池的任务），供取消入口 interrupt 用。 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Future<?>> pipelineFutures =
+            new java.util.concurrent.ConcurrentHashMap<Long, Future<?>>();
+
+    /**
+     * 请求中断指定任务的流水线线程（取消入口在置 cancel_requested 标记后调用）。
+     *
+     * @return true=找到运行中的 Future 并已发起 interrupt；false=任务未在执行
+     *         （可能在车道队列排队，由任务开始前的标记检查兜底转 cancelled）
+     */
+    public boolean requestInterrupt(Long taskId) {
+        if (taskId == null) {
+            return false;
+        }
+        Future<?> future = pipelineFutures.get(taskId);
+        if (future == null) {
+            return false;
+        }
+        future.cancel(true);
+        log.info("Scan task interrupt requested: {}", taskId);
+        return true;
+    }
+
     private final ThreadPoolExecutor fastLaneExecutor = new ThreadPoolExecutor(
             2, 4, 60, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(80),
@@ -229,6 +252,7 @@ public class AuditTaskProcessor {
 
                 Future<ScanPipelineResult> future = chooseScanExecutor(taskSnapshot)
                         .submit(MdcUtils.wrap(() -> scanPipelineWorker.run(executionCtx)));
+                pipelineFutures.put(taskId, future);
                 ScanPipelineResult pipelineResult;
                 try {
                     int timeoutSeconds = task.getTimeoutSeconds() == null ? 1800 : task.getTimeoutSeconds();
@@ -240,6 +264,13 @@ public class AuditTaskProcessor {
                     adjustConcurrency(false);
                     log.warn("任务超时: {}", taskId);
                     return;
+                } catch (java.util.concurrent.CancellationException ce) {
+                    // 取消入口 requestInterrupt 触发的 future.cancel(true)：任务已置 cancelled，这里不再重试
+                    auditTaskService.cancelAuditTask(taskId);
+                    log.info("审计任务已取消: {}", taskId);
+                    return;
+                } finally {
+                    pipelineFutures.remove(taskId, future);
                 }
 
                 if (Boolean.TRUE.equals(auditTaskService.getAuditTaskEntityById(taskId).getCancelRequested())) {
@@ -274,6 +305,13 @@ public class AuditTaskProcessor {
                 return;
             } catch (Exception e) {
                 Throwable failure = unwrapExecution(e);
+                // 取消路由优先于重试/失败：流水线线程经 ExecutionException 包装抛出的
+                // ScanCancelledException，或中断产生的任意异常且取消标记已置——统一转 cancelled
+                if (failure instanceof ScanCancelledException || isCancelRequested(taskId)) {
+                    auditTaskService.cancelAuditTask(taskId);
+                    log.info("审计任务已取消: {}", taskId);
+                    return;
+                }
                 log.error("处理审计任务失败: {}, attempt={}", taskId, attempt, e);
                 if (Neo4jFailureClassifier.isAuthenticationFailure(failure)) {
                     auditTaskService.failAuditTask(taskId,
@@ -333,6 +371,16 @@ public class AuditTaskProcessor {
             } finally {
                 // 流水线不删除上传制品
             }
+        }
+    }
+
+    /** 取消标记读取（轻量投影查询）；读失败按未取消处理，走常规失败路径。 */
+    private boolean isCancelRequested(Long taskId) {
+        try {
+            return auditTaskServiceImpl.isCancelRequested(taskId);
+        } catch (Exception ex) {
+            log.warn("读取取消标记失败 taskId={}: {}", taskId, ex.getMessage());
+            return false;
         }
     }
 
@@ -654,6 +702,7 @@ public class AuditTaskProcessor {
 
     @PreDestroy
     public void shutdownExecutors() {
+        pipelineFutures.clear();
         fastLaneExecutor.shutdownNow();
         normalLaneExecutor.shutdownNow();
         cpuScanExecutor.shutdownNow();

@@ -121,6 +121,10 @@ public class HitDefectAuditOrchestrator {
     /** 复盘预生成：ObjectProvider 防止 report 侧未来反向依赖造成构造环 */
     private final org.springframework.beans.factory.ObjectProvider<com.codeaudit.code_audit_backend.audit.ai.report.BatchAuditReportService> batchReportServiceProvider;
 
+    /** 组件忽略名单豁免闸门（名单查询；缺失时降级空名单）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService componentIgnoreRuleService;
+
     /** 环境自适应并发控制器（active 帧池与信号量的真源；静态模式下仅用于池容量计算）。 */
     private final AiAuditConcurrencyGovernor concurrencyGovernor;
 
@@ -312,10 +316,15 @@ public class HitDefectAuditOrchestrator {
                 projectConfig != null ? projectConfig.getAiAuditConfidenceThreshold() : null);
 
         String scene = options.getScene() != null ? options.getScene() : SCENE_DEFECT_AUDIT;
-        // AI 审计总开关（LLM 增强判定层）：项目级关闭时统一拒绝——单条/批量/任务入口都汇聚于 auditBatch
-        if (projectConfig != null && Boolean.FALSE.equals(projectConfig.getAiAuditEnabled())) {
-            String disabledMsg = "项目已关闭 AI 审计：SAST 扫描结论直接进入台账；如需 LLM 判定，请在项目配置中开启 AI 审计";
-            log.info("aiAuditEnabled=false，拒绝审计批次 projectId={} scene={}", projectId, scene);
+        // AI 审计总开关（LLM 增强判定层）：项目级关闭时仅拒绝「整批判定」入口
+        // （扫描后自动派发与整批 job 均不点名漏洞）；显式点名缺陷（defectIds 非空——
+        // 漏洞详情抽屉单条、列表多选的手动审计）不受此限，与 SecurityAgentRunService
+        // 「自动派发挂靠总开关、手动 Controller 入口不受此限」同口径。
+        Set<Long> selectedIds = normalizeDefectIds(options.getDefectIds());
+        if (projectConfig != null && rejectBatchByAiAuditSwitch(projectConfig.getAiAuditEnabled(), selectedIds)) {
+            String disabledMsg = "项目已关闭 AI 审计：SAST 扫描结论直接进入台账，整批 LLM 判定已停用；"
+                    + "单条漏洞可在详情中手动发起 AI 审计，或到项目配置开启 AI 审计";
+            log.info("aiAuditEnabled=false，拒绝整批审计 projectId={} scene={}", projectId, scene);
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.BATCH_START, AiAuditLogEventType.STATUS_FAILED)
                     .operator(LogUtils.resolveUsername())
@@ -377,7 +386,6 @@ public class HitDefectAuditOrchestrator {
         }
 
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
-        Set<Long> selectedIds = normalizeDefectIds(options.getDefectIds());
         final boolean explicitSelection = !selectedIds.isEmpty();
 
         List<VulnerabilityDTO> candidates = selectCandidates(
@@ -469,13 +477,40 @@ public class HitDefectAuditOrchestrator {
             ctx.archiveSession = archiveSession;
             // TODO-T5 第三方库豁免闸门：minified/静态资源目录目标不派发 LLM，直接以豁免码落
             // skipped（计入跳过数；计划单元同样推进，INV-1 守门不缺记账）
+            // 组件忽略名单豁免：命中组件代码内的 SAST 命中同样不派发 LLM
+            // 依赖代码分析豁免：项目未开启「SAST 与 AI 分析依赖代码」、或 CUSTOM 白名单模式下
+            // 依赖路径不匹配白名单规则时，依赖代码内的存量命中不派发 LLM
+            final ComponentIgnoreGate componentIgnoreGate = ComponentIgnoreGate.load(componentIgnoreRuleService);
+            final boolean dependencyCodeAnalysisEnabled = projectConfig != null
+                    && Boolean.TRUE.equals(projectConfig.getAnalyzeDependencyCode());
+            final boolean dependencyCustomMode = dependencyCodeAnalysisEnabled
+                    && projectConfig != null
+                    && "CUSTOM".equalsIgnoreCase(projectConfig.getDependencyScanMode());
+            final com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher customMatcher =
+                    dependencyCustomMode
+                            ? com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher
+                                    .fromLines(projectConfig.getDependencyCustomPatterns())
+                            : com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher.empty();
             List<AuditTarget> dispatchTargets = new ArrayList<>(auditTargets.size());
             int exemptedCount = 0;
+            int componentExemptedCount = 0;
+            int dependencyCodeExemptedCount = 0;
             for (AuditTarget target : auditTargets) {
                 VulnerabilityDTO exemptVuln = target.getVulnerability();
                 if (exemptVuln != null && ThirdPartyAssetGate.isExempt(exemptVuln.getFile())) {
-                    exemptOneTarget(ctx, target);
+                    exemptOneTarget(ctx, target, ThirdPartyAssetGate.EXEMPT_CODE,
+                            ThirdPartyAssetGate.EXEMPT_MESSAGE, "第三方库豁免");
                     exemptedCount++;
+                } else if (exemptVuln != null && componentIgnoreGate.isExempt(exemptVuln.getFile())) {
+                    exemptOneTarget(ctx, target, ComponentIgnoreGate.EXEMPT_CODE,
+                            ComponentIgnoreGate.EXEMPT_MESSAGE, "组件忽略豁免");
+                    componentExemptedCount++;
+                } else if (exemptVuln != null && DependencyCodeAnalysisGate.isDependencyCodePath(exemptVuln.getFile())
+                        && (!dependencyCodeAnalysisEnabled
+                                || (dependencyCustomMode && !customMatcher.matches(exemptVuln.getFile())))) {
+                    exemptOneTarget(ctx, target, DependencyCodeAnalysisGate.EXEMPT_CODE,
+                            DependencyCodeAnalysisGate.EXEMPT_MESSAGE, "依赖代码分析豁免");
+                    dependencyCodeExemptedCount++;
                 } else {
                     dispatchTargets.add(target);
                 }
@@ -483,6 +518,15 @@ public class HitDefectAuditOrchestrator {
             if (exemptedCount > 0) {
                 log.info("第三方库豁免闸门 projectId={} exempted={} dispatch={}",
                         projectId, exemptedCount, dispatchTargets.size());
+            }
+            if (componentExemptedCount > 0) {
+                log.info("组件忽略名单豁免 projectId={} exempted={} dispatch={}",
+                        projectId, componentExemptedCount, dispatchTargets.size());
+            }
+            if (dependencyCodeExemptedCount > 0) {
+                log.info("依赖代码分析豁免 projectId={} enabled={} exempted={} dispatch={}",
+                        projectId, dependencyCodeAnalysisEnabled,
+                        dependencyCodeExemptedCount, dispatchTargets.size());
             }
             AtomicInteger orderCounter = new AtomicInteger(0);
             List<CompletableFuture<Void>> futures = new ArrayList<>();
@@ -1060,10 +1104,11 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * TODO-T5 豁免目标处置：不派发 LLM，直接以 THIRD_PARTY_LIB_EXEMPT 落路径终态并聚合。
+     * 豁免目标处置：不派发 LLM，直接以豁免码落路径终态并聚合。
      * 计数守恒：计入 skipped（total 已含豁免目标）；计划单元 dispatch+done 照记，守门不缺账。
      */
-    private void exemptOneTarget(BatchDispatchContext ctx, AuditTarget target) {
+    private void exemptOneTarget(BatchDispatchContext ctx, AuditTarget target,
+            String exemptCode, String exemptMessage, String logLabel) {
         VulnerabilityDTO vuln = target.getVulnerability();
         VulnerabilityAuditPath path = target.getPath();
         try {
@@ -1074,8 +1119,8 @@ public class HitDefectAuditOrchestrator {
         }
         ctx.skipped.incrementAndGet();
         ctx.completed.incrementAndGet();
-        savePathIssueAndAggregate(path, "skipped", ThirdPartyAssetGate.EXEMPT_CODE,
-                ThirdPartyAssetGate.EXEMPT_MESSAGE, ctx.modelSnapshot, 0, ctx.reporter);
+        savePathIssueAndAggregate(path, "skipped", exemptCode,
+                exemptMessage, ctx.modelSnapshot, 0, ctx.reporter);
         ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
                 .defectId(vuln.getId())
                 .pathId(path != null ? path.getId() : null)
@@ -1083,11 +1128,11 @@ public class HitDefectAuditOrchestrator {
                 .pathCount(target.getPathCount())
                 .pathKeyHash(path != null ? path.getPathKeyHash() : null)
                 .status("skipped")
-                .code(ThirdPartyAssetGate.EXEMPT_CODE)
-                .message(ThirdPartyAssetGate.EXEMPT_MESSAGE)
+                .code(exemptCode)
+                .message(exemptMessage)
                 .modelSnapshot(ctx.modelSnapshot)
                 .build());
-        log.info("第三方库豁免 defectId={} file={}", vuln.getId(), vuln.getFile());
+        log.info("{} defectId={} file={}", logLabel, vuln.getId(), vuln.getFile());
     }
 
     /** 复盘缓存预热：单线程、队列满即丢弃（已有预热在跑时无需重复）。 */    private final java.util.concurrent.ExecutorService debriefWarmExecutor = new ThreadPoolExecutor(
@@ -4244,7 +4289,17 @@ public class HitDefectAuditOrchestrator {
         }
     }
 
-    private static Set<Long> normalizeDefectIds(List<Long> defectIds) {
+    /**
+     * 「AI 审计」总开关关闭时是否拒绝本批次：整批入口（未点名缺陷——扫描后自动派发、
+     * 整批 job、页面整批发起）拒绝；显式点名（defectIds 非空：详情抽屉单条/列表多选
+     * 的手动审计）放行——用户点名即明确要 LLM 复核。开关开启或缺省（null 按开启）不拒绝。
+     */
+    static boolean rejectBatchByAiAuditSwitch(Boolean aiAuditEnabled, Set<Long> selectedIds) {
+        return Boolean.FALSE.equals(aiAuditEnabled)
+                && (selectedIds == null || selectedIds.isEmpty());
+    }
+
+    static Set<Long> normalizeDefectIds(List<Long> defectIds) {
         if (defectIds == null || defectIds.isEmpty()) {
             return Collections.emptySet();
         }

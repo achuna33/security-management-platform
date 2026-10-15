@@ -27,7 +27,24 @@ RUN apt-get -o Acquire::Retries=10 update \
         docker.io \
         gosu \
         python3 \
+        maven \
+        php-cli \
+        unzip \
     && rm -rf /var/lib/apt/lists/*
+
+# 依赖拉取工具链（"拉取依赖文件"开关）：npm install / go mod vendor / composer install
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=10 install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+# 多架构：按 TARGETARCH 选 Go tarball（默认 amd64，兼容无 BuildKit 的旧构建）
+ARG TARGETARCH
+RUN GO_TARBALL=go1.22.10.linux-$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo amd64).tar.gz \
+    && curl -fsSL "https://go.dev/dl/$GO_TARBALL" -o /tmp/go.tar.gz \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz
+RUN curl -fsSL https://getcomposer.org/download/2.7.7/composer.phar -o /usr/local/bin/composer \
+    && chmod +x /usr/local/bin/composer
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 # GID 999 matches the docker group on most Debian/Ubuntu hosts;
 # entrypoint.sh will re-map to the actual socket GID at runtime.

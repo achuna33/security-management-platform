@@ -3,11 +3,13 @@
  * 修复：①ChartNode 移回模块级（ReactFlow 要求 nodeTypes 引用稳定——组件内定义会
  * 每渲染重建导致节点不可拖动）；②边默认色加深（v4 用 border.default 在白卡上不可见）。
  * 颜色经 node.data 传入（保持三皮肤 token 派生），联动/编号/布局逻辑不变。
+ * v6：聚焦某漏洞时画布只保留其链路子图（按边 vulnIds 归属裁剪）并独立重排——
+ * 搜索唯一命中/点行即聚焦，清空或点 ✕ 回全图（替代 v5 的整图淡化）。
  */
 import React from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Card, Empty, Spin, Tag } from 'antd';
-import { ApartmentOutlined, HomeOutlined } from '@ant-design/icons';
+import { Breadcrumb, Card, Empty, Input, Spin, Tag } from 'antd';
+import { ApartmentOutlined, HomeOutlined, SearchOutlined } from '@ant-design/icons';
 import ReactFlow, {
   Background, Controls, Handle, MiniMap, Position, ReactFlowProvider,
   useEdgesState, useNodesState,
@@ -23,7 +25,7 @@ const MONO = "ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monosp
 interface GraphVulnRef { id: number; severity?: string | null; name?: string | null; verdict?: string | null }
 interface GraphNode { key: string; label: string; isEntry: boolean; isSink: boolean; vulns: GraphVulnRef[] }
 interface GraphEdge { from: string; to: string; chainCount: number; vulnIds?: number[] | null; verdicts?: string[] | null }
-interface GraphVuln { id: number; name?: string | null; severity?: string | null; file?: string | null; chainCount: number; verdict?: string | null }
+interface GraphVuln { id: number; vulnNo?: string | null; name?: string | null; severity?: string | null; file?: string | null; chainCount: number; verdict?: string | null }
 interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; vulns: GraphVuln[]; truncated: number; totalChains: number }
 
 interface ChartNodeData extends Record<string, unknown> {
@@ -42,6 +44,25 @@ interface ChartNodeData extends Record<string, unknown> {
 }
 
 const SEVERITY_ORDER: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+
+/* 漏洞索引检索匹配（统一漏洞编号为主口径，如 AVUL-SAST-00016209）：
+   ① V 前缀数字（"V-1"/"V01"）→ 页内序号 V-01 精确命中；
+   ② 纯数字 → 统一编号尾段包含（"16209"/"00016209"）或页内序号精确；
+   ③ # 前缀 → 内部 id 包含；
+   ④ 其余 → 统一编号 / 名称包含（大小写、空格与连字符不敏感）。 */
+function matchVuln(v: GraphVuln, code: string | undefined, rawQuery: string): boolean {
+  const q = rawQuery.trim();
+  if (!q) return true;
+  const uq = q.toUpperCase().replace(/[\s-]/g, '');
+  const no = (v.vulnNo ?? '').toUpperCase().replace(/[\s-]/g, '');
+  const vd = uq.replace(/^V/, '');
+  if (uq.startsWith('V') && /^\d+$/.test(vd)) return !!code && parseInt(code.slice(2), 10) === parseInt(vd, 10);
+  if (/^\d+$/.test(uq)) return no.includes(uq) || (!!code && parseInt(code.slice(2), 10) === parseInt(uq, 10));
+  if (uq.startsWith('#')) return `#${v.id}`.includes(uq);
+  if (no.includes(uq)) return true;
+  const name = (v.name ?? '').toUpperCase().replace(/[\s-]/g, '');
+  return name.includes(uq) || (code ?? '').replace('-', '').includes(uq);
+}
 
 function nodeStatus(vulns: GraphVulnRef[]): string | null {
   if (!vulns?.length) return null;
@@ -151,6 +172,13 @@ const BlackboardProjectPage: React.FC = () => {
      ——受控 props 无 handlers 时拖动失效；edges 每渲染新引用也致边渲染异常 */
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  /* 画布模式与 nodes/edges 同批落地（同一 effect）：若用 selectedVulnId 直接作 key，
+     换 key 那帧 render 里 state 还是旧数组——ReactFlow 带旧数组重挂载后对新 props 的
+     收养偶发失效（子图有节点无边）。 */
+  const [canvasMode, setCanvasMode] = React.useState<'full' | number>('full');
+  /* 首挂载门闩：nodes/edges 落地后才渲染 ReactFlow——挂载时 props 必须是最终数组，
+     「挂载后收养」会与节点尺寸/句柄测量竞态，偶发静默丢边 */
+  const [canvasReady, setCanvasReady] = React.useState(false);
 
   React.useEffect(() => {
     if (!projectId) return;
@@ -176,6 +204,22 @@ const BlackboardProjectPage: React.FC = () => {
     return m;
   }, [sortedVulns]);
 
+  const [vulnQuery, setVulnQuery] = React.useState('');
+  /* 过滤后编号沿用 codeById（不随过滤重排），保证「搜 V-05 → 命中行仍显示 V-05」 */
+  const filteredVulns = React.useMemo(() => {
+    const q = vulnQuery.trim();
+    if (!q) return sortedVulns;
+    return sortedVulns.filter((v) => matchVuln(v, codeById.get(v.id), q));
+  }, [vulnQuery, sortedVulns, codeById]);
+
+  /* 搜索驱动聚焦：唯一命中 → 自动聚焦该漏洞（画布只留它的链路子图）；
+     空查询/多命中 → 回全图。点行 ✕ 等手动操作不受此 effect 重放影响（deps 不变不重跑）。 */
+  React.useEffect(() => {
+    const q = vulnQuery.trim();
+    if (!q) { setSelectedVulnId(null); return; }
+    setSelectedVulnId(filteredVulns.length === 1 ? filteredVulns[0].id : null);
+  }, [vulnQuery, filteredVulns]);
+
   const vColor = React.useCallback((v?: string | null) => {
     if (v === 'CONFIRMED') return T.risk.high.fg;
     if (v === 'REFUTED') return T.status.success;
@@ -200,25 +244,38 @@ const BlackboardProjectPage: React.FC = () => {
   /* 边默认色：可见灰（border.default 在白卡上过浅——v5 修复） */
   const edgeColor = tokens.mode === 'dark' ? '#4E5A6E' : '#AAB4C2';
 
+  /* 画布数据：无聚焦 → 全图；聚焦某漏洞 → 只留其链路子图（边按 vulnIds 归属，
+     无边链的孤立 sink 按节点 vulns 归属），子图独立 dagre 重排（小图自动放宽间距）。 */
   const { flowNodes, flowEdges } = React.useMemo(() => {
     if (!data) return { flowNodes: [] as Node[], flowEdges: [] as Edge[] };
+    const isolated = selectedVulnId != null;
+    const gEdges = isolated
+      ? data.edges.filter((e) => e.vulnIds?.includes(selectedVulnId) ?? false)
+      : data.edges;
+    const focusKeys = new Set<string>();
+    if (isolated) {
+      gEdges.forEach((e) => { focusKeys.add(e.from); focusKeys.add(e.to); });
+      data.nodes.forEach((n) => {
+        if (n.isSink && n.vulns?.some((v) => v.id === selectedVulnId)) focusKeys.add(n.key);
+      });
+    }
+    const gNodes = isolated ? data.nodes.filter((n) => focusKeys.has(n.key)) : data.nodes;
     const indeg = new Map<string, number>();
-    data.nodes.forEach((n) => indeg.set(n.key, 0));
-    data.edges.forEach((e) => indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1));
-    const positions = layoutSmart(data.nodes, data.edges);
-    const flowN: Node[] = data.nodes.map((n) => {
-      const status = n.isSink ? nodeStatus(n.vulns) : undefined;
-      const onPath = selectedVulnId != null
-        && data.edges.some((e) => e.vulnIds?.includes(selectedVulnId) && (e.from === n.key || e.to === n.key));
-      const isTarget = selectedVulnId != null && n.isSink && n.vulns?.some((v) => v.id === selectedVulnId);
-      const firstCode = n.vulns?.length ? codeById.get(n.vulns[0].id) : undefined;
+    gNodes.forEach((n) => indeg.set(n.key, 0));
+    gEdges.forEach((e) => indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1));
+    const positions = layoutSmart(gNodes, gEdges);
+    const flowN: Node[] = gNodes.map((n) => {
+      /* 聚焦视角下共享 sink 只按该漏洞的判定着色/编号（其余漏洞不干扰） */
+      const vulns = isolated ? (n.vulns?.filter((v) => v.id === selectedVulnId) ?? []) : n.vulns;
+      const status = n.isSink ? nodeStatus(vulns) : undefined;
+      const firstCode = vulns?.length ? codeById.get(vulns[0].id) : undefined;
       const st = status ?? 'UNDISPOSED';
       const chartData: ChartNodeData = {
         label: n.label,
         role: n.isSink ? 'sink' : ((indeg.get(n.key) ?? 0) === 0 ? 'entry' : 'path'),
         status,
-        glow: selectedVulnId == null ? n.isSink : (onPath || isTarget),
-        count: n.vulns?.length ?? 0,
+        glow: isolated ? true : n.isSink,
+        count: vulns?.length ?? 0,
         code: firstCode,
         c: {
           ...nodeColors,
@@ -231,21 +288,19 @@ const BlackboardProjectPage: React.FC = () => {
         type: 'chart',
         position: positions.get(n.key) ?? { x: 0, y: 0 },
         data: chartData,
-        style: { opacity: selectedVulnId != null && !onPath && !isTarget ? 0.25 : 1 },
       } as Node;
     });
-    const flowE: Edge[] = data.edges.map((e, i) => {
-      const highlighted = selectedVulnId != null && (e.vulnIds?.includes(selectedVulnId) ?? false);
+    const flowE: Edge[] = gEdges.map((e, i) => {
       const refuted = e.verdicts?.includes('REFUTED') ?? false;
       return {
         id: `e${i}`,
         source: e.from,
         target: e.to,
-        className: highlighted ? 'bb-edge-flow' : undefined,
+        className: isolated ? 'bb-edge-flow' : undefined,
         style: {
-          stroke: highlighted ? T.primary : refuted ? T.status.success : edgeColor,
-          strokeWidth: highlighted ? 2 : Math.min(1 + Math.floor(e.chainCount / 25), 2.4),
-          opacity: selectedVulnId != null && !highlighted ? 0.15 : (refuted ? 0.55 : 1),
+          stroke: isolated ? T.primary : refuted ? T.status.success : edgeColor,
+          strokeWidth: isolated ? 2 : Math.min(1 + Math.floor(e.chainCount / 25), 2.4),
+          opacity: !isolated && refuted ? 0.55 : 1,
         },
       } as Edge;
     });
@@ -255,7 +310,11 @@ const BlackboardProjectPage: React.FC = () => {
   React.useEffect(() => {
     setNodes(flowNodes);
     setEdges(flowEdges);
-  }, [flowNodes, flowEdges, setNodes, setEdges]);
+    setCanvasMode(selectedVulnId ?? 'full');
+    setCanvasReady(true);
+  }, [flowNodes, flowEdges, selectedVulnId, setNodes, setEdges]);
+
+  const selectedVuln = selectedVulnId != null ? sortedVulns.find((v) => v.id === selectedVulnId) : undefined;
 
   if (!projectId) {
     return <div style={{ padding: 24 }}><Empty description="缺少 projectId 参数" /></div>;
@@ -299,7 +358,7 @@ const BlackboardProjectPage: React.FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 12, height: 'calc(100vh - 150px)', minHeight: 430 }}>
           <Card
             size="small"
-            title={<span style={{ fontSize: 13 }}>漏洞索引（{sortedVulns.length}）</span>}
+            title={<span style={{ fontSize: 13 }}>漏洞索引（{vulnQuery.trim() ? `${filteredVulns.length}/` : ''}{sortedVulns.length}）</span>}
             styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', height: 'calc(100% - 38px)' } }}
             style={{ overflow: 'hidden' }}
           >
@@ -311,15 +370,29 @@ const BlackboardProjectPage: React.FC = () => {
               <span style={{ fontFamily: MONO, fontSize: 20, fontWeight: 700, lineHeight: '22px', color: T.status.success, marginLeft: 10 }}>{stat.refuted}</span>
               <span style={{ fontSize: 11, color: T.text.tertiary, marginTop: 7 }}>否决</span>
             </div>
+            <div style={{ padding: '8px 10px 6px', borderBottom: `1px solid ${T.border.divider}` }}>
+              <Input
+                size="small"
+                allowClear
+                value={vulnQuery}
+                onChange={(e) => setVulnQuery(e.target.value)}
+                onPressEnter={() => { if (filteredVulns.length) setSelectedVulnId(filteredVulns[0].id); }}
+                prefix={<SearchOutlined style={{ color: T.text.tertiary }} />}
+                placeholder="搜索漏洞编号 / 名称，如 AVUL-SAST-00016209"
+              />
+            </div>
             <div className="bb-scroll" style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
-              {sortedVulns.map((v, i) => {
+              {filteredVulns.length === 0 && (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无匹配漏洞" style={{ margin: '28px 0' }} />
+              )}
+              {filteredVulns.map((v) => {
                 const sel = v.id === selectedVulnId;
                 const c = vColor(v.verdict);
                 return (
                   <div
                     key={v.id}
                     onClick={() => setSelectedVulnId(sel ? null : v.id)}
-                    title={`${v.file ?? ''} · ${v.chainCount} 条链 · 点击${sel ? '取消' : '高亮'}`}
+                    title={`${v.vulnNo ? `${v.vulnNo} · ` : ''}${v.file ?? ''} · ${v.chainCount} 条链 · 点击${sel ? '退出聚焦' : '聚焦链路'}`}
                     style={{
                       display: 'flex', alignItems: 'center', gap: 8,
                       padding: '7px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 2,
@@ -332,11 +405,16 @@ const BlackboardProjectPage: React.FC = () => {
                     onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = 'transparent'; }}
                   >
                     <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: sel ? T.primary : T.text.tertiary, background: sel ? T.bg.surface : T.bg.muted, border: `1px solid ${T.border.subtle}`, padding: '0 4px', borderRadius: 3, flexShrink: 0 }}>
-                      V-{String(i + 1).padStart(2, '0')}
+                      {codeById.get(v.id)}
                     </span>
                     <span style={{ fontFamily: MONO, fontSize: 10.5, color: T.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                       {v.name || `#${v.id}`}
                     </span>
+                    {v.vulnNo && (
+                      <span title={v.vulnNo} style={{ fontFamily: MONO, fontSize: 9, color: T.text.tertiary, flexShrink: 0 }}>
+                        …{v.vulnNo.slice(-5)}
+                      </span>
+                    )}
                     {v.severity && (v.severity === 'CRITICAL' || v.severity === 'HIGH') && (
                       <Tag color={v.severity === 'CRITICAL' ? 'red' : 'volcano'} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
                         {v.severity === 'CRITICAL' ? '严重' : '高危'}
@@ -362,8 +440,31 @@ const BlackboardProjectPage: React.FC = () => {
               <Tag color="blue" style={{ margin: 0, fontSize: 10 }}>未处置</Tag>
               <Tag color="green" style={{ margin: 0, fontSize: 10 }}>已否决</Tag>
             </div>
+            {selectedVuln && (
+              <div style={{ position: 'absolute', top: 10, right: 14, zIndex: 5 }}>
+                <Tag
+                  color="blue"
+                  closable
+                  onClose={(e) => { e.preventDefault(); setSelectedVulnId(null); }}
+                  style={{ margin: 0, fontSize: 10 }}
+                >
+                  聚焦 {codeById.get(selectedVuln.id)} · {selectedVuln.vulnNo ?? `#${selectedVuln.id}`} · {flowNodes.length} 节点
+                </Tag>
+              </div>
+            )}
+            {selectedVuln && flowNodes.length === 0 && (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="该漏洞的链路节点未进入画布（节点超限截断）"
+                style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', zIndex: 4 }}
+              />
+            )}
             <div className="bb-flow" style={{ width: '100%', height: '100%' }}>
+              {canvasReady && (
               <ReactFlow
+                /* 全图 ↔ 聚焦子图切换时整体换节点集——ReactFlow 对全量替换后的
+                   handle 重测量不可靠（边不画），按模式 remount 走首挂载路径 */
+                key={canvasMode === 'full' ? 'full' : `focus-${canvasMode}`}
                 nodes={nodes} edges={edges} nodeTypes={nodeTypes}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
@@ -382,6 +483,7 @@ const BlackboardProjectPage: React.FC = () => {
                   return '#AAB4C2';
                 }} />
               </ReactFlow>
+              )}
             </div>
           </div>
         </div>

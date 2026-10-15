@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
 @Slf4j
 public class ProjectArchiveSession implements AutoCloseable {
 
-    private static final int MAX_CLASS_ENTRY_BYTES = 50 * 1024 * 1024;
+    private static final int MAX_CLASS_ENTRY_BYTES = 256 * 1024 * 1024;
     /** XML / 文本资源补码单文件上限。 */
     private static final int MAX_TEXT_RESOURCE_BYTES = 512 * 1024;
     /** Go 源文件直接交给 AI 复核时的单文件上限。 */

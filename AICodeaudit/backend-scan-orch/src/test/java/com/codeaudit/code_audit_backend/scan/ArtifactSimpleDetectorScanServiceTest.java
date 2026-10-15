@@ -46,6 +46,8 @@ class ArtifactSimpleDetectorScanServiceTest {
     @Mock
     private EnvVariableService envVariableService;
     @Mock
+    private com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService componentIgnoreRuleService;
+    @Mock
     private ProjectConfigRepository projectConfigRepository;
 
     @Test
@@ -53,6 +55,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -80,10 +83,50 @@ class ArtifactSimpleDetectorScanServiceTest {
     }
 
     @Test
+    void scanAndCollect_skipsComponentIgnoredDirectoryAndJar() throws Exception {
+        ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
+                new SimpleAuditEngine(),
+                envVariableService,
+                componentIgnoreRuleService,
+                projectConfigRepository,
+                new CallGraphRuntimeConfig(2, "full"),
+                new IncrementalSastFilter(),
+                new ClassDecompileCacheService(256L),
+                ScanStageExecutorService.direct());
+        when(envVariableService.getValueAsList("Unzip_file_blackList"))
+                .thenReturn(Collections.<String>emptyList());
+        when(projectConfigRepository.findByProjectId(34L)).thenReturn(projectConfig(true));
+        // 名单：npm/lodash（目录前缀）+ maven/spring-core（jar 主干）
+        when(componentIgnoreRuleService.findEnabledEntries()).thenReturn(Arrays.asList(
+                com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher.entry("NPM", "lodash"),
+                com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher.entry("MAVEN", "spring-core")));
+
+        String provider = "package demo;\npublic class P {\n  public String build(String sort) {\n"
+                + "    return \"select * from user order by \" + sort;\n  }\n}\n";
+        // 源码命中 + node_modules 下同内容（应被名单跳过）+ 嵌套依赖 jar 内同内容（应被名单跳过）
+        Path full = tempDir.resolve("ignored-full.zip");
+        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(full));
+        putEntry(zos, "src/main/java/demo/Keep.java", provider);
+        putEntry(zos, "node_modules/lodash/src/x.java", provider);
+        putBinaryEntry(zos, "libs/spring-core-5.3.20.jar",
+                nestedArchiveBytes("com/dep/Dep.java", provider));
+        zos.close();
+
+        List<VulnerabilityDTO> sink = new ArrayList<VulnerabilityDTO>();
+        service.scanAndCollect(scanContext(), full, IncrementalScanPlan.fullScan("test"), sink);
+
+        assertEquals(1, sink.size());
+        assertTrue(containsFileSuffix(sink, "src/main/java/demo/Keep.java"));
+        assertFalse(containsFileSuffix(sink, "node_modules/lodash/src/x.java"));
+        assertFalse(containsFileSuffix(sink, "spring-core"));
+    }
+
+    @Test
     void scanAndCollect_incrementalMode_filtersUnchangedFiles() throws Exception {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -137,6 +180,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -166,6 +210,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -198,6 +243,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -228,6 +274,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -266,6 +313,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -304,6 +352,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -341,6 +390,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -377,6 +427,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -413,6 +464,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -446,6 +498,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -480,6 +533,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -514,6 +568,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -549,6 +604,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -586,6 +642,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -615,6 +672,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(1, "full"),
                 new IncrementalSastFilter(),
@@ -650,6 +708,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(1, "full"),
                 new IncrementalSastFilter(),
@@ -684,6 +743,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(1, "full"),
                 new IncrementalSastFilter(),
@@ -715,6 +775,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         ArtifactSimpleDetectorScanService service = new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(1, "full"),
                 new IncrementalSastFilter(),
@@ -1167,6 +1228,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         return new ArtifactSimpleDetectorScanService(
                 new SimpleAuditEngine(),
                 envVariableService,
+                componentIgnoreRuleService,
                 projectConfigRepository,
                 new CallGraphRuntimeConfig(2, "full"),
                 new IncrementalSastFilter(),
@@ -1222,6 +1284,7 @@ class ArtifactSimpleDetectorScanServiceTest {
         config.setProjectId(34L);
         config.setScanDependencies(scanDependencies);
         config.setScanComponentVulnerabilities(scanDependencies);
+        config.setAnalyzeDependencyCode(scanDependencies);
         return config;
     }
 

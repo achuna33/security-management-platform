@@ -18,8 +18,8 @@ public final class ScaSettingsDefaults {
     /** SCA 异常不导致整次扫描失败 */
     public static final boolean FAIL_SOFT = true;
 
-    /** 覆盖典型 Spring Boot / 单体应用依赖规模，同时避免超大 monorepo 拖慢扫描 */
-    public static final int MAX_PACKAGES = 500;
+    /** 覆盖典型单体依赖规模，同时容纳"拉取依赖"开启后的已安装组件清单（npm 项目常见上千） */
+    public static final int MAX_PACKAGES = 2000;
 
     /** 递归解包 JAR/WAR/EAR 内嵌依赖的最大层数（含 BOOT-INF/lib、WEB-INF/lib 等） */
     public static final int JAR_UNPACK_MAX_DEPTH = 3;
@@ -67,6 +67,11 @@ public final class ScaSettingsDefaults {
 
     public static final int NEXUS_TIMEOUT_SECONDS = 15;
 
+    /** 依赖拉取用各生态 Nexus 代理仓库名（可选；默认空=不接管，走各生态默认源） */
+    public static final String NEXUS_NPM_REPOSITORY = "";
+    public static final String NEXUS_GO_REPOSITORY = "";
+    public static final String NEXUS_COMPOSER_REPOSITORY = "";
+
     /** 供 {@code @Value} 默认值引用的编译期字符串常量 */
     public static final String STR_TRUE = "true";
     public static final String STR_FALSE = "false";
@@ -97,6 +102,9 @@ public final class ScaSettingsDefaults {
         dto.setNexusUsername(NEXUS_USERNAME);
         dto.setNexusPasswordConfigured(false);
         dto.setNexusTimeoutSeconds(NEXUS_TIMEOUT_SECONDS);
+        dto.setNexusNpmRepository(NEXUS_NPM_REPOSITORY);
+        dto.setNexusGoRepository(NEXUS_GO_REPOSITORY);
+        dto.setNexusComposerRepository(NEXUS_COMPOSER_REPOSITORY);
         return dto;
     }
 
@@ -123,6 +131,9 @@ public final class ScaSettingsDefaults {
         dto.setNexusUsername(NEXUS_USERNAME);
         dto.setNexusPassword("");
         dto.setNexusTimeoutSeconds(NEXUS_TIMEOUT_SECONDS);
+        dto.setNexusNpmRepository(NEXUS_NPM_REPOSITORY);
+        dto.setNexusGoRepository(NEXUS_GO_REPOSITORY);
+        dto.setNexusComposerRepository(NEXUS_COMPOSER_REPOSITORY);
         return dto;
     }
 }

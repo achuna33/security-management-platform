@@ -142,6 +142,70 @@ class ScanStageExecutorServiceTest {
     }
 
     /**
+     * 取消探针：invokeAll 等待期间（1s 分段）探针命中即抛 ScanCancelledException，
+     * 不必等任务自然结束或整个 timeout 耗尽——长解析阶段标记式取消秒级生效的关键。
+     */
+    @Test
+    void invokeAllStopsWithinSecondsWhenCancelProbeHits() throws Exception {
+        final ScanStageExecutorService executorService = new ScanStageExecutorService(
+                true, 2, 4, 2, 4, 2, 4, 1, 2, 1, 2);
+        final CountDownLatch taskStarted = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        List<Runnable> tasks = new ArrayList<Runnable>();
+        for (int i = 0; i < 2; i++) {
+            tasks.add(new Runnable() {
+                @Override
+                public void run() {
+                    taskStarted.countDown();
+                    try {
+                        release.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+        }
+
+        final java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        final long startAt = System.nanoTime();
+        Thread waiter = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                // 探针是 ThreadLocal：必须绑在调用 invokeAll 的线程上
+                Neo4jCancellationGuard.bind(new Neo4jCancellationGuard.Probe() {
+                    @Override
+                    public boolean isCancelled() {
+                        return true;
+                    }
+                });
+                try {
+                    executorService.invokeAll(
+                            ScanStageExecutorService.Stage.CALL_GRAPH,
+                            tasks, 2, 60, TimeUnit.SECONDS);
+                } catch (Throwable t) {
+                    failure.set(t);
+                } finally {
+                    Neo4jCancellationGuard.unbind();
+                }
+            }
+        });
+        waiter.start();
+        try {
+            assertTrue(taskStarted.await(5, TimeUnit.SECONDS));
+            waiter.join(15000);
+            assertFalse(waiter.isAlive(), "invokeAll 应在探针命中后数秒内返回");
+            assertTrue(failure.get() instanceof ScanCancelledException,
+                    "应抛 ScanCancelledException，实际: " + failure.get());
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startAt);
+            assertTrue(elapsedMs < 20000, "应在远小于 60s 超时内中止，实际 " + elapsedMs + "ms");
+        } finally {
+            release.countDown();
+            executorService.shutdown();
+        }
+    }
+
+    /**
      * TODO-137：PARSE 阶段与既有阶段同语义——每次调用并行度上限生效、
      * 超时返回 false（预热侧据此中止剩余批次）。
      */

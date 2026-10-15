@@ -179,6 +179,10 @@ public class Neo4jGraphHealthService {
         if (!StringUtils.hasText(status) || CallGraphBuildStateService.STATUS_SUCCESS.equals(status)) {
             return statusWithPending;
         }
+        if (CallGraphBuildStateService.STATUS_EVICTED.equals(status)) {
+            warnings.add("调用图已因项目长期未使用被驱逐归档，重新扫描即可恢复");
+            return statusWithPending;
+        }
         if (CallGraphBuildStateService.STATUS_FAILED.equals(status)) {
             warnings.add("最近一次调用图构建失败，当前图可能仍是旧版本或半成品");
             return "error";

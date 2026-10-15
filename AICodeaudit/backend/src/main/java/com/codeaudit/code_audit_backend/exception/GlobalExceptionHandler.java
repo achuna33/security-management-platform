@@ -46,8 +46,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalState(IllegalStateException ex) {
-        log.warn("Conflict/state error: {} requestId={}", ex.getMessage(), MdcUtils.getRequestId());
-        return respond(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, ex.getMessage(), null),
+        log.warn("Conflict/state error: {} requestId={}", ex.getMessage(), MdcUtils.getRequestId(), ex);
+        // 宽松脱敏：业务冲突消息（Git/依赖拉取等）中的仓库 URL 是排障必需信息，
+        // 且工具链输出已在抛出前做过凭证掩码——URL 不整条替换，避免"资源状态冲突"吞掉根因
+        return respond(ErrorResponses.toHttpBodyPreservingUrls(ErrorCode.CONFLICT, ex.getMessage(), null),
                 ErrorCode.CONFLICT.getHttpStatus());
     }
 

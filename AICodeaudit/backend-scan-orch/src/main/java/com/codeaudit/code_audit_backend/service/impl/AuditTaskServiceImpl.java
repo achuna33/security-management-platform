@@ -183,6 +183,11 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     @Override
     public AuditTaskDTO completeAuditTask(Long id, String resultSummary) {
         AuditTask task = getAuditTaskEntityById(id);
+        // 终态守卫：先到先得——取消/超时已落终态后，迟到的正常完成不得覆写（不变量同 updateTaskProgress）
+        if (isTerminalStatus(task.getStatus())) {
+            log.info("丢弃迟到的完成写入 taskId={}：任务已终态 {}", id, task.getStatus());
+            return convertToDTO(task);
+        }
         task.setStatus(AuditTask.TaskStatus.success);
         task.setEndTime(LocalDateTime.now());
         task.setProgressPercent(100);
@@ -212,6 +217,11 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     @Override
     public AuditTaskDTO failAuditTask(Long id, String errorCode, String errorMessage) {
         AuditTask task = getAuditTaskEntityById(id);
+        // 终态守卫：先到先得——已取消/超时/已终态的任务不再被覆写为 failed
+        if (isTerminalStatus(task.getStatus())) {
+            log.info("丢弃迟到的失败写入 taskId={}：任务已终态 {}", id, task.getStatus());
+            return convertToDTO(task);
+        }
         String wire = errorCode != null && !errorCode.trim().isEmpty()
                 ? errorCode.trim()
                 : ErrorCode.SCAN_ENGINE_FAILED.getCode();
@@ -455,6 +465,11 @@ public class AuditTaskServiceImpl implements AuditTaskService {
     @Transactional
     public void markTaskTimeout(Long id, String timeoutMessage) {
         AuditTask task = getAuditTaskEntityById(id);
+        // 终态守卫：先到先得——用户取消先落 cancelled 后，超时写不得覆写
+        if (isTerminalStatus(task.getStatus())) {
+            log.info("丢弃迟到的超时写入 taskId={}：任务已终态 {}", id, task.getStatus());
+            return;
+        }
         String safeMessage = MessageSanitizer.sanitize(
                 timeoutMessage, ErrorCode.SCAN_ENGINE_FAILED.getDefaultMessage());
         task.setStatus(AuditTask.TaskStatus.timeout);
@@ -473,6 +488,14 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         auditTaskRepository.save(task);
         recordStageEvent(id, "TIMEOUT", null, safeMessage, true);
         notifyTaskFailed(id, "timeout");
+    }
+
+    /** 终态判定：success/failed/cancelled/timeout 之后不允许再被其他终态覆写（先到先得）。 */
+    private static boolean isTerminalStatus(AuditTask.TaskStatus status) {
+        return status == AuditTask.TaskStatus.success
+                || status == AuditTask.TaskStatus.failed
+                || status == AuditTask.TaskStatus.cancelled
+                || status == AuditTask.TaskStatus.timeout;
     }
 
     private void notifyTaskCompleted(Long taskId) {

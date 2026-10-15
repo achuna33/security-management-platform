@@ -28,14 +28,17 @@ import java.util.zip.ZipInputStream;
 @Slf4j
 public class DependencyExtractor {
 
-    static final long MAX_ENTRY_BYTES = 50L * 1024L * 1024L;
-    static final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
+    static final long MAX_ENTRY_BYTES = 256L * 1024L * 1024L;
+    // 依赖入包后制品常态 300MB+，总量闸放宽到 2GB（工作量闸，内存由单 entry 上限约束）
+    static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
 
     private final JavaBuildManifestParser javaBuildManifestParser;
     private final JarManifestDependencyParser jarManifestDependencyParser;
     private final NpmLockParser npmLockParser;
     private final BunLockParser bunLockParser;
     private final PolyglotManifestParser polyglotManifestParser;
+    private final PackageJsonParser packageJsonParser;
+    private final ComposerJsonParser composerJsonParser;
     private final SyftCliScanner syftCliScanner;
     private final ScaRuntimeConfig scaRuntimeConfig;
 
@@ -171,6 +174,17 @@ public class DependencyExtractor {
             result.getWarnings().add(relative + ": bun.lockb 二进制锁文件暂不支持，请迁移为 bun.lock");
             return;
         }
+        // 依赖安装目录内清单按"已安装包自身份"解析（拉取依赖/制品内置依赖的精确版本清单）
+        if ("package.json".equalsIgnoreCase(fileName)
+                && ScaInstalledPathMatcher.isNodeModulesPath(relative)) {
+            mergeDeps(packageJsonParser.parseSelfIdentity(bytes, relative), merged, "installed");
+            return;
+        }
+        if ("composer.json".equalsIgnoreCase(fileName)
+                && ScaInstalledPathMatcher.isVendorPath(relative)) {
+            mergeDeps(composerJsonParser.parseSelfIdentity(bytes, relative), merged, "installed");
+            return;
+        }
         if (polyglotManifestParser.handles(fileName)) {
             List<ResolvedDependency> parsed = polyglotManifestParser.parse(bytes, fileName, relative, context);
             if (parsed.isEmpty() && "manifest".equals(polyglotManifestParser.preferredSource(fileName))) {
@@ -257,6 +271,17 @@ public class DependencyExtractor {
         }
         if ("bun.lockb".equalsIgnoreCase(fileName)) {
             result.getWarnings().add(name + ": bun.lockb 二进制锁文件暂不支持，请迁移为 bun.lock");
+            return;
+        }
+        // 依赖安装目录内清单按"已安装包自身份"解析（拉取依赖/制品内置依赖的精确版本清单）
+        if ("package.json".equalsIgnoreCase(fileName)
+                && ScaInstalledPathMatcher.isNodeModulesPath(name)) {
+            mergeDeps(packageJsonParser.parseSelfIdentity(bytes, name), merged, "installed");
+            return;
+        }
+        if ("composer.json".equalsIgnoreCase(fileName)
+                && ScaInstalledPathMatcher.isVendorPath(name)) {
+            mergeDeps(composerJsonParser.parseSelfIdentity(bytes, name), merged, "installed");
             return;
         }
         if (polyglotManifestParser.handles(fileName)) {
@@ -406,6 +431,10 @@ public class DependencyExtractor {
         }
         if ("lock".equals(source)) {
             return 40;
+        }
+        if ("installed".equals(source)) {
+            // 依赖安装目录自身份：安装事实精确，仅次 lock 完整解析树
+            return 38;
         }
         if ("sbom".equals(source)) {
             return preferredSource != null && "sbom".equals(preferredSource) ? 35 : 30;

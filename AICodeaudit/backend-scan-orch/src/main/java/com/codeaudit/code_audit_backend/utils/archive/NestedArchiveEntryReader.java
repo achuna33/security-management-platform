@@ -23,8 +23,10 @@ import java.util.zip.ZipInputStream;
  */
 public final class NestedArchiveEntryReader {
 
-    static final int MAX_ENTRY_BYTES = 50 * 1024 * 1024;
-    static final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
+    static final int MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+    // 总量上限是流式工作量闸（防 zip 炸弹拖垮 CPU/时间），内存由单 entry 上限约束；
+    // 依赖入包后制品常态 300MB+（解压后 class 总量更高），256MB 会误杀合法包
+    static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
 
     private NestedArchiveEntryReader() {
     }

@@ -6,6 +6,8 @@
 export type SourceCodeCacheEntry = {
   content: string;
   callSiteLine: number;
+  /** 内容来自 .class 反编译时为 true：展示行号与字节码行号错位，行号锚定需退化为文本锚定 */
+  decompiled: boolean;
   charCount: number;
   lineCount: number;
   fetchedAt: number;
@@ -133,11 +135,12 @@ export const getCachedContentForClass = (
 
 export const setCachedSource = (
   key: string,
-  payload: { content: string; callSiteLine?: number }
+  payload: { content: string; callSiteLine?: number; decompiled?: boolean }
 ): SourceCodeCacheEntry => {
   const entry: SourceCodeCacheEntry = {
     content: payload.content,
     callSiteLine: payload.callSiteLine && payload.callSiteLine > 0 ? payload.callSiteLine : 0,
+    decompiled: payload.decompiled === true,
     charCount: payload.content.length,
     lineCount: countLines(payload.content),
     fetchedAt: Date.now(),

@@ -92,6 +92,7 @@ class CallGraphSemanticProfileProviderTest {
     private static ScanOptions options(boolean dependencies, String blacklist) {
         ScanOptions options = new ScanOptions();
         options.setScanComponentVulnerabilities(dependencies);
+        options.setAnalyzeDependencyCode(dependencies);
         options.setUnzipFileBlacklist(blacklist);
         return options;
     }

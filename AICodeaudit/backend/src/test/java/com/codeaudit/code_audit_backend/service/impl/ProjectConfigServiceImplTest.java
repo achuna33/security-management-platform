@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.service.impl;
 
 import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.finding.FindingMergeService;
+import com.codeaudit.code_audit_backend.model.GitConfig;
 import com.codeaudit.code_audit_backend.model.Project;
 import com.codeaudit.code_audit_backend.model.ProjectConfig;
 import com.codeaudit.code_audit_backend.repository.GitConfigRepository;
@@ -9,6 +10,7 @@ import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
 import com.codeaudit.code_audit_backend.repository.ProjectRepository;
 import com.codeaudit.code_audit_backend.service.GitSourceService;
 import com.codeaudit.code_audit_backend.service.UploadStorageCleanupService;
+import com.codeaudit.code_audit_backend.service.UploadedDependencyPackageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +39,8 @@ class ProjectConfigServiceImplTest {
     @Mock
     private GitSourceService gitSourceService;
     @Mock
+    private UploadedDependencyPackageService uploadedDependencyPackageService;
+    @Mock
     private UploadStorageCleanupService uploadStorageCleanupService;
     @Mock
     private FindingMergeService findingMergeService;
@@ -52,6 +56,7 @@ class ProjectConfigServiceImplTest {
                 gitConfigRepository,
                 projectRepository,
                 gitSourceService,
+                uploadedDependencyPackageService,
                 uploadStorageCleanupService,
                 findingMergeServiceProvider);
     }
@@ -245,6 +250,103 @@ class ProjectConfigServiceImplTest {
         org.junit.jupiter.api.Assertions.assertNull(result.getAiAuditModel());
         org.junit.jupiter.api.Assertions.assertNull(result.getAiRagModel());
         org.junit.jupiter.api.Assertions.assertNull(result.getAiEmbeddingModel());
+    }
+
+    @Test
+    void dependencyToggleFlipRepackageFailureKeepsOldPackageAndWarns() {
+        // 地址/分支/凭证未变，仅依赖开关翻转：重打包失败不能阻断保存，
+        // 否则开关落不了库，每次保存都会重试拉取（用户契约：无分支变化不重复拉源码）
+        Long projectId = 47L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = gitPullConfig(projectId);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(gitSourceService.fetchAndPackage(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenThrow(new IllegalStateException("无法执行命令（mvn）：请确认运行环境已安装对应工具链"));
+
+        ProjectConfigDTO request = gitPullRequest(projectId);
+        request.setFetchDependencies(true);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        // 保存成功 + 开关已持久化 + 旧源码包保留 + 告警回传
+        assertTrue(Boolean.TRUE.equals(existing.getFetchDependencies()));
+        org.junit.jupiter.api.Assertions.assertEquals("old-package.zip", existing.getFileUuid());
+        org.junit.jupiter.api.Assertions.assertEquals("old-package.zip", result.getFileUuid());
+        assertTrue(result.getSourceSyncWarning() != null && result.getSourceSyncWarning().contains("mvn"));
+    }
+
+    @Test
+    void saveAfterTogglePersistedDoesNotRefetchGitSource() {
+        // 开关已落库后再次保存（口径一致）：不得再触发拉取
+        Long projectId = 48L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = gitPullConfig(projectId);
+        existing.setFetchDependencies(true);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProjectConfigDTO request = gitPullRequest(projectId);
+        request.setFetchDependencies(true);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+
+        verifyNoInteractions(gitSourceService);
+        org.junit.jupiter.api.Assertions.assertNull(result.getSourceSyncWarning());
+        org.junit.jupiter.api.Assertions.assertEquals("old-package.zip", result.getFileUuid());
+    }
+
+    @Test
+    void gitBranchChangeStillFailsSaveWhenFetchFails() {
+        // Git 指针真变化时保持硬失败语义：换源失败必须阻断保存
+        Long projectId = 49L;
+        ProjectConfig existing = gitPullConfig(projectId);
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(gitConfigRepository.save(any(GitConfig.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(gitSourceService.fetchAndPackage(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenThrow(new IllegalStateException("Git拉取并打包失败: 分支不存在"));
+
+        ProjectConfigDTO request = gitPullRequest(projectId);
+        request.setGitBranch("dev");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.createOrUpdateProjectConfig(request));
+    }
+
+    private ProjectConfig gitPullConfig(Long projectId) {
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(20L);
+        existing.setProjectId(projectId);
+        existing.setEngine("内置引擎");
+        existing.setDetectionMethod("Git拉取");
+        existing.setGitConfigId(36L);
+        existing.setFileUuid("old-package.zip");
+        existing.setForceGitRefresh(false);
+        existing.setFetchDependencies(false);
+
+        GitConfig gitConfig = new GitConfig();
+        gitConfig.setId(36L);
+        gitConfig.setRepoUrl("https://example.com/repo.git");
+        gitConfig.setBranchName("master");
+        gitConfig.setCredentialId(null);
+        when(gitConfigRepository.findById(36L)).thenReturn(Optional.of(gitConfig));
+        return existing;
+    }
+
+    private ProjectConfigDTO gitPullRequest(Long projectId) {
+        ProjectConfigDTO config = baseConfig(projectId);
+        config.setDetectionMethod("Git拉取");
+        config.setGitConfigId(36L);
+        config.setGitUrl("https://example.com/repo.git");
+        config.setGitBranch("master");
+        config.setCredentialId(null);
+        config.setForceGitRefresh(false);
+        config.setFetchDependencies(false);
+        return config;
     }
 
     private ProjectConfigDTO baseConfig(Long projectId) {

@@ -28,4 +28,10 @@ public class ScaSettingsUpdateDTO {
     /** 仅写入；空字符串表示不修改已保存密码 */
     private String nexusPassword;
     private Integer nexusTimeoutSeconds;
+    /** 依赖拉取：npm 代理仓库名（可选，空=不接管） */
+    private String nexusNpmRepository;
+    /** 依赖拉取：Go 代理仓库名（可选，空=不接管） */
+    private String nexusGoRepository;
+    /** 依赖拉取：Composer 代理仓库名（可选，空=不接管） */
+    private String nexusComposerRepository;
 }

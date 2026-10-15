@@ -99,6 +99,7 @@ public class FileUploadController {
     private final ProjectConfigRepository projectConfigRepository;
     private final UploadArtifactIntegrityService uploadArtifactIntegrityService;
     private final ClassDecompileCacheService classDecompileCacheService;
+    private final com.codeaudit.code_audit_backend.service.ArtifactClassIndexService artifactClassIndexService;
     private final ArtifactStore artifactStore;
     private final GoDeepWorkerClient goDeepWorkerClient;
     private final UploadPathHealingService uploadPathHealingService;
@@ -114,6 +115,7 @@ public class FileUploadController {
             ProjectConfigRepository projectConfigRepository,
             UploadArtifactIntegrityService uploadArtifactIntegrityService,
             ClassDecompileCacheService classDecompileCacheService,
+            com.codeaudit.code_audit_backend.service.ArtifactClassIndexService artifactClassIndexService,
             ArtifactStore artifactStore,
             GoDeepWorkerClient goDeepWorkerClient,
             UploadPathHealingService uploadPathHealingService) {
@@ -122,6 +124,7 @@ public class FileUploadController {
         this.projectConfigRepository = projectConfigRepository;
         this.uploadArtifactIntegrityService = uploadArtifactIntegrityService;
         this.classDecompileCacheService = classDecompileCacheService;
+        this.artifactClassIndexService = artifactClassIndexService;
         this.artifactStore = artifactStore;
         this.goDeepWorkerClient = goDeepWorkerClient;
         this.uploadPathHealingService = uploadPathHealingService;
@@ -799,6 +802,14 @@ public class FileUploadController {
 
                 // ── 2. 通过 className 解析 entryName（多级搜索策略） ──
                 String resolvedEntry = entryName;
+                if (resolvedEntry == null && className != null && !looksLikeArchiveEntryHint(className)) {
+                    // 类名索引优先：一次流式遍历构建的 FQCN→条目映射，O(1) 命中，
+                    // 免全包扫描与嵌套 jar 临时解包；混淆短名跨 jar 撞名也不会错配
+                    String indexed = artifactClassIndexService.lookupEntry(jarPath, className);
+                    if (indexed != null && !indexed.isEmpty()) {
+                        resolvedEntry = indexed.indexOf('!') >= 0 ? "NESTED:" + indexed : indexed;
+                    }
+                }
                 if (resolvedEntry == null) {
                     // filename 已在上方解析（可由 projectId 推导）；跳转定义场景允许仅 filename + className
                     if (className == null) {
@@ -866,16 +877,23 @@ public class FileUploadController {
                         }
                         try (InputStream is = nestedJar.getInputStream(classEntry)) {
                             byte[] bytes = readFully(is, (int) classEntry.getSize());
-                            String content = classEntryInNested.endsWith(".class")
-                                    ? decompileClassFileCached(
-                                            filename + "!" + nestedJarEntry,
-                                            classEntryInNested,
-                                            bytes,
-                                            loadCompanionClassBytes(nestedJar, classEntryInNested))
-                                    : new String(bytes);
+                            boolean decompiled = classEntryInNested.endsWith(".class");
+                            String content;
+                            try (ArchiveClassContext archiveCtx = new ArchiveClassContext(
+                                    effectivePath, indexClassLookupOf(jarPath))) {
+                                content = decompiled
+                                        ? decompileClassFileCached(
+                                                filename + "!" + nestedJarEntry,
+                                                classEntryInNested,
+                                                bytes,
+                                                loadCompanionClassBytes(nestedJar, classEntryInNested),
+                                                archiveCtx::classBytes)
+                                        : new String(bytes);
+                            }
                             return ResponseEntity.ok(buildJarFileContentResponse(
                                     content, classEntryInNested, classEntry.getSize(),
-                                    "nested:" + nestedJarEntry, methodName, calleeLogicalId, primaryLine));
+                                    "nested:" + nestedJarEntry, methodName, calleeLogicalId, primaryLine,
+                                    decompiled));
                         }
                     } finally {
                         Files.deleteIfExists(tempJar);
@@ -891,16 +909,22 @@ public class FileUploadController {
                 }
                 try (InputStream is = jarFile.getInputStream(entry)) {
                     byte[] bytes = readFully(is, (int) entry.getSize());
-                    String content = resolvedEntry.endsWith(".class")
-                            ? decompileClassFileCached(
-                                    filename,
-                                    resolvedEntry,
-                                    bytes,
-                                    loadCompanionClassBytes(jarFile, resolvedEntry))
-                            : new String(bytes);
+                    boolean decompiled = resolvedEntry.endsWith(".class");
+                    String content;
+                    try (ArchiveClassContext archiveCtx = new ArchiveClassContext(
+                            effectivePath, indexClassLookupOf(jarPath))) {
+                        content = decompiled
+                                ? decompileClassFileCached(
+                                        filename,
+                                        resolvedEntry,
+                                        bytes,
+                                        loadCompanionClassBytes(jarFile, resolvedEntry),
+                                        archiveCtx::classBytes)
+                                : new String(bytes);
+                    }
                     return ResponseEntity.ok(buildJarFileContentResponse(
                             content, resolvedEntry, entry.getSize(),
-                            null, methodName, calleeLogicalId, primaryLine));
+                            null, methodName, calleeLogicalId, primaryLine, decompiled));
                 }
             }
             }
@@ -912,7 +936,8 @@ public class FileUploadController {
     }
 
     private Map<String, Object> buildJarFileContentResponse(String content, String filename, long size,
-            String source, String callerMethodName, String calleeLogicalId, int primaryLine) {
+            String source, String callerMethodName, String calleeLogicalId, int primaryLine,
+            boolean decompiled) {
         Map<String, Object> response = new HashMap<>();
         response.put("content", content);
         response.put("filename", filename);
@@ -924,6 +949,11 @@ public class FileUploadController {
             int callSiteLine = CallSiteLineLocator.locate(
                     content, callerMethodName, calleeLogicalId, primaryLine);
             response.put("callSiteLine", callSiteLine);
+        }
+        if (decompiled) {
+            // 展示内容由 .class 反编译生成：行号与字节码行号（调用图/漏洞行号）错位，
+            // 前端需退化为文本锚定（方法名定义行 / callSiteLine AST 定位）
+            response.put("decompiled", Boolean.TRUE);
         }
         return response;
     }
@@ -968,6 +998,20 @@ public class FileUploadController {
 
     private ArchiveEntryContent loadArchiveEntryContent(String filename, String entryHint) throws IOException {
         return loadArchiveEntryContent(filename, entryHint, true);
+    }
+
+    /** TODO-140：类名索引委托（dotted FQN → 索引条目）；索引不可用返回 null 走归档直查。 */
+    private java.util.function.Function<String, String> indexClassLookupOf(Path jarPath) {
+        if (artifactClassIndexService == null) {
+            return null;
+        }
+        return dotted -> {
+            try {
+                return artifactClassIndexService.lookupEntry(jarPath, dotted);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        };
     }
 
     private ArchiveEntryContent loadArchiveEntryContent(String filename, String entryHint,
@@ -1369,10 +1413,9 @@ public class FileUploadController {
             if (bestClassMatch != null) {
                 return bestClassMatch;
             }
-            if (bestSimpleMatch != null) {
-                return bestSimpleMatch;
-            }
 
+            // 嵌套归档搜索只认 FQCN 精确/后缀匹配：依赖入包后全包存在大量同名混淆类
+            // （/a.class 数十计），跨 jar 简单名兜底必然命中错误文件（如 dm/jdbc/a/a.class）
             if (allowNestedArchiveSearch) {
                 for (String nestedArchiveName : nestedArchiveEntries) {
                     ZipEntry nestedArchiveEntry = zipFile.getEntry(nestedArchiveName);
@@ -1386,7 +1429,7 @@ public class FileUploadController {
                             Files.copy(is, tempJar, StandardCopyOption.REPLACE_EXISTING);
                         }
                         try (ZipFile nestedZip = new ZipFile(tempJar.toFile())) {
-                            String found = resolveInSimpleZip(nestedZip, classEntry, javaEntry, simpleName);
+                            String found = resolveFqnInSimpleZip(nestedZip, classEntry, javaEntry);
                             if (found != null) {
                                 return "NESTED:" + nestedArchiveName + "!" + found;
                             }
@@ -1403,16 +1446,21 @@ public class FileUploadController {
                     }
                 }
             }
+
+            // 顶层简单名兜底仅对项目自身源码安全（不跨依赖 jar）
+            if (bestSimpleMatch != null) {
+                return bestSimpleMatch;
+            }
         }
         return bestJavaSourceMatch;
     }
 
-    private String resolveInSimpleZip(ZipFile zipFile, String classEntry, String javaEntry, String simpleName)
+    /** 嵌套归档内仅 FQCN 精确/后缀匹配（class 或 java），不做简单名兜底。 */
+    private String resolveFqnInSimpleZip(ZipFile zipFile, String classEntry, String javaEntry)
             throws IOException {
         String fqnClassSuffix = "/" + classEntry;
         String fqnJavaSuffix = "/" + javaEntry;
         String bestClass = null;
-        String bestSimpleClass = null;
         String bestJava = null;
         Enumeration<? extends ZipEntry> entries = zipFile.entries();
         while (entries.hasMoreElements()) {
@@ -1424,13 +1472,9 @@ public class FileUploadController {
             if (name.endsWith(".class")) {
                 if (name.equals(classEntry) || name.endsWith(fqnClassSuffix)) {
                     bestClass = JarClassEntryMatcher.pickShortestEntry(bestClass, name);
-                } else if (JarClassEntryMatcher.entryMatchesSimpleName(name, simpleName, ".class")) {
-                    bestSimpleClass = JarClassEntryMatcher.pickShortestEntry(bestSimpleClass, name);
                 }
             } else if (name.endsWith(".java")) {
                 if (name.equals(javaEntry) || name.endsWith(fqnJavaSuffix)) {
-                    bestJava = JarClassEntryMatcher.pickShortestEntry(bestJava, name);
-                } else if (JarClassEntryMatcher.entryMatchesSimpleName(name, simpleName, ".java")) {
                     bestJava = JarClassEntryMatcher.pickShortestEntry(bestJava, name);
                 }
             }
@@ -1438,11 +1482,9 @@ public class FileUploadController {
         if (bestClass != null) {
             return bestClass;
         }
-        if (bestSimpleClass != null) {
-            return bestSimpleClass;
-        }
         return bestJava;
     }
+
 
     private String normalizeArchiveEntryPath(String path) {
         String normalized = path == null ? "" : path.trim().replace('\\', '/');
@@ -3585,7 +3627,10 @@ public class FileUploadController {
                 return "// 反编译成功，但没有输出结果";
             }
             return new String(Files.readAllBytes(generatedJava), StandardCharsets.UTF_8);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Throwable（含 Error）：CFR 解析跨类引用时会 Class.forName 回退到本进程类路径，
+            // 依赖类引用后端没有的库（httpclient 等）抛 NoClassDefFoundError——按单类失败降级，
+            // 不得拖垮整次扫描
             return "// 反编译失败: " + e.getMessage();
         } finally {
             deleteDecompilerTempTree(tempInputDir);
@@ -3669,7 +3714,9 @@ public class FileUploadController {
                 return "// 反编译成功，但没有输出结果";
             }
             return selected.getJava();
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Throwable（含 Error）：CFR 解析跨类方法引用时 Class.forName 回退到本进程类路径，
+            // 依赖类引用后端没有的库（如 httpclient）抛 NoClassDefFoundError——按单类失败降级
             return "// 反编译失败: " + e.getMessage();
         } finally {
             deleteDecompilerTempTree(tempInputDir);

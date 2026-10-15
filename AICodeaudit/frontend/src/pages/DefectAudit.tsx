@@ -187,7 +187,17 @@ const DefectAudit: React.FC = () => {
   const [lastPathSaved, setLastPathSaved] = useState<HitDefectsSavedPayload | null>(null);
   const auditingDefectIdRef = useRef<number | null>(null);
   const loadedDefectQueryKeyRef = useRef<string>('');
-  const loadedSourceRef = useRef<{ projectId: string; className: string; content: string } | null>(null);
+  /** 渐进加载：首页渲染后剩余页后台补齐的进度（null=已全部加载）。 */
+  const [defectsLoadProgress, setDefectsLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
+  /** 拉取代际号：查询条件变化时旧的后台补页循环作废。 */
+  const defectsFetchGenerationRef = useRef(0);
+  /** callGraph 按需加载：in-flight 去重与失败缓存。 */
+  const callGraphInFlightRef = useRef(new Map<number, Promise<string>>());
+  const callGraphFailedIdsRef = useRef(new Set<number>());
+  /** 当前展示源码元信息；decompiled=true 表示内容来自 .class 反编译——图行号是字节码行号，与展示文本错位 */
+  const loadedSourceRef = useRef<
+    { projectId: string; className: string; content: string; decompiled: boolean } | null
+  >(null);
 
   const sourceProjectMode = projectConfig?.detectionMethod === 'Git拉取';
   const defectQueryKey = useMemo(() => {
@@ -246,7 +256,7 @@ const DefectAudit: React.FC = () => {
   }, [searchParams]);
 
   const applySourceContent = useCallback(
-    (projectId: string, className: string, content: string) => {
+    (projectId: string, className: string, content: string, decompiled = false) => {
       const next = content || '暂无代码内容';
       const loaded = loadedSourceRef.current;
       if (
@@ -257,7 +267,7 @@ const DefectAudit: React.FC = () => {
       ) {
         return false;
       }
-      loadedSourceRef.current = { projectId, className, content: next };
+      loadedSourceRef.current = { projectId, className, content: next, decompiled };
       setSourceCode(next);
       setCurrentSourceClass(className);
       return true;
@@ -283,7 +293,7 @@ const DefectAudit: React.FC = () => {
       if (!resolvedOptions.forceRefresh) {
         const exact = getCachedSource(cacheKey);
         if (exact) {
-          applySourceContent(projectId, className, exact.content);
+          applySourceContent(projectId, className, exact.content, exact.decompiled);
           return exact.callSiteLine;
         }
 
@@ -299,16 +309,17 @@ const DefectAudit: React.FC = () => {
 
         const classCached = getCachedContentForClass(projectId, className);
         if (classCached && !resolvedOptions.calleeLogicalId) {
-          applySourceContent(projectId, className, classCached.content);
+          applySourceContent(projectId, className, classCached.content, classCached.decompiled);
           setCachedSource(cacheKey, {
             content: classCached.content,
             callSiteLine: 0,
+            decompiled: classCached.decompiled,
           });
           return 0;
         }
         if (classCached && resolvedOptions.calleeLogicalId) {
           // 先展示缓存正文，后台补 callSiteLine
-          applySourceContent(projectId, className, classCached.content);
+          applySourceContent(projectId, className, classCached.content, classCached.decompiled);
         }
       }
 
@@ -352,13 +363,14 @@ const DefectAudit: React.FC = () => {
             ? parseInt(data.callSiteLine, 10)
             : 0;
       const normalizedCallSite = callSiteLine > 0 ? callSiteLine : 0;
-      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite });
+      const decompiled = data.decompiled === true;
+      setCachedSource(cacheKey, { content, callSiteLine: normalizedCallSite, decompiled });
       // 同步一份无 method 维度的 class 级缓存，便于后续跳转复用正文
       setCachedSource(
         buildSourceCacheKey({ projectId, className }),
-        { content, callSiteLine: 0 }
+        { content, callSiteLine: 0, decompiled }
       );
-      applySourceContent(projectId, className, content);
+      applySourceContent(projectId, className, content, decompiled);
       return normalizedCallSite;
     } catch (error) {
       console.error('获取源代码失败:', error);
@@ -389,6 +401,88 @@ const DefectAudit: React.FC = () => {
     }
   };
 
+  /** 漏洞列表分页页大小（首页秒开 + 后台补页）。 */
+  const DEFECTS_PAGE_SIZE = 500;
+
+  const fetchDefectsPage = async (
+    projectId: string,
+    params: URLSearchParams,
+    page: number,
+    size: number,
+  ) => {
+    const query = new URLSearchParams({ projectId, page: String(page), size: String(size) });
+    const requestedTaskId = params.get('taskId');
+    const requestedEngine = params.get('engine');
+    if (requestedTaskId) query.set('taskId', requestedTaskId);
+    if (requestedEngine) query.set('engine', requestedEngine);
+    const token = localStorage.getItem('token');
+    const response = await fetch(
+      `/api/defects?${query.toString()}`,
+      token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
+    );
+    if (!response.ok) {
+      throw new Error('获取漏洞数据失败');
+    }
+    return await response.json() as {
+      taskId?: number;
+      engine?: string;
+      scanFinishedAt?: string | null;
+      total?: number;
+      byType?: Record<string, number>;
+      defects?: DefectAuditRecord[];
+      componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
+    };
+  };
+
+  const formatDefectRows = (items: DefectAuditRecord[]): DefectAuditRecord[] =>
+    items.map((item) => {
+      const displayLocation = resolveDefectDisplayLocation(item);
+      return {
+        id: item.id,
+        projectId: item.projectId,
+        type: item.ruleType || item.type,
+        ruleType: item.ruleType,
+        severity: item.severity,
+        risk: item.severity === 'CRITICAL' ? '高风险' :
+              item.severity === 'HIGH' ? '高风险' :
+              item.severity === 'MEDIUM' ? '中风险' : '低风险',
+        name: item.name,
+        title: item.ruleName || item.name,
+        location: displayLocation.displayLocation,
+        status: item.status,
+        className: item.className,
+        lineNumber: item.lineNumber,
+        methodName: item.methodName,
+        file: item.file,
+        recommendation: item.recommendation,
+        sourceLink: item.sourceLink,
+        callGraph: item.callGraph,
+        createTime: item.createTime,
+        hit: item.hit,
+        proofStatus: item.proofStatus,
+        confidenceScore: item.confidenceScore,
+        pathTotal: item.pathTotal,
+        pathCompleted: item.pathCompleted,
+        pathSinkConfirmed: item.pathSinkConfirmed,
+        findingFingerprint: item.findingFingerprint,
+        aiAuditConclusion: item.aiAuditConclusion,
+        aiAuditResult: item.aiAuditResult,
+        aiAuditModelAudit: item.aiAuditModelAudit,
+        aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
+        aiAuditModelRag: item.aiAuditModelRag,
+        aiAuditModelRagProvider: item.aiAuditModelRagProvider,
+        discoverySource: item.discoverySource,
+        findingId: item.findingId,
+        vulnNo: item.vulnNo,
+        aiSuggestedStatus: item.aiSuggestedStatus,
+        diffStatus: item.diffStatus,
+        entryReach: item.entryReach,
+        httpRequests: item.httpRequests,
+        inputSourceMark: item.inputSourceMark,
+        inputSourceCategories: item.inputSourceCategories,
+      };
+    });
+
   const fetchDefects = useCallback(async () => {
     const projectId = searchParams.get('projectId');
     if (!projectId) {
@@ -402,103 +496,62 @@ const DefectAudit: React.FC = () => {
       setHasLoadedDefects(false);
     }
     setLoading(true);
+    // 渐进加载代际号：查询条件变化或重新拉取时，旧的后台补页循环立即作废
+    const generation = ++defectsFetchGenerationRef.current;
     try {
-      // 调用获取缺陷数据的接口
-      const token = localStorage.getItem('token');
-      const query = new URLSearchParams({ projectId });
-      const requestedTaskId = searchParams.get('taskId');
-      const requestedEngine = searchParams.get('engine');
-      if (requestedTaskId) query.set('taskId', requestedTaskId);
-      if (requestedEngine) query.set('engine', requestedEngine);
-      const response = await fetch(
-        `/api/defects?${query.toString()}`,
-        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
-      );
+      // 大结果集（依赖入包后单任务可达万级）改分页拉取：首页先渲染，剩余页后台顺序补齐
+      const firstPage = await fetchDefectsPage(projectId, searchParams, 0, DEFECTS_PAGE_SIZE);
+      if (defectsFetchGenerationRef.current !== generation) return;
+      const formattedDefects = formatDefectRows(firstPage.defects ?? []);
 
-      if (!response.ok) {
-        throw new Error('获取漏洞数据失败');
-      }
-
-      const data = await response.json() as {
-        taskId?: number;
-        engine?: string;
-        scanFinishedAt?: string | null;
-        total?: number;
-        byType?: Record<string, number>;
-        defects?: DefectAuditRecord[];
-        componentSummary?: { totalComponents?: number; totalComponentVulns?: number };
-      };
       setScanScope({
-        taskId: typeof data.taskId === 'number' ? data.taskId : undefined,
-        engine: typeof data.engine === 'string' ? data.engine : requestedEngine || undefined,
-        scanFinishedAt: typeof data.scanFinishedAt === 'string' ? data.scanFinishedAt : null,
+        taskId: typeof firstPage.taskId === 'number' ? firstPage.taskId : undefined,
+        engine: typeof firstPage.engine === 'string' ? firstPage.engine : searchParams.get('engine') || undefined,
+        scanFinishedAt: typeof firstPage.scanFinishedAt === 'string' ? firstPage.scanFinishedAt : null,
       });
       setAutoExpandedDefectTypes(false);
-      const formattedDefects: DefectAuditRecord[] = (data.defects ?? []).map((item) => {
-        const displayLocation = resolveDefectDisplayLocation(item);
-        return {
-          id: item.id,
-          projectId: item.projectId,
-          type: item.ruleType || item.type,
-          ruleType: item.ruleType,
-          severity: item.severity,
-          risk: item.severity === 'CRITICAL' ? '高风险' :
-                item.severity === 'HIGH' ? '高风险' :
-                item.severity === 'MEDIUM' ? '中风险' : '低风险',
-          name: item.name,
-          title: item.ruleName || item.name,
-          location: displayLocation.displayLocation,
-          status: item.status,
-          className: item.className,
-          lineNumber: item.lineNumber,
-          methodName: item.methodName,
-          file: item.file,
-          recommendation: item.recommendation,
-          sourceLink: item.sourceLink,
-          callGraph: item.callGraph,
-          createTime: item.createTime,
-          hit: item.hit,
-          proofStatus: item.proofStatus,
-          confidenceScore: item.confidenceScore,
-          pathTotal: item.pathTotal,
-          pathCompleted: item.pathCompleted,
-          pathSinkConfirmed: item.pathSinkConfirmed,
-          findingFingerprint: item.findingFingerprint,
-          aiAuditConclusion: item.aiAuditConclusion,
-          aiAuditResult: item.aiAuditResult,
-          aiAuditModelAudit: item.aiAuditModelAudit,
-          aiAuditModelAuditProvider: item.aiAuditModelAuditProvider,
-          aiAuditModelRag: item.aiAuditModelRag,
-          aiAuditModelRagProvider: item.aiAuditModelRagProvider,
-          discoverySource: item.discoverySource,
-          findingId: item.findingId,
-          vulnNo: item.vulnNo,
-          aiSuggestedStatus: item.aiSuggestedStatus,
-          diffStatus: item.diffStatus,
-          entryReach: item.entryReach,
-          httpRequests: item.httpRequests,
-          inputSourceMark: item.inputSourceMark,
-          inputSourceCategories: item.inputSourceCategories,
-        };
-      });
 
       // 更新总缺陷数量
-      setTotalDefects(data.total ?? formattedDefects.length);
+      setTotalDefects(firstPage.total ?? formattedDefects.length);
 
-      if (data.componentSummary) {
+      if (firstPage.componentSummary) {
         setComponentSummary({
-          totalComponents: data.componentSummary.totalComponents ?? 0,
-          totalComponentVulns: data.componentSummary.totalComponentVulns ?? 0,
+          totalComponents: firstPage.componentSummary.totalComponents ?? 0,
+          totalComponentVulns: firstPage.componentSummary.totalComponentVulns ?? 0,
         });
       }
 
-      setByTypeStats(data.byType || {});
+      setByTypeStats(firstPage.byType || {});
 
       setDefects(formattedDefects);
       setSelectedVulnerability((prev) => {
         if (!prev) return prev;
         return formattedDefects.find((item) => item.id === prev.id) ?? prev;
       });
+
+      const total = firstPage.total ?? formattedDefects.length;
+      if (formattedDefects.length < total) {
+        setDefectsLoadProgress({ loaded: formattedDefects.length, total });
+        void (async () => {
+          let loaded = formattedDefects.length;
+          const totalPages = Math.ceil(total / DEFECTS_PAGE_SIZE);
+          for (let page = 1; page < totalPages; page++) {
+            if (defectsFetchGenerationRef.current !== generation) return;
+            const next = await fetchDefectsPage(projectId, searchParams, page, DEFECTS_PAGE_SIZE);
+            if (defectsFetchGenerationRef.current !== generation) return;
+            const more = formatDefectRows(next.defects ?? []);
+            if (!more.length) break;
+            setDefects((prev) => prev.concat(more));
+            loaded += more.length;
+            setDefectsLoadProgress({ loaded, total });
+          }
+          if (defectsFetchGenerationRef.current === generation) {
+            setDefectsLoadProgress(null);
+          }
+        })();
+      } else {
+        setDefectsLoadProgress(null);
+      }
     } catch (error) {
       console.error('获取缺陷数据失败:', error);
     } finally {
@@ -812,6 +865,48 @@ const DefectAudit: React.FC = () => {
       setRightTabKey('summary');
     }
   }, [advancedFilteredDefects, selectedDefectId]);
+
+  // callGraph 按需加载：列表行不再携带（单行 30KB+），选中漏洞时单条拉取回填记录，
+  // 侧栏路径展开 / 跳转导航 / 路径选择等消费方自动可见
+  useEffect(() => {
+    if (selectedDefectId == null) return;
+    const current = selectedVulnerability;
+    if (!current || current.callGraph || callGraphFailedIdsRef.current.has(selectedDefectId)) return;
+    let cancelled = false;
+    const existing = callGraphInFlightRef.current.get(selectedDefectId);
+    const load = existing ?? (async () => {
+      try {
+        const token = localStorage.getItem('token');
+        const res = await fetch(`/api/defects/${selectedDefectId}/callGraph`,
+          token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json() as { id?: number; callGraph?: string };
+        return body.callGraph ?? '';
+      } finally {
+        callGraphInFlightRef.current.delete(selectedDefectId);
+      }
+    })();
+    callGraphInFlightRef.current.set(selectedDefectId, load);
+    void load.then((callGraph) => {
+      if (cancelled) return;
+      if (!callGraph) {
+        // 无调用图（或拉取失败）记录后不再重试，避免选中即打请求
+        callGraphFailedIdsRef.current.add(selectedDefectId);
+        return;
+      }
+      setDefects((prev) =>
+        prev.map((d) => (d.id === selectedDefectId ? { ...d, callGraph } : d)),
+      );
+      setSelectedVulnerability((prev) =>
+        prev && prev.id === selectedDefectId ? { ...prev, callGraph } : prev,
+      );
+    }).catch(() => {
+      if (!cancelled) callGraphFailedIdsRef.current.add(selectedDefectId);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDefectId, selectedVulnerability]);
 
   // 侧边栏子分类：每个类型分组只展示一个条目（随高级筛选变化）
   useEffect(() => {
@@ -1256,10 +1351,12 @@ const DefectAudit: React.FC = () => {
                 setSelectedVulnerability={setSelectedVulnerability}
                 setRightTabKey={setRightTabKey}
                 fetchSourceCode={fetchSourceCode}
+                loadedSourceRef={loadedSourceRef}
                 currentSourceClass={currentSourceClass}
                 selectedVulnerability={selectedVulnerability}
                 columns={columns}
                 filteredDefects={filteredDefects}
+                defectsLoadProgress={defectsLoadProgress}
                 loading={loading}
                 rightTabKey={rightTabKey}
                 totalDefects={totalDefects}

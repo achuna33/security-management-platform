@@ -38,7 +38,6 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 public class DefaultCodeParser implements CodeParser {
-
     /** java.lang 包下无需 import 即可使用的常见类（用于类名全限定解析） */
     private static final Set<String> JAVA_LANG_CLASSES = new HashSet<>(Arrays.asList(
         "String", "Integer", "Double", "Float", "Long", "Short", "Byte", "Character", "Boolean",
@@ -207,71 +206,11 @@ public class DefaultCodeParser implements CodeParser {
             // 使用JavaParser解析代码
             JavaParser parser = JavaParsers.light();
             com.github.javaparser.ParseResult<CompilationUnit> parseResult = parser.parse(code);
-            
+
             if (parseResult.isSuccessful()) {
                 CompilationUnit cu = parseResult.getResult().orElse(null);
                 if (cu != null) {
-                    // 提取导入信息
-                    Map<String, String> importMap = new HashMap<>();
-                    for (com.github.javaparser.ast.ImportDeclaration importDecl : cu.getImports()) {
-                        String importName = importDecl.getNameAsString();
-                        int lastDotIndex = importName.lastIndexOf('.');
-                        if (lastDotIndex != -1) {
-                            String className = importName.substring(lastDotIndex + 1);
-                            importMap.put(className, importName);
-                        }
-                    }
-                    
-                    // 定义八大基本类型
-                    Set<String> primitiveTypes = new HashSet<>(Arrays.asList(
-                        "byte", "short", "int", "long", "float", "double", "char", "boolean"
-                    ));
-                    
-                    // 遍历所有字段声明
-                    cu.accept(new VoidVisitorAdapter<Void>() {
-                        @Override
-                        public void visit(com.github.javaparser.ast.body.FieldDeclaration fd, Void arg) {
-                            super.visit(fd, arg);
-                            
-                            // 获取字段类型
-                            String type = fd.getElementType().asString();
-                            String fullType = type;
-                            
-                            // 提取类型名（去掉泛型部分）
-                            String typeName = type.split("<")[0].trim();
-                            
-                            // 优先处理基本类型
-                            if (!primitiveTypes.contains(typeName)) {
-                                // 尝试从importMap中查找对应的完整类型名
-                                String fullTypeName = importMap.get(typeName);
-                                if (fullTypeName != null) {
-                                    fullType = type.replace(typeName, fullTypeName);
-                                } else {
-                                    // 处理Java核心类（java.lang包下的类）
-                                    Set<String> javaLangClasses = new HashSet<>(Arrays.asList(
-                                        "String", "Integer", "Double", "Float", "Long", "Short", "Byte", "Character", "Boolean",
-                                        "Object", "Class", "System", "Runtime", "Exception", "Throwable", "Error", "Thread",
-                                        "BufferedReader", "FileReader", "InputStreamReader", "OutputStreamWriter",
-                                        "FileInputStream", "FileOutputStream", "BufferedInputStream", "BufferedOutputStream",
-                                        "File", "InputStream", "OutputStream", "Reader", "Writer", "IOException"
-                                    ));
-                                    if (javaLangClasses.contains(typeName)) {
-                                        fullType = type.replace(typeName, "java.lang." + typeName);
-                                    }
-                                }
-                            }
-                            
-                            // 处理多个变量声明在同一行的情况
-                            for (com.github.javaparser.ast.body.VariableDeclarator vd : fd.getVariables()) {
-                                FieldInfo field = new FieldInfo();
-                                field.setName(vd.getNameAsString());
-                                field.setType(fullType);
-                                field.setStatic(fd.isStatic());
-                                field.setTainted(false); // 默认不是污点字段
-                                fields.add(field);
-                            }
-                        }
-                    }, null);
+                    parseFieldsFromCu(cu, fields);
                 }
             } else {
                 log.warn("Failed to parse code with AST for parsing fields");
@@ -280,7 +219,76 @@ public class DefaultCodeParser implements CodeParser {
             log.error("Error parsing fields with JavaParser", e);
         }
     }
-    
+
+    /** 从已解析的 CompilationUnit 提取字段表（供一次解析多方复用）。 */
+    private static void parseFieldsFromCu(CompilationUnit cu, List<FieldInfo> fields) {
+        try {
+            // 提取导入信息
+            Map<String, String> importMap = new HashMap<>();
+            for (com.github.javaparser.ast.ImportDeclaration importDecl : cu.getImports()) {
+                String importName = importDecl.getNameAsString();
+                int lastDotIndex = importName.lastIndexOf('.');
+                if (lastDotIndex != -1) {
+                    String className = importName.substring(lastDotIndex + 1);
+                    importMap.put(className, importName);
+                }
+            }
+
+            // 定义八大基本类型
+            Set<String> primitiveTypes = new HashSet<>(Arrays.asList(
+                "byte", "short", "int", "long", "float", "double", "char", "boolean"
+            ));
+
+            // 遍历所有字段声明
+            cu.accept(new VoidVisitorAdapter<Void>() {
+                @Override
+                public void visit(com.github.javaparser.ast.body.FieldDeclaration fd, Void arg) {
+                    super.visit(fd, arg);
+
+                    // 获取字段类型
+                    String type = fd.getElementType().asString();
+                    String fullType = type;
+
+                    // 提取类型名（去掉泛型部分）
+                    String typeName = type.split("<")[0].trim();
+
+                    // 优先处理基本类型
+                    if (!primitiveTypes.contains(typeName)) {
+                        // 尝试从importMap中查找对应的完整类型名
+                        String fullTypeName = importMap.get(typeName);
+                        if (fullTypeName != null) {
+                            fullType = type.replace(typeName, fullTypeName);
+                        } else {
+                            // 处理Java核心类（java.lang包下的类）
+                            Set<String> javaLangClasses = new HashSet<>(Arrays.asList(
+                                "String", "Integer", "Double", "Float", "Long", "Short", "Byte", "Character", "Boolean",
+                                "Object", "Class", "System", "Runtime", "Exception", "Throwable", "Error", "Thread",
+                                "BufferedReader", "FileReader", "InputStreamReader", "OutputStreamWriter",
+                                "FileInputStream", "FileOutputStream", "BufferedInputStream", "BufferedOutputStream",
+                                "File", "InputStream", "OutputStream", "Reader", "Writer", "IOException"
+                            ));
+                            if (javaLangClasses.contains(typeName)) {
+                                fullType = type.replace(typeName, "java.lang." + typeName);
+                            }
+                        }
+                    }
+
+                    // 处理多个变量声明在同一行的情况
+                    for (com.github.javaparser.ast.body.VariableDeclarator vd : fd.getVariables()) {
+                        FieldInfo field = new FieldInfo();
+                        field.setName(vd.getNameAsString());
+                        field.setType(fullType);
+                        field.setStatic(fd.isStatic());
+                        field.setTainted(false); // 默认不是污点字段
+                        fields.add(field);
+                    }
+                }
+            }, null);
+        } catch (Exception e) {
+            log.error("Error parsing fields from CompilationUnit", e);
+        }
+    }
+
 
 
     /**
@@ -576,23 +584,107 @@ public class DefaultCodeParser implements CodeParser {
         }
 
         try {
-            // 解析完整代码以获取导入信息
-            Map<String, String> importMap = extractImportMap(fullCode);
-            // 解析完整代码以获取字段信息（作为缓存表）
-            List<CodeParser.FieldInfo> fields = new ArrayList<>();
-            parseFields(fullCode, fields);
+            // 同一类的多个方法会逐条进入污点数据流分析：导入表与字段只随源码变化，
+            // 按源码哈希取一次解析上下文（含解析失败的结果），避免每方法两遍全类 AST 解析——
+            // 依赖反编译源码动辄数 MB，逐方法全量解析会让污点阶段远超任务超时预算
+            ClassAnalysisContext context = analysisContextCache.get(
+                    sha256Hex(fullCode), key -> buildAnalysisContext(fullCode));
             // 使用AST语法树分析数据流
-            analyzeDataFlowWithAST(method, dataFlowRelations, importMap, fields);
+            analyzeDataFlowWithAST(method, dataFlowRelations, context.importMap, context.fields);
         } catch (Exception e) {
             log.error("Error analyzing data flow with AST", e);
         }
-        
+
         return dataFlowRelations;
+    }
+
+    /** 每源码一份的解析上下文：导入表（正则）+ 字段表 + 一次 AST 解析的 CompilationUnit（供复用）。 */
+    private static final class ClassAnalysisContext {
+        final int sourceLength;
+        final Map<String, String> importMap;
+        final List<CodeParser.FieldInfo> fields;
+        /** 解析失败或源码超限跳过时为 null；只读遍历，跨方法/线程不做变更。 */
+        final CompilationUnit cu;
+
+        ClassAnalysisContext(int sourceLength, Map<String, String> importMap,
+                List<CodeParser.FieldInfo> fields, CompilationUnit cu) {
+            this.sourceLength = sourceLength;
+            this.importMap = importMap;
+            this.fields = fields;
+            this.cu = cu;
+        }
+    }
+
+    /**
+     * 超过该长度的源码跳过全文件 AST 解析（字段/Web 污点源降级为空，方法体分析不受影响）——
+     * 反编译出的巨型类单次解析+校验就要分钟级，是污点阶段的主要时间黑洞。
+     */
+    static final int MAX_FULL_PARSE_SOURCE_CHARS = 2 * 1024 * 1024;
+
+    /** 实例被多处 new（CPGFlowService 等），缓存必须 static 才能跨实例复用。 */
+    private static final com.github.benmanes.caffeine.cache.Cache<String, ClassAnalysisContext>
+            analysisContextCache = com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+            // CompilationUnit 常驻内存约为源码的 10~20 倍，按 16 倍计权防止缓存拖垮堆
+            .maximumWeight(64L * 1024L * 1024L)
+            .weigher((String key, ClassAnalysisContext value) ->
+                    value.cu != null ? value.sourceLength * 16 : value.sourceLength)
+            .expireAfterAccess(10, java.util.concurrent.TimeUnit.MINUTES)
+            .build();
+
+    private ClassAnalysisContext buildAnalysisContext(String code) {
+        Map<String, String> importMap = extractImportMap(code);
+        if (code.length() > MAX_FULL_PARSE_SOURCE_CHARS) {
+            log.warn("源码超过 {} 字符，跳过全文件 AST 解析（字段/Web 污点源降级），len={}",
+                    MAX_FULL_PARSE_SOURCE_CHARS, code.length());
+            return new ClassAnalysisContext(code.length(), importMap,
+                    new ArrayList<CodeParser.FieldInfo>(), null);
+        }
+        CompilationUnit cu = null;
+        List<CodeParser.FieldInfo> fields = new ArrayList<>();
+        try {
+            com.github.javaparser.ParseResult<CompilationUnit> parseResult =
+                    JavaParsers.light().parse(code);
+            if (parseResult.isSuccessful()) {
+                cu = parseResult.getResult().orElse(null);
+            } else {
+                log.warn("Failed to parse code for analysis context");
+            }
+        } catch (Exception e) {
+            log.error("Error parsing code for analysis context", e);
+        }
+        if (cu != null) {
+            parseFieldsFromCu(cu, fields);
+        }
+        return new ClassAnalysisContext(code.length(), importMap, fields, cu);
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            // SHA-256 必存在；兜底退化为长度哈希（仅影响缓存命中，不影响正确性）
+            return Integer.toHexString(text.hashCode()) + ":" + text.length();
+        }
     }
 
     @Override
     public Map<String, String> collectWebInputTaintSources(MethodInfo method, String fullCode) {
-        return WebFrameworkTaintSourceCollector.collect(method, fullCode);
+        // 与 analyzeDataFlow 共用同一份解析上下文：避免每方法再对全类源码做一次 AST 解析
+        if (fullCode == null || method == null) {
+            return new HashMap<>();
+        }
+        ClassAnalysisContext context = analysisContextCache.get(
+                sha256Hex(fullCode), key -> buildAnalysisContext(fullCode));
+        if (context == null || context.cu == null) {
+            return new HashMap<>();
+        }
+        return WebFrameworkTaintSourceCollector.collect(method, context.cu);
     }
 
     @Override
@@ -605,37 +697,34 @@ public class DefaultCodeParser implements CodeParser {
     }
     
     /**
-     * 从完整代码中提取导入信息
+     * 从完整代码中提取导入信息。
+     * 行级正则扫描：import 语句是行首关键字语法，无需为此做全文件 AST 解析
+     * （依赖反编译源码体积大，逐方法全量解析是污点阶段的性能悬崖）。
      */
     private Map<String, String> extractImportMap(String code) {
         Map<String, String> importMap = new HashMap<>();
-        
+
         try {
-            JavaParser parser = JavaParsers.light();
-            com.github.javaparser.ParseResult<CompilationUnit> parseResult = parser.parse(code);
-            
-            if (parseResult.isSuccessful()) {
-                CompilationUnit cu = parseResult.getResult().orElse(null);
-                if (cu != null) {
-                    // 提取所有import语句
-                    for (com.github.javaparser.ast.ImportDeclaration importDecl : cu.getImports()) {
-                        String importName = importDecl.getNameAsString();
-                        int lastDotIndex = importName.lastIndexOf('.');
-                        if (lastDotIndex != -1) {
-                            String className = importName.substring(lastDotIndex + 1);
-                            importMap.put(className, importName);
-                        }
-                    }
+            java.util.regex.Matcher matcher = IMPORT_LINE_PATTERN.matcher(code);
+            while (matcher.find()) {
+                String importName = matcher.group(2);
+                int lastDotIndex = importName.lastIndexOf('.');
+                if (lastDotIndex != -1) {
+                    String className = importName.substring(lastDotIndex + 1);
+                    importMap.put(className, importName);
                 }
-            } else {
-                log.warn("Failed to parse code with AST for extracting imports");
             }
         } catch (Exception e) {
-            log.error("Error extracting imports with JavaParser", e);
+            log.error("Error extracting imports by line scan", e);
         }
-        
+
         return importMap;
     }
+
+    /** {@code import [static] a.b.C;} / {@code import a.b.*;}（MULTILINE 行首匹配）。 */
+    private static final java.util.regex.Pattern IMPORT_LINE_PATTERN = java.util.regex.Pattern.compile(
+            "^[ \\t]*import[ \\t]+(static[ \\t]+)?([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*(?:\\.\\*)?)[ \\t]*;",
+            java.util.regex.Pattern.MULTILINE);
     
     /**
      * D-II 修复：将 Dummy 类内部的相对行号转换为原始源码行号。

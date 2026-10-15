@@ -5,6 +5,7 @@ import {
   Typography,
   Button,
   Input,
+  Popconfirm,
   Select,
   Progress,
   Spin,
@@ -21,9 +22,10 @@ import {
   RobotOutlined,
   ReloadOutlined,
   FileTextOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import HoverExpandAlert from '../components/HoverExpandAlert';
-import { get, post } from '../utils/api';
+import { get, post, patch } from '../utils/api';
 import WorkerLogDrawer from '../components/WorkerLogDrawer';
 import { canViewAgentRecords } from '../utils/authz';
 import { agentRecordsUrl } from '../utils/agentRecords';
@@ -412,6 +414,21 @@ const AuditTasks: React.FC = () => {
     }
   };
 
+  /** 终止扫描中任务：置取消标记并中断流水线线程，任务通常数秒内转 cancelled */
+  const handleCancelTask = async (taskId: number) => {
+    try {
+      await patch<void>(`/api/audit-tasks/${taskId}/cancel`, undefined);
+      setAuditTasks((prev) =>
+        prev.map((task) =>
+          task.id === taskId ? { ...task, status: 'cancelled' } : task
+        )
+      );
+      message.info(`已请求终止任务 #${taskId}，正在停止…`);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '终止请求失败');
+    }
+  };
+
   const handleRunSecurityAgent = async (task: AuditTask, force = false) => {
     setAgentActionTaskId(task.id);
     try {
@@ -641,6 +658,20 @@ const AuditTasks: React.FC = () => {
                   )}
                   {task.projectId && canViewAgentRecords() && (
                     <Button onClick={() => navigate(agentRecordsUrl({ projectId: task.projectId, taskId: task.id }))}>Agent 记录</Button>
+                  )}
+                  {(task.status === 'pending' || task.status === 'running') && (
+                    <Popconfirm
+                      title="终止该扫描任务？"
+                      description="终止后本次扫描作废，可重新发起。"
+                      okText="终止"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => handleCancelTask(task.id)}
+                    >
+                      <Tooltip title="终止扫描">
+                        <Button type="text" danger icon={<StopOutlined />} />
+                      </Tooltip>
+                    </Popconfirm>
                   )}
                   {task.status === 'pending' && (
                     <Button

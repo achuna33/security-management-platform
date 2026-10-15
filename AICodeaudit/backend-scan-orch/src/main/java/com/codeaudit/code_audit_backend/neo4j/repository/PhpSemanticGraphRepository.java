@@ -108,4 +108,20 @@ public interface PhpSemanticGraphRepository extends Neo4jRepository<Method, Stri
     @Query("MATCH (n) WHERE (n:PhpFile OR n:PhpClass OR n:PhpRoute) AND n.projectId = $projectId "
             + "AND n.graphBuildId = $graphBuildId DETACH DELETE n")
     void rollbackSemanticLayer(@Param("projectId") Long projectId, @Param("graphBuildId") String graphBuildId);
+
+    /** 整项目语义层清空：项目删除 / 清图入口 / 孤儿回收用（DETACH 一并清结构关系）。 */
+    @Query("MATCH (n) WHERE (n:PhpFile OR n:PhpClass OR n:PhpRoute) AND n.projectId = $projectId "
+            + "DETACH DELETE n")
+    void deleteAllByProjectId(@Param("projectId") Long projectId);
+
+    /** 全库 projectId 枚举：孤儿图对账用。 */
+    @Query("MATCH (n) WHERE (n:PhpFile OR n:PhpClass OR n:PhpRoute) AND n.projectId IS NOT NULL "
+            + "RETURN DISTINCT n.projectId")
+    List<Long> findProjectIds();
+
+    /** 图治理盘点：按项目统计 PHP 语义层节点数（返回 map 投影，SDN 多列需单值映射）。 */
+    @Query("MATCH (n) WHERE (n:PhpFile OR n:PhpClass OR n:PhpRoute) AND n.projectId IS NOT NULL "
+            + "WITH n.projectId AS projectId, count(n) AS cnt "
+            + "RETURN {projectId: projectId, cnt: cnt}")
+    List<Map<String, Object>> countSemanticNodesGroupByProject();
 }

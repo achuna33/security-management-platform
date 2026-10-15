@@ -24,6 +24,42 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
     // 根据项目ID删除所有方法和关系
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId DETACH DELETE m")
     void deleteByProjectId(Long projectId);
+
+    // ---------------------------------------------------------------- 图数据治理（孤儿对账 / pending 清扫）
+
+    /** 全库 projectId 枚举：孤儿图对账用（图里有、projects 表没有即孤儿）。 */
+    @Query("MATCH (m:Method) WHERE m.projectId IS NOT NULL RETURN DISTINCT m.projectId")
+    List<Long> findProjectIds();
+
+    /** 图治理盘点：按项目统计已发布的 Method 节点数（返回 map 投影，SDN 多列需单值映射）。 */
+    @Query("MATCH (m:Method) WHERE m.projectId IS NOT NULL "
+           + "AND coalesce(m.pendingGraphBuildNew, false) = false "
+           + "WITH m.projectId AS projectId, count(m) AS cnt "
+           + "RETURN {projectId: projectId, cnt: cnt}")
+    List<Map<String, Object>> countMethodsGroupByProject();
+
+    /** 图治理盘点：按项目统计已发布的 CALLS 边数（经 caller 侧归属项目）。 */
+    @Query("MATCH (a:Method)-[r:CALLS]->(b:Method) WHERE a.projectId IS NOT NULL "
+           + "AND coalesce(r.pendingGraphBuildNew, false) = false "
+           + "WITH a.projectId AS projectId, count(r) AS cnt "
+           + "RETURN {projectId: projectId, cnt: cnt}")
+    List<Map<String, Object>> countCallsGroupByProject();
+
+    /** 存在未发布 pending 半成品的项目清单。 */
+    @Query("MATCH (m:Method) WHERE m.pendingGraphBuildId IS NOT NULL RETURN DISTINCT m.projectId")
+    List<Long> findProjectIdsWithPendingBuild();
+
+    /** 项目内全部未发布的 pending 构建号（节点侧）。 */
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId AND m.pendingGraphBuildId IS NOT NULL "
+           + "RETURN DISTINCT m.pendingGraphBuildId")
+    List<String> findPendingGraphBuildIds(@Param("projectId") Long projectId);
+
+    /** 项目内全部未发布的 pending 构建号（边侧防御性枚举，经端点节点归属项目）。 */
+    @Query("MATCH (a:Method)-[r:CALLS]->(b:Method) "
+           + "WHERE a.projectId = $projectId AND b.projectId = $projectId "
+           + "AND r.pendingGraphBuildId IS NOT NULL "
+           + "RETURN DISTINCT r.pendingGraphBuildId")
+    List<String> findPendingGraphBuildIdsOnRelationships(@Param("projectId") Long projectId);
     
     // 根据方法ID和项目ID查询方法（支持存储主键或旧版 logicalId + projectId）
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
@@ -245,6 +281,31 @@ public interface MethodRepository extends Neo4jRepository<Method, String> {
     void deleteNewPendingMethodNodesForGraphBuild(
             @Param("projectId") Long projectId,
             @Param("graphBuildId") String graphBuildId);
+
+    /**
+     * 分批回滚（图治理/大图场景）：删除本代 pendingNew=true 的 CALLS 边，每批至多
+     * batchLimit 条并返回本批删除数，调用方循环直至返回值小于批上限。
+     * 单事务全量删除在数十万边量级会撞 dbms.memory.transaction.total.max。
+     */
+    @Query("MATCH (a:Method)-[rel:CALLS]->(b:Method) " +
+           "WHERE a.projectId = $projectId AND b.projectId = $projectId " +
+           "AND rel.pendingGraphBuildId = $graphBuildId " +
+           "AND coalesce(rel.pendingGraphBuildNew, false) = true " +
+           "WITH rel LIMIT $batchLimit DELETE rel RETURN count(rel) AS deleted")
+    long deleteNewPendingCallRelationshipsForGraphBuildBatch(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
+
+    /** 分批回滚：删除本代 pendingNew=true 的 Method 节点（DETACH 连带剩余边）。 */
+    @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
+           "AND m.pendingGraphBuildId = $graphBuildId " +
+           "AND coalesce(m.pendingGraphBuildNew, false) = true " +
+           "WITH m LIMIT $batchLimit DETACH DELETE m RETURN count(m) AS deleted")
+    long deleteNewPendingMethodNodesForGraphBuildBatch(
+            @Param("projectId") Long projectId,
+            @Param("graphBuildId") String graphBuildId,
+            @Param("batchLimit") int batchLimit);
 
     @Query("MATCH (m:Method) WHERE m.projectId = $projectId " +
            "AND m.pendingGraphBuildId = $graphBuildId " +

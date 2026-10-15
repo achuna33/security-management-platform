@@ -1,4 +1,4 @@
-import { get, post } from './api';
+import { get, post, patch } from './api';
 import { normalizeAnalysisEngine } from './analysisEngine';
 
 export interface ScanTaskProgress {
@@ -202,6 +202,11 @@ export async function createScanTask(payload: {
 
 export async function fetchScanTaskProgress(taskId: number): Promise<ScanTaskProgress> {
   return get<ScanTaskProgress>(`/api/audit-tasks/${taskId}/progress`);
+}
+
+/** 终止扫描中任务：置取消标记并中断流水线线程，任务通常数秒内转 cancelled。 */
+export async function cancelScanTask(taskId: number): Promise<void> {
+  await patch<void>(`/api/audit-tasks/${taskId}/cancel`, undefined);
 }
 
 export async function pollScanTaskUntilDone(

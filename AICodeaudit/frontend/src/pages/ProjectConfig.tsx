@@ -7,10 +7,15 @@ import {
   Checkbox,
   Divider,
   Input,
+  Modal,
+  Popover,
+  Radio,
   Segmented,
   Select,
+  Space,
   Spin,
   Switch,
+  Table,
   Tag,
   Typography,
   message,
@@ -75,6 +80,18 @@ interface ProjectConfigResponse {
   sdkSourceSearchEnabled?: boolean;
   forceGitRefresh?: boolean;
   scanComponentVulnerabilities?: boolean;
+  /** 拉取依赖文件：Maven/npm/Go/PHP 自动识别清单下载依赖到包内（Git 拉取与 zip 上传均适用） */
+  fetchDependencies?: boolean;
+  /** SAST 与 AI 分析依赖代码（与组件漏洞扫描相互独立；默认关闭） */
+  analyzeDependencyCode?: boolean;
+  /** 依赖代码扫描模式：ALL=忽略名单外全扫（默认）；CUSTOM=只扫白名单规则匹配项 */
+  dependencyScanMode?: string;
+  /** CUSTOM 模式白名单规则（每行一条，* 为通配，如 *demo*） */
+  dependencyCustomPatterns?: string;
+  /** 保存未阻断但源码包同步失败（如依赖工具链缺失）时的后端告警 */
+  sourceSyncWarning?: string;
+  /** 尽力拉取的依赖失败明细（JSON 数组字符串：ecosystem/name/version/error）；空=全部成功 */
+  depFetchFailures?: string;
   /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
   aiAuditConfidenceThreshold?: number;
   /** AI 审计总开关：LLM 增强判定层；关闭时 SAST 结论直接入台账（缺省视为开启） */
@@ -98,6 +115,29 @@ interface SystemInfoResponse {
   id?: number;
   repositoryUrl?: string | null;
 }
+
+interface DependencyIgnoreRuleItem {
+  id: number;
+  ecosystem: string;
+  componentName: string;
+  remark?: string | null;
+  enabled: boolean;
+}
+
+interface DependencyFetchFailureItem {
+  ecosystem: string;
+  name: string;
+  version: string;
+  error: string;
+}
+
+const DEP_IGNORE_ECOSYSTEM_LABELS: Record<string, string> = {
+  MAVEN: 'Maven',
+  NPM: 'npm',
+  GO: 'Go',
+  COMPOSER: 'Composer',
+  ANY: '全生态',
+};
 
 interface FileInfoResponse {
   originalFilename?: string;
@@ -175,6 +215,10 @@ const ProjectConfig: React.FC = () => {
     sdkSourceSearchEnabled: true,
     forceGitRefresh: false,
     scanComponentVulnerabilities: false,
+    fetchDependencies: false,
+    analyzeDependencyCode: false,
+    dependencyScanMode: 'ALL',
+    dependencyCustomPatterns: '',
     aiAuditConfidenceThreshold: 0.5,
     aiAuditEnabled: true,
     aiAuditModel: '',
@@ -195,6 +239,43 @@ const ProjectConfig: React.FC = () => {
   const [branchOptions, setBranchOptions] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState<boolean>(false);
   const [branchError, setBranchError] = useState<string | null>(null);
+
+  // 依赖分析高级弹窗：组件忽略名单（只读展示，维护入口在 设置→扫描引擎→组件忽略名单）
+  const [depAdvancedOpen, setDepAdvancedOpen] = useState(false);
+  const [depIgnoreRules, setDepIgnoreRules] = useState<DependencyIgnoreRuleItem[]>([]);
+  const [depIgnoreLoading, setDepIgnoreLoading] = useState(false);
+  // 尽力拉取的依赖失败明细（进入项目气泡提示；保存响应也会更新）
+  const [depFetchFailures, setDepFetchFailures] = useState<DependencyFetchFailureItem[]>([]);
+
+  const parseDepFetchFailures = (raw?: string | null): DependencyFetchFailureItem[] => {
+    if (!raw || !raw.trim()) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  useEffect(() => {
+    if (depFetchFailures.length > 0) {
+      message.warning(`上次依赖拉取有 ${depFetchFailures.length} 个失败，详见「依赖与源码」区块提示`, 6);
+    }
+  }, [depFetchFailures]);
+
+  const openDependencyAdvanced = async () => {
+    setDepAdvancedOpen(true);
+    if (depIgnoreRules.length > 0 || depIgnoreLoading) return;
+    setDepIgnoreLoading(true);
+    try {
+      const data = await get<{ content: DependencyIgnoreRuleItem[] }>('/api/component-ignore-rules');
+      setDepIgnoreRules(data?.content ?? []);
+    } catch (err) {
+      message.warning('组件忽略名单加载失败（可能需要管理员权限），可在 设置 → 扫描引擎 → 组件忽略名单 中查看');
+    } finally {
+      setDepIgnoreLoading(false);
+    }
+  };
   const branchSourceRef = useRef<{ url: string; credentialId: number | null } | null>(null);
 
   // 上传文件状态
@@ -207,6 +288,13 @@ const ProjectConfig: React.FC = () => {
   const [languageError, setLanguageError] = useState<boolean>(false);
   // 一语言一引擎：分析引擎随编程语言自动派生，不再提供引擎选择
   const derivedEngine = getDefaultEngineForLanguage(formData.language);
+  // 拉取依赖文件支持的生态（JAVA字节码为制品形态、C# 暂不支持，均不显示开关）
+  const dependencyFetchSupported = [
+    LANGUAGE_JAVA_SOURCE,
+    LANGUAGE_JAVASCRIPT,
+    LANGUAGE_GO,
+    LANGUAGE_PHP,
+  ].includes(formData.language);
   // 存量 AI 技能引擎（巡检模式）项目：保存后将切换为语言派生引擎，需要给出警示
   const [legacyAiMem, setLegacyAiMem] = useState<boolean>(false);
 
@@ -328,6 +416,10 @@ const ProjectConfig: React.FC = () => {
           sdkSourceSearchEnabled: true,
           forceGitRefresh: false,
           scanComponentVulnerabilities: false,
+          fetchDependencies: false,
+          analyzeDependencyCode: false,
+          dependencyScanMode: 'ALL',
+          dependencyCustomPatterns: '',
           aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
           aiAuditModel: '',
@@ -372,6 +464,10 @@ const ProjectConfig: React.FC = () => {
               sdkSourceSearchEnabled: configData.sdkSourceSearchEnabled !== false,
               forceGitRefresh: false,
               scanComponentVulnerabilities: Boolean(configData.scanComponentVulnerabilities),
+              fetchDependencies: Boolean(configData.fetchDependencies),
+              analyzeDependencyCode: Boolean(configData.analyzeDependencyCode),
+              dependencyScanMode: configData.dependencyScanMode === 'CUSTOM' ? 'CUSTOM' : 'ALL',
+              dependencyCustomPatterns: configData.dependencyCustomPatterns || '',
               aiAuditConfidenceThreshold: typeof configData.aiAuditConfidenceThreshold === 'number'
                 ? configData.aiAuditConfidenceThreshold
                 : 0.5,
@@ -391,6 +487,8 @@ const ProjectConfig: React.FC = () => {
               securityAgentSyncToVulnOps: configData.securityAgentSyncToVulnOps !== false,
               unzipFileBlacklist: configData.unzipFileBlacklist || '',
             });
+            // 尽力拉取失败明细（后端 JSON）→ 气泡展示（effect 触发进页 warning）
+            setDepFetchFailures(parseDepFetchFailures(configData.depFetchFailures));
 
             // 如果有fileUuid，设置已上传文件信息
             if (configData.fileUuid) {
@@ -441,6 +539,10 @@ const ProjectConfig: React.FC = () => {
               sdkSourceSearchEnabled: true,
               forceGitRefresh: false,
               scanComponentVulnerabilities: false,
+              fetchDependencies: false,
+              analyzeDependencyCode: false,
+              dependencyScanMode: 'ALL',
+              dependencyCustomPatterns: '',
               aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
           aiAuditModel: '',
@@ -478,6 +580,10 @@ const ProjectConfig: React.FC = () => {
             sdkSourceSearchEnabled: true,
             forceGitRefresh: false,
             scanComponentVulnerabilities: false,
+            fetchDependencies: false,
+            analyzeDependencyCode: false,
+            dependencyScanMode: 'ALL',
+            dependencyCustomPatterns: '',
             aiAuditConfidenceThreshold: 0.5,
           aiAuditEnabled: true,
           aiAuditModel: '',
@@ -762,6 +868,10 @@ const ProjectConfig: React.FC = () => {
         sdkSourceSearchEnabled: formData.sdkSourceSearchEnabled,
         forceGitRefresh: formData.forceGitRefresh,
         scanComponentVulnerabilities: formData.scanComponentVulnerabilities,
+        fetchDependencies: formData.fetchDependencies,
+        analyzeDependencyCode: formData.analyzeDependencyCode,
+        dependencyScanMode: formData.dependencyScanMode || 'ALL',
+        dependencyCustomPatterns: formData.dependencyCustomPatterns || '',
         aiAuditConfidenceThreshold: formData.aiAuditConfidenceThreshold,
         aiAuditEnabled: formData.aiAuditEnabled,
         aiAuditModel: formData.aiAuditModel || '',
@@ -780,8 +890,19 @@ const ProjectConfig: React.FC = () => {
       console.log('提交的配置数据:', configData);
 
       // 调用后端API保存配置
-      const result = await post('/api/project-configs', configData);
+      const result = await post<ProjectConfigResponse>('/api/project-configs', configData);
       console.log('保存配置成功:', result);
+
+      // 源码包同步失败不阻断保存（如依赖工具链缺失），但必须让用户知道当前包未按新口径更新
+      if (result?.sourceSyncWarning) {
+        message.warning(result.sourceSyncWarning, 8);
+      }
+
+      // 尽力拉取：保存成功但有失败依赖 —— toast 提示数量（明细气泡在下次进入配置页展示）
+      const savedFailures = parseDepFetchFailures(result?.depFetchFailures);
+      if (savedFailures.length > 0) {
+        message.warning(`依赖拉取完成，${savedFailures.length} 个依赖失败（已尽力拉取其余依赖），详见依赖与源码提示`, 10);
+      }
 
       // 保存成功后显示提示信息
       message.success(
@@ -793,7 +914,8 @@ const ProjectConfig: React.FC = () => {
       // 跳转到项目列表页面
       navigate(`/system/${systemId}/projects`);
     } catch (err) {
-      message.error('保存配置失败: ' + (err instanceof Error ? err.message : '未知错误'));
+      // 依赖拉取等失败详情较长（含缺失构件与仓库地址），toast 停留 12s 保证可读完
+      message.error('保存配置失败: ' + (err instanceof Error ? err.message : '未知错误'), 12);
     } finally {
       hideSaving();
       setSavingConfig(false);
@@ -1038,6 +1160,46 @@ const ProjectConfig: React.FC = () => {
             <div style={formRowStyle}>
               <Text style={labelStyle}>依赖与源码</Text>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {depFetchFailures.length > 0 && (
+                  <Popover
+                    title={`依赖拉取失败（${depFetchFailures.length} 个，其余依赖已尽力拉取）`}
+                    trigger="click"
+                    placement="topLeft"
+                    content={(
+                      <div style={{ maxWidth: 620 }}>
+                        <Table<DependencyFetchFailureItem>
+                          rowKey={(r) => `${r.ecosystem}:${r.name}:${r.version}`}
+                          size="small"
+                          dataSource={depFetchFailures}
+                          pagination={false}
+                          scroll={{ y: 240 }}
+                          columns={[
+                            { title: '生态', dataIndex: 'ecosystem', width: 80 },
+                            { title: '依赖', dataIndex: 'name', render: (v: string) => <Text code style={{ fontSize: 12 }}>{v}</Text> },
+                            { title: '版本', dataIndex: 'version', width: 90 },
+                            {
+                              title: '失败原因',
+                              dataIndex: 'error',
+                              render: (v: string) => (
+                                <Text type="secondary" style={{ fontSize: 12 }}>{v || '依赖解析失败'}</Text>
+                              ),
+                            },
+                          ]}
+                        />
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          失败依赖不进入分析（SCA 组件清单不受影响）；修复私服/网络后勾选「保存时重新拉取源码」重试。
+                        </Text>
+                      </div>
+                    )}
+                  >
+                    <Text
+                      type="danger"
+                      style={{ fontSize: 12, cursor: 'pointer', width: 'fit-content' }}
+                    >
+                      ⚠ {depFetchFailures.length} 个依赖拉取失败，其余依赖已尽力拉取——点击查看明细
+                    </Text>
+                  </Popover>
+                )}
                 <Checkbox
                   checked={formData.sdkSourceSearchEnabled}
                   onChange={(event) => setFormData((prev) => ({
@@ -1055,10 +1217,41 @@ const ProjectConfig: React.FC = () => {
                     scanComponentVulnerabilities: event.target.checked,
                   }))}
                 >
-                  扫描组件漏洞
+                  启用SCA
                 </Checkbox>
+                {dependencyFetchSupported && (
+                  <Checkbox
+                    checked={formData.fetchDependencies}
+                    onChange={(event) => setFormData((prev) => ({
+                      ...prev,
+                      fetchDependencies: event.target.checked,
+                    }))}
+                  >
+                  拉取依赖文件
+                </Checkbox>
+                )}
+                <div style={{ display: 'flex', alignItems: 'center' }}>
+                  <Checkbox
+                    checked={formData.analyzeDependencyCode}
+                    onChange={(event) => setFormData((prev) => ({
+                      ...prev,
+                      analyzeDependencyCode: event.target.checked,
+                    }))}
+                  >
+                  SAST 与 AI 分析依赖代码
+                </Checkbox>
+                  <Typography.Link
+                    style={{ fontSize: 12, marginLeft: 6 }}
+                    onClick={() => void openDependencyAdvanced()}
+                  >
+                    高级
+                  </Typography.Link>
+                </div>
                 <Text type="secondary" style={{ fontSize: 12 }}>
-                  SDK/JAR 源码搜索仅用于源码查看和跳转定义，不参与漏洞检测；开启组件漏洞扫描后，组件依赖代码才会进入 Neo4j 调用图和漏洞分析。
+                  SDK/JAR 源码搜索仅用于源码查看和跳转定义，不参与漏洞检测；启用 SCA 后，组件依赖清单进入漏洞比对。
+                  {' 勾选「SAST 与 AI 分析依赖代码」后，依赖代码才会进入 Neo4j 调用图、SAST 检测与 AI 审计（与 SCA 相互独立）；默认关闭——第三方代码问题通常以升级组件方式修复（见 SCA 组件扫描），分析成本高；注意关闭时 SCA 可达性标注会因调用图缺少依赖代码路径而精度下降。'}
+                  {dependencyFetchSupported
+                    ? ' 依赖拉取自动识别 Maven/npm/Go/PHP 清单（pom.xml、package.json、go.mod、composer.json），下载至包内 target/dependency、node_modules、vendor（需开启「分析依赖代码」才会参与分析）；本地上传 zip 与 Git 拉取均适用；依赖源优先平台设置的 Nexus（各生态仓库名可配），未配置回退服务端配置。' : ''}
                 </Text>
               </div>
             </div>
@@ -1425,6 +1618,132 @@ const ProjectConfig: React.FC = () => {
 
       {/* 加载中 */}
       <Spin fullscreen spinning={loading} />
+
+      {/* 依赖分析范围（高级）弹窗 */}
+      <Modal
+        open={depAdvancedOpen}
+        title="依赖分析范围（高级）"
+        footer={null}
+        onCancel={() => setDepAdvancedOpen(false)}
+        width={780}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Text strong style={{ fontSize: 13 }}>扫描模式</Text>
+          <Radio.Group
+            value={formData.dependencyScanMode || 'ALL'}
+            onChange={(event) => setFormData((prev) => ({
+              ...prev,
+              dependencyScanMode: event.target.value,
+            }))}
+          >
+            <Space direction="vertical">
+              <Radio value="ALL">
+                <Text style={{ fontSize: 13 }}>不在忽略名单里的全扫（默认）</Text>
+              </Radio>
+              <Radio value="CUSTOM">
+                <Text style={{ fontSize: 13 }}>只扫描自定义规则的内容</Text>
+              </Radio>
+            </Space>
+          </Radio.Group>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            模式在「SAST 与 AI 分析依赖代码」开启时生效；业务源码不受模式影响（始终扫描）；SCA 组件清单与 CVE 比对不受模式影响。
+          </Text>
+        </div>
+
+        {(formData.dependencyScanMode || 'ALL') === 'CUSTOM' && (
+          <>
+            <Divider style={{ margin: '12px 0' }} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <Text strong style={{ fontSize: 13 }}>
+                <Tag color="green" style={{ marginRight: 6 }}>扫描依赖</Tag>
+                匹配以下规则的依赖
+              </Text>
+              <Input.TextArea
+                value={formData.dependencyCustomPatterns || ''}
+                onChange={(event) => setFormData((prev) => ({
+                  ...prev,
+                  dependencyCustomPatterns: event.target.value,
+                }))}
+                autoSize={{ minRows: 4, maxRows: 10 }}
+                placeholder={'每行一条规则，* 为任意字符通配，例如：\n*demo*\n*internal-sdk*\n*/company-core-*'}
+                style={{ fontFamily: 'monospace', fontSize: 12 }}
+              />
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                规则匹配制品内条目完整路径（含 jar 文件名与嵌套包内路径，如 initial/target/dependency/my-demo-lib-1.0.jar!/com/x/Y.class）；
+                多条规则任一命中即扫描。留空表示依赖全部不进入分析。修改规则后下次扫描生效（扫描范围指纹变化会触发全量重扫）。
+              </Text>
+            </div>
+          </>
+        )}
+
+        <Divider style={{ margin: '12px 0' }} />
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <Text strong style={{ fontSize: 13 }}>
+            <Tag color={(formData.dependencyScanMode || 'ALL') === 'CUSTOM' ? 'default' : 'green'} style={{ marginRight: 6 }}>
+              {(formData.dependencyScanMode || 'ALL') === 'CUSTOM' ? '扫描范围' : '扫描依赖'}
+            </Tag>
+            {(formData.dependencyScanMode || 'ALL') === 'CUSTOM'
+              ? '仅匹配上方规则的依赖进入分析'
+              : '未列入忽略名单的依赖组件'}
+          </Text>
+
+          <Text strong style={{ fontSize: 13, marginTop: 4 }}>
+            <Tag color="red" style={{ marginRight: 6 }}>不扫描依赖</Tag>
+            组件忽略名单（{depIgnoreLoading ? '加载中…' : `${depIgnoreRules.filter((r) => r.enabled).length} 条启用`}）
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {(formData.dependencyScanMode || 'ALL') === 'CUSTOM'
+              ? '当前为自定义白名单模式：忽略名单不参与依赖代码分析（白名单即完整规则）；以下名单仅作参考维护。'
+              : '名单内组件的代码不进入调用图与 SAST/AI 分析——将大而稳的基础框架排除在分析之外，控制图规模与扫描耗时；组件版本漏洞仍由 SCA 报告。'}
+          </Text>
+          <Table<DependencyIgnoreRuleItem>
+            rowKey="id"
+            size="small"
+            loading={depIgnoreLoading}
+            dataSource={depIgnoreRules}
+            pagination={{ pageSize: 8, showSizeChanger: false, hideOnSinglePage: true }}
+            locale={{ emptyText: '暂无忽略规则' }}
+            columns={[
+              {
+                title: '生态',
+                dataIndex: 'ecosystem',
+                key: 'ecosystem',
+                width: 90,
+                render: (value: string) => (
+                  <Tag>{DEP_IGNORE_ECOSYSTEM_LABELS[value] ?? value}</Tag>
+                ),
+              },
+              {
+                title: '组件标识',
+                dataIndex: 'componentName',
+                key: 'componentName',
+                render: (value: string) => <Text code style={{ fontSize: 12 }}>{value}</Text>,
+              },
+              {
+                title: '启用',
+                dataIndex: 'enabled',
+                key: 'enabled',
+                width: 70,
+                render: (enabled: boolean) => (
+                  <Tag color={enabled ? 'green' : 'default'}>{enabled ? '启用' : '停用'}</Tag>
+                ),
+              },
+            ]}
+          />
+          <Space>
+            <Typography.Link
+              style={{ fontSize: 12 }}
+              onClick={() => {
+                setDepAdvancedOpen(false);
+                navigate('/settings?tab=component-ignore');
+              }}
+            >
+              在设置中维护名单（增删改）
+            </Typography.Link>
+          </Space>
+        </div>
+      </Modal>
     </div>
   );
 };

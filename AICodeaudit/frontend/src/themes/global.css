@@ -924,31 +924,26 @@ body {
   min-width: 0;
 }
 
+/* 筛选范围条：搜索 → 快捷芯片 → 高级抽屉 → 状态反馈 */
 .defect-audit-filter-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-bottom: 16px;
+  padding: 12px;
+  background: var(--color-bg-muted, #f8fafc);
+  border: 1px solid var(--color-border-subtle, #edf0f4);
+  border-radius: var(--radius-md, 10px);
 }
 
-.defect-audit-filter-primary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-
-.defect-audit-filter-primary .ant-input-affix-wrapper,
-.defect-audit-filter-primary .ant-input {
-  min-width: 0;
-  width: 100%;
-}
-
-.defect-audit-quick-filter-row {
+/* —— 快捷范围芯片轨道 —— */
+.defect-filter-scope {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  margin-top: 10px;
+  gap: 4px;
 }
 
-.defect-audit-quick-filters {
+.defect-filter-scope-rail {
   display: flex;
   flex: 1;
   flex-wrap: wrap;
@@ -956,46 +951,261 @@ body {
   min-width: 0;
 }
 
-.defect-audit-quick-filters .ant-btn {
-  margin: 0;
+.defect-filter-scope-gear {
+  flex-shrink: 0;
+  color: var(--color-text-tertiary, #7c8798);
 }
 
-.defect-audit-conclusion-filter-row {
+.defect-filter-scope-gear:hover {
+  color: var(--color-primary, #2563eb);
+}
+
+.defect-scope-chip {
+  --chip-fg: var(--color-text-secondary, #647084);
+  --chip-bg: var(--color-bg-surface, #fff);
+  --chip-border: var(--color-border-default, #e5e9f0);
+  --chip-count-bg: var(--color-bg-muted, #f8fafc);
+  --chip-count-fg: var(--color-text-tertiary, #7c8798);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--chip-border);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.defect-scope-chip:hover {
+  border-color: var(--color-primary, #2563eb);
+  color: var(--color-text-primary, #172033);
+}
+
+.defect-scope-chip:focus-visible {
+  outline: 2px solid var(--effect-focus-ring, rgba(37, 99, 235, 0.2));
+  outline-offset: 1px;
+}
+
+.defect-scope-chip__label {
+  white-space: nowrap;
+}
+
+.defect-scope-chip__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--chip-count-bg);
+  color: var(--chip-count-fg);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 暗色皮肤：静息态计数徽标收敛为半透明浅底，避免浅灰块在深色芯片上过亮 */
+[data-skin='default-dark'] .defect-scope-chip__count {
+  --chip-count-bg: rgba(255, 255, 255, 0.1);
+  --chip-count-fg: var(--color-text-secondary, #9aa6bb);
+}
+
+.defect-scope-chip.is-active {
+  --chip-fg: var(--color-text-inverse, #fff);
+  --chip-bg: var(--color-primary, #2563eb);
+  --chip-border: var(--color-primary, #2563eb);
+  --chip-count-bg: rgba(255, 255, 255, 0.18);
+  --chip-count-fg: var(--color-text-inverse, #fff);
+  box-shadow: var(--effect-shadow-sm, 0 1px 2px rgba(16, 24, 40, 0.05));
+}
+
+/* 高危范围激活时用风险语义色，其余一律主色——语义色是信号不是装饰 */
+.defect-scope-chip.is-risk.is-active {
+  --chip-bg: var(--color-risk-high-fg, #b42318);
+  --chip-border: var(--color-risk-high-fg, #b42318);
+}
+
+.defect-scope-chip.is-empty {
+  opacity: 0.55;
+}
+
+/* —— 高级筛选抽屉 —— */
+.defect-filter-drawer__head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
+  width: 100%;
+  height: 28px;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px dashed var(--color-border-default, #e5e9f0);
+  background: none;
+  color: var(--color-text-secondary, #647084);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.15s ease;
 }
 
-.defect-audit-conclusion-filter-row .ant-select {
-  flex: 1;
+.defect-filter-drawer__head:hover {
+  color: var(--color-primary, #2563eb);
+}
+
+.defect-filter-drawer__head:focus-visible {
+  outline: 2px solid var(--effect-focus-ring, rgba(37, 99, 235, 0.2));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.defect-filter-drawer__icon {
+  font-size: 12px;
+}
+
+.defect-filter-drawer__title {
+  font-weight: 500;
+  letter-spacing: 0.3px;
+}
+
+.defect-filter-drawer__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--color-primary, #2563eb);
+  color: var(--color-text-inverse, #fff);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.defect-filter-drawer__chevron {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--color-text-tertiary, #7c8798);
+  transition: transform 0.15s ease;
+}
+
+.defect-filter-drawer__head[aria-expanded='true'] .defect-filter-drawer__chevron {
+  transform: rotate(180deg);
+}
+
+.defect-filter-drawer__body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 10px;
+  padding-top: 10px;
+}
+
+.defect-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
-.defect-audit-filter-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
+.defect-filter-field__label {
+  color: var(--color-text-tertiary, #7c8798);
+  font-size: 11px;
+  letter-spacing: 0.3px;
 }
 
-.defect-audit-filter-summary .ant-btn {
-  padding-inline: 0;
-  height: auto;
-}
-
-.defect-audit-advanced-filters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--ant-color-border, #e5e7eb);
-}
-
-.defect-audit-advanced-filters .ant-btn {
+.defect-filter-field .ant-select {
   width: 100%;
+}
+
+.defect-filter-drawer__foot {
+  display: flex;
+  justify-content: flex-end;
+  grid-column: 1 / -1;
+  padding-top: 2px;
+}
+
+/* —— 状态反馈条 —— */
+.defect-filter-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border-default, #e5e9f0);
+}
+
+.defect-filter-statusbar__hit {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--color-text-tertiary, #7c8798);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.defect-filter-statusbar__hit b {
+  color: var(--color-text-primary, #172033);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.defect-filter-statusbar__total {
+  color: var(--color-text-tertiary, #7c8798);
+}
+
+.defect-filter-statusbar__tokens {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.defect-filter-token.ant-tag {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-bg-surface, #fff);
+  border-color: var(--color-border-default, #e5e9f0);
+  color: var(--color-text-secondary, #647084);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.defect-filter-token .anticon-close {
+  color: var(--color-text-tertiary, #7c8798);
+  font-size: 9px;
+}
+
+.defect-filter-token .anticon-close:hover {
+  color: var(--color-status-error, #c2413b);
+}
+
+.defect-filter-clear-all.ant-btn {
+  height: auto;
+  padding-inline: 4px;
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .defect-scope-chip,
+  .defect-filter-drawer__head,
+  .defect-filter-drawer__chevron {
+    transition: none;
+  }
 }
 
 .defect-audit-type-scroll {
@@ -1016,20 +1226,12 @@ body {
 }
 
 @media (max-width: 767px) {
-  .defect-audit-filter-primary {
+  .defect-filter-drawer__body {
     grid-template-columns: 1fr;
   }
 
-  .defect-audit-filter-primary .ant-btn {
-    width: 100%;
-  }
-
-  .defect-audit-quick-filter-row {
-    display: block;
-  }
-
-  .defect-audit-quick-filters {
-    margin-top: 6px;
+  .defect-filter-statusbar__tokens {
+    justify-content: flex-start;
   }
 }
 

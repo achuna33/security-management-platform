@@ -18,12 +18,17 @@ import com.codeaudit.code_audit_backend.neo4j.service.CallGraphFileSaveException
 import com.codeaudit.code_audit_backend.neo4j.service.CallGraphProjectAccumulator;
 import com.codeaudit.code_audit_backend.neo4j.service.MethodCallGraphService;
 import com.codeaudit.code_audit_backend.repository.ProjectConfigRepository;
+import com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
 import com.codeaudit.code_audit_backend.service.UploadArtifactIntegrityService;
 import com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator;
 import com.codeaudit.code_audit_backend.utils.MdcUtils;
 import com.codeaudit.code_audit_backend.utils.ProgressManager;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyScanFilter;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyScanModes;
 import com.codeaudit.code_audit_backend.utils.archive.NestedArchiveEntryReader;
 import com.codeaudit.code_audit_backend.utils.callgraph.AstInstructionCallGraphAlgorithm;
 import com.codeaudit.code_audit_backend.utils.callgraph.InterfaceImplementationBridgeAugmenter;
@@ -68,8 +73,9 @@ public class CallGraphParseService {
     private static final String JAVA_SOURCE_GRAPH_PARSER = "JavaParser";
     private static final String PRINT_GRAPH_LOG_VAR = "Print_Graph_Log";
     private static final String PRINT_GRAPH_LOG_YES = "YES";
-    static final long MAX_ENTRY_BYTES = 50L * 1024L * 1024L;
-    static final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
+    static final long MAX_ENTRY_BYTES = 256L * 1024L * 1024L;
+    // 依赖入包后制品常态 300MB+（解压后 class 总量更高），总量闸放宽到 2GB（工作量闸，内存由单 entry 上限约束）
+    static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
     private static final String[] DEPENDENCY_BLACKLIST_PREFIXES = new String[] {
             "BOOT-INF/lib/",
             "WEB-INF/lib/",
@@ -99,6 +105,10 @@ public class CallGraphParseService {
 
     @Autowired(required = false)
     private FrameworkModelGraphWriter frameworkModelGraphWriter;
+
+    /** 组件忽略名单：命中组件代码不进调用图（scan-orch-app 最小装配时为 null，降级空名单）。 */
+    @Autowired(required = false)
+    private ComponentIgnoreRuleService componentIgnoreRuleService;
 
     @Autowired
     public CallGraphParseService(MethodCallGraphService methodCallGraphService,
@@ -166,13 +176,16 @@ public class CallGraphParseService {
         ProjectConfig projectConfig = projectConfigRepository.findByProjectId(projectId);
         boolean includeDependencyCode = DependencyScanPolicy.includesDependencyCode(scanOptions, projectConfig);
         List<String> blackList = loadBlackList(projectId, scanOptions, projectConfig, includeDependencyCode);
+        DependencyScanFilter depScanFilter = loadDependencyScanFilter(projectConfig);
         Map<String, byte[]> fileBytesMap;
         if (Files.isDirectory(artifactPath)) {
-            fileBytesMap = readDirectoryEntries(artifactPath, blackList);
+            fileBytesMap = readDirectoryEntries(artifactPath, blackList, depScanFilter);
         } else {
             int unpackDepth = DependencyScanPolicy.effectiveArchiveDepth(
                     callGraphRuntimeConfig.resolvedUnpackMaxDepth(), includeDependencyCode);
             fileBytesMap = readZipEntries(artifactPath.toFile(), blackList, unpackDepth);
+            fileBytesMap.entrySet().removeIf(entry -> DependencyScanFilter.isDependencyEntry(entry.getKey())
+                    && depScanFilter.skip(entry.getKey()));
         }
 
         Map<String, byte[]> subset = IncrementalArtifactSubsetBuilder.buildParseSubset(
@@ -452,12 +465,13 @@ public class CallGraphParseService {
         ProjectConfig projectConfig = projectId != null ? projectConfigRepository.findByProjectId(projectId) : null;
         boolean includeDependencyCode = DependencyScanPolicy.includesDependencyCode(scanOptions, projectConfig);
         List<String> blackList = loadBlackList(projectId, scanOptions, projectConfig, includeDependencyCode);
+        DependencyScanFilter depScanFilter = loadDependencyScanFilter(projectConfig);
 
         Map<String, byte[]> fileBytesMap;
         int unpackDepth = DependencyScanPolicy.effectiveArchiveDepth(
                 callGraphRuntimeConfig.resolvedUnpackMaxDepth(), includeDependencyCode);
         if (Files.isDirectory(artifactPath)) {
-            fileBytesMap = readDirectoryEntries(artifactPath, blackList);
+            fileBytesMap = readDirectoryEntries(artifactPath, blackList, depScanFilter);
             log.info("源码目录读取完成，共 {} 个文件", fileBytesMap.size());
             String language = resolveProjectLanguage(projectId);
             log.info("项目 [{}] language={}", projectId, language);
@@ -835,10 +849,43 @@ public class CallGraphParseService {
             }
             log.info("[黑名单] 项目 [{}] 未开启组件漏洞扫描，已排除依赖目录和嵌套归档", projectId);
         }
+        // 组件忽略名单的目录前缀并入黑名单（批量/嵌套归档路径统一生效；jar 名主干由流式回调另行拦截）；
+        // CUSTOM 白名单模式下忽略名单不参与（白名单即完整规则）
+        boolean customMode = projectConfig != null
+                && DependencyScanModes.isCustom(projectConfig.getDependencyScanMode());
+        if (!customMode) {
+            ComponentIgnoreMatcher componentIgnoreMatcher = loadComponentIgnoreMatcher();
+            for (String prefix : componentIgnoreMatcher.directoryPrefixes()) {
+                addBlacklistPrefix(blackList, prefix);
+            }
+        }
         if (!blackList.isEmpty()) {
             log.info("[黑名单] 已加载 {} 个目录: {}", blackList.size(), blackList);
         }
         return blackList;
+    }
+
+    /** 组件忽略名单匹配器；服务缺失（最小装配）或加载失败时降级为空名单。 */
+    private ComponentIgnoreMatcher loadComponentIgnoreMatcher() {
+        if (componentIgnoreRuleService == null) {
+            return ComponentIgnoreMatcher.empty();
+        }
+        try {
+            return ComponentIgnoreMatcher.fromRules(componentIgnoreRuleService.findEnabledEntries());
+        } catch (Exception ex) {
+            log.warn("[调用图] 组件忽略名单加载失败，本次按无名单继续: {}", ex.getMessage());
+            return ComponentIgnoreMatcher.empty();
+        }
+    }
+
+    /** 依赖代码扫描过滤器：ALL=忽略名单排除；CUSTOM=白名单（analyzeDependencyCode 开启时生效）。 */
+    private DependencyScanFilter loadDependencyScanFilter(ProjectConfig projectConfig) {
+        if (projectConfig != null
+                && DependencyScanModes.isCustom(projectConfig.getDependencyScanMode())) {
+            return DependencyScanFilter.custom(
+                    DependencyPatternMatcher.fromLines(projectConfig.getDependencyCustomPatterns()));
+        }
+        return DependencyScanFilter.all(loadComponentIgnoreMatcher());
     }
 
     private void addConfiguredBlacklist(List<String> blackList, String value) {
@@ -865,11 +912,18 @@ public class CallGraphParseService {
     }
 
     Map<String, byte[]> readDirectoryEntries(Path rootDir, List<String> blackList) throws Exception {
-        return readDirectoryEntries(rootDir, blackList, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES);
+        return readDirectoryEntries(rootDir, blackList, DependencyScanFilter.all(ComponentIgnoreMatcher.empty()),
+                MAX_ENTRY_BYTES, MAX_TOTAL_BYTES);
+    }
+
+    Map<String, byte[]> readDirectoryEntries(Path rootDir, List<String> blackList,
+                                             DependencyScanFilter depScanFilter) throws Exception {
+        return readDirectoryEntries(rootDir, blackList, depScanFilter, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES);
     }
 
     Map<String, byte[]> readDirectoryEntries(Path rootDir,
                                              List<String> blackList,
+                                             DependencyScanFilter depScanFilter,
                                              long maxEntryBytes,
                                              long maxTotalBytes) throws Exception {
         Map<String, byte[]> result = new HashMap<String, byte[]>();
@@ -882,6 +936,10 @@ public class CallGraphParseService {
                 Path file = iterator.next();
                 String relativePath = rootDir.relativize(file).toString().replace('\\', '/');
                 if (!relativePath.endsWith(".class") && !relativePath.endsWith(".java")) {
+                    continue;
+                }
+                if (DependencyScanFilter.isDependencyEntry(relativePath) && depScanFilter.skip(relativePath)) {
+                    log.debug("[依赖过滤] 跳过: {}", relativePath);
                     continue;
                 }
                 if (ArchiveBlacklistMatcher.matches(relativePath, blackList)) {
@@ -925,9 +983,12 @@ public class CallGraphParseService {
                                                        CallGraphProgressListener listener,
                                                        String graphBuildId,
                                                        String projectLanguage) throws Exception {
+        ProjectConfig streamConfig = projectId != null
+                ? projectConfigRepository.findByProjectId(projectId) : null;
+        final DependencyScanFilter depScanFilter = loadDependencyScanFilter(streamConfig);
         if (artifactFile.isDirectory()) {
             // 目录制品：文件在磁盘，不占额外堆内存，维持原有批量路径
-            Map<String, byte[]> raw = readDirectoryEntries(artifactFile.toPath(), blackList);
+            Map<String, byte[]> raw = readDirectoryEntries(artifactFile.toPath(), blackList, depScanFilter);
             CallGraphArtifactSplit split = CallGraphArtifactSplit.split(raw, projectLanguage);
             logSplitDecision(projectId, split, projectLanguage);
             return dispatchArtifactSplit(split, projectId, listener, graphBuildId);
@@ -936,8 +997,13 @@ public class CallGraphParseService {
         final JavaSourceCallGraphAlgorithm algorithm = resolveJavaSourceCallGraphAlgorithm();
         final boolean printLog = isPrintGraphLogEnabled();
         final CallGraphProjectAccumulator accumulator = new CallGraphProjectAccumulator();
+        // 依赖代码扫描过滤：ALL=忽略名单（jar 名主干在此拦截，目录前缀已并入 blackList）；CUSTOM=白名单
+        final DependencyScanFilter dependencyScanFilter = depScanFilter;
 
-        // 第一遍：预扫全部声明，构建 sharedGlobalIndex
+        // 第一遍：预扫全部声明，构建 sharedGlobalIndex。
+        // 四遍流式预扫/解析都在流水线线程上单线程执行（纯 CPU 循环，中断不生效），
+        // 节流取消探针保证标记式取消在流式过程中也能秒级中止
+        final CancelProbeThrottle cancelProbe = new CancelProbeThrottle();
         final com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator preScanGen =
                 new com.codeaudit.code_audit_backend.utils.MethodCallGraphGenerator();
         NestedArchiveEntryReader.processEntriesStreaming(
@@ -945,6 +1011,10 @@ public class CallGraphParseService {
                 new StreamingFileCallback() {
                     @Override
                     public void onFile(String path, byte[] bytes) {
+                        cancelProbe.tick();
+                        if (DependencyScanFilter.isDependencyEntry(path) && dependencyScanFilter.skip(path)) {
+                            return;
+                        }
                         if (ArchiveBlacklistMatcher.matches(path, blackList)) {
                             return;
                         }
@@ -969,7 +1039,9 @@ public class CallGraphParseService {
                 new StreamingFileCallback() {
                     @Override
                     public void onFile(String path, byte[] bytes) {
-                        if (ArchiveBlacklistMatcher.matches(path, blackList) || !path.endsWith(".java")) {
+                        cancelProbe.tick();
+                        if ((DependencyScanFilter.isDependencyEntry(path) && dependencyScanFilter.skip(path))
+                                || ArchiveBlacklistMatcher.matches(path, blackList) || !path.endsWith(".java")) {
                             return;
                         }
                         String cn = path.replace(".java", "").replace('/', '.')
@@ -996,6 +1068,10 @@ public class CallGraphParseService {
                 new StreamingFileCallback() {
                     @Override
                     public void onFile(String path, byte[] bytes) {
+                        cancelProbe.tick();
+                        if (DependencyScanFilter.isDependencyEntry(path) && dependencyScanFilter.skip(path)) {
+                            return;
+                        }
                         if (ArchiveBlacklistMatcher.matches(path, blackList)) {
                             return;
                         }
@@ -1022,12 +1098,19 @@ public class CallGraphParseService {
                 new StreamingFileCallback() {
                     @Override
                     public void onFile(String path, byte[] bytes) {
+                        cancelProbe.tick();
+                        if (DependencyScanFilter.isDependencyEntry(path) && dependencyScanFilter.skip(path)) {
+                            return;
+                        }
                         if (ArchiveBlacklistMatcher.matches(path, blackList)) {
                             return;
                         }
                         try {
                             processor.onParseFile(path, bytes);
                             success.incrementAndGet();
+                        } catch (ScanCancelledException cancel) {
+                            // 取消不是条目失败：直接中止整个流式解析
+                            throw cancel;
                         } catch (Exception e) {
                             failed.incrementAndGet();
                             failedEntries.add(path + "  [" + e.getClass().getSimpleName() + ": " + e.getMessage() + "]");
@@ -1178,6 +1261,23 @@ public class CallGraphParseService {
                 stats.getFailedEntries(),
                 stats.getEmptyEntries());
     }
+
+    /**
+     * 流式单线程预扫/解析期间的取消探针节流器：每 {@value #CANCEL_PROBE_INTERVAL} 个
+     * entry 检查一次（探针绑定线程上为 DB 标记查询，须限频；未绑定时仅感知线程中断）。
+     */
+    static final class CancelProbeThrottle {
+        private int seen;
+
+        void tick() {
+            if (++seen >= CANCEL_PROBE_INTERVAL) {
+                seen = 0;
+                Neo4jCancellationGuard.throwIfCancelled();
+            }
+        }
+    }
+
+    private static final int CANCEL_PROBE_INTERVAL = 256;
 
     private CallGraphParseStats runParsePhase(List<String> entries,
                                               Map<String, byte[]> fileBytesMap,

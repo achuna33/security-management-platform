@@ -31,7 +31,19 @@ public class ScanOptions {
 
     private Boolean scanComponentVulnerabilities;
 
+    /** SAST 与 AI 分析依赖代码（与组件漏洞开关 AND 门控；null=关闭，兼容存量任务 JSON）。 */
+    private Boolean analyzeDependencyCode;
+
     private String unzipFileBlacklist;
+
+    /** 任务创建时冻结的组件忽略名单 jar 名主干（Maven artifactId；目录前缀已并入 unzipFileBlacklist）。 */
+    private List<String> componentIgnoreJarStems;
+
+    /** 依赖代码扫描模式：ALL=忽略名单外全扫（默认）；CUSTOM=只扫白名单（null 视为 ALL）。 */
+    private String dependencyScanMode;
+
+    /** CUSTOM 模式白名单规则（每行一条，* 为通配）。 */
+    private String dependencyCustomPatterns;
 
     private String scopeFingerprint;
 
@@ -59,6 +71,7 @@ public class ScanOptions {
 
     public boolean hasScanProfileSnapshot() {
         return scanComponentVulnerabilities != null
+                && analyzeDependencyCode != null
                 && unzipFileBlacklist != null
                 && ruleSetVersion != null && !ruleSetVersion.trim().isEmpty()
                 && analysisModelVersion != null && !analysisModelVersion.trim().isEmpty()
@@ -70,10 +83,15 @@ public class ScanOptions {
             return false;
         }
         return scanComponentVulnerabilities.equals(other.scanComponentVulnerabilities)
+                && normalizeFlag(analyzeDependencyCode).equals(normalizeFlag(other.analyzeDependencyCode))
                 && normalizeBlacklist(unzipFileBlacklist).equals(normalizeBlacklist(other.unzipFileBlacklist))
                 && ruleSetVersion.trim().equals(other.ruleSetVersion.trim())
                 && analysisModelVersion.trim().equals(other.analysisModelVersion.trim())
                 && callGraphSemanticVersion.trim().equals(other.callGraphSemanticVersion.trim());
+    }
+
+    private static Boolean normalizeFlag(Boolean value) {
+        return Boolean.TRUE.equals(value);
     }
 
     private Set<String> normalizeBlacklist(String value) {

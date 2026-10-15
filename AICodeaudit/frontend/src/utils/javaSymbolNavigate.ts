@@ -30,9 +30,13 @@ export function findMethodLineInCode(
   afterLine = 0
 ): number {
   if (!methodName || !code) return 0;
+  // 词边界匹配且排除成员访问（xxx.a()）：朴素 `${name}(` 子串在混淆短名（a/b/c）
+  // 下会误命中 data(、parseObject( 等；定义形态（如 `public String a(...)`）不受影响
+  const escaped = methodName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(?:^|[^\\w$.])${escaped}\\s*\\(`);
   const lines = code.split('\n');
   for (let i = afterLine; i < lines.length; i++) {
-    if (lines[i].includes(`${methodName}(`)) {
+    if (pattern.test(lines[i])) {
       return i + 1;
     }
   }

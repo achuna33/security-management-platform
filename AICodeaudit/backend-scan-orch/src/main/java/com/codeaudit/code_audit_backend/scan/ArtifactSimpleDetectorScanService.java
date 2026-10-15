@@ -11,10 +11,15 @@ import com.codeaudit.code_audit_backend.scan.incremental.IncrementalScanPlan;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalSastFilter;
 import com.codeaudit.code_audit_backend.scan.incremental.ScanOptions;
 import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
+import com.codeaudit.code_audit_backend.service.ComponentIgnoreRuleService;
 import com.codeaudit.code_audit_backend.service.EnvVariableService;
 import com.codeaudit.code_audit_backend.utils.MdcUtils;
 import com.codeaudit.code_audit_backend.utils.XmlSqlScanDecider;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveBlacklistMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.ComponentIgnoreMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyScanFilter;
+import com.codeaudit.code_audit_backend.utils.archive.DependencyScanModes;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,7 +66,8 @@ public class ArtifactSimpleDetectorScanService {
     private static final long DEFAULT_MAX_TEXT_CHARS = 4L * 1024L * 1024L;
     private static final double DEFAULT_MEMORY_PRESSURE_THRESHOLD = 0.85D;
     static final long MAX_ENTRY_BYTES = 100L * 1024L * 1024L;
-    static final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
+    // 依赖入包后制品常态 300MB+，总量闸放宽到 2GB（工作量闸，内存由单 entry 上限约束）
+    static final long MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L;
 
     private static final String[] DEPENDENCY_BLACKLIST_PREFIXES = new String[] {
             "BOOT-INF/lib/",
@@ -252,6 +258,7 @@ public class ArtifactSimpleDetectorScanService {
 
     private final SimpleAuditEngine simpleAuditEngine;
     private final EnvVariableService envVariableService;
+    private final ComponentIgnoreRuleService componentIgnoreRuleService;
     private final ProjectConfigRepository projectConfigRepository;
     private final CallGraphRuntimeConfig callGraphRuntimeConfig;
     private final IncrementalSastFilter incrementalSastFilter;
@@ -361,6 +368,7 @@ public class ArtifactSimpleDetectorScanService {
         boolean includeDependencyCode = DependencyScanPolicy.includesDependencyCode(
                 ctx.getScanOptions(), projectConfig);
         List<String> blackList = loadBlackList(projectConfig, ctx.getScanOptions(), includeDependencyCode);
+        final DependencyScanFilter dependencyScanFilter = loadDependencyScanFilter(projectConfig);
         final boolean isDirectory = Files.isDirectory(artifactPath);
         final int archiveDepth = DependencyScanPolicy.effectiveArchiveDepth(
                 callGraphRuntimeConfig.resolvedUnpackMaxDepth(), includeDependencyCode);
@@ -387,11 +395,11 @@ public class ArtifactSimpleDetectorScanService {
             }
         };
         if (isDirectory) {
-            streamDirectoryEntries(artifactPath, blackList, includeDependencyCode,
+            streamDirectoryEntries(artifactPath, blackList, dependencyScanFilter, includeDependencyCode,
                     maxEntryBytes, maxTotalBytes, discardedStats, classNameCollector);
         } else {
-            streamArchiveEntries(artifactPath.toFile(), archiveDepth, blackList, includeDependencyCode,
-                    maxEntryBytes, maxTotalBytes, discardedStats, classNameCollector);
+            streamArchiveEntries(artifactPath.toFile(), archiveDepth, blackList, dependencyScanFilter,
+                    includeDependencyCode, maxEntryBytes, maxTotalBytes, discardedStats, classNameCollector);
         }
 
         // ── 第二遍（流式）：逐条目建 candidate 并立即送检，处理完即释放。
@@ -461,11 +469,11 @@ public class ArtifactSimpleDetectorScanService {
 
         try {
             if (isDirectory) {
-                streamDirectoryEntries(artifactPath, blackList, includeDependencyCode,
+                streamDirectoryEntries(artifactPath, blackList, dependencyScanFilter, includeDependencyCode,
                         maxEntryBytes, maxTotalBytes, stats, scanningSink);
             } else {
-                streamArchiveEntries(artifactPath.toFile(), archiveDepth, blackList, includeDependencyCode,
-                        maxEntryBytes, maxTotalBytes, stats, scanningSink);
+                streamArchiveEntries(artifactPath.toFile(), archiveDepth, blackList, dependencyScanFilter,
+                        includeDependencyCode, maxEntryBytes, maxTotalBytes, stats, scanningSink);
             }
         } finally {
             for (int i = 0; i < parallelism; i++) {
@@ -1084,6 +1092,30 @@ public class ArtifactSimpleDetectorScanService {
         return detectLanguage(path) != null;
     }
 
+    /** 组件忽略名单（启用条目）→ 匹配器；加载失败降级为空名单（不阻断扫描）。 */
+    private ComponentIgnoreMatcher loadComponentIgnoreMatcher() {
+        try {
+            return ComponentIgnoreMatcher.fromRules(componentIgnoreRuleService.findEnabledEntries());
+        } catch (Exception ex) {
+            log.warn("[ArtifactSimpleDetector] 组件忽略名单加载失败，本次扫描按无名单继续: {}", ex.getMessage());
+            return ComponentIgnoreMatcher.empty();
+        }
+    }
+
+    /** 依赖代码扫描过滤器：ALL=忽略名单排除；CUSTOM=白名单（便捷路径无项目上下文时按 ALL）。 */
+    private DependencyScanFilter loadDependencyScanFilter(ProjectConfig projectConfig) {
+        if (projectConfig != null
+                && DependencyScanModes.isCustom(projectConfig.getDependencyScanMode())) {
+            return DependencyScanFilter.custom(
+                    DependencyPatternMatcher.fromLines(projectConfig.getDependencyCustomPatterns()));
+        }
+        return DependencyScanFilter.all(loadComponentIgnoreMatcher());
+    }
+
+    private DependencyScanFilter loadDependencyScanFilterForCurrentRequest() {
+        return DependencyScanFilter.all(loadComponentIgnoreMatcher());
+    }
+
     private Map<String, byte[]> readDirectoryEntries(Path root,
                                                      List<String> blackList,
                                                      boolean includeDependencyCode,
@@ -1091,7 +1123,8 @@ public class ArtifactSimpleDetectorScanService {
                                                      long maxTotalBytes,
                                                      ScanStats stats) throws IOException {
         final Map<String, byte[]> result = new LinkedHashMap<String, byte[]>();
-        streamDirectoryEntries(root, blackList, includeDependencyCode, maxEntryBytes, maxTotalBytes, stats,
+        streamDirectoryEntries(root, blackList, loadDependencyScanFilterForCurrentRequest(), includeDependencyCode,
+                maxEntryBytes, maxTotalBytes, stats,
                 new EntrySink() {
                     @Override
                     public void accept(String path, byte[] bytes) {
@@ -1106,6 +1139,7 @@ public class ArtifactSimpleDetectorScanService {
      */
     private void streamDirectoryEntries(Path root,
                                         List<String> blackList,
+                                        DependencyScanFilter dependencyScanFilter,
                                         boolean includeDependencyCode,
                                         long maxEntryBytes,
                                         long maxTotalBytes,
@@ -1121,6 +1155,10 @@ public class ArtifactSimpleDetectorScanService {
                 stats.totalEntries.incrementAndGet();
                 if (budget.isExhausted()) {
                     stats.skip(SkipReason.TOTAL_LIMIT_EXCEEDED, relative);
+                    continue;
+                }
+                if (DependencyScanFilter.isDependencyEntry(relative) && dependencyScanFilter.skip(relative)) {
+                    stats.skip(SkipReason.COMPONENT_IGNORED, relative);
                     continue;
                 }
                 if (ArchiveBlacklistMatcher.matches(relative, blackList)) {
@@ -1164,8 +1202,8 @@ public class ArtifactSimpleDetectorScanService {
                                                    long maxTotalBytes,
                                                    ScanStats stats) throws IOException {
         final Map<String, byte[]> result = new LinkedHashMap<String, byte[]>();
-        streamArchiveEntries(archiveFile, maxUnpackDepth, blacklistPrefixes, includeDependencyCode,
-                maxEntryBytes, maxTotalBytes, stats,
+        streamArchiveEntries(archiveFile, maxUnpackDepth, blacklistPrefixes, loadDependencyScanFilterForCurrentRequest(),
+                includeDependencyCode, maxEntryBytes, maxTotalBytes, stats,
                 new EntrySink() {
                     @Override
                     public void accept(String path, byte[] bytes) {
@@ -1183,6 +1221,7 @@ public class ArtifactSimpleDetectorScanService {
     private void streamArchiveEntries(File archiveFile,
                                       int maxUnpackDepth,
                                       List<String> blacklistPrefixes,
+                                      DependencyScanFilter dependencyScanFilter,
                                       boolean includeDependencyCode,
                                       long maxEntryBytes,
                                       long maxTotalBytes,
@@ -1193,7 +1232,7 @@ public class ArtifactSimpleDetectorScanService {
         InputStream in = new FileInputStream(archiveFile);
         try {
             collectEntries(
-                    in, "", 1, depth, blacklistPrefixes, includeDependencyCode, sink,
+                    in, "", 1, depth, blacklistPrefixes, dependencyScanFilter, includeDependencyCode, sink,
                     normalizeLimit(maxEntryBytes), budget, stats);
         } finally {
             in.close();
@@ -1205,6 +1244,7 @@ public class ArtifactSimpleDetectorScanService {
                                 int currentDepth,
                                 int maxDepth,
                                 List<String> blacklistPrefixes,
+                                DependencyScanFilter dependencyScanFilter,
                                 boolean includeDependencyCode,
                                 EntrySink result,
                                 long maxEntryBytes,
@@ -1223,6 +1263,12 @@ public class ArtifactSimpleDetectorScanService {
                 stats.totalEntries.incrementAndGet();
                 if (budget.isExhausted()) {
                     stats.skip(SkipReason.TOTAL_LIMIT_EXCEEDED, fullPath);
+                    zis.closeEntry();
+                    continue;
+                }
+                // 依赖代码扫描过滤：ALL=忽略名单（jar 条目解包前拦截）；CUSTOM=白名单不匹配
+                if (DependencyScanFilter.isDependencyEntry(fullPath) && dependencyScanFilter.skip(fullPath)) {
+                    stats.skip(SkipReason.COMPONENT_IGNORED, fullPath);
                     zis.closeEntry();
                     continue;
                 }
@@ -1252,6 +1298,7 @@ public class ArtifactSimpleDetectorScanService {
                                     currentDepth + 1,
                                     maxDepth,
                                     blacklistPrefixes,
+                                    dependencyScanFilter,
                                     true,
                                     result,
                                     maxEntryBytes,
@@ -1423,6 +1470,7 @@ public class ArtifactSimpleDetectorScanService {
         NO_DETECTOR_CAPABILITY("noDetectorCapability"),
         CLASS_SHADOWED_BY_SOURCE("classShadowedBySource"),
         OUTSIDE_INCREMENTAL_SCOPE("outsideIncrementalScope"),
+        COMPONENT_IGNORED("componentIgnored"),
         DECODE_FAILED("decodeFailed"),
         DECOMPILE_FAILED("decompileFailed"),
         EMPTY_SOURCE("emptySource"),

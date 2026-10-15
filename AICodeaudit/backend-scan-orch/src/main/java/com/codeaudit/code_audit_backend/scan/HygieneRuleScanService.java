@@ -412,7 +412,10 @@ public class HygieneRuleScanService {
         dto.setDescription(RULE_DESCRIPTIONS.getOrDefault(ruleCode, "")
                 + (hits > 1 ? "（本文件共 " + hits + " 处命中，首处见行号）" : ""));
         dto.setRecommendation("参见规则描述中的修复建议。");
-        dto.setFindingFingerprint("hygiene|v1|" + ruleCode + "|" + file + "|" + line);
+        // file 为完整条目路径——依赖分析开启后可能是 target/dependency/xxx.jar!/... 长嵌套路径，
+        // 超 511 折为稳定摘要，避免 finding_fingerprint VARCHAR(512) 截断报错
+        dto.setFindingFingerprint(com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint
+                .foldToStorageLimit("hygiene|v1|" + ruleCode + "|" + file + "|" + line));
         dto.setEngine("HYGIENE_SAST");
         return dto;
     }

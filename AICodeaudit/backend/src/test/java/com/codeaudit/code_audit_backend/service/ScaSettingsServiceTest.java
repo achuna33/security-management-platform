@@ -142,4 +142,31 @@ class ScaSettingsServiceTest {
         service.updateSettings(update);
         assertEquals("keep-me", runtimeConfig.getNexusPassword());
     }
+
+    @Test
+    void dependencyFetchRepositories_persistAndApplyPerEcosystem() {
+        ScaSettingsUpdateDTO update = new ScaSettingsUpdateDTO();
+        update.setNexusEnabled(true);
+        update.setNexusBaseUrl("http://nexus.local");
+        update.setNexusRepository("maven-public");
+        update.setNexusNpmRepository("npm-proxy");
+        update.setNexusGoRepository("go-proxy");
+        update.setNexusComposerRepository("");
+
+        ScaSettingsDTO dto = service.updateSettings(update);
+
+        assertEquals("npm-proxy", dto.getNexusNpmRepository());
+        assertEquals("go-proxy", runtimeConfig.getNexusGoRepository());
+        // 空串显式清除：Composer 回退"不接管"
+        assertEquals("", runtimeConfig.getNexusComposerRepository());
+
+        ArgumentCaptor<SystemSetting> captor = ArgumentCaptor.forClass(SystemSetting.class);
+        verify(systemSettingRepository, atLeastOnce()).save(captor.capture());
+        List<String> keys = captor.getAllValues().stream()
+                .map(SystemSetting::getSettingKey)
+                .collect(Collectors.toList());
+        assertTrue(keys.contains("sca.nexus.npm-repository"));
+        assertTrue(keys.contains("sca.nexus.go-repository"));
+        assertTrue(keys.contains("sca.nexus.composer-repository"));
+    }
 }

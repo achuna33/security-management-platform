@@ -37,6 +37,24 @@ public class ProjectConfigDTO {
 
     private Boolean scanComponentVulnerabilities;
 
+    /** Git 拉取/上传打包时是否下载依赖（Maven/npm/Go/PHP 自动识别清单）。 */
+    private Boolean fetchDependencies;
+
+    /** SAST 与 AI 分析依赖代码（与组件漏洞扫描相互独立；默认关闭）。 */
+    private Boolean analyzeDependencyCode;
+
+    /** 依赖代码扫描模式：ALL=不在忽略名单里的全扫（默认）；CUSTOM=只扫白名单规则匹配项。 */
+    private String dependencyScanMode;
+
+    /** CUSTOM 模式白名单规则（每行一条，* 为通配，如 *demo*）。 */
+    private String dependencyCustomPatterns;
+
+    /** 尽力拉取的依赖失败明细（JSON 数组字符串，见 DependencyFetchFailureDTO）；空=全部成功。仅回传，不接受请求覆写。 */
+    private String depFetchFailures;
+
+    /** 仅回传不落库：保存未阻断但源码包同步失败（如依赖工具链缺失）时的告警，前端 toast 展示。 */
+    private String sourceSyncWarning;
+
     /** AI 审计污点可信度准入阈值（默认 0.5 = Web 入口基准可信度） */
     private Double aiAuditConfidenceThreshold;
 

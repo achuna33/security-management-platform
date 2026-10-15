@@ -92,6 +92,7 @@ public class ArtifactTextExtractor {
             return result;
         }
         context.includeDependencyCode = shouldIncludeDependencyCode(request);
+        applyComponentIgnoreOptions(request, context);
         extractInlineArtifacts(request, result, context);
         if (!result.getTextArtifacts().isEmpty()) {
             return result;
@@ -215,6 +216,9 @@ public class ArtifactTextExtractor {
                 ensureNotCancelled(cancellationSignal);
                 Path file = iterator.next();
                 String relative = root.relativize(file).toString().replace('\\', '/');
+                if (isIgnoredComponentPath(relative, context)) {
+                    continue;
+                }
                 if (!context.includeDependencyCode && isDependencyPath(relative)) {
                     continue;
                 }
@@ -333,6 +337,10 @@ public class ArtifactTextExtractor {
                     continue;
                 }
                 String entryName = entry.getName().replace('\\', '/');
+                if (isIgnoredComponentPath(entryName, context)) {
+                    zip.closeEntry();
+                    continue;
+                }
                 if (!context.includeDependencyCode && isDependencyPath(entryName)) {
                     zip.closeEntry();
                     continue;
@@ -726,15 +734,153 @@ public class ArtifactTextExtractor {
     }
 
     private boolean shouldIncludeDependencyCode(AnalysisRequest request) {
-        if (request == null || request.getAnalyzerOptions() == null
-                || !request.getAnalyzerOptions().containsKey(OPTION_SCAN_COMPONENT_VULNERABILITIES)) {
+        if (request == null || request.getAnalyzerOptions() == null) {
             return false;
         }
-        Object value = request.getAnalyzerOptions().get(OPTION_SCAN_COMPONENT_VULNERABILITIES);
-        if (value instanceof Boolean) {
-            return ((Boolean) value).booleanValue();
+        // scanDependencies = 编排端派生值（analyzeDependencyCode 单独决定，与 SCA 开关独立），
+        // 存在即权威；兼容只发 scanComponentVulnerabilities 原始值的旧编排端
+        Object derived = request.getAnalyzerOptions().get("scanDependencies");
+        if (derived != null) {
+            if (derived instanceof Boolean) {
+                return ((Boolean) derived).booleanValue();
+            }
+            return "true".equalsIgnoreCase(String.valueOf(derived));
         }
-        return "true".equalsIgnoreCase(String.valueOf(value));
+        Object raw = request.getAnalyzerOptions().get(OPTION_SCAN_COMPONENT_VULNERABILITIES);
+        if (raw == null) {
+            return false;
+        }
+        if (raw instanceof Boolean) {
+            return ((Boolean) raw).booleanValue();
+        }
+        return "true".equalsIgnoreCase(String.valueOf(raw));
+    }
+
+    /** 解析 orchestrator 下发的组件忽略名单（黑名单前缀 + jar 主干）与解压黑名单前缀。 */
+    private void applyComponentIgnoreOptions(AnalysisRequest request, ScanContext context) {
+        if (request == null || request.getAnalyzerOptions() == null) {
+            return;
+        }
+        Object blacklist = request.getAnalyzerOptions().get("unzipFileBlacklist");
+        if (blacklist instanceof String && StringUtils.hasText((String) blacklist)) {
+            String[] parts = ((String) blacklist).split("[,;\\r\\n]+");
+            for (String part : parts) {
+                if (StringUtils.hasText(part)) {
+                    String prefix = part.trim().replace('\\', '/');
+                    if (prefix.endsWith("/") || prefix.isEmpty()) {
+                        context.componentIgnorePrefixes.add(prefix);
+                    }
+                }
+            }
+        }
+        Object stems = request.getAnalyzerOptions().get("componentIgnoreJarStems");
+        if (stems instanceof List) {
+            for (Object item : (List<?>) stems) {
+                if (item != null && StringUtils.hasText(String.valueOf(item))) {
+                    context.componentIgnoreJarStems.add(String.valueOf(item).trim());
+                }
+            }
+        }
+        // 依赖白名单模式：CUSTOM 时忽略名单让位于白名单规则
+        Object mode = request.getAnalyzerOptions().get("dependencyScanMode");
+        if ("CUSTOM".equalsIgnoreCase(String.valueOf(mode))) {
+            context.dependencyCustomMode = true;
+            Object patterns = request.getAnalyzerOptions().get("dependencyCustomPatterns");
+            if (patterns instanceof String && StringUtils.hasText((String) patterns)) {
+                for (String rawLine : ((String) patterns).split("\\r?\\n")) {
+                    String line = rawLine.trim();
+                    if (!line.isEmpty() && !line.startsWith("#")) {
+                        context.dependencyCustomPatterns.add(line);
+                    }
+                }
+            }
+        }
+    }
+
+    /** 依赖条目白名单匹配：任一规则命中（* 为任意字符序列，子串语义）。 */
+    private boolean matchesDependencyCustomPatterns(String path, ScanContext context) {
+        if (context.dependencyCustomPatterns.isEmpty()) {
+            return false;
+        }
+        String normalized = path.trim().replace('\\', '/');
+        for (String rule : context.dependencyCustomPatterns) {
+            if (wildcardSubstringMatch(normalized, rule)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@code *} → 任意字符序列；规则不含锚定（子串语义，等价首尾隐式 *）。 */
+    private static boolean wildcardSubstringMatch(String text, String rule) {
+        String[] parts = rule.split("\\*", -1);
+        int from = 0;
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].isEmpty()) {
+                continue;
+            }
+            int idx = text.indexOf(parts[i], from);
+            if (idx < 0) {
+                return false;
+            }
+            from = idx + parts[i].length();
+        }
+        return true;
+    }
+
+    /** 组件忽略名单命中：目录前缀或归档文件名主干（jar/war/ear）；CUSTOM 白名单模式改为白名单不匹配判定。 */
+    private boolean isIgnoredComponentPath(String path, ScanContext context) {
+        if (!StringUtils.hasText(path)) {
+            return false;
+        }
+        if (context.dependencyCustomMode) {
+            // 白名单模式：依赖条目不匹配任一规则即跳过（空规则=依赖全排除）；非依赖条目不受影响
+            return !matchesDependencyCustomPatterns(path, context);
+        }
+        if (context.componentIgnorePrefixes.isEmpty() && context.componentIgnoreJarStems.isEmpty()) {
+            return false;
+        }
+        String normalized = path.trim().replace('\\', '/');
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        for (String prefix : context.componentIgnorePrefixes) {
+            if (normalized.startsWith(prefix)
+                    || normalized.contains("/" + prefix)
+                    || normalized.contains("!/" + prefix)
+                    || normalized.contains("!" + prefix)) {
+                return true;
+            }
+        }
+        return isIgnoredArchiveName(normalized, context);
+    }
+
+    /** 路径尾段归档文件名是否命中 jar 主干（{stem}.jar 精确或 {stem}-数字版本）。 */
+    private boolean isIgnoredArchiveName(String normalizedPath, ScanContext context) {
+        if (context.componentIgnoreJarStems.isEmpty()) {
+            return false;
+        }
+        String head = normalizedPath.contains("!")
+                ? normalizedPath.substring(0, normalizedPath.indexOf('!')) : normalizedPath;
+        int slash = head.lastIndexOf('/');
+        String fileName = slash >= 0 ? head.substring(slash + 1) : head;
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        String[] extensions = {".jar", ".war", ".ear"};
+        for (String stem : context.componentIgnoreJarStems) {
+            String lowerStem = stem.toLowerCase(Locale.ROOT);
+            for (String ext : extensions) {
+                if (lower.equals(lowerStem + ext)) {
+                    return true;
+                }
+                if (lower.startsWith(lowerStem + "-") && lower.endsWith(ext)) {
+                    String middle = lower.substring(lowerStem.length() + 1, lower.length() - ext.length());
+                    if (!middle.isEmpty() && Character.isDigit(middle.charAt(0))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private boolean isDependencyPath(String path) {
@@ -808,5 +954,13 @@ public class ArtifactTextExtractor {
         private boolean textFileLimitWarningAdded;
         private boolean classFileLimitWarningAdded;
         private boolean nestedArchiveLimitWarningAdded;
+        /** 组件忽略名单目录前缀（含用户解压黑名单，orchestrator 任务冻结下发）。 */
+        private final List<String> componentIgnorePrefixes = new ArrayList<String>();
+        /** 组件忽略名单 jar 名主干（Maven artifactId）。 */
+        private final List<String> componentIgnoreJarStems = new ArrayList<String>();
+        /** 依赖白名单模式（CUSTOM=只扫匹配规则的依赖条目）。 */
+        private boolean dependencyCustomMode;
+        /** CUSTOM 白名单规则（每行一条，* 为任意字符序列通配）。 */
+        private final List<String> dependencyCustomPatterns = new ArrayList<String>();
     }
 }

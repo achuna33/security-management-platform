@@ -42,7 +42,7 @@ public final class TaintArtifactSession implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(TaintArtifactSession.class);
 
-    private static final int MAX_CLASS_ENTRY_BYTES = 50 * 1024 * 1024;
+    private static final int MAX_CLASS_ENTRY_BYTES = 256 * 1024 * 1024;
 
     /** 在飞源码字符预算默认值（TODO-137 §6.2；可经 open(...) 重载覆盖）。 */
     static final long DEFAULT_INFLIGHT_SOURCE_CHARS = 128L * 1024L * 1024L;

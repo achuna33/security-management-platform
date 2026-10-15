@@ -2,7 +2,7 @@ FROM maven:3.9-eclipse-temurin-8 AS build
 WORKDIR /build
 
 # Aliyun mirror speeds up dependency download on CN servers
-RUN mkdir -p /root/.m2 \
+RUN mkdir -p /root/.m2 /opt/aicodeaudit \
     && printf '%s\n' \
       '<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">' \
       '  <mirrors>' \
@@ -14,7 +14,8 @@ RUN mkdir -p /root/.m2 \
       '    </mirror>' \
       '  </mirrors>' \
       '</settings>' \
-      > /root/.m2/settings.xml
+      > /root/.m2/settings.xml \
+    && cp /root/.m2/settings.xml /opt/aicodeaudit/maven-settings.xml
 
 COPY backend-common backend-common
 COPY backend-scan-orch backend-scan-orch
@@ -35,12 +36,32 @@ RUN apt-get update \
         docker.io \
         gosu \
         python3 \
+        php-cli \
+        unzip \
     && rm -rf /var/lib/apt/lists/*
+
+# 依赖拉取工具链（"拉取依赖文件"开关）：npm install / go mod vendor / composer install
+# Node 20（NodeSource；jammy 自带 nodejs 过旧）、Go 1.22（官方 tarball）、Composer 2（官方安装器）
+RUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/*
+# 多架构：按 TARGETARCH 选 Go tarball（默认 amd64，兼容无 BuildKit 的旧构建）
+ARG TARGETARCH
+RUN GO_TARBALL=go1.22.10.linux-$([ "${TARGETARCH:-amd64}" = "arm64" ] && echo arm64 || echo amd64).tar.gz \
+    && curl -fsSL "https://go.dev/dl/$GO_TARBALL" -o /tmp/go.tar.gz \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm -f /tmp/go.tar.gz
+RUN curl -fsSL https://getcomposer.org/download/2.7.7/composer.phar -o /usr/local/bin/composer \
+    && chmod +x /usr/local/bin/composer
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 RUN groupadd -g 999 dockersocket 2>/dev/null || true \
     && useradd -u 1001 -G dockersocket -m -s /bin/sh appuser
 
 COPY --from=build /build/backend/target/code-audit-backend-*.jar /app/app.jar
+# 运行期 Maven：Git 拉取项目开启"依赖拉取"时执行 copy-dependencies（JRE 即可，不编译）
+COPY --from=build /usr/share/maven /usr/share/maven
+COPY --from=build /opt/aicodeaudit/maven-settings.xml /opt/aicodeaudit/maven-settings.xml
 COPY scripts/install-codeql.sh /app/scripts/install-codeql.sh
 COPY docker/backend/entrypoint.sh /app/entrypoint.sh
 
@@ -49,7 +70,9 @@ RUN chmod +x /app/scripts/install-codeql.sh /app/entrypoint.sh \
     && chown -R appuser:appuser /app
 
 ENV SPRING_PROFILES_ACTIVE=docker \
-    UPLOAD_FILE_PATH=/app/uploads/
+    UPLOAD_FILE_PATH=/app/uploads/ \
+    MAVEN_HOME=/usr/share/maven
+ENV PATH="$MAVEN_HOME/bin:$PATH"
 
 EXPOSE 8082
 ENTRYPOINT ["/app/entrypoint.sh"]

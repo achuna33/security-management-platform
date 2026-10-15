@@ -177,6 +177,9 @@ interface ScaSettings {
   nexusPasswordConfigured?: boolean;
   nexusPassword?: string;
   nexusTimeoutSeconds: number;
+  nexusNpmRepository?: string;
+  nexusGoRepository?: string;
+  nexusComposerRepository?: string;
   intelStatus?: VulnIntelStatus | null;
 }
 
@@ -190,7 +193,7 @@ interface NexusConnectionTestResult {
 const SCA_RECOMMENDED_DEFAULTS: Omit<ScaSettings, 'intelStatus' | 'nexusPasswordConfigured'> = {
   scanEnabled: true,
   failSoft: true,
-  maxPackages: 500,
+  maxPackages: 2000,
   jarUnpackMaxDepth: 3,
   includeTestScope: false,
   requireResolvedVersion: true,
@@ -209,6 +212,9 @@ const SCA_RECOMMENDED_DEFAULTS: Omit<ScaSettings, 'intelStatus' | 'nexusPassword
   nexusUsername: '',
   nexusPassword: '',
   nexusTimeoutSeconds: 15,
+  nexusNpmRepository: '',
+  nexusGoRepository: '',
+  nexusComposerRepository: '',
 };
 
 const ScaSettingsPanel: React.FC = () => {
@@ -664,9 +670,9 @@ const ScaSettingsPanel: React.FC = () => {
                         name="maxPackages"
                         label="最大组件数"
                         rules={[{ required: true, type: 'number', min: 1, max: 5000 }]}
-                        extra="推荐 500：覆盖典型 Spring Boot 应用；超出将截断"
+                        extra="推荐 2000：开启「拉取依赖」后 node_modules/vendor 已安装组件常见上千；超出将截断"
                       >
-                        <InputNumber min={1} max={5000} placeholder="500" style={{ width: '100%' }} />
+                        <InputNumber min={1} max={5000} placeholder="2000" style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
                     <Col xs={24} md={12}>
@@ -889,6 +895,33 @@ const ScaSettingsPanel: React.FC = () => {
                             placeholder={nexusPasswordConfigured ? '留空保持原密码' : '可选'}
                             autoComplete="new-password"
                           />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={12}>
+                        <Form.Item
+                          name="nexusNpmRepository"
+                          label="npm 仓库名（可选）"
+                          extra="依赖拉取使用的 npm 代理仓库，如 npm-proxy；留空走 npm 官方源或服务端配置"
+                        >
+                          <Input placeholder="npm-proxy" />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={12}>
+                        <Form.Item
+                          name="nexusGoRepository"
+                          label="Go 仓库名（可选）"
+                          extra="依赖拉取使用的 Go 代理仓库，如 go-proxy；留空走 GOPROXY 默认值或服务端配置"
+                        >
+                          <Input placeholder="go-proxy" />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={24} md={12}>
+                        <Form.Item
+                          name="nexusComposerRepository"
+                          label="Composer 仓库名（可选）"
+                          extra="依赖拉取使用的 Composer 代理仓库，如 composer-proxy；留空走 Packagist 或服务端配置"
+                        >
+                          <Input placeholder="composer-proxy" />
                         </Form.Item>
                       </Col>
                     </Row>

@@ -27,6 +27,7 @@ public class ScanScopeSnapshot {
     Boolean scanDependencies;
     Boolean scanComponentVulnerabilities;
     List<String> blacklistPatterns;
+    List<String> componentIgnoreJarStems;
     String ruleSetVersion;
     String analysisModelVersion;
     String callGraphSemanticVersion;
@@ -38,24 +39,37 @@ public class ScanScopeSnapshot {
         Boolean scanComponentVulnerabilities = options != null
                 ? options.getScanComponentVulnerabilities()
                 : null;
-        Boolean scanDependencies = scanComponentVulnerabilities;
+        Boolean analyzeDependencyCode = options != null ? options.getAnalyzeDependencyCode() : null;
+        // 依赖代码进分析由 analyzeDependencyCode 单独决定（与 SCA 开关独立；旧任务无字段按关闭）
+        boolean dependencyCodeAnalysis = Boolean.TRUE.equals(analyzeDependencyCode);
+        Boolean scanDependencies = dependencyCodeAnalysis;
         List<String> blacklist = normalizeBlacklist(options != null ? options.getUnzipFileBlacklist() : null);
+        List<String> ignoreStems = normalizeStems(options != null ? options.getComponentIgnoreJarStems() : null);
+        // 依赖白名单模式（analyzeDependencyCode 开启时生效）：模式与规则摘要进指纹——变化触发全量重扫
+        String dependencyScanMode = options != null && options.getDependencyScanMode() != null
+                ? options.getDependencyScanMode().trim().toUpperCase()
+                : "ALL";
+        String dependencyPatternsDigest = "CUSTOM".equals(dependencyScanMode)
+                ? com.codeaudit.code_audit_backend.utils.archive.DependencyPatternMatcher
+                        .fromLines(options != null ? options.getDependencyCustomPatterns() : null)
+                        .digestSummary()
+                : "n/a";
         String ruleSetVersion = text(options != null ? options.getRuleSetVersion() : null);
         String analysisModelVersion = text(options != null ? options.getAnalysisModelVersion() : null);
         String callGraphSemanticVersion = text(options != null ? options.getCallGraphSemanticVersion() : null);
         boolean complete = scanComponentVulnerabilities != null
+                && analyzeDependencyCode != null
                 && StringUtils.hasText(ruleSetVersion)
                 && StringUtils.hasText(analysisModelVersion)
                 && StringUtils.hasText(callGraphSemanticVersion);
-        int effectiveUnpackDepth = Boolean.TRUE.equals(scanComponentVulnerabilities)
-                ? Math.max(1, unpackMaxDepth)
-                : 1;
+        int effectiveUnpackDepth = dependencyCodeAnalysis ? Math.max(1, unpackMaxDepth) : 1;
         // 任务请求中携带的 scopeFingerprint 只能作为旧客户端字段，不能覆盖当前语义计算结果。
         // 否则调用图/规则版本变化可能被伪造的旧指纹绕过。
         String fingerprint = complete
                 ? fingerprint(normalizedEngine, effectiveUnpackDepth,
-                scanComponentVulnerabilities, blacklist, ruleSetVersion,
-                analysisModelVersion, callGraphSemanticVersion)
+                dependencyCodeAnalysis, blacklist, ignoreStems,
+                dependencyScanMode + ":" + dependencyPatternsDigest,
+                ruleSetVersion, analysisModelVersion, callGraphSemanticVersion)
                 : null;
         return new ScanScopeSnapshot(
                 normalizedEngine,
@@ -63,6 +77,7 @@ public class ScanScopeSnapshot {
                 scanDependencies,
                 scanComponentVulnerabilities,
                 blacklist,
+                ignoreStems,
                 ruleSetVersion,
                 analysisModelVersion,
                 callGraphSemanticVersion,
@@ -107,10 +122,25 @@ public class ScanScopeSnapshot {
         return new ArrayList<String>(normalized);
     }
 
+    private static List<String> normalizeStems(List<String> stems) {
+        if (stems == null || stems.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> normalized = new TreeSet<String>();
+        for (String stem : stems) {
+            if (StringUtils.hasText(stem)) {
+                normalized.add(stem.trim());
+            }
+        }
+        return new ArrayList<String>(normalized);
+    }
+
     private static String fingerprint(String engine,
                                       int unpackMaxDepth,
                                       Boolean scanComponentVulnerabilities,
                                       List<String> blacklist,
+                                      List<String> componentIgnoreJarStems,
+                                      String dependencyScanScope,
                                       String ruleSetVersion,
                                       String analysisModelVersion,
                                       String callGraphSemanticVersion) {
@@ -120,11 +150,16 @@ public class ScanScopeSnapshot {
                 .append("|depth=").append(Math.max(0, unpackMaxDepth))
                 .append("|dependencyCodeAnalysis=")
                 .append(Boolean.TRUE.equals(scanComponentVulnerabilities))
+                .append("|dependencyScanScope=").append(dependencyScanScope)
                 .append("|ruleSetVersion=").append(ruleSetVersion)
                 .append("|analysisModelVersion=").append(analysisModelVersion)
                 .append("|callGraphSemanticVersion=").append(callGraphSemanticVersion);
         for (String entry : blacklist != null ? blacklist : Collections.<String>emptyList()) {
             builder.append("|blacklist=").append(entry);
+        }
+        for (String entry : componentIgnoreJarStems != null
+                ? componentIgnoreJarStems : Collections.<String>emptyList()) {
+            builder.append("|ignoreJarStem=").append(entry);
         }
         return sha256Hex(builder.toString().getBytes(StandardCharsets.UTF_8));
     }

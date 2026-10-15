@@ -551,13 +551,15 @@ const ProjectComponentVulnList: React.FC<ProjectComponentVulnListProps> = ({ tas
         const label =
           src === 'lock'
             ? 'lock'
-            : src === 'runtime-lib'
-              ? '运行时'
-              : src === 'manifest'
-                ? 'manifest'
-                : src === 'sbom'
-                  ? 'SBOM'
-                  : src || '—';
+            : src === 'installed'
+              ? '已安装'
+              : src === 'runtime-lib'
+                ? '运行时'
+                : src === 'manifest'
+                  ? 'manifest'
+                  : src === 'sbom'
+                    ? 'SBOM'
+                    : src || '—';
         return <Tag style={{ fontSize: 11 }}>{label}</Tag>;
       },
     },

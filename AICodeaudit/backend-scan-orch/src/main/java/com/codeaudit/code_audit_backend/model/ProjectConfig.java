@@ -95,6 +95,42 @@ public class ProjectConfig {
     private Boolean scanComponentVulnerabilities = false;
 
     /**
+     * Git 拉取/上传打包时是否下载依赖（Maven→target/dependency、npm→node_modules、Go/PHP→vendor）。
+     * 依赖源优先平台设置的 Nexus（各生态代理仓库名），未配置回退服务端配置，再回退官方源。
+     * columnDefinition 带 DEFAULT 0：ddl-auto=update 加列时存量行保持关闭。
+     */
+    @Column(name = "fetch_dependencies", nullable = false, columnDefinition = "TINYINT(1) NOT NULL DEFAULT 0")
+    private Boolean fetchDependencies = false;
+
+    /**
+     * 是否将 SAST 与 AI 能力用于依赖代码（与组件漏洞扫描相互独立）：依赖代码进 Neo4j 调用图、
+     * SAST 检测与 AI 审计。默认关闭——第三方代码问题通常以升级组件方式修复（见 SCA），
+     * SAST/AI 分析成本高且可达性精度受影响；组件忽略名单按组件粒度再排除。
+     * columnDefinition 带 DEFAULT 0：ddl-auto=update 加列时存量行保持关闭。
+     */
+    @Column(name = "analyze_dependency_code", nullable = false, columnDefinition = "TINYINT(1) NOT NULL DEFAULT 0")
+    private Boolean analyzeDependencyCode = false;
+
+    /**
+     * 依赖代码扫描模式（analyzeDependencyCode 开启时生效）：
+     * ALL=不在忽略名单里的全扫（默认）；CUSTOM=只扫描匹配 dependencyCustomPatterns 白名单规则的依赖条目。
+     * columnDefinition 带 DEFAULT：ddl-auto=update 加列时存量行保持 ALL。
+     */
+    @Column(name = "dep_scan_mode", nullable = false, length = 16, columnDefinition = "VARCHAR(16) NOT NULL DEFAULT 'ALL'")
+    private String dependencyScanMode = "ALL";
+
+    /** CUSTOM 模式白名单规则：每行一条，{@code *} 为任意字符序列通配（如 *demo*）；匹配制品条目完整路径。 */
+    @Column(name = "dep_custom_patterns", columnDefinition = "TEXT")
+    private String dependencyCustomPatterns;
+
+    /**
+     * 尽力拉取的依赖失败明细（JSON 数组，见 DependencyFetchFailureDTO）；null/空=全部成功。
+     * 配置页以气泡展示；保存时由服务端根据拉取结果写入，不接受请求覆写。
+     */
+    @Column(name = "dep_fetch_failures", columnDefinition = "TEXT")
+    private String depFetchFailures;
+
+    /**
      * AI 审计污点可信度准入阈值：可信度 ≥ 阈值的漏洞进入 AI 审计（手动勾选与 SCA 组件漏洞不受限）。
      * 默认 0.5 = 确认为 Web 入口的基准可信度；无可信度数据（未跑污点/历史存量）按 0.5 参与判定。
      * 取代原 include_unhit_findings_in_ai_audit 布尔开关（hit 旁路机制已由置信度机制取代）。

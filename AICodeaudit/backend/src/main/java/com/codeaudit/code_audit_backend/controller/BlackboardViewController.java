@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
 import com.codeaudit.code_audit_backend.analysis.chain.model.ChainVerdict;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
+import com.codeaudit.code_audit_backend.finding.VulnNumberGenerator;
 import com.codeaudit.code_audit_backend.model.Vulnerability;
 import com.codeaudit.code_audit_backend.repository.AuditChainVerdictRepository;
 import com.codeaudit.code_audit_backend.repository.VulnerabilityRepository;
@@ -221,6 +222,7 @@ public class BlackboardViewController {
             Vulnerability vuln = vulnById.get(vulnId);
             Map<String, Object> view = new LinkedHashMap<String, Object>();
             view.put("id", vulnId);
+            view.put("vulnNo", resolveVulnNo(vuln));
             view.put("name", vuln != null ? vuln.getName() : null);
             view.put("severity", vuln != null ? vuln.getSeverity() : null);
             view.put("file", vuln != null ? vuln.getFile() : null);
@@ -259,6 +261,14 @@ public class BlackboardViewController {
             keys.add(ChainNormalizer.canonicalMethodKey(chain.getSink()));
         }
         return keys;
+    }
+
+    /** 统一漏洞编号（AVUL-{KIND}-{8位findingId}）——与 VulnerabilityServiceImpl 同一确定性规则，台账行缺失也可推算。 */
+    private static String resolveVulnNo(Vulnerability vuln) {
+        if (vuln == null || vuln.getFindingId() == null) {
+            return null;
+        }
+        return VulnNumberGenerator.format(VulnNumberGenerator.normalizeKind(vuln.getType()), vuln.getFindingId());
     }
 
     /** 节点短标签：取 # 后方法名（含类名末段）。 */

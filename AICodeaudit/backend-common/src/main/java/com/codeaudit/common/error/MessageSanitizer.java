@@ -33,6 +33,31 @@ public final class MessageSanitizer {
         return message;
     }
 
+    /**
+     * 宽松脱敏（面向已在本层做过凭证掩码的业务错误，如依赖拉取/外部工具链输出）：
+     * URL 不再整条替换（仓库地址是排障关键信息），仅掩码 URL 内嵌凭证与查询串；
+     * API key、ENC(、绝对路径、堆栈仍整条替换。SQL 规则不适用——工具链输出的普通英文
+     * （如 "update interval of aliyun"）会误命中大小写不敏感的 SELECT/UPDATE/INSERT。
+     */
+    public static String sanitizePreservingUrls(String message, String fallback) {
+        String safeFallback = fallback != null && !fallback.isEmpty()
+                ? fallback
+                : ErrorCode.INTERNAL_ERROR.getDefaultMessage();
+        if (message == null || message.trim().isEmpty()) {
+            return safeFallback;
+        }
+        if (message.contains("ENC(")
+                || API_KEY.matcher(message).find()
+                || ABS_PATH.matcher(message).find()
+                || STACK.matcher(message).find()) {
+            return safeFallback;
+        }
+        // 掩码 URL 内嵌凭证与查询参数，保留 host/path（排障需要仓库地址）
+        return message
+                .replaceAll("://[^\\s/@]+:[^\\s/@]+@", "://***:***@")
+                .replaceAll("(?i)(https?://[^\\s?\"']+)(\\?[^\\s\"']*)", "$1?***");
+    }
+
     public static boolean isSensitive(String message) {
         if (message == null || message.isEmpty()) {
             return false;

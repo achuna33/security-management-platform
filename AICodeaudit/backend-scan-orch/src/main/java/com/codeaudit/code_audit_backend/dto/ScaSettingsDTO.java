@@ -69,6 +69,15 @@ public class ScaSettingsDTO {
 
     private int nexusTimeoutSeconds;
 
+    /** 依赖拉取：npm 代理仓库名（可选，空=不接管） */
+    private String nexusNpmRepository;
+
+    /** 依赖拉取：Go 代理仓库名（可选，空=不接管） */
+    private String nexusGoRepository;
+
+    /** 依赖拉取：Composer 代理仓库名（可选，空=不接管） */
+    private String nexusComposerRepository;
+
     /** 漏洞库状态（只读，供设置页展示） */
     private VulnIntelStatusDTO intelStatus;
 }
