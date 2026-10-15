@@ -1073,6 +1073,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：tsc 零错+部署 healthy；**E2E 96235：8 条链**（对照原 3 条 Controller 链新增：SendMsgJob CRON 2跳、findOneByHash/findListEntitiesByHash/PushMsgUtil/parseTemplate/findListByHash 自然终点 UNKNOWN 兜底）；下拉选项徽标显示（HTTP×2/定时/未知×5）；选中「长链3·2跳定时」画布渲染 SendMsgJob.execute→sendTemplateMessage→parseTemplateContent + 说明行「类型 CRON」，截图留档。PHP 92635 单节点链无上游 0 条属正常（分类器 per-language 规则经单元可测）。
 - 遗留：①P1 建图期 entryType 标注（需重扫，与影子节点归一共用窗口）；②注解复核的 per-language 字典目前仅 Java 全集（PHP8 属性/C# 特性留 P1 扩展）；③自然终点链含 1 跳噪音链（parseTemplate 等），后续可按最少跳数阈值过滤。
 
+### TODO-136 [x] AI 能力启用时扫描发起入口收敛——代码扫描页隐藏传统「发起扫描」，重扫路径并入批量审计弹窗（2026-10-14）
+- 负责人：本轮开发（ZCode 会话）
+- 背景：用户截图反馈（项目 61）：启用 AI 能力（项目配置「AI 审计」开关，TODO-091 口径）后出现两个扫描发起入口——代码扫描页头部「全量/增量 Segmented + 发起扫描」与 AI 审计工作台「批量审计」（`开始审计` 已按 aiAuditEnabled 分流直达工作台）。双入口语义重叠且都带副作用（覆盖确认/删快照/长耗时），收敛为单入口。
+- 完成：
+  - `CodeAuditPage.tsx`：按 projectId 拉取 `aiAuditEnabled`（同 AIAudit 的 GET /api/project-configs/project/{id}，失败按未开启回退）；启用时页头隐藏 Segmented + 发起扫描按钮，原位替换为提示「已启用 AI 审计：扫描与审计在工作台统一发起」+「前往 AI 审计工作台」按钮（透传 systemId/systemName/projectName，与 SystemProjects 同款落点）；「查看漏洞审计」主 CTA 保留；上传成功后追加指引 Alert（首次自动补扫/新版代码勾选先重扫）。
+  - `BatchExecutionPanel.tsx`：补重扫缺口（工作台原仅 firstScan 自动补扫，代码更新后无重扫路径）——新增勾选「代码已更新——先重新扫描最新制品再审计」（未扫描项目不展示，自动补扫已覆盖）；勾选后走同一前置扫描但**不传 force**，利用幂等键含制品 sha256 的后端语义：制品未变秒回复用最近成功任务、已更新才真实重扫；前置扫描 Alert 文案泛化覆盖两种来源。
+- 验证：tsc 两文件零错误（其余报错均为在途未提交改动的存量）+ vite build 通过；浏览器 E2E（dev 5173 + 本地后端）：①项目 61（AI 开）代码扫描页头部仅剩指引 + 查看漏洞审计，Segmented/发起扫描消失，截图留档；②项目 62（AI 关）传统入口四控件原样保留；③「前往 AI 审计工作台」跳转 `/ai-audit?projectId=61&…` 参数齐全；④批量审计弹窗勾选项与复用说明渲染正确。
+- 遗留：①审计任务页「上传新审计任务」卡片仍可发起扫描（且硬编码 projectId=1，legacy），同类冗余建议另立项治理；②勾选重扫不传 scanMode 由后端按项目配置解析，如需在弹窗内显式选全量/增量再议；③未做制品更新时间与最近扫描时间的自动检测提示（现为用户自行勾选）。
+
 ### TODO-137 [x] 污点阶段 AST 解析并行化——锁拆分 + 并行预热 + 三层自适应并行度（2026-10-15）
 - 负责人：本轮开发（ZCode 会话）
 - 分支：`monthly/2026.10`（工作区另有 102 文件无关在途改动，采用 git 底层命令外科手术式暂存——提交只含本任务 hunks，在途改动原样留在工作区）
@@ -1083,12 +1092,27 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：新增 13 用例全绿（并发加载 6 + 自适应 5 + PARSE 阶段 1 + 四象限 verdict/reason 零变化 1）；scan-orch 全量 167 套件 762 例仅 4 例既有基线红（chain 黄金未重生成×2、C#/Node worker 门禁×2——改动前已复现，属其他在途工作）；backend 模块 test-compile 通过；JDK 1.8.0_461。
 - 残留：①预热开关默认 false，验证环境确认收益后翻 true；②端到端实扫 wall-time 对比与 `event=taint.parse-parallelism` 决策日志留档待真实制品扫描；③负缓存并发语义已按实现锁定（仅首个进锁者记 missing）。
 
+### TODO-138 [x] SAST 发现的 Web 输入源标记——header/cookie 纳入一等源口径 + 全语言缺口补齐（2026-10-15）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.10`（工作区另有大量无关在途改动，沿用 TODO-137 的 git 底层命令外科手术式暂存）
+- 方案：`AICodeaudit/docs/Web输入源标记方案.md`（§8 实施记录含验证与残留）
+- 背景：SAST 海量 finding 未做全量漏洞识别，需要按「污点数据是否源自 Web 输入（攻击者可控）」分层优先审。用户口径修正：Web 输入源不止 GET/POST body，**Header 同为一等输入源**。诊断发现 PHP `taxonomyFromOrigin` 把 `$_SERVER`/`->headers` 类 header 源错判 UNKNOWN（base 20）、`getallheaders()` 未识别为源；各语言均无 header/param 细档标签；C# 无 sourceKind。
+- 完成：
+  - **S1 PHP**：`taxonomyFromOrigin` 重写（header 族→WEB_REQUEST+HTTP_HEADER；新增 COOKIE/HTTP_BODY/SERVER_META/HTTP_PARAMETER 细档）；`getallheaders()`/`apache_request_headers()` 补源；`scoreBreakdown.sourceCategory` 落库。
+  - **S2 Java**：`TaintSource.SourceType` 补 PATH_VARIABLE/FILE_UPLOAD/SERVER_META；`WebFrameworkTaintSourceCollector.collectCategories`（注解/Servlet API 读方法类别映射，旧签名不变）；沿 V2TaintSourceInitializer→CPGGraph→StainTrackingEngineV2→ChainTrace→ChainSnapshot 落 `chains[i].sourceCategories`。
+  - **S3 Go/Node/C#**：Go 裸 `io.ReadAll(r.Body)` 补源 + `classifySourceCategory`；Node Koa `ctx.headers` 正则 + multer `req.file(s)`（nativeUpload 别名，项目中间件自定义优先以保 SANITIZED 语义）+ 变量别名细档；C# `InferSourceCategory` + 双引擎 sourceBlob 传参。
+  - **S4 聚合+前端**：`VulnerabilityServiceImpl.resolveInputSourceMark` 五态聚合（链级 sourceKind > breakdown.sourceKind > basePercent 兜底 > PHP entryReach 佐证；非污点规则 NOT_APPLICABLE）；DTO `inputSourceMark/inputSourceCategories`；前端筛选维度 + 快捷筛选「有 Web 输入源」+ 列表徽标列 + 默认排序（severity 同级 WEB 优先）+ 展开行「输入源判定」卡 + CSV 导出列（含「未发现 ≠ 不存在」口径注记）。
+- 验证：新增用例 15 个全绿（PHP 4 + Java collector 4 + 聚合 7）+ Go 4 + Node fixture 3 路；全量回归 scan-orch 776 例仅 4 例存量基线红（与 TODO-137 台账登记一致，零新增）、PHP 225 绿、Node npm test 绿、Go analyzer 绿、C# build 0 错（测试器环境存量限制）；tsc 零错 + vite build 过。Go `internal/model` 契约漂移为 contracts fixture 存量不同步（另流在途，与本任务无关）。
+- 残留：①worker 改动需重部署+重扫惠及存量；②浏览器 E2E 截图留档待验证环境；③排序偏好开关另立项。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-15 | 075daafe | TODO-138 | SAST 发现的 Web 输入源标记：S1 PHP taxonomy header 错判修复 + getallheaders 补源；S2 Java sourceCategories 透传（collector→CPGGraph→ChainSnapshot）；S3 Go 裸 body/Node ctx.headers+multer/C# 细档；S4 resolveInputSourceMark 四态聚合 + 前端筛选/徽标/排序/判定卡/导出（外科手术式暂存，5 重叠文件索引重构造，在途改动原样保留） | 新增 15 用例全绿 + Go 4 + Node 3 路；scan-orch 全量 776 例仅 4 例存量基线红（零新增）；PHP 225 绿；tsc 零错 + vite build 过；索引树导出独立编译复验 | worker 重部署+重扫惠及存量；E2E 截图留档 |
 | 2026-10-15 | 4e345d03 | TODO-137 | S2/S3：Stage.PARSE 池 + 派发前 FQN 分批并行预热（批超时/512MB 熔断）+ AdaptiveParseParallelism 三层自适应（数量/内存/CPU 档 + 批间 AIMD）+ 配置开关与 event 日志 + 四象限回归 | 新增 13 用例全绿；scan-orch 762 例仅 4 例既有基线红；backend test-compile 过；JDK 1.8.0_461 | 验证环境翻预热开关；实扫决策日志留档 |
 | 2026-10-15 | 4221b46f | TODO-137 | S1：loadForMethodEntry 锁拆分（zip IO 临界区收缩）+ ParseBudget 在飞体量准入 + fqnOfMethodEntry + 死字段清理 | 并发加载 6 用例 + 引擎回归 5 用例全绿 | S2 预热与自适应 |
 | 2026-10-15 | 5221d513 | TODO-137 | 方案文档：锁拆分 + 并行预热 + 三层自适应并行度（含死锁/内存/回退分析） | — | 按 §10 顺序开工 |
+| 2026-10-14 | 待提交 | TODO-136 | AI 启用时扫描入口收敛：CodeAuditPage 读 aiAuditEnabled 隐藏传统发起控件并替换为工作台指引入口 + 上传指引 Alert；BatchExecutionPanel 新增「先重扫再审计」勾选（不传 force，幂等键含制品 sha256：未变复用/已变真扫） | tsc 两文件零错 + vite build；E2E：61（AI 开）旧入口消失/指引就位、62（AI 关）原样、跳转带参、弹窗勾选项渲染 | 审计任务页 legacy 上传扫描入口另立项治理；提交号待回填 |
 | 2026-10-13 | 23bd782e | TODO-128 | 内容库导入连通性修复：L0 endpoint 设置置空回落 profile + L1 probe/describe/blob-status 端点 + 设置保存防呆（种子 localhost 根除）+ R4 codestore_import_failed 告警（规则/调度/契约/开关登记）+ 前端 endpoint 可空与连通红绿 | 新增 10 用例 + 告警/契约/治理 36 例全绿（JDK8+tsc）；生产实证：blob-status 探测 200、防呆拒存 127.0.0.1:1、R4 对 10 FAILED 项目 FIRING→回灌全 READY→10 条 RESOLVED、内容库 11,019 文件/60,849 块 | 观察下一条边提案的文件复验腿真实判定（首条 VERIFIED_INJECTED 即终极闭环） |
 | 2026-10-13 | 1643a86f | TODO-127 | 外层补码轮兜底：FULL_ONCE 结构化补全先于补码判定 + shouldRunOuterSupplementRound 去除 !innerGraph 互斥；SEGMENTED 去 !nativeInnerSupplement 互斥；feature-flags.md 说明更新 | 新增 7 用例全绿；audit.ai+supplement 全包 256 例全绿（JDK8）；E2E 重审 96235：SUPPLEMENT_UNRESOLVED→EXHAUSTED，补码 10 请求 7 命中，零新增 supply_gap 告警 | 提交号回填待定；观察 supply_gap 告警下降 |
 | 2026-10-12 | 5aacd07 | TODO-124 | Token 消耗使用统计：agent_conversation_log 四维 JPQL 聚合（场景/日/模型/项目，仅 assistant 行）+ GET /api/system-monitor/token-usage?days + idx_conv_log_created 索引迁移 + OpsMonitor「06 Token 用量」通道（KPI 条/按日堆叠柱状图/按模型表/按项目 Top10/7-30-90 天切换/60s 轮询） | JDK8 编译 + tsc + npm build；接口五维交叉求和一致（7 次/125,400）；浏览器 E2E 渲染与切换实测通过 | 成本（¥）换算与 ai-mem 用量并入登记不做（v1） |
