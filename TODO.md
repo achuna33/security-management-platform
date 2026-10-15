@@ -1118,9 +1118,25 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：索引树导出独立编译——新增 7 用例全绿（全签名命中/无返回变体/兜底/异名 null/畸形 key/(String,int) vs (String,String) 多参区分）；backend 721 例零新增红（6 存量基线红，其中 ProjectGraphMutationGuardTest 经纯 HEAD 归档比对确认存量）；tsc 零错 + vite build 过。
 - 残留：①缺陷选中无调用图兜底路径（`highlightDefectWithoutChain`）无 logicalId 可用，仍按名定位；②跨行方法签名（反编译少见）不参与打分走旧口径；③黑板链图抽屉端点恢复后需浏览器复验。
 
+### TODO-140 [x] 反编译归档上下文——根治 CFR Class.forName 回退 NoClassDefFoundError 整类失败（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）
+- 分支：`monthly/2026.10`（FileUploadController 有在途改动，沿用外科手术式暂存；getJarFileContent 索引式接线随在途反编译治理流留在工作区）
+- 现象（AVUL-SAST-00016753）：调用链已扫描出，点节点源码面板显示「// 反编译失败: org/apache/http/client/HttpClient」。
+- 根因（本地最小复现锁定，含 JDK8 CfrDriver 三模式对照实验）：
+  - 链来自扫描期 ASM 字节码调用图（不依赖后端 classpath）；查看期 CFR 反编译对缺失类走 Class.forName 回退（ClassFileSourceImpl 字节码实证）；
+  - 后端 classpath（162 jar）无 httpclient；被引用类在 classpath 上存在但其自身依赖缺失时链接抛 NoClassDefFoundError（Error 逃逸 CFR 仅 Exception 级 catch）→ 整类降级占位，斜杠类名即 e.getMessage()（Probe 实验复现同形消息）。
+- 完成（f302953b）：
+  - `ArchiveContextClassFileSource`（withClassFileSource 注入，取代默认源）：temp 输入树 → 归档查找 → JDK 前缀受控反射（Throwable 全捕获），其余未命中抛 FileNotFoundException 交 CFR 内建降级（Could not load 头注释 + 尽力反编译）——Error 逃逸路径不存在；
+  - `ArchiveClassContext`（AutoCloseable）：索引式（dotted→条目，含嵌套 jar!）/直查式（BOOT-INF/classes 等前缀 + 嵌套 jar 懒解析，64MB/512 类预算）双形态，MRJAR versions 前缀归一；
+  - `decompileClassFile` 静态 4 参 + `decompileClassFileCached` 5 参 + `ClassDecompileCacheService` 五参重载（缓存键 `|ctx` 与旧占位隔离）；
+  - 接线：`loadArchiveEntryContent` 两分支（HEAD 自洽直查式）；`getJarFileContent` 两分支索引式接线随在途流（工作区已生效）。
+- 验证：新增 5 用例全绿（归档供给完整反编译 / 无 lookup 优雅降级不占位 / JDK 兜底不进降级清单 / 直查平铺+嵌套+未命中 / 索引式嵌套读取）；索引树 scan-orch 全量 726 例仅 6 例存量基线红（零新增）；JDK8。
+- 残留：①getJarFileContent 索引式接线待在途反编译治理流合并；②部署后需重启使 Caffeine 反编译缓存清空（旧占位不再命中，新键已 |ctx 隔离）；③浏览器 E2E 复验 16753 节点源码面板。
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-16 | f302953b | TODO-140 | 反编译归档上下文：ArchiveContextClassFileSource 注入（temp树→归档→JDK前缀受控回退，其余 CFR 内建降级）+ ArchiveClassContext 索引/直查双形态 + 静态4参/缓存五参重载（|ctx 键隔离）+ loadArchiveEntryContent 接线（getJarFileContent 索引式随在途流） | 新增 5 用例全绿；索引树 scan-orch 726 例零新增红（6 存量基线）；本地复现三模式对照（默认逃逸/自定义降级/归档完整） | 部署重启后复验 16753 源码面板 |
 | 2026-10-15 | 66f77b3d | TODO-139 | 调用链同名方法定位消歧：前端 methodLocation（jvmParamTypesOf + findMethodDefinitionLine 参数打分）+ pending paramTypes 全路径穿透；后端恢复被 TODO-135 误删的 node-source 端点 + matchNodeMethodBlock 全签名优先匹配 + EntryAnnotationReviewer 同口径（外科手术式暂存，在途改动原样保留） | 新增 7 用例全绿；backend 721 例零新增红（6 存量基线，ProjectGraphMutationGuard 纯 HEAD 比对确认存量）；tsc 零错 + vite build 过；索引树导出独立编译复验 | 部署后浏览器复验链图抽屉与调用链高亮 |
 | 2026-10-15 | d8f869fc | TODO-138 | 修复「有 Web 输入源」筛选恒空：DefectController toDefectRow 白名单补 inputSourceMark/Categories（根因——列表接口逐字段映射丢新字段，行恒无标记全按 UNKNOWN）；/api/vulnerabilities/{id} 改走 getVulnerabilityDetail 富化变体；接口+实现补 getVulnerabilityDetail（与在途流同签名，hunk 自然吸收） | 索引树导出独立编译过 + 聚合 7 用例绿；FileUploadControllerAstTest test-compile 破坏为在途存量（构造器变更测试未跟） | 部署后复验筛选 |
 | 2026-10-15 | 075daafe | TODO-138 | SAST 发现的 Web 输入源标记：S1 PHP taxonomy header 错判修复 + getallheaders 补源；S2 Java sourceCategories 透传（collector→CPGGraph→ChainSnapshot）；S3 Go 裸 body/Node ctx.headers+multer/C# 细档；S4 resolveInputSourceMark 四态聚合 + 前端筛选/徽标/排序/判定卡/导出（外科手术式暂存，5 重叠文件索引重构造，在途改动原样保留） | 新增 15 用例全绿 + Go 4 + Node 3 路；scan-orch 全量 776 例仅 4 例存量基线红（零新增）；PHP 225 绿；tsc 零错 + vite build 过；索引树导出独立编译复验 | worker 重部署+重扫惠及存量；E2E 截图留档 |
