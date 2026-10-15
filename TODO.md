@@ -1108,6 +1108,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-15 | d8f869fc | TODO-138 | 修复「有 Web 输入源」筛选恒空：DefectController toDefectRow 白名单补 inputSourceMark/Categories（根因——列表接口逐字段映射丢新字段，行恒无标记全按 UNKNOWN）；/api/vulnerabilities/{id} 改走 getVulnerabilityDetail 富化变体；接口+实现补 getVulnerabilityDetail（与在途流同签名，hunk 自然吸收） | 索引树导出独立编译过 + 聚合 7 用例绿；FileUploadControllerAstTest test-compile 破坏为在途存量（构造器变更测试未跟） | 部署后复验筛选 |
 | 2026-10-15 | 075daafe | TODO-138 | SAST 发现的 Web 输入源标记：S1 PHP taxonomy header 错判修复 + getallheaders 补源；S2 Java sourceCategories 透传（collector→CPGGraph→ChainSnapshot）；S3 Go 裸 body/Node ctx.headers+multer/C# 细档；S4 resolveInputSourceMark 四态聚合 + 前端筛选/徽标/排序/判定卡/导出（外科手术式暂存，5 重叠文件索引重构造，在途改动原样保留） | 新增 15 用例全绿 + Go 4 + Node 3 路；scan-orch 全量 776 例仅 4 例存量基线红（零新增）；PHP 225 绿；tsc 零错 + vite build 过；索引树导出独立编译复验 | worker 重部署+重扫惠及存量；E2E 截图留档 |
 | 2026-10-15 | 4e345d03 | TODO-137 | S2/S3：Stage.PARSE 池 + 派发前 FQN 分批并行预热（批超时/512MB 熔断）+ AdaptiveParseParallelism 三层自适应（数量/内存/CPU 档 + 批间 AIMD）+ 配置开关与 event 日志 + 四象限回归 | 新增 13 用例全绿；scan-orch 762 例仅 4 例既有基线红；backend test-compile 过；JDK 1.8.0_461 | 验证环境翻预热开关；实扫决策日志留档 |
 | 2026-10-15 | 4221b46f | TODO-137 | S1：loadForMethodEntry 锁拆分（zip IO 临界区收缩）+ ParseBudget 在飞体量准入 + fqnOfMethodEntry + 死字段清理 | 并发加载 6 用例 + 引擎回归 5 用例全绿 | S2 预热与自适应 |
