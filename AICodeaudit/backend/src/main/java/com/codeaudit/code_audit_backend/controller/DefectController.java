@@ -91,6 +91,9 @@ public class DefectController {
             defect.put("discoverySource", vulnerability.getDiscoverySource() != null ? vulnerability.getDiscoverySource() : "SAST");
             defect.put("degradationReason", vulnerability.getDegradationReason());
             defect.put("entryReach", vulnerability.getEntryReach());
+            // TODO-138：Web 输入源标记——白名单遗漏曾导致列表行不带标记，前端全按 UNKNOWN、筛选「有 Web 输入源」恒空
+            defect.put("inputSourceMark", vulnerability.getInputSourceMark());
+            defect.put("inputSourceCategories", vulnerability.getInputSourceCategories());
             return defect;
         }).collect(Collectors.toList());
 
