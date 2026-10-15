@@ -572,6 +572,104 @@ public class AuditChainViewController {
         JAVA_ENTRY_ANNOTATIONS.put("@RabbitHandler", "MQ_LISTENER");
     }
 
+    // ---- TODO-139：同名重载消歧——节点 key 与方法块签名匹配（node-source / 注解复核共用） ----
+
+    /**
+     * 全签名优先匹配：节点 key（JVM 逻辑签名，含参数描述符）按
+     * {@link com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils#allLookupKeys}
+     * 变体（含/不含返回类型、构造器别名、拆装箱）对块签名精确命中——
+     * 同名重载（a(List)/a(JSONObject)）各自命中自己的块；
+     * 签名形态对不上时退回旧「类.方法(」前缀口径（首个命中）。
+     */
+    static com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock matchNodeMethodBlock(
+            List<com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock> blocks, String key) {
+        int paren = key == null ? -1 : key.indexOf('(');
+        if (paren <= 0 || blocks == null || blocks.isEmpty()) {
+            return null;
+        }
+        String methodPrefix = key.substring(0, paren + 1);
+        java.util.Map<String, com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock> bySignature
+                = new java.util.LinkedHashMap<String, com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock>();
+        com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock prefixHit = null;
+        for (com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb : blocks) {
+            String sig = mb.getSignature();
+            if (sig == null || !sig.startsWith(methodPrefix)) {
+                continue;
+            }
+            if (prefixHit == null) {
+                prefixHit = mb;
+            }
+            if (!bySignature.containsKey(sig)) {
+                bySignature.put(sig, mb);
+            }
+        }
+        for (String lookupKey
+                : com.codeaudit.code_audit_backend.audit.ai.CallChainSignatureUtils.allLookupKeys(key)) {
+            com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock exact = bySignature.get(lookupKey);
+            if (exact != null) {
+                return exact;
+            }
+        }
+        return prefixHit;
+    }
+
+    /**
+     * TODO-132/139：节点源码定位——链图节点点击右侧展开的数据源。
+     * 类 FQN → 内容库源文件路径 → method_block 方法级行号（同名重载按全签名消歧）→ blob 方法体。
+     * 任一环缺失降级（返回 path 无源码），不报错。
+     */
+    @GetMapping("/projects/{projectId}/node-source")
+    public ResponseEntity<Map<String, Object>> nodeSource(@PathVariable("projectId") Long projectId,
+            @RequestParam("key") String key) {
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("success", Boolean.TRUE);
+        String classFqn = classFqnOfKey(key);
+        if (classFqn == null || codeStoreSourceFileRepository == null) {
+            body.put("found", Boolean.FALSE);
+            return ResponseEntity.ok(body);
+        }
+        String suffix = sourceSuffixOf(classFqn);
+        com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile file = null;
+        try {
+            for (com.codeaudit.code_audit_backend.entity.CodeStoreSourceFile f
+                    : codeStoreSourceFileRepository.findByProjectId(projectId)) {
+                if (f.getPath() != null && f.getPath().endsWith(suffix)) {
+                    file = f;
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("节点源码：源文件解析失败 projectId={}: {}", projectId, e.getMessage());
+        }
+        if (file == null) {
+            body.put("found", Boolean.FALSE);
+            body.put("message", "项目源码中未定位到该类（可能为依赖库或第三方类）");
+            return ResponseEntity.ok(body);
+        }
+        body.put("found", Boolean.TRUE);
+        body.put("path", file.getPath());
+        body.put("classFqn", classFqn);
+        if (key.indexOf('(') > 0 && codeStoreMethodBlockRepository != null && contentBlobStoreFactory != null) {
+            try {
+                com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb = matchNodeMethodBlock(
+                        codeStoreMethodBlockRepository.findByProjectIdAndFileUuid(projectId, file.getFileUuid()), key);
+                if (mb != null && mb.getContentKey() != null) {
+                    body.put("signature", mb.getSignature());
+                    body.put("startLine", mb.getStartLine());
+                    body.put("endLine", mb.getEndLine());
+                    String text = contentBlobStoreFactory.active()
+                            .getText(projectId, mb.getContentKey());
+                    if (text != null && !text.isEmpty()) {
+                        body.put("methodSource", text);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("节点源码：方法块解析失败 key={}: {}", key, e.getMessage());
+            }
+        }
+        return ResponseEntity.ok(body);
+    }
+
     /**
      * TODO-135 信号①：源码注解复核——方法声明行向上扫 10 行命中注解字典。
      * 命中 → 升降级（覆盖信号②的误判）；未命中 → 保留信号②结果（PATTERN 置信）。
@@ -615,15 +713,9 @@ public class AuditChainViewController {
                     blocks = codeStoreMethodBlockRepository.findByProjectIdAndFileUuid(projectId, fileUuid);
                     blocksCache.put(fileUuid, blocks);
                 }
-                String methodPrefix = key.substring(0, key.indexOf('(') + 1);
-                Integer startLine = null;
-                for (com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock mb : blocks) {
-                    if (mb.getSignature() != null && mb.getSignature().startsWith(methodPrefix)
-                            && mb.getStartLine() != null) {
-                        startLine = mb.getStartLine();
-                        break;
-                    }
-                }
+                // 同名重载消歧：全签名优先（TODO-139），前缀口径兜底
+                com.codeaudit.code_audit_backend.entity.CodeStoreMethodBlock matched = matchNodeMethodBlock(blocks, key);
+                Integer startLine = matched != null ? matched.getStartLine() : null;
                 if (startLine == null) {
                     return patternType;
                 }

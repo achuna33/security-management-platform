@@ -96,6 +96,10 @@ import {
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
 import { resolveDefectDisplayLocation } from '../utils/defectLocation';
+import {
+  findMethodDefinitionLine,
+  jvmParamTypesOf,
+} from '../utils/methodLocation';
 import { VERDICT_META, confidenceGrade, confidencePercent, resolveFindingVerdict } from '../utils/verdictDisplay';
 
 const { Text } = Typography;
@@ -280,6 +284,8 @@ type PendingHighlight = {
   methodName: string;
   role: HighlightRole;
   afterLine?: number;
+  /** 节点 logicalId 解析的参数简单类型名：同名重载消歧（a(List) vs a(JSONObject)） */
+  paramTypes?: string[] | null;
 };
 
 const QUICK_FILTER_PRESETS: Array<{
@@ -352,25 +358,13 @@ type CallGraphNodeInfo = {
   className: string;
   methodName: string;
   line: number;
+  /** JVM 逻辑签名（含参数描述符）；同名重载定位消歧用，非 JVM 形态为空串 */
+  logicalId: string;
 };
 
-const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number => {
-  if (!methodName || !code) return 0;
-  const needle = `${methodName}(`;
-  const lines = code.split('\n');
-  for (let i = afterLine; i < lines.length; i++) {
-    let from = 0;
-    for (;;) {
-      const idx = lines[i].indexOf(needle, from);
-      if (idx < 0) break;
-      const prev = idx > 0 ? lines[i][idx - 1] : '';
-      // 词边界：调用点形如 `log.error(` / `error(`，排除 someError( 这类后缀撞名
-      if (!/[\w$]/.test(prev)) return i + 1;
-      from = idx + 1;
-    }
-  }
-  return 0;
-};
+const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number =>
+  // 旧口径保留：无参数期望的首个词边界命中（调用点也算）
+  findMethodDefinitionLine(code, { methodName, afterLine });
 
 const readPositiveInt = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
@@ -427,7 +421,14 @@ const extractCallGraphNodeInfo = (node: {
     methodName:
       (typeof properties.name === 'string' ? properties.name : '') || node?.name || '',
     line: resolveNodeLineNumber(properties),
+    logicalId: typeof properties.logicalId === 'string' ? properties.logicalId : '',
   };
+};
+
+/** 节点 logicalId → 参数简单类型名（非 JVM 描述符形态返回 null，不启用消歧）。 */
+const paramTypesOfNodeLogicalId = (logicalId: string | null | undefined): string[] | null => {
+  const raw = (logicalId || '').trim();
+  return raw ? jvmParamTypesOf(raw) : null;
 };
 
 const findCallGraphHopForDefect = (
@@ -564,7 +565,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     primaryLine: number,
     primaryMethod?: string,
     secondary?: { line?: number; methodName?: string; afterLine?: number },
-    options?: { callChainHop?: number | null }
+    options?: { callChainHop?: number | null; primaryParamTypes?: string[] | null }
   ) => {
     if (options?.callChainHop !== undefined) {
       setActiveCallChainHop(options.callChainHop);
@@ -578,7 +579,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     if (primaryLine > 0) {
       targets.push({ line: primaryLine, role: 'primary' });
     } else if (primaryMethod) {
-      pending.push({ methodName: primaryMethod, role: 'primary' });
+      pending.push({
+        methodName: primaryMethod,
+        role: 'primary',
+        paramTypes: options?.primaryParamTypes ?? null,
+      });
     }
 
     if (secondary) {
@@ -728,6 +733,8 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     if (!filePath) {
       return;
     }
+    // 同名重载消歧：本跳方法定义行定位优先用 logicalId 的参数描述符
+    const currentParamTypes = paramTypesOfNodeLogicalId(currentHop.logicalId);
 
     const nextNode = nodeOrder[hopIndex + 1]
       ? (callGraph[nodeOrder[hopIndex + 1]] as {
@@ -753,11 +760,13 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       } | undefined;
       const prevHop = extractCallGraphNodeInfo(prevNode);
       if (callSiteLine > 0 && prevHop.className) {
+        // 同名重载消歧：上一跳方法定义行定位优先用 logicalId 参数描述符
+        const prevParamTypes = paramTypesOfNodeLogicalId(prevHop.logicalId);
         applyCodeHighlight(
           callSiteLine,
           prevHop.methodName || undefined,
           undefined,
-          { callChainHop: hopIndex }
+          { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
         );
         openCodePanel();
         void fetchSourceCode(projectId, prevHop.className, {
@@ -768,7 +777,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             callSiteLine,
             prevHop.methodName || undefined,
             undefined,
-            { callChainHop: hopIndex }
+            { callChainHop: hopIndex, primaryParamTypes: prevParamTypes }
           );
         });
         return;
@@ -790,7 +799,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             afterLine: currentHop.line > 0 ? currentHop.line : 0,
           }
         : undefined,
-      { callChainHop: hopIndex }
+      { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
     );
 
     openCodePanel();
@@ -807,7 +816,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           currentHop.line,
           currentHop.methodName || undefined,
           { line: resolvedCallSiteLine },
-          { callChainHop: hopIndex }
+          { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
         );
       } else if (nextHop.methodName) {
         applyCodeHighlight(
@@ -817,7 +826,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
             methodName: nextHop.methodName,
             afterLine: currentHop.line > 0 ? currentHop.line : 0,
           },
-          { callChainHop: hopIndex }
+          { callChainHop: hopIndex, primaryParamTypes: currentParamTypes }
         );
       }
     });
@@ -1518,7 +1527,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     pendingHighlights
       .filter((pending) => pending.role === 'primary')
       .forEach((pending) => {
-        const line = findMethodLineInCode(currentSourceCode, pending.methodName);
+        // 重载消歧：pending 携带 logicalId 参数类型时按参数个数/类型选定义行，
+        // 否则保持旧口径（首个词边界命中）
+        const line = findMethodDefinitionLine(currentSourceCode, {
+          methodName: pending.methodName,
+          paramTypes: pending.paramTypes ?? null,
+        });
         if (line > 0) {
           resolved.push({ line, role: 'primary' });
           resolvedPrimaryLine = line;
