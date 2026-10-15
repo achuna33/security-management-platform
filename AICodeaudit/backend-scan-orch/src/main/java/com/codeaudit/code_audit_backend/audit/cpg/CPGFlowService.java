@@ -132,7 +132,7 @@ public class CPGFlowService {
                     // B1：同名方法唯一时允许按 方法名+参数个数 兜底匹配（防描述符漂移整跳 skip）
                     boolean uniqueNameFallback = countMethodsWithName(parseResult.getMethods(), methodName) == 1;
                     if (!matchesMethodFilter(methodNameString, jniSignature, className, method.getName(),
-                            paramTypes.size(), uniqueNameFallback)) {
+                            paramTypes, uniqueNameFallback)) {
                         continue;
                     }
                     belongingMethod = jniSignature;
@@ -794,9 +794,13 @@ public class CPGFlowService {
     /**
      * Neo4j logicalId 与解析器 JNI 前缀可能不一致（含返回类型描述符等），多级匹配避免整跳被 skip。
      * B1：前缀均未命中时，若同名方法唯一且参数个数一致，按 方法名+arity 兜底（消除描述符漂移）。
+     * TODO-141：前缀兜底升级为「前缀 + 参数个数 + 逐位简单类型名」消歧——混淆类
+     * （desreport.b.a 全 a 重载）此前整类同名方法并入同一节点分析，无 Web 入口的
+     * 兄弟重载各自触发 ASSUMED 全参降级，涂抹节点级 entryAssumed（污点追踪误报失败）。
+     * 描述符不可解析时维持旧前缀口径；内部类构造器允许差一（字节码合成 this$0 首参）。
      */
-    private boolean matchesMethodFilter(String methodNameString, String jniSignature, String className,
-            String methodName, int paramCount, boolean uniqueNameFallback) {
+    static boolean matchesMethodFilter(String methodNameString, String jniSignature, String className,
+            String methodName, List<String> paramTypes, boolean uniqueNameFallback) {
         if (methodNameString == null || methodNameString.isEmpty()) {
             return true;
         }
@@ -808,14 +812,114 @@ public class CPGFlowService {
         }
         String prefix = className + "." + methodName + "(";
         if (methodNameString.startsWith(prefix)) {
+            List<String> wanted = descriptorParamSimpleNames(methodNameString);
+            if (wanted == null) {
+                return true; // 无参数描述符：维持旧前缀口径
+            }
+            // 内部类构造器：字节码描述符含合成首参 this$0，源码侧不可见——丢弃后对齐
+            if ("<init>".equals(methodName) && wanted.size() == paramTypes.size() + 1) {
+                wanted = wanted.subList(1, wanted.size());
+            }
+            if (wanted.size() != paramTypes.size()) {
+                return false;
+            }
+            for (int i = 0; i < wanted.size(); i++) {
+                if (!looseTypeEquals(wanted.get(i), paramTypes.get(i))) {
+                    return false;
+                }
+            }
             return true;
         }
         if (!uniqueNameFallback) {
             return false;
         }
         Integer wantedArity = descriptorArity(methodNameString);
-        return wantedArity != null && wantedArity.intValue() == paramCount
+        return wantedArity != null && wantedArity.intValue() == paramTypes.size()
                 && methodName.equals(descriptorMethodName(methodNameString));
+    }
+
+    /** 从 logicalId（如 com.x.Foo.bar(Ljava/lang/String;[I)V）解析参数简单类型名列表；无描述符/畸形返回 null。 */
+    static List<String> descriptorParamSimpleNames(String logicalId) {
+        if (logicalId == null) {
+            return null;
+        }
+        int open = logicalId.indexOf('(');
+        int close = logicalId.indexOf(')', open + 1);
+        if (open < 0 || close < 0) {
+            return null;
+        }
+        String desc = logicalId.substring(open + 1, close);
+        List<String> names = new ArrayList<String>();
+        int i = 0;
+        while (i < desc.length()) {
+            int dims = 0;
+            while (i < desc.length() && desc.charAt(i) == '[') {
+                dims++;
+                i++;
+            }
+            if (i >= desc.length()) {
+                return null;
+            }
+            char c = desc.charAt(i);
+            String name;
+            if (c == 'L') {
+                int semi = desc.indexOf(';', i);
+                if (semi < 0) {
+                    return null;
+                }
+                String fqn = desc.substring(i + 1, semi);
+                int slash = fqn.lastIndexOf('/');
+                name = slash >= 0 ? fqn.substring(slash + 1) : fqn;
+                i = semi + 1;
+            } else {
+                switch (c) {
+                    case 'Z': name = "boolean"; break;
+                    case 'B': name = "byte"; break;
+                    case 'C': name = "char"; break;
+                    case 'D': name = "double"; break;
+                    case 'F': name = "float"; break;
+                    case 'I': name = "int"; break;
+                    case 'J': name = "long"; break;
+                    case 'S': name = "short"; break;
+                    default: return null;
+                }
+                i++;
+            }
+            StringBuilder withDims = new StringBuilder(name);
+            for (int d = 0; d < dims; d++) {
+                withDims.append("[]");
+            }
+            names.add(withDims.toString());
+        }
+        return names;
+    }
+
+    /** 描述符简单类型名 vs 源码类型（可能含泛型/包前缀/数组/空白）宽松比对。 */
+    private static boolean looseTypeEquals(String descriptorSimple, String sourceType) {
+        String want = normalizeSourceType(descriptorSimple);
+        String have = normalizeSourceType(sourceType);
+        return !want.isEmpty() && want.equals(have);
+    }
+
+    private static String normalizeSourceType(String type) {
+        if (type == null) {
+            return "";
+        }
+        String base = type.split("<")[0].trim();
+        int dims = 0;
+        while (base.endsWith("[]")) {
+            base = base.substring(0, base.length() - 2).trim();
+            dims++;
+        }
+        int dot = base.lastIndexOf('.');
+        if (dot >= 0) {
+            base = base.substring(dot + 1);
+        }
+        StringBuilder out = new StringBuilder(base);
+        for (int d = 0; d < dims; d++) {
+            out.append("[]");
+        }
+        return out.toString();
     }
 
     /** 从 logicalId（如 com.x.Foo.bar(Ljava/lang/String;I)V）解析参数个数；无描述符返回 null。 */

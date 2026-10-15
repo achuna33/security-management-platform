@@ -99,6 +99,37 @@ public final class WebFrameworkTaintSourceCollector {
     ));
 
     /**
+     * TODO-141：隐式绑定排除类型——这些参数由框架注入/承载上下文，不是用户数据载体，
+     * 不随「handler 方法上的无注解 POJO = Spring 数据绑定」规则标污。
+     */
+    private static final Set<String> IMPLICIT_BINDING_EXCLUDED_TYPES = new HashSet<>(Arrays.asList(
+            // Servlet / 请求响应上下文（javax 与 jakarta 同名）
+            "HttpServletRequest", "HttpServletRequestWrapper",
+            "HttpServletResponse", "HttpServletResponseWrapper",
+            "ServletRequest", "ServletRequestWrapper",
+            "ServletResponse", "ServletResponseWrapper",
+            "MultipartHttpServletRequest", "AsyncContext",
+            "HttpSession", "SessionStatus",
+            // Spring MVC 上下文与校验结果
+            "Model", "ModelMap", "ModelAndView", "BindingResult", "Errors",
+            "RedirectAttributes", "FlashMap", "RequestAttributes", "RequestContext",
+            "HandlerMethod", "LocaleResolver", "ThemeResolver",
+            // 安全主体与 IO 通道
+            "Principal", "Authentication", "AuthenticationPrincipal",
+            "InputStream", "OutputStream", "Reader", "Writer",
+            // 通用承载（绑定无意义）
+            "Object", "Class", "Locale", "TimeZone", "ZoneId"
+    ));
+
+    /** 解析后的 FQN 前缀级排除（import 表命中时类型为全名形态）。 */
+    private static final Set<String> IMPLICIT_BINDING_EXCLUDED_PREFIXES = new HashSet<>(Arrays.asList(
+            "javax.servlet.", "jakarta.servlet.",
+            "org.springframework.web.", "org.springframework.ui.",
+            "org.springframework.validation.", "org.springframework.security.",
+            "java.security.", "java.io."
+    ));
+
+    /**
      * javax/jakarta Servlet、Spring WebRequest、MultipartFile 等：表示读取客户端/请求体内容的实例方法名。
      */
     private static final Set<String> WEB_INPUT_READ_METHODS = new HashSet<>(Arrays.asList(
@@ -377,9 +408,22 @@ public final class WebFrameworkTaintSourceCollector {
         }
     }
 
+    /**
+     * 隐式 handler 参数收集（TODO-141 扩展）：
+     * <ul>
+     *   <li>守卫放宽：方法带 Web handler 注解，<b>或</b> 携带 Servlet 请求/响应型参数——
+     *       混淆构建可能剥离方法注解，但 controller 签名几乎必带 HttpServletRequest；</li>
+     *   <li>简单类型参数（既有口径）与<b>无注解 POJO 参数</b>（新增）都按 Spring 隐式
+     *       数据绑定视作 Web 输入（HTTP_PARAMETER）：表单/查询串直接绑字段，
+     *       JSON 体经 Jackson 绑字段。这是「接口收 VO、方法体无 request.getParameter」
+     *       场景（如混淆 JmReportDbController 的数据源测试接口）唯一可见的入口信号。</li>
+     *   <li>框架注入/上下文型参数（{@link #IMPLICIT_BINDING_EXCLUDED_TYPES}）不标。</li>
+     * </ul>
+     */
     private static void collectFromImplicitHandlerParameters(MethodDeclaration md,
             Map<String, String> importMap, Map<String, String> out, Map<String, String> categoriesOut) {
-        if (!hasAnyAnnotation(md.getAnnotations(), WEB_HANDLER_METHOD_ANNOTATIONS)) {
+        if (!hasAnyAnnotation(md.getAnnotations(), WEB_HANDLER_METHOD_ANNOTATIONS)
+                && !hasServletStyleParameter(md, importMap)) {
             return;
         }
         for (Parameter param : md.getParameters()) {
@@ -387,7 +431,11 @@ public final class WebFrameworkTaintSourceCollector {
                 continue;
             }
             String type = resolveType(param.getType().asString(), importMap);
-            if (isSimpleWebBindableType(type)) {
+            if (isImplicitBindingExcludedType(type)) {
+                continue;
+            }
+            // 简单类型：绑定的是值本身；POJO：绑定的是字段集——都按 HTTP_PARAMETER 记源
+            if (isSimpleWebBindableType(type) || !isFrameworkCarrierType(type)) {
                 out.putIfAbsent(param.getNameAsString(), type);
                 if (categoriesOut != null) {
                     categoriesOut.putIfAbsent(param.getNameAsString(),
@@ -395,6 +443,59 @@ public final class WebFrameworkTaintSourceCollector {
                 }
             }
         }
+    }
+
+    /** 方法签名携带 Servlet 请求/响应型参数（混淆构建注解剥离后的 controller 信号）。 */
+    private static boolean hasServletStyleParameter(MethodDeclaration md, Map<String, String> importMap) {
+        for (Parameter param : md.getParameters()) {
+            if (isServletRequestStyleType(resolveType(param.getType().asString(), importMap))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isServletRequestStyleType(String resolvedType) {
+        if (resolvedType == null || resolvedType.isEmpty()) {
+            return false;
+        }
+        String base = resolvedType.split("<")[0].trim();
+        if (base.startsWith("javax.servlet.") || base.startsWith("jakarta.servlet.")) {
+            return true;
+        }
+        return base.endsWith("HttpServletRequest") || base.endsWith("ServletRequest")
+                || base.endsWith("HttpServletResponse") || base.endsWith("ServletResponse")
+                || base.endsWith("MultipartHttpServletRequest");
+    }
+
+    private static boolean isImplicitBindingExcludedType(String resolvedType) {
+        if (resolvedType == null || resolvedType.isEmpty()) {
+            return true;
+        }
+        String base = resolvedType.split("<")[0].trim();
+        String simple = base.contains(".")
+                ? base.substring(base.lastIndexOf('.') + 1) : base;
+        if (IMPLICIT_BINDING_EXCLUDED_TYPES.contains(base)
+                || IMPLICIT_BINDING_EXCLUDED_TYPES.contains(simple)) {
+            return true;
+        }
+        for (String prefix : IMPLICIT_BINDING_EXCLUDED_PREFIXES) {
+            if (base.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 框架自身/通用承载类型（数组、泛型容器、函数式接口等不作隐式绑定源）。 */
+    private static boolean isFrameworkCarrierType(String resolvedType) {
+        String base = resolvedType == null ? "" : resolvedType.split("<")[0].trim();
+        return base.endsWith("[]")
+                || base.startsWith("java.")
+                || base.startsWith("javax.")
+                || base.startsWith("jakarta.")
+                || base.startsWith("org.springframework.")
+                || base.startsWith("sun.");
     }
 
     private static boolean hasAnyAnnotation(List<AnnotationExpr> annotations, Set<String> simpleNames) {
