@@ -950,6 +950,22 @@ public class FileUploadController {
                 : decompileClassFile(classBytes, entryName, companionClasses);
     }
 
+    /** TODO-140：带制品归档上下文的反编译（viewer 链路）——缺失依赖从归档解析，根治 NoClassDefFoundError 整类失败。 */
+    private String decompileClassFileCached(String artifactKey,
+                                            String entryName,
+                                            byte[] classBytes,
+                                            Map<String, byte[]> companionClasses,
+                                            java.util.function.Function<String, byte[]> archiveClassLookup) {
+        if (classDecompileCacheService == null) {
+            return decompileClassFile(classBytes, entryName, companionClasses, archiveClassLookup);
+        }
+        String content = classDecompileCacheService.getOrDecompile(
+                artifactKey, entryName, classBytes, companionClasses, archiveClassLookup);
+        return content != null
+                ? content
+                : decompileClassFile(classBytes, entryName, companionClasses, archiveClassLookup);
+    }
+
     private ArchiveEntryContent loadArchiveEntryContent(String filename, String entryHint) throws IOException {
         return loadArchiveEntryContent(filename, entryHint, true);
     }
@@ -988,13 +1004,17 @@ public class FileUploadController {
                         }
                         try (InputStream is = nestedJar.getInputStream(classEntry)) {
                             byte[] bytes = readFully(is, (int) classEntry.getSize());
-                            String content = classEntryInNested.endsWith(".class")
-                                    ? decompileClassFileCached(
-                                            filename + "!" + nestedJarEntry,
-                                            classEntryInNested,
-                                            bytes,
-                                            loadCompanionClassBytes(nestedJar, classEntryInNested))
-                                    : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                            String content;
+                            try (ArchiveClassContext archiveCtx = new ArchiveClassContext(effectivePath, null)) {
+                                content = classEntryInNested.endsWith(".class")
+                                        ? decompileClassFileCached(
+                                                filename + "!" + nestedJarEntry,
+                                                classEntryInNested,
+                                                bytes,
+                                                loadCompanionClassBytes(nestedJar, classEntryInNested),
+                                                archiveCtx::classBytes)
+                                        : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                            }
                             return new ArchiveEntryContent(content, classEntryInNested, classEntry.getSize());
                         }
                     } finally {
@@ -1010,13 +1030,17 @@ public class FileUploadController {
                 }
                 try (InputStream is = jarFile.getInputStream(entry)) {
                     byte[] bytes = readFully(is, (int) entry.getSize());
-                    String content = resolvedEntry.endsWith(".class")
-                            ? decompileClassFileCached(
-                                    filename,
-                                    resolvedEntry,
-                                    bytes,
-                                    loadCompanionClassBytes(jarFile, resolvedEntry))
-                            : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                    String content;
+                    try (ArchiveClassContext archiveCtx = new ArchiveClassContext(effectivePath, null)) {
+                        content = resolvedEntry.endsWith(".class")
+                                ? decompileClassFileCached(
+                                        filename,
+                                        resolvedEntry,
+                                        bytes,
+                                        loadCompanionClassBytes(jarFile, resolvedEntry),
+                                        archiveCtx::classBytes)
+                                : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+                    }
                     return new ArchiveEntryContent(content, resolvedEntry, entry.getSize());
                 }
             }
@@ -3504,7 +3528,23 @@ public class FileUploadController {
                                             Map<String, byte[]> companionClasses) {
         return legacyDecompilerCli()
                 ? decompileViaCli(classBytes, entryName, companionClasses)
-                : decompileViaDriver(classBytes, entryName, companionClasses);
+                : decompileViaDriver(classBytes, entryName, companionClasses, null);
+    }
+
+    /**
+     * TODO-140：带归档类查找的反编译。archiveClassLookup 形如 {@code a/b/C.class -> bytes}：
+     * 命中即作为 CFR 类源供给（跨类引用完整解析，依赖库无需在后端 classpath 上）；
+     * 未命中且非 JDK 前缀不再回退 Class.forName——NoClassDefFoundError（如
+     * org/apache/http/client/HttpClient）逃逸导致整类失败的路径由此根治，
+     * 交由 CFR 内建降级（头注释 Could not load + 尽力反编译）兜底。
+     */
+    public static String decompileClassFile(byte[] classBytes,
+                                            String entryName,
+                                            Map<String, byte[]> companionClasses,
+                                            java.util.function.Function<String, byte[]> archiveClassLookup) {
+        return legacyDecompilerCli()
+                ? decompileViaCli(classBytes, entryName, companionClasses)
+                : decompileViaDriver(classBytes, entryName, companionClasses, archiveClassLookup);
     }
 
     private static String decompileViaCli(byte[] classBytes,
@@ -3562,6 +3602,13 @@ public class FileUploadController {
     private static String decompileViaDriver(byte[] classBytes,
                                              String entryName,
                                              Map<String, byte[]> companionClasses) {
+        return decompileViaDriver(classBytes, entryName, companionClasses, null);
+    }
+
+    private static String decompileViaDriver(byte[] classBytes,
+                                             String entryName,
+                                             Map<String, byte[]> companionClasses,
+                                             java.util.function.Function<String, byte[]> archiveClassLookup) {
         Path tempInputDir = null;
         try {
             if (classBytes == null || classBytes.length == 0) {
@@ -3611,6 +3658,9 @@ public class FileUploadController {
             };
             new CfrDriver.Builder()
                     .withOutputSink(sinkFactory)
+                    // TODO-140：归档上下文类源取代默认源的 Class.forName 无防护回退
+                    .withClassFileSource(new ArchiveContextClassFileSource(
+                            tempInputDir, archiveClassLookup))
                     .build()
                     .analyse(Collections.singletonList(tempClassFile.toString()));
 
@@ -3623,6 +3673,353 @@ public class FileUploadController {
             return "// 反编译失败: " + e.getMessage();
         } finally {
             deleteDecompilerTempTree(tempInputDir);
+        }
+    }
+
+    /**
+     * TODO-140：归档上下文 CFR 类源——取代默认源的 Class.forName 无防护回退。
+     * 解析次序：temp 输入树（目标类+同伴类）→ 归档查找（a/b/C.class → bytes）
+     * → JDK 前缀受控反射读取（Throwable 全捕获）。
+     * 其余未命中抛 FileNotFoundException，交 CFR 内建降级（头注释 Could not load + 尽力反编译），
+     * 不再让 NoClassDefFoundError 逃逸成「// 反编译失败」整类占位。
+     */
+    private static final class ArchiveContextClassFileSource
+            implements org.benf.cfr.reader.api.ClassFileSource {
+        private final Path tempInputDir;
+        private final java.util.function.Function<String, byte[]> archiveClassLookup;
+
+        ArchiveContextClassFileSource(Path tempInputDir,
+                java.util.function.Function<String, byte[]> archiveClassLookup) {
+            this.tempInputDir = tempInputDir;
+            this.archiveClassLookup = archiveClassLookup;
+        }
+
+        @Override
+        public void informAnalysisRelativePathDetail(String usePath, String spec) {
+        }
+
+        @Override
+        public java.util.Collection<String> addJar(String jar) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public String getPossiblyRenamedPath(String path) {
+            return path;
+        }
+
+        @Override
+        public org.benf.cfr.reader.bytecode.analysis.parse.utils.Pair<byte[], String> getClassFileContent(
+                String path) throws java.io.IOException {
+            byte[] bytes = readFromTempTree(path);
+            if (bytes == null && archiveClassLookup != null) {
+                try {
+                    bytes = archiveClassLookup.apply(normalizeClassResourcePath(path));
+                } catch (RuntimeException e) {
+                    bytes = null;
+                }
+            }
+            if (bytes == null) {
+                bytes = readFromRuntimeJdk(path);
+            }
+            if (bytes == null || bytes.length == 0) {
+                // 未命中：交给 CFR 内建降级（Could not load 头注释 + 尽力反编译）
+                throw new java.io.FileNotFoundException(path);
+            }
+            return org.benf.cfr.reader.bytecode.analysis.parse.utils.Pair.make(bytes, path);
+        }
+
+        /** temp 输入树读取（解析后必须仍在根内，防路径穿越）。 */
+        private byte[] readFromTempTree(String path) throws java.io.IOException {
+            if (tempInputDir == null || path == null || path.isEmpty()) {
+                return null;
+            }
+            Path resolved = tempInputDir.resolve(path).normalize();
+            if (!resolved.startsWith(tempInputDir) || !Files.isRegularFile(resolved)) {
+                return null;
+            }
+            return Files.readAllBytes(resolved);
+        }
+
+        /** 多版本 jar 的版本化条目剥离前缀后再问归档（META-INF/versions/9/a/b/C.class → a/b/C.class）。 */
+        private static String normalizeClassResourcePath(String path) {
+            if (path != null && path.startsWith("META-INF/versions/")) {
+                int slash = path.indexOf('/', "META-INF/versions/".length());
+                if (slash > 0) {
+                    return path.substring(slash + 1);
+                }
+            }
+            return path;
+        }
+
+        /** JDK 前缀才允许运行时反射读取；Throwable 全捕获——Error 也不允许逃逸。 */
+        private static byte[] readFromRuntimeJdk(String path) {
+            if (path == null || !path.endsWith(".class")) {
+                return null;
+            }
+            String dotted = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+            boolean jdkPrefix = dotted.startsWith("java.")
+                    || dotted.startsWith("javax.")
+                    || dotted.startsWith("jdk.")
+                    || dotted.startsWith("sun.")
+                    || dotted.startsWith("com.sun.");
+            if (!jdkPrefix) {
+                return null;
+            }
+            try {
+                Class<?> cls = Class.forName(dotted);
+                java.net.URL url = cls.getResource(path.substring(path.lastIndexOf('/') + 1));
+                if (url == null) {
+                    return null;
+                }
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                try (java.io.InputStream is = url.openStream()) {
+                    byte[] buf = new byte[8192];
+                    for (int n; (n = is.read(buf)) >= 0; ) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                return out.toByteArray();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * TODO-140：制品归档类上下文——CFR 归档查找委托（AutoCloseable 释放持有的 ZipFile）。
+     * entryIndexLookup 非空（类名索引可用）：{@code a/b/C.class} → dotted → 索引条目
+     * （平铺或 {@code 嵌套.jar!内部条目}）→ 字节；为空时退化直查：外层条目
+     * （含 BOOT-INF/classes 等前缀）→ 逐个嵌套 jar 懒解析（预算内）。
+     * 结果记忆化 + 类数/字节预算；线程不安全（单次反编译请求内使用）。
+     */
+    static final class ArchiveClassContext implements AutoCloseable {
+        private static final int MAX_CLASSES = 512;
+        private static final long MAX_NESTED_BYTES = 64L * 1024 * 1024;
+        private static final String[] DIRECT_PREFIXES = {"", "BOOT-INF/classes/", "WEB-INF/classes/"};
+
+        private final Path archivePath;
+        private final java.util.function.Function<String, String> entryIndexLookup;
+        private final Map<String, byte[]> memo = new HashMap<>();
+        private final Map<String, Map<String, byte[]>> nestedJars = new HashMap<>();
+        private final java.util.List<String> nestedJarNames = new ArrayList<>();
+        private int nestedCursor;
+        private long nestedBytesLoaded;
+        private java.util.zip.ZipFile zip;
+        private boolean zipOpenFailed;
+
+        ArchiveClassContext(Path archivePath,
+                java.util.function.Function<String, String> entryIndexLookup) {
+            this.archivePath = archivePath;
+            this.entryIndexLookup = entryIndexLookup;
+        }
+
+        /** a/b/C.class → 字节；未命中/超预算返回 null。 */
+        byte[] classBytes(String classResourcePath) {
+            if (classResourcePath == null || !classResourcePath.endsWith(".class")) {
+                return null;
+            }
+            String path = normalizeVersionedPath(classResourcePath);
+            byte[] hit = memo.get(path);
+            if (hit != null) {
+                return hit;
+            }
+            if (memo.size() >= MAX_CLASSES) {
+                return null;
+            }
+            byte[] bytes = null;
+            if (entryIndexLookup != null) {
+                String indexed = null;
+                try {
+                    indexed = entryIndexLookup.apply(toDotted(path));
+                } catch (RuntimeException ignored) {
+                    indexed = null;
+                }
+                if (indexed != null && !indexed.isEmpty()) {
+                    bytes = readIndexedEntry(indexed);
+                }
+            }
+            if (bytes == null) {
+                bytes = readDirect(path);
+            }
+            if (bytes != null && bytes.length > 0) {
+                memo.put(path, bytes);
+                return bytes;
+            }
+            return null;
+        }
+
+        /** 索引条目读取：含 '!' 为嵌套（嵌套.jar!内部条目），否则平铺条目。 */
+        private byte[] readIndexedEntry(String indexedEntry) {
+            int bang = indexedEntry.indexOf('!');
+            if (bang <= 0 || bang >= indexedEntry.length() - 1) {
+                return readZipEntry(indexedEntry);
+            }
+            String nestedJarName = indexedEntry.substring(0, bang);
+            String classEntry = indexedEntry.substring(bang + 1);
+            Map<String, byte[]> nested = loadNestedJar(nestedJarName);
+            return nested != null ? nested.get(classEntry) : null;
+        }
+
+        /** 平铺直查：外层条目（常见 classes 前缀逐一尝试）→ 嵌套 jar 懒扫描。 */
+        private byte[] readDirect(String path) {
+            java.util.zip.ZipFile z = zip();
+            if (z == null) {
+                return null;
+            }
+            for (String prefix : DIRECT_PREFIXES) {
+                byte[] hit = readZipEntry(prefix + path);
+                if (hit != null) {
+                    return hit;
+                }
+            }
+            return scanNestedJars(path);
+        }
+
+        /** 逐个懒解析嵌套 jar 直至命中；已解析的按名记忆化。 */
+        private byte[] scanNestedJars(String path) {
+            java.util.zip.ZipFile z = zip();
+            if (z == null) {
+                return null;
+            }
+            if (nestedJarNames.isEmpty()) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = z.entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement().getName();
+                    if (name.endsWith(".jar") || name.endsWith(".war")) {
+                        nestedJarNames.add(name);
+                    }
+                }
+            }
+            while (nestedCursor < nestedJarNames.size()) {
+                String name = nestedJarNames.get(nestedCursor++);
+                Map<String, byte[]> nested = loadNestedJar(name);
+                if (nested != null) {
+                    byte[] hit = nested.get(path);
+                    if (hit != null) {
+                        return hit;
+                    }
+                }
+                if (nestedBytesLoaded >= MAX_NESTED_BYTES) {
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        /** 嵌套 jar 整包读入并解析为 类条目 → 字节（预算护栏，超限返回 null）。 */
+        private Map<String, byte[]> loadNestedJar(String nestedJarName) {
+            Map<String, byte[]> cached = nestedJars.get(nestedJarName);
+            if (cached != null) {
+                return cached;
+            }
+            java.util.zip.ZipFile z = zip();
+            if (z == null) {
+                return null;
+            }
+            try {
+                java.util.zip.ZipEntry entry = z.getEntry(nestedJarName);
+                if (entry == null || entry.isDirectory()) {
+                    nestedJars.put(nestedJarName, Collections.emptyMap());
+                    return Collections.emptyMap();
+                }
+                byte[] jarBytes;
+                try (java.io.InputStream is = z.getInputStream(entry)) {
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    for (int n; (n = is.read(buf)) >= 0; ) {
+                        out.write(buf, 0, n);
+                    }
+                    jarBytes = out.toByteArray();
+                }
+                if (nestedBytesLoaded + jarBytes.length > MAX_NESTED_BYTES) {
+                    nestedJars.put(nestedJarName, Collections.emptyMap());
+                    return Collections.emptyMap();
+                }
+                nestedBytesLoaded += jarBytes.length;
+                Map<String, byte[]> classes = new HashMap<>();
+                try (java.util.zip.ZipInputStream zis =
+                        new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(jarBytes))) {
+                    for (java.util.zip.ZipEntry e; (e = zis.getNextEntry()) != null; ) {
+                        if (e.isDirectory() || !e.getName().endsWith(".class")) {
+                            continue;
+                        }
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        for (int n; (n = zis.read(buf)) >= 0; ) {
+                            out.write(buf, 0, n);
+                        }
+                        classes.put(e.getName(), out.toByteArray());
+                    }
+                }
+                nestedJars.put(nestedJarName, classes);
+                return classes;
+            } catch (java.io.IOException e) {
+                nestedJars.put(nestedJarName, Collections.emptyMap());
+                return Collections.emptyMap();
+            }
+        }
+
+        private byte[] readZipEntry(String entryName) {
+            java.util.zip.ZipFile z = zip();
+            if (z == null) {
+                return null;
+            }
+            try {
+                java.util.zip.ZipEntry entry = z.getEntry(entryName);
+                if (entry == null || entry.isDirectory()) {
+                    return null;
+                }
+                try (java.io.InputStream is = z.getInputStream(entry)) {
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    for (int n; (n = is.read(buf)) >= 0; ) {
+                        out.write(buf, 0, n);
+                    }
+                    return out.toByteArray();
+                }
+            } catch (java.io.IOException e) {
+                return null;
+            }
+        }
+
+        private java.util.zip.ZipFile zip() {
+            if (zip != null || zipOpenFailed) {
+                return zip;
+            }
+            try {
+                zip = new java.util.zip.ZipFile(archivePath.toFile());
+            } catch (java.io.IOException e) {
+                zipOpenFailed = true;
+            }
+            return zip;
+        }
+
+        private static String normalizeVersionedPath(String path) {
+            if (path.startsWith("META-INF/versions/")) {
+                int slash = path.indexOf('/', "META-INF/versions/".length());
+                if (slash > 0) {
+                    return path.substring(slash + 1);
+                }
+            }
+            return path;
+        }
+
+        private static String toDotted(String classResourcePath) {
+            return classResourcePath
+                    .substring(0, classResourcePath.length() - ".class".length())
+                    .replace('/', '.');
+        }
+
+        @Override
+        public void close() {
+            if (zip != null) {
+                try {
+                    zip.close();
+                } catch (java.io.IOException ignored) {
+                }
+                zip = null;
+            }
         }
     }
 

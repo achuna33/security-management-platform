@@ -47,6 +47,27 @@ public class ClassDecompileCacheService {
         return cache.get(cacheKey, key -> doDecompile(classBytes, entryName, companions));
     }
 
+    /**
+     * TODO-140：带归档类查找的反编译缓存——键追加 |ctx 与无上下文结果隔离
+     * （旧键可能缓存了 NoClassDefFoundError 时代的「// 反编译失败」占位）。
+     */
+    public String getOrDecompile(String artifactKey,
+                                 String entryName,
+                                 byte[] classBytes,
+                                 Map<String, byte[]> companionClasses,
+                                 java.util.function.Function<String, byte[]> archiveClassLookup) {
+        if (classBytes == null || classBytes.length == 0) {
+            return null;
+        }
+        Map<String, byte[]> companions = companionClasses == null
+                ? Collections.<String, byte[]>emptyMap()
+                : companionClasses;
+        String cacheKey = buildCacheKey(artifactKey, entryName, classBytes, companions)
+                + (archiveClassLookup != null ? "|ctx" : "");
+        final java.util.function.Function<String, byte[]> lookup = archiveClassLookup;
+        return cache.get(cacheKey, key -> doDecompile(classBytes, entryName, companions, lookup));
+    }
+
     String buildCacheKey(String artifactKey, String entryName, byte[] classBytes) {
         return buildCacheKey(
                 artifactKey, entryName, classBytes, Collections.<String, byte[]>emptyMap());
@@ -89,6 +110,14 @@ public class ClassDecompileCacheService {
             return doDecompile(classBytes, entryName);
         }
         return FileUploadController.decompileClassFile(classBytes, entryName, companionClasses);
+    }
+
+    /** TODO-140：带归档类查找的执行变体（见 getOrDecompile 五参重载）。 */
+    protected String doDecompile(byte[] classBytes,
+                                 String entryName,
+                                 Map<String, byte[]> companionClasses,
+                                 java.util.function.Function<String, byte[]> archiveClassLookup) {
+        return FileUploadController.decompileClassFile(classBytes, entryName, companionClasses, archiveClassLookup);
     }
 
     private String sha256Hex(byte[] bytes) {
