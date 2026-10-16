@@ -123,6 +123,37 @@ public final class DescriptorMatcher {
                 .replace("Ljava/lang/Double;", "D");
     }
 
+    /**
+     * 简单类名形态的装箱等价：{@code Boolean} -> {@code boolean}、{@code Integer} -> {@code int} 等。
+     * 与 {@link #unboxJniDescriptors(String)}（JNI 描述符形态）同源同则，供源码/描述符简单名
+     * 对齐场景使用。输入应为已剥泛型/数组/包前缀的裸简单名；非八大装箱名原样返回。
+     */
+    public static String unboxSimpleTypeName(String simpleTypeName) {
+        if (simpleTypeName == null) {
+            return null;
+        }
+        switch (simpleTypeName) {
+            case "Boolean":
+                return "boolean";
+            case "Byte":
+                return "byte";
+            case "Character":
+                return "char";
+            case "Short":
+                return "short";
+            case "Integer":
+                return "int";
+            case "Long":
+                return "long";
+            case "Float":
+                return "float";
+            case "Double":
+                return "double";
+            default:
+                return simpleTypeName;
+        }
+    }
+
     // ---- 规则 3：无包名简单类名匹配 ----
 
     /**

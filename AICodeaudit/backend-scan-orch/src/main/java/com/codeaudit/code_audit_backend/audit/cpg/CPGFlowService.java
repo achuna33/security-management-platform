@@ -7,6 +7,8 @@ import com.codeaudit.code_audit_backend.audit.cpg.taint.TaintSanitizerRegistry;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintHopOptions;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.V2TaintSourceInitializer;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
+import com.codeaudit.code_audit_backend.callgraph.signature.DescriptorMatcher;
+import com.codeaudit.code_audit_backend.callgraph.signature.JvmTypeConverter;
 import com.codeaudit.code_audit_backend.neo4j.service.CPGNeo4jService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -120,19 +122,25 @@ public class CPGFlowService {
         boolean classNameMismatchSoftContinued = false;
         boolean sinkFallbackContinued = false;
         if (parseResult.getMethods() != null) {
+            // Phase 1：严格档（精确前缀/逐位简单类型名）零命中时才启用装箱等价兜底——修
+            // 图侧原始描述符（Z/I）vs 源码/反编译侧装箱名（Boolean/Integer）的孪生断链
+            // （同 OrderUtil.<init> Ljava/lang/Boolean; vs Z 历史案例）；有严格命中时保持
+            // 严格，防 f(Integer)/f(int) 双重载涂抹（TODO-141 口径不变）。
+            boolean boxingLenientFallback = methodNameString != null
+                    && countStrictFilterMatches(parseResult.getMethods(), methodNameString, className) == 0;
             for (CodeParser.MethodInfo method : parseResult.getMethods()) {
 
                 String methodName = method.getName();
                 int methodLine = method.getStartLine();
                 String belongingMethod = method.getSignature();
                 if (methodNameString != null) {
-                    String returnType = parseReturnTypeFromSignature(method.getSignature());
-                    List<String> paramTypes = parseParameterTypesFromSignature(method.getSignature());
-                    String jniSignature = generateJNISignature(className, method.getName(), paramTypes, returnType);
+                    List<String> paramTypes = JvmTypeConverter
+                            .parseParameterTypesFromSignature(method.getSignature());
+                    String jniSignature = hopMethodKey(className, method.getName(), paramTypes);
                     // B1：同名方法唯一时允许按 方法名+参数个数 兜底匹配（防描述符漂移整跳 skip）
                     boolean uniqueNameFallback = countMethodsWithName(parseResult.getMethods(), methodName) == 1;
                     if (!matchesMethodFilter(methodNameString, jniSignature, className, method.getName(),
-                            paramTypes, uniqueNameFallback)) {
+                            paramTypes, uniqueNameFallback, boxingLenientFallback)) {
                         continue;
                     }
                     belongingMethod = jniSignature;
@@ -798,9 +806,18 @@ public class CPGFlowService {
      * （desreport.b.a 全 a 重载）此前整类同名方法并入同一节点分析，无 Web 入口的
      * 兄弟重载各自触发 ASSUMED 全参降级，涂抹节点级 entryAssumed（污点追踪误报失败）。
      * 描述符不可解析时维持旧前缀口径；内部类构造器允许差一（字节码合成 this$0 首参）。
+     * Phase 1：boxingLenient 三档兜底——严格档零命中时允许装箱/原始简单名等价
+     * （Boolean↔boolean，DescriptorMatcher.unboxSimpleTypeName 同则），消除
+     * 装箱差异导致的整跳 skip；严格档有命中时保持严格防重载涂抹。
      */
     static boolean matchesMethodFilter(String methodNameString, String jniSignature, String className,
             String methodName, List<String> paramTypes, boolean uniqueNameFallback) {
+        return matchesMethodFilter(methodNameString, jniSignature, className, methodName, paramTypes,
+                uniqueNameFallback, false);
+    }
+
+    static boolean matchesMethodFilter(String methodNameString, String jniSignature, String className,
+            String methodName, List<String> paramTypes, boolean uniqueNameFallback, boolean boxingLenient) {
         if (methodNameString == null || methodNameString.isEmpty()) {
             return true;
         }
@@ -824,7 +841,7 @@ public class CPGFlowService {
                 return false;
             }
             for (int i = 0; i < wanted.size(); i++) {
-                if (!looseTypeEquals(wanted.get(i), paramTypes.get(i))) {
+                if (!looseTypeEquals(wanted.get(i), paramTypes.get(i), boxingLenient)) {
                     return false;
                 }
             }
@@ -838,7 +855,33 @@ public class CPGFlowService {
                 && methodName.equals(descriptorMethodName(methodNameString));
     }
 
-    /** 从 logicalId（如 com.x.Foo.bar(Ljava/lang/String;[I)V）解析参数简单类型名列表；无描述符/畸形返回 null。 */
+    /** 逐跳过滤用的方法键：Class.method(JNI params)（无返回段，与图 logicalId 前缀对齐）。 */
+    static String hopMethodKey(String className, String methodName, List<String> paramTypes) {
+        return JvmTypeConverter.toMethodDescriptor(className, methodName, paramTypes, "void")
+                .toLogicalIdWithoutReturn();
+    }
+
+    /** 严格档（无装箱等价）下能命中 methodNameString 的方法数——零命中才允许装箱兜底。 */
+    static int countStrictFilterMatches(List<CodeParser.MethodInfo> methods, String methodNameString,
+            String className) {
+        int matches = 0;
+        for (CodeParser.MethodInfo method : methods) {
+            List<String> paramTypes = JvmTypeConverter.parseParameterTypesFromSignature(method.getSignature());
+            String jniSignature = hopMethodKey(className, method.getName(), paramTypes);
+            boolean uniqueNameFallback = countMethodsWithName(methods, method.getName()) == 1;
+            if (matchesMethodFilter(methodNameString, jniSignature, className, method.getName(),
+                    paramTypes, uniqueNameFallback, false)) {
+                matches++;
+            }
+        }
+        return matches;
+    }
+
+    /**
+     * 从 logicalId（如 com.x.Foo.bar(Ljava/lang/String;[I)V）解析参数简单类型名列表；无描述符返回 null。
+     * Phase 1：JNI 段解析委托 JvmTypeConverter（完整消费式文法判定）；简单名口径与旧实现
+     * 一致（JNI FQ 取最后一个 '/' 后段 vs 源码 FQ 取最后一个 '.' 后段，内部类 $ 后缀保留）。
+     */
     static List<String> descriptorParamSimpleNames(String logicalId) {
         if (logicalId == null) {
             return null;
@@ -848,57 +891,26 @@ public class CPGFlowService {
         if (open < 0 || close < 0) {
             return null;
         }
-        String desc = logicalId.substring(open + 1, close);
         List<String> names = new ArrayList<String>();
-        int i = 0;
-        while (i < desc.length()) {
-            int dims = 0;
-            while (i < desc.length() && desc.charAt(i) == '[') {
-                dims++;
-                i++;
-            }
-            if (i >= desc.length()) {
-                return null;
-            }
-            char c = desc.charAt(i);
-            String name;
-            if (c == 'L') {
-                int semi = desc.indexOf(';', i);
-                if (semi < 0) {
-                    return null;
-                }
-                String fqn = desc.substring(i + 1, semi);
-                int slash = fqn.lastIndexOf('/');
-                name = slash >= 0 ? fqn.substring(slash + 1) : fqn;
-                i = semi + 1;
-            } else {
-                switch (c) {
-                    case 'Z': name = "boolean"; break;
-                    case 'B': name = "byte"; break;
-                    case 'C': name = "char"; break;
-                    case 'D': name = "double"; break;
-                    case 'F': name = "float"; break;
-                    case 'I': name = "int"; break;
-                    case 'J': name = "long"; break;
-                    case 'S': name = "short"; break;
-                    default: return null;
-                }
-                i++;
-            }
-            StringBuilder withDims = new StringBuilder(name);
-            for (int d = 0; d < dims; d++) {
-                withDims.append("[]");
-            }
-            names.add(withDims.toString());
+        for (String type : JvmTypeConverter.parseParameterTypesFromSignature(logicalId)) {
+            names.add(normalizeSourceType(type));
         }
         return names;
     }
 
-    /** 描述符简单类型名 vs 源码类型（可能含泛型/包前缀/数组/空白）宽松比对。 */
-    private static boolean looseTypeEquals(String descriptorSimple, String sourceType) {
+    /** 描述符简单类型名 vs 源码类型（可能含泛型/包前缀/数组/空白）宽松比对；boxingLenient 时装箱等价兜底。 */
+    private static boolean looseTypeEquals(String descriptorSimple, String sourceType, boolean boxingLenient) {
         String want = normalizeSourceType(descriptorSimple);
         String have = normalizeSourceType(sourceType);
-        return !want.isEmpty() && want.equals(have);
+        if (!want.isEmpty() && want.equals(have)) {
+            return true;
+        }
+        if (boxingLenient) {
+            String wantUnboxed = DescriptorMatcher.unboxSimpleTypeName(want);
+            String haveUnboxed = DescriptorMatcher.unboxSimpleTypeName(have);
+            return !wantUnboxed.isEmpty() && wantUnboxed.equals(haveUnboxed);
+        }
+        return false;
     }
 
     private static String normalizeSourceType(String type) {
@@ -928,33 +940,10 @@ public class CPGFlowService {
             return null;
         }
         int open = logicalId.indexOf('(');
-        if (open < 0) {
+        if (open < 0 || logicalId.indexOf(')', open + 1) < 0) {
             return null;
         }
-        int count = 0;
-        boolean inRefType = false;
-        for (int i = open + 1; i < logicalId.length(); i++) {
-            char c = logicalId.charAt(i);
-            if (c == ')') {
-                break;
-            }
-            if (inRefType) {
-                if (c == ';') {
-                    inRefType = false;
-                }
-                continue;
-            }
-            if (c == 'L') {
-                inRefType = true;
-                count++;
-            } else if (c == '[') {
-                // 数组前缀挂在下一个类型上，不单独计数
-                continue;
-            } else {
-                count++;
-            }
-        }
-        return Integer.valueOf(count);
+        return Integer.valueOf(JvmTypeConverter.parseParameterTypesFromSignature(logicalId).size());
     }
 
     /** 从 logicalId 提取方法名（最后一个 '.' 到 '(' 之间）；无描述符时取最后一段。 */
@@ -1171,79 +1160,10 @@ public class CPGFlowService {
     }
 
     // ─── 签名解析工具方法 ───
-
-    private List<String> parseParameterTypesFromSignature(String signature) {
-        List<String> paramTypes = new ArrayList<>();
-        int start = signature.indexOf('(');
-        int end = signature.indexOf(')');
-        if (start != -1 && end != -1 && start < end) {
-            String paramsPart = signature.substring(start + 1, end).trim();
-            if (!paramsPart.isEmpty()) {
-                String[] params = paramsPart.split(",");
-                for (String param : params) {
-                    param = param.trim();
-                    int spaceIndex = param.indexOf(' ');
-                    if (spaceIndex != -1) {
-                        paramTypes.add(param.substring(0, spaceIndex).trim());
-                    }
-                }
-            }
-        }
-        return paramTypes;
-    }
-
-    private String extractClassNameFromFilePath(String filePath) {
-        String pathWithoutExt = filePath.replace(".java", "");
-        if (pathWithoutExt.contains("src/main/java")) {
-            pathWithoutExt = pathWithoutExt
-                    .substring(pathWithoutExt.indexOf("src/main/java") + "src/main/java".length());
-        }
-        String className = pathWithoutExt.replace('/', '.').replace('\\', '.');
-        if (className.startsWith(".")) {
-            className = className.substring(1);
-        }
-        return className;
-    }
-
-    private String generateJNISignature(String className, String methodName, List<String> paramTypes,
-            String returnType) {
-        String jniClassName = className;
-        String jniReturnType = convertTypeToJNI(returnType);
-        StringBuilder jniParams = new StringBuilder();
-        for (String paramType : paramTypes) {
-            jniParams.append(convertTypeToJNI(paramType));
-        }
-        return jniClassName + "." + methodName + "(" + jniParams.toString() + ")";
-    }
-
-    private String convertTypeToJNI(String type) {
-        switch (type) {
-            case "void":
-                return "V";
-            case "boolean":
-                return "Z";
-            case "byte":
-                return "B";
-            case "char":
-                return "C";
-            case "short":
-                return "S";
-            case "int":
-                return "I";
-            case "long":
-                return "J";
-            case "float":
-                return "F";
-            case "double":
-                return "D";
-            default:
-                if (type.contains(".")) {
-                    return "L" + type.replace('.', '/') + ";";
-                } else {
-                    return "L" + type + ";";
-                }
-        }
-    }
+    // Phase 1：parseParameterTypesFromSignature / parseReturnTypeFromSignature /
+    // generateJNISignature / convertTypeToJNI 四个私有副本已删除，统一委托
+    // callgraph.signature.JvmTypeConverter（泛型感知切参、注解剥离、resolveJavaType
+    // FQ 化、null/数组安全），消除污点引擎侧已知的泛型切参错与装箱断链隐患。
 
     /** V1/V2 共用：以解析得到的形参类型覆盖污点表中的类型字符串。 */
     private static void syncParamTypesToSourceMap(
@@ -1258,17 +1178,5 @@ public class CPGFlowService {
                 pollutionSourceMap.put(p.getName(), p.getType());
             }
         }
-    }
-
-    private String parseReturnTypeFromSignature(String signature) {
-        int end = signature.indexOf('(');
-        if (end != -1) {
-            String returnPart = signature.substring(0, end).trim();
-            int spaceIndex = returnPart.lastIndexOf(' ');
-            if (spaceIndex != -1) {
-                return returnPart.substring(0, spaceIndex).trim();
-            }
-        }
-        return "void";
     }
 }

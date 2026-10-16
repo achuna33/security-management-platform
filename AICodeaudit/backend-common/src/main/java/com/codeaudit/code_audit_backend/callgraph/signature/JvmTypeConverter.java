@@ -250,8 +250,12 @@ public final class JvmTypeConverter {
         if (paramsPart.isEmpty()) {
             return paramTypes;
         }
-        if (paramsPart.startsWith("L") || paramsPart.indexOf('/') >= 0 || paramsPart.length() == 1) {
-            return parseJvmParameterDescriptors(paramsPart);
+        // JNI 描述符判定改为「按描述符文法完整消费」：旧启发式（startsWith("L")）会把源码形
+        // 单参 "(Long id)" 误判成 JNI 而解析为空，"(II)" 又因不以 L 开头误走源码分支。
+        // 完整消费式两形都能正确分派：JNI 形必被完整消费，源码形必在某字符处失败回退。
+        List<String> jniTypes = tryParseJvmParameterDescriptors(paramsPart);
+        if (jniTypes != null) {
+            return jniTypes;
         }
         for (String param : splitSourceParameters(paramsPart)) {
             String type = extractSourceParameterType(param);
@@ -277,8 +281,10 @@ public final class JvmTypeConverter {
                 return jvmDescriptorToJavaType(tail);
             }
         }
-        int end = signature.indexOf(')');
-        if (end != -1) {
+        // 源码形返回类型锚定在 '(' 之前（"Ret name(" → 最后一个空格前即 Ret）。
+        // 旧实现锚 ')' 会把参数表并入返回段，泛型含逗号空格时截出 "Ret name(Map<String," 这类垃圾。
+        int end = signature.indexOf('(');
+        if (end > 0) {
             String returnPart = signature.substring(0, end).trim();
             int spaceIndex = returnPart.lastIndexOf(' ');
             if (spaceIndex != -1) {
@@ -356,21 +362,23 @@ public final class JvmTypeConverter {
         return params;
     }
 
-    private static List<String> parseJvmParameterDescriptors(String paramsPart) {
+    /** 尝试按 JNI 描述符文法解析整个参数段；任一位置不合法或未消费完则返回 null（回退源码解析）。 */
+    private static List<String> tryParseJvmParameterDescriptors(String paramsPart) {
         List<String> types = new ArrayList<>();
         int i = 0;
         while (i < paramsPart.length()) {
+            if (paramsPart.charAt(i) == ',') {
+                i++;
+                continue;
+            }
             int[] consumed = readOneJvmType(paramsPart, i);
             if (consumed == null) {
-                break;
+                return null;
             }
             types.add(jvmDescriptorToJavaType(paramsPart.substring(consumed[0], consumed[1])));
             i = consumed[1];
-            if (i < paramsPart.length() && paramsPart.charAt(i) == ',') {
-                i++;
-            }
         }
-        return types;
+        return types.isEmpty() ? null : types;
     }
 
     private static int[] readOneJvmType(String s, int start) {
@@ -392,7 +400,12 @@ public final class JvmTypeConverter {
             }
             return new int[] {start, semi + 1};
         }
-        return new int[] {start, i + 1};
+        // 仅原始类型描述符字符可单字符消费；其余字符（如源码形 "int x" 的 'i'）必须失败，
+        // 否则源码形会被逐字符"成功"解析成垃圾类型。
+        if ("VZBCSIJFD".indexOf(c) >= 0) {
+            return new int[] {start, i + 1};
+        }
+        return null;
     }
 
     private static boolean isJvmReturnDescriptor(String tail) {

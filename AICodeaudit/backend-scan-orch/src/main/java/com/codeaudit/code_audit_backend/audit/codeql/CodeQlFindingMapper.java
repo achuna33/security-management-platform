@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit.codeql;
 import com.alibaba.fastjson2.JSON;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
+import com.codeaudit.code_audit_backend.callgraph.signature.JvmTypeConverter;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -548,114 +549,11 @@ public class CodeQlFindingMapper {
         if (className == null || className.trim().isEmpty() || methodName == null || signature == null || signature.trim().isEmpty()) {
             return className + "." + methodName + "()";
         }
-        List<String> paramTypes = parseParameterTypesFromSignature(signature);
-        String returnType = parseReturnTypeFromSignature(signature);
-        return generateJNISignature(className, methodName, paramTypes, returnType);
-    }
-
-    // 以下解析逻辑与 AIAuditController 保持一致（确保 properties.id 与 AI 侧比较规则匹配）
-    private List<String> parseParameterTypesFromSignature(String signature) {
-        List<String> paramTypes = new ArrayList<>();
-        int start = signature.indexOf('(');
-        int end = signature.lastIndexOf(')');
-        if (start != -1 && end != -1 && start < end) {
-            String paramsPart = signature.substring(start + 1, end).trim();
-            if (!paramsPart.isEmpty()) {
-                // 泛型感知分割：只在尖括号深度为0时按逗号分割，避免 Map<K,V> 被错误拆分
-                for (String segment : splitParamsAwareOfGenerics(paramsPart)) {
-                    String param = segment.trim();
-                    int spaceIndex = param.indexOf(' ');
-                    if (spaceIndex != -1) {
-                        paramTypes.add(param.substring(0, spaceIndex).trim());
-                    }
-                }
-            }
-        }
-        return paramTypes;
-    }
-
-    /**
-     * 按逗号分割参数列表，忽略尖括号内的逗号（用于处理泛型类型如 Map&lt;String, Integer&gt;）。
-     */
-    private static List<String> splitParamsAwareOfGenerics(String paramsPart) {
-        List<String> result = new ArrayList<>();
-        int depth = 0;
-        StringBuilder current = new StringBuilder();
-        for (int i = 0; i < paramsPart.length(); i++) {
-            char c = paramsPart.charAt(i);
-            if (c == '<') {
-                depth++;
-                current.append(c);
-            } else if (c == '>') {
-                depth--;
-                current.append(c);
-            } else if (c == ',' && depth == 0) {
-                String segment = current.toString().trim();
-                if (!segment.isEmpty()) {
-                    result.add(segment);
-                }
-                current = new StringBuilder();
-            } else {
-                current.append(c);
-            }
-        }
-        String last = current.toString().trim();
-        if (!last.isEmpty()) {
-            result.add(last);
-        }
-        return result;
-    }
-
-    private String parseReturnTypeFromSignature(String signature) {
-        int end = signature.indexOf('(');
-        if (end != -1) {
-            String returnPart = signature.substring(0, end).trim();
-            int spaceIndex = returnPart.lastIndexOf(' ');
-            if (spaceIndex != -1) {
-                return returnPart.substring(0, spaceIndex).trim();
-            }
-        }
-        return "void";
-    }
-
-    private String generateJNISignature(String className, String methodName, List<String> paramTypes, String returnType) {
-        String jniClassName = className;
-        // returnType 在当前 AI 侧生成方法签名时仅用于兼容变量，不参与拼接结果
-        convertTypeToJNI(returnType);
-        StringBuilder jniParams = new StringBuilder();
-        for (String paramType : paramTypes) {
-            jniParams.append(convertTypeToJNI(paramType));
-        }
-        return jniClassName + "." + methodName + "(" + jniParams + ")";
-    }
-
-    private String convertTypeToJNI(String type) {
-        if (type == null) return "Ljava/lang/Object;";
-        switch (type) {
-            case "void":
-                return "V";
-            case "boolean":
-                return "Z";
-            case "byte":
-                return "B";
-            case "char":
-                return "C";
-            case "short":
-                return "S";
-            case "int":
-                return "I";
-            case "long":
-                return "J";
-            case "float":
-                return "F";
-            case "double":
-                return "D";
-            default:
-                if (type.contains(".")) {
-                    return "L" + type.replace('.', '/') + ";";
-                } else {
-                    return "L" + type + ";";
-                }
-        }
+        // Phase 1：签名解析/键生成统一委托 callgraph.signature（与 AIAuditController 侧同源，
+        // 此前两份私有副本各自演化已是第 6/7 套实现）；键仍为无返回段的 Class.method(params) 形。
+        List<String> paramTypes = JvmTypeConverter.parseParameterTypesFromSignature(signature);
+        String returnType = JvmTypeConverter.parseReturnTypeFromSignature(signature);
+        return JvmTypeConverter.toMethodDescriptor(className, methodName, paramTypes, returnType)
+                .toLogicalIdWithoutReturn();
     }
 }

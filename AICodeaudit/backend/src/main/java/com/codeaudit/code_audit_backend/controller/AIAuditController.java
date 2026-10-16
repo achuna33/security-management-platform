@@ -2290,81 +2290,9 @@ public class AIAuditController {
         }
     }
 
-    private List<String> parseParameterTypesFromSignature(String signature) {
-        List<String> paramTypes = new ArrayList<>();
-        int start = signature.indexOf('(');
-        int end = signature.indexOf(')');
-
-        if (start != -1 && end != -1 && start < end) {
-            String paramsPart = signature.substring(start + 1, end).trim();
-            if (!paramsPart.isEmpty()) {
-                String[] params = paramsPart.split(",");
-                for (String param : params) {
-                    param = param.trim();
-                    int spaceIndex = param.indexOf(' ');
-                    if (spaceIndex != -1) {
-                        String paramType = param.substring(0, spaceIndex).trim();
-                        paramTypes.add(paramType);
-                    }
-                }
-            }
-        }
-        return paramTypes;
-    }
-
-    private String extractClassNameFromFilePath(String filePath) {
-        String pathWithoutExt = filePath.replace(".java", "");
-        if (pathWithoutExt.contains("src/main/java")) {
-            pathWithoutExt = pathWithoutExt.substring(pathWithoutExt.indexOf("src/main/java") + "src/main/java".length());
-        }
-        String className = pathWithoutExt.replace('/', '.').replace('\\', '.');
-        if (className.startsWith(".")) {
-            className = className.substring(1);
-        }
-        return className;
-    }
-
-    private String generateJNISignature(String className, String methodName, List<String> paramTypes, String returnType) {
-        String jniClassName = className;
-        String jniReturnType = convertTypeToJNI(returnType);
-        StringBuilder jniParams = new StringBuilder();
-        for (String paramType : paramTypes) {
-            jniParams.append(convertTypeToJNI(paramType));
-        }
-        return jniClassName + "." + methodName + "(" + jniParams.toString() + ")" ;
-    }
-
-    private String convertTypeToJNI(String type) {
-        switch (type) {
-            case "void": return "V";
-            case "boolean": return "Z";
-            case "byte": return "B";
-            case "char": return "C";
-            case "short": return "S";
-            case "int": return "I";
-            case "long": return "J";
-            case "float": return "F";
-            case "double": return "D";
-            default:
-                if (type.contains(".")) {
-                    return "L" + type.replace('.', '/') + ";";
-                } else {
-                    return "L" + type + ";";
-                }
-        }
-    }
-
-    private String parseReturnTypeFromSignature(String signature) {
-        int end = signature.indexOf('(');
-        if (end != -1) {
-            String returnPart = signature.substring(0, end).trim();
-            int spaceIndex = returnPart.lastIndexOf(' ');
-            if (spaceIndex != -1) {
-                return returnPart.substring(0, spaceIndex).trim();
-            }
-        }
-        return "void";
-    }
+    // Phase 1：原此处的 parseParameterTypesFromSignature / extractClassNameFromFilePath /
+    // generateJNISignature / convertTypeToJNI / parseReturnTypeFromSignature 五个私有副本
+    // （文件内已无调用点）删除——签名转换统一入口为 callgraph.signature.JvmTypeConverter。
 
     private boolean isPunctuationChar(char c) {
         return c == '。' || c == '，' || c == '！' || c == '？'
