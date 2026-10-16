@@ -104,6 +104,35 @@ class IncrementalScanPlannerTest {
         verify(artifactManifestCacheService, never()).getOrBuild(any(), any(Path.class), any());
     }
 
+    /**
+     * T2-10/TODO-149：全局 kill switch 语义锁定——scan.incremental.enabled=false 时
+     * 单点强制全量：压过任务显式 incremental 请求，且在任何基线/Manifest/影响面
+     * 计算之前短路（一键回退全量，含 IDENTICAL 复用快路径）。
+     */
+    @Test
+    void plan_globalKillSwitchForcesFullBeforeAnyIncrementalWork(@TempDir Path tempDir) throws Exception {
+        IncrementalScanProperties disabled = new IncrementalScanProperties();
+        disabled.setEnabled(false);
+        planner = new IncrementalScanPlanner(
+                disabled, auditTaskRepository, artifactManifestCacheService, artifactDiffService,
+                incrementalImpactService, callGraphParseService, projectScanModeService,
+                projectComponentRepository, scanOptionsCodec, runtimeMetrics, callGraphRuntimeConfig);
+
+        Path currentArtifact = Files.createFile(tempDir.resolve("current.zip"));
+        ScanOptions options = new ScanOptions();
+        options.setScanMode(ScanOptions.MODE_INCREMENTAL);
+        when(projectScanModeService.isFirstScan(PROJECT_ID)).thenReturn(false);
+
+        IncrementalScanPlan plan = planner.plan(PROJECT_ID, 20L, currentArtifact, options, "ci");
+
+        assertEquals(IncrementalScanMode.FULL, plan.getMode(), "kill switch 压过显式 incremental 请求");
+        assertTrue(plan.getReason().contains("kill switch"), "回退原因须可辨识（区别于显式 full 请求）: "
+                + plan.getReason());
+        verify(auditTaskRepository, never()).findById(any());
+        verify(artifactManifestCacheService, never()).getOrBuild(any(), any(Path.class), any());
+        verify(incrementalImpactService, never()).computeImpact(any(), any());
+    }
+
     @Test
     void plan_firstScanWarmsCurrentManifestWithoutChangingFullScanDecision(@TempDir Path tempDir)
             throws Exception {

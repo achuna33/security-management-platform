@@ -76,8 +76,13 @@ public class IncrementalScanPlanner {
         }
         ScanOptions effective = resolveOptions(projectId, options);
 
-        if (!properties.isEnabled() || effective.requestsFull()) {
-            return IncrementalScanPlan.fullScan("scanMode=full 或未启用增量");
+        // T2-10/TODO-149：全局 kill switch——单点强制全量，压过项目默认/任务显式 incremental，
+        // 一键回退口径（含 IDENTICAL 复用快路径，本门在其之前）
+        if (!properties.isEnabled()) {
+            return IncrementalScanPlan.fullScan("增量扫描全局停用（kill switch scan.incremental.enabled=false），回退全量");
+        }
+        if (effective.requestsFull()) {
+            return IncrementalScanPlan.fullScan("scanMode=full 显式全量");
         }
         if (!effective.requestsIncremental()) {
             return IncrementalScanPlan.fullScan("非增量扫描请求");

@@ -75,4 +75,35 @@ class ProjectScanModeServiceTest {
 
         assertEquals(ScanOptions.MODE_FULL, projectScanModeService.resolveEffectiveScanMode(1L, options));
     }
+
+    /**
+     * T2-10/TODO-149 增量重扫常态化语义锁定：成功扫过的项目、无任务显式/项目配置时
+     * 默认解析为 INCREMENTAL（首扫成功后 onScanSucceeded 亦写入该默认）。
+     */
+    @Test
+    void successfulProjectDefaultsToIncrementalWithoutExplicitConfig() {
+        config.setFirstScanCompleted(true);
+        config.setDefaultScanMode(null);
+        when(projectConfigRepository.findByProjectId(1L)).thenReturn(config);
+        when(auditTaskRepository.existsByProjectIdAndStatus(1L, AuditTask.TaskStatus.success)).thenReturn(true);
+        when(callGraphRuntimeConfig.resolvedDefaultScanMode()).thenReturn(ScanOptions.MODE_FULL);
+
+        assertEquals(ScanOptions.MODE_INCREMENTAL,
+                projectScanModeService.resolveEffectiveScanMode(1L, null),
+                "常态：已成功项目无显式配置默认增量（全局 FULL 默认不生效）");
+    }
+
+    /** 常态化配套：任务显式 incremental 的请求在无项目配置时保持增量。 */
+    @Test
+    void explicitIncrementalRequestWithoutProjectConfigStaysIncremental() {
+        config.setFirstScanCompleted(true);
+        config.setDefaultScanMode(null);
+        when(projectConfigRepository.findByProjectId(1L)).thenReturn(config);
+        when(auditTaskRepository.existsByProjectIdAndStatus(1L, AuditTask.TaskStatus.success)).thenReturn(true);
+
+        ScanOptions options = new ScanOptions();
+        options.setScanMode(ScanOptions.MODE_INCREMENTAL);
+
+        assertEquals(ScanOptions.MODE_INCREMENTAL, projectScanModeService.resolveEffectiveScanMode(1L, options));
+    }
 }

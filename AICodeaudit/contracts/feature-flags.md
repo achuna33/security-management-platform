@@ -97,7 +97,21 @@
 | `ops.alert.engine-offline.enabled` | 增强（R3 引擎离线：HEARTBEAT_TIMEOUT 即 critical；GRACEFUL_SHUTDOWN 只记表不外发） | `true` | 全局 | properties / `OPS_ALERT_ENGINE_OFFLINE_ENABLED` | P2 告警接线 | ZCode | 同上 | 待定 |
 | `ops.alert.codestore-import.enabled` | 增强（R4 内容库导入失败：code_store_import_state FAILED 即 warning，回灌 READY 即恢复；TODO-128——endpoint 跨环境固化曾致导入静默失败一个月） | `true` | 全局 | properties / `OPS_ALERT_CODESTORE_IMPORT_ENABLED` | TODO-128 内容库连通性修复 | ZCode | 不适用（事实性状态告警） | — |
 
-## 6. 边界说明（不属于本台账）
+## 6. 增量重扫常态化（T2-10/TODO-148-149，`scan.incremental.*`，IncrementalScanProperties）
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `scan.incremental.enabled` | kill switch（全局强制全量，压过项目默认/任务显式 incremental，含 IDENTICAL 复用快路径） | `true` | 全局 | properties / `SCAN_INCREMENTAL_ENABLED` | TODO-149 常态化收口 | ZCode | 增量影响面精度（caller/callee 深度）经真实流量对拍稳定后视为终态；异常时可单键回退全量 | 不退役（常驻回退保险） |
+| `scan.incremental.max-changed-files-for-incremental` | 安全阈值（变更文件数超限回退全量） | `150` | 全局 | properties | 既有 | — | 不适用 | — |
+| `scan.incremental.max-change-ratio-for-incremental` | 安全阈值（变更占比超限回退全量） | `0.35` | 全局 | properties | 既有 | — | 不适用 | — |
+| `scan.incremental.identical-artifact-fast-path` | 快路径（制品 sha 与基线一致直接复用结果） | `true` | 全局 | properties | 既有 | — | 不适用 | — |
+
+常态化语义（TODO-149 锁定）：首扫恒全量；首扫成功后项目默认写入 `incremental`
+（`ProjectScanModeService.onScanSucceeded`）；优先级 = 任务显式 > 首扫全量 > 项目配置 >
+全局。kill switch 为单点强制层，位于 IncrementalScanPlanner 所有增量逻辑之前，
+回退原因落 plan.reason（含 "kill switch" 标识，供基线对拍区分显式 full 请求）。
+
+## 7. 边界说明（不属于本台账）
 
 - **项目级业务配置**（存数据库项目设置，由 platform-core 管理）：`ai_audit_confidence_threshold`（TODO-008）、
   批量模板等——走项目配置变更审计，不走部署开关治理。
