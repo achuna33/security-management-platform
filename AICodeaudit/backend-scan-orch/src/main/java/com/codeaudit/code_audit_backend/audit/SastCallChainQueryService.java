@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit;
 
+import com.codeaudit.code_audit_backend.audit.callchain.CallsPathQueryBuilder;
 import com.codeaudit.code_audit_backend.neo4j.Neo4jRowMapper;
 import com.codeaudit.code_audit_backend.service.Neo4jService;
 import lombok.RequiredArgsConstructor;
@@ -385,13 +386,7 @@ public class SastCallChainQueryService {
         keyParams.put("sinkSkip", Long.valueOf(Math.max(0, sinkSkip)));
         keyParams.put("sinkPageSize", Long.valueOf(Math.max(1, sinkPageSize)));
         List<String> sinkKeys = session.readTransaction(tx -> {
-            String keyCypher = "MATCH (sink:Method) "
-                    + "WHERE sink.projectId = $projectId "
-                    + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                    + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                    + "RETURN coalesce(sink.logicalId, sink.id) AS sinkKey "
-                    + "ORDER BY coalesce(sink.logicalId, sink.id), sink.id "
-                    + "SKIP $sinkSkip LIMIT $sinkPageSize";
+            String keyCypher = CallsPathQueryBuilder.sinkKeyPageQuery();
             List<String> keys = new ArrayList<String>();
             Result result = tx.run(keyCypher, keyParams);
             while (result.hasNext()) {
@@ -411,25 +406,7 @@ public class SastCallChainQueryService {
         pathParams.put("sinkKeys", sinkKeys);
         pathParams.put("queryLimit", Long.valueOf(resolveProbeQueryLimit(pathBudget)));
         List<Map<String, Object>> rows = session.readTransaction(tx -> {
-            String cypher = "MATCH (sink:Method) "
-                    + "WHERE sink.projectId = $projectId "
-                    + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                    + "AND coalesce(sink.logicalId, sink.id) IN $sinkKeys "
-                    // 反向模式：计划器从已锚定的 sink 小集合反向展开，避免 root 侧全图可变长组合爆炸
-                    + "MATCH path = (sink)<-[:CALLS*0.." + maxDepth + "]-(root:Method) "
-                    + "WHERE root.projectId = $projectId "
-                    + "AND coalesce(root.pendingGraphBuildNew, false) = false "
-                    + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
-                    + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                    + "AND all(rel IN relationships(path) "
-                    + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                    // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序；
-                    // pathLines 与 reverse 后节点序对齐：第 j 条边即「节点 j 调用节点 j+1」的 CALLS 边
-                    + "WITH reverse(nodes(path)) AS pathNodes, "
-                    + "[r IN reverse(relationships(path)) | r.line] AS pathLines "
-                    + "ORDER BY size(pathNodes) DESC, "
-                    + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
-                    + "RETURN pathNodes, pathLines LIMIT $queryLimit";
+            String cypher = CallsPathQueryBuilder.reversePathsFromSinkKeys(maxDepth);
             List<Map<String, Object>> pageRows = new ArrayList<Map<String, Object>>();
             Result result = tx.run(cypher, pathParams);
             while (result.hasNext()) {
@@ -466,11 +443,7 @@ public class SastCallChainQueryService {
     }
 
     private long countMatchingSinks(Session session, Map<String, Object> params, TransactionConfig txConfig) {
-        String countCypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                + "RETURN count(sink) AS sinkCount";
+        String countCypher = CallsPathQueryBuilder.sinkCountQuery("sinkCount");
         try {
             return session.readTransaction(tx -> {
                 Result result = tx.run(countCypher, params);
@@ -592,30 +565,7 @@ public class SastCallChainQueryService {
                 ? maxDepthOverride.intValue() : Math.max(1, sastScanProperties.getCallChainMaxDepth());
         int sinkScanLimit = exactMethodId ? 1 : resolveSinkScanLimit(limit);
         long queryLimit = resolveProbeQueryLimit(limit);
-        String selectorCypher = exactMethodId
-                ? "AND (sink.id = $sinkSelector OR sink.logicalId = $sinkSelector) "
-                : "AND coalesce(sink.logicalId, sink.id) =~ $sinkSelector ";
-        String cypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + selectorCypher
-                + "WITH sink "
-                + "ORDER BY coalesce(sink.logicalId, sink.id), sink.id "
-                + "LIMIT $sinkScanLimit "
-                // 反向模式：同上，从 sink 侧锚定反向展开（治超时组合爆炸）
-                + "MATCH path = (sink)<-[:CALLS*1.." + Math.max(1, maxDepth) + "]-(root:Method) "
-                + "WHERE root.projectId = $projectId "
-                + "AND coalesce(root.pendingGraphBuildNew, false) = false "
-                + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                // 反向遍历的 nodes(path) 是 sink→root 序，reverse 恢复调用链 root→sink 语义序
-                + "WITH sink, reverse(nodes(path)) AS pathNodes, "
-                + "[r IN reverse(relationships(path)) | r.line] AS pathLines "
-                + "ORDER BY coalesce(sink.logicalId, sink.id), size(pathNodes) DESC, "
-                + "[node IN pathNodes | coalesce(node.logicalId, node.id)] "
-                + "RETURN sink, pathNodes, pathLines LIMIT $queryLimit";
+        String cypher = CallsPathQueryBuilder.reversePathsFromSinkSelector(maxDepth, exactMethodId);
 
         TransactionConfig txConfig = TransactionConfig.builder()
                 .withTimeout(Duration.ofSeconds(Math.max(3,

@@ -1,6 +1,6 @@
 # SAST 断链方案架构重构
 
-> 状态：Phase 0 已完成，Phase 1-4 待实施
+> 状态：Phase 0-3 已完成，Phase 4 待实施（按既定顺序仍为最后，须待 Phase 0-3 实战检验后启动）
 > 创建日期：2026-08-27
 > 目标：从「每发现一个断链场景就补一个局部 patch」换成「统一模型 + 各层复用」的架构，从根上减少同类 bug 复发的概率。
 
@@ -41,7 +41,7 @@
 
 ## Phase 0：建立统一方法签名/描述符模型（基础设施，风险最低）
 
-- 状态：已完成
+- 状态：已完成（2026-08-27）；**2026-10-16 包整体迁移 backend → backend-common**——原位置在 backend 模块，而 Phase 1/2/4 的全部消费者（CPGFlowService、CallChainSignatureUtils、MethodCallGraphGenerator）在 backend-scan-orch，依赖方向 backend → backend-scan-orch 使迁移在原布局下不可行；backend-common 为两模块最低公共依赖，包名不变纯目录挪移。
 - 目标：新建包 `com.codeaudit.code_audit_backend.callgraph.signature`（与现有 `utils/callgraph` 并列，供 `utils/`、`audit/cpg/`、`audit/ai/` 三层共同依赖）。
 
 ### 涉及代码
@@ -81,7 +81,7 @@
 
 ## Phase 1：迁移 CPGFlowService 到统一模型（中风险，收益最高）
 
-- 状态：待实施
+- 状态：已完成（2026-10-16）
 - 目标：把 `CPGFlowService.convertTypeToJNI`/`generateJNISignature`/`parseParameterTypesFromSignature`/`parseReturnTypeFromSignature` 替换为对 `JvmTypeConverter`/`MethodDescriptor` 的调用，删除私有副本。
 - 预期：这一步会直接把 `unboxJniDescriptors` 的修复带入污点引擎——预期会让此前"隐藏"的布尔装箱断点在污点逐跳分析里也被修复。
 
@@ -91,10 +91,17 @@
 
 ### 任务
 
-- [ ] 把 `CPGFlowService` 的私有方法 `convertTypeToJNI`/`generateJNISignature`/`parseParameterTypesFromSignature`/`parseReturnTypeFromSignature` 改为调用 `JvmTypeConverter` 对应方法。
-- [ ] 删除私有副本。
-- [ ] 跑现有污点相关测试（`taintv2` 包下的测试、`SastChainDiagnosticsService` 里 `taint=true` 的诊断路径）。
-- [ ] 针对含泛型参数方法、装箱参数方法各构造一个新 golden 用例，对比迁移前后 `StainTrackingEngineV2.diagnoseChain` 每跳的 `PASS/TAINT_BREAK` 结果，只允许"从错误变正确"的差异。
+- [x] 把 `CPGFlowService` 的私有方法 `convertTypeToJNI`/`generateJNISignature`/`parseParameterTypesFromSignature`/`parseReturnTypeFromSignature` 改为调用 `JvmTypeConverter` 对应方法。
+- [x] 删除私有副本（连带删除无调用点的死方法 `extractClassNameFromFilePath`）。
+- [x] 跑现有污点相关测试（`taintv2` 包下的测试、`SastChainDiagnosticsService` 里 `taint=true` 的诊断路径）。
+- [x] 针对含泛型参数方法、装箱参数方法各构造一个新 golden 用例，对比迁移前后 `StainTrackingEngineV2.diagnoseChain` 每跳的 `PASS/TAINT_BREAK` 结果，只允许"从错误变正确"的差异。
+
+### 实施记录（2026-10-16）
+
+- 泛型切参错与字节码形空参键（`name+descriptor` 签名解析得空参数键、前缀恒过全重载涂抹）随迁移一并根治；`JvmTypeConverter` 补两处边界：JNI 判定改「完整消费式」（修 `(Long id)` 误判 JNI、`(II)` 误走源码分支）、源码形返回类型锚点 `)`→`(`（泛型参数含空格不再截出垃圾返回段）。
+- **装箱等价按三档落地而非无条件等价**：严格档（精确前缀/逐位简单类型名）零命中时才启用装箱兜底（`DescriptorMatcher.unboxSimpleTypeName`）——TODO-141 的反涂抹口径（`f(Integer)`/`f(int)` 双重载并存保持严格）由既有 6 用例回归确认不破坏。
+- 连带收敛同批发现的第 6/7 套副本：`CodeQlFindingMapper`（泛化委托统一实现，键仍为无返回段形态）与 `AIAuditController`（五个无调用点死副本删除）。
+- 验证：backend-common 24 例 + 污点引擎侧新增 5 例 golden + cpg/codeql 包 70 例全绿；scan-orch 全量 798 例 4 失败经干净 worktree 对照 HEAD（791 例 5 失败）确认全为存量，零新增。
 
 ### 验收
 
@@ -103,11 +110,11 @@
 
 ### 风险点
 
-`parseParameterTypesFromSignature` 从朴素 `split(",")` 换成正确的泛型感知切分后，对已有含泛型参数的方法，切分出的参数个数/顺序可能与旧实现不同，从而改变污点跨跳的实参下标映射。必须通过 golden-diff 对比验证无非预期变化。
+`parseParameterTypesFromSignature` 从朴素 `split(",")` 换成正确的泛型感知切分后，对已有含泛型参数的方法，切分出的参数个数/顺序可能与旧实现不同，从而改变污点跨跳的实参下标映射。已通过 golden-diff 对比验证无非预期变化（现有套件零回归，新增用例仅「错误→正确」方向）。
 
 ## Phase 2：收敛 AI 审计层到统一模型（中低风险）
 
-- 状态：待实施
+- 状态：已完成（2026-10-16）
 - 目标：`CallChainSignatureUtils` 的核心转换逻辑委托给 Phase 0 的 `JvmTypeConverter`/`MethodDescriptor`，`allLookupKeys`/`unboxJniDescriptors` 的变体生成逻辑迁移进 `DescriptorMatcher`。`CallChainAuditContext.resolveFrameByMethodHint` 的四个匹配桶改为调用 `DescriptorMatcher` 提供的统一打分逻辑。
 
 ### 涉及代码
@@ -118,20 +125,20 @@
 
 ### 任务
 
-- [ ] `CallChainSignatureUtils` 的 `convertTypeToJni`/`resolveJavaType`/`generateFullJvmKey` 等直接委托给 `JvmTypeConverter`。
-- [ ] `allLookupKeys`/`unboxJniDescriptors` 委托给 `DescriptorMatcher`。
-- [ ] `CallChainAuditContext.resolveFrameByMethodHint` 的四个匹配桶（exact/classMethod/nestedClassMethod/simpleClassMatch/methodOnly）改为调用 `DescriptorMatcher` 提供的统一逻辑。
-- [ ] `HitDefectAuditOrchestrator.buildFallbackSignatureCandidates` 同理收敛。
-- [ ] `audit/ai` 现有相关测试 + `OrderUtil` 构造函数场景补一个显式回归测试（AI 返回简单类名 + 装箱类型的组合）。
+- [x] `CallChainSignatureUtils` 的 `convertTypeToJni`/`resolveJavaType`/`generateFullJvmKey` 等直接委托给 `JvmTypeConverter`（整体门面化，全部私有副本删除，739 行 → 兼容门面）。
+- [x] `allLookupKeys`/`unboxJniDescriptors` 委托给 `DescriptorMatcher`。
+- [x] `CallChainAuditContext.resolveFrameByMethodHint` 的匹配桶（现居 `audit/ai/lang/JavaMethodHintResolver`）改为调用 `DescriptorMatcher` 提供的统一逻辑（包围类/简单类名两类原语统一委托；`classFqnFromSignature` 副本统一委托 `ProjectArchiveSession` 规范实现并升 public，`SupplementMethodService` 内第三份副本同批收敛）。
+- [x] `HitDefectAuditOrchestrator.buildFallbackSignatureCandidates` 已是 `MethodHintResolvers.fallbackCandidates` 薄壳委托（多语言 SPI 重构时自然收敛），无需再动。
+- [x] `audit/ai` 现有相关测试 + `OrderUtil` 构造函数场景补一个显式回归测试（AI 返回简单类名 + 装箱类型的组合）——以 `CallChainSignatureUtilsFacadeTest`（scan-orch 同包 11 例）+ backend 原版 `CallChainSignatureUtilsTest` 11 例双份回归覆盖。
 
 ### 验收
 
-- AI 审计相关测试全绿。
+- AI 审计相关测试全绿（backend 原版 11 例 + 门面 11 例 + `MethodHintResolversTest` 14 例）。
 - `OrderUtil` 构造函数补码场景不回归。
 
 ## Phase 3：统一 Neo4j `CALLS*` 路径查询构建器（中高风险）
 
-- 状态：待实施
+- 状态：已完成（2026-10-16）
 - 目标：新建 `audit/callchain/CallsPathQueryBuilder`，把方向（caller/callee/both）、深度范围、`limit`/`limit+1` 哨兵行截断检测、阶梯自动扩容参数、`pendingGraphBuildNew` 等可见性过滤谓词参数化。
 
 ### 涉及代码
@@ -146,14 +153,14 @@
 
 迁移顺序（风险从低到高）：
 
-- [ ] `ArtifactFindingCallGraphResolver`（独立查询，影响面最小）改用 builder。
-- [ ] `IncrementalImpactService` 的 caller/callee 双向查询改用 builder，同时把 `IncrementalSastFilter.chainTouchesImpact` 与 `vulnerabilityInImpactZone` 的两套类名匹配规则合并成一套。
-- [ ] `SastChainDiagnosticsService` 的 5 处手写模板全部删除，改为直接以"dry-run/仅统计"模式调用 builder（复用 `SastCallChainQueryService` 的真实过滤条件），确保诊断 API 和真实扫描永远同步。
-- [ ] `SastCallChainQueryService` 本身内部重构为 builder 的封装（最后做，因为它是当前查得最准的一份，改错代价最高）。
+- [x] `ArtifactFindingCallGraphResolver`：无需迁移——其独立 CALLS* 查询已在先前重构中收敛为委托 `sastCallChainQueryService.queryMapperCallerGraphByMethodIds`（服务委托形态，自然达成同源）。
+- [x] `IncrementalImpactService` 的 caller/callee 双向查询改用 builder 共享谓词（`pathVisibilityPredicate(pathNode,rel,path)`），同时把 `IncrementalSastFilter` 的 `chainTouchesImpact`/`classNameTouchesImpact` 两套类名匹配规则合并为唯一口径 `classNameTouchesImpact`（equals | `.` 子包 | `$` 嵌套类，并集防误杀），诊断服务同类规则一并委托。
+- [x] `SastChainDiagnosticsService`：count/sample 查询全部改走 builder——rawPathCount/returnedPathSample 从正向展开（TODO-084 治理掉的易超时方向）切到与真实扫描同源的 sink 反锚定形态，exact/nearest 谓词片段同源化（start 锚定的方向语义保留）；诊断结论自此跟随真实查询演进，不再静默漂移。
+- [x] `SastCallChainQueryService` 内部四处 CALLS 查询（sink key 分页/sink 计数/反锚定路径枚举/mapper 上游图）原样抽入 builder——以 golden 用例断言构建器输出与迁移前字面量逐字节一致（零漂移证明），backend `SastCallChainQueryServiceTest` 20 例回归全绿。兼容回退的迭代展开（`queryIterativeExpansion`/`extendQueryString`）保留原样（旧引擎行为兼容路径，不参与统一）。
 
 ### 验收
 
-每迁移一个调用点，跑该服务现有测试 + 在测试 Neo4j 上对同一批固定项目数据，对比迁移前后返回的 `chainCount`/`sinkCount`/`truncated` 等字段完全一致，再删除旧代码。`SastChainDiagnosticsService` 迁移后需要专门验证：诊断 API 返回的 `likelyLimited`/`rawPathCount` 等和真实扫描日志一致。
+每迁移一个调用点，跑该服务现有测试 + 在测试 Neo4j 上对同一批固定项目数据，对比迁移前后返回的 `chainCount`/`sinkCount`/`truncated` 等字段完全一致，再删除旧代码。`SastChainDiagnosticsService` 迁移后需要专门验证：诊断 API 返回的 `likelyLimited`/`rawPathCount` 等和真实扫描日志一致——golden 字面量用例 + 服务测试已覆盖文本层；真机数值对拍随部署重扫窗口执行（见 TODO 台账残留项）。
 
 ## Phase 4：`MethodCallGraphGenerator` 内部数据结构现代化（最高风险，放最后）
 
@@ -197,3 +204,5 @@
 
 - 2026-08-27：创建架构重构文档，拆分 Phase 0-4。
 - 2026-08-27：完成 Phase 0，新建 `callgraph/signature` 包及 `MethodDescriptor`/`JvmTypeConverter`/`DescriptorMatcher` 三个核心类，单元测试 `JvmTypeConverterTest`/`DescriptorMatcherTest` 全绿，现有 `CallChainSignatureUtilsTest` 保持全绿（11 个测试），此阶段为纯新增，未触碰任何现有调用点。
+- 2026-10-16：`callgraph/signature` 包从 backend 迁至 backend-common（解除模块依赖方向阻塞，见 Phase 0 说明）；完成 Phase 1（CPGFlowService 四个私有副本删除 + 统一委托 + 装箱三档兜底 + `JvmTypeConverter` 完整消费式 JNI 判定/返回类型锚点两处边界修复，连带收敛 `CodeQlFindingMapper` 第 6 套与 `AIAuditController` 第 7 套副本）；完成 Phase 2（`CallChainSignatureUtils` 门面化 739 行 → 委托门面，resolver/supplement 三处匹配原语副本统一委托）；完成 Phase 3（新建 `audit/callchain/CallsPathQueryBuilder`，主查询四处查询原样抽入并以 golden 字面量用例锁定零漂移，诊断 count/sample 切换同源反锚定，增量影响面谓词同源，`IncrementalSastFilter` 两套类名规则合并为唯一口径）。Phase 4 保持待实施（既定顺序最后；TODO-142/143 在途工作已开始触碰 `MethodCallGraphGenerator` 与各语言建边层，其数据结构现代化应在那些工作收口后统一评估）。
+- 2026-10-16：实施补记——backend 模块 `FileUploadControllerAstTest` 构造器失配（51ad61ae 改构造器未跟测试的已提交破坏）顺带修复，backend 测试编译解锁；该测试 3 例运行时 NPE 属在途流 getJarFileContent 索引接线未完成，随其收口。

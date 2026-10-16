@@ -1,8 +1,10 @@
 package com.codeaudit.code_audit_backend.audit;
 
-import com.codeaudit.code_audit_backend.neo4j.Neo4jRowMapper;
+import com.codeaudit.code_audit_backend.audit.callchain.CallsPathQueryBuilder;
 import com.codeaudit.code_audit_backend.audit.cpg.taintv2.TaintTrackingCoordinator;
+import com.codeaudit.code_audit_backend.neo4j.Neo4jRowMapper;
 import com.codeaudit.code_audit_backend.scan.incremental.IncrementalImpactService;
+import com.codeaudit.code_audit_backend.scan.incremental.IncrementalSastFilter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.neo4j.driver.Driver;
@@ -148,31 +150,20 @@ public class SastChainDiagnosticsService {
     private long countMatchingSinks(Session session,
                                     Map<String, Object> params,
                                     TransactionConfig txConfig) {
-        String cypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                + "RETURN count(sink) AS cnt";
+        String cypher = CallsPathQueryBuilder.sinkCountQuery("cnt");
         return readLong(session, cypher, params, "cnt", txConfig);
     }
 
+    /**
+     * Phase 3：rawPath/样本计数改走与真实扫描同源的反锚定形态（CallsPathQueryBuilder）——
+     * 此前为正向 (root)-[:CALLS*]->(sink) 展开，恰是 TODO-084 治理掉的易超时方向，
+     * 且与真实查询的可见性/排序口径持续漂移；诊断结论自此跟随真实扫描演进。
+     */
     private long countRawPaths(Session session,
                                Map<String, Object> params,
                                int maxDepth,
                                TransactionConfig txConfig) {
-        String cypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                + "WITH sink ORDER BY coalesce(sink.logicalId, sink.id), sink.id LIMIT $sinkScanLimit "
-                + "MATCH path = (root:Method)-[:CALLS*1.." + maxDepth + "]->(sink) "
-                + "WHERE root.projectId = $projectId "
-                + "AND coalesce(root.pendingGraphBuildNew, false) = false "
-                + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                + "RETURN count(path) AS cnt";
+        String cypher = CallsPathQueryBuilder.reversePathCountOverFirstSinkPage(maxDepth);
         return readLong(session, cypher, params, "cnt", txConfig);
     }
 
@@ -180,19 +171,7 @@ public class SastChainDiagnosticsService {
                                         Map<String, Object> params,
                                         int maxDepth,
                                         TransactionConfig txConfig) {
-        String cypher = "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
-                + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
-                + "WITH sink ORDER BY coalesce(sink.logicalId, sink.id), sink.id LIMIT $sinkScanLimit "
-                + "MATCH path = (root:Method)-[:CALLS*1.." + maxDepth + "]->(sink) "
-                + "WHERE root.projectId = $projectId "
-                + "AND coalesce(root.pendingGraphBuildNew, false) = false "
-                + "AND all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
-                + "RETURN path LIMIT $limit";
+        String cypher = CallsPathQueryBuilder.reversePathSampleOverFirstSinkPage(maxDepth);
         return session.readTransaction(tx -> {
             int count = 0;
             Result result = tx.run(cypher, params);
@@ -208,19 +187,15 @@ public class SastChainDiagnosticsService {
                                       Map<String, Object> params,
                                       int maxDepth,
                                       TransactionConfig txConfig) {
+        // start 锚定的正向存在性查询（方向语义必需：from 已知）；谓词片段与主查询同源
         String cypher = "MATCH (start:Method) "
-                + "WHERE start.projectId = $projectId "
-                + "AND coalesce(start.pendingGraphBuildNew, false) = false "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("start") + " "
                 + "AND coalesce(start.logicalId, start.id) = $from "
                 + "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("sink") + " "
                 + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
                 + "MATCH path = (start)-[:CALLS*1.." + maxDepth + "]->(sink) "
-                + "WHERE all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
+                + "WHERE " + CallsPathQueryBuilder.pathVisibilityPredicate() + " "
                 + "RETURN count(path) AS cnt";
         return readLong(session, cypher, params, "cnt", txConfig);
     }
@@ -230,16 +205,11 @@ public class SastChainDiagnosticsService {
                                                                  int maxDepth,
                                                                  TransactionConfig txConfig) {
         String cypher = "MATCH (start:Method) "
-                + "WHERE start.projectId = $projectId "
-                + "AND coalesce(start.pendingGraphBuildNew, false) = false "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("start") + " "
                 + "AND coalesce(start.logicalId, start.id) = $from "
                 + "MATCH path = (start)-[:CALLS*0.." + maxDepth + "]->(node:Method) "
-                + "WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false "
-                + "AND all(pathNode IN nodes(path) WHERE pathNode.projectId = $projectId "
-                + "AND coalesce(pathNode.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("node") + " "
+                + "AND " + CallsPathQueryBuilder.pathVisibilityPredicate("pathNode", "rel", "path") + " "
                 + "RETURN node, length(path) AS depth "
                 + "ORDER BY depth DESC, coalesce(node.logicalId, node.id), node.id LIMIT 10";
         return session.readTransaction(tx -> {
@@ -267,18 +237,13 @@ public class SastChainDiagnosticsService {
                                                                int maxDepth,
                                                                TransactionConfig txConfig) {
         String cypher = "MATCH (start:Method) "
-                + "WHERE start.projectId = $projectId "
-                + "AND coalesce(start.pendingGraphBuildNew, false) = false "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("start") + " "
                 + "AND coalesce(start.logicalId, start.id) = $from "
                 + "MATCH (sink:Method) "
-                + "WHERE sink.projectId = $projectId "
-                + "AND coalesce(sink.pendingGraphBuildNew, false) = false "
+                + "WHERE " + CallsPathQueryBuilder.nodeVisiblePredicate("sink") + " "
                 + "AND coalesce(sink.logicalId, sink.id) =~ $sinkPattern "
                 + "MATCH path = (start)-[:CALLS*1.." + maxDepth + "]->(sink) "
-                + "WHERE all(node IN nodes(path) WHERE node.projectId = $projectId "
-                + "AND coalesce(node.pendingGraphBuildNew, false) = false) "
-                + "AND all(rel IN relationships(path) "
-                + "WHERE coalesce(rel.pendingGraphBuildNew, false) = false) "
+                + "WHERE " + CallsPathQueryBuilder.pathVisibilityPredicate() + " "
                 + "WITH nodes(path) AS pathNodes "
                 + "ORDER BY [node IN pathNodes | coalesce(node.logicalId, node.id)] "
                 + "RETURN pathNodes LIMIT 1";
@@ -472,15 +437,11 @@ public class SastChainDiagnosticsService {
 
     private boolean classTouchesImpact(String className,
                                        IncrementalImpactService.ImpactSet impactSet) {
-        if (!StringUtils.hasText(className) || impactSet == null) {
+        if (impactSet == null) {
             return false;
         }
-        for (String impact : impactSet.getClassNames()) {
-            if (className.equals(impact) || className.startsWith(impact + "$")) {
-                return true;
-            }
-        }
-        return false;
+        // Phase 3：类名触达规则统一委托 IncrementalSastFilter.classNameTouchesImpact（唯一口径）
+        return IncrementalSastFilter.classNameTouchesImpact(className, impactSet.getClassNames());
     }
 
     private static String value(Object value) {

@@ -72,6 +72,9 @@ public class IncrementalImpactService {
     static String buildImpactCypher(int callerDepth, int calleeDepth) {
         int safeCallerDepth = Math.max(0, callerDepth);
         int safeCalleeDepth = Math.max(0, calleeDepth);
+        // 路径可见性谓词与调用链查询同源（CallsPathQueryBuilder），防两侧独立演化漂移
+        String pathVisibility = com.codeaudit.code_audit_backend.audit.callchain.CallsPathQueryBuilder
+                .pathVisibilityPredicate("pathNode", "rel", "path");
         StringBuilder where = new StringBuilder();
         where.append("m IN seeds");
         if (safeCallerDepth > 0) {
@@ -79,20 +82,16 @@ public class IncrementalImpactService {
             where.append(" OR any(s IN seeds WHERE any(path IN [(m)-[:CALLS*1..")
                     .append(safeCallerDepth)
                     .append("]->(s) | path] WHERE ")
-                    .append("all(pathNode IN nodes(path) WHERE pathNode.projectId = $projectId ")
-                    .append("AND coalesce(pathNode.pendingGraphBuildNew, false) = false) ")
-                    .append("AND all(rel IN relationships(path) ")
-                    .append("WHERE coalesce(rel.pendingGraphBuildNew, false) = false)))");
+                    .append(pathVisibility)
+                    .append("))");
         }
         if (safeCalleeDepth > 0) {
             // callees: methods reached from a changed seed.
             where.append(" OR any(s IN seeds WHERE any(path IN [(s)-[:CALLS*1..")
                     .append(safeCalleeDepth)
                     .append("]->(m) | path] WHERE ")
-                    .append("all(pathNode IN nodes(path) WHERE pathNode.projectId = $projectId ")
-                    .append("AND coalesce(pathNode.pendingGraphBuildNew, false) = false) ")
-                    .append("AND all(rel IN relationships(path) ")
-                    .append("WHERE coalesce(rel.pendingGraphBuildNew, false) = false)))");
+                    .append(pathVisibility)
+                    .append("))");
         }
         return "MATCH (seed:Method) " +
                 "WHERE seed.projectId = $projectId " +

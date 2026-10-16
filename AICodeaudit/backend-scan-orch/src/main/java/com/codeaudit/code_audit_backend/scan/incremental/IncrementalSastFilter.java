@@ -79,19 +79,25 @@ public class IncrementalSastFilter {
                 return true;
             }
             Object className = props.get("className");
-            if (className != null && classTouchesImpact(String.valueOf(className), impactClasses)) {
+            if (className != null && classNameTouchesImpact(String.valueOf(className), impactClasses)) {
                 return true;
             }
         }
         return false;
     }
 
-    private boolean classTouchesImpact(String className, Set<String> impactClasses) {
-        if (!StringUtils.hasText(className) || impactClasses.isEmpty()) {
+    /**
+     * 类名触达影响面的唯一匹配口径（Phase 3 合并此前 chainTouchesImpact 与
+     * vulnerabilityInImpactZone 两套独立规则——前者只认 equals/$ 嵌套类，后者额外认
+     * '.' 子包前缀；诊断服务 SastChainDiagnosticsService 亦委托此处，三处不再漂移）。
+     */
+    public static boolean classNameTouchesImpact(String className, Set<String> impactClasses) {
+        if (!StringUtils.hasText(className) || impactClasses == null || impactClasses.isEmpty()) {
             return false;
         }
         for (String impact : impactClasses) {
-            if (className.equals(impact) || className.startsWith(impact + "$")) {
+            if (className.equals(impact) || className.startsWith(impact + ".")
+                    || className.startsWith(impact + "$")) {
                 return true;
             }
         }
@@ -116,15 +122,5 @@ public class IncrementalSastFilter {
         }
         return plan.safeImpactClassNames().contains(className)
                 || classNameTouchesImpact(className, plan.safeImpactClassNames());
-    }
-
-    private boolean classNameTouchesImpact(String className, Set<String> impactClasses) {
-        for (String impact : impactClasses) {
-            if (className.equals(impact) || className.startsWith(impact + ".")
-                    || className.startsWith(impact + "$")) {
-                return true;
-            }
-        }
-        return false;
     }
 }
