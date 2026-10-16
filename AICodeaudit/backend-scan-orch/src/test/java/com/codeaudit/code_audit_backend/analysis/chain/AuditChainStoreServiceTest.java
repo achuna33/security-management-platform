@@ -53,13 +53,15 @@ class AuditChainStoreServiceTest {
     private AuditChainEdgeRepository edgeRepository;
     @Mock
     private AuditChainVerdictRepository verdictRepository;
+    @Mock
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     private AuditChainStoreService service;
 
     @BeforeEach
     void setUp() {
         service = new AuditChainStoreService(chainRepository, edgeRepository,
-                verdictRepository, new ObjectMapper());
+                verdictRepository, new ObjectMapper(), jdbcTemplate);
     }
 
     private static AuditChain chain(boolean withEvidence) {
@@ -82,21 +84,30 @@ class AuditChainStoreServiceTest {
                 .build();
     }
 
-    private void stubSaveAssignsId() {
-        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> {
-            AuditChainEntity entity = inv.getArgument(0);
-            if (entity.getId() == null) {
-                entity.setId(11L);
+    private void stubBatchSaveAssignsId() {
+        when(chainRepository.saveAll(anyList())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            Iterable<AuditChainEntity> entities = (Iterable<AuditChainEntity>) inv.getArgument(0);
+            for (AuditChainEntity entity : entities) {
+                if (entity.getId() == null) {
+                    entity.setId(11L);
+                }
             }
-            return entity;
+            return new java.util.ArrayList<AuditChainEntity>() {
+                {
+                    for (AuditChainEntity entity : entities) {
+                        add(entity);
+                    }
+                }
+            };
         });
     }
 
     @Test
     void 新链落库_主表与边表齐写() {
-        stubSaveAssignsId();
-        when(chainRepository.findByFindingEvidenceIdAndChainId(anyLong(), anyString()))
-                .thenReturn(Optional.empty());
+        stubBatchSaveAssignsId();
+        when(chainRepository.findByFindingEvidenceIdAndChainIdIn(anyLong(), anyList()))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
 
         List<AuditChainEntity> stored = service.storeChains(7L, 99L, 1000L,
                 Collections.singletonList(chain(false)));
@@ -105,7 +116,16 @@ class AuditChainStoreServiceTest {
         assertEquals(11L, stored.get(0).getId());
         assertEquals("SAST", stored.get(0).getSource());
         assertEquals("src/b.java#b", stored.get(0).getSinkRef());
-        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+        // P2：边经 JDBC 真批量插入（链 id / seq / from_ref 等九列一行）
+        org.mockito.ArgumentCaptor<List<Object[]>> batchCaptor =
+                org.mockito.ArgumentCaptor.forClass((Class) List.class);
+        verify(jdbcTemplate).batchUpdate(
+                org.mockito.ArgumentMatchers.eq(AuditChainStoreService.EDGE_INSERT_SQL),
+                batchCaptor.capture());
+        List<Object[]> rows = batchCaptor.getValue();
+        assertEquals(1, rows.size());
+        assertEquals(11L, rows.get(0)[0]);
+        assertEquals(0, rows.get(0)[1]);
     }
 
     @Test
@@ -113,16 +133,17 @@ class AuditChainStoreServiceTest {
         AuditChainEntity existing = new AuditChainEntity();
         existing.setId(11L);
         existing.setChainId(chain(false).getChainId());
-        when(chainRepository.findByFindingEvidenceIdAndChainId(1000L, existing.getChainId()))
-                .thenReturn(Optional.of(existing));
-        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+        when(chainRepository.findByFindingEvidenceIdAndChainIdIn(anyLong(), anyList()))
+                .thenReturn(Collections.singletonList(existing));
+        when(chainRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(edgeRepository.findByChainEntityIdIn(anyList()))
                 .thenReturn(Collections.<AuditChainEdgeEntity>emptyList());
 
         service.storeChains(7L, 99L, 1000L, Collections.singletonList(chain(false)));
 
-        verify(edgeRepository, never()).deleteByChainEntityId(anyLong());
-        verify(edgeRepository, never()).save(any(AuditChainEdgeEntity.class));
+        verify(edgeRepository, never()).deleteByChainEntityIdIn(anyList());
+        verify(jdbcTemplate, org.mockito.Mockito.never())
+                .batchUpdate(anyString(), anyList());
     }
 
     @Test
@@ -130,16 +151,17 @@ class AuditChainStoreServiceTest {
         AuditChainEntity existing = new AuditChainEntity();
         existing.setId(11L);
         existing.setChainId(chain(true).getChainId());
-        when(chainRepository.findByFindingEvidenceIdAndChainId(1000L, existing.getChainId()))
-                .thenReturn(Optional.of(existing));
-        when(chainRepository.save(any(AuditChainEntity.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(edgeRepository.findByChainEntityIdOrderBySeqAsc(11L))
+        when(chainRepository.findByFindingEvidenceIdAndChainIdIn(anyLong(), anyList()))
+                .thenReturn(Collections.singletonList(existing));
+        when(chainRepository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        when(edgeRepository.findByChainEntityIdIn(anyList()))
                 .thenReturn(Collections.<AuditChainEdgeEntity>emptyList());
 
         service.storeChains(7L, 99L, 1000L, Collections.singletonList(chain(true)));
 
-        verify(edgeRepository).deleteByChainEntityId(11L);
-        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+        verify(edgeRepository).deleteByChainEntityIdIn(Collections.singletonList(11L));
+        verify(jdbcTemplate).batchUpdate(
+                org.mockito.ArgumentMatchers.eq(AuditChainStoreService.EDGE_INSERT_SQL), anyList());
     }
 
     @Test
@@ -255,9 +277,9 @@ class AuditChainStoreServiceTest {
 
     @Test
     void storeFromSnapshots_适配后落库() {
-        stubSaveAssignsId();
-        when(chainRepository.findByFindingEvidenceIdAndChainId(anyLong(), anyString()))
-                .thenReturn(Optional.empty());
+        stubBatchSaveAssignsId();
+        when(chainRepository.findByFindingEvidenceIdAndChainIdIn(anyLong(), anyList()))
+                .thenReturn(Collections.<AuditChainEntity>emptyList());
 
         java.util.Map<String, Object> snapshot = new java.util.LinkedHashMap<String, Object>();
         snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
@@ -265,9 +287,12 @@ class AuditChainStoreServiceTest {
         List<AuditChainEntity> stored = service.storeFromSnapshots(7L, 99L, 1000L,
                 Collections.singletonList(snapshot),
                 MethodRef.builder().file("src/B.java").method("b").build(), "r-1", "v-1");
+        // P2：边改走 JDBC 批量
+
 
         assertEquals(1, stored.size());
-        verify(edgeRepository).save(any(AuditChainEdgeEntity.class));
+        verify(jdbcTemplate).batchUpdate(
+                org.mockito.ArgumentMatchers.eq(AuditChainStoreService.EDGE_INSERT_SQL), anyList());
     }
 
     @Test

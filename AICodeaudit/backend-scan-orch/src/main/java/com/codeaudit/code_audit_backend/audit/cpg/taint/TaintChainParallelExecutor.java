@@ -36,6 +36,14 @@ public final class TaintChainParallelExecutor {
                    Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries) throws Exception;
     }
 
+    /**
+     * P0/TODO-147：链级进度回调（每条链完成时触发，含串行路径）。
+     * 实现方自行节流（如按百分比步进）；回调内抛异常会中断所在链任务，实现方应吞掉。
+     */
+    public interface ChainProgressListener {
+        void onChainDone(int done, int total);
+    }
+
     public static Map<String, Boolean> runParallel(List<ChainTracker> tasks,
                                                    TaintArtifactSession session,
                                                    int parallelism) throws Exception {
@@ -106,6 +114,17 @@ public final class TaintChainParallelExecutor {
                                                   ScanStageExecutorService scanStageExecutorService,
                                                   AtomicBoolean timeoutFlag)
             throws Exception {
+        return runDetailed(tasks, session, parallelism, scanStageExecutorService, timeoutFlag, null);
+    }
+
+    /** P0/TODO-147：带链级进度回调的版本（listener 可空）。 */
+    public static TaintTrackingReport runDetailed(List<DetailedChainTracker> tasks,
+                                                  TaintArtifactSession session,
+                                                  int parallelism,
+                                                  ScanStageExecutorService scanStageExecutorService,
+                                                  AtomicBoolean timeoutFlag,
+                                                  ChainProgressListener progressListener)
+            throws Exception {
         Map<String, Boolean> legacyVerdicts = new ConcurrentHashMap<String, Boolean>();
         Map<String, FindingVerdict> verdicts = new ConcurrentHashMap<String, FindingVerdict>();
         Map<String, String> reasons = new ConcurrentHashMap<String, String>();
@@ -114,9 +133,13 @@ public final class TaintChainParallelExecutor {
         if (tasks == null || tasks.isEmpty()) {
             return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries, null);
         }
+        final int total = tasks.size();
+        final java.util.concurrent.atomic.AtomicInteger doneCount =
+                new java.util.concurrent.atomic.AtomicInteger();
         if (parallelism <= 1 || tasks.size() == 1) {
             for (DetailedChainTracker task : tasks) {
                 task.track(session, legacyVerdicts, verdicts, reasons, traceSummaries);
+                notifyProgress(progressListener, doneCount.incrementAndGet(), total);
             }
             return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries, null);
         }
@@ -137,6 +160,7 @@ public final class TaintChainParallelExecutor {
                         throw new IllegalStateException(exception);
                     } finally {
                         completion.countDown();
+                        notifyProgress(progressListener, doneCount.incrementAndGet(), total);
                     }
                 }
             });
@@ -167,5 +191,16 @@ public final class TaintChainParallelExecutor {
                     "污点追踪并行执行超时，已保留已完成链路的部分结果");
         }
         return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries, null);
+    }
+
+    private static void notifyProgress(ChainProgressListener listener, int done, int total) {
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.onChainDone(done, total);
+        } catch (RuntimeException ignored) {
+            // 进度回调绝不影响链任务本体
+        }
     }
 }

@@ -212,7 +212,9 @@ public class SastRuleNeo4jEngine {
         int taintTrackingFailureCount = 0;
         String taintFailureReason = null;
         try {
-            taintReport = taintTrackingCoordinator.parseDetailed(projectId, resultMap);
+            // P0/TODO-147：污点段链级心跳（按 ≥1% 步进节流，65→71；72 由完成点落位）
+            taintReport = taintTrackingCoordinator.parseDetailed(projectId, resultMap,
+                    taintProgressListener(reporter));
             if (taintReport == null) {
                 // Keep test integrations and older coordinator implementations compatible.
                 Map<String, Boolean> legacy = taintTrackingCoordinator.parse(projectId, resultMap);
@@ -228,6 +230,16 @@ public class SastRuleNeo4jEngine {
                         .stage(ScanStage.SAST_SCAN.name())
                         .severity("ERROR")
                         .count(1)
+                        .build());
+            }
+            if (taintReport.getPrunedCount() > 0) {
+                executionState.addWarning(AnalysisWarning.builder()
+                        .code("SAST_FAKE_CHAIN_PRUNED")
+                        .message("假链剪枝（末跳方法体保守门）裁掉 " + taintReport.getPrunedCount()
+                                + " 条链的 finding，开关 audit.taint-tracking.fake-chain-pruning-enabled")
+                        .stage(ScanStage.SAST_SCAN.name())
+                        .severity("INFO")
+                        .count(taintReport.getPrunedCount())
                         .build());
             }
         } catch (Exception taintError) {
@@ -255,9 +267,10 @@ public class SastRuleNeo4jEngine {
         long persistStart = System.currentTimeMillis();
         PersistenceSummary persistence = saveScanResultToDatabase(
                 resultMap, projectId, taintReport, auditTaskId, analysisRunId,
-                taintFailureReason, executionState);
-        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} failed={} elapsedMs={}",
-                projectId, persistence.persistedCount, persistence.precisionFilteredCount, persistence.failureCount,
+                taintFailureReason, executionState, reporter);
+        log.info("[SAST] 漏洞落库完成 projectId={} persisted={} precisionFiltered={} prunedFakeChains={} failed={} elapsedMs={}",
+                projectId, persistence.persistedCount, persistence.precisionFilteredCount,
+                persistence.prunedFakeChainCount, persistence.failureCount,
                 System.currentTimeMillis() - persistStart);
         return SastRuleExecutionResult.detailed(
                 normalizedLanguage,
@@ -415,6 +428,33 @@ public class SastRuleNeo4jEngine {
         }
     }
 
+    /** P0/TODO-147：污点段链级心跳监听器——按 ≥1% 步进节流（65→71），线程安全。 */
+    private static com.codeaudit.code_audit_backend.audit.cpg.taint.TaintChainParallelExecutor.ChainProgressListener
+            taintProgressListener(final ScanProgressReporter reporter) {
+        if (reporter == null) {
+            return null;
+        }
+        return new com.codeaudit.code_audit_backend.audit.cpg.taint.TaintChainParallelExecutor.ChainProgressListener() {
+            private final AtomicInteger lastReportedPercent = new AtomicInteger(65);
+
+            @Override
+            public void onChainDone(int done, int total) {
+                if (total <= 0) {
+                    return;
+                }
+                int percent = 65 + (int) Math.round(7.0 * done / total);
+                if (percent > 71) {
+                    percent = 71;
+                }
+                int previous = lastReportedPercent.get();
+                if (percent > previous && lastReportedPercent.compareAndSet(previous, percent)) {
+                    reporter.update(percent, ScanStage.SAST_SCAN,
+                            "污点追踪 " + done + "/" + total + " 链（" + Math.min(99, percent * 100 / 71) + "%）");
+                }
+            }
+        };
+    }
+
     private PersistenceSummary saveScanResultToDatabase(Map<Long, List<Map<String, Object>>> resultMap,
                                                         int projectId,
                                                         TaintTrackingReport taintReport,
@@ -422,11 +462,27 @@ public class SastRuleNeo4jEngine {
                                                         String analysisRunId,
                                                         String taintFailureReason,
                                                         RuleExecutionState executionState) {
+        return saveScanResultToDatabase(resultMap, projectId, taintReport, auditTaskId, analysisRunId,
+                taintFailureReason, executionState, null);
+    }
+
+    private PersistenceSummary saveScanResultToDatabase(Map<Long, List<Map<String, Object>>> resultMap,
+                                                        int projectId,
+                                                        TaintTrackingReport taintReport,
+                                                        Long auditTaskId,
+                                                        String analysisRunId,
+                                                        String taintFailureReason,
+                                                        RuleExecutionState executionState,
+                                                        ScanProgressReporter reporter) {
         Project project = projectService.getProjectEntityById((long) projectId);
         if (project == null) {
             throw new IllegalStateException("Project not found with ID: " + projectId);
         }
         PersistenceSummary summary = new PersistenceSummary(executionState);
+        // P0/TODO-147：落库段心跳（72→77，按处理条数节流）——大项目证据落库可达数十分钟，
+        // 此前该段零上报造成前端"卡在 72%"的假死观感（任务 359 实测 17 分钟无进度）
+        final int totalCandidates = countCandidates(resultMap);
+        final AtomicInteger processedCandidates = new AtomicInteger(0);
 
         for (Long ruleId : resultMap.keySet()) {
             SastRule rule = sastRuleService.getRuleById(ruleId);
@@ -442,12 +498,23 @@ public class SastRuleNeo4jEngine {
             }
 
             for (Map<String, Object> vul : vulList) {
+                int done = processedCandidates.incrementAndGet();
+                if (reporter != null && (done % 200 == 0 || done == totalCandidates)) {
+                    int percent = 72 + (int) Math.round(5.0 * done / Math.max(1, totalCandidates));
+                    reporter.update(Math.min(percent, 77), ScanStage.SAST_SCAN,
+                            "写入漏洞与链证据 " + done + "/" + totalCandidates);
+                }
                 if (vul == null) {
                     summary.recordFailure("SAST_FINDING_INVALID", ruleId, "规则结果为空，无法落库");
                     continue;
                 }
                 try {
                     List<String> vulnKeys = DefaultEngineFindingFactory.legacyTaintLookupKeys(vul);
+                    // P1/TODO-147：整 finding 被假链剪枝裁掉（该键全部链 PRUNABLE）——跳过落库
+                    if (taintReport != null && taintReport.isPruned(ruleId, vulnKeys)) {
+                        summary.prunedFakeChainCount++;
+                        continue;
+                    }
                     FindingVerdict verdict = taintReport != null
                             ? taintReport.lookupVerdict(ruleId, vulnKeys) : null;
                     String findingDegradationReason = taintReport != null
@@ -695,6 +762,7 @@ public class SastRuleNeo4jEngine {
         private int persistedCount;
         private int persistedEvidenceCount;
         private int precisionFilteredCount;
+        private int prunedFakeChainCount;
         private int deduplicatedFindingCount;
         private int failureCount;
         private int warningSamples;

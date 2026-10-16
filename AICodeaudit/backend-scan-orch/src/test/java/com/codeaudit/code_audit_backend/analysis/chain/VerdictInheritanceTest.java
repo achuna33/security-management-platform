@@ -48,7 +48,8 @@ class VerdictInheritanceTest {
         AuditChainEdgeRepositoryHolder edgeRepo = new AuditChainEdgeRepositoryHolder();
         verdictRepository = mock(AuditChainVerdictRepository.class);
         service = new AuditChainStoreService(chainRepository, edgeRepo.repo,
-                verdictRepository, new ObjectMapper());
+                verdictRepository, new ObjectMapper(),
+                mock(org.springframework.jdbc.core.JdbcTemplate.class));
         when(verdictRepository.save(any(AuditChainVerdictEntity.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
     }

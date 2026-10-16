@@ -15,6 +15,8 @@ public final class TaintTrackingReport {
     private final Map<String, String> reasons;
     private final Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries;
     private final String globalDegradationReason;
+    /** P1/TODO-147：被假链剪枝裁掉的链（qualified key）——落库侧据此跳过 finding 创建。 */
+    private final java.util.Set<String> prunedKeys;
 
     public TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
                                Map<String, FindingVerdict> verdicts,
@@ -30,11 +32,29 @@ public final class TaintTrackingReport {
                                Map<String, String> reasons,
                                Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
                                String globalDegradationReason) {
+        this(legacyVerdicts, verdicts, reasons, traceSummaries, globalDegradationReason, null);
+    }
+
+    private TaintTrackingReport(Map<String, Boolean> legacyVerdicts,
+                                Map<String, FindingVerdict> verdicts,
+                                Map<String, String> reasons,
+                                Map<String, TaintConfidencePolicy.ChainTraceSummary> traceSummaries,
+                                String globalDegradationReason,
+                                java.util.Set<String> prunedKeys) {
         this.legacyVerdicts = immutableCopy(legacyVerdicts);
         this.verdicts = immutableCopy(verdicts);
         this.reasons = immutableCopy(reasons);
         this.traceSummaries = immutableCopy(traceSummaries);
         this.globalDegradationReason = globalDegradationReason;
+        this.prunedKeys = prunedKeys == null
+                ? java.util.Collections.<String>emptySet()
+                : java.util.Collections.unmodifiableSet(new java.util.HashSet<String>(prunedKeys));
+    }
+
+    /** P1/TODO-147：返回携带剪枝键集合的副本（原报告其余内容不变）。 */
+    public TaintTrackingReport withPrunedKeys(java.util.Set<String> prunedQualifiedKeys) {
+        return new TaintTrackingReport(legacyVerdicts, verdicts, reasons, traceSummaries,
+                globalDegradationReason, prunedQualifiedKeys);
     }
 
     public static TaintTrackingReport fromLegacy(Map<String, Boolean> legacyVerdicts) {
@@ -68,6 +88,28 @@ public final class TaintTrackingReport {
 
     public String getGlobalDegradationReason() {
         return globalDegradationReason;
+    }
+
+    /** P1/TODO-147：被剪枝链数（供扫描级统计与告警）。 */
+    public int getPrunedCount() {
+        return prunedKeys.size();
+    }
+
+    /** P1/TODO-147：该 finding（ruleId + 候选键）的链是否全部被假链剪枝裁掉。 */
+    public boolean isPruned(Long ruleId, List<String> findingKeys) {
+        if (prunedKeys.isEmpty() || findingKeys == null) {
+            return false;
+        }
+        for (String findingKey : findingKeys) {
+            if (findingKey == null) {
+                continue;
+            }
+            if (prunedKeys.contains(TaintFindingKeys.qualified(ruleId, findingKey))
+                    || prunedKeys.contains(findingKey)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public FindingVerdict lookupVerdict(Long ruleId, String findingKey) {

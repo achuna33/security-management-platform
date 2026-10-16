@@ -34,6 +34,57 @@ public final class SingleMethodTaintAnalyzer {
                                  String methodEntry,
                                  TaintSinkSpec sinkSpec,
                                  List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries) {
+        return analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, frameworkSourceEntries, false);
+    }
+
+    /**
+     * P1/TODO-147 假链剪枝门的判定值：PRUNABLE = 即使「全部形参视为污点」，
+     * 单方法数据流也无法把污点送进 Sink 危险参数槽位（解析模型确证的不可达）；
+     * KEEP = 可达 / 被净化 / 绑定不完整 / 解析未见 Sink 调用（动态调用可能）等一切不确定。
+     */
+    public enum LastHopGateDecision {
+        PRUNABLE, KEEP
+    }
+
+    /**
+     * P1/TODO-147：末跳可达性门——假设上游把污点送进了本方法（全参强制污点超集），
+     * 验证 Sink 危险槽位是否仍不可达。与 {@link #analyze} 的入口 Source 分类语义
+     * 分离：这里 assumed 不降信（假设方向是"最大化上游污点"），只有解析模型确证的
+     * 传播失败才返回 PRUNABLE；方法体内未匹配到 Sink 调用时保守返回 KEEP
+     * （反编译/动态调用形态下解析器可能看不见调用点，不得据此剪链）。
+     */
+    public static LastHopGateDecision gateLastHop(CodeParser.ParseResult parseResult,
+                                                  String fullCode,
+                                                  String methodEntry,
+                                                  TaintSinkSpec sinkSpec) {
+        if (parseResult == null || sinkSpec == null || !sinkSpec.hasSinkPattern()) {
+            return LastHopGateDecision.KEEP;
+        }
+        CodeParser.MethodInfo method = findMethod(parseResult, methodEntry);
+        if (method == null) {
+            return LastHopGateDecision.KEEP;
+        }
+        if (method.getParameters() == null || method.getParameters().isEmpty()) {
+            // 无形式参数：引擎的跨跳传播以形参为载体，上游污点在模型内无入口通道
+            return LastHopGateDecision.PRUNABLE;
+        }
+        Result result = analyzeCore(parseResult, fullCode, methodEntry, sinkSpec, null, true);
+        if (result == null || result.getVerdict() != FindingVerdict.NOT_REACHABLE) {
+            return LastHopGateDecision.KEEP;
+        }
+        String reason = result.getReason();
+        if (reason != null && reason.contains("未匹配到规则 Sink")) {
+            return LastHopGateDecision.KEEP;
+        }
+        return LastHopGateDecision.PRUNABLE;
+    }
+
+    private static Result analyzeCore(CodeParser.ParseResult parseResult,
+                                      String fullCode,
+                                      String methodEntry,
+                                      TaintSinkSpec sinkSpec,
+                                      List<com.codeaudit.code_audit_backend.analysis.framework.FrameworkModelEntry> frameworkSourceEntries,
+                                      boolean forceAllParamsTainted) {
         if (parseResult == null || sinkSpec == null || !sinkSpec.hasSinkPattern()) {
             return Result.inconclusive("缺少单方法 Sink 规则或方法解析结果");
         }
@@ -44,36 +95,48 @@ public final class SingleMethodTaintAnalyzer {
 
         DefaultCodeParser parser = new DefaultCodeParser();
         Map<String, String> tainted = new HashMap<String, String>();
-        Map<String, String> webSources = fullCode != null
+        Map<String, String> webSources = fullCode != null && !forceAllParamsTainted
                 ? parser.collectWebInputTaintSources(method, fullCode)
                 : Collections.<String, String>emptyMap();
-        tainted.putAll(webSources);
         boolean assumedSource = false;
-        if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
-            for (CodeParser.ParameterInfo parameter : method.getParameters()) {
-                if (SourceClassifier.isProvenSourceParameterType(parameter.getType())) {
-                    tainted.put(parameter.getName(), parameter.getType());
-                }
-            }
-        }
-        if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
-            SourceClassifier.SourceKind identified = SourceClassifier.classify(
-                    webSources, method.getParameters(), fullCode, false, frameworkSourceEntries);
+        if (forceAllParamsTainted) {
+            // 剪枝门：全部形参强制视为污点（上游可达污点的超集假设），不做 Source 分类
             for (CodeParser.ParameterInfo parameter : method.getParameters()) {
                 tainted.put(parameter.getName(), parameter.getType());
             }
-            assumedSource = !SourceClassifier.allowsAllParameterTaint(identified);
+        } else {
+            tainted.putAll(webSources);
+            if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
+                for (CodeParser.ParameterInfo parameter : method.getParameters()) {
+                    if (SourceClassifier.isProvenSourceParameterType(parameter.getType())) {
+                        tainted.put(parameter.getName(), parameter.getType());
+                    }
+                }
+            }
+            if (tainted.isEmpty() && method.getParameters() != null && !method.getParameters().isEmpty()) {
+                SourceClassifier.SourceKind identified = SourceClassifier.classify(
+                        webSources, method.getParameters(), fullCode, false, frameworkSourceEntries);
+                for (CodeParser.ParameterInfo parameter : method.getParameters()) {
+                    tainted.put(parameter.getName(), parameter.getType());
+                }
+                assumedSource = !SourceClassifier.allowsAllParameterTaint(identified);
+            }
+            if (tainted.isEmpty()) {
+                return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false,
+                        frameworkSourceEntries);
+            }
         }
-        if (tainted.isEmpty()) {
-            return withEntryKind(Result.notReachable("方法内未发现可识别的 Source"), method, fullCode, webSources, false,
-                    frameworkSourceEntries);
+        if (forceAllParamsTainted && tainted.isEmpty()) {
+            // 全参强制模式下不应到达（形参非空才进来）；防御性保守返回
+            return Result.inconclusive("剪枝门：方法形参信息缺失");
         }
         // 入口层（2026-09-05 整改）：单方法链与多跳链首同口径做 taxonomy 分类，
         // 供置信度多档基础分使用（此前单方法链恒走两档回退，同一入口两种分数）
-        final String entryKind = SourceClassifier.classify(
+        // （剪枝门跳过分类——gateLastHop 只消费 verdict，不消费入口档位）
+        final String entryKind = forceAllParamsTainted ? null : SourceClassifier.classify(
                 webSources, method.getParameters(), fullCode, assumedSource, frameworkSourceEntries).name();
         // TODO-138：Web 源细档类别（header/cookie/param/body/...），与多跳链首同口径
-        final java.util.Set<String> entryCategories = webSources.isEmpty()
+        final java.util.Set<String> entryCategories = forceAllParamsTainted || webSources.isEmpty()
                 ? java.util.Collections.<String>emptySet()
                 : parser.collectWebInputTaintSourceCategories(method, fullCode);
 

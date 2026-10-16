@@ -21,15 +21,17 @@ import com.codeaudit.code_audit_backend.repository.AuditChainVerdictRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Optional;
 
 /**
@@ -39,16 +41,27 @@ import java.util.Optional;
  * 冲突时取「证据更全」者（携带 EvidenceRef 的边数更多才重写边，见方案 §4.3）。
  * 读路径重建 AuditChain 模型（含边、覆盖标注、回边留痕），判定按需另查（S2 消费）。
  * 空输入零写入——存量 finding 无 chains 时行为与现状完全一致。
+ * <p>
+ * P2/TODO-147：写路径批量化——定位（一次 IN 查询）、旧边预载（一次 IN 查询）、
+ * 链实体 saveAll、边实体经 JDBC batchUpdate 真批量插入（IDENTITY 主键下 JPA 无法
+ * 批插，audit_chain_edge 又是行数大头）。单 finding 内重复 chainId 的二跳冲突
+ * 以首跳写入前的快照比较（上游快照已按 chainId 内容寻址去重，正常不触达）。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AuditChainStoreService {
 
+    /** 边批量插入（与 AuditChainEdgeEntity 列一一对应；created_at 由库端 NOW() 填充）。 */
+    public static final String EDGE_INSERT_SQL = "INSERT INTO audit_chain_edge "
+            + "(chain_entity_id, seq, from_ref, to_ref, from_json, to_json, kind, origin, evidence_json, created_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+
     private final AuditChainRepository chainRepository;
     private final AuditChainEdgeRepository edgeRepository;
     private final AuditChainVerdictRepository verdictRepository;
     private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbcTemplate;
 
     /** 存量链快照便捷入口（UnifiedFinding.chains → AuditChain → 落库）。 */
     @Transactional
@@ -68,20 +81,170 @@ public class AuditChainStoreService {
                                               Long vulnerabilityId,
                                               Long findingEvidenceId,
                                               List<AuditChain> chains) {
-        List<AuditChainEntity> stored = new ArrayList<AuditChainEntity>();
         if (chains == null || chains.isEmpty()) {
-            return stored; // 空输入零写入（存量兼容硬要求）
+            return new ArrayList<AuditChainEntity>(); // 空输入零写入（存量兼容硬要求）
         }
+        List<AuditChain> valid = new ArrayList<AuditChain>(chains.size());
         for (AuditChain chain : chains) {
-            if (chain == null || !StringUtils.hasText(chain.getChainId())) {
+            if (chain != null && StringUtils.hasText(chain.getChainId())) {
+                valid.add(chain);
+            }
+        }
+        if (valid.isEmpty()) {
+            return new ArrayList<AuditChainEntity>();
+        }
+
+        // 1) 批量定位现存链（一次查询；evidence 作用域优先，vuln 作用域兜底，
+        //    两者皆空才按全局 chainId 兜底——与原逐链 locate 同口径）
+        Map<String, AuditChainEntity> existingByChainId = locateBatch(vulnerabilityId, findingEvidenceId, valid);
+
+        // 2) 现存链旧边批量预载（冲突「证据更全者胜」比较用）
+        Map<Long, List<AuditChainEdgeEntity>> currentEdgesByChainId = new HashMap<Long, List<AuditChainEdgeEntity>>();
+        if (!existingByChainId.isEmpty()) {
+            List<Long> existingIds = new ArrayList<Long>(existingByChainId.size());
+            for (AuditChainEntity entity : existingByChainId.values()) {
+                if (entity.getId() != null) {
+                    existingIds.add(entity.getId());
+                }
+            }
+            if (!existingIds.isEmpty()) {
+                for (AuditChainEdgeEntity edge : edgeRepository.findByChainEntityIdIn(existingIds)) {
+                    List<AuditChainEdgeEntity> bucket = currentEdgesByChainId.get(edge.getChainEntityId());
+                    if (bucket == null) {
+                        bucket = new ArrayList<AuditChainEdgeEntity>();
+                        currentEdgesByChainId.put(edge.getChainEntityId(), bucket);
+                    }
+                    bucket.add(edge);
+                }
+            }
+        }
+
+        // 3) 实体构建/回填 + 一次 saveAll（IDENTITY 主键逐行 INSERT，行数仅边表的 1/K）
+        List<AuditChainEntity> toSave = new ArrayList<AuditChainEntity>(valid.size());
+        boolean[] isNew = new boolean[valid.size()];
+        for (int i = 0; i < valid.size(); i++) {
+            AuditChain chain = valid.get(i);
+            AuditChainEntity existing = existingByChainId.get(chain.getChainId());
+            AuditChainEntity entity = existing != null ? existing : new AuditChainEntity();
+            isNew[i] = existing == null;
+            if (existing == null) {
+                entity.setChainId(chain.getChainId());
+                entity.setProjectId(projectId);
+            }
+            // 2026-09-26 修复：作用域字段始终回填——旧行可能挂在已删除漏洞/异证据上
+            // （重扫新建漏洞、evidence 行按 runId 幂等复用），命中旧链行时重指向当前作用域
+            entity.setVulnerabilityId(vulnerabilityId);
+            entity.setFindingEvidenceId(findingEvidenceId);
+            entity.setSinkRef(sinkRef(chain));
+            entity.setSinkFile(chain.getSink() == null ? null : chain.getSink().getFile());
+            entity.setSinkMethod(chain.getSink() == null ? null : chain.getSink().getMethod());
+            entity.setSinkLine(chain.getSink() == null ? null : chain.getSink().getLine());
+            entity.setRuleKey(chain.getRuleKey());
+            entity.setRuleVersion(chain.getRuleVersion());
+            entity.setEntryType(chain.getEntry() == null || chain.getEntry().getType() == null
+                    ? null : chain.getEntry().getType().name());
+            entity.setEntryRef(chain.getEntry() == null ? null : chain.getEntry().getRef());
+            entity.setEqClassKey(chain.getEqClassKey());
+            entity.setCoverageJson(toJson(chain.getCoverage()));
+            entity.setBackEdgesJson(toJson(chain.getBackEdges()));
+            entity.setSource(chain.getSource() == null ? null : chain.getSource().name());
+            toSave.add(entity);
+        }
+        List<AuditChainEntity> saved = chainRepository.saveAll(toSave);
+
+        // 4) 边集：新链全量插入；现存链按「证据更全者胜」重写（方案 §4.3）
+        List<Object[]> edgeBatch = new ArrayList<Object[]>();
+        List<Long> rewriteChainIds = new ArrayList<Long>();
+        for (int i = 0; i < saved.size(); i++) {
+            AuditChainEntity entity = saved.get(i);
+            AuditChain chain = valid.get(i);
+            if (isNew[i]) {
+                appendEdges(edgeBatch, entity.getId(), chain.getEdges());
                 continue;
             }
-            AuditChainEntity entity = upsertChain(projectId, vulnerabilityId, findingEvidenceId, chain);
-            if (entity != null) {
-                stored.add(entity);
+            List<AuditChainEdgeEntity> current = currentEdgesByChainId.get(entity.getId());
+            boolean rewrite = countEvidenceEdges(chain.getEdges())
+                    > countEvidenceEdges(toModelEdges(current == null
+                            ? Collections.<AuditChainEdgeEntity>emptyList() : current));
+            if (rewrite) {
+                rewriteChainIds.add(entity.getId());
+                appendEdges(edgeBatch, entity.getId(), chain.getEdges());
             }
         }
-        return stored;
+        if (!rewriteChainIds.isEmpty()) {
+            edgeRepository.deleteByChainEntityIdIn(rewriteChainIds);
+            edgeRepository.flush();
+        }
+        batchInsertEdges(edgeBatch);
+        return saved;
+    }
+
+    private void appendEdges(List<Object[]> edgeBatch, Long chainEntityId, List<AuditChainEdge> edges) {
+        if (edges == null || edges.isEmpty()) {
+            return;
+        }
+        int seq = 0;
+        for (AuditChainEdge edge : edges) {
+            edgeBatch.add(new Object[] {
+                    chainEntityId,
+                    Integer.valueOf(seq++),
+                    ChainNormalizer.canonicalMethodKey(edge.getFrom()),
+                    ChainNormalizer.canonicalMethodKey(edge.getTo()),
+                    toJson(edge.getFrom()),
+                    toJson(edge.getTo()),
+                    edge.getKind() == null ? null : edge.getKind().name(),
+                    edge.getOrigin() == null ? null : edge.getOrigin().name(),
+                    toJson(edge.getEvidence())
+            });
+        }
+    }
+
+    /** JDBC 真批量插入边行（空批次零交互；单事务内与 JPA 写入同连接提交）。 */
+    private void batchInsertEdges(List<Object[]> edgeBatch) {
+        if (edgeBatch.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.batchUpdate(EDGE_INSERT_SQL, edgeBatch);
+    }
+
+    /** P2/TODO-147：批量定位——与原逐链 locate 同口径（evidence→vuln→全局），一次 IN 查询。 */
+    private Map<String, AuditChainEntity> locateBatch(Long vulnerabilityId, Long findingEvidenceId,
+                                                      List<AuditChain> chains) {
+        List<String> chainIds = new ArrayList<String>(chains.size());
+        for (AuditChain chain : chains) {
+            chainIds.add(chain.getChainId());
+        }
+        Map<String, AuditChainEntity> byChainId = new LinkedHashMap<String, AuditChainEntity>();
+        if (findingEvidenceId != null) {
+            for (AuditChainEntity entity : chainRepository
+                    .findByFindingEvidenceIdAndChainIdIn(findingEvidenceId, chainIds)) {
+                byChainId.putIfAbsent(entity.getChainId(), entity);
+            }
+        }
+        List<String> remaining = new ArrayList<String>();
+        for (AuditChain chain : chains) {
+            if (!byChainId.containsKey(chain.getChainId())) {
+                remaining.add(chain.getChainId());
+            }
+        }
+        if (vulnerabilityId != null && !remaining.isEmpty()) {
+            for (AuditChainEntity entity : chainRepository
+                    .findByVulnerabilityIdAndChainIdIn(vulnerabilityId, remaining)) {
+                byChainId.putIfAbsent(entity.getChainId(), entity);
+            }
+        } else if (vulnerabilityId == null && findingEvidenceId == null && !remaining.isEmpty()) {
+            // 两者皆空才允许全局 chainId 兜底（与原 locate 口径一致）
+            for (AuditChain chain : chains) {
+                if (byChainId.containsKey(chain.getChainId())) {
+                    continue;
+                }
+                List<AuditChainEntity> globals = chainRepository.findByChainIdOrderByIdAsc(chain.getChainId());
+                if (!globals.isEmpty()) {
+                    byChainId.put(chain.getChainId(), globals.get(0));
+                }
+            }
+        }
+        return byChainId;
     }
 
     /** 链级判定追加（同链多轮不覆盖，读取侧取最新）。REFUTED 必须带原因与至少一条证据。 */
@@ -223,88 +386,6 @@ public class AuditChainStoreService {
     // ------------------------------------------------------------------
     // 内部：幂等 upsert 与模型映射
     // ------------------------------------------------------------------
-
-    private AuditChainEntity upsertChain(Long projectId, Long vulnerabilityId, Long findingEvidenceId,
-                                         AuditChain chain) {
-        Optional<AuditChainEntity> existing = locate(vulnerabilityId, findingEvidenceId, chain.getChainId());
-        AuditChainEntity entity = existing.isPresent() ? existing.get() : new AuditChainEntity();
-        if (!existing.isPresent()) {
-            entity.setChainId(chain.getChainId());
-            entity.setProjectId(projectId);
-        }
-        // 2026-09-26 修复：作用域字段始终回填——旧行可能挂在已删除漏洞/异证据上
-        // （重扫新建漏洞、evidence 行按 runId 幂等复用），命中旧链行时重指向当前作用域
-        entity.setVulnerabilityId(vulnerabilityId);
-        entity.setFindingEvidenceId(findingEvidenceId);
-        entity.setSinkRef(sinkRef(chain));
-        entity.setSinkFile(chain.getSink() == null ? null : chain.getSink().getFile());
-        entity.setSinkMethod(chain.getSink() == null ? null : chain.getSink().getMethod());
-        entity.setSinkLine(chain.getSink() == null ? null : chain.getSink().getLine());
-        entity.setRuleKey(chain.getRuleKey());
-        entity.setRuleVersion(chain.getRuleVersion());
-        entity.setEntryType(chain.getEntry() == null || chain.getEntry().getType() == null
-                ? null : chain.getEntry().getType().name());
-        entity.setEntryRef(chain.getEntry() == null ? null : chain.getEntry().getRef());
-        entity.setEqClassKey(chain.getEqClassKey());
-        entity.setCoverageJson(toJson(chain.getCoverage()));
-        entity.setBackEdgesJson(toJson(chain.getBackEdges()));
-        entity.setSource(chain.getSource() == null ? null : chain.getSource().name());
-        entity = chainRepository.save(entity);
-
-        boolean rewriteEdges = !existing.isPresent();
-        if (existing.isPresent()) {
-            // 冲突时取证据更全者：新边集携带 EvidenceRef 的边数更多才重写（方案 §4.3）
-            List<AuditChainEdgeEntity> current = edgeRepository
-                    .findByChainEntityIdOrderBySeqAsc(entity.getId());
-            rewriteEdges = countEvidenceEdges(chain.getEdges()) > countEvidenceEdges(toModelEdges(current));
-        }
-        if (rewriteEdges) {
-            edgeRepository.deleteByChainEntityId(entity.getId());
-            edgeRepository.flush();
-            int seq = 0;
-            for (AuditChainEdge edge : chain.getEdges()) {
-                edgeRepository.save(toEdgeEntity(entity.getId(), seq++, edge));
-            }
-        }
-        return entity;
-    }
-
-    private Optional<AuditChainEntity> locate(Long vulnerabilityId, Long findingEvidenceId, String chainId) {
-        if (findingEvidenceId != null) {
-            Optional<AuditChainEntity> byEvidence =
-                    chainRepository.findByFindingEvidenceIdAndChainId(findingEvidenceId, chainId);
-            if (byEvidence.isPresent()) {
-                return byEvidence;
-            }
-        }
-        if (vulnerabilityId != null) {
-            Optional<AuditChainEntity> byVuln =
-                    chainRepository.findByVulnerabilityIdAndChainId(vulnerabilityId, chainId);
-            if (byVuln.isPresent()) {
-                return byVuln;
-            }
-            // 2026-09-26 修复：不得按 chainId 全局兜底——链内容寻址（chainId 稳定）而漏洞
-            // 每次重扫新建，全局命中会把新漏洞的链写进已删除/异漏洞的旧行（vuln 永不回填），
-            // 新漏洞 thus 永远无链。作用域查不到即 miss → 为当前 (vuln, evidence) 新建行。
-            return Optional.empty();
-        }
-        List<AuditChainEntity> globals = chainRepository.findByChainIdOrderByIdAsc(chainId);
-        return globals.isEmpty() ? Optional.<AuditChainEntity>empty() : Optional.of(globals.get(0));
-    }
-
-    private AuditChainEdgeEntity toEdgeEntity(Long chainEntityId, int seq, AuditChainEdge edge) {
-        AuditChainEdgeEntity entity = new AuditChainEdgeEntity();
-        entity.setChainEntityId(chainEntityId);
-        entity.setSeq(Integer.valueOf(seq));
-        entity.setFromRef(ChainNormalizer.canonicalMethodKey(edge.getFrom()));
-        entity.setToRef(ChainNormalizer.canonicalMethodKey(edge.getTo()));
-        entity.setFromJson(toJson(edge.getFrom()));
-        entity.setToJson(toJson(edge.getTo()));
-        entity.setKind(edge.getKind() == null ? null : edge.getKind().name());
-        entity.setOrigin(edge.getOrigin() == null ? null : edge.getOrigin().name());
-        entity.setEvidenceJson(toJson(edge.getEvidence()));
-        return entity;
-    }
 
     private List<AuditChain> toModels(List<AuditChainEntity> entities) {
         List<AuditChain> models = new ArrayList<AuditChain>(entities.size());

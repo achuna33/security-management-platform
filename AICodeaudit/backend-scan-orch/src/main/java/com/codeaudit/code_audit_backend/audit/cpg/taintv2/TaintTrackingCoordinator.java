@@ -32,6 +32,14 @@ public class TaintTrackingCoordinator {
         return stainTrackingEngineV2.parseDetailed(projectId, relationships);
     }
 
+    /** P0/TODO-147：带链级进度回调的版本（listener 可空）。 */
+    public TaintTrackingReport parseDetailed(int projectId,
+                                             Map<Long, List<Map<String, Object>>> relationships,
+                                             com.codeaudit.code_audit_backend.audit.cpg.taint.TaintChainParallelExecutor.ChainProgressListener progressListener)
+            throws IOException {
+        return stainTrackingEngineV2.parseDetailed(projectId, relationships, progressListener);
+    }
+
     public Map<String, Object> diagnoseChain(int projectId, List<String> chainLogicalIds) throws IOException {
         return stainTrackingEngineV2.diagnoseChain(projectId, chainLogicalIds);
     }

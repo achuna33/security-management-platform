@@ -38,6 +38,17 @@ public class TaintTrackingProperties {
     /** TODO-137 S2：预热累计源码字符预算（只约束"提前集中驻留"的增量，链内兜底不受限） */
     private long parsePrefetchMaxSourceChars = 512L * 1024L * 1024L;
 
+    /**
+     * P1/TODO-147：假链剪枝开关（默认开）。末跳方法体级保守门——末跳调用者以
+     * 「全部形参视为污点」做单方法数据流验证，Sink 危险参数槽位仍不可达才剪
+     * （解析失败/绑定不完整/被净化一律保留走全链验证，绝不因不确定而剪）。
+     * 公共 Sink 反向枚举的假链风暴（1000 条截断、UnknownClass 洪流）由此前置裁掉。
+     */
+    private boolean fakeChainPruningEnabled = true;
+
+    /** P1/TODO-147：剪枝门单次扫描去重后的末跳方法预算（防极端项目的解析开销失控；超出后仅保留已判定） */
+    private int fakeChainPruningMethodBudget = 4000;
+
     /** L4：压低日志只打一次，避免每条链重复输出。 */
     private volatile boolean clampLogged;
 

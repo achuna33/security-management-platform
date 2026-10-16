@@ -68,6 +68,14 @@ public class StainTrackingEngineV2 {
     public TaintTrackingReport parseDetailed(int projectId,
                                              Map<Long, List<Map<String, Object>>> relationships)
             throws IOException {
+        return parseDetailed(projectId, relationships, null);
+    }
+
+    /** P0/TODO-147：带链级进度回调的版本（listener 可空；每完成一条链触发一次，实现方自行节流）。 */
+    public TaintTrackingReport parseDetailed(int projectId,
+                                             Map<Long, List<Map<String, Object>>> relationships,
+                                             TaintChainParallelExecutor.ChainProgressListener progressListener)
+            throws IOException {
         log.info("污点追踪开始，projectId={} parallelism={}",
                 projectId, taintTrackingProperties.resolvedParallelism());
 
@@ -82,10 +90,19 @@ public class StainTrackingEngineV2 {
             return TaintTrackingReport.degraded("上传制品缺失，无法执行污点追踪");
         }
 
-        final List<ChainWork> works = collectChainWorks(projectId, relationships);
+        List<ChainWork> works = collectChainWorks(projectId, relationships);
         try (TaintArtifactSession artifactSession = TaintArtifactSession.open(
                 uploadFilePath, filename, classDecompileCacheService,
                 taintTrackingProperties.getParseInflightCharsBudget())) {
+            // P1/TODO-147：假链剪枝——末跳方法体级保守门（全参强制污点仍不可达才剪；
+            // 不确定一律保留）。公共 Sink 反向枚举的假链风暴由此前置裁掉，
+            // 污点走查与证据落库的体量同时下降。
+            java.util.Set<String> prunedQualifiedKeys = java.util.Collections.emptySet();
+            if (taintTrackingProperties.isFakeChainPruningEnabled() && !works.isEmpty()) {
+                PruningOutcome pruning = applyFakeChainPruning(works, artifactSession);
+                works = pruning.keptWorks;
+                prunedQualifiedKeys = pruning.prunedQualifiedKeys;
+            }
             // H3 修复：超时标志透出给链任务 —— 超时后残余任务不得再写非线程安全的 resultRow
             final AtomicBoolean timeoutFlag = new AtomicBoolean(false);
             // TODO-137 S2：派发前并行预热（开关默认关）；幂等，未热类由链内加载兜底（S1 已使其并行）
@@ -116,7 +133,10 @@ public class StainTrackingEngineV2 {
                     : taintTrackingProperties.resolvedParallelism();
             TaintTrackingReport result = TaintChainParallelExecutor.runDetailed(
                     tasks, artifactSession, chainParallelism, scanStageExecutorService,
-                    timeoutFlag);
+                    timeoutFlag, progressListener);
+            if (!prunedQualifiedKeys.isEmpty()) {
+                result = result.withPrunedKeys(prunedQualifiedKeys);
+            }
             log.info("污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
             logTaintBindingCauseSummary(projectId, result);
             return result;
@@ -129,6 +149,122 @@ public class StainTrackingEngineV2 {
             }
             throw new IOException("方案2 污点追踪失败: " + e.getMessage(), e);
         }
+    }
+
+    /** P1/TODO-147 剪枝结果：保留链 + 被剪链的 qualified key（同键仍有存活链时不计入）。 */
+    private static final class PruningOutcome {
+        final List<ChainWork> keptWorks;
+        final java.util.Set<String> prunedQualifiedKeys;
+
+        PruningOutcome(List<ChainWork> keptWorks, java.util.Set<String> prunedQualifiedKeys) {
+            this.keptWorks = keptWorks;
+            this.prunedQualifiedKeys = prunedQualifiedKeys;
+        }
+    }
+
+    /**
+     * P1/TODO-147：末跳假链剪枝。按 (sinkPattern, 末跳 track 项) 去重后经
+     * {@link SingleMethodTaintAnalyzer#gateLastHop} 判定（全参强制污点仍不可达才剪），
+     * 判定键预算 {@code fakeChainPruningMethodBudget} 封顶（超出部分一律保留）；
+     * 解析/判定并行跑 PARSE 池（与预热同约束：调用线程驱动，不嵌套 SAST_RULE 池）。
+     * 剪枝只裁链不裁键语义：同一 vulnKey 只要有任一存活链，不标记剪枝（落库侧据此跳过整 finding）。
+     */
+    private PruningOutcome applyFakeChainPruning(List<ChainWork> works, TaintArtifactSession artifactSession) {
+        long start = System.currentTimeMillis();
+        int budget = Math.max(0, taintTrackingProperties.getFakeChainPruningMethodBudget());
+        // gateKey → (末跳 entry, sinkSpec, fqn)，预算内首见登记
+        Map<String, String> entryByKey = new java.util.LinkedHashMap<String, String>();
+        Map<String, TaintSinkSpec> specByKey = new HashMap<String, TaintSinkSpec>();
+        Map<String, String> fqnByKey = new HashMap<String, String>();
+        for (ChainWork work : works) {
+            if (work == null || work.chainIncomplete || work.sinkSpec == null
+                    || work.stainClassTrack == null || work.stainClassTrack.isEmpty()) {
+                continue;
+            }
+            String lastEntry = work.stainClassTrack.get(work.stainClassTrack.size() - 1);
+            String gateKey = work.sinkSpec.getSinkPattern() + "|" + lastEntry;
+            if (entryByKey.containsKey(gateKey) || entryByKey.size() >= budget) {
+                continue;
+            }
+            entryByKey.put(gateKey, lastEntry);
+            specByKey.put(gateKey, work.sinkSpec);
+            fqnByKey.put(gateKey, TaintArtifactSession.fqnOfMethodEntry(lastEntry));
+        }
+
+        // 并行加载 + 判定（失败键 = KEEP）
+        final Map<String, SingleMethodTaintAnalyzer.LastHopGateDecision> decisions =
+                new java.util.concurrent.ConcurrentHashMap<String, SingleMethodTaintAnalyzer.LastHopGateDecision>();
+        if (!entryByKey.isEmpty()) {
+            List<Runnable> gateTasks = new ArrayList<Runnable>(entryByKey.size());
+            for (final Map.Entry<String, String> gateEntry : entryByKey.entrySet()) {
+                final String gateKey = gateEntry.getKey();
+                final String lastEntry = gateEntry.getValue();
+                final String fqn = fqnByKey.get(gateKey);
+                final TaintSinkSpec sinkSpec = specByKey.get(gateKey);
+                gateTasks.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (fqn == null) {
+                                decisions.put(gateKey, SingleMethodTaintAnalyzer.LastHopGateDecision.KEEP);
+                                return;
+                            }
+                            TaintArtifactSession.ClassSource source = artifactSession.loadForMethodEntry(fqn);
+                            decisions.put(gateKey, source == null
+                                    ? SingleMethodTaintAnalyzer.LastHopGateDecision.KEEP
+                                    : SingleMethodTaintAnalyzer.gateLastHop(
+                                            source.parseResult, source.fullCode, lastEntry, sinkSpec));
+                        } catch (Exception gateFailure) {
+                            decisions.put(gateKey, SingleMethodTaintAnalyzer.LastHopGateDecision.KEEP);
+                        }
+                    }
+                });
+            }
+            try {
+                scanStageExecutorService.invokeAll(ScanStageExecutorService.Stage.PARSE, gateTasks,
+                        taintTrackingProperties.resolvedParallelism(), 300, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        // 应用：PRUNABLE 的 work 剔除；同 vulnKey 存活判定
+        List<ChainWork> kept = new ArrayList<ChainWork>(works.size());
+        Map<String, Boolean> keyAlive = new HashMap<String, Boolean>();
+        java.util.Set<ChainWork> keptSet = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ChainWork, Boolean>());
+        for (ChainWork work : works) {
+            boolean prunable = work != null && !work.chainIncomplete && work.sinkSpec != null
+                    && work.stainClassTrack != null && !work.stainClassTrack.isEmpty()
+                    && decisions.get(work.sinkSpec.getSinkPattern() + "|"
+                            + work.stainClassTrack.get(work.stainClassTrack.size() - 1))
+                            == SingleMethodTaintAnalyzer.LastHopGateDecision.PRUNABLE;
+            if (prunable) {
+                continue;
+            }
+            kept.add(work);
+            keptSet.add(work);
+            if (work != null && work.vulnKey != null) {
+                keyAlive.put(TaintFindingKeys.qualified(work.ruleId, work.vulnKey), Boolean.TRUE);
+            }
+        }
+        java.util.Set<String> prunedQualifiedKeys = new java.util.LinkedHashSet<String>();
+        int prunedCount = 0;
+        for (ChainWork work : works) {
+            if (work == null || work.vulnKey == null || keptSet.contains(work)) {
+                continue;
+            }
+            prunedCount++;
+            String qualified = TaintFindingKeys.qualified(work.ruleId, work.vulnKey);
+            if (!Boolean.TRUE.equals(keyAlive.get(qualified))) {
+                prunedQualifiedKeys.add(qualified);
+            }
+        }
+        if (prunedCount > 0) {
+            log.info("event=taint.fake-chain-pruning total={} kept={} pruned={} distinctGates={} elapsedMs={}",
+                    works.size(), kept.size(), prunedCount, entryByKey.size(),
+                    System.currentTimeMillis() - start);
+        }
+        return new PruningOutcome(kept, prunedQualifiedKeys);
     }
 
     /**
