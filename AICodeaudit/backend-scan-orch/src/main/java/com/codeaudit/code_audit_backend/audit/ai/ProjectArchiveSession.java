@@ -2055,7 +2055,8 @@ public class ProjectArchiveSession implements AutoCloseable {
         return lastDot > 0 ? classFqn.substring(0, lastDot) : "";
     }
 
-    static String classFqnFromSignature(String sig) {
+    /** 签名取类名 FQN 的规范实现（Phase 2 起 JavaMethodHintResolver/SupplementMethodService 副本统一委托此处）。 */
+    public static String classFqnFromSignature(String sig) {
         if (sig == null || !sig.contains(".")) {
             return null;
         }

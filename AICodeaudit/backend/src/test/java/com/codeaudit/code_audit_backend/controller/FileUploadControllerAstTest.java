@@ -31,7 +31,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void looksLikeArchiveEntryHintAcceptsPhpEvenWithoutSlash() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         Method hint = FileUploadController.class.getDeclaredMethod("looksLikeArchiveEntryHint", String.class);
         hint.setAccessible(true);
         assertTrue((Boolean) hint.invoke(controller, "index.php"));
@@ -41,7 +41,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateAstIncludesTypeInsnForNewObjectInClassBytecode() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         Method generateAst = FileUploadController.class
                 .getDeclaredMethod("generateAST", byte[].class, String.class);
         generateAst.setAccessible(true);
@@ -55,7 +55,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstIncludesTypeInsnForNewObject() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -77,7 +77,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstBindsSuperCallsToParentClass() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -104,7 +104,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstTreatsFieldReceiverCallAsInstanceInvocation() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -129,7 +129,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromWebInfClassesZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -158,7 +158,7 @@ class FileUploadControllerAstTest {
                 return "class CachedSource {}";
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.example.CachedSource";
@@ -178,7 +178,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromNestedWebInfLibJarInsideZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -223,7 +223,7 @@ class FileUploadControllerAstTest {
                 return dump;
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         String source = "package repo\n\nfunc Find(id string) {}\n";
@@ -254,7 +254,7 @@ class FileUploadControllerAstTest {
                 return dump;
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         Path zipPath = tempDir.resolve("broken.zip");
@@ -278,7 +278,7 @@ class FileUploadControllerAstTest {
                 throw new IllegalStateException("GO_DEEP Worker 未启用或 endpoint 为空");
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         Path zipPath = tempDir.resolve("worker-down.zip");
@@ -304,7 +304,7 @@ class FileUploadControllerAstTest {
                 return new com.codeaudit.code_audit_backend.analysis.worker.GoAstDumpResponse();
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, workerClient, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, workerClient, null);
         setUploadRoot(controller, tempDir);
 
         byte[] oversized = new byte[512 * 1024 + 1];

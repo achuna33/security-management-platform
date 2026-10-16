@@ -820,17 +820,9 @@ public class SupplementMethodService {
         target.append(chunk);
     }
 
-    /** 与 ProjectArchiveSession.classFqnFromSignature 对等（避免跨包访问包内方法）。 */
+    /** Phase 2：签名取类名统一委托 ProjectArchiveSession 规范实现（此前为跨包自持副本）。 */
     static String classFqnFromSignature(String sig) {
-        if (sig == null || !sig.contains(".")) {
-            return null;
-        }
-        int lastDot = sig.lastIndexOf('.');
-        int paren = sig.indexOf('(');
-        if (paren > lastDot) {
-            return sig.substring(0, lastDot);
-        }
-        return null;
+        return com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession.classFqnFromSignature(sig);
     }
 
     private static final class AmbiguityCheck {

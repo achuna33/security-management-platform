@@ -1,6 +1,8 @@
 package com.codeaudit.code_audit_backend.audit.ai.lang;
 
 import com.codeaudit.code_audit_backend.audit.ai.CallChainFrame;
+import com.codeaudit.code_audit_backend.audit.ai.ProjectArchiveSession;
+import com.codeaudit.code_audit_backend.callgraph.signature.DescriptorMatcher;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -10,6 +12,9 @@ import java.util.List;
  *
  * <p>匹配矩阵从 {@code CallChainAuditContext} 原位迁出，行为保持字节级一致：
  * exact 签名 → 类.方法 → 内部类/$ 包围 → 无包简单类名 → 方法名唯一。
+ * 断链重构 Phase 2：包围类/简单类名两类匹配原语与 classFqnFromSignature 副本
+ * 统一委托 {@link DescriptorMatcher} / {@link ProjectArchiveSession}，消除第 4 套
+ * 独立签名匹配实现的残留副本。
  */
 public final class JavaMethodHintResolver implements MethodHintResolver {
 
@@ -149,18 +154,9 @@ public final class JavaMethodHintResolver implements MethodHintResolver {
         if (frame == null) {
             return false;
         }
-        return isSameOrEnclosingClassName(requestedClassName, frame.getClassName())
-                || isSameOrEnclosingClassName(requestedClassName,
+        return DescriptorMatcher.isSameOrEnclosingClassName(requestedClassName, frame.getClassName())
+                || DescriptorMatcher.isSameOrEnclosingClassName(requestedClassName,
                 classFqnFromSignature(frame.getLogicalSignature()));
-    }
-
-    private static boolean isSameOrEnclosingClassName(String requestedClassName, String frameClassName) {
-        if (requestedClassName == null || frameClassName == null) {
-            return false;
-        }
-        return requestedClassName.equals(frameClassName)
-                || requestedClassName.startsWith(frameClassName + "$")
-                || frameClassName.startsWith(requestedClassName + "$");
     }
 
     private static boolean simpleClassNameMatches(String requestedClassName, CallChainFrame frame) {
@@ -168,31 +164,16 @@ public final class JavaMethodHintResolver implements MethodHintResolver {
             return false;
         }
         String frameClass = frame.getClassName();
-        if (frameClass != null && simpleNameOf(frameClass).equals(requestedClassName)) {
+        if (DescriptorMatcher.simpleNameMatches(requestedClassName, frameClass)) {
             return true;
         }
         String fromSig = classFqnFromSignature(frame.getLogicalSignature());
-        return fromSig != null && simpleNameOf(fromSig).equals(requestedClassName);
+        return DescriptorMatcher.simpleNameMatches(requestedClassName, fromSig);
     }
 
-    /** 与 ProjectArchiveSession.classFqnFromSignature 对等（包可见，此处自持副本）。 */
+    /** 统一委托 ProjectArchiveSession 的规范实现（此前为自持副本）。 */
     static String classFqnFromSignature(String sig) {
-        if (sig == null || !sig.contains(".")) {
-            return null;
-        }
-        int lastDot = sig.lastIndexOf('.');
-        int paren = sig.indexOf('(');
-        if (paren > lastDot) {
-            return sig.substring(0, lastDot);
-        }
-        return null;
-    }
-
-    private static String simpleNameOf(String fqn) {
-        int dollar = fqn.indexOf('$');
-        String base = dollar > 0 ? fqn.substring(0, dollar) : fqn;
-        int dot = base.lastIndexOf('.');
-        return dot >= 0 ? base.substring(dot + 1) : base;
+        return ProjectArchiveSession.classFqnFromSignature(sig);
     }
 
     private static String classNameFromMethodHint(String hint) {
