@@ -70,6 +70,8 @@ public class SastRuleNeo4jEngine {
     private final SastRuleSchemaValidator sastRuleSchemaValidator;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
     private final TaintResumeStore taintResumeStore;
+    private final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService
+            aiConclusionBackupService;
 
     public boolean checkVulnerabilitiesByProjectId(Long projectId) {
         return vulnerabilityService.existsByProjectId(projectId)
@@ -483,6 +485,9 @@ public class SastRuleNeo4jEngine {
         // 此前该段零上报造成前端"卡在 72%"的假死观感（任务 359 实测 17 分钟无进度）
         final int totalCandidates = countCandidates(resultMap);
         final AtomicInteger processedCandidates = new AtomicInteger(0);
+        // T1/TODO-148：AI 结论回填索引一次构建——落库循环内逐 finding 零回填 SELECT
+        final com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.RestoreIndex
+                restoreIndex = aiConclusionBackupService.buildRestoreIndex(Long.valueOf(projectId));
 
         for (Long ruleId : resultMap.keySet()) {
             SastRule rule = sastRuleService.getRuleById(ruleId);
@@ -556,7 +561,7 @@ public class SastRuleNeo4jEngine {
                     }
                     String vulnerabilityRelations = JSONObject.toJSONString(vul);
                     findingEvidencePersistenceService.persist(
-                            analysisRunId, finding, vulnerabilityRelations, persistVulnerability);
+                            analysisRunId, finding, vulnerabilityRelations, persistVulnerability, restoreIndex);
                     summary.persistedEvidenceCount++;
                     if (persistVulnerability) {
                         summary.persistedCount++;

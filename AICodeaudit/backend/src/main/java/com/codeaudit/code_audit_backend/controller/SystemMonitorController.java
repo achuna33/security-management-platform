@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.controller;
 
+import com.codeaudit.code_audit_backend.analysis.ScanStageBaselineService;
 import com.codeaudit.code_audit_backend.engine.EngineRegistryService;
 import com.codeaudit.code_audit_backend.service.ConnectionStatusService;
 import com.sun.management.OperatingSystemMXBean;
@@ -23,11 +24,21 @@ public class SystemMonitorController {
 
     private final ConnectionStatusService connectionStatusService;
     private final EngineRegistryService engineRegistryService;
+    private final ScanStageBaselineService scanStageBaselineService;
 
     public SystemMonitorController(ConnectionStatusService connectionStatusService,
-                                   EngineRegistryService engineRegistryService) {
+                                   EngineRegistryService engineRegistryService,
+                                   ScanStageBaselineService scanStageBaselineService) {
         this.connectionStatusService = connectionStatusService;
         this.engineRegistryService = engineRegistryService;
+        this.scanStageBaselineService = scanStageBaselineService;
+    }
+
+    /** T3/TODO-148：扫描阶段耗时基线（count/avg/p50/p95/max per stage）——版本间对拍防性能回退。 */
+    @GetMapping("/scan-stage-baseline")
+    public ResponseEntity<Map<String, Object>> getScanStageBaseline(
+            @RequestParam(name = "days", defaultValue = "7") int days) {
+        return ResponseEntity.ok(scanStageBaselineService.baseline(days));
     }
 
     @GetMapping("/engines")

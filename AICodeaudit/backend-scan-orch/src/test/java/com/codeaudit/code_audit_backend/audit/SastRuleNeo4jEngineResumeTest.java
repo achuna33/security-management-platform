@@ -59,7 +59,8 @@ class SastRuleNeo4jEngineResumeTest {
                 mock(ScanStageExecutorService.class),
                 validator,
                 mock(FindingEvidencePersistenceService.class),
-                store);
+                store,
+                mock(com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.class));
 
         SastRule rule = new SastRule();
         SastCallChainQueryResult first = engine.executeRuleQuery(rule, 9);

@@ -15,11 +15,23 @@ public class SastScanProperties {
     /** 并行执行的 SAST 规则数上限 */
     private int ruleParallelism = 4;
 
-    /** 单条规则调用链最大跳数（variable-length path 上界） */
-    private int callChainMaxDepth = 12;
+    /**
+     * 单条规则调用链最大跳数（variable-length path 上界）。
+     * TODO-148 提速批次默认 12→8：路径数随深度乘性增长而真实攻击链极少超过 6 跳
+     * （入口链分析口径同 TODO-135 的 5→8 档）；需要深链时配置覆盖回 12。
+     */
+    private int callChainMaxDepth = 8;
 
     /** 单条规则返回的原始路径数上限 */
     private int callChainLimit = 100;
+
+    /**
+     * T1/TODO-148：每个 sink 保留的最深根链数上限（0=不启用）。公共 Sink 反向枚举时
+     * 单 sink 可吞掉全部 limit 配额（sinkCount=1 也拉满 1000 条链）——按 sink 分桶
+     * 保留最深 N 条，覆盖多样性优于「任意前 N 条」，同时把污点/落库体量压到
+     * sink 数 × N 量级。
+     */
+    private int perSinkPathCap = 20;
 
     /** 调用链查询命中 callChainLimit 后自动扩容的硬上限 */
     private int callChainAutoExpandMaxLimit = 1000;

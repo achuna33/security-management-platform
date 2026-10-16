@@ -29,8 +29,8 @@ public class TaintTrackingProperties {
     /** TODO-137 §6.2：在飞源码字符预算（chunk 化准入，默认 128MB） */
     private long parseInflightCharsBudget = 128L * 1024L * 1024L;
 
-    /** TODO-137 S2：派发前并行预热开关（默认关，灰度验证后翻 true） */
-    private boolean parsePrefetchEnabled = false;
+    /** TODO-137 S2：派发前并行预热开关（TODO-148 提速批次起默认开——幂等，未热类由链内加载兜底，失败不阻断） */
+    private boolean parsePrefetchEnabled = true;
 
     /** TODO-137 S2：预热单批超时秒数；超时中止剩余批次，未热类由链内加载兜底 */
     private long parsePrefetchBatchTimeoutSeconds = 120;

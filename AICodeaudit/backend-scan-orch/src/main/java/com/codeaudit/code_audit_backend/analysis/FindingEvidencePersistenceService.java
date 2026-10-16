@@ -49,6 +49,19 @@ public class FindingEvidencePersistenceService {
                         UnifiedFinding finding,
                         String callGraphJson,
                         boolean persistVulnerability) {
+        return persist(analysisRunId, finding, callGraphJson, persistVulnerability, null);
+    }
+
+    /**
+     * T1/TODO-148：带扫描级 AI 结论回填索引的版本——落库循环内逐 finding 零回填 SELECT。
+     * restoreIndex 可空（等价旧行为，走逐行查询）。
+     */
+    @Transactional
+    public Long persist(String analysisRunId,
+                        UnifiedFinding finding,
+                        String callGraphJson,
+                        boolean persistVulnerability,
+                        com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService.RestoreIndex restoreIndex) {
         if (finding == null) {
             throw new IllegalArgumentException("finding must not be null");
         }
@@ -62,7 +75,12 @@ public class FindingEvidencePersistenceService {
         if (persistVulnerability) {
             VulnerabilityDTO dto = toVulnerabilityDto(finding, verdict, callGraphJson);
             // TODO-089：全量重扫场景——同指纹回填上一轮 AI 结论（本轮已有新判定时不覆盖）
-            aiConclusionBackupService.restoreInto(finding.getProjectId(), dto.getFindingFingerprint(), dto);
+            if (restoreIndex != null) {
+                aiConclusionBackupService.restoreInto(finding.getProjectId(), restoreIndex,
+                        dto.getFindingFingerprint(), dto);
+            } else {
+                aiConclusionBackupService.restoreInto(finding.getProjectId(), dto.getFindingFingerprint(), dto);
+            }
             vulnerabilityId = vulnerabilityService.addVulnerabilityReturnId(dto, finding.getAuditTaskId());
             finding.setVulnerabilityId(vulnerabilityId);
         }

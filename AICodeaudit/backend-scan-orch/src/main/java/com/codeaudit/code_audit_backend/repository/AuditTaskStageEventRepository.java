@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,4 +23,7 @@ public interface AuditTaskStageEventRepository extends JpaRepository<AuditTaskSt
     @Transactional
     @Query("delete from AuditTaskStageEvent e where e.auditTaskId = :taskId")
     int deleteByAuditTaskId(@Param("taskId") Long taskId);
+
+    /** T3/TODO-148：阶段耗时基线——窗口内全部阶段事件（含心跳明细，服务层聚合）。 */
+    List<AuditTaskStageEvent> findByStartedAtAfterOrderByIdAsc(LocalDateTime since);
 }

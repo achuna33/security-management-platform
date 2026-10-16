@@ -343,6 +343,9 @@ public class SastCallChainQueryService {
         boolean truncated = isSinkScanLimited(sinkCount, initialSinkSkip + scannedSinks)
                 || pathLimitHit || timeoutHit;
         List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(mergedRaw);
+        // T1/TODO-148：per-sink 分桶采样——公共 Sink 反向枚举时单 sink 会吞掉全部 limit
+        // 配额（sinkCount=1 也拉满 1000 条）；按 sink 保留最深 N 条根链，多样性优于任意前 N。
+        deduped = capPathsPerSink(deduped, sastScanProperties.getPerSinkPathCap());
         SastCallChainQueryResult page = new SastCallChainQueryResult(
                 deduped,
                 truncated,
@@ -516,8 +519,51 @@ public class SastCallChainQueryService {
         return isSinkScanLimited(sinkCount, safeSinkScanLimit) || rawPathCount >= safeLimit;
     }
 
-    static List<Map<String, Object>> deduplicateExactPaths(List<Map<String, Object>> rawRows) {
-        Map<String, Map<String, Object>> chainMap = new LinkedHashMap<String, Map<String, Object>>();
+    /**
+     * T1/TODO-148：按 sink 分桶保留最深 N 条根链（cap<=0 原样返回）。
+     * 输入须为 deduplicateAndKeepDeepestRoots 的输出（深度降序稳定），
+     * 分桶内保序即保「最深优先」。
+     */
+    static List<Map<String, Object>> capPathsPerSink(List<Map<String, Object>> deduped, int cap) {
+        if (deduped == null || deduped.isEmpty() || cap <= 0) {
+            return deduped;
+        }
+        Map<String, Integer> perSinkCount = new LinkedHashMap<String, Integer>();
+        List<Map<String, Object>> capped = new ArrayList<Map<String, Object>>(deduped.size());
+        for (Map<String, Object> row : deduped) {
+            String sinkKey = sinkKeyOfRow(row);
+            int seen = perSinkCount.merge(sinkKey, 1, Integer::sum);
+            if (seen <= cap) {
+                capped.add(row);
+            }
+        }
+        return capped;
+    }
+
+    /** 行的 sink 节点键（relationship 末位节点的 logicalId/id；缺失回退整链键）。 */
+    static String sinkKeyOfRow(Map<String, Object> row) {
+        Object relObj = row != null ? row.get("relationship") : null;
+        String[] vars = relObj != null && !relObj.toString().isEmpty()
+                ? relObj.toString().split("->") : new String[0];
+        for (int i = vars.length - 1; i >= 0; i--) {
+            Object nodeObj = row.get(vars[i]);
+            if (!(nodeObj instanceof Map)) {
+                continue;
+            }
+            Object propsObj = ((Map<?, ?>) nodeObj).get("properties");
+            if (propsObj instanceof Map) {
+                Map<?, ?> props = (Map<?, ?>) propsObj;
+                Object logical = props.get("logicalId");
+                Object id = logical != null ? logical : props.get("id");
+                if (id != null) {
+                    return String.valueOf(id);
+                }
+            }
+        }
+        return buildChainKey(row);
+    }
+
+    static List<Map<String, Object>> deduplicateExactPaths(List<Map<String, Object>> rawRows) {        Map<String, Map<String, Object>> chainMap = new LinkedHashMap<String, Map<String, Object>>();
         if (rawRows == null) {
             return new ArrayList<Map<String, Object>>();
         }

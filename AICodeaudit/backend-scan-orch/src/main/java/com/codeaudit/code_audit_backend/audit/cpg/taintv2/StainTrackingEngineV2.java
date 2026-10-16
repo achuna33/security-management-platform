@@ -138,6 +138,8 @@ public class StainTrackingEngineV2 {
                 result = result.withPrunedKeys(prunedQualifiedKeys);
             }
             log.info("污点追踪完成，共 {} 条结果", result.getLegacyVerdicts().size());
+            log.info("event=taint.hop-memo hits={} misses={} entries={}",
+                    hopMemoHits.get(), hopMemoMisses.get(), hopResultMemo.size());
             logTaintBindingCauseSummary(projectId, result);
             return result;
         } catch (java.util.zip.ZipException ze) {
@@ -654,6 +656,70 @@ public class StainTrackingEngineV2 {
         return new ChainWork(projectId, ruleId, stainClassTrack, vulnKey, sinkSpec, result, chainIncomplete);
     }
 
+    /**
+     * T1/TODO-148：逐跳结果 memo（内容寻址，进程内跨扫描共享——键含 projectId，
+     * 相同输入必产出相同图；上限 {@link #HOP_MEMO_CAP} 条防膨胀，超限直算不缓存）。
+     */
+    private static final int HOP_MEMO_CAP = 32768;
+    private final java.util.concurrent.ConcurrentHashMap<String, CPGGraph> hopResultMemo =
+            new java.util.concurrent.ConcurrentHashMap<String, CPGGraph>();
+    private final java.util.concurrent.atomic.AtomicLong hopMemoHits =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong hopMemoMisses =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private CPGGraph memoizedHopResult(CodeParser.ParseResult parseResult,
+                                       String fullCode,
+                                       int projectId,
+                                       String sign,
+                                       String nextEntryName,
+                                       Set<Integer> incomingIndices,
+                                       TaintHopOptions hopOptions,
+                                       String hopMode,
+                                       CrossHopTaintState crossHopState) {
+        String memoKey = projectId + "|" + hopMode + "|" + safeKeyPart(sign) + "|"
+                + safeKeyPart(nextEntryName) + "|" + safeKeyPart(hopOptions.getSanitizerPattern())
+                + "|" + indicesKey(incomingIndices) + "|" + crossHopKey(crossHopState);
+        if (hopResultMemo.size() < HOP_MEMO_CAP) {
+            CPGGraph cached = hopResultMemo.get(memoKey);
+            if (cached != null) {
+                hopMemoHits.incrementAndGet();
+                return cached;
+            }
+        }
+        hopMemoMisses.incrementAndGet();
+        CPGGraph computed = cpgFlowService.buildAndSaveFlowGraphFull(
+                parseResult, Long.valueOf(projectId), fullCode, sign, nextEntryName,
+                incomingIndices, hopOptions);
+        if (hopResultMemo.size() < HOP_MEMO_CAP) {
+            hopResultMemo.putIfAbsent(memoKey, computed);
+        }
+        return computed;
+    }
+
+    private static String safeKeyPart(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String indicesKey(Set<Integer> indices) {
+        if (indices == null || indices.isEmpty()) {
+            return "-";
+        }
+        List<Integer> sorted = new ArrayList<Integer>(indices);
+        java.util.Collections.sort(sorted);
+        return sorted.toString();
+    }
+
+    private static String crossHopKey(CrossHopTaintState state) {
+        if (state == null) {
+            return "-";
+        }
+        return indicesKey(state.getTaintedParamIndices()) + "/"
+                + (state.getTaintedArgVarNames() == null ? "-" : new java.util.TreeMap<Integer, String>(state.getTaintedArgVarNames()).toString())
+                + "/"
+                + (state.getTaintedArgVarTypes() == null ? "-" : new java.util.TreeMap<Integer, String>(state.getTaintedArgVarTypes()).toString());
+    }
+
     private void trackSingleResult(ChainWork work,
                                    TaintArtifactSession artifactSession,
                                    Map<String, Boolean> legacyVerdicts,
@@ -758,31 +824,33 @@ public class StainTrackingEngineV2 {
                 TaintHopOptions hopOptions;
                 Set<Integer> incomingIndices;
                 String sanitizerPattern = work.sinkSpec.getSanitizerPattern();
+                String hopMode;
                 if (nextHopV1Fallback) {
                     // B4：mid-chain 全参回退跳改用 v1Fallback（保留 sanitizer 判定，
                     // 原 hopOptions=null 会让回退跳完全跳过净化拦截）
                     hopOptions = TaintHopOptions.v1Fallback(sanitizerPattern);
                     incomingIndices = null;
+                    hopMode = "fallback";
                     nextHopV1Fallback = false;
                 } else if (crossHopState == null) {
                     hopOptions = TaintHopOptions.v2ChainEntry(sanitizerPattern);
                     incomingIndices = null;
+                    hopMode = "entry";
                 } else {
                     hopOptions = TaintHopOptions.v2(crossHopState, sanitizerPattern);
                     incomingIndices = crossHopState.getTaintedParamIndices();
+                    hopMode = "v2";
                 }
 
                 CodeParser.ParseResult parseResult = classSource.parseResult;
                 String fullCode = classSource.fullCode;
 
-                CPGGraph hopResult = cpgFlowService.buildAndSaveFlowGraphFull(
-                        parseResult,
-                        Long.valueOf(work.projectId),
-                        fullCode,
-                        sign,
-                        nextEntryName,
-                        incomingIndices,
-                        hopOptions);
+                // T1/TODO-148：逐跳结果内容寻址 memo——公共 Sink 场景上千条链共享同一批
+                // 后缀跳，(projectId, 本跳, 下一跳, 传入污点状态) 相同则直接复用已算的
+                // CPGGraph（只读共享：消费侧拷贝 indices/varNames/varTypes）。复杂度由
+                // O(链数×跳数) 塌缩到 O(不同后缀跳数)；键含 projectId，跨扫描并发安全。
+                CPGGraph hopResult = memoizedHopResult(parseResult, fullCode, work.projectId,
+                        sign, nextEntryName, incomingIndices, hopOptions, hopMode, crossHopState);
 
                 boolean isContinue = Boolean.TRUE.equals(hopResult.getIsContinue());
                 if (firstHop) {
