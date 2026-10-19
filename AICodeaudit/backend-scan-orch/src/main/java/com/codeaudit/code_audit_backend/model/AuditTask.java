@@ -77,6 +77,13 @@ public class AuditTask {
     @Column(name = "progress_detail", length = 512)
     private String progressDetail; // 当前阶段说明（如 Pi Agent 轮次）
 
+    /**
+     * 执行活性心跳（多实例恢复判定）：进度上报顺带 touch；恢复器仅把心跳超过宽限期
+     * 的 pending/running 任务判为孤儿（无其他存活实例时宽限为 0）。
+     */
+    @Column(name = "last_heartbeat_at")
+    private LocalDateTime lastHeartbeatAt;
+
     @Column(name = "retry_count", nullable = false)
     private Integer retryCount = 0; // 已重试次数
 

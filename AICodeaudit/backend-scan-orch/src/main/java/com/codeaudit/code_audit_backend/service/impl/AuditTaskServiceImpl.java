@@ -175,6 +175,8 @@ public class AuditTaskServiceImpl implements AuditTaskService {
         task.setStartTime(LocalDateTime.now());
         task.setProgressPercent(5);
         task.setProgressStage("INITIALIZING");
+        // 执行活性心跳初始化：首条进度上报前多实例恢复判定不误判孤儿
+        task.setLastHeartbeatAt(LocalDateTime.now());
         AuditTask updatedTask = auditTaskRepository.save(task);
         recordStageEvent(id, "INITIALIZING", 5, null, true);
         return convertToDTO(updatedTask);

@@ -207,8 +207,13 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.stream-error-reaudit-cooldown-seconds:10}")
     private int streamErrorReauditCooldownSeconds;
 
-    @Value("${ai.audit.evidence-guard-enabled:false}")
+    /** 证据完整性护栏（默认开启）：证据不完整时 AI 否定结论转人工复核，防静默漏检。 */
+    @Value("${ai.audit.evidence-guard-enabled:true}")
     private boolean evidenceGuardEnabled;
+
+    /** 批次级费用熔断（默认 500 万 token；0=禁用）：超限后未派发 target 转人工复核。 */
+    @Value("${ai.audit.batch.max-total-tokens:5000000}")
+    private long batchMaxTotalTokens;
 
     /** 路径语义分组总开关（kill switch）：关闭时精确回退为每路径一 target 一会话。 */
     @Value("${ai.audit.path-grouping.enabled:true}")
@@ -494,6 +499,7 @@ public class HitDefectAuditOrchestrator {
         BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, difySemaphore,
                 operator, projectId, batchSystemId, sessionId, scene, difyUserId,
                 modelSnapshot, planCoordinator, auditTargets.size());
+        ctx.budget = new BatchBudgetBreaker(batchMaxTotalTokens);
 
         try (ProjectArchiveSession archiveSession = callChainCodeExtractor.openArchiveSession(fileUuid)) {
             if (archiveSession.isZipReady()) {
@@ -900,6 +906,8 @@ public class HitDefectAuditOrchestrator {
         final HitDefectAuditOptions options;
         final HitDefectAuditProgressReporter reporter;
         final Semaphore difySemaphore;
+        /** 批次级费用熔断（2026-10）：超限后未派发的 target 直接转人工复核，不再消耗模型调用 */
+        BatchBudgetBreaker budget = new BatchBudgetBreaker(0);
         final String operator;
         final Long projectId;
         final Long batchSystemId;
@@ -975,6 +983,12 @@ public class HitDefectAuditOrchestrator {
                 if (ctx.isCancelled()) {
                     return null;
                 }
+                // 批次费用熔断（2026-10）：预算耗尽后未派发的 target 转人工复核，
+                // 不再消耗模型调用——防异常批次烧穿费用
+                if (ctx.budget.isTripped()) {
+                    budgetTripOneTarget(ctx, target, defectIndex);
+                    return null;
+                }
                 long oneStartedAt = System.currentTimeMillis();
                 aiAuditLogService.record(AiAuditLogRecord.of(
                                 AiAuditLogEventType.DEFECT_AUDIT_START, AiAuditLogEventType.STATUS_RUNNING)
@@ -1002,6 +1016,7 @@ public class HitDefectAuditOrchestrator {
                 AuditOneResult one = result;
                 long oneDuration = System.currentTimeMillis() - oneStartedAt;
                 // S6+S7：计划单元状态推进 + 终态记账（skipped 处置留痕；failed 交守门；补审成功正常推进 AUDITED）
+                ctx.budget.recordUsage(one.tokensIn, one.tokensOut);
                 ctx.planCoordinator.onDefectDone(vuln.getId(), one.skipped, one.failed,
                         one.llmCalls, oneDuration, one.tokensIn, one.tokensOut);
                 if (one.skipped) {
@@ -1252,6 +1267,39 @@ public class HitDefectAuditOrchestrator {
      * 豁免目标处置：不派发 LLM，直接以豁免码落路径终态并聚合。
      * 计数守恒：计入 skipped（total 已含豁免目标）；计划单元 dispatch+done 照记，守门不缺账。
      */
+    /** 费用熔断短路：目标转人工复核（不消耗模型调用），沿用豁免记账骨架。 */
+    private void budgetTripOneTarget(BatchDispatchContext ctx, AuditTarget target, int defectIndex) {
+        VulnerabilityDTO vuln = target.getVulnerability();
+        VulnerabilityAuditPath path = target.getPath();
+        try {
+            ctx.planCoordinator.onDefectDispatch(vuln.getId());
+            ctx.planCoordinator.onDefectDone(vuln.getId(), true, false, 0, 0L);
+        } catch (Exception e) {
+            log.warn("熔断目标计划记账失败 defectId={}: {}", vuln.getId(), e.getMessage());
+        }
+        ctx.skipped.incrementAndGet();
+        ctx.completed.incrementAndGet();
+        savePathIssueAndAggregate(path, "needs_review", BatchBudgetBreaker.TRIP_CODE,
+                BatchBudgetBreaker.TRIP_MESSAGE + "（预算 " + ctx.budget.maxTokens()
+                        + "，已用 " + ctx.budget.usedTokens() + "）",
+                ctx.modelSnapshot, 0, ctx.reporter);
+        ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                .defectId(vuln.getId())
+                .pathId(path != null ? path.getId() : null)
+                .pathIndex(path != null ? path.getPathIndex() : null)
+                .pathCount(target.getPathCount())
+                .pathKeyHash(path != null ? path.getPathKeyHash() : null)
+                .status("needs_review")
+                .code(BatchBudgetBreaker.TRIP_CODE)
+                .message(BatchBudgetBreaker.TRIP_MESSAGE)
+                .modelSnapshot(ctx.modelSnapshot)
+                .build());
+        markGroupMembersIssue(ctx, target, "needs_review", BatchBudgetBreaker.TRIP_CODE,
+                "组会话熔断：" + BatchBudgetBreaker.TRIP_MESSAGE, 0, false);
+        log.warn("[批次费用熔断] defectId={} file={} 已转人工复核 defectIndex={}",
+                vuln.getId(), vuln.getFile(), defectIndex);
+    }
+
     private void exemptOneTarget(BatchDispatchContext ctx, AuditTarget target,
             String exemptCode, String exemptMessage, String logLabel) {
         VulnerabilityDTO vuln = target.getVulnerability();

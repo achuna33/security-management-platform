@@ -24,6 +24,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -34,6 +37,7 @@ import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ProjectServiceImpl implements ProjectService {
 
     private static final List<String> UNFIXED_FINDING_STATUSES = Arrays.asList(
@@ -126,7 +130,12 @@ public class ProjectServiceImpl implements ProjectService {
             sbomBuildService.deleteByProjectId(id);
             componentVulnerabilityRepository.deleteByProject_Id(id);
             projectComponentRepository.deleteByProject_Id(id);
-            projectDeletionCleanupService.purgeProjectArtifacts(id);
+            // 跨存储删除无事务整改：非事务资源（Neo4j 图/blob 制品/聊天历史等派生数据）
+            // 的清理推迟到 MySQL 事务提交后——事务内执行会在后半段回滚时留下
+            // "项目行还在但图与制品已删"的半删除状态（不可恢复）。
+            // purge 逐项容错且幂等：提交后清理失败仅留孤儿（重复调用即清理），
+            // 远轻于回滚导致的数据丢失。
+            runPurgeAfterCommit(id);
             auditTaskRepository.deleteByProjectId(id);
             ProjectConfig projectConfig = projectConfigRepository.findByProjectId(id);
             if (projectConfig != null) {
@@ -139,6 +148,30 @@ public class ProjectServiceImpl implements ProjectService {
             projectRepository.delete(project);
             triggerVulnOpsSystemSync(systemId);
         }
+    }
+
+    /** 非事务清理推迟到事务提交后执行；回滚则跳过（MySQL 与 Neo4j/blob 的一致性对账）。 */
+    void runPurgeAfterCommit(final Long projectId) {
+        final ProjectDeletionCleanupService cleanup = projectDeletionCleanupService;
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            cleanup.purgeProjectArtifacts(projectId);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == TransactionSynchronization.STATUS_COMMITTED) {
+                    try {
+                        cleanup.purgeProjectArtifacts(projectId);
+                    } catch (Exception e) {
+                        log.warn("[ProjectDeletion] 提交后清理失败（孤儿可重入清理）projectId={}: {}",
+                                projectId, e.getMessage());
+                    }
+                } else {
+                    log.info("[ProjectDeletion] MySQL 事务回滚，跳过 Neo4j/blob 清理 projectId={}", projectId);
+                }
+            }
+        });
     }
 
     @Override

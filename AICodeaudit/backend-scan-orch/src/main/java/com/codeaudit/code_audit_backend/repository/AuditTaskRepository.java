@@ -145,7 +145,8 @@ public interface AuditTaskRepository extends JpaRepository<AuditTask, Long> {
      */
     @Modifying
     @Transactional
-    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage, t.progressDetail = :detail "
+    @Query("update AuditTask t set t.progressPercent = :progressPercent, t.progressStage = :stage, "
+            + "t.progressDetail = :detail, t.lastHeartbeatAt = CURRENT_TIMESTAMP "
             + "where t.id = :id and t.status in :activeStatuses")
     int updateProgressById(@Param("id") Long id,
                            @Param("progressPercent") int progressPercent,
