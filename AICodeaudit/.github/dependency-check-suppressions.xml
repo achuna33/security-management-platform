@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+  <!-- 基线豁免:评估后确认不适用本部署形态的告警逐条登记于此(不得整包静默) -->
+</suppressions>
