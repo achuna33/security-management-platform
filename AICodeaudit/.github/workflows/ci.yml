@@ -1,0 +1,48 @@
+# 正确性回归门禁:push/PR 运行七个整改批次的回归测试子集与编译校验。
+# 这是 TODO-076 benchmark 门禁的第一阶段(正确性锁定);precision/recall 全量
+# 基线待标注语料入库后接入(语料当前在 .tmp 外部下载物中,不入库)。
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  regression-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+
+      - name: Build shared modules
+        run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
+
+      # 批次 2-6:审计结论正确性回归(verdict 闸门 / 跨扫描污染 / 采样误关闭 / 重扫快照 / fallback 降级)
+      - name: Scan-orch regression suite
+        run: >
+          mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
+          -Dtest='FindingVerdictGateTest,PhpFindingPersistenceServiceTest,CsharpFindingPersistenceServiceTest,NodeFindingPersistenceServiceTest,NodeRuleTypeConsistencyTest,StainTrackingEngineV2HopMemoTest,StainTrackingEngineV2DetailedTest,TaintResumeStoreTest,SastRuleNeo4jEngineResumeTest,SastCallChainQueryServicePerSinkCapTest,SastRuleExecutionResultCoverageTest,FindingMergeServiceAutoCloseGateTest,ScanResultSnapshotServiceTest,ScanPipelineWorkerTest,ScanPipelineWorkerNeo4jTest,GoDeepStaticAnalysisEngineTest,JavaDeepStaticAnalysisEngineFallbackTest,ScanTaskRecoveryRunnerTest,SingleMethodTaintAnalyzerOverloadTest,MethodReferenceCallEdgeTest'
+
+      # 批次 1/7:平台安全止血 + 授权收口(技能授权 / 凭据脱敏 / JWT 弱密钥与 query-token / 聊天归属 / 证据护栏)
+      - name: Backend regression suite
+        run: >
+          mvn -B -pl backend test -DfailIfNoTests=false
+          -Dtest='JwtPropertiesTest,CredentialSerializationTest,EnvVariableControllerSanitizeTest,EnvVariableServiceImplTest,AuditSkillControllerTest,SecurityConfigSupplementPermitTest,DataInitializerAuditPromptUpgradeTest,JwtAuthenticationFilterUrlTokenTest,AIAuditControllerChatHistoryTest,EvidenceGuardTest,LoginRateLimiterTest,ProjectDeleteCrossStoreOrderTest,CiTokenProjectScopeTest,ActuatorExposureConfigTest,BatchBudgetAndDelimitingTest'
+
+      # 部署面校验:compose 语法 + docker.sock 不再挂载
+      - name: Compose config validation
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.codeql.yml config --quiet
+          docker compose -f docker-compose.standalone.yml config --quiet
+          ! grep -n "var/run/docker.sock" docker-compose.yml docker-compose.standalone.yml

@@ -20,8 +20,9 @@ spring.neo4j.authentication.password=your_neo4j_password
 # --- 首次安装落盘路径（可选；Web 配库页写入）---
 # install.config.file=./config/application-local.properties
 
-# --- JWT（直接写死，至少 32 字符）---
-security.jwt.secret=your-local-dev-jwt-secret-at-least-32-chars
+# --- JWT 签名密钥（必须改为随机值；示例值会被启动校验拒绝）---
+# 生成方式：openssl rand -base64 48
+# security.jwt.secret=<替换为你生成的随机密钥，至少 32 字符>
 
 # --- 仅本机开发跳过 License（Docker/生产无效）---
 # license.enforcement.enabled=false

@@ -273,7 +273,8 @@ services:
       ARTIFACT_STORE_S3_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
       AI_AUDIT_CODE_STORE_BLOB_ENDPOINT: http://${MINIO_HOST:-minio}:${MINIO_PORT:-9000}
       UPLOAD_FILE_PATH: /app/uploads/
-      CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-docker}
+      # 默认 local：宿主 docker.sock 已不挂载（安全收口），docker 模式需显式设 CODEQL_RUNNER_MODE=docker 并自行挂载 sock
+      CODEQL_RUNNER_MODE: ${CODEQL_RUNNER_MODE:-local}
       JWT_SECRET: ${JWT_SECRET}
       SECURITY_AGENT_VERIFIER_ENABLED: ${SECURITY_AGENT_VERIFIER_ENABLED:-false}
       SECURITY_AGENT_VERIFIER_ENDPOINT: http://security-agent-verifier:18084
@@ -305,7 +306,6 @@ services:
       - ./config:/app/config
       - ./third-party:/app/third-party:ro
       - ./tools:/app/tools:ro
-      - /var/run/docker.sock:/var/run/docker.sock
     expose:
       - "8082"
     healthcheck:
