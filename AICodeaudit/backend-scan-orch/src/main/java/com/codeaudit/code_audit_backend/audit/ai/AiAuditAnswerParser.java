@@ -95,6 +95,50 @@ public final class AiAuditAnswerParser {
     private static final Set<String> STRICT_PROCESSING_CONCLUSIONS =
             unmodifiableLinkedSet("还不确定～");
 
+    /** 终局判定白名单（2026-10 硬化）：短语必须作为 is_vulnerable 值的前缀出现。 */
+    private static final String[] DEFINITE_POSITIVE_PREFIXES = {
+            "存在漏洞", "确认为漏洞", "漏洞成立", "是漏洞", "vulnerable", "true positive"};
+    private static final String[] DEFINITE_NEGATIVE_PREFIXES = {
+            "不是漏洞", "未发现漏洞", "漏洞不成立", "误报", "not vulnerable",
+            "no vulnerability", "false positive"};
+    /** 「还不确定」类中间态同样改为前缀匹配。 */
+    private static final String[] UNCERTAIN_PREFIXES = {
+            "还不确定", "无法确认", "需要更多代码", "需要补充代码",
+            "insufficient context", "uncertain"};
+    /** 单值长度上限：终局值是短语不是段落，超长一律不作为终局。 */
+    private static final int DEFINITE_VALUE_MAX_CHARS = 24;
+
+    private static boolean startsWithAny(String lowerValue, String[] prefixes) {
+        for (String prefix : prefixes) {
+            if (prefix != null && !prefix.isEmpty()
+                    && lowerValue.startsWith(prefix.toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 值以白名单某短语为前缀时返回剥除该前缀后的剩余文本；不匹配返回 null。 */
+    private static String stripMatchedPrefix(String lowerValue, String[] prefixes) {
+        for (String prefix : prefixes) {
+            if (prefix != null && !prefix.isEmpty()
+                    && lowerValue.startsWith(prefix.toLowerCase(java.util.Locale.ROOT))) {
+                return lowerValue.substring(prefix.length());
+            }
+        }
+        return null;
+    }
+
+    private static boolean containsAnyOf(String lowerValue, String[] phrases) {
+        for (String phrase : phrases) {
+            if (phrase != null && !phrase.isEmpty()
+                    && lowerValue.contains(phrase.toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static Set<String> unmodifiableLinkedSet(String... values) {
         LinkedHashSet<String> result = new LinkedHashSet<>();
         if (values != null) {
@@ -1188,14 +1232,31 @@ public final class AiAuditAnswerParser {
          * 是否已给出是/否漏洞的终局判定（即使 status / need_more 字段不一致，也不应再补码或续轮）。
          */
         public boolean hasDefinitiveConclusion() {
+            // 2026-10 终局解析硬化：文本子串 contains → 白名单前缀精确判定。
+            // 旧 contains 可被被审代码注入绕过（值="注释写着不是漏洞"/混合正负短语
+            // 的长文本都会被当成终局）；现在：白名单短语必须作为前缀出现（保留旧模型
+            // 「存在漏洞！」类输出习惯），且同串出现正负两类短语（对抗性混合）一律
+            // 判非终局（归人工复核），单值长度受限防夹带。
             if (isVulnerable == null || isVulnerable.trim().isEmpty()) {
                 return false;
             }
-            String value = isVulnerable.trim();
-            if (value.contains("还不确定")) {
+            String lower = isVulnerable.trim().toLowerCase(java.util.Locale.ROOT);
+            if (lower.length() > DEFINITE_VALUE_MAX_CHARS) {
                 return false;
             }
-            return value.contains("存在漏洞") || value.contains("不是漏洞");
+            // 主极性由白名单前缀确定；混合极性拒绝在"剥离主极前缀后的剩余文本"上
+            // 检查反极短语——直接对原串 contains 会命中中文嵌套（"不是漏洞"包含"是漏洞"）
+            String restAfterPositive = stripMatchedPrefix(lower, DEFINITE_POSITIVE_PREFIXES);
+            String restAfterNegative = stripMatchedPrefix(lower, DEFINITE_NEGATIVE_PREFIXES);
+            if (restAfterPositive != null
+                    && containsAnyOf(restAfterPositive, DEFINITE_NEGATIVE_PREFIXES)) {
+                return false; // 正向前缀 + 剩余文本夹带负向短语：对抗性文本，归人工复核
+            }
+            if (restAfterNegative != null
+                    && containsAnyOf(restAfterNegative, DEFINITE_POSITIVE_PREFIXES)) {
+                return false;
+            }
+            return restAfterPositive != null || restAfterNegative != null;
         }
 
         public boolean needsMoreInformation() {
@@ -1230,16 +1291,13 @@ public final class AiAuditAnswerParser {
          * 分段轮询：结论为「还不确定」时也应继续下一批（即使 status 误标为 success）。
          */
         public boolean isUncertainConclusion() {
+            // 2026-10 硬化：中间态同样白名单前缀匹配（子串可被长文本夹带触发续轮）
             if (isVulnerable == null || isVulnerable.trim().isEmpty()) {
                 return false;
             }
-            String v = isVulnerable.trim().toLowerCase();
-            for (String hint : UNCERTAIN_CONCLUSION_HINTS) {
-                if (hint != null && !hint.isEmpty() && v.contains(hint.toLowerCase())) {
-                    return true;
-                }
-            }
-            return false;
+            String v = isVulnerable.trim().toLowerCase(java.util.Locale.ROOT);
+            return startsWithAny(v, UNCERTAIN_PREFIXES)
+                    && v.length() <= DEFINITE_VALUE_MAX_CHARS;
         }
 
         public boolean isNeedsReviewConclusion() {
