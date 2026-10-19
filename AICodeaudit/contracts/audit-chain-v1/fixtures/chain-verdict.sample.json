@@ -9,5 +9,7 @@
     "snippetHash" : null
   } ],
   "note" : "两条路径在 B.escape 处均已净化，污点不可达 sink",
-  "model" : "glm-4.7-flash@2026-09"
+  "model" : "glm-4.7-flash@2026-09",
+  "verdictInherited" : null,
+  "representativeOf" : null
 }

@@ -76,7 +76,7 @@ class GoDeepStaticAnalysisEngineTest {
                 .proofStatus(FindingVerdict.PROVEN)
                 .confidenceScore(0.91D)
                 .build();
-        when(workerClient.collectBlocking("42:GO_DEEP:main"))
+        when(workerClient.collectBlocking(eq("42:GO_DEEP:main"), any(AnalysisRequest.class)))
                 .thenReturn(AnalysisResult.builder()
                         .analysisRunId("42:GO_DEEP:main")
                         .engine(AnalysisEngineCodes.GO_DEEP)

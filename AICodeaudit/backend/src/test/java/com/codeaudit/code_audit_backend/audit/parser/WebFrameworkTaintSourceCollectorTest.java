@@ -50,8 +50,10 @@ class WebFrameworkTaintSourceCollectorTest {
 
         assertTrue(sources.containsKey("keyword"));
         assertTrue(sources.containsKey("page"));
-        assertFalse(sources.containsKey("filter"),
-                "未注解复杂对象不应仅因 handler 方法而被当成简单 Web 入参");
+        // Spring 语义演进：未注解 POJO 同样走模型绑定（字段集来自 HTTP）——按 HTTP_PARAMETER 记源
+        //（旧断言"复杂对象不标源"会让表单/JSON 绑定对象成为漏检盲区）
+        assertTrue(sources.containsKey("filter"),
+                "未注解 POJO 经模型绑定成为 Web 污点源");
     }
 
     @Test

@@ -73,6 +73,11 @@ class SastRuleNeo4jEngineRuleSelectionTest {
     private SastRuleSchemaValidator sastRuleSchemaValidator;
     @Mock
     private FindingEvidencePersistenceService findingEvidencePersistenceService;
+    @Mock
+    private TaintResumeStore taintResumeStore;
+    @Mock
+    private com.codeaudit.code_audit_backend.finding.VulnerabilityAiConclusionBackupService
+            vulnerabilityAiConclusionBackupService;
 
     @InjectMocks
     private SastRuleNeo4jEngine engine;
@@ -88,7 +93,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
                 .thenReturn(javaRule.getMethodSinkPattern());
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(sharedRule))
                 .thenReturn(sharedRule.getMethodSinkPattern());
-        when(sastCallChainQueryService.queryCallChainsDetailed(eq(7), anyString(), isNull()))
+        when(sastCallChainQueryService.queryCallChainsDetailed(eq(7), anyString(), isNull(), isNull()))
                 .thenReturn(queryResult(Collections.<Map<String, Object>>emptyList(), false));
 
         ScanExecutionContext context = ScanExecutionContext.builder()
@@ -109,9 +114,9 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         assertEquals(1, ruleLanguages.get("all"));
         verify(sastRuleService).getEnabledRulesForLanguage("java字节码");
         verify(sastRuleService, never()).getEnabledRules();
-        verify(sastCallChainQueryService, times(2)).queryCallChainsDetailed(eq(7), anyString(), isNull());
-        verify(sastCallChainQueryService).queryCallChainsDetailed(7, "Runtime.exec.*", null);
-        verify(sastCallChainQueryService).queryCallChainsDetailed(7, "ProcessBuilder.start.*", null);
+        verify(sastCallChainQueryService, times(2)).queryCallChainsDetailed(eq(7), anyString(), isNull(), isNull());
+        verify(sastCallChainQueryService).queryCallChainsDetailed(7, "Runtime.exec.*", null, null);
+        verify(sastCallChainQueryService).queryCallChainsDetailed(7, "ProcessBuilder.start.*", null, null);
     }
 
     @Test
@@ -122,7 +127,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         when(sastScanProperties.resolvedRuleParallelism()).thenReturn(1);
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(javaRule))
                 .thenReturn(javaRule.getMethodSinkPattern());
-        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null))
+        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null, null))
                 .thenThrow(new IllegalStateException("neo4j query timeout"));
 
         SastRuleExecutionResult result = engine.executeForTaskDetailed(context(), null);
@@ -144,11 +149,19 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         when(sastScanProperties.resolvedRuleParallelism()).thenReturn(1);
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(javaRule))
                 .thenReturn(javaRule.getMethodSinkPattern());
-        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null))
+        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null, null))
                 .thenReturn(queryResult(rows, false));
-        when(taintTrackingCoordinator.parse(eq(7), anyMap())).thenReturn(Collections.emptyMap());
+        when(taintTrackingCoordinator.parseDetailed(org.mockito.ArgumentMatchers.anyInt(),
+                anyMap(), org.mockito.ArgumentMatchers.any())).thenReturn(null);
+        Map<String, Boolean> provenVerdicts = new HashMap<String, Boolean>();
+        for (Map<String, Object> row : rows) {
+            for (String key : DefaultEngineFindingFactory.legacyTaintLookupKeys(row)) {
+                provenVerdicts.put(key, Boolean.TRUE);
+            }
+        }
+        when(taintTrackingCoordinator.parse(eq(7), anyMap())).thenReturn(provenVerdicts);
         when(projectService.getProjectEntityById(7L)).thenReturn(new Project());
-        when(findingEvidencePersistenceService.persist(anyString(), any(UnifiedFinding.class), anyString(), eq(true)))
+        when(findingEvidencePersistenceService.persist(anyString(), any(UnifiedFinding.class), anyString(), eq(true), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(1L)
                 .thenThrow(new IllegalStateException("db write failed"))
                 .thenReturn(3L);
@@ -161,7 +174,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         assertEquals(1, result.getPersistenceFailureCount());
         assertEquals("SAST_FINDING_PERSIST_FAILED", result.getWarnings().get(0).getCode());
         verify(findingEvidencePersistenceService, times(3))
-                .persist(anyString(), any(UnifiedFinding.class), anyString(), eq(true));
+                .persist(anyString(), any(UnifiedFinding.class), anyString(), eq(true), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -174,7 +187,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         when(sastScanProperties.resolvedRuleParallelism()).thenReturn(1);
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(javaRule))
                 .thenReturn(javaRule.getMethodSinkPattern());
-        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null))
+        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null, null))
                 .thenReturn(queryResult(rows, true));
         when(taintTrackingCoordinator.parse(eq(7), anyMap())).thenReturn(Collections.emptyMap());
         when(projectService.getProjectEntityById(7L)).thenReturn(new Project());
@@ -193,8 +206,10 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         sqlRule.setRuleType("injection");
         List<Map<String, Object>> rows = Arrays.asList(findingRow("1"), findingRow("2"));
         Map<String, Boolean> verdicts = new HashMap<String, Boolean>();
-        verdicts.put(TaintFindingKeys.qualified(11L, "app.Controller:run:1"), Boolean.TRUE);
-        verdicts.put(TaintFindingKeys.qualified(11L, "app.Controller:run:2"), Boolean.FALSE);
+        // legacy parse 键口径 = 落库查表键（file:method:line）；带 ruleId 前缀的 qualified 键
+        // 是 structured report 口径，legacy 通道查不到
+        verdicts.put("app.Controller:run:1", Boolean.TRUE);
+        verdicts.put("app.Controller:run:2", Boolean.FALSE);
 
         when(sastRuleService.getEnabledRulesForLanguage("java"))
                 .thenReturn(Collections.singletonList(sqlRule));
@@ -203,7 +218,7 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(sqlRule))
                 .thenReturn(sqlRule.getMethodSinkPattern());
         when(sastCallChainQueryService.queryCallChainsDetailed(
-                7, "java.sql.Statement.executeQuery.*", null)).thenReturn(queryResult(rows, false));
+                7, "java.sql.Statement.executeQuery.*", null, null)).thenReturn(queryResult(rows, false));
         when(taintTrackingCoordinator.parse(eq(7), anyMap())).thenReturn(verdicts);
         when(projectService.getProjectEntityById(7L)).thenReturn(new Project());
         SastRuleExecutionResult result = engine.executeForTaskDetailed(context(), null);
@@ -212,9 +227,9 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         assertEquals(1, result.getPersistedFindingCount());
         ArgumentCaptor<UnifiedFinding> captor = ArgumentCaptor.forClass(UnifiedFinding.class);
         verify(findingEvidencePersistenceService)
-                .persist(anyString(), captor.capture(), anyString(), eq(true));
+                .persist(anyString(), captor.capture(), anyString(), eq(true), org.mockito.ArgumentMatchers.any());
         verify(findingEvidencePersistenceService)
-                .persist(anyString(), any(UnifiedFinding.class), anyString(), eq(false));
+                .persist(anyString(), any(UnifiedFinding.class), anyString(), eq(false), org.mockito.ArgumentMatchers.any());
         assertEquals(Integer.valueOf(1), captor.getValue().getLine());
         assertEquals("app.Controller", captor.getValue().getFile());
         assertEquals("run", captor.getValue().getMethodName());
@@ -239,16 +254,19 @@ class SastRuleNeo4jEngineRuleSelectionTest {
         when(sastScanProperties.resolvedRuleParallelism()).thenReturn(1);
         when(sastRuleSchemaValidator.resolveMethodSinkPattern(javaRule))
                 .thenReturn(javaRule.getMethodSinkPattern());
-        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null))
+        when(sastCallChainQueryService.queryCallChainsDetailed(7, "Runtime.exec.*", null, null))
                 .thenReturn(queryResult(rows, false));
-        when(taintTrackingCoordinator.parseDetailed(eq(7), anyMap())).thenReturn(report);
+        when(taintTrackingCoordinator.parseDetailed(eq(7), anyMap(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(report);
         when(projectService.getProjectEntityById(7L)).thenReturn(new Project());
 
         engine.executeForTaskDetailed(context(), null);
 
+        // 2026-10 verdict 闸门：INCONCLUSIVE（引擎局限，非漏洞结论）只落证据不落漏洞行——
+        // 证据行仍完整携带 verdict 与断因，供前端证据页展示
         ArgumentCaptor<UnifiedFinding> captor = ArgumentCaptor.forClass(UnifiedFinding.class);
         verify(findingEvidencePersistenceService)
-                .persist(anyString(), captor.capture(), anyString(), eq(true));
+                .persist(anyString(), captor.capture(), anyString(), eq(false), org.mockito.ArgumentMatchers.any());
         assertEquals(FindingVerdict.INCONCLUSIVE, captor.getValue().getProofStatus());
         assertEquals(reasons.get(qualifiedKey), captor.getValue().getDegradationReason());
     }

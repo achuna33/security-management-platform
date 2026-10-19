@@ -146,9 +146,21 @@ class PiAgentReadDecompileTest {
     /** Whitespace-insensitive comparison: trim lines, drop blank lines. */
     private static String normalize(String text) {
         StringBuilder out = new StringBuilder();
+        boolean inHeaderComment = false;
         for (String line : text.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.isEmpty()) {
+                continue;
+            }
+            // CFR 头注释（版本横幅 + "Could not load" 类清单）是类加载环境产物：
+            // in-process driver 与 legacy CLI 的可加载集不同，不构成输出分歧；比对代码体即可
+            if (trimmed.startsWith("/*")) {
+                inHeaderComment = true;
+            }
+            if (inHeaderComment) {
+                if (trimmed.endsWith("*/")) {
+                    inHeaderComment = false;
+                }
                 continue;
             }
             out.append(trimmed).append('\n');

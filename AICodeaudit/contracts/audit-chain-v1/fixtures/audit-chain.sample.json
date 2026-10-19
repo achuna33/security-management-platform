@@ -1,5 +1,6 @@
 {
   "chainId" : "74f37f84580dcf4a0f01acd2f2d9a7a8c4975fd8b0de35a549ecc4cc2e1265f4",
+  "vulnerabilityId" : null,
   "sink" : {
     "file" : "src/main/java/com/foo/OrderDao.java",
     "method" : "execUpdate",

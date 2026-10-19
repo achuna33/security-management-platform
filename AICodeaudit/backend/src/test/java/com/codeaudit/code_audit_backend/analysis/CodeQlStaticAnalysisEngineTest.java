@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.audit.codeql.CodeQlEngine;
 import com.codeaudit.code_audit_backend.model.AnalysisRun;
 import com.codeaudit.code_audit_backend.scan.ScanCancelledException;
 import com.codeaudit.code_audit_backend.scan.ScanExecutionContext;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -24,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -33,6 +35,19 @@ class CodeQlStaticAnalysisEngineTest {
     private CodeQlEngine codeQlEngine;
     @Mock
     private AnalysisRunService analysisRunService;
+    @Mock
+    private com.codeaudit.code_audit_backend.scan.ScanStageExecutorService scanStageExecutorService;
+
+    @BeforeEach
+    void executeInline() {
+        // 引擎已异步化（executor 提交后台执行）：mock executor 同步执行任务并返回已完成 Future，
+        // 保持测试的同步语义
+        lenient().when(scanStageExecutorService.submit(any(com.codeaudit.code_audit_backend.scan.ScanStageExecutorService.Stage.class), any(java.util.concurrent.Callable.class)))
+                .thenAnswer(inv -> {
+                    java.util.concurrent.Callable<?> task = inv.getArgument(1);
+                    return java.util.concurrent.CompletableFuture.completedFuture(task.call());
+                });
+    }
 
     @InjectMocks
     private CodeQlStaticAnalysisEngine engine;
@@ -61,7 +76,8 @@ class CodeQlStaticAnalysisEngineTest {
 
         AnalysisHandle handle = engine.submit(request);
 
-        assertEquals(AnalysisState.COMPLETED, handle.getState());
+        // 引擎已异步化：submit 即返回 RUNNING（内联 executor 下任务已完成，collect 可取回）
+        assertEquals(AnalysisState.RUNNING, handle.getState());
         AnalysisResult result = engine.collect(request.getAnalysisRunId());
         assertEquals(AnalysisEngineCodes.CODEQL, result.getEngine());
         assertNotNull(result.getMetrics());

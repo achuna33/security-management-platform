@@ -16,6 +16,10 @@
       "pattern": "^[0-9a-f]{64}$",
       "description": "链身份：SHA-256 十六进制 64 位，由 ChainNormalizer 生成，跨来源稳定"
     },
+    "vulnerabilityId": {
+      "type": ["integer", "null"],
+      "description": "关联漏洞 id（TODO-095 项目黑板总览消费；不参与链身份）"
+    },
     "sink": { "$ref": "#/definitions/methodRef" },
     "ruleKey": { "type": ["string", "null"] },
     "ruleVersion": { "type": ["string", "null"] },

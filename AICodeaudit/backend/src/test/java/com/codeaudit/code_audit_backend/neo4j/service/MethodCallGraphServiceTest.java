@@ -182,8 +182,9 @@ class MethodCallGraphServiceTest {
         service.rollbackProjectGraphBuild(42L, "build-1");
 
         org.mockito.InOrder order = inOrder(repository);
-        order.verify(repository).deleteNewPendingCallRelationshipsForGraphBuild(42L, "build-1");
-        order.verify(repository).deleteNewPendingMethodNodesForGraphBuild(42L, "build-1");
+        // Phase2b：回滚改分批删除（Batch 变体，带批次上限）——先删关系再删节点
+        order.verify(repository).deleteNewPendingCallRelationshipsForGraphBuildBatch(42L, "build-1", 5000);
+        order.verify(repository).deleteNewPendingMethodNodesForGraphBuildBatch(42L, "build-1", 5000);
         order.verify(repository).clearPendingCallBuildForProject(42L, "build-1");
         order.verify(repository).clearPendingMethodBuildForProject(42L, "build-1");
     }

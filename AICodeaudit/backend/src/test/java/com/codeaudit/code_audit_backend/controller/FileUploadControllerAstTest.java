@@ -29,9 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class FileUploadControllerAstTest {
 
+    /** 类名索引服务：lookupEntry 返回 null 走全包扫描 fallback（保持原测试语义）。 */
+    private static final com.codeaudit.code_audit_backend.service.ArtifactClassIndexService INDEX_SERVICE =
+            org.mockito.Mockito.mock(com.codeaudit.code_audit_backend.service.ArtifactClassIndexService.class);
+
+
     @Test
     void looksLikeArchiveEntryHintAcceptsPhpEvenWithoutSlash() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         Method hint = FileUploadController.class.getDeclaredMethod("looksLikeArchiveEntryHint", String.class);
         hint.setAccessible(true);
         assertTrue((Boolean) hint.invoke(controller, "index.php"));
@@ -41,7 +46,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateAstIncludesTypeInsnForNewObjectInClassBytecode() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         Method generateAst = FileUploadController.class
                 .getDeclaredMethod("generateAST", byte[].class, String.class);
         generateAst.setAccessible(true);
@@ -55,7 +60,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstIncludesTypeInsnForNewObject() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -77,7 +82,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstBindsSuperCallsToParentClass() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -104,7 +109,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void generateJavaSourceAstTreatsFieldReceiverCallAsInstanceInvocation() throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         Method generateJavaSourceAst = FileUploadController.class
                 .getDeclaredMethod("generateJavaSourceAST", byte[].class, String.class);
         generateJavaSourceAst.setAccessible(true);
@@ -129,7 +134,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromWebInfClassesZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";
@@ -152,13 +157,16 @@ class FileUploadControllerAstTest {
     void getJarFileContent_reusesCachedDecompilation(@TempDir Path tempDir) throws Exception {
         AtomicInteger decompileCount = new AtomicInteger();
         ClassDecompileCacheService cacheService = new ClassDecompileCacheService(256L) {
+            // 主路径走 TODO-140 四参执行变体（带归档类查找），override 它才能拦到真实调用
             @Override
-            protected String doDecompile(byte[] classBytes, String entryName) {
+            protected String doDecompile(byte[] classBytes, String entryName,
+                                         java.util.Map<String, byte[]> companionClasses,
+                                         java.util.function.Function<String, byte[]> archiveClassLookup) {
                 decompileCount.incrementAndGet();
                 return "class CachedSource {}";
             }
         };
-        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, cacheService, INDEX_SERVICE, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.example.CachedSource";
@@ -178,7 +186,7 @@ class FileUploadControllerAstTest {
 
     @Test
     void getJarFileContent_readsClassFromNestedWebInfLibJarInsideZip(@TempDir Path tempDir) throws Exception {
-        FileUploadController controller = new FileUploadController(null, null, null, null, null, null, null, null, null);
+        FileUploadController controller = new FileUploadController(null, null, null, null, null, INDEX_SERVICE, null, null, null);
         setUploadRoot(controller, tempDir);
 
         String className = "com.interlibsso.servlets.SysMonitorHandle";

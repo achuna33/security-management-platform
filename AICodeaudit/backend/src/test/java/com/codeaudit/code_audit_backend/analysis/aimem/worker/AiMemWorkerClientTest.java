@@ -36,6 +36,7 @@ class AiMemWorkerClientTest {
         expectSubmit(server);
         server.expect(requestTo(RUN_URL + "/run-1")).andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON));
+        expectLogs(server);
         server.expect(requestTo(RUN_URL + "/run-1/result")).andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"payload\":\"stub-result\"}", MediaType.APPLICATION_JSON));
 
@@ -54,6 +55,7 @@ class AiMemWorkerClientTest {
             polled.countDown();
             return withSuccess("{\"state\":\"RUNNING\"}", MediaType.APPLICATION_JSON).createResponse(request);
         });
+        expectLogs(server);
         server.expect(requestTo(RUN_URL + "/run-1/cancel")).andExpect(method(HttpMethod.POST))
                 .andExpect(request -> assertFalse(Thread.currentThread().isInterrupted(),
                         "cleanup request must be allowed to perform HTTP I/O"))
@@ -90,6 +92,7 @@ class AiMemWorkerClientTest {
         AiMemWorkerClient client = client(0);
         MockRestServiceServer server = MockRestServiceServer.bindTo(client.restTemplate()).build();
         expectSubmit(server);
+        expectLogs(server);
         expectCancel(server);
 
         AiMemRunAbortedException error = assertThrows(AiMemRunAbortedException.class,
@@ -108,6 +111,7 @@ class AiMemWorkerClientTest {
             context.markCancelled();
             return withSuccess("{\"state\":\"COMPLETED\"}", MediaType.APPLICATION_JSON).createResponse(request);
         });
+        expectLogs(server);
         expectCancel(server);
 
         AiMemRunAbortedException error = assertThrows(AiMemRunAbortedException.class,
@@ -134,6 +138,7 @@ class AiMemWorkerClientTest {
         AiMemWorkerClient client = client(0);
         MockRestServiceServer server = MockRestServiceServer.bindTo(client.restTemplate()).build();
         expectSubmit(server);
+        expectLogs(server);
         server.expect(requestTo(RUN_URL + "/run-1/cancel"))
                 .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
 
@@ -165,6 +170,12 @@ class AiMemWorkerClientTest {
         server.expect(requestTo(RUN_URL)).andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{\"analysisRunId\":\"run-1\",\"state\":\"QUEUED\"}",
                         MediaType.APPLICATION_JSON));
+    }
+
+    private static void expectLogs(MockRestServiceServer server) {
+        // ADR-5：终态/中止前先拉一次 worker 日志尾部（WorkerLogStore mock 落盘）
+        server.expect(requestTo(RUN_URL + "/run-1/logs?tail=5000")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("worker-log-tail", MediaType.TEXT_PLAIN));
     }
 
     private static void expectCancel(MockRestServiceServer server) {

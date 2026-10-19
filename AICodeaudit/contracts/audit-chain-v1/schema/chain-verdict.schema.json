@@ -31,6 +31,15 @@
       "description": "REFUTED 至少一条"
     },
     "note": { "type": ["string", "null"], "description": "模型自由叙述（人读）" },
-    "model": { "type": ["string", "null"], "description": "产生判定的模型快照名（追溯用）" }
+    "model": { "type": ["string", "null"], "description": "产生判定的模型快照名（追溯用）" },
+    "verdictInherited": {
+      "type": ["boolean", "null"],
+      "description": "S5：判定是否由等价类代表元派生（派生链不再重复消耗模型调用）"
+    },
+    "representativeOf": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "S5：来源代表元的 chainId（verdictInherited=true 时必填）"
+    }
   }
 }
