@@ -60,10 +60,14 @@ class BatchBudgetAndDelimitingTest {
     }
 
     @Test
-    void promptWithoutCodeOmitsDelimiters() {
+    void promptWithoutCodeOmitsWrappingDelimiters() {
         AuditPromptBuilder builder = new AuditPromptBuilder(null);
-        String prompt = builder.buildPrompt("SQL_INJECTION", "exec", "stack", null, "");
-        assertFalse(prompt.contains(AuditPromptBuilder.CODE_DELIM_OPEN),
-                "无代码内容不产生空定界噪音");
+        // 无代码无栈:不产生任何包裹形态(声明文本中的标签字样不算包裹)
+        String bare = builder.buildPrompt("SQL_INJECTION", "exec", null, null, "");
+        assertFalse(bare.contains(AuditPromptBuilder.CODE_DELIM_OPEN + "\n"));
+        // 有栈:栈以 untrusted_context 包裹(2026-10 定界补全),声明随之出现
+        String withStack = builder.buildPrompt("SQL_INJECTION", "exec", "at com.foo.bar", null, "");
+        assertTrue(withStack.contains(AuditPromptBuilder.CONTEXT_DELIM_OPEN));
+        assertTrue(withStack.contains("at com.foo.bar"));
     }
 }

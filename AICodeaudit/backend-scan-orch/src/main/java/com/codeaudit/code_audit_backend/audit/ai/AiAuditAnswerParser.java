@@ -129,7 +129,7 @@ public final class AiAuditAnswerParser {
         return null;
     }
 
-    private static boolean containsAnyOf(String lowerValue, String[] phrases) {
+    public static boolean containsAnyOf(String lowerValue, String[] phrases) {
         for (String phrase : phrases) {
             if (phrase != null && !phrase.isEmpty()
                     && lowerValue.contains(phrase.toLowerCase(java.util.Locale.ROOT))) {
@@ -150,6 +150,43 @@ public final class AiAuditAnswerParser {
     private AiAuditAnswerParser() {
     }
 
+    /**
+     * 终局极性权威判定(2026-10 终局解析统一):白名单前缀 + 剥前缀混合极性拒绝 + 长度上限。
+     * 三个历史入口(normalizeConclusion/isTerminalConclusionValue/ParsedAiAnswer.hasDefinitiveConclusion
+     * 以及 Orchestrator.isNegativeConclusion)一律委托本函数——此前各口 contains 子串推断不一致,
+     * 被审代码注入"存在漏洞/不是漏洞"字样可扭曲归一与护栏判定。
+     */
+    public enum ConclusionPolarity {
+        POSITIVE, NEGATIVE, NONE
+    }
+
+    public static ConclusionPolarity conclusionPolarity(String isVulnerableValue) {
+        if (isVulnerableValue == null || isVulnerableValue.trim().isEmpty()) {
+            return ConclusionPolarity.NONE;
+        }
+        String lower = isVulnerableValue.trim().toLowerCase(java.util.Locale.ROOT);
+        if (lower.length() > DEFINITE_VALUE_MAX_CHARS) {
+            return ConclusionPolarity.NONE;
+        }
+        String restAfterPositive = stripMatchedPrefix(lower, DEFINITE_POSITIVE_PREFIXES);
+        String restAfterNegative = stripMatchedPrefix(lower, DEFINITE_NEGATIVE_PREFIXES);
+        if (restAfterPositive != null
+                && containsAnyOf(restAfterPositive, DEFINITE_NEGATIVE_PREFIXES)) {
+            return ConclusionPolarity.NONE; // 混合极性:对抗性文本,交人工复核
+        }
+        if (restAfterNegative != null
+                && containsAnyOf(restAfterNegative, DEFINITE_POSITIVE_PREFIXES)) {
+            return ConclusionPolarity.NONE;
+        }
+        if (restAfterPositive != null) {
+            return ConclusionPolarity.POSITIVE;
+        }
+        if (restAfterNegative != null) {
+            return ConclusionPolarity.NEGATIVE;
+        }
+        return ConclusionPolarity.NONE;
+    }
+
     /** 落库结论白名单三值。 */
     public static final String CONCLUSION_VULNERABLE = "存在漏洞！";
     public static final String CONCLUSION_NOT_VULNERABLE = "不是漏洞！";
@@ -163,10 +200,10 @@ public final class AiAuditAnswerParser {
         if (isBlank(conclusion)) {
             return false;
         }
+        // 2026-10 统一:前缀极性 + 人工复核关键词(前缀白名单优先,contains 仅保留
+        // 给"需要人工复核"这类非极性终局词)
         String lower = conclusion.trim().toLowerCase();
-        // negative 必须先于 positive：如 "not vulnerable" 包含 "vulnerable"、"不是漏洞" 包含 "是漏洞"
-        return containsAny(lower, NEGATIVE_CONCLUSION_HINTS)
-                || containsAny(lower, POSITIVE_CONCLUSION_HINTS)
+        return conclusionPolarity(conclusion) != ConclusionPolarity.NONE
                 || containsAny(lower, REVIEW_CONCLUSION_HINTS);
     }
 
@@ -178,11 +215,13 @@ public final class AiAuditAnswerParser {
         if (isBlank(conclusion)) {
             return null;
         }
-        String lower = conclusion.trim().toLowerCase();
-        if (containsAny(lower, NEGATIVE_CONCLUSION_HINTS)) {
+        // 2026-10 统一:极性由前缀白名单权威判定——非白名单形态一律保守归并
+        // 人工复核(原 contains 子串可被注入文本扭曲极性)
+        ConclusionPolarity polarity = conclusionPolarity(conclusion);
+        if (polarity == ConclusionPolarity.NEGATIVE) {
             return CONCLUSION_NOT_VULNERABLE;
         }
-        if (containsAny(lower, POSITIVE_CONCLUSION_HINTS)) {
+        if (polarity == ConclusionPolarity.POSITIVE) {
             return CONCLUSION_VULNERABLE;
         }
         return CONCLUSION_NEEDS_REVIEW;
@@ -1232,33 +1271,9 @@ public final class AiAuditAnswerParser {
          * 是否已给出是/否漏洞的终局判定（即使 status / need_more 字段不一致，也不应再补码或续轮）。
          */
         public boolean hasDefinitiveConclusion() {
-            // 2026-10 终局解析硬化：文本子串 contains → 白名单前缀精确判定。
-            // 旧 contains 可被被审代码注入绕过（值="注释写着不是漏洞"/混合正负短语
-            // 的长文本都会被当成终局）；现在：白名单短语必须作为前缀出现（保留旧模型
-            // 「存在漏洞！」类输出习惯），且同串出现正负两类短语（对抗性混合）一律
-            // 判非终局（归人工复核），单值长度受限防夹带。
-            if (isVulnerable == null || isVulnerable.trim().isEmpty()) {
-                return false;
-            }
-            String lower = isVulnerable.trim().toLowerCase(java.util.Locale.ROOT);
-            if (lower.length() > DEFINITE_VALUE_MAX_CHARS) {
-                return false;
-            }
-            // 主极性由白名单前缀确定；混合极性拒绝在"剥离主极前缀后的剩余文本"上
-            // 检查反极短语——直接对原串 contains 会命中中文嵌套（"不是漏洞"包含"是漏洞"）
-            String restAfterPositive = stripMatchedPrefix(lower, DEFINITE_POSITIVE_PREFIXES);
-            String restAfterNegative = stripMatchedPrefix(lower, DEFINITE_NEGATIVE_PREFIXES);
-            if (restAfterPositive != null
-                    && containsAnyOf(restAfterPositive, DEFINITE_NEGATIVE_PREFIXES)) {
-                return false; // 正向前缀 + 剩余文本夹带负向短语：对抗性文本，归人工复核
-            }
-            if (restAfterNegative != null
-                    && containsAnyOf(restAfterNegative, DEFINITE_POSITIVE_PREFIXES)) {
-                return false;
-            }
-            return restAfterPositive != null || restAfterNegative != null;
+            // 2026-10 终局解析统一:委托 parser 级权威极性判定(前缀白名单+混合极性拒绝)
+            return AiAuditAnswerParser.conclusionPolarity(isVulnerable) != ConclusionPolarity.NONE;
         }
-
         public boolean needsMoreInformation() {
             // 已判定存在/不是漏洞时，禁止因错误的 need_more / processing 继续补码对话
             if (hasDefinitiveConclusion()) {

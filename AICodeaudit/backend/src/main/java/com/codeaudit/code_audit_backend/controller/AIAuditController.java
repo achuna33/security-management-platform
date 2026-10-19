@@ -1602,6 +1602,15 @@ public class AIAuditController {
     @SuppressWarnings("unchecked")
     public ResponseEntity<byte[]> downloadSkillExport(@PathVariable Long messageId) {
         AiChatMessage message = aiChatMessageRepository.findById(messageId).orElse(null);
+        if (message != null) {
+            // 按消息 id 直操作的归属闸(2026-10 越权收口):消息所属会话必须可管理
+            AiChatSession ownerSession = aiChatSessionRepository
+                    .findById(message.getSessionId()).orElse(null);
+            if (!canManageChatSession(ownerSession)) {
+                return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN)
+                        .build();
+            }
+        }
         Map<String, Object> skillHit = message != null
                 ? readSkillHitMetadata(message.getContextMetadataJson()) : null;
         Object exportRaw = skillHit != null ? skillHit.get("exportData") : null;
@@ -1626,7 +1635,11 @@ public class AIAuditController {
         }
     }
 
-    /** 多会话路由：sessionId 命中且属于该项目的 active 会话才生效；聚合场景忽略 */
+    /**
+     * 多会话路由：sessionId 命中且属于该项目的 active 会话才生效；聚合场景忽略。
+     * 归属闸(2026-10 越权收口补全)：无项目上下文的个人会话单读同样必须过归属判定
+     * ——此前仅项目面过滤,个人会话可被任意登录用户按 id 枚举读取。
+     */
     private AiChatSession routeSessionById(Long sessionId, Long projectId, String resolvedScene) {
         if (sessionId == null || sessionId <= 0) {
             return null;
@@ -1642,6 +1655,11 @@ public class AIAuditController {
         }
         if (projectId != null && projectId > 0 && scopeId(projectId) != scopeId(found.getProjectId())) {
             return null;
+        }
+        if (projectId == null || projectId <= 0) {
+            if (!canManageChatSession(found)) {
+                return null;
+            }
         }
         return found;
     }
@@ -1661,6 +1679,10 @@ public class AIAuditController {
         // 多会话：带 sessionId 时只删该会话（含消息），不再按场景整批清
         if (sessionId != null && sessionId > 0) {
             AiChatSession target = aiChatSessionRepository.findById(sessionId).orElse(null);
+            if (!canManageChatSession(target)) {
+                return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN)
+                        .body(errorBody("无权操作他人会话"));
+            }
             boolean deleted = aiChatSessionService.deleteChatSession(sessionId);
             aiAuditLogService.record(AiAuditLogRecord.of(
                             AiAuditLogEventType.CHAT_HISTORY_CLEAR, AiAuditLogEventType.STATUS_SUCCESS)
@@ -1827,6 +1849,10 @@ public class AIAuditController {
         }
         if (!isChatManageScene(session.getScene())) {
             return ResponseEntity.badRequest().body(errorBody("该会话类型不支持重命名"));
+        }
+        if (!canManageChatSession(session)) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.FORBIDDEN)
+                    .body(errorBody("无权操作他人会话"));
         }
         AiChatSession renamed = aiChatSessionService.renameChatSession(sessionId, title);
         aiAuditLogService.record(AiAuditLogRecord.of(
@@ -2130,6 +2156,34 @@ public class AIAuditController {
         return scene != null
                 && scene.startsWith(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT_PREFIX)
                 && !scene.contains(":p:");
+    }
+
+    /**
+     * 会话操作归属判定（2026-10 越权收口补全）：按 id 直操作(改名/删除/导出/单读)必须过本判定。
+     * 个人会话(user-*)仅本人;项目会话(project-N)保留协作语义;其余(旧客户端随机 id 形态)
+     * 无法可靠归属,仅管理员可操作。isNull 传入 repository 查询结果的 session。
+     */
+    boolean canManageChatSession(AiChatSession session) {
+        if (session == null) {
+            return false;
+        }
+        String owner = session.getUserId();
+        if (owner != null && owner.startsWith("project-")) {
+            return true;
+        }
+        if (owner != null && owner.equals(resolveChatUserId(null))) {
+            return true;
+        }
+        return isAdminUser();
+    }
+
+    private boolean isAdminUser() {
+        org.springframework.security.core.Authentication auth =
+                org.springframework.security.core.context.SecurityContextHolder
+                        .getContext().getAuthentication();
+        return auth != null && (auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority())
+                        || "ROLE_ADMIN".equals(a.getAuthority())));
     }
 
     /**

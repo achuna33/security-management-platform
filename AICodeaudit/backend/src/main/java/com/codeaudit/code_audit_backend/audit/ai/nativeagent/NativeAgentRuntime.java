@@ -48,6 +48,43 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.agent-runtime:NATIVE}")
     private String agentRuntime;
 
+    /** 聊天会话级 token 预算(内存态;重启清零可接受——预算是费用护栏不是配额账本)。 */
+    @Value("${ai.audit.chat.session-max-tokens:2000000}")
+    private long chatSessionMaxTokens;
+
+    private final ChatSessionBudget chatSessionBudget = new ChatSessionBudget();
+
+    /** CHAT 会话 token 记账与超限判定(按 sessionId 累计)。 */
+    final class ChatSessionBudget {
+        private final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicLong>
+                usedBySession = new java.util.concurrent.ConcurrentHashMap<>();
+
+        boolean isOverLimit(Long sessionId) {
+            if (sessionId == null || chatSessionMaxTokens <= 0) {
+                return false;
+            }
+            java.util.concurrent.atomic.AtomicLong used = usedBySession.get(sessionId);
+            return used != null && used.get() >= chatSessionMaxTokens;
+        }
+
+        void record(Long sessionId, Long tokensIn, Long tokensOut) {
+            if (sessionId == null || chatSessionMaxTokens <= 0) {
+                return;
+            }
+            long add = (tokensIn != null ? tokensIn : 0L) + (tokensOut != null ? tokensOut : 0L);
+            if (add <= 0) {
+                return;
+            }
+            usedBySession.computeIfAbsent(sessionId, k -> new java.util.concurrent.atomic.AtomicLong())
+                    .addAndGet(add);
+        }
+
+        long maxTokens() {
+            return chatSessionMaxTokens;
+        }
+    }
+
+
     /** S9 Phase B：统一工具箱（supplement_methods + 图工具 + 传感器；缺席时 PI 路径自动降级 NATIVE）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgentToolbox auditAgentToolbox;
@@ -134,6 +171,24 @@ public class NativeAgentRuntime {
         if (skillEngineInvoker == null) {
             return NativeAgentOutcome.failed("技能引擎调用器未装配", "ENGINE_NOT_CONFIGURED");
         }
+        // 会话级费用预算(2026-10 补全:批量已有 BatchBudgetBreaker,聊天是无限轮费用面):
+        // CHAT 场景按 sessionId 累计,超限拒绝继续(请新建会话);非 CHAT 不受限
+        if (request.getScene() == NativeAgentRequest.Scene.CHAT
+                && chatSessionBudget.isOverLimit(request.getSessionId())) {
+            return NativeAgentOutcome.failed(
+                    "本会话 token 预算已用尽（" + chatSessionBudget.maxTokens()
+                            + "），请新建会话继续", "CHAT_BUDGET_EXCEEDED");
+        }
+        NativeAgentOutcome outcome = runInternal(request, listener, chatListener);
+        if (request.getScene() == NativeAgentRequest.Scene.CHAT) {
+            chatSessionBudget.record(request.getSessionId(),
+                    outcome.getTokensIn(), outcome.getTokensOut());
+        }
+        return outcome;
+    }
+
+    private NativeAgentOutcome runInternal(NativeAgentRequest request, StreamDeltaListener listener,
+                                           ChatAgentEventListener chatListener) {
         // chat Agent 工具循环：独立开关，优先于单发路径（与 NATIVE|PI 三态开关正交）
         if (request.getScene() == NativeAgentRequest.Scene.CHAT
                 && chatAgentLoop && chatAgentToolbox != null) {
@@ -231,7 +286,9 @@ public class NativeAgentRuntime {
         PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
                 ctx != null ? ctx.getMaxInnerRounds() : 3);
         AgentGraphRunner runner = new AgentGraphRunner(
-                new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+                new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
+                        request.getSnapshotModel(), request.getSnapshotProvider(),
+                        request.getSnapshotBinding()), auditAgentToolbox);
         wireToolContext(runner, ctx);
         // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
         return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
@@ -267,7 +324,9 @@ public class NativeAgentRuntime {
             PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
                     ctx != null ? ctx.getMaxInnerRounds() : 3);
             AgentGraphRunner runner = new AgentGraphRunner(
-                    new SkillEngineStreamingTurnRunner(skillEngineInvoker), auditAgentToolbox);
+                    new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
+                            request.getSnapshotModel(), request.getSnapshotProvider(),
+                            request.getSnapshotBinding()), auditAgentToolbox);
             wireToolContext(runner, ctx);
             // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
             final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =

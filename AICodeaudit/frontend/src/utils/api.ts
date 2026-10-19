@@ -80,15 +80,23 @@ const handleHttpAuthFailure = async (
       errorCode: 'LICENSE_REQUIRED',
     });
   }
-  if (response.status === 401 || response.status === 403) {
-    // suppressAuthRedirect：长任务轮询（审计抽屉等）401 只抛错由调用方局部提示，
-    // 不整页跳登录——任务在服务端继续跑，页面保持可读
+  if (response.status === 401) {
+    // 401 才是会话失效；suppressAuthRedirect：长任务轮询（审计抽屉等）401 只抛错
+    // 由调用方局部提示，不整页跳登录——任务在服务端继续跑，页面保持可读
     if (!suppressAuthRedirect) {
       redirectToLoginOnUnauthorized();
     }
-    throw new ApiError('未授权，请重新登录', {
-      status: response.status,
-      errorCode: response.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+    throw new ApiError('登录已过期，请重新登录', {
+      status: 401,
+      errorCode: 'UNAUTHORIZED',
+    });
+  }
+  if (response.status === 403) {
+    // 403 = 权限不足而非会话失效——不得登出（否则 USER 打开含 admin-only 接口的
+    // 表单即被踢出登录）。抛错由调用方局部提示"无权限"
+    throw new ApiError('无权限执行此操作', {
+      status: 403,
+      errorCode: 'FORBIDDEN',
     });
   }
   throw parseApiErrorBody(body, response.status);

@@ -26,6 +26,11 @@ public class CredentialController {
 
     private final CredentialService credentialService;
 
+    /**
+     * 凭证列表:登录即可读(仓库/项目配置表单的凭证选择器所需)。
+     * 机密字段已 WRITE_ONLY 不回显;写操作(增删改)仍限管理员(类级注解)。
+     */
+    @org.springframework.security.access.prepost.PreAuthorize("isAuthenticated()")
     @GetMapping
     public ResponseEntity<List<Credential>> getAllCredentials() {
         return ResponseEntity.ok(credentialService.getAllCredentials());

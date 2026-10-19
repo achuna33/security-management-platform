@@ -2531,12 +2531,19 @@ public class HitDefectAuditOrchestrator {
         target.append(chunk);
     }
 
-    /** 增量补码短消息：不重发完整 Audit_prompt，依赖同一会话记忆。 */
+    /**
+     * 增量补码短消息：不重发完整 Audit_prompt，依赖同一会话记忆。
+     * 补码 chunk 是被审源码原文(2026-10 定界补全)：必须包 <audited_code> 边界
+     * ——补码轮是注入者最可控的内容通道(模型明确索要的代码)。
+     */
     static String buildDeltaSupplementPrompt(int supplementRound, String chunk) {
         String body = chunk != null ? chunk : "";
         return AuditPromptDefaults.DELTA_SUPPLEMENT_HEADER_PREFIX
                 + "（第 " + supplementRound + " 轮）\n"
-                + body + "\n\n" + AuditPromptDefaults.SUPPLEMENT_REAUDIT_SUFFIX;
+                + com.codeaudit.code_audit_backend.audit.ai.AuditPromptBuilder.CODE_DELIM_OPEN
+                + "\n" + body + "\n"
+                + com.codeaudit.code_audit_backend.audit.ai.AuditPromptBuilder.CODE_DELIM_CLOSE
+                + "\n" + AuditPromptDefaults.SUPPLEMENT_REAUDIT_SUFFIX;
     }
 
     static String buildFullOncePersistPrefix(Long defectId, int iteration) {
@@ -3377,14 +3384,10 @@ public class HitDefectAuditOrchestrator {
     }
 
     private static boolean isNegativeConclusion(String conclusion) {
-        if (conclusion == null) {
-            return false;
-        }
-        String normalized = conclusion.trim().toLowerCase();
-        return normalized.contains("不是漏洞")
-                || normalized.contains("not vulnerable")
-                || normalized.contains("false positive")
-                || normalized.contains("误报");
+        // 2026-10 终局解析统一:委托 parser 权威极性判定——原 contains 子串可被被审代码
+        // 注入扭曲(注入"存在漏洞"字样使否定结论不被识别→护栏跳过→误报否定落库)
+        return AiAuditAnswerParser.conclusionPolarity(conclusion)
+                == AiAuditAnswerParser.ConclusionPolarity.NEGATIVE;
     }
 
     private static String reviewGuardReason(CallChainAuditContext context) {

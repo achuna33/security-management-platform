@@ -325,6 +325,11 @@ class AIAuditControllerChatHistoryTest {
 
     @Test
     void skillExportDownloadStreamsCsvWithBomAndDisposition() {
+        // 归属闸(2026-10):消息所属会话归属当前用户——mock 认证身份与会话 userId 匹配
+        AiChatSession owned = session(30L, "audit_chat", "conv", 1000L);
+        owned.setUserId("user-5");
+        when(currentUserResolver.resolveCurrentUserId()).thenReturn(5L);
+        when(sessionRepository.findById(30L)).thenReturn(java.util.Optional.of(owned));
         AiChatMessage row = message(55L, 30L, "assistant", "response", "扫描完成", 1000L);
         row.setContextMetadataJson(SKILL_HIT_WITH_EXPORT);
         when(messageRepository.findById(55L)).thenReturn(java.util.Optional.of(row));
@@ -347,13 +352,28 @@ class AIAuditControllerChatHistoryTest {
 
     @Test
     void skillExportDownload404WithoutExportDataOrMessage() {
+        // 归属闸(2026-10):会话归属当前用户,否则 403 先于 404
+        AiChatSession owned = session(30L, "audit_chat", "conv", 1000L);
+        owned.setUserId("user-5");
+        when(currentUserResolver.resolveCurrentUserId()).thenReturn(5L);
+        when(sessionRepository.findById(30L)).thenReturn(java.util.Optional.of(owned));
         AiChatMessage noExport = message(56L, 30L, "assistant", "response", "普通回复", 1000L);
         noExport.setContextMetadataJson("{\"skillIds\":[\"x\"]}");
         when(messageRepository.findById(56L)).thenReturn(java.util.Optional.of(noExport));
         assertEquals(404, controller.downloadSkillExport(56L).getStatusCodeValue());
+    }
 
-        when(messageRepository.findById(404L)).thenReturn(java.util.Optional.empty());
-        assertEquals(404, controller.downloadSkillExport(404L).getStatusCodeValue());
+    @Test
+    void skillExportDownloadForbiddenForForeignSession() {
+        // 越权回归(2026-10):他人会话的消息导出必须 403
+        AiChatSession foreign = session(31L, "audit_chat", "conv-x", 1000L);
+        foreign.setUserId("user-999");
+        when(currentUserResolver.resolveCurrentUserId()).thenReturn(5L);
+        when(sessionRepository.findById(31L)).thenReturn(java.util.Optional.of(foreign));
+        AiChatMessage row = message(57L, 31L, "assistant", "response", "x", 1000L);
+        row.setContextMetadataJson(SKILL_HIT_WITH_EXPORT);
+        when(messageRepository.findById(57L)).thenReturn(java.util.Optional.of(row));
+        assertEquals(403, controller.downloadSkillExport(57L).getStatusCodeValue());
     }
 
     @Test

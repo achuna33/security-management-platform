@@ -1548,7 +1548,7 @@ const ProjectConfig: React.FC = () => {
                             const filename = uploadedFile.path.split('/').pop();
                             if (filename) {
                               // 打开下载链接
-                              window.open(`/api/files/download?filename=${filename}`, '_blank');
+                              window.open(`/api/files/download?filename=${encodeURIComponent(filename)}`, '_blank');
                             }
                           }}
                           style={{
