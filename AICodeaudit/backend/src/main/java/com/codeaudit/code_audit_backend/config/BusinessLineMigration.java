@@ -44,7 +44,7 @@ public class BusinessLineMigration implements ApplicationRunner {
             repairBusinessLineTimestamps(conn);
             migrateSystemsBusinessLine(conn);
         } catch (Exception e) {
-            log.warn("Business line migration skipped or failed: {}", e.getMessage());
+            log.debug("Business line migration skipped or failed: {}", e.getMessage());
         }
     }
 

@@ -45,7 +45,7 @@ public class VulnIntelFullTextIndexMigration implements ApplicationRunner {
                 log.info("Created {}.{} for package name fuzzy search", TABLE_NAME, INDEX_NAME);
             }
         } catch (Exception ex) {
-            log.warn("{} FULLTEXT index migration skipped or failed: {}", TABLE_NAME, ex.getMessage());
+            log.debug("{} FULLTEXT index migration skipped or failed: {}", TABLE_NAME, ex.getMessage());
         }
     }
 

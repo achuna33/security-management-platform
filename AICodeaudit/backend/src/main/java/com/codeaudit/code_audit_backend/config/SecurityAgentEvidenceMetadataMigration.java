@@ -120,7 +120,7 @@ public class SecurityAgentEvidenceMetadataMigration implements ApplicationRunner
                                 + "ON security_agent_findings (rule_key, rule_version)");
             }
         } catch (Exception error) {
-            log.warn("Security Agent evidence metadata migration skipped or failed: {}",
+            log.debug("Security Agent evidence metadata migration skipped or failed: {}",
                     error.getMessage());
         }
     }

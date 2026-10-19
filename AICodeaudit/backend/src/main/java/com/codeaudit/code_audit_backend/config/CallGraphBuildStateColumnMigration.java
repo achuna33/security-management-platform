@@ -42,7 +42,7 @@ public class CallGraphBuildStateColumnMigration implements ApplicationRunner {
             addColumnIfAbsent(conn, schema, "call_graph_build_error", "TEXT NULL");
             addColumnIfAbsent(conn, schema, "call_graph_cache_metadata_json", "TEXT NULL");
         } catch (Exception e) {
-            log.warn("project_configs call graph build state migration skipped or failed: {}", e.getMessage());
+            log.debug("project_configs call graph build state migration skipped or failed: {}", e.getMessage());
         }
     }
 

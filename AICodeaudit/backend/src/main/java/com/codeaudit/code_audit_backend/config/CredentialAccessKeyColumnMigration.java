@@ -44,7 +44,7 @@ public class CredentialAccessKeyColumnMigration implements ApplicationRunner {
                 log.info("Migrated credentials.access_key to TEXT for SSH private keys");
             }
         } catch (Exception e) {
-            log.warn("credentials.access_key migration skipped or failed: {}", e.getMessage());
+            log.debug("credentials.access_key migration skipped or failed: {}", e.getMessage());
         }
     }
 

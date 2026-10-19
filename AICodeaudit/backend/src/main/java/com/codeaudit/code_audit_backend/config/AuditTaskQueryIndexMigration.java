@@ -46,7 +46,7 @@ public class AuditTaskQueryIndexMigration implements ApplicationRunner {
                 log.info("Created audit_tasks index {} for previous-success-task lookup", INDEX_NAME);
             }
         } catch (Exception e) {
-            log.warn("audit_tasks query index migration skipped or failed: {}", e.getMessage());
+            log.debug("audit_tasks query index migration skipped or failed: {}", e.getMessage());
         }
     }
 

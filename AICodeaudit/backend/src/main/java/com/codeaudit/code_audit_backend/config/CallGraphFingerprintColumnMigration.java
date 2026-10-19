@@ -49,7 +49,7 @@ public class CallGraphFingerprintColumnMigration implements ApplicationRunner {
                         currentLength, TARGET_LENGTH);
             }
         } catch (Exception e) {
-            log.warn("project_configs.call_graph_content_sha256 migration skipped or failed: {}",
+            log.debug("project_configs.call_graph_content_sha256 migration skipped or failed: {}",
                     e.getMessage());
         }
     }

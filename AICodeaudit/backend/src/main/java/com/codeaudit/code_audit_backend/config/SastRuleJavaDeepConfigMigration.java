@@ -60,7 +60,7 @@ public class SastRuleJavaDeepConfigMigration implements ApplicationRunner {
                             + "COMMENT 'JavaDeep 专用 rule options JSON'");
             migrateBroadPathTraversalRule(conn);
         } catch (Exception e) {
-            log.warn("sast_rules JavaDeep config migration skipped or failed: {}", e.getMessage());
+            log.debug("sast_rules JavaDeep config migration skipped or failed: {}", e.getMessage());
         }
     }
 

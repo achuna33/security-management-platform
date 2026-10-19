@@ -44,7 +44,7 @@ public class DifyRetiredColumnMigration implements ApplicationRunner {
             retireCallCount(conn, schema, "vulnerability_audit_paths");
             clearRetiredDifyApiKey(conn, schema);
         } catch (Exception e) {
-            log.warn("Dify retired column migration skipped or failed: {}", e.getMessage());
+            log.debug("Dify retired column migration skipped or failed: {}", e.getMessage());
         }
     }
 

@@ -1,0 +1,4 @@
+-- audit-chain 版本化迁移基线占位（ddl-auto 版本化迁移方案 §3.1）
+-- V1 = 空：baseline-on-migrate + baseline-version=1 把存量库的现状 schema 登记为版本 1
+-- （现状即基线：不比对、不修复、不拒绝启动）。P2 接入时生效；本文件不含任何 DDL。
+-- 新增 schema 变更一律从 V2 开始，且必须同时在 PR 附 down 脚本或“无需 down”理由（§5）。

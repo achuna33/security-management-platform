@@ -85,7 +85,7 @@ public class AuditTaskArtifactSnapshotMigration implements ApplicationRunner {
                 }
             }
         } catch (Exception e) {
-            log.warn("audit_tasks artifact snapshot migration skipped or failed: {}", e.getMessage());
+            log.debug("audit_tasks artifact snapshot migration skipped or failed: {}", e.getMessage());
         }
     }
 

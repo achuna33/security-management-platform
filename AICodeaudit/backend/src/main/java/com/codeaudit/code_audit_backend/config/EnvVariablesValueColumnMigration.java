@@ -65,7 +65,7 @@ public class EnvVariablesValueColumnMigration implements ApplicationRunner {
                 log.info("Migrated env_variables.var_value to MEDIUMTEXT (was short varchar)");
             }
         } catch (Exception e) {
-            log.warn("env_variables.var_value migration skipped or failed: {}", e.getMessage());
+            log.debug("env_variables.var_value migration skipped or failed: {}", e.getMessage());
         }
     }
 }

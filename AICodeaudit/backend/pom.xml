@@ -32,6 +32,12 @@
 		<lombok.version>1.18.34</lombok.version>
 	</properties>
 	<dependencies>
+        <!-- Flyway（ddl-auto 版本化迁移 P1，方案见《ddl-auto版本化迁移方案.md》）：
+             P1 阶段 enabled=false 仅就位依赖与目录；P2 baseline-on-migrate 接入。 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-jpa</artifactId>

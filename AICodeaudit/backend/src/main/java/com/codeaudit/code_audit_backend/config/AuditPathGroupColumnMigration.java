@@ -48,7 +48,7 @@ public class AuditPathGroupColumnMigration implements ApplicationRunner {
             addColumnIfMissing(conn, schema, "derived_from",
                     "ALTER TABLE vulnerability_audit_paths ADD COLUMN derived_from BIGINT NULL");
         } catch (Exception e) {
-            log.warn("vulnerability_audit_paths group column migration skipped or failed: {}", e.getMessage());
+            log.debug("vulnerability_audit_paths group column migration skipped or failed: {}", e.getMessage());
         }
     }
 

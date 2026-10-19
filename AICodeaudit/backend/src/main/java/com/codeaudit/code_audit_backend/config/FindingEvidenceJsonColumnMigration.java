@@ -69,7 +69,7 @@ public class FindingEvidenceJsonColumnMigration implements ApplicationRunner {
                 log.info("Migrated finding_evidence.evidence_json to MEDIUMTEXT (was TEXT/shorter)");
             }
         } catch (Exception e) {
-            log.warn("finding_evidence.evidence_json migration skipped or failed: {}", e.getMessage());
+            log.debug("finding_evidence.evidence_json migration skipped or failed: {}", e.getMessage());
         }
     }
 }

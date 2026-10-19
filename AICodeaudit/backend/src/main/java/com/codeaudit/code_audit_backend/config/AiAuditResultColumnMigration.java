@@ -48,7 +48,7 @@ public class AiAuditResultColumnMigration implements ApplicationRunner {
             migrateIfNeeded(conn, schema, "project_findings", "ai_audit_result");
             migrateIfNeeded(conn, schema, "project_findings", "ai_audit_conclusion");
         } catch (Exception e) {
-            log.warn("ai_audit_result MEDIUMTEXT migration skipped or failed: {}", e.getMessage());
+            log.debug("ai_audit_result MEDIUMTEXT migration skipped or failed: {}", e.getMessage());
         }
     }
 

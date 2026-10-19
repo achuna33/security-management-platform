@@ -28,7 +28,7 @@ public class SbomSchemaMigration implements ApplicationRunner {
             st.executeUpdate(sbomSummaryDdl());
             log.info("SBOM schema migration completed");
         } catch (Exception ex) {
-            log.warn("SBOM schema migration skipped or failed: {}", ex.getMessage());
+            log.debug("SBOM schema migration skipped or failed: {}", ex.getMessage());
         }
     }
 

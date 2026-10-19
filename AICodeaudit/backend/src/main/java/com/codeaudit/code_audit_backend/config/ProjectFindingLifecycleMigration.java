@@ -55,7 +55,7 @@ public class ProjectFindingLifecycleMigration implements ApplicationRunner {
                     "ALTER TABLE project_findings ADD COLUMN verified_fixed_at TIMESTAMP NULL "
                             + "COMMENT '人工或策略确认修复时间'");
         } catch (Exception ex) {
-            log.warn("project_findings lifecycle migration skipped or failed: {}", ex.getMessage());
+            log.debug("project_findings lifecycle migration skipped or failed: {}", ex.getMessage());
         }
     }
 
