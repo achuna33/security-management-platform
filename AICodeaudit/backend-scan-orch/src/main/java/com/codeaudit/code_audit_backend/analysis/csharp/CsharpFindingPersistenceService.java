@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
 import lombok.RequiredArgsConstructor;
@@ -63,16 +64,9 @@ public class CsharpFindingPersistenceService {
     }
 
     public static boolean persistVulnerabilityRow(UnifiedFinding finding) {
-        FindingVerdict verdict = finding.getProofStatus();
-        if (verdict == FindingVerdict.SANITIZED
-                || verdict == FindingVerdict.NOT_REACHABLE
-                || verdict == FindingVerdict.INCONCLUSIVE) {
-            return false;
-        }
-        if (isSqlInjectionFinding(finding)) {
-            return verdict == FindingVerdict.PROVEN;
-        }
-        return true;
+        // 全引擎统一闸门：负判定只落证据 + SQL 注入精度闸门
+        return FindingVerdictGate.shouldPersistVulnerability(
+                finding.getProofStatus(), isSqlInjectionFinding(finding));
     }
 
     static boolean isSqlInjectionFinding(UnifiedFinding finding) {

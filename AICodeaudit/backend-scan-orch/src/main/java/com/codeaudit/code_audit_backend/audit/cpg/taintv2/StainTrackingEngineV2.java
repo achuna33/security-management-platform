@@ -657,8 +657,9 @@ public class StainTrackingEngineV2 {
     }
 
     /**
-     * T1/TODO-148：逐跳结果 memo（内容寻址，进程内跨扫描共享——键含 projectId，
-     * 相同输入必产出相同图；上限 {@link #HOP_MEMO_CAP} 条防膨胀，超限直算不缓存）。
+     * T1/TODO-148：逐跳结果 memo（内容寻址，进程内跨扫描共享——键含 projectId 与本跳源码
+     * 内容指纹，代码变更后 key 必变不会命中旧 CPG；上限 {@link #HOP_MEMO_CAP} 条防膨胀，
+     * 超限直算不缓存）。
      */
     private static final int HOP_MEMO_CAP = 32768;
     private final java.util.concurrent.ConcurrentHashMap<String, CPGGraph> hopResultMemo =
@@ -677,9 +678,8 @@ public class StainTrackingEngineV2 {
                                        TaintHopOptions hopOptions,
                                        String hopMode,
                                        CrossHopTaintState crossHopState) {
-        String memoKey = projectId + "|" + hopMode + "|" + safeKeyPart(sign) + "|"
-                + safeKeyPart(nextEntryName) + "|" + safeKeyPart(hopOptions.getSanitizerPattern())
-                + "|" + indicesKey(incomingIndices) + "|" + crossHopKey(crossHopState);
+        String memoKey = hopMemoKey(projectId, hopMode, sign, nextEntryName,
+                hopOptions.getSanitizerPattern(), incomingIndices, crossHopState, fullCode);
         if (hopResultMemo.size() < HOP_MEMO_CAP) {
             CPGGraph cached = hopResultMemo.get(memoKey);
             if (cached != null) {
@@ -695,6 +695,46 @@ public class StainTrackingEngineV2 {
             hopResultMemo.putIfAbsent(memoKey, computed);
         }
         return computed;
+    }
+
+    /**
+     * memo 键构造（包级可见供回归测试锁定语义）。
+     * 必须含本跳源码内容指纹：sign 只是方法名（entryName），改码重扫时方法名不变，
+     * 不含内容指纹会命中改码前的旧 CPG——用旧代码的图做污点分析，产生跨扫描污染
+     *（2026-10 修复：原 key 缺内容维度，注释声称"内容寻址"但实际只有方法名）。
+     */
+    static String hopMemoKey(int projectId,
+                             String hopMode,
+                             String sign,
+                             String nextEntryName,
+                             String sanitizerPattern,
+                             Set<Integer> incomingIndices,
+                             CrossHopTaintState crossHopState,
+                             String fullCode) {
+        return projectId + "|" + hopMode + "|" + safeKeyPart(sign) + "|"
+                + safeKeyPart(nextEntryName) + "|" + safeKeyPart(sanitizerPattern)
+                + "|" + indicesKey(incomingIndices) + "|" + crossHopKey(crossHopState)
+                + "|" + contentFingerprint(fullCode);
+    }
+
+    /** 本跳源码内容指纹（sha256 前 16 位 hex）：memo 键的内容维度。 */
+    private static String contentFingerprint(String fullCode) {
+        if (fullCode == null || fullCode.isEmpty()) {
+            return "empty";
+        }
+        try {
+            java.security.MessageDigest digest =
+                    java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(fullCode.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) {
+                hex.append(String.format("%02x", hash[i]));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            // JVM 必带 SHA-256；极端情况下退化为长度指纹（仍可区分多数改码场景）
+            return "len:" + fullCode.length();
+        }
     }
 
     private static String safeKeyPart(String value) {

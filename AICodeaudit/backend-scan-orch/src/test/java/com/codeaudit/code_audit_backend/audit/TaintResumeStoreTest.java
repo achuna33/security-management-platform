@@ -32,6 +32,35 @@ class TaintResumeStoreTest {
     }
 
     @Test
+    void rescanClearsProjectCursorsSoFirstNSinksAreReanalyzed() {
+        // 回归：截断留下 skip=N 游标后触发全量/覆盖重扫——游标必须清零，
+        // 否则前 N 个 Sink 永不再分析（跨扫描漏检）
+        TaintResumeStore store = new TaintResumeStore();
+        store.save(7, "exec\\(", new TaintQueryResumeCursor(50));
+        store.save(7, "query\\(", new TaintQueryResumeCursor(12));
+        store.save(8, "exec\\(", new TaintQueryResumeCursor(30));
+
+        int removed = store.clearForProject(7);
+
+        assertEquals(2, removed);
+        assertEquals(0, store.load(7, "exec\\(").getSinkSkip(), "重扫后必须从第 0 个 Sink 开始");
+        assertEquals(0, store.load(7, "query\\(").getSinkSkip());
+        assertEquals(0, store.peekSkip(7, "exec\\("));
+        assertEquals(30, store.load(8, "exec\\(").getSinkSkip(), "其他项目的游标不受影响");
+    }
+
+    @Test
+    void clearForProjectDoesNotCrossMatchProjectIds() {
+        // 项目 1 与 12 的键前缀不可互相误伤（"1:" 不是 "12:" 的前缀）
+        TaintResumeStore store = new TaintResumeStore();
+        store.save(1, "exec\\(", new TaintQueryResumeCursor(5));
+        store.save(12, "exec\\(", new TaintQueryResumeCursor(9));
+
+        assertEquals(1, store.clearForProject(1));
+        assertEquals(9, store.load(12, "exec\\(").getSinkSkip());
+    }
+
+    @Test
     void resumeDoesNotMarkPartialAsCompleteZeroRisk() {
         SastCallChainQueryResult truncated = new SastCallChainQueryResult(
                 Collections.<java.util.Map<String, Object>>emptyList(),

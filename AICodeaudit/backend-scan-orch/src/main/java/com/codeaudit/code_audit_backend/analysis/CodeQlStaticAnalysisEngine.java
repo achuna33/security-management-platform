@@ -80,6 +80,13 @@ public class CodeQlStaticAnalysisEngine implements StaticAnalysisEngine {
     public AnalysisHandle submit(AnalysisRequest request) throws IOException {
         validateRequest(request);
         final String runId = request.getAnalysisRunId();
+        // 提交前取消防御（异步化补齐）：cancel 先于 submit 到达时不得启动新执行——
+        // registry 的 putIfAbsent 保标志，但任务体检查在 begin 之后，入口显式拦截
+        if (cancellations.isCancelled(runId)) {
+            cancellations.end(runId);
+            analysisRunService.cancel(request, engineCode(), "提交前已取消");
+            throw new ScanCancelledException("CODEQL 分析运行已取消: " + runId);
+        }
         analysisRunService.start(request, engineCode());
         cancellations.begin(runId);
         try {

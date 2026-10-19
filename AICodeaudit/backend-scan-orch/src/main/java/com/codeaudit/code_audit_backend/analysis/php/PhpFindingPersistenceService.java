@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -66,7 +67,7 @@ public class PhpFindingPersistenceService {
                 continue;
             }
             applyDefaults(request, result, finding);
-            if (isNegativeVerdict(finding.getProofStatus()) && !evidenceOnlyVerdicts) {
+            if (FindingVerdictGate.isEvidenceOnly(finding.getProofStatus()) && !evidenceOnlyVerdicts) {
                 continue;
             }
             try {
@@ -99,17 +100,9 @@ public class PhpFindingPersistenceService {
     }
 
     private boolean persistVulnerability(UnifiedFinding finding) {
-        FindingVerdict verdict = finding.getProofStatus();
-        if (isNegativeVerdict(verdict)) {
-            return false;
-        }
-        return !isSqlInjectionFinding(finding) || verdict == FindingVerdict.PROVEN;
-    }
-
-    private static boolean isNegativeVerdict(FindingVerdict verdict) {
-        return verdict == FindingVerdict.SANITIZED
-                || verdict == FindingVerdict.NOT_REACHABLE
-                || verdict == FindingVerdict.INCONCLUSIVE;
+        // 全引擎统一闸门：负判定只落证据 + SQL 注入精度闸门
+        return FindingVerdictGate.shouldPersistVulnerability(
+                finding.getProofStatus(), isSqlInjectionFinding(finding));
     }
 
     private static boolean isSqlInjectionFinding(UnifiedFinding finding) {

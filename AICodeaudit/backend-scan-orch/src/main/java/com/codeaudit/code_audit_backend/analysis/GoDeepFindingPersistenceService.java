@@ -43,7 +43,7 @@ public class GoDeepFindingPersistenceService {
                 continue;
             }
             applyDefaults(request, result, finding);
-            if (isNegativeVerdict(finding.getProofStatus()) && !evidenceOnlyVerdicts) {
+            if (FindingVerdictGate.isEvidenceOnly(finding.getProofStatus()) && !evidenceOnlyVerdicts) {
                 continue;
             }
             try {
@@ -61,24 +61,15 @@ public class GoDeepFindingPersistenceService {
     }
 
     /**
-     * 漏洞行落库闸门：
+     * 漏洞行落库闸门（口径实现收敛到 {@link FindingVerdictGate}，行为不变）：
      * 1. 否定判定（SANITIZED/NOT_REACHABLE）只落证据——否则"已净化"会以漏洞形式制造噪音；
-     * 2. INCONCLUSIVE 只落证据——Worker 注释（go-analysis-worker newNegativeTaintFinding）
-     *    明确要求"否定/INCONCLUSIVE finding 由后端落库闸门控制只落证据不落漏洞行"：
-     *    INCONCLUSIVE 是引擎局限（UNRESOLVED_CALL 等）导致的无法判定，不是漏洞结论；
-     * 3. SQL 注入精度闸门：非 PROVEN 的 SQL 注入只落证据（对齐 Java SastRuleNeo4jEngine）。
+     * 2. INCONCLUSIVE 只落证据——INCONCLUSIVE 是引擎局限（UNRESOLVED_CALL 等）导致的
+     *    无法判定，不是漏洞结论；
+     * 3. SQL 注入精度闸门：非 PROVEN 的 SQL 注入只落证据。
      */
     private boolean persistVulnerability(UnifiedFinding finding) {
-        FindingVerdict verdict = finding.getProofStatus();
-        if (isNegativeVerdict(verdict)) {
-            return false;
-        }
-        return !isSqlInjectionFinding(finding) || verdict == FindingVerdict.PROVEN;
-    }
-
-    private static boolean isNegativeVerdict(FindingVerdict verdict) {
-        return verdict == FindingVerdict.SANITIZED || verdict == FindingVerdict.NOT_REACHABLE
-                || verdict == FindingVerdict.INCONCLUSIVE;
+        return FindingVerdictGate.shouldPersistVulnerability(
+                finding.getProofStatus(), isSqlInjectionFinding(finding));
     }
 
     private static boolean isSqlInjectionFinding(UnifiedFinding finding) {

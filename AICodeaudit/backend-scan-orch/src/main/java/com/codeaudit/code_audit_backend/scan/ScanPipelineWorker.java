@@ -118,6 +118,10 @@ public class ScanPipelineWorker {
     private final CallGraphRuntimeConfig callGraphRuntimeConfig;
     private final ScanScopeVersionService scanScopeVersionService;
     private final VulnerabilityRepository vulnerabilityRepository;
+    /** 重扫清零续扫游标：制品/覆盖扫描下旧游标会让前 N 个 Sink 永不再分析（漏检）。 */
+    private final com.codeaudit.code_audit_backend.audit.TaintResumeStore taintResumeStore;
+    /** 重扫结果快照：删除前备份，失败恢复，成功清理（修"一次失败重扫=历史结果丢失"）。 */
+    private final ScanResultSnapshotService scanResultSnapshotService;
     private final ProjectComponentRepository projectComponentRepository;
     private final ComponentVulnerabilityRepository componentVulnerabilityRepository;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
@@ -150,7 +154,14 @@ public class ScanPipelineWorker {
         try (ProjectGraphMutationGuard.Lease ignored =
                      projectGraphMutationGuard.acquireProject(
                              ctx.getProjectId(), graphMutationWaitSeconds * 1000L)) {
-            return runLocked(ctx);
+            ScanPipelineResult result = runLocked(ctx);
+            // 成功收尾：快照使命完成（与 AI 结论备份的 cleanup 对称）
+            scanResultSnapshotService.cleanupProject(ctx.getProjectId());
+            return result;
+        } catch (Exception e) {
+            // 失败/超时中断/取消：恢复删除前的历史结果（无快照时 no-op，幂等可重试）
+            scanResultSnapshotService.restoreProject(ctx.getProjectId());
+            throw e;
         }
     }
 
@@ -217,16 +228,22 @@ public class ScanPipelineWorker {
             reporter.update(3, ScanStage.PREPARE, "覆盖扫描清理旧漏洞快照、组件快照与图数据...");
             // TODO-089：清空前按指纹快照 AI 结论，新一轮同指纹落库时回填（全量重审不丢已审判定）
             aiConclusionBackupService.backupProject(executionCtx.getProjectId());
+            // 删除前备份全量结果行：分析中途失败时由 run 包装层恢复（幂等，复用未消费快照）
+            scanResultSnapshotService.backupProject(executionCtx.getProjectId());
             sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
             sastRuleNeo4jEngine.prepareProjectRescan(executionCtx.getProjectId());
             callGraphCacheService.invalidateCallGraph(executionCtx.getProjectId());
+            // 重扫清零续扫游标：全量重扫必须从第 0 个 Sink 开始，旧游标会让前 N 个 Sink 永不再分析
+            taintResumeStore.clearForProject(executionCtx.getProjectId().intValue());
             incrementalPlan = IncrementalScanPlan.fullScan("overwrite=true 强制全量");
         } else if (incrementalPlan.isFullScan()) {
-            reporter.update(3, ScanStage.PREPARE, "全量扫描清理旧漏洞与组件快照，保留可复用调用图...");
+            reporter.update(5, ScanStage.PREPARE, "全量扫描清理旧漏洞与组件快照，保留可复用调用图...");
             aiConclusionBackupService.backupProject(executionCtx.getProjectId());
+            scanResultSnapshotService.backupProject(executionCtx.getProjectId());
             sastRuleNeo4jEngine.deleteVulnerabilitiesByProjectId(executionCtx.getProjectId());
             componentPersistenceService.deleteByProjectId(executionCtx.getProjectId());
+            taintResumeStore.clearForProject(executionCtx.getProjectId().intValue());
         }
 
         reporter.update(5, ScanStage.PREPARE, "准备完成");

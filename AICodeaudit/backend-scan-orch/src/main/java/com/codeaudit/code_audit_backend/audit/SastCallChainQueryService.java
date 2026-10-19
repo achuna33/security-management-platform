@@ -340,12 +340,17 @@ public class SastCallChainQueryService {
             }
         }
 
-        boolean truncated = isSinkScanLimited(sinkCount, initialSinkSkip + scannedSinks)
-                || pathLimitHit || timeoutHit;
         List<Map<String, Object>> deduped = deduplicateAndKeepDeepestRoots(mergedRaw);
         // T1/TODO-148：per-sink 分桶采样——公共 Sink 反向枚举时单 sink 会吞掉全部 limit
         // 配额（sinkCount=1 也拉满 1000 条）；按 sink 保留最深 N 条根链，多样性优于任意前 N。
+        int uncappedPathCount = deduped.size();
         deduped = capPathsPerSink(deduped, sastScanProperties.getPerSinkPathCap());
+        boolean perSinkSampled = deduped.size() < uncappedPathCount;
+        // 采样丢弃必须回写 truncated：cap 砍掉的链代表该 sink 未全量分析，不标记会被
+        // 下游当成"本轮覆盖完整"（completeness=COMPLETE → 旧漏洞被自动关闭 = 丢链+误关闭）。
+        //（2026-10 修复：原 truncated 在 cap 之前计算，采样被静默当作分析完整）
+        boolean truncated = isSinkScanLimited(sinkCount, initialSinkSkip + scannedSinks)
+                || pathLimitHit || timeoutHit || perSinkSampled;
         SastCallChainQueryResult page = new SastCallChainQueryResult(
                 deduped,
                 truncated,

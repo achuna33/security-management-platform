@@ -88,6 +88,10 @@ class GoDeepStaticAnalysisEngineTest {
         AnalysisResult result = engine.collect(handle.getAnalysisRunId());
         assertEquals("PATTERN", result.getAnalysisLevel());
         assertEquals("GO_DEEP Worker 未启用或不可用", result.getDegradedReason());
+        // 回归（2026-10 修复）：降级即覆盖不完整——detector 文本级 ≠ 原生 Worker 深度分析，
+        // 标 COMPLETE 会让下游把 fallback 当完整覆盖（自动关闭闸门被打开 = 误关闭）
+        assertEquals(AnalysisCompleteness.PARTIAL, result.getCompleteness(),
+                "fallback 降级不得标 COMPLETE");
         assertTrue(result.getWarnings().stream()
                 .anyMatch(w -> "GO_DEEP_COMPAT_FALLBACK".equals(w.getCode())));
 

@@ -11,6 +11,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
 import com.codeaudit.code_audit_backend.analysis.LanguageCodes;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.rule.SastRuleSchemaValidator;
@@ -554,8 +555,11 @@ public class SastRuleNeo4jEngine {
                         continue;
                     }
 
-                    boolean persistVulnerability = !isSqlInjectionRule(rule)
-                            || finding.getProofStatus() == FindingVerdict.PROVEN;
+                    // 全引擎统一落库闸门：负判定（SANITIZED/NOT_REACHABLE/INCONCLUSIVE）只落证据，
+                    // SQL 注入非 PROVEN 只落证据——与 csharp/php/go 对齐，消除历史口径分裂
+                    //（旧逻辑仅 SQLi 拦截非 PROVEN，其他规则负判定照落 status=open 误报）
+                    boolean persistVulnerability = FindingVerdictGate.shouldPersistVulnerability(
+                            finding.getProofStatus(), isSqlInjectionRule(rule));
                     if (!persistVulnerability) {
                         summary.precisionFilteredCount++;
                     }

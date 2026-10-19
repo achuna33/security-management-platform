@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.FindingEvidencePersistenceService;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
+import com.codeaudit.code_audit_backend.analysis.FindingVerdictGate;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFindingFingerprint;
 import lombok.RequiredArgsConstructor;
@@ -50,9 +51,8 @@ public class NodeFindingPersistenceService {
             return false;
         }
         FindingVerdict verdict = finding.getProofStatus();
-        if (verdict == FindingVerdict.SANITIZED
-                || verdict == FindingVerdict.NOT_REACHABLE
-                || verdict == FindingVerdict.INCONCLUSIVE) {
+        // 负判定闸门与全引擎统一（FindingVerdictGate）；NoSQL/DOM_XSS 特例为本引擎产品口径
+        if (FindingVerdictGate.isEvidenceOnly(verdict)) {
             return false;
         }
         if (isNosqlInjectionFinding(finding)) {

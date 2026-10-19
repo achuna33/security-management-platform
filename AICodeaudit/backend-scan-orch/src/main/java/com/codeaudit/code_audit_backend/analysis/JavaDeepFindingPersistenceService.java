@@ -40,8 +40,12 @@ public class JavaDeepFindingPersistenceService {
                 }
                 UnifiedFinding finding = toUnifiedFinding(request, result, ruleId, rule, row);
                 try {
+                    // 全引擎统一闸门：负判定只落证据 + SQL 注入精度闸门（原硬编码 true 会把
+                    // 远端 worker 的 SANITIZED/NOT_REACHABLE/INCONCLUSIVE 候选也落成漏洞行）
                     findingEvidencePersistenceService.persist(
-                            request.getAnalysisRunId(), finding, JSONObject.toJSONString(row), true);
+                            request.getAnalysisRunId(), finding, JSONObject.toJSONString(row),
+                            FindingVerdictGate.shouldPersistVulnerability(
+                                    finding.getProofStatus(), isSqlInjectionFinding(finding)));
                     saved++;
                 } catch (Exception e) {
                     log.warn("JAVA_DEEP 漏洞候选入库失败 analysisRunId={} ruleId={} file={} line={} reason={}",
@@ -112,6 +116,17 @@ public class JavaDeepFindingPersistenceService {
                         ConfidenceScoreDefaults.copyBreakdown(row.get("scoreBreakdown")),
                         extractSourceKind(row)))
                 .build();
+    }
+
+    private static boolean isSqlInjectionFinding(UnifiedFinding finding) {
+        String type = finding.getType() == null ? ""
+                : finding.getType().trim().replace('-', '_').toUpperCase(java.util.Locale.ROOT);
+        if ("SQL_INJECTION".equals(type) || "SQLI".equals(type)) {
+            return true;
+        }
+        String ruleCode = finding.getRuleCode() == null ? ""
+                : finding.getRuleCode().toLowerCase(java.util.Locale.ROOT);
+        return ruleCode.contains("sql") && ruleCode.contains("injection");
     }
 
     private static Map<String, Object> withSourceKindExtra(Map<String, Object> breakdown, String sourceKind) {

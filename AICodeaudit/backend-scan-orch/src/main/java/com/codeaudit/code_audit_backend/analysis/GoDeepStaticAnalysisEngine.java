@@ -155,9 +155,10 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
             result.setFindings(toUnifiedFindings(request, detectorFindings));
             result.setAnalyzerVersion("go-detector-compat/1");
             result.setModelPackVersion(request.getModelPackVersion());
-            result.setCompleteness(scanResult != null && scanResult.getWarnings() != null
-                    && !scanResult.getWarnings().isEmpty()
-                    ? AnalysisCompleteness.PARTIAL : AnalysisCompleteness.COMPLETE);
+            // 降级即覆盖不完整：detector 文本级 ≠ Go 原生深度分析，COMPLETE 会让下游把
+            // fallback 结果当完整覆盖（自动关闭闸门被打开 = 误关闭）。配 COMPAT_FALLBACK
+            // warning 与 PATTERN 能力分级，降级必须三处可观测。
+            result.setCompleteness(AnalysisCompleteness.PARTIAL);
             result.setWarnings(new ArrayList<AnalysisWarning>(
                     scanResult != null && scanResult.getWarnings() != null
                             ? scanResult.getWarnings() : Collections.<AnalysisWarning>emptyList()));

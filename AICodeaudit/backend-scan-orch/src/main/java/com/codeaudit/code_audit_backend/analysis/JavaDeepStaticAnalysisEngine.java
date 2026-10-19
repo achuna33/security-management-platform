@@ -147,6 +147,9 @@ public class JavaDeepStaticAnalysisEngine implements StaticAnalysisEngine {
             result.getMetrics().setStageMetrics(execution.getStageMetrics());
             result.setAnalyzerVersion("sast-neo4j-compat");
             result.setModelPackVersion(request.getModelPackVersion());
+            // 降级即覆盖不完整：内置兼容引擎 ≠ JAVA_DEEP 原生 Worker。不设置时下游会把
+            // null completeness 补成 COMPLETE，降级被伪装成完整覆盖（自动关闭闸门被打开）。
+            result.setCompleteness(AnalysisCompleteness.PARTIAL);
             result.setWarnings(Collections.singletonList(AnalysisWarning.builder()
                     .code("JAVA_DEEP_COMPAT_FALLBACK")
                     .message("JAVA_DEEP 未实际执行，已使用内置兼容引擎: "
