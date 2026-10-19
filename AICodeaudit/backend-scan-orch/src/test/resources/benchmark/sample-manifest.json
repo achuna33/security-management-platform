@@ -1,0 +1,996 @@
+{
+ "seed": 42,
+ "targetSize": 200,
+ "entries": [
+  {
+   "name": "BenchmarkTest00308",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01939",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02058",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01943",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01527",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00411",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01290",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00969",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02068",
+   "category": "cmdi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00981",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01674",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01689",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02517",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02515",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01285",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00173",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02333",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00496",
+   "category": "cmdi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00129",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01321",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00776",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01324",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01896",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01564",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00687",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01636",
+   "category": "crypto",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00257",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00522",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01900",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00946",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00859",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00609",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01322",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02550",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01823",
+   "category": "crypto",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01913",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02214",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01412",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00706",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00639",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01762",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00535",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01998",
+   "category": "hash",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00374",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01124",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00071",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01166",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01334",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01845",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02388",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01580",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00790",
+   "category": "hash",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02114",
+   "category": "ldapi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01491",
+   "category": "ldapi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01501",
+   "category": "ldapi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00694",
+   "category": "ldapi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01407",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02107",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00628",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02381",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01113",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00620",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02029",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00365",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02030",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02203",
+   "category": "pathtraver",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01496",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00453",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00455",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00624",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00788",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01034",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02199",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01405",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01988",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00062",
+   "category": "pathtraver",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01522",
+   "category": "securecookie",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02066",
+   "category": "securecookie",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01061",
+   "category": "securecookie",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00169",
+   "category": "securecookie",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00348",
+   "category": "securecookie",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02285",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00838",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00936",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01301",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00509",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00191",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01816",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00432",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01967",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02637",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02640",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01472",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00513",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00430",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00934",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00851",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02172",
+   "category": "sqli",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01558",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01000",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01730",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01473",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01396",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00515",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01557",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00024",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00433",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02090",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02355",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02643",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00681",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00764",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00203",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01723",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02094",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02641",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00596",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01964",
+   "category": "sqli",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02723",
+   "category": "trustbound",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00993",
+   "category": "trustbound",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01873",
+   "category": "trustbound",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00588",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02167",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02016",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00327",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00325",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00759",
+   "category": "trustbound",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01139",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01694",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01371",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02254",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00423",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01801",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01140",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00180",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02617",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01945",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02347",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02445",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00501",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02720",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00318",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01070",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01541",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02157",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01868",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01612",
+   "category": "weakrand",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02500",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00485",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02705",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01860",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00140",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01163",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02425",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00900",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01782",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01786",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00231",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01842",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00654",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02501",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01602",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02422",
+   "category": "weakrand",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01893",
+   "category": "xpathi",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01224",
+   "category": "xpathi",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01771",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02495",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02329",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01593",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01251",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00147",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00544",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01048",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02596",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00717",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest02594",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01343",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00894",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00891",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest00151",
+   "category": "xss",
+   "realVulnerability": false
+  },
+  {
+   "name": "BenchmarkTest01657",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00467",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01172",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00492",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00048",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00382",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02578",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00547",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01261",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02327",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02057",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01596",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest02047",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00156",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01268",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest00388",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01589",
+   "category": "xss",
+   "realVulnerability": true
+  },
+  {
+   "name": "BenchmarkTest01171",
+   "category": "xss",
+   "realVulnerability": true
+  }
+ ]
+}
