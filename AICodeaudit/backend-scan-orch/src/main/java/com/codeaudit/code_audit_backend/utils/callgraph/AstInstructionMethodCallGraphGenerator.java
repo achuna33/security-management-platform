@@ -236,6 +236,29 @@ public class AstInstructionMethodCallGraphGenerator extends MethodCallGraphGener
             String desc  = inferCtorDescriptor(ctorExpr, importMap, localTypeMap);
             callees.add(owner + ".<init>" + desc);
         }
+        // 方法引用（Type::name / this::name）调用边（2026-10 lambda/Stream 链断整改）：
+        // stream().map(Foo::convert) / forEach(this::sink) 的目标此前无任何边——链在
+        // 函数式接口调用处断裂。owner 可解析（类型名/this）时按同名方法全重载扇出；
+        // 实例表达式引用（obj::bar）owner 不可知，保守跳过不猜。
+        for (com.github.javaparser.ast.expr.MethodReferenceExpr refExpr
+                : node.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr.class)) {
+            if (isInsideOtherLambda(refExpr, lambdaBoundary)) {
+                continue;
+            }
+            String identifier = refExpr.getIdentifier();
+            if (identifier == null || identifier.isEmpty() || "new".equals(identifier)) {
+                continue;
+            }
+            String scope = refExpr.getScope() != null ? refExpr.getScope().toString() : "";
+            String ownerFqn = "this".equals(scope) ? currentClass : resolveTypeFqn(scope, importMap);
+            if (ownerFqn == null || ownerFqn.isEmpty()) {
+                continue;
+            }
+            for (String target : MethodCallGraphGenerator.methodReferenceTargets(
+                    getGlobalDeclarationIndex(), ownerFqn, identifier)) {
+                callees.add(target);
+            }
+        }
         for (LambdaExpr lambdaExpr : node.findAll(LambdaExpr.class)) {
             if (isNestedOutsideBoundary(lambdaExpr, lambdaBoundary)) {
                 continue;

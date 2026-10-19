@@ -48,6 +48,18 @@ internal static class SyntaxProvenFlow
                     if (IsSanitizer(inv, spec))
                     {
                         sanitizedSql |= ClearsSql(spec, inv);
+                        // 参数化污点入对象：Parameters.Add(tainted)/AddWithValue(tainted) 把 receiver
+                        // 标记为污点携带——无参调用形态（cmd.ExecuteNonQuery()）的 sink 因污点必要
+                        // 条件查不到 receiver 会静默丢失 SANITIZED 判定；此处补传播，最终 verdict
+                        // 仍由 sanitizedSql 裁决（参数化 → SANITIZED，不放大误报）
+                        if (ClearsSql(spec, inv) && HasTaintedIdent(inv, tainted))
+                        {
+                            var receiver = LeftmostReceiver(inv);
+                            if (receiver != null)
+                            {
+                                tainted.Add(receiver);
+                            }
+                        }
                     }
                     TrySink(inv, relative, spec, facts, method, tainted, sanitizedSql);
                     break;
@@ -117,6 +129,17 @@ internal static class SyntaxProvenFlow
             return tainted.Contains(id.Identifier.Text);
         }
         return false;
+    }
+
+    /// <summary>调用链最左端 receiver 标识符（cmd.Parameters.Add → "cmd"）；非标识符开头返回 null。</summary>
+    private static string? LeftmostReceiver(InvocationExpressionSyntax inv)
+    {
+        var expr = inv.Expression;
+        while (expr is MemberAccessExpressionSyntax ma)
+        {
+            expr = ma.Expression;
+        }
+        return expr is IdentifierNameSyntax id ? id.Identifier.Text : null;
     }
 
     private static bool IsSource(SyntaxNode node, AnalysisSpec spec)

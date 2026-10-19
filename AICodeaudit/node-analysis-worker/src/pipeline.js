@@ -227,6 +227,10 @@ function analyzeProject(projectPath, options) {
   const functions = [];
   const findings = [];
   const importsByFile = {};
+  // 包级 import（require('mongodb') / from 'mongoose'）：importsByFile 只收相对路径
+  //（供项目内 callee 解析），裸包名不进——MongoDB 语境门单独收集，否则语境门恒空
+  //（.find() 全被拦死，NoSQL 检测整体失效）
+  const pkgImportsByFile = {};
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -242,6 +246,7 @@ function analyzeProject(projectPath, options) {
     }
     const text = fs.readFileSync(file, 'utf8');
     const rel = relFile(root, file);
+    pkgImportsByFile[rel] = collectPackageSpecifiers(text);
     if (isLikelyMinifiedText(text)) {
       skippedStats.minified++;
       continue;
@@ -254,7 +259,7 @@ function analyzeProject(projectPath, options) {
   }
   resolveProjectCallees(root, functions, calls, importsByFile);
   // TODO-T2：imports 收集完毕后计算 MongoDB 语境文件集（.find/aggregate 判 NoSQL 的前置门）
-  MONGO_FILES = computeMongoFiles(importsByFile);
+  MONGO_FILES = computeMongoFiles(pkgImportsByFile);
   try {
     return analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedStats,
       symbols, calls, functions, findings, importsByFile, parseErrors);
@@ -1038,19 +1043,33 @@ function isSanitizerExpr(s, sanitizerFnNames) {
 // TODO-T2 MongoDB 语境：`.find()/.findOne()/.aggregate()` 在 DOM/数组（jQuery/lodash/原生）里是
 // 查询/遍历而非 NoSQL 查询——仅当所在文件引入 mongodb/mongoose 才按 NoSQL 判定（同步分析，模块级安全）
 let MONGO_FILES = null;
-function computeMongoFiles(importsByFile) {
+function computeMongoFiles(pkgImportsByFile) {
   const s = new Set();
   const re = /(^|\/)(mongodb|mongoose)(\/|$)/;
-  Object.keys(importsByFile || {}).forEach((rel) => {
-    const specs = importsByFile[rel] || [];
+  Object.keys(pkgImportsByFile || {}).forEach((rel) => {
+    const specs = pkgImportsByFile[rel] || [];
     for (let i = 0; i < specs.length; i++) {
-      if (re.test(String(specs[i].specifier || ''))) {
+      if (re.test(String(specs[i]))) {
         s.add(rel);
         return;
       }
     }
   });
   return s;
+}
+
+/** 包级 specifier 提取：require('x') / import ... from 'x'，排除相对路径与绝对路径。 */
+function collectPackageSpecifiers(text) {
+  const specs = [];
+  const re = /(?:require\s*\(\s*|from\s+)['"]([^'"]+)['"]/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const spec = m[1];
+    if (!spec.startsWith('.') && !spec.startsWith('/')) {
+      specs.push(spec);
+    }
+  }
+  return specs;
 }
 
 function maybeSink(fn, callee, args, argTaint, taint, findings, sinkHits, line, sanitizerFnNames) {

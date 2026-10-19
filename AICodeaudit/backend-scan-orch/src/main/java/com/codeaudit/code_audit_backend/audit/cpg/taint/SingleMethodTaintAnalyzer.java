@@ -287,23 +287,144 @@ public final class SingleMethodTaintAnalyzer {
         return Result.withSourceKindAndCategories(result, entryKind, categories);
     }
 
-    private static CodeParser.MethodInfo findMethod(CodeParser.ParseResult parseResult, String methodEntry) {
-        if (parseResult.getMethods() == null) {
+    /**
+     * 目标方法定位（2026-10 重载消歧）：同名重载不再"名字首匹配"——entry 携带参数
+     * 签名（源码型 (int,String) / JVM 描述符型 (ILjava/lang/String;)）时按
+     * 参数个数+类型简单名消歧；entry 无签名或不可分辨时回退名字首匹配（旧行为，
+     * 不恶化）。原实现丢弃括号内的参数信息，重载类（query(String)/query(int,String)）
+     * 永远取 methods 列表第一个——审计第一类"同名重载取错方法"整改点。
+     */
+    static CodeParser.MethodInfo findMethod(CodeParser.ParseResult parseResult, String methodEntry) {
+        if (parseResult == null || parseResult.getMethods() == null) {
             return null;
         }
         String base = methodEntry != null ? methodEntry : "";
+        String entryParamText = null;
         int open = base.indexOf('(');
         if (open >= 0) {
+            int close = base.lastIndexOf(')');
+            entryParamText = close > open ? base.substring(open + 1, close) : base.substring(open + 1);
             base = base.substring(0, open);
         }
         int dot = base.lastIndexOf('.');
         String name = dot >= 0 ? base.substring(dot + 1) : base;
+        java.util.List<String> entryParamTypes = parseEntryParamTypes(entryParamText);
+
+        CodeParser.MethodInfo firstByName = null;
         for (CodeParser.MethodInfo method : parseResult.getMethods()) {
-            if (name.equals(method.getName()) || base.equals(parseResult.getClassName() + "." + method.getName())) {
+            boolean nameMatch = name.equals(method.getName())
+                    || base.equals(parseResult.getClassName() + "." + method.getName());
+            if (!nameMatch) {
+                continue;
+            }
+            if (firstByName == null) {
+                firstByName = method;
+            }
+            if (entryParamTypes != null && signatureCompatible(method, entryParamTypes)) {
                 return method;
             }
         }
-        return null;
+        return firstByName;
+    }
+
+    /** entry 参数文本 → 类型 token 列表；null=entry 无签名信息（回退首匹配）。 */
+    static java.util.List<String> parseEntryParamTypes(String entryParamText) {
+        if (entryParamText == null || entryParamText.trim().isEmpty()) {
+            return null;
+        }
+        java.util.List<String> types = new java.util.ArrayList<String>();
+        for (String token : entryParamText.split(",")) {
+            String trimmed = token.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            int space = trimmed.indexOf(' ');
+            types.add(space > 0 ? trimmed.substring(0, space) : trimmed);
+        }
+        // JVM 描述符无逗号分隔（(ILjava/lang/String;) 整体一个 token）：按描述符语法拆分
+        if (types.size() == 1 && types.get(0).indexOf(';') >= 0) {
+            types = splitJvmDescriptor(types.get(0));
+        }
+        return types;
+    }
+
+    /** JVM 描述符参数拆分：L…; 一段（段内的基本类型字符不截断）、[ 并入后继、基本类型单段。 */
+    static java.util.List<String> splitJvmDescriptor(String descriptor) {
+        java.util.List<String> parts = new java.util.ArrayList<String>();
+        StringBuilder current = new StringBuilder();
+        boolean inObject = false;
+        for (int i = 0; i < descriptor.length(); i++) {
+            char c = descriptor.charAt(i);
+            current.append(c);
+            if (c == 'L') {
+                // 描述符里裸 'L' 只会是对象类型开头（基本类型字符已在上个分支消费并 reset）
+                inObject = true;
+            } else if (c == ';') {
+                parts.add(current.toString());
+                current.setLength(0);
+                inObject = false;
+            } else if (!inObject && "BCDFIJSZ".indexOf(c) >= 0) {
+                parts.add(current.toString());
+                current.setLength(0);
+            }
+        }
+        if (current.length() > 0) {
+            parts.add(current.toString());
+        }
+        return parts;
+    }
+
+    /** 参数个数一致且逐位类型简单名一致（JVM 描述符/源码形态归一化后比对）。 */
+    private static boolean signatureCompatible(CodeParser.MethodInfo method, java.util.List<String> entryParamTypes) {
+        java.util.List<CodeParser.ParameterInfo> params = method.getParameters();
+        int declared = params == null ? 0 : params.size();
+        if (declared != entryParamTypes.size()) {
+            return false;
+        }
+        if (declared == 0) {
+            return true;
+        }
+        for (int i = 0; i < declared; i++) {
+            if (!simpleTypeName(entryParamTypes.get(i)).equalsIgnoreCase(
+                    simpleTypeName(params.get(i).getType()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 类型简单名归一化：剥包名/泛型/数组/可变参；JVM 描述符（L...;/[...）取末段标识符。 */
+    private static String simpleTypeName(String type) {
+        if (type == null) {
+            return "";
+        }
+        String t = type.trim();
+        while (t.startsWith("[")) {
+            t = t.substring(1);
+        }
+        if (t.endsWith("...")) {
+            t = t.substring(0, t.length() - 3);
+        }
+        if (t.endsWith(";") && t.startsWith("L")) {
+            t = t.substring(1, t.length() - 1);
+        }
+        t = t.replace('/', '.');
+        // JVM 基本类型码 → 源码类型名（比对口径归一）
+        if (t.equals("I")) return "int";
+        if (t.equals("J")) return "long";
+        if (t.equals("Z")) return "boolean";
+        if (t.equals("D")) return "double";
+        if (t.equals("F")) return "float";
+        if (t.equals("C")) return "char";
+        if (t.equals("B")) return "byte";
+        if (t.equals("S")) return "short";
+        if (t.equals("V")) return "void";
+        int generic = t.indexOf('<');
+        if (generic > 0) {
+            t = t.substring(0, generic);
+        }
+        int lastDot = Math.max(t.lastIndexOf('.'), t.lastIndexOf('$'));
+        return lastDot >= 0 ? t.substring(lastDot + 1) : t;
     }
 
     private static boolean isTainted(String value,

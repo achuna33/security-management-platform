@@ -649,6 +649,36 @@ public class MethodCallGraphGenerator {
         globalDeclarationIndex.put(key, existing + INDEX_VALUE_SEPARATOR + value);
     }
 
+    /**
+     * 方法引用（Type::name / this::name）的调用目标扇出（2026-10 lambda/Stream 链断整改）：
+     * 引用处无实参上下文，无法确定重载签名——对该类型同名方法的全部声明建边
+     * （宁多链不漏链；多边只可能多报链，不会漏报）。
+     */
+    public static java.util.List<String> methodReferenceTargets(Map<String, String> index,
+                                                                 String typeFqn,
+                                                                 String methodName) {
+        java.util.List<String> targets = new java.util.ArrayList<String>();
+        if (index == null || typeFqn == null || methodName == null) {
+            return targets;
+        }
+        String type = rawTypeName(resolveIndexedTypeName(index, typeFqn));
+        if (type == null || type.isEmpty()) {
+            return targets;
+        }
+        String prefix = METHOD_INDEX_PREFIX + type + "." + methodName + "#";
+        for (Map.Entry<String, String> entry : index.entrySet()) {
+            if (entry.getKey().startsWith(prefix)
+                    && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                for (String value : entry.getValue().split(INDEX_VALUE_SEPARATOR, -1)) {
+                    if (!value.isEmpty()) {
+                        targets.add(value);
+                    }
+                }
+            }
+        }
+        return targets;
+    }
+
     public static List<String> findImplementationMethodTargets(Map<String, String> index,
                                                                String interfaceFqn,
                                                                String methodName,
