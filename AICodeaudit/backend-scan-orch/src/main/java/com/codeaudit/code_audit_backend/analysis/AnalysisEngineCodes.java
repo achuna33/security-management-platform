@@ -125,4 +125,22 @@ public final class AnalysisEngineCodes {
     public static boolean isAiMem(String engineCode) {
         return AI_MEM.equals(normalize(engineCode));
     }
+
+    /**
+     * 白名单判定引擎产出是否属于 SAST 规则扫描：自家规则引擎 + 外部规则扫描器 SARIF。
+     * 空值经 normalize 默认 INTERNAL，归 SAST（与存量"空视为 SAST"兼容）。
+     * 白名单之外的引擎（AI_MEM 及未来 AI 检测通道）一律视为 AI 发现。
+     */
+    public static boolean isSastEngine(String engineCode) {
+        String normalized = normalize(engineCode);
+        return INTERNAL.equals(normalized)
+                || INTERNAL_FAST.equals(normalized)
+                || CODEQL.equals(normalized)
+                || JAVA_DEEP.equals(normalized)
+                || GO_DEEP.equals(normalized)
+                || PHP_SAST.equals(normalized)
+                || NODE_SAST.equals(normalized)
+                || CSHARP_SAST.equals(normalized)
+                || EXTERNAL_SARIF.equals(normalized);
+    }
 }

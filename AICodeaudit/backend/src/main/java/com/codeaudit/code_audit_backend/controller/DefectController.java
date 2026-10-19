@@ -34,7 +34,9 @@ public class DefectController {
                                                           @RequestParam(required = false) Long taskId,
                                                           @RequestParam(required = false) String engine,
                                                           @RequestParam(required = false) Integer page,
-                                                          @RequestParam(required = false) Integer size) {
+                                                          @RequestParam(required = false) Integer size,
+                                                          @RequestParam(required = false, defaultValue = "false")
+                                                          boolean groupByFinding) {
         logger.info("Received request for defects with projectId: {}", projectId);
 
         if (projectId == null) {
@@ -50,16 +52,26 @@ public class DefectController {
         long total;
         boolean paged = page != null;
         if (paged) {
-            // 分页模式：总数 + 类型聚合走查询，defects 只含当前页切片——大结果集响应提速
-            com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO pageData = vulnerabilityService
-                    .getVulnerabilityPage(projectId, resolvedTaskId, resolvedEngine, page,
-                            size == null ? 500 : size);
-            vulnerabilities = pageData.getItems();
-            byType = pageData.getByType();
-            total = pageData.getTotal();
-            logger.info("Found {} code defects (paged {}/{}) for projectId: {} (SCA excluded)",
-                    total, pageData.getPage() + 1, (int) Math.ceil((double) total / pageData.getSize()),
-                    projectId);
+            if (groupByFinding) {
+                // finding 级去重（16678/16652 案例）：同漏洞编号折叠为代表行+chainCount，
+                // 分页/总数/类型聚合均按组计
+                com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO pageData = vulnerabilityService
+                        .getVulnerabilityPageGrouped(projectId, resolvedTaskId, resolvedEngine, page,
+                                size == null ? 500 : size);
+                vulnerabilities = pageData.getItems();
+                byType = pageData.getByType();
+                total = pageData.getTotal();
+            } else {
+                // 分页模式：总数 + 类型聚合走查询，defects 只含当前页切片——大结果集响应提速
+                com.codeaudit.code_audit_backend.dto.VulnerabilityPageDTO pageData = vulnerabilityService
+                        .getVulnerabilityPage(projectId, resolvedTaskId, resolvedEngine, page,
+                                size == null ? 500 : size);
+                vulnerabilities = pageData.getItems();
+                byType = pageData.getByType();
+                total = pageData.getTotal();
+            }
+            logger.info("Found {} code defects (page={}, groupByFinding={}) for projectId: {} (SCA excluded)",
+                    total, page, groupByFinding, projectId);
         } else {
             // 从漏洞服务获取漏洞数据
             logger.info("Fetching vulnerabilities for projectId: {}", projectId);
@@ -68,7 +80,11 @@ public class DefectController {
                     .stream()
                     .filter(v -> !"SCA".equalsIgnoreCase(v.getType()))
                     .collect(Collectors.toList());
-            logger.info("Found {} code defects for projectId: {} (SCA excluded)", vulnerabilities.size(), projectId);
+            if (groupByFinding) {
+                vulnerabilities = groupDtosByFinding(vulnerabilities);
+            }
+            logger.info("Found {} code defects (groupByFinding={}) for projectId: {} (SCA excluded)",
+                    vulnerabilities.size(), groupByFinding, projectId);
             byType = vulnerabilities.stream()
                     .collect(Collectors.groupingBy(
                             v -> v.getType() != null ? v.getType() : "unknown",
@@ -154,17 +170,54 @@ public class DefectController {
         defect.put("discoverySource", vulnerability.getDiscoverySource() != null ? vulnerability.getDiscoverySource() : "SAST");
         defect.put("degradationReason", vulnerability.getDegradationReason());
         defect.put("entryReach", vulnerability.getEntryReach());
+        // finding 级去重（groupByFinding）时代表行携带同漏洞编号折叠的链路行数
+        defect.put("chainCount", vulnerability.getChainCount());
         // TODO-138：Web 输入源标记——此白名单遗漏曾导致列表行不带标记，前端全按 UNKNOWN、筛选「有 Web 输入源」恒空
         defect.put("inputSourceMark", vulnerability.getInputSourceMark());
         defect.put("inputSourceCategories", vulnerability.getInputSourceCategories());
         return defect;
     }
 
-    /** 单条漏洞大字段按需拉取：列表分页行不含 callGraph/pathChains，选中/展开路径时才取。 */
+    /** 全量模式下按 finding 折叠 DTO（代表=最小 id；回填 chainCount；保持原相对顺序）。 */
+    private static List<VulnerabilityDTO> groupDtosByFinding(List<VulnerabilityDTO> vulnerabilities) {
+        List<Object[]> lightRows = new java.util.ArrayList<Object[]>(vulnerabilities.size());
+        Map<Long, VulnerabilityDTO> byId = new java.util.HashMap<Long, VulnerabilityDTO>();
+        for (VulnerabilityDTO dto : vulnerabilities) {
+            lightRows.add(new Object[]{dto.getId(), dto.getFindingId(), dto.getFindingFingerprint(), dto.getType()});
+            byId.put(dto.getId(), dto);
+        }
+        List<com.codeaudit.code_audit_backend.service.DefectFindingGrouper.FindingGroup> groups =
+                com.codeaudit.code_audit_backend.service.DefectFindingGrouper.groupLightRows(lightRows);
+        List<VulnerabilityDTO> merged = new java.util.ArrayList<VulnerabilityDTO>(groups.size());
+        for (com.codeaudit.code_audit_backend.service.DefectFindingGrouper.FindingGroup group : groups) {
+            VulnerabilityDTO rep = byId.get(group.getRepresentativeId());
+            if (rep != null) {
+                rep.setChainCount(group.getChainCount());
+                merged.add(rep);
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * 单条漏洞大字段按需拉取：列表分页行不含 callGraph/pathChains，选中/展开路径时才取。
+     * includeSiblingChains=1 时聚合同 finding 兄弟链路到 mapperCallerGraph.chains
+     * （上限 20 条，truncated 标注），配合列表 finding 去重：一条代表行展开看到全部链。
+     */
     @GetMapping("/{id:[0-9]+}/callGraph")
-    public ResponseEntity<Map<String, Object>> getDefectCallGraph(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> getDefectCallGraph(
+            @PathVariable Long id,
+            @RequestParam(required = false, defaultValue = "false") boolean includeSiblingChains) {
         try {
             VulnerabilityDTO vulnerability = vulnerabilityService.getVulnerabilityDetail(id);
+            if (includeSiblingChains && vulnerability.getCallGraph() != null
+                    && !vulnerability.getCallGraph().trim().isEmpty()) {
+                List<String> siblings = vulnerabilityService.findSiblingCallGraphs(id, SIBLING_CHAIN_LIMIT);
+                if (!siblings.isEmpty()) {
+                    vulnerability.setCallGraph(com.codeaudit.code_audit_backend.audit.ai.AuditTargetGrouper
+                            .appendChainsToCallGraphJson(vulnerability.getCallGraph(), siblings, SIBLING_CHAIN_LIMIT));
+                }
+            }
             Map<String, Object> body = new java.util.HashMap<>();
             body.put("id", vulnerability.getId());
             body.put("callGraph", vulnerability.getCallGraph());
@@ -175,6 +228,9 @@ public class DefectController {
             return ResponseEntity.notFound().build();
         }
     }
+
+    /** 兄弟链路聚合上限：多路径子行展示上限（与 per-sink-path-cap 同量级）。 */
+    private static final int SIBLING_CHAIN_LIMIT = 20;
 
     private String resolveEngine(Long projectId, String engine) {
         if (engine != null && !engine.trim().isEmpty()) {

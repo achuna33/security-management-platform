@@ -36,4 +36,14 @@ public interface AuditChainRepository extends JpaRepository<AuditChainEntity, Lo
     /** P2/TODO-147：批量定位——漏洞作用域版本。 */
     List<AuditChainEntity> findByVulnerabilityIdAndChainIdIn(Long vulnerabilityId,
                                                              Collection<String> chainIds);
+
+    /**
+     * TODO-150 P0 项目黑板总览：项目全部链的轻量投影（窄列构造器表达式，不加载
+     * coverage/back_edges 等 JSON 大列）——聚合组装按链 id 升序分批消费，消除逐链 N+1。
+     */
+    @org.springframework.data.jpa.repository.Query(
+            "select new com.codeaudit.code_audit_backend.repository.projection.ChainLightRow("
+                    + "c.id, c.chainId, c.vulnerabilityId, c.sinkFile, c.sinkMethod) "
+                    + "from AuditChainEntity c where c.projectId = ?1 order by c.id asc")
+    List<com.codeaudit.code_audit_backend.repository.projection.ChainLightRow> findLightByProjectId(Long projectId);
 }

@@ -70,6 +70,24 @@ public class ProjectConfigDTO {
     /** 项目级嵌入模型覆盖；null/空 = 跟随系统 RAG_EMBEDDING 绑定 */
     private String aiEmbeddingModel;
 
+    /**
+     * AI 审计高级范围过滤——漏洞类型白名单（CSV 权威类型码）；与危害等级白名单并集。
+     * 请求侧：null = 未携带不重置；空串 = 显式清除（该维度不参与）。
+     */
+    private String aiAuditFilterVulnTypes;
+
+    /**
+     * AI 审计高级范围过滤——危害等级白名单（CSV：CRITICAL/HIGH/MEDIUM/LOW）；与漏洞类型白名单并集。
+     * 请求侧：null = 未携带不重置；空串 = 显式清除（该维度不参与）。
+     */
+    private String aiAuditFilterSeverities;
+
+    /**
+     * AI 审计高级范围过滤——Web 输入源模式：null/空 = 不过滤；
+     * ONLY_WEB=仅审计有 Web 输入源；EXCLUDE_WEB=仅审计无 Web 输入源。
+     */
+    private String aiAuditFilterWebSource;
+
     private Boolean securityAgentEnabled;
 
     private Boolean securityAgentAutoRun;

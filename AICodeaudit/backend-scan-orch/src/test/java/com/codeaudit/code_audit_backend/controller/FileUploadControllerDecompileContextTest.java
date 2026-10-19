@@ -2,6 +2,8 @@ package com.codeaudit.code_audit_backend.controller;
 
 import org.junit.jupiter.api.Test;
 
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveClassContext;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -111,8 +113,8 @@ class FileUploadControllerDecompileContextTest {
             zos.closeEntry();
         }
 
-        try (FileUploadController.ArchiveClassContext ctx =
-                new FileUploadController.ArchiveClassContext(archive, null)) {
+        try (ArchiveClassContext ctx =
+                new ArchiveClassContext(archive, null)) {
             assertNotNull(ctx.classBytes("decompilectx/Dep.class"), "平铺条目（classes 前缀）应命中");
             assertNotNull(ctx.classBytes("decompilectx/Dep.class"), "记忆化后仍应命中");
             byte[] inner = ctx.classBytes("innerj/InnerDep.class");
@@ -125,10 +127,42 @@ class FileUploadControllerDecompileContextTest {
         }
     }
 
+    /**
+     * 游标回看回归：先做一次注定未命中的查找（如 JDK 类兜底）把嵌套 jar 游标推进到底，
+     * 再查找已加载嵌套 jar 内的类——不得因游标到头而漏查内存缓存
+     * （扫描期会话冷启动反编译 Target→Dep 即命中此序：Object 兜底先耗尽游标）。
+     */
+    @Test
+    void archiveContextLooksBackIntoAlreadyLoadedNestedJars() throws Exception {
+        byte[] dep = fixture("Dep.class");
+
+        ByteArrayOutputStream nestedBuf = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(nestedBuf)) {
+            zos.putNextEntry(new ZipEntry("innerj/InnerDep.class"));
+            zos.write(dep);
+            zos.closeEntry();
+        }
+        Path archive = Files.createTempFile("ctx-cursor-", ".zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(archive))) {
+            zos.putNextEntry(new ZipEntry("BOOT-INF/lib/inner.jar"));
+            zos.write(nestedBuf.toByteArray());
+            zos.closeEntry();
+        }
+
+        try (ArchiveClassContext ctx = new ArchiveClassContext(archive, null)) {
+            assertNull(ctx.classBytes("no/such/Missing.class"),
+                    "先做一次未命中查找，把嵌套 jar 全部加载并推进游标到底");
+            byte[] inner = ctx.classBytes("innerj/InnerDep.class");
+            assertNotNull(inner, "游标到底后仍应从已加载嵌套 jar 缓存命中");
+            assertEquals(dep.length, inner.length);
+        } finally {
+            Files.deleteIfExists(archive);
+        }
+    }
+
     /** 索引式查找：dotted FQN → 索引条目（含嵌套）→ 字节。 */
     @Test
-    void archiveContextUsesIndexLookupWhenProvided() throws Exception {
-        byte[] dep = fixture("Dep.class");
+    void archiveContextUsesIndexLookupWhenProvided() throws Exception {        byte[] dep = fixture("Dep.class");
         Map<String, String> index = new HashMap<>();
         index.put("decompilectx.Dep", "BOOT-INF/lib/dep.jar!decompilectx/Dep.class");
 
@@ -147,8 +181,8 @@ class FileUploadControllerDecompileContextTest {
             zos.write(target0());
             zos.closeEntry();
         }
-        try (FileUploadController.ArchiveClassContext ctx =
-                new FileUploadController.ArchiveClassContext(archive, index::get)) {
+        try (ArchiveClassContext ctx =
+                new ArchiveClassContext(archive, index::get)) {
             byte[] hit = ctx.classBytes("decompilectx/Dep.class");
             assertNotNull(hit, "索引命中的嵌套条目应可读");
             assertEquals(dep.length, hit.length);

@@ -163,6 +163,28 @@ public class ProjectConfig {
     @Column(name = "ai_embedding_model", length = 128)
     private String aiEmbeddingModel;
 
+    /**
+     * AI 审计高级范围过滤——漏洞类型白名单（CSV，权威类型码）。与危害等级白名单为
+     * 并集关系：命中任一所选类型 或 任一所选等级 的候选进入 AI 审核。
+     * null/空 = 该维度不参与（默认，全部进入现有 AI 审核流程）；仅约束批量/自动派发，手动勾选不受限。
+     */
+    @Column(name = "ai_audit_filter_vuln_types", columnDefinition = "TEXT")
+    private String aiAuditFilterVulnTypes;
+
+    /**
+     * AI 审计高级范围过滤——危害等级白名单（CSV，取值 CRITICAL/HIGH/MEDIUM/LOW）。
+     * 与漏洞类型白名单为并集关系。null/空 = 该维度不参与。
+     */
+    @Column(name = "ai_audit_filter_severities", length = 64)
+    private String aiAuditFilterSeverities;
+
+    /**
+     * AI 审计高级范围过滤——Web 输入源模式：null/空 = 不过滤；
+     * ONLY_WEB=仅审计有 Web 输入源的候选；EXCLUDE_WEB=仅审计无 Web 输入源的候选。
+     */
+    @Column(name = "ai_audit_filter_web_source", length = 16)
+    private String aiAuditFilterWebSource;
+
     /** 是否在基础扫描完成后启用 Security Agent 子任务。 */
     @Column(name = "security_agent_enabled", nullable = false)
     private Boolean securityAgentEnabled = false;

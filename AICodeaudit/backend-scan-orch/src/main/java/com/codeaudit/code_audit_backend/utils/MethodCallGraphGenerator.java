@@ -47,9 +47,11 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.nodeTypes.NodeWithAnnotations;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.InvokeDynamicInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.AnnotationNode;
@@ -899,6 +901,11 @@ public class MethodCallGraphGenerator {
         }
         sortConcreteImplementations(index, concreteTypes);
         if (concreteTypes.size() > maxTargets) {
+            // 盲区声明（TODO-143 追加，沿用 P1-② 模式）：超上限的实现类被丢弃，
+            // 那些实现内的方法节点不可达——途经该实现的多态调用链漏报边界
+            log.warn("[BLIND_SPOT] 接口 {} 的具体实现 {} 个超过分发补边上限 {}，仅保留排序后前 {} 个："
+                            + "第 {}+ 个实现内的调用链将不可达",
+                    rootType, concreteTypes.size(), maxTargets, maxTargets, maxTargets + 1);
             return new ArrayList<String>(concreteTypes.subList(0, maxTargets));
         }
         return concreteTypes;
@@ -1335,6 +1342,11 @@ public class MethodCallGraphGenerator {
                             recordCallSite(callerKey, calledMethodFullName, currentLine);
                             addBytecodeImplementationTargets(
                                     callees, calledMethodFullName, ownerClassName, min.name, min.desc);
+                        } else if (insn instanceof InvokeDynamicInsnNode) {
+                            InvokeDynamicInsnNode indy = (InvokeDynamicInsnNode) insn;
+                            if (isLambdaMetafactory(indy.bsm)) {
+                                addLambdaImplementationEdges(callees, callerKey, indy.bsmArgs, currentLine);
+                            }
                         }
                     }
                 }
@@ -1415,6 +1427,19 @@ public class MethodCallGraphGenerator {
         }
 
         @Override
+        public void visitInvokeDynamicInsn(String name, String descriptor,
+                                            Handle bootstrapMethodHandle,
+                                            Object[] bootstrapMethodArguments) {
+            if (!isLambdaMetafactory(bootstrapMethodHandle)) {
+                return;
+            }
+            String currentMethodFullName = currentClassName + "." + currentMethodName;
+            addLambdaImplementationEdges(
+                    methodCallGraph.get(currentMethodFullName),
+                    currentMethodFullName, bootstrapMethodArguments, currentLine);
+        }
+
+        @Override
         public void visitLineNumber(int line, org.objectweb.asm.Label start) {
             currentLine = line;
             methodLine.putIfAbsent(currentClassName + "." + currentMethodName, String.valueOf(line));
@@ -1444,6 +1469,50 @@ public class MethodCallGraphGenerator {
                 methodCallGraph.computeIfAbsent(dispatchMethod, k -> new HashSet<String>()).add(target);
             }
             methodCallGraph.putIfAbsent(target, new HashSet<String>());
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // 字节码 invokedynamic（lambda/方法引用）补边
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private static final String LAMBDA_METAFACTORY_OWNER = "java/lang/invoke/LambdaMetafactory";
+
+    private static boolean isLambdaMetafactory(Handle bootstrapMethodHandle) {
+        return bootstrapMethodHandle != null
+                && LAMBDA_METAFACTORY_OWNER.equals(bootstrapMethodHandle.getOwner());
+    }
+
+    /**
+     * lambda/方法引用编译为 invokedynamic + LambdaMetafactory 引导，implMethod
+     * （bsmArgs 中的 Handle）指向真实目标：lambda 体合成的 lambda$xxx$0 私有方法，
+     * 或方法引用目标（含构造器引用的 <init>）。此前两条字节码路径只扫 MethodInsnNode，
+     * class-only 制品里 executor.submit(() -> …)/stream().map(this::fn) 的目标结构性零边。
+     * 与 MethodInsnNode 同口径补 CALLS 边（含接口实现类分发补边）；字符串拼接
+     * （StringConcatFactory）等其它引导方法不建边。
+     */
+    private void addLambdaImplementationEdges(Set<String> callees,
+                                              String callerKey,
+                                              Object[] bootstrapMethodArguments,
+                                              int currentLine) {
+        if (bootstrapMethodArguments == null) {
+            return;
+        }
+        for (Object bsmArg : bootstrapMethodArguments) {
+            if (!(bsmArg instanceof Handle)) {
+                continue;
+            }
+            Handle impl = (Handle) bsmArg;
+            if ("<clinit>".equals(impl.getName())) {
+                continue;
+            }
+            String ownerClassName = impl.getOwner().replace('/', '.');
+            String targetFullName = ownerClassName + "." + impl.getName() + impl.getDesc();
+            callees.add(targetFullName);
+            methodCallGraph.putIfAbsent(targetFullName, new HashSet<String>());
+            recordCallSite(callerKey, targetFullName, currentLine);
+            addBytecodeImplementationTargets(
+                    callees, targetFullName, ownerClassName, impl.getName(), impl.getDesc());
         }
     }
 

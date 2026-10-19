@@ -1690,7 +1690,22 @@ public class ProjectArchiveSession implements AutoCloseable {
                             classContent.bytes,
                             classContent.entryName,
                             classContent.companionClasses);
+            if (fullCode == null || fullCode.trim().isEmpty()) {
+                // TODO-150（AVUL-SAST-00016630 排障）：反编译空产物此前静默表现为「未找到实现」，
+                // 与 UI 查看器可见源码矛盾且无从定位——带上类名/条目告警
+                log.warn("类反编译产物为空 classFqn={} entry={} javaSource={} fileUuid={}",
+                        classFqn, classContent.entryName, classContent.javaSource, fileUuid);
+                return null;
+            }
             CodeParser.ParseResult parseResult = parser.parseSourceCode(fullCode);
+            if (parseResult.getMethods() == null || parseResult.getMethods().isEmpty()) {
+                // TODO-150：AST 解析零方法块（接口/常量类之外多为解析失败）——正是审计帧
+                // MISSING、补码 miss 而 UI 直显反编译文本可见的根因形态，带类名告警便于定位
+                if (fullCode.length() >= 1000) {
+                    log.warn("类源码 AST 解析未产出方法块 classFqn={} entry={} javaSource={} codeChars={} fileUuid={}",
+                            classFqn, classContent.entryName, classContent.javaSource, fullCode.length(), fileUuid);
+                }
+            }
             String resolvedClassName = parseResult.getClassName() != null ? parseResult.getClassName() : classFqn;
             String packageName = extractPackageName(resolvedClassName);
             Map<String, String> blocks = new HashMap<>();

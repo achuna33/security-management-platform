@@ -751,6 +751,9 @@ func (s *analysisState) registerFunction(fn *function) {
 }
 
 func (s *analysisState) packagePath(filename string) string {
+	if vendored := vendoredImportPath(filename); vendored != "" {
+		return vendored
+	}
 	modulePath, moduleDir := s.moduleForFile(filename)
 	dir := path.Dir(filename)
 	if moduleDir != "." && strings.HasPrefix(dir, moduleDir) {
@@ -764,6 +767,26 @@ func (s *analysisState) packagePath(filename string) string {
 		return modulePath
 	}
 	return strings.TrimSuffix(modulePath, "/") + "/" + strings.TrimPrefix(dir, "./")
+}
+
+// vendoredImportPath 实现 go module vendoring 语义：文件位于 vendor/ 段之下时，
+// 其后的路径即导入路径（"vendor/example.com/lib/util.go" → "example.com/lib"）。
+// 依赖拉取器（go mod vendor）产物由此与业务代码的 import 串对上键，跨包调用可解析建边；
+// 段匹配必须是完整的 "vendor" 目录段，避免误伤 "myvendor/" 一类前缀。
+// 余段不足两段（无 host/repo 形态）返回空，交回主流程推导。
+func vendoredImportPath(filename string) string {
+	segments := strings.Split(filepath.ToSlash(filename), "/")
+	for i, segment := range segments {
+		if segment != "vendor" || i+1 >= len(segments) {
+			continue
+		}
+		rest := strings.Join(segments[i+1:], "/")
+		if strings.Contains(rest, "/") {
+			return path.Dir(rest)
+		}
+		return ""
+	}
+	return ""
 }
 
 func (s *analysisState) moduleForFile(filename string) (string, string) {

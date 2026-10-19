@@ -25,4 +25,17 @@ public interface AuditChainEdgeRepository extends JpaRepository<AuditChainEdgeEn
     @Modifying
     @Transactional
     void deleteByChainEntityIdIn(Collection<Long> chainEntityIds);
+
+    /**
+     * TODO-150 P0 项目黑板总览：链 id 区间窄列投影（from/to JSON + 降级 ref，按链与
+     * seq 升序）——分批组装项目叠加 DAG 用，消除逐链 N+1。区间端点取自本项目链 id
+     * 切片的边界，区间内混入的其它项目链行由调用方按链 id 集合过滤。
+     */
+    @org.springframework.data.jpa.repository.Query(
+            "select new com.codeaudit.code_audit_backend.repository.projection.EdgeProjectionRow("
+                    + "e.chainEntityId, e.seq, e.fromJson, e.toJson, e.fromRef, e.toRef) "
+                    + "from AuditChainEdgeEntity e where e.chainEntityId >= ?1 and e.chainEntityId <= ?2 "
+                    + "order by e.chainEntityId asc, e.seq asc")
+    List<com.codeaudit.code_audit_backend.repository.projection.EdgeProjectionRow> findEdgeProjectionBetween(
+            Long fromChainEntityId, Long toChainEntityId);
 }

@@ -253,6 +253,56 @@ class ProjectConfigServiceImplTest {
     }
 
     @Test
+    void aiAuditScopeFilterNormalizesPersistsAndClearsExplicitly() {
+        // 归一化：统一大写、trim、去重；等级非法值剔除；Web 模式非法回退 null（不过滤）
+        org.junit.jupiter.api.Assertions.assertEquals("SQL_INJECTION,XSS",
+                ProjectConfigServiceImpl.normalizeFilterCsv(" SQL_INJECTION ,xss,, XSS ", false));
+        org.junit.jupiter.api.Assertions.assertEquals("HIGH,LOW",
+                ProjectConfigServiceImpl.normalizeFilterCsv(" high , low , BOGUS ,,HIGH ", true));
+        org.junit.jupiter.api.Assertions.assertNull(ProjectConfigServiceImpl.normalizeFilterCsv("  ,, ", false));
+        org.junit.jupiter.api.Assertions.assertEquals("ONLY_WEB",
+                ProjectConfigServiceImpl.normalizeWebSourceFilterMode("ONLY_WEB"));
+        org.junit.jupiter.api.Assertions.assertEquals("EXCLUDE_WEB",
+                ProjectConfigServiceImpl.normalizeWebSourceFilterMode("EXCLUDE_WEB"));
+        org.junit.jupiter.api.Assertions.assertNull(ProjectConfigServiceImpl.normalizeWebSourceFilterMode("EVERYTHING"));
+
+        // 未携带（null）不重置已有过滤配置
+        Long projectId = 50L;
+        Project project = new Project();
+        project.setId(projectId);
+        ProjectConfig existing = new ProjectConfig();
+        existing.setId(13L);
+        existing.setProjectId(projectId);
+        existing.setAiAuditFilterVulnTypes("SQL_INJECTION");
+        existing.setAiAuditFilterSeverities("HIGH");
+        existing.setAiAuditFilterWebSource("ONLY_WEB");
+
+        when(projectConfigRepository.findByProjectId(projectId)).thenReturn(existing);
+        when(projectConfigRepository.save(existing)).thenReturn(existing);
+        when(projectRepository.findById(projectId)).thenReturn(Optional.of(project));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        ProjectConfigDTO request = baseConfig(projectId);
+        ProjectConfigDTO result = service.createOrUpdateProjectConfig(request);
+        org.junit.jupiter.api.Assertions.assertEquals("SQL_INJECTION", existing.getAiAuditFilterVulnTypes());
+        org.junit.jupiter.api.Assertions.assertEquals("HIGH", existing.getAiAuditFilterSeverities());
+        org.junit.jupiter.api.Assertions.assertEquals("ONLY_WEB", existing.getAiAuditFilterWebSource());
+        org.junit.jupiter.api.Assertions.assertEquals("SQL_INJECTION", result.getAiAuditFilterVulnTypes());
+        org.junit.jupiter.api.Assertions.assertEquals("ONLY_WEB", result.getAiAuditFilterWebSource());
+
+        // 空串/空白/非法值 = 显式清除（该维度回到不参与过滤）
+        request.setAiAuditFilterVulnTypes("");
+        request.setAiAuditFilterSeverities("  ");
+        request.setAiAuditFilterWebSource("BOGUS");
+        ProjectConfigDTO cleared = service.createOrUpdateProjectConfig(request);
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiAuditFilterVulnTypes());
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiAuditFilterSeverities());
+        org.junit.jupiter.api.Assertions.assertNull(existing.getAiAuditFilterWebSource());
+        org.junit.jupiter.api.Assertions.assertNull(cleared.getAiAuditFilterVulnTypes());
+        org.junit.jupiter.api.Assertions.assertNull(cleared.getAiAuditFilterWebSource());
+    }
+
+    @Test
     void dependencyToggleFlipRepackageFailureKeepsOldPackageAndWarns() {
         // 地址/分支/凭证未变，仅依赖开关翻转：重打包失败不能阻断保存，
         // 否则开关落不了库，每次保存都会重试拉取（用户契约：无分支变化不重复拉源码）

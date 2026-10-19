@@ -38,8 +38,9 @@ class PhpCallGraphPersistenceServiceTest {
         List<Map<String, Object>> nodes = (List<Map<String, Object>>) graph.get("nodes");
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> edges = (List<Map<String, Object>>) graph.get("edges");
-        assertEquals(2, nodes.size());
-        assertEquals(1, edges.size());
+        // TODO-143：夹具含 1 条未解析调用——2 符号节点 + 1 php:unresolved 合成节点、2 边
+        assertEquals(3, nodes.size());
+        assertEquals(2, edges.size());
         assertEquals("php", nodes.get(0).get("language"));
         assertEquals("LARAVEL", nodes.get(0).get("framework"));
         assertEquals("static", edges.get(0).get("callType"));
@@ -49,6 +50,11 @@ class PhpCallGraphPersistenceServiceTest {
         assertTrue(!edges.get(0).containsKey("polymorphic"));
         // 分层铁律：图上不得出现值流字段
         assertTrue(!edges.get(0).containsKey("argumentMap"));
+        // 未解析调用以合成节点边保留（LOW 置信），不再静默丢弃
+        Map<String, Object> unresolvedEdge = edges.get(1);
+        assertTrue(String.valueOf(unresolvedEdge.get("calleeId")).startsWith("php:unresolved:"),
+                "未解析调用应指向 php:unresolved 合成节点: " + unresolvedEdge);
+        assertEquals("LOW", unresolvedEdge.get("confidence"));
     }
 
     @Test
@@ -117,8 +123,9 @@ class PhpCallGraphPersistenceServiceTest {
                 eq(34L), accumulatorCaptor.capture(), isNull(), buildIdCaptor.capture());
         assertEquals("php-sast:run-1", buildIdCaptor.getValue());
         CallGraphProjectAccumulator accumulator = accumulatorCaptor.getValue();
-        assertEquals(2, accumulator.getNodeCount());
-        assertEquals(1, accumulator.getRelationshipCount());
+        // TODO-143：+1 未解析合成节点与边（php:unresolved）
+        assertEquals(3, accumulator.getNodeCount());
+        assertEquals(2, accumulator.getRelationshipCount());
         assertEquals(MethodNeo4jIds.storageId(34L, "php:app/Repositories/UserRepository.php#findRaw"),
                 accumulator.getMethodNodesList().get(0).get("id"));
         verify(methodCallGraphService).cleanupProjectGraphBuild(34L, "php-sast:run-1");

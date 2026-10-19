@@ -24,6 +24,7 @@ import {
   FileProtectOutlined,
   RobotOutlined,
   EyeOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons';
 import {
   getAiConclusionTagPropsFromRecord,
@@ -415,6 +416,9 @@ const DefectAudit: React.FC = () => {
     const requestedEngine = params.get('engine');
     if (requestedTaskId) query.set('taskId', requestedTaskId);
     if (requestedEngine) query.set('engine', requestedEngine);
+    // finding 级去重（16678/16652 案例）：同漏洞编号的多条链路行折叠为代表行+链数标注，
+    // 选中代表行时 callGraph 聚合兄弟链为多路径子行
+    query.set('groupByFinding', 'true');
     const token = localStorage.getItem('token');
     const response = await fetch(
       `/api/defects?${query.toString()}`,
@@ -464,6 +468,7 @@ const DefectAudit: React.FC = () => {
         pathTotal: item.pathTotal,
         pathCompleted: item.pathCompleted,
         pathSinkConfirmed: item.pathSinkConfirmed,
+        chainCount: item.chainCount,
         findingFingerprint: item.findingFingerprint,
         aiAuditConclusion: item.aiAuditConclusion,
         aiAuditResult: item.aiAuditResult,
@@ -877,7 +882,8 @@ const DefectAudit: React.FC = () => {
     const load = existing ?? (async () => {
       try {
         const token = localStorage.getItem('token');
-        const res = await fetch(`/api/defects/${selectedDefectId}/callGraph`,
+        // includeSiblingChains：finding 级去重后代表行聚合兄弟链为多路径子行展示
+        const res = await fetch(`/api/defects/${selectedDefectId}/callGraph?includeSiblingChains=1`,
           token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const body = await res.json() as { id?: number; callGraph?: string };
@@ -1102,6 +1108,32 @@ const DefectAudit: React.FC = () => {
       key: 'aiAuditConclusion',
       width: 110,
       render: (_conclusion: string, record: DefectAuditRecord) => {
+        // 单漏洞审计进行中：该行 AI 结论位转圈提示，点击可打开进度抽屉
+        if (singleAuditRunning && auditingDefectId === record.id) {
+          return (
+            <Tag
+              icon={<LoadingOutlined spin />}
+              color="processing"
+              style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, maxWidth: 100, cursor: 'pointer' }}
+              onClick={() => openAiAuditDrawer(record)}
+            >
+              审计中
+            </Tag>
+          );
+        }
+        // 审计完成后的结果回读阶段：结论尚未落行，保留动画避免闪回旧结论
+        if (syncingDefectId === record.id) {
+          return (
+            <Tag
+              icon={<LoadingOutlined spin />}
+              color="processing"
+              style={{ fontSize: 11, padding: '0 6px', borderRadius: 4, maxWidth: 100, cursor: 'pointer' }}
+              onClick={() => openAiAuditDrawer(record)}
+            >
+              同步中
+            </Tag>
+          );
+        }
         const resolved = getAiConclusionTagPropsFromRecord(record.aiAuditResult, record.aiAuditConclusion);
         return (
           <Tag

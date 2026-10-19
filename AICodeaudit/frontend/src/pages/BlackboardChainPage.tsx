@@ -3,10 +3,12 @@
  * 路由：/blackboard-chain?defectId=X&projectId=Y；数据自取（/chains 端点），
  * 漏洞标题经路由 state 透传（刷新缺失时以缺陷 #id 兜底）。
  * 布局：面包屑 + 漏洞头（判定徽标/入口/模型）｜左链列表 + 右大画布（自动缩放）+ 叙事/证据面板。
+ * TODO-151：画布双形态——蛇形（TaintChainCanvas，默认）/ 力导向（TaintChainForceCanvas，
+ * ARTEX 资产覆盖图模式：邻域真实节点 + 折叠 + 浮动面板 + 缩放平移），选择记忆 localStorage。
  */
 import React from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Breadcrumb, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Radio, Row, Select, Spin, Tag, Typography } from 'antd';
+import { Breadcrumb, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Radio, Row, Segmented, Select, Spin, Tag, Typography } from 'antd';
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
@@ -20,8 +22,9 @@ import {
   CHAIN_VERDICT_META,
   type ChainDispositionView,
 } from '../utils/chainDispositions';
-import { nodeLabelOf, toTaintChainModel } from '../utils/taintChain';
+import { nodeLabelOf, toTaintChainModel, type TaintChainModel } from '../utils/taintChain';
 import TaintChainCanvas from '../components/TaintChainCanvas';
+import TaintChainForceCanvas from '../components/TaintChainForceCanvas';
 import BlackboardSummaryBadge from '../components/BlackboardSummaryBadge';
 import { get } from '../utils/api';
 
@@ -157,21 +160,43 @@ const BlackboardChainPage: React.FC = () => {
   const [showNeighbors, setShowNeighbors] = React.useState(true);
   const [showTrace, setShowTrace] = React.useState(true);
   const [context, setContext] = React.useState<ChainContextView | null>(null);
+  /** TODO-151：画布视图（蛇形=原有 / 力导向=ARTEX 资产覆盖图模式），选择记忆 localStorage。 */
+  const [viewMode, setViewMode] = React.useState<'snake' | 'force'>(() => {
+    try {
+      return window.localStorage.getItem('bbchain-view-v1') === 'force' ? 'force' : 'snake';
+    } catch {
+      return 'snake';
+    }
+  });
+  const switchViewMode = (v: 'snake' | 'force') => {
+    setViewMode(v);
+    try {
+      window.localStorage.setItem('bbchain-view-v1', v);
+    } catch { /* 存储不可用时静默 */ }
+  };
 
-  React.useEffect(() => {
+  /** TODO-151：实时图刷新（力导向浮动面板/蛇形视图共用取数；seq 防缺陷切换竞态）。 */
+  const [contextRefreshing, setContextRefreshing] = React.useState(false);
+  const contextSeqRef = React.useRef(0);
+  const refreshContext = React.useCallback(() => {
     if (!defectId) return;
-    let cancelled = false;
+    const seq = ++contextSeqRef.current;
+    setContextRefreshing(true);
     get<ChainContextView>(`/api/ai-audit/defects/${defectId}/chain-context${projectId ? `?projectId=${projectId}` : ''}`)
       .then((data) => {
-        if (!cancelled) setContext(data ?? null);
+        if (contextSeqRef.current === seq) setContext(data ?? null);
       })
       .catch(() => {
-        if (!cancelled) setContext(null);
+        if (contextSeqRef.current === seq) setContext(null);
+      })
+      .finally(() => {
+        if (contextSeqRef.current === seq) setContextRefreshing(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [defectId]);
+  }, [defectId, projectId]);
+
+  React.useEffect(() => {
+    refreshContext();
+  }, [refreshContext]);
 
   /** 叠加层组装：邻域边 + 轨迹边（含 verify_no_callers 的 zeroHit 目标）。 */
   const overlay = React.useMemo(() => {
@@ -292,7 +317,7 @@ const BlackboardChainPage: React.FC = () => {
         <Empty description="该缺陷暂无可视化链（链节点不足或未做链级处置）" style={{ padding: 48 }} />
       ) : (
         <Row gutter={12}>
-          {(chains ?? []).length > 1 && (
+          {(chains ?? []).length > 1 && viewMode === 'snake' && (
             <Col xs={24} md={5} lg={4}>
               <Card size="small" title={<span style={{ fontSize: 13 }}><PartitionOutlined /> 链（{chains!.length}）</span>} styles={{ body: { padding: 4 } }}>
                 {(chains ?? []).map((c, i) => {
@@ -328,14 +353,27 @@ const BlackboardChainPage: React.FC = () => {
               </Card>
             </Col>
           )}
-          <Col xs={24} md={(chains ?? []).length > 1 ? 19 : 24} lg={(chains ?? []).length > 1 ? 20 : 24}>
+          {/* TODO-151 v6：力导向模式全幅画布（ARTEX 大画布口径）——链列表收进画布卡头部切换器 */}
+          <Col xs={24} md={viewMode === 'snake' && (chains ?? []).length > 1 ? 19 : 24} lg={viewMode === 'snake' && (chains ?? []).length > 1 ? 20 : 24}>
             {active && (
               <>
                 <Card
                   size="small"
                   title={
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 13 }}>链画布</span>
+                      {viewMode === 'force' && (chains ?? []).length > 1 && (
+                        <Select
+                          size="small"
+                          style={{ minWidth: 200 }}
+                          value={active.chainId}
+                          onChange={(v) => setActiveChainId(v)}
+                          options={(chains ?? []).map((c, i) => ({
+                            value: c.chainId,
+                            label: `链 ${i + 1} · ${(c.nodeKeys ?? []).length} 节点${CHAIN_VERDICT_META[c.verdict as keyof typeof CHAIN_VERDICT_META] ? ` · ${CHAIN_VERDICT_META[c.verdict as keyof typeof CHAIN_VERDICT_META].label}` : ''}`,
+                          }))}
+                        />
+                      )}
                       {active.verdict && CHAIN_VERDICT_META[active.verdict as keyof typeof CHAIN_VERDICT_META] && (
                         <Tag
                           color={CHAIN_VERDICT_META[active.verdict as keyof typeof CHAIN_VERDICT_META].color}
@@ -350,7 +388,16 @@ const BlackboardChainPage: React.FC = () => {
                     </span>
                   }
                   extra={
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, fontSize: 12 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, fontSize: 12, flexWrap: 'wrap' }}>
+                      <Segmented
+                        size="small"
+                        value={viewMode}
+                        onChange={(v) => switchViewMode(v as 'snake' | 'force')}
+                        options={[
+                          { label: '蛇形', value: 'snake' },
+                          { label: '力导向', value: 'force' },
+                        ]}
+                      />
                       <Checkbox
                         checked={showNeighbors}
                         onChange={(e) => setShowNeighbors(e.target.checked)}
@@ -408,26 +455,44 @@ const BlackboardChainPage: React.FC = () => {
                       )}
                     </div>
                   )}
-                  {activeView === 'reported' ? (
-                    <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} layoutKey={`${defectId}:${active?.chainId ?? 'chain'}`} />
-                  ) : (() => {
+                  {(() => {
+                    const selectNode = (k: string, src: 'chain' | 'neighbor') => setSelectedNode({ key: k, source: src });
+                    /** TODO-151：蛇形（原有）/力导向（ARTEX 模式）双形态统一渲染。 */
+                    const renderCanvas = (model: TaintChainModel, layoutKey: string) => (
+                      viewMode === 'force' ? (
+                        <TaintChainForceCanvas
+                          chain={model}
+                          overlay={overlay}
+                          onSelectNode={selectNode}
+                          selectedKey={selectedNode?.key ?? null}
+                          onRefresh={refreshContext}
+                          refreshing={contextRefreshing}
+                        />
+                      ) : (
+                        <TaintChainCanvas
+                          chain={model}
+                          overlay={overlay}
+                          onSelectNode={selectNode}
+                          selectedKey={selectedNode?.key ?? null}
+                          layoutKey={layoutKey}
+                        />
+                      )
+                    );
+                    if (activeView === 'reported') {
+                      return renderCanvas(toTaintChainModel(active), `${defectId}:${active?.chainId ?? 'chain'}`);
+                    }
                     const idx = Number(activeView.slice(3));
                     const dc = (discovered ?? [])[idx];
-                    if (!dc) return <TaintChainCanvas chain={toTaintChainModel(active)} overlay={overlay} onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })} selectedKey={selectedNode?.key ?? null} layoutKey={`${defectId}:${active?.chainId ?? 'chain'}`} />;
+                    if (!dc) return renderCanvas(toTaintChainModel(active), `${defectId}:${active?.chainId ?? 'chain'}`);
                     return (
                       <>
-                        <TaintChainCanvas
-                          chain={toTaintChainModel({
-                            nodeKeys: dc.nodeKeys,
-                            verdict: null,
-                            refuteReason: null,
-                            evidenceRefs: null,
-                            entryType: 'HTTP_ROUTE',
-                          })}
-                          onSelectNode={(k, src) => setSelectedNode({ key: k, source: src })}
-                          selectedKey={selectedNode?.key ?? null}
-                          layoutKey={`${defectId}:dc-${idx}`}
-                        />
+                        {renderCanvas(toTaintChainModel({
+                          nodeKeys: dc.nodeKeys,
+                          verdict: null,
+                          refuteReason: null,
+                          evidenceRefs: null,
+                          entryType: 'HTTP_ROUTE',
+                        }), `${defectId}:dc-${idx}`)}
                         <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 6 }}>
                           长链由实时图 BFS 发现（项目内类，多入口类型：HTTP/定时/MQ/RPC/CLI/自然终点）；污点语义以上报链判定为准
                           {dc.entryKey ? `；入口 ${dc.entryKey}` : ''}

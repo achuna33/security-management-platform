@@ -4,6 +4,7 @@ import com.codeaudit.code_audit_backend.model.AuditChainVerdictEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 
 @Repository
@@ -13,6 +14,9 @@ public interface AuditChainVerdictRepository extends JpaRepository<AuditChainVer
     List<AuditChainVerdictEntity> findByChainEntityIdOrderByIdAsc(Long chainEntityId);
 
     List<AuditChainVerdictEntity> findByChainIdOrderByIdAsc(String chainId);
+
+    /** TODO-150 P0 项目黑板总览：链实体 id 集合批量取判定（id 升序，同链后写覆盖先写即最新）。 */
+    List<AuditChainVerdictEntity> findByChainEntityIdInOrderByIdAsc(Collection<Long> chainEntityIds);
 
     /** 黑板摘要（TODO-095）：链级判定分布计数。 */
     @org.springframework.data.jpa.repository.Query(

@@ -205,20 +205,60 @@ const BlackboardProjectPage: React.FC = () => {
   }, [sortedVulns]);
 
   const [vulnQuery, setVulnQuery] = React.useState('');
+  /* 输入即时受控、过滤消费防抖值（200ms）——大清单下每字符全量 filter+重渲染是输入卡顿源 */
+  const [debouncedQuery, setDebouncedQuery] = React.useState('');
+  React.useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(vulnQuery), 200);
+    return () => clearTimeout(timer);
+  }, [vulnQuery]);
   /* 过滤后编号沿用 codeById（不随过滤重排），保证「搜 V-05 → 命中行仍显示 V-05」 */
   const filteredVulns = React.useMemo(() => {
-    const q = vulnQuery.trim();
+    const q = debouncedQuery.trim();
     if (!q) return sortedVulns;
     return sortedVulns.filter((v) => matchVuln(v, codeById.get(v.id), q));
-  }, [vulnQuery, sortedVulns, codeById]);
+  }, [debouncedQuery, sortedVulns, codeById]);
 
   /* 搜索驱动聚焦：唯一命中 → 自动聚焦该漏洞（画布只留它的链路子图）；
      空查询/多命中 → 回全图。点行 ✕ 等手动操作不受此 effect 重放影响（deps 不变不重跑）。 */
   React.useEffect(() => {
-    const q = vulnQuery.trim();
+    const q = debouncedQuery.trim();
     if (!q) { setSelectedVulnId(null); return; }
     setSelectedVulnId(filteredVulns.length === 1 ? filteredVulns[0].id : null);
-  }, [vulnQuery, filteredVulns]);
+  }, [debouncedQuery, filteredVulns]);
+
+  /* 判定分布单遍统计（原为每次 render 三次全量 filter——TODO-150 P0） */
+  const stat = React.useMemo(() => {
+    let confirmed = 0;
+    let review = 0;
+    let refuted = 0;
+    for (const v of sortedVulns) {
+      if (v.verdict === 'CONFIRMED') confirmed += 1;
+      else if (v.verdict === 'REFUTED') refuted += 1;
+      else review += 1;
+    }
+    return { confirmed, review, refuted };
+  }, [sortedVulns]);
+
+  /* 漏洞清单窗口化渲染（TODO-150 P0）：固定行高 34（32 行体 + 2 缝），只渲染视口内
+     行 + overscan——数千漏洞时全量 DOM 是列表卡顿主源。范式同 DefectSidebarVirtualList。 */
+  const VULN_ROW_H = 34;
+  const vulnListRef = React.useRef<HTMLDivElement>(null);
+  const [vulnScrollTop, setVulnScrollTop] = React.useState(0);
+  const [vulnViewportH, setVulnViewportH] = React.useState(480);
+  React.useEffect(() => {
+    const el = vulnListRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) setVulnViewportH(entry.contentRect.height);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const vulnStart = Math.max(0, Math.floor(vulnScrollTop / VULN_ROW_H) - 6);
+  const vulnEnd = Math.min(
+    filteredVulns.length,
+    vulnStart + Math.ceil(vulnViewportH / VULN_ROW_H) + 12,
+  );
 
   const vColor = React.useCallback((v?: string | null) => {
     if (v === 'CONFIRMED') return T.risk.high.fg;
@@ -320,12 +360,6 @@ const BlackboardProjectPage: React.FC = () => {
     return <div style={{ padding: 24 }}><Empty description="缺少 projectId 参数" /></div>;
   }
 
-  const stat = {
-    confirmed: sortedVulns.filter((v) => v.verdict === 'CONFIRMED').length,
-    review: sortedVulns.filter((v) => v.verdict === 'INCONCLUSIVE' || !v.verdict).length,
-    refuted: sortedVulns.filter((v) => v.verdict === 'REFUTED').length,
-  };
-
   return (
     <div style={{ padding: '14px 20px' }}>
       <style>{`
@@ -381,48 +415,62 @@ const BlackboardProjectPage: React.FC = () => {
                 placeholder="搜索漏洞编号 / 名称，如 AVUL-SAST-00016209"
               />
             </div>
-            <div className="bb-scroll" style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
+            <div
+              ref={vulnListRef}
+              className="bb-scroll"
+              style={{ flex: 1, overflowY: 'auto', padding: 6 }}
+              onScroll={(e) => setVulnScrollTop(e.currentTarget.scrollTop)}
+            >
               {filteredVulns.length === 0 && (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无匹配漏洞" style={{ margin: '28px 0' }} />
               )}
-              {filteredVulns.map((v) => {
-                const sel = v.id === selectedVulnId;
-                const c = vColor(v.verdict);
-                return (
-                  <div
-                    key={v.id}
-                    onClick={() => setSelectedVulnId(sel ? null : v.id)}
-                    title={`${v.vulnNo ? `${v.vulnNo} · ` : ''}${v.file ?? ''} · ${v.chainCount} 条链 · 点击${sel ? '退出聚焦' : '聚焦链路'}`}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 8,
-                      padding: '7px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 2,
-                      background: sel ? T.interactive.selectedBg : 'transparent',
-                      border: `1px solid ${sel ? T.interactive.selectedBorder : 'transparent'}`,
-                      boxShadow: sel ? `inset 2.5px 0 0 ${c}` : 'none',
-                      transition: 'background .15s',
-                    }}
-                    onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = T.interactive.hoverBg; }}
-                    onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = 'transparent'; }}
-                  >
-                    <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: sel ? T.primary : T.text.tertiary, background: sel ? T.bg.surface : T.bg.muted, border: `1px solid ${T.border.subtle}`, padding: '0 4px', borderRadius: 3, flexShrink: 0 }}>
-                      {codeById.get(v.id)}
-                    </span>
-                    <span style={{ fontFamily: MONO, fontSize: 10.5, color: T.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                      {v.name || `#${v.id}`}
-                    </span>
-                    {v.vulnNo && (
-                      <span title={v.vulnNo} style={{ fontFamily: MONO, fontSize: 9, color: T.text.tertiary, flexShrink: 0 }}>
-                        …{v.vulnNo.slice(-5)}
+              <div style={{ position: 'relative', height: filteredVulns.length * VULN_ROW_H }}>
+                {filteredVulns.slice(vulnStart, vulnEnd).map((v, i) => {
+                  const idx = vulnStart + i;
+                  const sel = v.id === selectedVulnId;
+                  const c = vColor(v.verdict);
+                  return (
+                    <div
+                      key={v.id}
+                      onClick={() => setSelectedVulnId(sel ? null : v.id)}
+                      title={`${v.vulnNo ? `${v.vulnNo} · ` : ''}${v.file ?? ''} · ${v.chainCount} 条链 · 点击${sel ? '退出聚焦' : '聚焦链路'}`}
+                      style={{
+                        position: 'absolute',
+                        top: idx * VULN_ROW_H,
+                        left: 0,
+                        right: 0,
+                        height: VULN_ROW_H - 2,
+                        display: 'flex', alignItems: 'center', gap: 8,
+                        padding: '7px 10px', borderRadius: 6, cursor: 'pointer',
+                        boxSizing: 'border-box',
+                        background: sel ? T.interactive.selectedBg : 'transparent',
+                        border: `1px solid ${sel ? T.interactive.selectedBorder : 'transparent'}`,
+                        boxShadow: sel ? `inset 2.5px 0 0 ${c}` : 'none',
+                        transition: 'background .15s',
+                      }}
+                      onMouseEnter={(e) => { if (!sel) e.currentTarget.style.background = T.interactive.hoverBg; }}
+                      onMouseLeave={(e) => { if (!sel) e.currentTarget.style.background = 'transparent'; }}
+                    >
+                      <span style={{ fontFamily: MONO, fontSize: 9.5, fontWeight: 700, color: sel ? T.primary : T.text.tertiary, background: sel ? T.bg.surface : T.bg.muted, border: `1px solid ${T.border.subtle}`, padding: '0 4px', borderRadius: 3, flexShrink: 0 }}>
+                        {codeById.get(v.id)}
                       </span>
-                    )}
-                    {v.severity && (v.severity === 'CRITICAL' || v.severity === 'HIGH') && (
-                      <Tag color={v.severity === 'CRITICAL' ? 'red' : 'volcano'} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
-                        {v.severity === 'CRITICAL' ? '严重' : '高危'}
-                      </Tag>
-                    )}
-                  </div>
-                );
-              })}
+                      <span style={{ fontFamily: MONO, fontSize: 10.5, color: T.text.primary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                        {v.name || `#${v.id}`}
+                      </span>
+                      {v.vulnNo && (
+                        <span title={v.vulnNo} style={{ fontFamily: MONO, fontSize: 9, color: T.text.tertiary, flexShrink: 0 }}>
+                          …{v.vulnNo.slice(-5)}
+                        </span>
+                      )}
+                      {v.severity && (v.severity === 'CRITICAL' || v.severity === 'HIGH') && (
+                        <Tag color={v.severity === 'CRITICAL' ? 'red' : 'volcano'} style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
+                          {v.severity === 'CRITICAL' ? '严重' : '高危'}
+                        </Tag>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </Card>
 
@@ -468,6 +516,7 @@ const BlackboardProjectPage: React.FC = () => {
                 nodes={nodes} edges={edges} nodeTypes={nodeTypes}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
+                onlyRenderVisibleElements
                 fitView fitViewOptions={{ padding: 0.18, maxZoom: 1.05 }}
                 minZoom={0.12} maxZoom={2.2}
                 nodesDraggable

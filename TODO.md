@@ -1147,9 +1147,127 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：collector 4 新用例 + filter 6 用例全绿；索引树 scan-orch 全量 736 例仅 6 例存量基线红（零新增，V2 引擎全套件保持绿——POJO 规则未破坏既有口径）。
 - 残留：①需重部署+重扫项目 72 验证 16749 链由 INCONCLUSIVE 升为可确认（真实 WEB_REQUEST 源 + dbSource 起污）；②`pollutionMethod` 键（如 `dbSource.getDbUrl`）的对象级 getter 传播依赖既有机制，如仍有 sink 绑定缺口另立项；③入口徽标（TODO-135 分类器）对「request 签名即 handler」口径的同步复用可另评估。
 
+### TODO-142 [x] SAST 断链两修——扫描期反编译接归档上下文（TODO-140 收尾）+ Go vendor 导入解析（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交待用户确认后进行）
+- 背景：SAST 断链风险全面分析（五层：图建边丢边/引擎传播中断/源码输入失真/多栈可观测性/丢边型漏报无盲区声明）落地 P0 两修。
+- 修一（扫描期反编译归档上下文，TODO-140 残留①）：
+  - 根因：`TaintArtifactSession` 走四参 `getOrDecompile`（无归档查找），跨类引用缺失时 CFR 降级反编译（Could not load 注释体）→ 方法列表失真 → 逐跳被 OVERLOAD_SKIP 过滤的断链；TODO-140 只接了查看期两分支。
+  - 完成：`ArchiveClassContext` 自 FileUploadController 抽出为 `utils/archive` 共享类（public + classBytes/close 串行化，会话内多链并行反编译共享）；会话构造持有、close 释放；`getOrDecompile` 换五参版（缓存键自动 `|ctx` 隔离）。
+  - 连带真 bug：`scanNestedJars` 游标只前进不回看——先行的未命中查找（如 JDK 类兜底）把游标推进到底后，后续查找错过已加载嵌套 jar 内的类（查看期同样存在，顺序性漏查）——已加内存缓存回看修复 + 顺序回归用例。
+- 修二（Go vendor 导入解析，51ad61ae 依赖拉取割裂）：
+  - 根因（实证改写认知）：zip 制品下 vendor/.go 文件**已被摄取**（loadZip 无目录段过滤），真断点在包路径推导——vendored 文件被赋主模块路径 `example.com/app/vendor/example.com/lib`，与业务代码 import 串 `example.com/lib` 键不匹配 → 调用 unresolved 断链（TestTmpVendorZipConnectivity 实验：vendor 函数节点在、Main→lib.Use 边 unresolved）。
+  - 完成：`vendoredImportPath`（完整 "vendor" 段语义，余段 ≥2 才认导入路径，防 myvendor/ 误伤）前置入 `packagePath`；vendor 文件按导入路径入 `byPackageName` 索引，跨包调用建边。目录模式 `ignoredDirectory` 的 vendor 排除保持现状（生产链路走 zip）。
+  - 二进制已按 start-backend-dev.sh 同命令重建（`go build -o bin/go-analysis-worker ./cmd/worker`）。
+- 验证：decompile-ctx 6 用例（含游标回看回归）+ 会话归档上下文新用例 + 并发加载 6 用例全绿；Go analyzer/server 包全绿（vendor 2 新用例：段语义 8 例 + zip 跨界建边）；scan-orch 全量 798 例仅 4 失败且经干净 worktree 对照 HEAD 确认全为存量（金色夹具漂移 ×2 来自在途模型字段变更、C#/Node worker 门控 ×2 需语言运行时）；跑全量前需 `mvn -pl backend-scan-orch install -DskipTests` 刷新自身快照，否则 .m2 陈旧自 jar 遮蔽 target/classes 产 268 个 NoClassDefFoundError。
+- 登记不修/待办（后续独立立项）：①PHP worker `PathScanner` SKIP_DIRS vendor 同型断链（composer 拉取产物同样被跳过，含导入侧 `PhpFactImportService` 只收已解析边）；②Java 图侧 `DEPENDENCY_BLACKLIST_PREFIXES`/组件忽略名单可让链中间公共库整段消失（静默漏报，无盲区声明）；③字节码 invokedynamic（lambda/方法引用）零边（FileUploadController.java 注释自认"此处略去"）；④knownGraphBlindSpots 丢边型漏报声明机制从未落地；⑤Go worker model 契约漂移 `evidenceRowPersistedCount`（HEAD 存量红，contracts JSON 与 model 不同步）。
+
+### TODO-143 [x] SAST 断链 P1 三修——invokedynamic 补边 + 图侧盲区声明 + Go 契约容忍（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交待用户确认后进行；承接 TODO-142 待办③②⑤）
+- 完成：
+  - ③ invokedynamic 补边：`MethodCallGraphGenerator` 两条字节码路径（tree `InvokeDynamicInsnNode` / visitor `visitInvokeDynamicInsn`）识别 `LambdaMetafactory.metafactory/altMetafactory` 引导，implMethod（bsmArgs 中的 Handle）按 MethodInsnNode 同口径建 CALLS 边（含接口实现类分发补边、调用点行号）；字符串拼接（StringConcatFactory）等其它引导方法不建边。class-only 制品 `executor.submit(() -> …)`/`this::fn` 目标结构性零边由此闭合。
+  - ② 图侧盲区声明：`CallGraphParseService.loadBlackList` 两处静默排除升级为稳定标签 `[BLIND_SPOT]` warn——依赖目录黑名单（组件扫描未开启）与组件忽略名单目录前缀（被忽略组件处链中间时链静默消失，用户配置导致的合规漏报边界）。
+  - ⑤ Go worker 契约容忍：`AnalysisMetrics` 补 `evidenceRowPersistedCount`/`vulnerabilityRowPersistedCount`（backend 持久化统计，worker 不产出但必须容忍；夹具锁定 0 值也存在，不得加 omitempty 否则往返丢字段）。
+- 验证：lambda 补边 2 用例（内存 javac 编译夹具，viaLambda→lambda$viaLambda$0、this::load→Handler.load）+ CallSite 2 + 混合制品 golden 1 全绿；Go model 契约 status/result-minimal 转绿、analyzer/server 全绿、二进制已重建。
+- P1 追加（2026-10-16 第二批，验证器指出的缺口）：
+  - 截断盲区声明补全：①接口实现分发上限——`findConcreteImplementations` 超 `MAX_IMPLEMENTATION_EDGE_TARGETS`(12) 截断处 `[BLIND_SPOT]` warn（第 13+ 个实现内调用链不可达）；②框架合成边——`FrameworkModelGraphWriter` 提取 `SYNTHETIC_EDGE_MATCH_LIMIT`(20) 常量，写入恰好触顶时追加只读 count 查询，超限声明第 21+ 个同名方法拿不到合成入口边（写入路径零改动）。
+  - C# UNRESOLVED 记账（后端落图侧，对齐 Go `<unresolved>`/PHP 模式）：`CsharpCallGraphPersistenceService.edgeRows` 不再静默丢无效 calleeId 边——合成 `csharp:unresolved:<caller>#<line>[calleeName]` 节点（synthetic=true）+ LOW 置信边 + 计数 `[BLIND_SPOT]` 告警；扩展方法/LINQ/委托目标无源码的断链从不可见变为可诊断。新增 1 用例 + 原夹具断言更新（unresolved 边 2→3 节点）。
+  - PHP 导入未解析边改合成节点：`PhpCallGraphEdgeBuilder` 增 `appendUnresolvedCallEdges`——caller 已知、callee 未解析的调用产 `php:unresolved:caller#line[calleeName]` 合成节点 + LOW 置信边（镜像既有 poly-overflow 先例），不再静默丢弃。新增 1 用例 + 持久化断言更新（cannedFacts 的 unresolved 边 2→3）。
+  - 第二批验证：C#（4 类）+ PHP 全套 + FrameworkModelGraphWriter + 图生成器 + 混合 golden 共 103 用例全绿（JDK8）。
+- 残留登记：①`analysis-result.full.json` 链信封已演进为 `{sink,hops}` 极简形态而 model_test.go:100 仍断言旧 `scoreBreakdown["base"]`（strict decode 已过、断言层 panic）——疑似在途契约演进，形态归属待该流收口，不单方面拍板；②盲区声明当前为日志级（warn），升级为落库 warnings/knownGraphBlindSpots 机制见 TODO-142 待办④；③PHP worker vendor 同型断链仍未动（TODO-142 待办①）。
+
+### TODO-144 [x] SAST 断链架构重构 Phase 1——污点引擎签名解析统一模型迁移 + signature 包跨模块解锁（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 39e6057e，外科手术式暂存，在途流文件零触碰）
+- 背景：`sast-chain-break-architecture-redesign.md`（2026-08-27 立项）Phase 0 完成后停滞近两月，期间 4 套独立签名实现继续各自演化（TODO-141 又新增第 5 套），分析确认两处已证实潜伏断链（污点引擎泛型切参错、装箱/原始类型不等价）。
+- 完成（39e6057e）：
+  - **挪包解锁**：callgraph/signature 从 backend 迁 backend-common——Phase 1/2/4 消费者全在 scan-orch，原布局依赖方向反向不可 import（文档未记录的架构阻塞）。
+  - **CPGFlowService 迁移**：四个私有副本（convertTypeToJNI/generateJNISignature/parseParameterTypesFromSignature/parseReturnTypeFromSignature）删除统一委托 JvmTypeConverter——根治泛型切参错（`Map<String,Integer>` 朴素 split 整跳 skip）与字节码形空参键（`name+descriptor` 解析得空参、前缀恒过全重载涂抹）两条断链。
+  - **装箱三档兜底**：严格档零命中才启用 `DescriptorMatcher.unboxSimpleTypeName`（Z↔Boolean）；TODO-141 反涂抹口径（f(Integer)/f(int) 双重载并存保持严格）6 既有用例回归绿。
+  - **JvmTypeConverter 边界两修**：JNI 判定改完整消费式（修 `(Long id)` 误判 JNI、`(II)` 误走源码分支）；源码形返回类型锚点 `)`→`(`。
+  - **第 6/7 套副本连带收敛**：CodeQlFindingMapper 委托统一实现（键形态不变）；AIAuditController 五个无调用点死副本删除。
+- 验证：backend-common 24 例 + 污点 golden 5 例（CPGFlowServiceSignatureConvergenceTest：泛型命中/装箱兜底/双装箱防涂抹/字节码形精确分派/描述符口径）+ cpg/codeql 包 70 例全绿；scan-orch 全量 818 例 4 失败经干净 worktree 对照 HEAD 确认全为存量，零新增。
+- 残留：重部署后含泛型/装箱形参方法的存量链需重扫惠及（与 TODO-125/140/141 复验共用重扫窗口）。
+
+### TODO-145 [x] SAST 断链架构重构 Phase 2——AI 审计层签名收敛统一模型 + backend 测试编译解锁（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 7eb39a33）
+- 完成（7eb39a33）：
+  - **CallChainSignatureUtils 门面化**：739 行独立实现整体转兼容门面，全部私有副本删除，统一委托 JvmTypeConverter/DescriptorMatcher——装箱等价与泛型感知切分自此对 AI 补码链路与污点引擎同源生效。
+  - **resolver 原语收敛**：JavaMethodHintResolver 五桶匹配的 isSameOrEnclosingClassName/simpleNameMatches 委托 DescriptorMatcher；classFqnFromSignature 三处副本统一委托 ProjectArchiveSession 规范实现（升 public），SupplementMethodService 内第三份副本同批收敛。
+  - **已提交破坏修复**：backend FileUploadControllerAstTest 构造器失配（51ad61ae 改 9 参构造器未跟测试，backend 测试编译整体阻断）——12 处调用对齐；解锁后该测试 3 例运行时 NPE 为在途流 getJarFileContent 索引接线未完成（TODO-140 残留①），随其收口。
+- 验证：backend 原版 CallChainSignatureUtilsTest 11 例 + scan-orch 同包门面 CallChainSignatureUtilsFacadeTest 11 例 + MethodHintResolversTest 14 例全绿（委托后行为字节级一致）；HitDefectAuditOrchestrator 侧已由多语言 SPI 重构自然收敛为 MethodHintResolvers 薄壳，无需再动。
+
+### TODO-146 [x] SAST 断链架构重构 Phase 3——CALLS* 查询统一构建器 + 诊断同源反锚定（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 cc3a7830，附 redesign 文档状态回写）
+- 完成（cc3a7830）：
+  - **CallsPathQueryBuilder**（audit/callchain）：CALLS* 查询文本与可见性谓词唯一出处（节点/路径可见性、sink 锚定分页与计数、反锚定路径枚举、mapper 上游图、诊断 count/sample）；主查询服务四处查询原样抽入，golden 字面量用例断言与迁移前逐字节一致（零漂移证明）。
+  - **诊断收敛**：SastChainDiagnosticsService rawPathCount/returnedPathSample 从正向展开（TODO-084 治理掉的易超时方向）切到与真实扫描同源 sink 反锚定；exact/nearest 谓词同源——诊断结论自此跟随真实查询演进（此前 5 份模板自 09-02 冻结，与真实查询的反向锚定/nodes(path) 序/行号贯通漂移一个半月）。
+  - **增量收敛**：IncrementalImpactService 复用 builder 路径可见性谓词；IncrementalSastFilter 两套类名规则合并唯一口径 classNameTouchesImpact（equals | '.' 子包 | '$' 嵌套类并集），诊断同类规则委托。
+  - ArtifactFindingCallGraphResolver 此前已自然收敛为服务委托，无需迁移；兼容回退的迭代展开保留原样（不参与统一）。
+- 验证：builder golden 5 例 + 增量 3 例 + 诊断 1 例 + SastCallChainQueryServiceTest 20 例全绿；全量 818 例零新增失败。
+- 残留：①诊断数值与真实扫描日志的真机对拍随重扫窗口执行；②Phase 4（MethodCallGraphGenerator 数据结构现代化）保持既定顺序最后——TODO-142/143 在途工作已开始触碰该文件与各语言建边层，收口后统一评估；③TODO-114 引擎签名规范化（双节点根因）与 Phase 1/2 同源，建议在 Phase 4 前立项。
+
+### TODO-147 [x] SAST 阶段三提速——进度心跳 + 末跳假链剪枝 + 链落库批量化（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 fd77ed77，外科手术式暂存，在途流文件零触碰）
+- 背景（任务 359 / 项目 72 JimuReport 现场诊断）：SAST 阶段 19.5 分钟中规则查询仅 9 秒（5+ 规则 1000 条截断），污点约 3 分钟、**引擎内证据落库约 17 分钟**（audit_chain 60 行/秒、N+1 upsert），且两段零进度上报零日志——前端"卡在 72%"假死观感；公共 Sink 反向枚举的假链风暴（UnknownClass 降级洪流）同时推高污点与落库体量。
+- 完成（fd77ed77）：
+  - **P0 进度心跳**：污点段 TaintChainParallelExecutor 新增 ChainProgressListener（串行/并行每链触发、异常吞掉），引擎按 ≥1% 步进 65→71（"污点追踪 x/y 链"）；落库段每 200 条 72→77（"写入漏洞与链证据 x/y"）；规则段既有心跳（48→65）保持。
+  - **P1 末跳假链剪枝**：SingleMethodTaintAnalyzer.gateLastHop——全部形参强制视为污点（上游可达污点超集）后 Sink 危险槽位仍不可达才 PRUNABLE；解析失败/未见 Sink 调用/SANITIZED/绑定不完整一律 KEEP（绝不因不确定而剪）；StainTrackingEngineV2 链派发前按 (sinkPattern,末跳) 去重判定（预算 4000 封顶、PARSE 池并行加载），剪枝键经 TaintTrackingReport 透出、引擎跳过整 finding 落库（同键仍有存活链不标）；开关 audit.taint-tracking.fake-chain-pruning-enabled（默认开）+ SAST_FAKE_CHAIN_PRUNED 告警。TODO-125"假链剪枝明确不做"经用户决策提级落地。
+  - **P2 链落库批量化**：AuditChainStoreService 写路径重写——批量定位（一次 IN）+ 旧边批量预载（一次 IN）+ 链实体 saveAll + 边 JDBC batchUpdate 真批量（IDENTITY 主键下 JPA 无法批插而边表是行数大头）+ 重写链 DELETE...IN 单条；幂等/证据更全者胜/空输入零写入语义不变；仓库补 findByFindingEvidenceIdAndChainIdIn / findByVulnerabilityIdAndChainIdIn / findByChainEntityIdIn / deleteByChainEntityIdIn。
+- 验证：门控 8 例（参数直达保留/局部中转保留/字面量实参剪/无参剪/未见 Sink 保留/未解析保留/Web 入口保留/净化保留）+ 进度 3 例 + 剪枝键 3 例 + Store 批量语义 10 例 + VerdictInheritance 2 + Pack 4 + V2 引擎 6 例全绿；scan-orch 全量 832 例 4 失败均为存量基线（金色夹具×2 + worker 环境×2，与 818 例基线同源），零新增；backend 编译 + 46 例定向回归绿。
+- 残留：①需重建镜像重部署后下一轮扫描生效（进度心跳 / 剪枝 / 批量落库均引擎侧）；②剪枝实际收益待项目 72 重扫对拍（预期 SAST 阶段 19.5 分钟大幅缩短，SAST_FAKE_CHAIN_PRUNED 计数与 prunedFakeChains 落库日志可量化）；③若极端项目判定预算 4000 不足，调 audit.taint-tracking.fake-chain-pruning-method-budget。
+
+### TODO-148 [x] 扫描提速 T0-T3 批次——JDBC 批插兑现/预热默认开/回填索引/per-sink 采样/逐跳 memo/反编译持久缓存/阶段基线（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 8813aa50，外科手术式暂存，在途流文件零触碰）
+- 背景：TODO-147 收口后的提速清单全量落地（分析给出的四层杠杆：少做事 > 少搬运 > 批量/缓存复用 > 并行；实测负载为"写库远大于算"）。
+- 完成（8813aa50）：
+  - **T0**：JDBC URL 补 rewriteBatchedStatements=true（TODO-147 batchUpdate 兑现多值 INSERT 的前提）；parse-prefetch-enabled 默认开；Neo4j 索引核查通过（method_project_id/logical_id/project_file 全 ONLINE，无需新增）。
+  - **T1**：①AI 结论回填扫描级 RestoreIndex（同指纹取最新、位置签名双形态兜底），落库循环逐 finding 零回填 SELECT；②per-sink 采样上限 scan.sast.per-sink-path-cap=20（公共 Sink 单 sink 不再吞掉全部 limit 配额，按 sink 保最深 N 条）；③callChainMaxDepth 默认 12→8；④逐跳结果内容寻址 memo（≤32768 条，(projectId,跳,下一跳,传入污点状态) 相同复用 CPGGraph 只读共享）——跨规则同路径自动去重，复杂度 O(链数×跳数)→O(不同后缀跳)，event=taint.hop-memo 观测。
+  - **T2-9**：反编译跨扫描持久缓存——内容寻址文件层（默认 uploadFilePath/decompile-cache 部署卷内，2MB/条 + 20 万条 mtime 软上限），同制品重扫解析成本趋零，顺带解决 TODO-140 残留②的 Caffeine 重启清空痛点。
+  - **T3**：GET /api/system-monitor/scan-stage-baseline?days=N 阶段耗时基线（count/avg/p50/p95/max 最近邻秩法）。
+- 验证：新增 13 例全绿（per-sink 3 + 回填索引 3 + 持久缓存 4 + 基线 3）+ V2 引擎/引擎 resume/查询服务回归绿；scan-orch 全量 845 例 4 失败均为存量基线零新增；backend 侧 SystemMonitorController 定向 javac 验证通过（模块整体编译被并行在途流半成品文件暂时阻断，非本批引入，随其收口恢复）。
+- 明确未做（结构性立项项，非本批遗漏）：①T2-8 建图期 entryType + 影子节点归一——需 worker 侧改动 + 重扫窗口，且在途流正触碰建边层（TODO-135 P1 已登记，是枚举减量的根治）；②T2-10 增量重扫常态化——产品决策项（增量影响面精度即漏报面），基建已有（IncrementalImpact），默认开需产品签核。
+- 残留：重建镜像重部署后项目 72 重扫对拍（预期叠加 TODO-147 后 SAST 阶段进入 2-5 分钟区间）；基线端点数据供发版对拍。
+
+### TODO-151 [x] 黑板链视角 ARTEX 化——力导向视图 + 折叠节点 + 浮动信息面板（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（待提交）
+- 背景：参考 ARTEX（web/src/app/(main)/function/tasks/detail/_tabs/coverage-graph-tab.tsx，资产覆盖图）的实现模式：d3-force 力导向布局、超限同类子节点折叠（「还有 N 个⋯」+ 展示更多）、画布左上角浮动信息面板（统计+图例+提示+刷新）、拖拽/滚轮缩放。原黑板链视角页（/blackboard-chain）画布仅蛇形卡片布局，邻域调用者只展示 3 个 chip 且「+N 个调用者」为死文本。
+- 完成：
+  - 新组件 `frontend/src/components/TaintChainForceCanvas.tsx`：主链蛇形折返脊柱锚定（每行 5 个、行间垂直贝塞尔衔接，SOURCE→SINK 可读），邻域调用者以真实节点参与 d3-force 散布（新依赖 d3-force@3）；调用者全局去重（同一方法调主链多节点只建一节点、多边各带 origin）；每目标超 8 个调用者折叠为「还有 N 个」虚线节点（Popover 清单 + 展示更多 +8，审计命中/LLM 提案优先展示——ARTEX tested-first 排序移植）；左上浮动信息面板（主链/调用者/折叠统计 + 图例 + 命运状态 + 操作提示 + 刷新）；滚轮指针锚定缩放（0.25–2.2）、空白拖拽平移、双击复位、节点拖拽力跟随（拖拽中 sim 保活、释放解除固定回落平衡）；refit 为面板预留左侧画布空间（实测修掉面板盖卡片的命中冲突）。
+  - `BlackboardChainPage.tsx`：链画布新增「蛇形/力导向」Segmented 切换（选择记忆 localStorage `bbchain-view-v1`，默认蛇形行为不变）；chain-context 取数提取为 refreshContext（seq 防缺陷切换竞态）供两视图刷新联动；上报链/长链视图共用双形态渲染。
+  - 语义对齐：LLM 提案边橙虚线+角标、审计命中蓝框蓝点、zeroHit 绿徽标、贯通橙实线动画/截断灰虚线+剪刀/待定灰虚线，与蛇形视图一致。
+- 验证：eslint 新文件 0 问题；tsc 新文件 0 错误（全量 23 个均为存量基线，git HEAD 对照确认）；vite build 通过；浏览器真机冒烟（dev 5173 + 后端 8082，缺陷 #114878 十链 13 节点 28 调用者）：力导向渲染/视图记忆/面板统计/点击节点开详情抽屉/切回蛇形无回归均过。窄视口下默认 k≈0.27 偏小（745px 画布列+面板预留的物理限制），真实桌面画布更宽、可滚轮缩放。
+- v2 视觉对齐（同日追加，用户给出 ARTEX 资产覆盖图实机截图要求「做成这种图」）：节点从卡片/胶囊改为 ARTEX 原版**圆形图标徽章**（主链=角色实色+白色双环+白色描边图标，SOURCE 三角/传播箭头/净化盾牌/SINK 靶心；调用者=灰蓝圆白单环+双向箭头图标，审计命中加蓝外环）+ 节点下方**白底等宽字胶囊标签**；连线改 ARTEX 细浅灰口径（#C9D2E4 1px 无箭头，贯通段橙 1.8px，LLM 橙虚线）；折叠节点=虚线空心圆+⋯+「还有 N 条」胶囊；画布改纯色浅蓝灰 #EEF1F8（去点阵网格）；图例改彩色圆角块+白色小图标；SOURCE 入口类型胶囊置徽章上方；真机复验（徽章渲染 41 胶囊/点击开抽屉/折叠圆出现过一次——单目标调用者 8/9 条边界随 chain-context 返回浮动属后端数据波动）。
+- v3 真机对照（同日追加，登录 ARTEX 实例 8787 任务 1 资产覆盖图 Tab 逐项比对）：①胶囊标签改**纯白无边框**+柔和投影（ARTEX 口径）；②面板图例分**两行**（节点类型行 + 连线状态行贯通/截断/待定/LLM/审计命中，替代单行 7 项换行错乱）；③右下角新增**缩放控件组**（＋/－/⤢适配，画布中心锚定缩放，对齐 ARTEX 画布控件位）；④SOURCE/SINK 徽章加大至 42px（ARTEX 枢纽档）。lint/tsc/build 全过，真机复验：3 控件 + 41 无边框胶囊 + 双行图例均生效。
+- v4 动效对齐（同日追加，用户指出「没有拖动时的动画效果」）：对齐 G6 d3-force 活图口径——①主链弃 fx 硬锚定，改自定义**归位弹簧力**（velocity 弹簧 k=0.13 拉回脊柱槽位）：拖任意徽章整图弹性跟随、松手弹性归位（实测拖离 97px→回落 98px→终距槽位 1px），替代原先主链拖拽僵硬定格；②建图/重建（加载/刷新/折叠展开/叠加层切换）不预跑定格，力导向**实时组装入场**（alpha=1 起跑、alphaDecay 0.04 约 1.6s 散开到位；画布边界由投影趟预跑副本稳定，动画期间尺寸不抖）；③修复 StrictMode 下 rAF 卸载清理未置 null 导致 ensureLoop 永不再调度的死循环 bug（入场与拖拽动画全死的确因）。真机实测：入场 600ms 内 68 次节点样式变更（修复前 2 次）、主链/调用者拖拽跟随+回落轨迹采样验证通过。
+- v5 真实拖动测试修复（同日追加，用户复测指出拖不动节点）：真实鼠标（CUA 合成输入通道）拖 SOURCE 徽章失败，elementFromPoint 诊断出**左上浮动面板遮挡**——窄画布下面板与左列节点重叠，真实按下命中面板而非节点；此前合成事件直接派发到徽章元素绕过命中层，未暴露该问题。修复：①面板容器 pointerEvents:'none' 整体穿透（仅刷新按钮 'auto' 可点）；②refit 内容起点加 max(4,·) 下限（内容过宽时居中项为负导致起点回卷侵入面板区）。真实输入测试矩阵全过：SOURCE 跟随误差 17px→180ms 弹回→归位 0px；传播节点 19px→弹回→归位 1px；调用者节点跟随误差 1px→松手缓动 15px 至新力平衡（自由节点不回原位，力导向语义正确）。lint/tsc/build 全过。
+- v6 功能对照补齐（同日追加，用户要求对照 ARTEX 实例逐项测试功能一致性）：双端实测（ARTEX 8787 资产覆盖图：191 节点图 + AssetSheet 分节抽屉实测命中；本端 5173）后补三差：①**力导向模式全幅画布**——隐藏左侧链列表列（收进画布卡头部链切换 Select，带 verdict 标签），画布 745→902px 宽、高 min(76vh,800px)（对齐 ARTEX h-72vh 大画布沉浸口径），蛇形模式布局不变；②**折叠清单 Popover→右侧 Drawer**（ARTEX FoldSheet 对齐）：按 groupId 追踪、展开重建后余量自动刷新、点行关抽屉开节点详情、展示更多按钮；③**容器尺寸自适应**（ARTEX autoResize 口径克制版）：ResizeObserver 触发 refit，用户手动缩放/平移后不再自动复位（userTouchedRef）。lint/tsc/build 全过；真机验证：全幅画布/头部链切换/链列表隐藏均生效。
+- 残留：折叠节点交互未在真机触发（当前数据每目标调用者 ≤8 未达折叠阈值，代码路径经类型/构建验证）；邻域依赖 chain-context 的 projectId 匹配（与原行为一致，测试时需带正确 projectId 进入）。
+
+### TODO-149 [x] 增量重扫常态化收口——kill switch 可观测性拆分 + 语义回归锁定（2026-10-16）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交 7e606cbf）
+- 现状确认：增量重扫常态化本体已就绪——成功扫过的项目默认增量（ProjectScanModeService.onScanSucceeded 首扫成功写入项目默认 incremental；优先级 任务显式 > 首扫全量 > 项目配置 > 全局），全局 kill switch `scan.incremental.enabled`（默认 true）已在 IncrementalScanPlanner 单点强制全量。本批补齐收口件：
+  - kill switch 回退原因独立（"kill switch" 标识区别于显式 full 请求，plan.reason/基线对拍可区分回退来源）；
+  - 语义回归 3 例锁定：kill switch 压过显式 incremental 且在任何基线/Manifest/影响面计算前短路（never findById/getOrBuild/computeImpact）；成功项目无显式配置默认 INCREMENTAL；显式 incremental 无项目配置保持增量；
+  - feature-flags.md 第 6 节登记 kill switch + 既有安全阈值（150 文件/35% 占比/IDENTICAL 快路径）+ 常态化优先级口径，单键回退操作口径成文。
+- 验证：planner 18 例 + mode 5 例全绿；scan-orch 全量 848 例 4 失败均为存量基线零新增。
+- 残留：无（T2-8 建图期 entryType 维持 TODO-135 P1 登记态，待在途建边流收口后重扫窗口立项）。
+
+### TODO-152 [x] node worker Docker 健康检查修复——探针携带 worker token 并切换 /healthz（2026-10-18）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`（提交号待随本批工作回填）
+- 背景：b69bc4cf（2026-09-21）为 worker 引入 fail-closed 鉴权后，`NODE_WORKER_TOKEN` 配置即全端点（含 `/worker/v1/capabilities`）要求 `x-worker-token` 头；而 Dockerfile 内 HEALTHCHECK 仍裸访问 capabilities 断言 200，实测 401，容器长期 unhealthy（本机实测连续 1482 次失败）。功能实际正常（心跳/扫描不受影响），属监控误报，会掩盖真实故障。
+- 完成：HEALTHCHECK 探针改打专用 `/healthz` 端点并携带 `x-worker-token: $NODE_WORKER_TOKEN`（与 compose 注入的 token 环境变量同源自适应，`${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}` 改值即同步）；fail-closed 语义不动，探针顺带验证 token 配置有效性；未配置 token（空值）的部署不受影响（空头 + 服务端未启用鉴权，照常 200）。
+- 验证：旧容器上新探针命令实打 `/healthz`=200（exit 0），旧探针 capabilities=401（exit 1），红绿对照；`docker compose up -d --build node-analysis-worker` 重建后 `State.Health.Status=healthy`、`FailingStreak=0`、探针 exit 0；重建后无心跳失败日志；镜像 linux/amd64 + arm64 Rosetta 与原容器一致。
+- 残留：其他部署环境需重建镜像方生效；提交号待回填「提交记录」表。
+
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-16 | 7e606cbf | TODO-149 | 增量常态化收口：kill switch 回退原因独立 + 语义回归 3 例（短路验证/默认增量/显式保持）+ feature-flags 第 6 节登记（单键回退全量口径） | planner 18 + mode 5 全绿；全量 848 例 4 存量基线零新增 | 无（T2-8 另流立项） |
+| 2026-10-16 | 8813aa50 | TODO-148 | 提速 T0-T3：rewriteBatchedStatements（P2 批插兑现前提）+ 预热默认开 + Neo4j 索引核查通过 + AI 结论回填扫描级索引 + per-sink 采样上限 + maxDepth 12→8 + 逐跳内容寻址 memo + 反编译跨扫描持久缓存 + 阶段耗时基线端点 | 新增 13 例全绿；全量 845 例 4 存量基线零新增；backend 控制器定向 javac 过（模块编译暂被在途流半成品阻断） | 重建镜像重扫项目 72 对拍（预期 SAST 阶段 2-5 分钟）；T2-8/T2-10 立项项另流 |
+| 2026-10-16 | fd77ed77 | TODO-147 | SAST 三提速：P0 进度心跳（污点 65→71 每链节流 + 落库 72→77 每 200 条）+ P1 末跳假链剪枝（gateLastHop 全参强制污点保守门 + 链派发前去重判定 + 剪枝键透出跳过落库 + 开关默认开）+ P2 链落库批量化（批量定位/预载/saveAll/边 JDBC batchUpdate/DELETE IN，语义不变） | 新增 14 例全绿（门控 8 + 进度 3 + 剪枝键 3）+ Store 10 例适配绿；全量 832 例 4 失败均为存量基线零新增；backend 46 例定向绿 | 重建镜像重部署后项目 72 重扫对拍收益（预期 SAST 阶段大幅缩短） |
+| 2026-10-16 | cc3a7830 | TODO-146 | Phase 3：CallsPathQueryBuilder 统一构建器（主查询四处原样抽入 + golden 零漂移）+ 诊断 count/sample 切同源反锚定 + 增量谓词/类名规则收敛 + redesign 文档回写 | builder golden 5 例 + 增量 3 例 + 诊断 1 例 + SastCallChainQueryServiceTest 20 例全绿；全量 818 例零新增失败 | 真机诊断对拍随重扫窗口；Phase 4 待在途建边工作收口后评估 |
+| 2026-10-16 | 7eb39a33 | TODO-145 | Phase 2：CallChainSignatureUtils 门面化（739 行 → 委托门面）+ resolver/supplement 三处匹配原语副本收敛 + FileUploadControllerAstTest 构造器对齐（修复 51ad61ae 已提交破坏，解锁 backend 测试编译） | backend 原版 11 例 + 门面 11 例 + MethodHintResolversTest 14 例全绿 | 在途流 getJarFileContent 收口后复跑该控制器测试 |
+| 2026-10-16 | 39e6057e | TODO-144 | Phase 1：signature 包 backend→backend-common 解锁 + CPGFlowService 四副本删除统一委托（根治泛型切参错/字节码空参键两断链）+ 装箱三档兜底 + JvmTypeConverter 边界两修 + 第 6/7 套副本（CodeQl/AIAudit）连带收敛 | backend-common 24 例 + 污点 golden 5 例 + cpg/codeql 70 例全绿；全量 818 例 4 失败全为存量（干净 worktree 对照） | 与 TODO-125/140/141 共用重扫窗口复验存量链 |
 | 2026-10-16 | e6f56af8 | TODO-141 | 污点追踪入口识别两修：collector 隐式 POJO 绑定标污（守卫放宽 + 排除集 + HTTP_PARAMETER 细档）+ matchesMethodFilter 前缀兜底参数消歧（descriptorParamSimpleNames + 构造器差一保护） | 新增 10 用例全绿；索引树 scan-orch 736 例零新增红（6 存量基线，V2 引擎套件保持绿） | 重部署重扫项目 72 复验 16749 链升级 |
 | 2026-10-16 | f302953b | TODO-140 | 反编译归档上下文：ArchiveContextClassFileSource 注入（temp树→归档→JDK前缀受控回退，其余 CFR 内建降级）+ ArchiveClassContext 索引/直查双形态 + 静态4参/缓存五参重载（|ctx 键隔离）+ loadArchiveEntryContent 接线（getJarFileContent 索引式随在途流） | 新增 5 用例全绿；索引树 scan-orch 726 例零新增红（6 存量基线）；本地复现三模式对照（默认逃逸/自定义降级/归档完整） | 部署重启后复验 16753 源码面板 |
 | 2026-10-15 | 66f77b3d | TODO-139 | 调用链同名方法定位消歧：前端 methodLocation（jvmParamTypesOf + findMethodDefinitionLine 参数打分）+ pending paramTypes 全路径穿透；后端恢复被 TODO-135 误删的 node-source 端点 + matchNodeMethodBlock 全签名优先匹配 + EntryAnnotationReviewer 同口径（外科手术式暂存，在途改动原样保留） | 新增 7 用例全绿；backend 721 例零新增红（6 存量基线，ProjectGraphMutationGuard 纯 HEAD 比对确认存量）；tsc 零错 + vite build 过；索引树导出独立编译复验 | 部署后浏览器复验链图抽屉与调用链高亮 |

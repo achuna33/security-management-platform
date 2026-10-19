@@ -74,9 +74,15 @@ public class PostScanAutoAiAuditListener {
         }
         double threshold = ProjectConfigServiceImpl.normalizeAiAuditThreshold(
                 config.getAiAuditConfidenceThreshold());
+        // 与整批判定同口径：高级范围过滤（危害等级/漏洞类型/Web 输入源）未配置时全放行
+        AiAuditScopeFilter scopeFilter = AiAuditScopeFilter.fromConfig(config);
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        // inputSourceMark 运行时从证据派生：Web 维度过滤启用时先富化（与 auditBatch 同口径）
+        if (scopeFilter.needsInputSourceMark() && all != null && !all.isEmpty()) {
+            vulnerabilityService.enrichEvidence(all);
+        }
         int pending = HitDefectAuditOrchestrator.selectCandidates(
-                all, null, threshold, true, false).size();
+                all, null, threshold, scopeFilter, true, false).size();
         if (pending == 0) {
             log.info("项目无待审漏洞，跳过自动派发 projectId={} taskId={}", projectId, taskId);
             return;

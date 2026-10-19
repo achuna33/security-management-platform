@@ -45,7 +45,7 @@ public class CsharpCallGraphPersistenceService {
             return;
         }
         List<Map<String, Object>> nodes = nodeRows(projectId, callGraph.get("nodes"));
-        List<Map<String, Object>> edges = edgeRows(projectId, callGraph.get("edges"), callGraph.get("nodes"));
+        List<Map<String, Object>> edges = edgeRows(projectId, callGraph.get("edges"), callGraph.get("nodes"), nodes);
         if (nodes.isEmpty() && edges.isEmpty()) {
             return;
         }
@@ -81,7 +81,7 @@ public class CsharpCallGraphPersistenceService {
         String graphBuildId = "csharp-sast:" + defaultText(analysisRunId, String.valueOf(System.currentTimeMillis()));
         List<Map<String, Object>> nodes = nodeRows(projectId, callGraph != null ? callGraph.get("nodes") : null);
         List<Map<String, Object>> edges = edgeRows(projectId, callGraph != null ? callGraph.get("edges") : null,
-                callGraph != null ? callGraph.get("nodes") : null);
+                callGraph != null ? callGraph.get("nodes") : null, nodes);
         CallGraphProjectAccumulator accumulator = new CallGraphProjectAccumulator();
         accumulator.merge(new CallGraphFilePayload("csharp-analysis-worker-incremental", "csharp", nodes, edges));
         methodCallGraphService.replaceProjectCallGraphFiles(
@@ -121,12 +121,15 @@ public class CsharpCallGraphPersistenceService {
         return result;
     }
 
-    private List<Map<String, Object>> edgeRows(Long projectId, Object rawEdges, Object rawNodes) {
+    private List<Map<String, Object>> edgeRows(Long projectId, Object rawEdges, Object rawNodes,
+                                               List<Map<String, Object>> nodeRowsOut) {
         Map<String, List<String>> methodsByName = indexMethodLogicalIds(rawNodes);
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         if (!(rawEdges instanceof Iterable)) {
             return result;
         }
+        java.util.Set<String> unresolvedNodeIds = new java.util.LinkedHashSet<String>();
+        int unresolvedCallCount = 0;
         for (Object item : (Iterable<?>) rawEdges) {
             if (!(item instanceof Map)) {
                 continue;
@@ -137,7 +140,38 @@ public class CsharpCallGraphPersistenceService {
             if (!isLogicalId(calleeId)) {
                 calleeId = uniqueMethodLogicalId(methodsByName, firstText(source, "to"), callerId);
             }
-            if (!isLogicalId(callerId) || !isLogicalId(calleeId)) {
+            if (!isLogicalId(callerId)) {
+                continue;
+            }
+            if (!isLogicalId(calleeId)) {
+                // TODO-143（对齐 Go <unresolved> / PHP php:unresolved 图侧口径）：callee 无法解析
+                //（扩展方法/LINQ 目标 metadata-only、委托/事件目标无源码、绑定失败）时不再静默丢边——
+                // 保留为 csharp:unresolved 合成节点边，未解析调用可观测可诊断
+                String calleeName = defaultText(text(source.get("to")), "unknown");
+                int line = lineNumber(source.get("line"));
+                String unresolvedLogicalId = "csharp:unresolved:" + callerId + "#" + line
+                        + "[" + calleeName + "]";
+                if (unresolvedNodeIds.add(unresolvedLogicalId)) {
+                    Map<String, Object> node = new HashMap<String, Object>();
+                    node.put("id", MethodNeo4jIds.storageId(projectId, unresolvedLogicalId));
+                    node.put("logicalId", unresolvedLogicalId);
+                    node.put("name", "未解析调用 (" + calleeName + ")");
+                    node.put("className", unresolvedLogicalId);
+                    node.put("signature", unresolvedLogicalId);
+                    node.put("projectId", projectId);
+                    node.put("language", "csharp");
+                    node.put("synthetic", Boolean.TRUE);
+                    nodeRowsOut.add(node);
+                }
+                Map<String, Object> row = new HashMap<String, Object>();
+                row.put("callerId", MethodNeo4jIds.storageId(projectId, callerId));
+                row.put("calleeId", MethodNeo4jIds.storageId(projectId, unresolvedLogicalId));
+                row.put("sources", Collections.singletonList(GRAPH_SOURCE));
+                row.put("callType", defaultText(text(source.get("kind")), "call"));
+                row.put("confidence", "LOW");
+                copy(row, source, "line");
+                result.add(row);
+                unresolvedCallCount++;
                 continue;
             }
             Map<String, Object> row = new HashMap<String, Object>();
@@ -148,7 +182,25 @@ public class CsharpCallGraphPersistenceService {
             copy(row, source, "line", "confidence");
             result.add(row);
         }
+        if (unresolvedCallCount > 0) {
+            log.warn("[BLIND_SPOT] projectId={} C# 未解析调用边 {} 条已保留为 csharp:unresolved 合成节点"
+                    + "（扩展方法/LINQ/委托目标无源码等），对应跳在图上标记为可诊断断点", projectId, unresolvedCallCount);
+        }
         return result;
+    }
+
+    private static int lineNumber(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (value != null) {
+            try {
+                return Integer.parseInt(String.valueOf(value).trim());
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     private static boolean isMethodLike(Object kind) {

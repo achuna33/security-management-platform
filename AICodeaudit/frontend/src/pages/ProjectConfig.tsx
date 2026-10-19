@@ -47,6 +47,14 @@ import {
 import { usePageStyles } from '../hooks/usePageStyles';
 import { useThemeTokens } from '../hooks/useThemeTokens';
 import WorkbenchPageHeader from '../components/WorkbenchPageHeader';
+import {
+  fetchCodeQlRules,
+  fetchSastRules,
+  type SastRuleLanguage,
+} from '../services/sastRuleService';
+import type { CodeQlRule, SastRule } from '../types/sastRule';
+import { SEVERITY_FILTER_OPTIONS } from '../utils/defectFilters';
+import { getVulnerabilityTypeLabel } from '../utils/vulnerabilityTypeDisplay';
 
 const { Text } = Typography;
 
@@ -102,6 +110,12 @@ interface ProjectConfigResponse {
   aiRagModel?: string | null;
   /** 项目级嵌入模型覆盖；空 = 跟随系统绑定；变更后需重建知识库索引 */
   aiEmbeddingModel?: string | null;
+  /** AI 审计高级范围过滤——漏洞类型白名单（CSV 类型码）；与危害等级白名单范围相加（并集）；空 = 该维度不参与 */
+  aiAuditFilterVulnTypes?: string | null;
+  /** AI 审计高级范围过滤——危害等级白名单（CSV：CRITICAL/HIGH/MEDIUM/LOW）；与漏洞类型白名单并集；空 = 该维度不参与 */
+  aiAuditFilterSeverities?: string | null;
+  /** AI 审计高级范围过滤——Web 输入源模式：空 = 不过滤；ONLY_WEB=仅 Web 输入源；EXCLUDE_WEB=仅非 Web 输入源 */
+  aiAuditFilterWebSource?: string | null;
   securityAgentEnabled?: boolean;
   securityAgentAutoRun?: boolean;
   securityAgentModules?: string;
@@ -224,6 +238,10 @@ const ProjectConfig: React.FC = () => {
     aiAuditModel: '',
     aiRagModel: '',
     aiEmbeddingModel: '',
+    // AI 审计高级范围过滤：类型/等级两个白名单范围相加（并集），均为空 = 不过滤
+    aiAuditVulnTypes: [] as string[],
+    aiAuditSeverities: [] as string[],
+    aiAuditWebSource: '' as '' | 'ONLY_WEB' | 'EXCLUDE_WEB',
     securityAgentEnabled: false,
     securityAgentAutoRun: true,
     securityAgentModules: ['CONFIG'] as string[],
@@ -246,6 +264,48 @@ const ProjectConfig: React.FC = () => {
   const [depIgnoreLoading, setDepIgnoreLoading] = useState(false);
   // 尽力拉取的依赖失败明细（进入项目气泡提示；保存响应也会更新）
   const [depFetchFailures, setDepFetchFailures] = useState<DependencyFetchFailureItem[]>([]);
+
+  // AI 审计高级配置弹窗：范围过滤（类型/等级并集 + Web 输入源），未配置 = 全部进入 AI 审核
+  const [aiAdvancedOpen, setAiAdvancedOpen] = useState(false);
+  const [vulnTypeOptions, setVulnTypeOptions] = useState<{ value: string; label: string }[]>([]);
+  const [vulnTypesLoading, setVulnTypesLoading] = useState(false);
+  // 开关仅控制弹窗内两个下拉的可见性（开启但未选择 = 不过滤，保存为空值）
+  const [aiRuleFilterUiOn, setAiRuleFilterUiOn] = useState(false);
+
+  // 类型选项聚合自当前启用的规则库（SAST 五语言 + CodeQL）：只列出实际有启用规则的类型
+  const openAiAdvanced = async () => {
+    setAiAdvancedOpen(true);
+    if (vulnTypeOptions.length > 0 || vulnTypesLoading) {
+      return;
+    }
+    setVulnTypesLoading(true);
+    try {
+      const languages: SastRuleLanguage[] = ['java', 'go', 'php', 'javascript', 'csharp'];
+      const [sastLists, codeQlRules] = await Promise.all([
+        Promise.all(languages.map((language) =>
+          fetchSastRules(language).catch(() => [] as SastRule[]))),
+        fetchCodeQlRules().catch(() => [] as CodeQlRule[]),
+      ]);
+      const types = new Set<string>();
+      for (const rule of [...sastLists.flat(), ...codeQlRules]) {
+        if (rule.enabled === false) {
+          continue;
+        }
+        const type = (rule.ruleType ?? '').trim();
+        if (type) {
+          types.add(type);
+        }
+      }
+      setVulnTypeOptions([...types]
+        .sort((left, right) =>
+          getVulnerabilityTypeLabel(left).localeCompare(getVulnerabilityTypeLabel(right), 'zh-Hans-CN'))
+        .map((type) => ({ value: type, label: getVulnerabilityTypeLabel(type) })));
+    } catch {
+      // 规则库加载失败不阻断弹窗：可稍后重开弹窗重试
+    } finally {
+      setVulnTypesLoading(false);
+    }
+  };
 
   const parseDepFetchFailures = (raw?: string | null): DependencyFetchFailureItem[] => {
     if (!raw || !raw.trim()) return [];
@@ -446,6 +506,15 @@ const ProjectConfig: React.FC = () => {
             // 使用配置数据初始化表单：引擎由语言派生（一语言一引擎），存量巡检配置给出切换警示
             const initialLanguage = configData.language || '';
             setLegacyAiMem(normalizeEngineLabel(configData.engine) === ENGINE_AI_MEM);
+            const loadedAiVulnTypes = (configData.aiAuditFilterVulnTypes || '')
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean);
+            const loadedAiSeverities = (configData.aiAuditFilterSeverities || '')
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean);
+            setAiRuleFilterUiOn(loadedAiVulnTypes.length > 0 || loadedAiSeverities.length > 0);
             setFormData({
               systemName: configData.projectName || projectData.name,
               version: configData.version || 'v1.0',
@@ -475,6 +544,12 @@ const ProjectConfig: React.FC = () => {
               aiAuditModel: configData.aiAuditModel || '',
               aiRagModel: configData.aiRagModel || '',
               aiEmbeddingModel: configData.aiEmbeddingModel || '',
+              aiAuditVulnTypes: loadedAiVulnTypes,
+              aiAuditSeverities: loadedAiSeverities,
+              aiAuditWebSource: configData.aiAuditFilterWebSource === 'ONLY_WEB'
+                || configData.aiAuditFilterWebSource === 'EXCLUDE_WEB'
+                ? configData.aiAuditFilterWebSource
+                : '',
               securityAgentEnabled: Boolean(configData.securityAgentEnabled),
               securityAgentAutoRun: configData.securityAgentAutoRun !== false,
               securityAgentModules: (configData.securityAgentModules || 'CONFIG')
@@ -877,6 +952,9 @@ const ProjectConfig: React.FC = () => {
         aiAuditModel: formData.aiAuditModel || '',
         aiRagModel: formData.aiRagModel || '',
         aiEmbeddingModel: formData.aiEmbeddingModel || '',
+        aiAuditFilterVulnTypes: formData.aiAuditVulnTypes.join(','),
+        aiAuditFilterSeverities: formData.aiAuditSeverities.join(','),
+        aiAuditFilterWebSource: formData.aiAuditWebSource || '',
         securityAgentEnabled: formData.securityAgentEnabled,
         securityAgentAutoRun: formData.securityAgentAutoRun,
         securityAgentModules: formData.securityAgentModules.join(','),
@@ -923,6 +1001,31 @@ const ProjectConfig: React.FC = () => {
   };
 
   const filteredBranchOptions = branchOptions.map(option => ({ value: option }));
+
+  // AI 审计高级范围过滤派生态：开关由已选值推导（空 = 该维度不过滤）
+  const aiRuleFilterOn = formData.aiAuditVulnTypes.length > 0 || formData.aiAuditSeverities.length > 0;
+  const aiScopeFilterActive = aiRuleFilterOn || formData.aiAuditWebSource !== '';
+  const aiScopeSummary = (): string => {
+    const parts: string[] = [];
+    if (aiRuleFilterOn) {
+      const pieces: string[] = [];
+      if (formData.aiAuditVulnTypes.length > 0) {
+        pieces.push(`${formData.aiAuditVulnTypes.length} 类漏洞`);
+      }
+      if (formData.aiAuditSeverities.length > 0) {
+        const labels = formData.aiAuditSeverities
+          .map((code) => SEVERITY_FILTER_OPTIONS.find((option) => option.value === code)?.label ?? code);
+        pieces.push(`${labels.join('/')} 等级`);
+      }
+      parts.push(`${pieces.join(' 或 ')}（范围相加）`);
+    }
+    if (formData.aiAuditWebSource === 'ONLY_WEB') {
+      parts.push('仅 Web 输入源');
+    } else if (formData.aiAuditWebSource === 'EXCLUDE_WEB') {
+      parts.push('仅非 Web 输入源');
+    }
+    return parts.join(' · ');
+  };
 
   const hasGitUrl = Boolean(formData.gitUrl.trim());
   const branchHelperText = branchError
@@ -1150,6 +1253,21 @@ const ProjectConfig: React.FC = () => {
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       覆盖仅对本项目生效，凭据沿用系统绑定的模型条目；清空即回到跟随系统默认。嵌入模型变更后需重建知识库索引。
                     </Text>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                      <Typography.Link
+                        style={{ fontSize: 12 }}
+                        onClick={() => void openAiAdvanced()}
+                      >
+                        高级
+                      </Typography.Link>
+                      {aiScopeFilterActive ? (
+                        <Tag color="processing" style={{ marginInlineEnd: 0 }}>{aiScopeSummary()}</Tag>
+                      ) : (
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          未配置过滤——全部漏洞候选按现有流程进入 AI 审核
+                        </Text>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
@@ -1743,6 +1861,114 @@ const ProjectConfig: React.FC = () => {
             </Typography.Link>
           </Space>
         </div>
+      </Modal>
+
+      {/* AI 审计范围（高级）弹窗：仅决定哪些漏洞候选进入 AI 审核，不改变复核流程 */}
+      <Modal
+        open={aiAdvancedOpen}
+        title="AI 审计范围（高级）"
+        footer={null}
+        onCancel={() => setAiAdvancedOpen(false)}
+        width={720}
+      >
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          配置后，SAST 扫描产出的漏洞候选中仅符合以下条件的进入 AI 复核（判定/证据/修复建议流程不变）；
+          未配置则全部候选进入。手动勾选发起的审计不受限制；改动随底部「保存配置」按钮生效。
+        </Text>
+
+        <Divider style={{ margin: '12px 0' }} />
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Switch
+              size="small"
+              checked={aiRuleFilterUiOn}
+              onChange={(checked) => {
+                setAiRuleFilterUiOn(checked);
+                if (!checked) {
+                  setFormData((prev) => ({ ...prev, aiAuditVulnTypes: [], aiAuditSeverities: [] }));
+                }
+              }}
+            />
+            <Text strong style={{ fontSize: 13 }}>按规则属性筛选（类型 + 等级，范围相加）</Text>
+          </div>
+          {aiRuleFilterUiOn && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+                <div style={{ minWidth: 0 }}>
+                  <Text style={{ fontSize: 12, color: tokens.color.text.secondary, display: 'block', marginBottom: 4 }}>
+                    漏洞类型（可多选）
+                  </Text>
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    maxTagCount="responsive"
+                    style={{ width: '100%' }}
+                    placeholder="命中任一所选类型即进入审计"
+                    value={formData.aiAuditVulnTypes}
+                    loading={vulnTypesLoading}
+                    options={vulnTypeOptions}
+                    notFoundContent={vulnTypesLoading ? '规则库加载中…' : '暂无可用类型（未查询到启用的 SAST/CodeQL 规则，可稍后重开弹窗重试）'}
+                    onChange={(value) => setFormData((prev) => ({ ...prev, aiAuditVulnTypes: value }))}
+                  />
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <Text style={{ fontSize: 12, color: tokens.color.text.secondary, display: 'block', marginBottom: 4 }}>
+                    危害等级（可多选）
+                  </Text>
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    maxTagCount="responsive"
+                    style={{ width: '100%' }}
+                    placeholder="命中任一所选等级即进入审计"
+                    value={formData.aiAuditSeverities}
+                    options={SEVERITY_FILTER_OPTIONS}
+                    onChange={(value) => setFormData((prev) => ({ ...prev, aiAuditSeverities: value }))}
+                  />
+                </div>
+              </div>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                两个选择的范围相加：命中任一所选漏洞类型，或任一所选危害等级的候选即进入 AI 审核；
+                只配一边则由该边单独决定。类型选项来自当前启用的 SAST/CodeQL 规则库；
+                关闭开关或两边均清空 = 不按规则属性过滤。
+              </Text>
+            </>
+          )}
+        </div>
+
+        <Divider style={{ margin: '12px 0' }} />
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <Text strong style={{ fontSize: 13 }}>Web 输入源</Text>
+          <Radio.Group
+            value={formData.aiAuditWebSource || 'ANY'}
+            onChange={(event) => setFormData((prev) => ({
+              ...prev,
+              aiAuditWebSource: event.target.value === 'ANY' ? '' : event.target.value,
+            }))}
+          >
+            <Space direction="vertical">
+              <Radio value="ANY"><Text style={{ fontSize: 13 }}>不限（默认）</Text></Radio>
+              <Radio value="ONLY_WEB"><Text style={{ fontSize: 13 }}>仅审计有 Web 输入源的漏洞</Text></Radio>
+              <Radio value="EXCLUDE_WEB"><Text style={{ fontSize: 13 }}>仅审计无 Web 输入源的漏洞</Text></Radio>
+            </Space>
+          </Radio.Group>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            Web 输入源由引擎按污点入口证据判定（HTTP 请求、文件上传等）。
+          </Text>
+        </div>
+
+        <Divider style={{ margin: '12px 0' }} />
+
+        <Text strong style={{ fontSize: 13 }}>
+          <Tag color={aiScopeFilterActive ? 'orange' : 'green'} style={{ marginRight: 6 }}>
+            {aiScopeFilterActive ? '进入 AI 审核' : '全部进入'}
+          </Tag>
+          {aiScopeFilterActive ? aiScopeSummary() : '未配置过滤——全部漏洞候选按现有流程进入 AI 审核'}
+        </Text>
       </Modal>
     </div>
   );

@@ -316,7 +316,11 @@ const AIAudit: React.FC = () => {
 
   useEffect(() => {
     if (!selectedProjectId) { setSelectedSastSummary(null); return; }
-    get<DefectsApiResponse>(`/api/defects?projectId=${encodeURIComponent(selectedProjectId)}`)
+    // 摘要只需要 severity 计数：走分页模式剔除 callGraph/pathChains 大字段
+    // （全量模式单行 30KB+，大项目响应数十 MB，曾致标签页内存崩溃），并叠加
+    // finding 去重让计数按漏洞编号口径（旧后端忽略该参数，天然兼容）
+    get<DefectsApiResponse>(
+      `/api/defects?projectId=${encodeURIComponent(selectedProjectId)}&page=0&size=2000&groupByFinding=true`)
       .then((data) => {
         const defects = Array.isArray(data.defects) ? data.defects : [];
         setSelectedSastSummary(defects.reduce(

@@ -75,7 +75,62 @@ final class PhpCallGraphEdgeBuilder {
                         false, true, true, n, sample));
             }
         }
+        appendUnresolvedCallEdges(index, edges, extraNodes, fileByLogicalId);
         return new Result(extraNodes, edges);
+    }
+
+    /**
+     * 未解析调用边（TODO-143：改合成节点而非丢弃，对齐 Go worker {@code <unresolved>} 图侧口径）：
+     * caller 已知而 callee 未解析（动态调用/vendor 盲区/符号索引未覆盖）的调用此前在导入侧
+     * 被静默丢弃——现保留为合成节点边（php:unresolved:caller#line[calleeName]），
+     * 「有调用但目标未知」在图上可见可诊断。confidence=LOW 标记启发式身份。
+     */
+    private static void appendUnresolvedCallEdges(PhpFactsIndex index,
+                                                  List<Map<String, Object>> edges,
+                                                  List<Map<String, Object>> extraNodes,
+                                                  Map<String, String> fileByLogicalId) {
+        if (index == null || index.getAllCalls() == null) {
+            return;
+        }
+        Set<String> unresolvedNodeIds = new LinkedHashSet<String>();
+        for (Map<String, Object> call : index.getAllCalls()) {
+            String callerId = text(call.get("callerLogicalId"));
+            if (!StringUtils.hasText(callerId) || StringUtils.hasText(text(call.get("calleeLogicalId")))) {
+                continue;
+            }
+            int line = integer(call.get("line"));
+            String calleeName = defaultText(text(call.get("calleeName")), "unknown");
+            String unresolvedLogicalId = unresolvedLogicalId(callerId, line, calleeName);
+            if (unresolvedNodeIds.add(unresolvedLogicalId)) {
+                extraNodes.add(buildUnresolvedNode(unresolvedLogicalId, callerId, line, calleeName,
+                        resolveCallerFile(callerId, fileByLogicalId), index.getFramework()));
+            }
+            edges.add(buildEdge(callerId, unresolvedLogicalId,
+                    defaultText(text(call.get("kind")), "unknown"), line, "LOW",
+                    true, false, false, 1, null));
+        }
+    }
+
+    static String unresolvedLogicalId(String callerLogicalId, int line, String calleeName) {
+        return "php:unresolved:" + callerLogicalId + "#" + Math.max(0, line)
+                + "[" + (calleeName == null ? "" : calleeName) + "]";
+    }
+
+    private static Map<String, Object> buildUnresolvedNode(String logicalId, String callerLogicalId,
+                                                           int line, String calleeName,
+                                                           String file, String framework) {
+        Map<String, Object> node = new LinkedHashMap<String, Object>();
+        node.put("logicalId", logicalId);
+        node.put("name", "未解析调用 (" + calleeName + ")");
+        node.put("className", logicalId);
+        node.put("signature", logicalId);
+        node.put("language", "php");
+        node.put("file", file);
+        node.put("synthetic", true);
+        if (StringUtils.hasText(framework)) {
+            node.put("framework", framework);
+        }
+        return node;
     }
 
     static String overflowLogicalId(String callerLogicalId, int line) {

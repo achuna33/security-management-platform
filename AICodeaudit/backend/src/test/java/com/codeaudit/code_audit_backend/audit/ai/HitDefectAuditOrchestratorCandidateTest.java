@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementRunti
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementSession;
 import com.codeaudit.code_audit_backend.audit.ai.supplement.AuditSupplementTokenService;
 
+import com.codeaudit.code_audit_backend.dto.ProjectConfigDTO;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
 import com.codeaudit.code_audit_backend.model.VulnerabilityAuditPath;
 import org.junit.jupiter.api.Test;
@@ -41,17 +42,17 @@ class HitDefectAuditOrchestratorCandidateTest {
 
         // 默认阈值 0.5（Web 入口基准可信度）：1.0 / 0.5 / null(→0.5) 入选，0.3 被拦
         List<VulnerabilityDTO> defaultScope = HitDefectAuditOrchestrator.selectCandidates(
-                findings, Collections.emptySet(), 0.5D, false, false);
+                findings, Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), false, false);
         assertEquals(Arrays.asList(1L, 2L, 4L), ids(defaultScope));
 
         // 阈值 0.8：只留高可信度
         List<VulnerabilityDTO> strictScope = HitDefectAuditOrchestrator.selectCandidates(
-                findings, Collections.emptySet(), 0.8D, false, false);
+                findings, Collections.emptySet(), 0.8D, AiAuditScopeFilter.inactive(), false, false);
         assertEquals(Collections.singletonList(1L), ids(strictScope));
 
         // 阈值 1.0：只留贯通确认（100%）
         List<VulnerabilityDTO> provenOnly = HitDefectAuditOrchestrator.selectCandidates(
-                findings, Collections.emptySet(), 1.0D, false, false);
+                findings, Collections.emptySet(), 1.0D, AiAuditScopeFilter.inactive(), false, false);
         assertEquals(Collections.singletonList(1L), ids(provenOnly));
     }
 
@@ -61,7 +62,8 @@ class HitDefectAuditOrchestratorCandidateTest {
         VulnerabilityDTO hitWithoutTaint = vulnerability(5L, true, "injection");
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                Collections.singletonList(hitWithoutTaint), Collections.emptySet(), 0.8D, false, false);
+                Collections.singletonList(hitWithoutTaint), Collections.emptySet(), 0.8D,
+                AiAuditScopeFilter.inactive(), false, false);
 
         assertTrue(selected.isEmpty());
     }
@@ -75,6 +77,7 @@ class HitDefectAuditOrchestratorCandidateTest {
                 Collections.singletonList(lowConfidence),
                 new HashSet<>(Collections.singletonList(2L)),
                 0.9D,
+                AiAuditScopeFilter.inactive(),
                 false,
                 false);
 
@@ -87,9 +90,136 @@ class HitDefectAuditOrchestratorCandidateTest {
                 3L, null, ComponentVulnerabilityAiBridgeService.SCA_VULN_TYPE);
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                Collections.singletonList(sca), Collections.emptySet(), 0.9D, false, false);
+                Collections.singletonList(sca), Collections.emptySet(), 0.9D,
+                AiAuditScopeFilter.inactive(), false, false);
 
         assertEquals(Collections.singletonList(3L), ids(selected));
+    }
+
+    @Test
+    void scopeFilterNarrowsBatchAdmissionOnly() {
+        // 高级范围过滤（类型/等级并集 + Web 输入源）：未配置全放行；仅约束批量范围，显式点名旁路
+        ProjectConfigDTO empty = new ProjectConfigDTO();
+        assertFalse(AiAuditScopeFilter.fromConfig(empty).isActive());
+        assertFalse(AiAuditScopeFilter.fromConfig(null).isActive());
+
+        VulnerabilityDTO sqlHighWeb = vulnerability(31L, true, "SQL_INJECTION");
+        sqlHighWeb.setSeverity("high");
+        sqlHighWeb.setConfidenceScore(1.0D);
+        sqlHighWeb.setInputSourceMark("WEB");
+        VulnerabilityDTO sqlMediumRpc = vulnerability(32L, true, "SQL_INJECTION");
+        sqlMediumRpc.setSeverity("MEDIUM");
+        sqlMediumRpc.setConfidenceScore(1.0D);
+        sqlMediumRpc.setInputSourceMark("RPC");
+        VulnerabilityDTO xssHighWeb = vulnerability(33L, true, "XSS");
+        xssHighWeb.setSeverity("HIGH");
+        xssHighWeb.setConfidenceScore(1.0D);
+        xssHighWeb.setInputSourceMark("WEB");
+        VulnerabilityDTO sqlHighNoMark = vulnerability(34L, true, "SQL_INJECTION");
+        sqlHighNoMark.setSeverity("HIGH");
+        sqlHighNoMark.setConfidenceScore(1.0D);
+        // inputSourceMark 保持 null（无证据）——按非 WEB 处理
+        List<VulnerabilityDTO> findings = Arrays.asList(sqlHighWeb, sqlMediumRpc, xssHighWeb, sqlHighNoMark);
+
+        // scopeFilter 传 null（防御）：等同未配置，全放行
+        assertEquals(4, HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D, null, false, false).size());
+
+        // 仅等级白名单（台账 severity 大小写混杂，匹配忽略大小写）：HIGH/CRITICAL → 31/33/34，MEDIUM 被拦
+        ProjectConfigDTO severityOnly = new ProjectConfigDTO();
+        severityOnly.setAiAuditFilterSeverities("high,CRITICAL");
+        assertEquals(Arrays.asList(31L, 33L, 34L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(severityOnly), false, false)));
+
+        // 仅类型白名单：SQL_INJECTION 全部等级（31/32/34）入选
+        ProjectConfigDTO typesOnly = new ProjectConfigDTO();
+        typesOnly.setAiAuditFilterVulnTypes("sql_injection");
+        assertEquals(Arrays.asList(31L, 32L, 34L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(typesOnly), false, false)));
+
+        // 类型 + 等级范围相加（并集）：XSS 类型 ∪ HIGH/CRITICAL 等级 = 33 ∪ (31,33,34) → 31/33/34
+        typesOnly.setAiAuditFilterVulnTypes("XSS");
+        typesOnly.setAiAuditFilterSeverities("high,CRITICAL");
+        assertEquals(Arrays.asList(31L, 33L, 34L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(typesOnly), false, false)));
+
+        // 并集之上叠加仅 Web 输入源：null 标记（非 WEB）的 34 被拦
+        typesOnly.setAiAuditFilterWebSource("ONLY_WEB");
+        assertEquals(Arrays.asList(31L, 33L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(typesOnly), false, false)));
+
+        // 仅非 Web 输入源（独立配置）：RPC 与 null 标记放行
+        ProjectConfigDTO excludeWeb = new ProjectConfigDTO();
+        excludeWeb.setAiAuditFilterWebSource("EXCLUDE_WEB");
+        assertEquals(Arrays.asList(32L, 34L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                findings, Collections.emptySet(), 0.5D,
+                AiAuditScopeFilter.fromConfig(excludeWeb), false, false)));
+
+        // 显式点名（手动勾选）旁路高级过滤：低可信度 + 不匹配任何过滤维度仍可进
+        VulnerabilityDTO lowConfXss = vulnerability(33L, false, "XSS");
+        lowConfXss.setConfidenceScore(0.3D);
+        lowConfXss.setSeverity("LOW");
+        ProjectConfigDTO strict = new ProjectConfigDTO();
+        strict.setAiAuditFilterVulnTypes("SQL_INJECTION");
+        strict.setAiAuditFilterSeverities("CRITICAL");
+        strict.setAiAuditFilterWebSource("ONLY_WEB");
+        assertEquals(Collections.singletonList(33L), ids(HitDefectAuditOrchestrator.selectCandidates(
+                Collections.singletonList(lowConfXss),
+                new HashSet<>(Collections.singletonList(33L)),
+                0.9D, AiAuditScopeFilter.fromConfig(strict), false, false)));
+    }
+
+    @Test
+    void scopeFilterNormalizesConfiguredValues() {
+        // 归一化：类型/等级统一大写、去重；等级非法值剔除；Web 模式非法回退不过滤
+        ProjectConfigDTO config = new ProjectConfigDTO();
+        config.setAiAuditFilterVulnTypes(" SQL_INJECTION ,xss,, XSS ");
+        config.setAiAuditFilterSeverities(" high , low , BOGUS ,,HIGH ");
+        config.setAiAuditFilterWebSource("EVERYTHING");
+        AiAuditScopeFilter filter = AiAuditScopeFilter.fromConfig(config);
+
+        // 仅 Web 维度过滤依赖运行时派生的 inputSourceMark：调用方据此决定是否做证据富化；
+        // 类型/等级来自落库列，无需富化（未配置与类型/等级-only 时为 false）
+        assertFalse(AiAuditScopeFilter.inactive().needsInputSourceMark());
+        assertFalse(filter.needsInputSourceMark());
+        ProjectConfigDTO webOnly = new ProjectConfigDTO();
+        webOnly.setAiAuditFilterWebSource("ONLY_WEB");
+        assertTrue(AiAuditScopeFilter.fromConfig(webOnly).needsInputSourceMark());
+        webOnly.setAiAuditFilterVulnTypes("XSS");
+        assertTrue(AiAuditScopeFilter.fromConfig(webOnly).needsInputSourceMark());
+
+        assertTrue(filter.isActive());
+        assertTrue(filter.describe().contains("SQL_INJECTION"));
+        assertTrue(filter.describe().contains("XSS"));
+        assertTrue(filter.describe().contains("HIGH"));
+        assertTrue(filter.describe().contains("LOW"));
+        assertFalse(filter.describe().contains("BOGUS"));
+        assertFalse(filter.describe().contains("EVERYTHING"));
+
+        // 并集语义：SQL 注入·中 —— 类型维度命中即通过（等级不在白名单不影响）
+        VulnerabilityDTO sqlMedium = vulnerability(41L, true, "SQL_INJECTION");
+        sqlMedium.setSeverity("MEDIUM");
+        sqlMedium.setConfidenceScore(1.0D);
+        assertTrue(filter.matches(sqlMedium));
+        // XSS·中 —— 类型命中，通过
+        VulnerabilityDTO xssMedium = vulnerability(42L, true, "xss");
+        xssMedium.setSeverity("MEDIUM");
+        xssMedium.setConfidenceScore(1.0D);
+        assertTrue(filter.matches(xssMedium));
+        // COMMAND_INJECTION·中 —— 类型与等级均未命中，被拦
+        VulnerabilityDTO commandMedium = vulnerability(43L, true, "COMMAND_INJECTION");
+        commandMedium.setSeverity("MEDIUM");
+        commandMedium.setConfidenceScore(1.0D);
+        assertFalse(filter.matches(commandMedium));
+        // COMMAND_INJECTION·low —— 等级维度命中（忽略大小写），通过
+        VulnerabilityDTO commandLow = vulnerability(44L, true, "COMMAND_INJECTION");
+        commandLow.setSeverity("low");
+        commandLow.setConfidenceScore(1.0D);
+        assertTrue(filter.matches(commandLow));
     }
 
     @Test
@@ -122,7 +252,7 @@ class HitDefectAuditOrchestratorCandidateTest {
         List<VulnerabilityDTO> all = Arrays.asList(provenNoScore, candidateNoScore,
                 inconclusiveNoScore, sanitizedNoScore, notReachableNoScore, neverTracked);
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
-                all, Collections.emptySet(), 0.5D, false, false);
+                all, Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), false, false);
         assertEquals(Arrays.asList(11L, 16L), ids(selected));
     }
 
@@ -140,7 +270,7 @@ class HitDefectAuditOrchestratorCandidateTest {
 
         List<VulnerabilityDTO> selected = HitDefectAuditOrchestrator.selectCandidates(
                 Arrays.asList(provenTraced, candidate, sanitized),
-                Collections.emptySet(), 0.5D, false, false);
+                Collections.emptySet(), 0.5D, AiAuditScopeFilter.inactive(), false, false);
         assertEquals(Collections.singletonList(21L), ids(selected));
     }
 
@@ -362,6 +492,6 @@ class HitDefectAuditOrchestratorCandidateTest {
 
     private static HitDefectAuditOrchestrator orchestrator(AuditSupplementRuntimeStore store) {
         return new HitDefectAuditOrchestrator(
-                null, null, null, null, null, null, null, null, null, null, store, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, store, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
     }
 }

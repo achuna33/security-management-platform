@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.audit.cpg.taint;
 import com.codeaudit.code_audit_backend.audit.parser.CodeParser;
 import com.codeaudit.code_audit_backend.audit.parser.DefaultCodeParser;
 import com.codeaudit.code_audit_backend.service.ClassDecompileCacheService;
+import com.codeaudit.code_audit_backend.utils.archive.ArchiveClassContext;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveEntryUtils;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveReadHandle;
 import com.codeaudit.code_audit_backend.utils.archive.ArchiveResolver;
@@ -65,6 +66,12 @@ public final class TaintArtifactSession implements AutoCloseable {
     private final CodeParser parser;
     private final String artifactKey;
     private final ClassDecompileCacheService classDecompileCacheService;
+    /**
+     * TODO-140 收尾：扫描期反编译归档上下文——CFR 跨类引用经本会话制品解析
+     * （平铺条目 + 嵌套 jar 懒解析），取代此前四参 getOrDecompile 的无上下文降级反编译。
+     * 会话内多链并行反编译共享（classBytes 串行化），close 时随会话释放。
+     */
+    private final ArchiveClassContext archiveClassContext;
     private final Map<String, ClassSource> cacheByFqn = new ConcurrentHashMap<String, ClassSource>();
     private final Map<String, Boolean> missingByFqn = new ConcurrentHashMap<String, Boolean>();
     /** L8：zip 条目索引（会话建立时一次构建），避免每个类加载都全量遍历条目。 */
@@ -94,6 +101,7 @@ public final class TaintArtifactSession implements AutoCloseable {
         this.artifactKey = artifactKey;
         this.classDecompileCacheService = classDecompileCacheService;
         this.parseBudget = new ParseBudget(inflightSourceCharsBudget);
+        this.archiveClassContext = new ArchiveClassContext(handle.getEffectivePath(), null);
         buildEntryIndexes();
     }
 
@@ -205,8 +213,10 @@ public final class TaintArtifactSession implements AutoCloseable {
             content = resolved;
         }
 
-        // 临界区②（锁外）：在飞准入 + CFR 反编译 + AST 解析。调用序列与锁拆分前逐字一致
-        // （含 getOrDecompile 返回 null 的既有行为），不夹带行为修正
+        // 临界区②（锁外）：在飞准入 + CFR 反编译 + AST 解析。
+        // TODO-140 收尾：getOrDecompile 换五参版注入归档上下文（缓存键自动加 |ctx 隔离旧结果），
+        // 跨类引用由制品解析——降级反编译（Could not load 注释体）导致的方法列表为空、
+        // 逐跳被 OVERLOAD_SKIP 过滤的断链路径由此收窄为「真缺类」。
         int permits = parseBudget.permitsFor(estimatedSourceChars(content));
         parseBudget.acquire(permits);
         final String fullCode;
@@ -215,7 +225,8 @@ public final class TaintArtifactSession implements AutoCloseable {
             fullCode = content.javaSource
                     ? new String(content.bytes, StandardCharsets.UTF_8)
                     : classDecompileCacheService.getOrDecompile(
-                            artifactKey, content.entryName, content.bytes, content.companionClasses);
+                            artifactKey, content.entryName, content.bytes, content.companionClasses,
+                            archiveClassContext::classBytes);
             parseResult = parser.parseSourceCode(fullCode);
         } finally {
             parseBudget.release(permits);
@@ -513,9 +524,13 @@ public final class TaintArtifactSession implements AutoCloseable {
     public void close() throws IOException {
         Map<String, Long> stats = statsSnapshot();
         try {
-            zipFile.close();
+            archiveClassContext.close();
         } finally {
-            handle.close();
+            try {
+                zipFile.close();
+            } finally {
+                handle.close();
+            }
         }
         // TODO-137 S3：会话级一次性统计（duplicateLoads 高 = 预热未覆盖或链并发踩同一类）
         log.info("event=taint.artifact-load loads={} cacheHits={} missing={} duplicateLoads={} decompile={}",

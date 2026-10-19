@@ -109,6 +109,10 @@ public class HitDefectAuditOrchestrator {
     private final ProjectGlobalContextLoader projectGlobalContextLoader;
     private final com.codeaudit.code_audit_backend.audit.ai.codestore.SupplementSourceRouter supplementSourceRouter;
     private final VulnerabilityAuditPathService vulnerabilityAuditPathService;
+    /** 语义组分组器：同（finding|root|sink|proofStatus）的路径折叠为一次 AI 会话。 */
+    private final AuditTargetGrouper auditTargetGrouper;
+    /** 组会话判定派生器：代表结论回填组内成员路径行。 */
+    private final PathVerdictDeriver pathVerdictDeriver;
     private final AuditSkillRegistry auditSkillRegistry;
     private final SkillPromptComposer skillPromptComposer;
     private final SkillScriptRunner skillScriptRunner;
@@ -205,6 +209,18 @@ public class HitDefectAuditOrchestrator {
 
     @Value("${ai.audit.evidence-guard-enabled:false}")
     private boolean evidenceGuardEnabled;
+
+    /** 路径语义分组总开关（kill switch）：关闭时精确回退为每路径一 target 一会话。 */
+    @Value("${ai.audit.path-grouping.enabled:true}")
+    private boolean pathGroupingEnabled;
+
+    /** 分组会话粒度：class=按(root,sink)语义组（默认）；finding=整 finding 单会话（预留扩展点，未实现）。 */
+    @Value("${ai.audit.path-grouping.mode:class}")
+    private String pathGroupingMode;
+
+    /** 组会话上下文内成员链骨架清单上限（超出截断标注；派生回填不受限）。 */
+    @Value("${ai.audit.path-grouping.max-paths-per-session:20}")
+    private int pathGroupingMaxPathsPerSession;
 
     /** 11-跨缺陷上下文：同文件既有判定摘要注入（有界，仅供参照）。 */
     @Value("${ai.audit.sibling-verdict-digest-enabled:true}")
@@ -314,6 +330,8 @@ public class HitDefectAuditOrchestrator {
         // AI 审计准入阈值：默认 0.5（Web 入口基准可信度），clamp [0,1]
         double aiAuditConfidenceThreshold = ProjectConfigServiceImpl.normalizeAiAuditThreshold(
                 projectConfig != null ? projectConfig.getAiAuditConfidenceThreshold() : null);
+        // 高级范围过滤（危害等级/漏洞类型/Web 输入源）：未配置时 inactive，批量候选全放行
+        AiAuditScopeFilter scopeFilter = AiAuditScopeFilter.fromConfig(projectConfig);
 
         String scene = options.getScene() != null ? options.getScene() : SCENE_DEFECT_AUDIT;
         // AI 审计总开关（LLM 增强判定层）：项目级关闭时仅拒绝「整批判定」入口
@@ -358,6 +376,7 @@ public class HitDefectAuditOrchestrator {
                 .detail("force", options.isForce())
                 .detail("skipAudited", options.isSkipAudited())
                 .detail("confidenceThreshold", aiAuditConfidenceThreshold)
+                .detail("scopeFilter", scopeFilter.isActive() ? scopeFilter.describe() : "none")
                 .detail("defectIds", options.getDefectIds())
                 .detail("concurrencyMode", (adaptiveConcurrencyEnabled && concurrencyGovernor != null)
                         ? "ADAPTIVE" : "STATIC"));
@@ -386,12 +405,18 @@ public class HitDefectAuditOrchestrator {
         }
 
         List<VulnerabilityDTO> all = vulnerabilityService.getVulnerabilitiesByProjectId(projectId);
+        // inputSourceMark 为运行时从 finding 证据派生的字段（取数默认不带），
+        // Web 输入源过滤启用时需先富化，否则所有候选标记为 null 会被误拦成 0 条
+        if (scopeFilter.needsInputSourceMark() && all != null && !all.isEmpty()) {
+            vulnerabilityService.enrichEvidence(all);
+        }
         final boolean explicitSelection = !selectedIds.isEmpty();
 
         List<VulnerabilityDTO> candidates = selectCandidates(
                 all,
                 selectedIds,
                 aiAuditConfidenceThreshold,
+                scopeFilter,
                 options.isSkipAudited(),
                 options.isForce());
 
@@ -971,8 +996,8 @@ public class HitDefectAuditOrchestrator {
                 if (reauditRound == 0) {
                     ctx.planCoordinator.onDefectDispatch(vuln.getId());
                 }
-                result = auditOne(vuln, path, ctx.archiveSession, ctx.projectId, ctx.scene,
-                        ctx.difyUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
+                result = auditOne(vuln, path, target.groupContextPaths(), ctx.archiveSession, ctx.projectId,
+                        ctx.scene, ctx.difyUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
                         ctx.reporter, defectIndex, ctx.total);
                 AuditOneResult one = result;
                 long oneDuration = System.currentTimeMillis() - oneStartedAt;
@@ -986,6 +1011,9 @@ public class HitDefectAuditOrchestrator {
                     ctx.skipped.incrementAndGet();
                     savePathIssueAndAggregate(path, "skipped", one.skipCode, one.skipMessage,
                             ctx.modelSnapshot, one.llmCalls, ctx.reporter);
+                    // 组会话跳过：成员同步同码终态（豁免码语义随 code 传递，decide() 同口径）
+                    markGroupMembersIssue(ctx, target, "skipped", one.skipCode,
+                            "组会话代表路径跳过：" + one.skipMessage, one.llmCalls, false);
                     aiAuditLogService.record(AiAuditLogRecord.of(
                                     AiAuditLogEventType.DEFECT_AUDIT_SKIPPED, AiAuditLogEventType.STATUS_SKIPPED)
                             .operator(ctx.operator)
@@ -1020,6 +1048,10 @@ public class HitDefectAuditOrchestrator {
                     }
                     savePathIssueAndAggregate(path, "failed", one.errorCode, one.errorMessage,
                             ctx.modelSnapshot, one.llmCalls, ctx.reporter);
+                    // 组会话失败：成员标 GROUP_SESSION_FAILED 终态，由组级补审轮重试后重新派生，
+                    // 不降级为逐条独立会话（防退回扇出）、不静默继承错误结论
+                    markGroupMembersIssue(ctx, target, "failed", "GROUP_SESSION_FAILED",
+                            "组会话失败，成员路径待组级补审：" + one.errorMessage, one.llmCalls, true);
                     aiAuditLogService.record(AiAuditLogRecord.of(
                                     AiAuditLogEventType.DEFECT_AUDIT_FAILED, AiAuditLogEventType.STATUS_FAILED)
                             .operator(ctx.operator)
@@ -1091,6 +1123,10 @@ public class HitDefectAuditOrchestrator {
                             .detail("pathIndex", path != null ? path.getPathIndex() : null)
                             .detail("pathCount", target.getPathCount())
                             .detail("pathKeyHash", path != null ? path.getPathKeyHash() : null));
+                    // 语义组会话成功：代表结论派生回填成员路径行（不开 LLM 会话）
+                    if (target.hasDerivedMembers()) {
+                        deriveGroupVerdicts(ctx, target, one);
+                    }
                 }
             } finally {
                 ctx.difySemaphore.release();
@@ -1101,6 +1137,115 @@ public class HitDefectAuditOrchestrator {
             ctx.completed.incrementAndGet();
         }
         return result;
+    }
+
+    /**
+     * 组会话成功后的判定派生：重读代表路径已落库结论 → 派生回填成员 → 逐成员发
+     * path_saved + 聚合。成员 vuln 补记 plan 记账（dispatch+done），保证计划守门不缺账。
+     * 计数不加 processed/skipped/failed（组 target 已计一次，成员是同一会话产物）。
+     */
+    private void deriveGroupVerdicts(BatchDispatchContext ctx, AuditTarget target, AuditOneResult one) {
+        VulnerabilityAuditPath representative = target.getPath() != null && target.getPath().getId() != null
+                ? vulnerabilityAuditPathService.findPath(target.getPath().getId()) : null;
+        if (representative == null) {
+            // 代表未走路径级落库（整漏洞口径）：无法溯源结论，按失败口径标记成员待补审
+            markGroupMembersIssue(ctx, target, "failed", "GROUP_SESSION_NO_REPRESENTATIVE",
+                    "组会话代表路径缺失，派生未执行", one.llmCalls, true);
+            return;
+        }
+        List<VulnerabilityAuditPath> derived = pathVerdictDeriver.deriveMembers(
+                target.getDerivedMembers(), representative, target.getGroupKey(),
+                ctx.modelSnapshot, one.llmCalls);
+        if (derived.isEmpty()) {
+            return;
+        }
+        for (VulnerabilityAuditPath saved : derived) {
+            AuditTargetGrouper.GroupMember member = memberByPathId(target, saved.getId());
+            if (member == null) {
+                continue;
+            }
+            try {
+                ctx.planCoordinator.onDefectDispatch(member.getVulnerability().getId());
+                ctx.planCoordinator.onDefectDone(member.getVulnerability().getId(), false, false,
+                        one.llmCalls, 0L, 0L, 0L);
+            } catch (Exception e) {
+                log.warn("派生成员 plan 记账失败 defectId={}: {}", member.getVulnerability().getId(), e.getMessage());
+            }
+            ctx.reporter.onSaved(HitDefectAuditSavedPayload.builder()
+                    .defectId(saved.getVulnerabilityId())
+                    .pathId(saved.getId())
+                    .pathIndex(saved.getPathIndex())
+                    .pathCount(member.getPathCount())
+                    .pathKeyHash(saved.getPathKeyHash())
+                    .status("saved")
+                    .aiAuditConclusion(saved.getAiAuditConclusion())
+                    .aiAuditResult(saved.getAiAuditResult())
+                    .modelSnapshot(ctx.modelSnapshot)
+                    .build());
+            emitAggregateIfReady(saved.getVulnerabilityId(), ctx.modelSnapshot, ctx.reporter);
+        }
+        log.info("[AI审计][路径分组] 组会话派生完成 groupKey={} 会话llmCalls={} 派生 {}/{} 条成员路径",
+                PathVerdictDeriver.shortKey(target.getGroupKey()), one.llmCalls,
+                derived.size(), target.getDerivedMembers().size());
+    }
+
+    /** 组会话未产出结论（skipped/failed）时给成员同步终态 + SSE + 聚合（不派生、不继承错误）。 */
+    private void markGroupMembersIssue(BatchDispatchContext ctx, AuditTarget target,
+                                       String status, String code, String message,
+                                       int llmCalls, boolean failed) {
+        if (!target.hasDerivedMembers()) {
+            return;
+        }
+        pathVerdictDeriver.markMembersIssue(target.getDerivedMembers(), status, code, message,
+                ctx.modelSnapshot, llmCalls);
+        for (AuditTargetGrouper.GroupMember member : target.getDerivedMembers()) {
+            VulnerabilityAuditPath memberPath = member.getPath();
+            Long memberDefectId = member.getVulnerability().getId();
+            try {
+                ctx.planCoordinator.onDefectDispatch(memberDefectId);
+                ctx.planCoordinator.onDefectDone(memberDefectId, !failed, failed, 0, 0L, 0L, 0L);
+            } catch (Exception e) {
+                log.warn("组成员 plan 记账失败 defectId={}: {}", memberDefectId, e.getMessage());
+            }
+            if (failed) {
+                ctx.reporter.onFailed(HitDefectAuditIssuePayload.builder()
+                        .defectId(memberDefectId)
+                        .pathId(memberPath != null ? memberPath.getId() : null)
+                        .pathIndex(memberPath != null ? memberPath.getPathIndex() : null)
+                        .pathCount(member.getPathCount())
+                        .pathKeyHash(memberPath != null ? memberPath.getPathKeyHash() : null)
+                        .status(status)
+                        .code(code)
+                        .message(message)
+                        .modelSnapshot(ctx.modelSnapshot)
+                        .build());
+            } else {
+                ctx.reporter.onSkipped(HitDefectAuditIssuePayload.builder()
+                        .defectId(memberDefectId)
+                        .pathId(memberPath != null ? memberPath.getId() : null)
+                        .pathIndex(memberPath != null ? memberPath.getPathIndex() : null)
+                        .pathCount(member.getPathCount())
+                        .pathKeyHash(memberPath != null ? memberPath.getPathKeyHash() : null)
+                        .status(status)
+                        .code(code)
+                        .message(message)
+                        .modelSnapshot(ctx.modelSnapshot)
+                        .build());
+            }
+            emitAggregateIfReady(memberDefectId, ctx.modelSnapshot, ctx.reporter);
+        }
+    }
+
+    private static AuditTargetGrouper.GroupMember memberByPathId(AuditTarget target, Long pathId) {
+        if (pathId == null || !target.hasDerivedMembers()) {
+            return null;
+        }
+        for (AuditTargetGrouper.GroupMember member : target.getDerivedMembers()) {
+            if (member.getPath() != null && pathId.equals(member.getPath().getId())) {
+                return member;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1132,6 +1277,9 @@ public class HitDefectAuditOrchestrator {
                 .message(exemptMessage)
                 .modelSnapshot(ctx.modelSnapshot)
                 .build());
+        // 组目标的豁免码同样适用于全体成员（同语义组的资产属性一致）
+        markGroupMembersIssue(ctx, target, "skipped", exemptCode,
+                "组会话豁免：" + exemptMessage, 0, false);
         log.info("{} defectId={} file={}", logLabel, vuln.getId(), vuln.getFile());
     }
 
@@ -1165,6 +1313,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     private AuditOneResult auditOne(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
+                                    List<VulnerabilityAuditPath> groupContextPaths,
                                     ProjectArchiveSession archiveSession, Long projectId,
                                     String scene, String difyUserId, Long systemId, boolean forceReaudit,
                                     HitDefectAuditModelSnapshot modelSnapshot,
@@ -1182,6 +1331,14 @@ public class HitDefectAuditOrchestrator {
         VulnerabilityDTO auditVuln = path != null
                 ? vulnerabilityAuditPathService.copyVulnerabilityForPath(vuln, path)
                 : vuln;
+        // 语义组会话：组内成员链并入 mapperCallerGraph.chains 复合格式——现有
+        // parseCallGraphVariants + mergeDistinctPathFrames（代码并集）+ formatPathDetails
+        // （路径骨架清单）零改动复用，超上限截断标注（派生回填不受此限）
+        if (groupContextPaths != null && !groupContextPaths.isEmpty()
+                && auditVuln.getCallGraph() != null && !auditVuln.getCallGraph().trim().isEmpty()) {
+            auditVuln.setCallGraph(AuditTargetGrouper.buildGroupCallGraphJson(
+                    auditVuln.getCallGraph(), groupContextPaths, pathGroupingMaxPathsPerSession));
+        }
         reporter.onPathProcessing(defectIndex, defectTotal, defectId, "extracting",
                 pathId(path), pathIndex(path), pathCount(path), pathKeyHash(path));
         AuditEvidenceContext evidenceContext = auditEvidenceContextService.load(auditVuln);
@@ -1856,6 +2013,21 @@ public class HitDefectAuditOrchestrator {
                 methodQuota++;
             }
             CallChainFrame frame = ctx.resolveFrameByMethodHint(methodHint);
+            if (frame != null && frame.getLogicalSignature() != null
+                    && wholeFileHint && ProjectArchiveSession.looksLikeClassFqnHint(methodHint)
+                    && (frame.getMethodBlock() == null || frame.getMethodBlock().isEmpty())) {
+                // TODO-150（AVUL-SAST-00016630）：类 FQN 点名曾被帧匹配劫持到单方法分支——帧代码
+                // 缺失（嵌套 jar 反编译产物 AST 提取失败）时模型只拿到「未找到」，而整类源码
+                // 其实可从制品反编译取得。帧无可用代码时先走整类回传，帧分支留给方法级点名。
+                String classChunk = loadClassSourceSupplement(
+                        archiveSession, methodHint, supplementedSignatures);
+                if (classChunk != null && !classChunk.isEmpty()) {
+                    appendSupplementLine(chunks, classChunk);
+                    bumpStat(supplementStats,
+                            classChunk.startsWith("【请求 ") ? "alreadySent" : "classHit", 1);
+                    continue;
+                }
+            }
             if (frame == null || frame.getLogicalSignature() == null) {
                 // XML 路径 / 类 FQN：直接回传文件或整类源码（无需完整 JNI）
                 // loaders 对「重复请求」和「未找到」均返回 null，需在此区分并计入 alreadyProvided
@@ -1936,7 +2108,6 @@ public class HitDefectAuditOrchestrator {
                 alreadyProvided++;
                 continue;
             }
-            supplementedSignatures.add(sig);
             String fullBlock = frame.getMethodBlock();
             if (fullBlock == null || fullBlock.isEmpty()) {
                 // 内容库优先(docs/supplement-code-store-design.md §6.2):双链路统一经 Router 取码
@@ -1950,6 +2121,10 @@ public class HitDefectAuditOrchestrator {
             }
             String chunk;
             if (fullBlock != null && !fullBlock.isEmpty()) {
+                // 只有真正发出方法体才记账「已补」：此前 miss 也预登记，模型下轮重索要时
+                // 会被误判成「此前已提供过完整代码」（AVUL-SAST-00016630：模型被拒后只能
+                // 判需要人工复核，而代码实际可从制品反编译取得）
+                supplementedSignatures.add(sig);
                 ctx.applyMethodBlockToFrame(frame, fullBlock);
                 callChainCodeExtractor.refreshPromptPayload(ctx);
                 chunk = callChainCodeExtractor.buildSupplementCodeBlocks(
@@ -1967,6 +2142,15 @@ public class HitDefectAuditOrchestrator {
                                 .index(frame.getIndex())
                                 .build());
             } else {
+                // TODO-150：方法块提取失败（嵌套 jar 反编译产物 AST 解析失败等）回退整类源码——
+                // 整类回传常可让模型自行定位目标方法，比「未找到」终局多一级台阶
+                String classChunk = loadClassSourceSupplement(
+                        archiveSession, frame.getClassName(), supplementedSignatures);
+                if (classChunk != null && !classChunk.isEmpty()) {
+                    appendSupplementLine(chunks, classChunk);
+                    bumpStat(supplementStats, "classHit", 1);
+                    continue;
+                }
                 chunk = callChainCodeExtractor.buildMissingNotice(frame);
             }
             appendSupplementLine(chunks, chunk);
@@ -3284,10 +3468,13 @@ public class HitDefectAuditOrchestrator {
     static List<VulnerabilityDTO> selectCandidates(List<VulnerabilityDTO> vulnerabilities,
                                                    Set<Long> selectedIds,
                                                    double confidenceThreshold,
+                                                   AiAuditScopeFilter scopeFilter,
                                                    boolean skipAudited,
                                                    boolean force) {
         Set<Long> normalizedSelectedIds = selectedIds != null ? selectedIds : Collections.emptySet();
         boolean explicitSelection = !normalizedSelectedIds.isEmpty();
+        AiAuditScopeFilter effectiveScopeFilter =
+                scopeFilter != null ? scopeFilter : AiAuditScopeFilter.inactive();
         return vulnerabilities.stream()
                 .filter(v -> !explicitSelection
                         || (v.getId() != null && normalizedSelectedIds.contains(v.getId())))
@@ -3296,6 +3483,11 @@ public class HitDefectAuditOrchestrator {
                 .filter(v -> explicitSelection
                         || isScaVulnerability(v)
                         || effectiveAuditConfidence(v) >= confidenceThreshold)
+                // 高级范围过滤（危害等级/漏洞类型/Web 输入源）：仅约束批量范围，与阈值旁路同口径
+                // ——显式点名漏洞不受限；未配置（未激活）全放行。
+                .filter(v -> explicitSelection
+                        || !effectiveScopeFilter.isActive()
+                        || effectiveScopeFilter.matches(v))
                 .filter(v -> !skipAudited || force
                         || v.getAiAuditConclusion() == null || v.getAiAuditConclusion().trim().isEmpty())
                 .collect(Collectors.toList());
@@ -3334,13 +3526,17 @@ public class HitDefectAuditOrchestrator {
                 vuln != null ? vuln.getHit() : null) == FindingVerdict.INCONCLUSIVE;
     }
 
-    private List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
+    /** 包内可见：分组行为测试需直接驱动（与 selectCandidates 同口径）。 */
+    List<AuditTarget> buildAuditTargets(List<VulnerabilityDTO> candidates, boolean force,
                                                 Long scopePathId, String scopePathKeyHash) {
         List<AuditTarget> targets = new ArrayList<AuditTarget>();
         if (candidates == null) {
             return targets;
         }
         boolean pathScoped = scopePathId != null || StringUtils.hasText(scopePathKeyHash);
+        // 第二阶段收集器：可组化的逐路径成员（组化开启且非路径级点名时启用）
+        List<AuditTargetGrouper.GroupMember> pathMembers = isPathGroupingActive() && !pathScoped
+                ? new ArrayList<AuditTargetGrouper.GroupMember>() : null;
         for (VulnerabilityDTO vuln : candidates) {
             if (isScaVulnerability(vuln)) {
                 if (pathScoped) {
@@ -3376,7 +3572,12 @@ public class HitDefectAuditOrchestrator {
                     continue;
                 }
                 for (VulnerabilityAuditPath path : paths) {
-                    targets.add(new AuditTarget(vuln, path, pathCount));
+                    if (pathMembers != null) {
+                        pathMembers.add(new AuditTargetGrouper.GroupMember(vuln, path, pathCount));
+                    } else {
+                        // 组化关闭（kill switch）：精确旧口径——每路径一 target 一会话
+                        targets.add(new AuditTarget(vuln, path, pathCount));
+                    }
                 }
             } catch (Exception e) {
                 if (pathScoped) {
@@ -3389,7 +3590,43 @@ public class HitDefectAuditOrchestrator {
                 targets.add(new AuditTarget(vuln, null, 1));
             }
         }
+        appendGroupedTargets(targets, pathMembers);
         return targets;
+    }
+
+    /**
+     * 语义分组第二阶段：把逐路径成员折叠为组 target（代表路径开会话，成员派生回填）。
+     * 单成员组退化为普通 target，保证日志/行为与非组化路径一致。
+     */
+    private void appendGroupedTargets(List<AuditTarget> targets,
+                                      List<AuditTargetGrouper.GroupMember> pathMembers) {
+        if (pathMembers == null || pathMembers.isEmpty()) {
+            return;
+        }
+        int soloTargetsBefore = targets.size();
+        List<AuditTargetGrouper.PathAuditGroup> groups = auditTargetGrouper.groupTargets(pathMembers);
+        int derivedCount = 0;
+        int soloGroups = 0;
+        for (AuditTargetGrouper.PathAuditGroup group : groups) {
+            AuditTargetGrouper.GroupMember rep = group.getRepresentative();
+            if (group.getMembers().isEmpty()) {
+                targets.add(new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount()));
+                soloGroups++;
+            } else {
+                targets.add(new AuditTarget(rep.getVulnerability(), rep.getPath(), rep.getPathCount(),
+                        group.getGroupKey(), group.getMembers()));
+                derivedCount += group.getMembers().size();
+            }
+        }
+        log.info("[AI审计][路径分组] 候选路径 {} 条折叠为语义组 {} 个（多成员组派生 {} 条、单成员组 {} 个、"
+                        + "不可组化目标 {} 个）；AI 会话数 {} → {}",
+                pathMembers.size(), groups.size(), derivedCount, soloGroups, soloTargetsBefore,
+                pathMembers.size(), targets.size());
+    }
+
+    /** 组化生效判定：总开关开启 + mode=class（finding 模式为预留扩展点，未实现时按关闭处理）。 */
+    private boolean isPathGroupingActive() {
+        return pathGroupingEnabled && "class".equalsIgnoreCase(pathGroupingMode);
     }
 
     /** pathId 优先；未给 pathId 时按 pathKeyHash 精确匹配。 */
@@ -4368,11 +4605,22 @@ public class HitDefectAuditOrchestrator {
         private final VulnerabilityDTO vulnerability;
         private final VulnerabilityAuditPath path;
         private final int pathCount;
+        /** 语义组键；null=非组化目标（旧行为）。 */
+        private final String groupKey;
+        /** 语义组成员（不含代表）；null=非组化目标。会话完成后由派生器回填结论。 */
+        private final List<AuditTargetGrouper.GroupMember> derivedMembers;
 
         private AuditTarget(VulnerabilityDTO vulnerability, VulnerabilityAuditPath path, int pathCount) {
+            this(vulnerability, path, pathCount, null, null);
+        }
+
+        private AuditTarget(VulnerabilityDTO vulnerability, VulnerabilityAuditPath path, int pathCount,
+                            String groupKey, List<AuditTargetGrouper.GroupMember> derivedMembers) {
             this.vulnerability = vulnerability;
             this.path = path;
             this.pathCount = pathCount;
+            this.groupKey = groupKey;
+            this.derivedMembers = derivedMembers;
         }
 
         VulnerabilityDTO getVulnerability() {
@@ -4385,6 +4633,32 @@ public class HitDefectAuditOrchestrator {
 
         int getPathCount() {
             return pathCount;
+        }
+
+        String getGroupKey() {
+            return groupKey;
+        }
+
+        List<AuditTargetGrouper.GroupMember> getDerivedMembers() {
+            return derivedMembers;
+        }
+
+        boolean hasDerivedMembers() {
+            return derivedMembers != null && !derivedMembers.isEmpty();
+        }
+
+        /** 组会话上下文应并入的成员路径（复合 callGraph 拼装用）。 */
+        List<VulnerabilityAuditPath> groupContextPaths() {
+            if (!hasDerivedMembers()) {
+                return null;
+            }
+            List<VulnerabilityAuditPath> paths = new ArrayList<VulnerabilityAuditPath>();
+            for (AuditTargetGrouper.GroupMember member : derivedMembers) {
+                if (member.getPath() != null) {
+                    paths.add(member.getPath());
+                }
+            }
+            return paths;
         }
     }
 

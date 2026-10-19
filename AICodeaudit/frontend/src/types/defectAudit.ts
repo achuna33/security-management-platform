@@ -37,6 +37,8 @@ export type DefectAuditRecord = {
   pathTotal?: number | null;
   pathCompleted?: number | null;
   pathSinkConfirmed?: number | null;
+  /** 同漏洞编号（finding）折叠的链路行数：列表按 finding 去重时代表行携带（null=未分组） */
+  chainCount?: number | null;
   findingFingerprint?: string | null;
   aiAuditConclusion?: string | null;
   aiAuditResult?: string | null;

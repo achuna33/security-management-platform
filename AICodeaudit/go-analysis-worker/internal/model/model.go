@@ -99,12 +99,16 @@ type AnalysisMetrics struct {
 	CandidateFindingCount int   `json:"candidateFindingCount"`
 	PersistedFindingCount int   `json:"persistedFindingCount"`
 	// 以下为 backend 契约字段（worker-v1 golden fixtures 锁定）；worker 不产出但必须容忍
-	FailedFileCount         int            `json:"failedFileCount,omitempty"`
-	FailedRuleCount         int            `json:"failedRuleCount,omitempty"`
-	TimedOutStageCount      int            `json:"timedOutStageCount,omitempty"`
-	TruncatedResultCount    int            `json:"truncatedResultCount,omitempty"`
-	PersistenceFailureCount int            `json:"persistenceFailureCount,omitempty"`
-	StageMetrics            map[string]any `json:"stageMetrics,omitempty"`
+	//（evidenceRowPersistedCount / vulnerabilityRowPersistedCount 为 backend 持久化统计，
+	// 契约夹具锁定了 0 值也存在——不得加 omitempty，否则往返丢字段）
+	EvidenceRowPersistedCount      int            `json:"evidenceRowPersistedCount"`
+	VulnerabilityRowPersistedCount int            `json:"vulnerabilityRowPersistedCount"`
+	FailedFileCount                int            `json:"failedFileCount,omitempty"`
+	FailedRuleCount                int            `json:"failedRuleCount,omitempty"`
+	TimedOutStageCount             int            `json:"timedOutStageCount,omitempty"`
+	TruncatedResultCount           int            `json:"truncatedResultCount,omitempty"`
+	PersistenceFailureCount        int            `json:"persistenceFailureCount,omitempty"`
+	StageMetrics                   map[string]any `json:"stageMetrics,omitempty"`
 }
 
 type AnalysisWarning struct {

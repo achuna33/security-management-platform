@@ -139,6 +139,39 @@ class PhpCallGraphEdgeBuilderTest {
         assertEquals("", PhpCallGraphEdgeBuilder.fileFromLogicalId("php:"));
     }
 
+
+    @Test
+    void unresolvedCallee_becomesSyntheticNodeEdgeInsteadOfDrop() {
+        // TODO-143：caller 已知、callee 未解析的调用此前静默丢弃——现保留为合成节点边
+        Map<String, Object> call = new HashMap<String, Object>();
+        call.put("callerLogicalId", "php:app/A.php#caller");
+        call.put("kind", "dynamic");
+        call.put("line", 33);
+        Map<String, Object> symbol = new HashMap<String, Object>();
+        symbol.put("logicalId", "php:app/A.php#caller");
+        symbol.put("file", "app/A.php");
+        symbol.put("name", "caller");
+        symbol.put("kind", "method");
+        PhpFactsIndex index = PhpFactsIndex.builder()
+                .framework("LARAVEL")
+                .callableSymbols(java.util.Collections.singletonList(symbol))
+                .resolvedCalls(new ArrayList<Map<String, Object>>())
+                .allCalls(java.util.Collections.singletonList(call))
+                .build();
+
+        PhpCallGraphEdgeBuilder.Result result = PhpCallGraphEdgeBuilder.build(index);
+
+        assertEquals(1, result.extraNodes.size(), "未解析调用应产合成节点");
+        assertEquals(1, result.edges.size(), "未解析调用应保留为边");
+        Map<String, Object> node = result.extraNodes.get(0);
+        assertEquals(Boolean.TRUE, node.get("synthetic"));
+        assertTrue(String.valueOf(node.get("logicalId")).startsWith("php:unresolved:php:app/A.php#caller#33"),
+                "合成节点逻辑键应带调用点定位: " + node.get("logicalId"));
+        Map<String, Object> edge = result.edges.get(0);
+        assertEquals("php:app/A.php#caller", edge.get("callerId"));
+        assertEquals("LOW", edge.get("confidence"));
+    }
+
     private static PhpFactsIndex indexWithCall(String caller, String callee,
                                                List<String> alternates, String callerFile) {
         Map<String, Object> call = new HashMap<String, Object>();

@@ -306,8 +306,9 @@ public class FindingEvidencePersistenceService {
         dto.setFindingFingerprint(fingerprintService.sastFingerprintV3(
                 finding.getProjectId(), dto.getFile(), dto.getLine(),
                 dto.getMethodName(), dto.getType(), slink));
-        // 发现来源：Agent 巡检引擎（AI_MEM）产出标记 LLM，其余（SAST 规则引擎）标记 SAST
-        dto.setDiscoverySource("AI_MEM".equals(finding.getEngine()) ? "LLM" : "SAST");
+        // 发现来源：白名单反转——SAST 规则引擎（含外部 SARIF）标记 SAST，其余（AI_MEM 及未来
+        // AI 检测通道）标记 LLM，避免新增 AI 通道被静默误标为 SAST
+        dto.setDiscoverySource(AnalysisEngineCodes.isSastEngine(finding.getEngine()) ? "SAST" : "LLM");
         dto.setCallGraph(callGraphJson != null ? callGraphJson : toEvidenceJson(finding, null));
         return dto;
     }

@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.engine;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.codeaudit.code_audit_backend.analysis.ScanStageBaselineService;
 import com.codeaudit.code_audit_backend.controller.SystemMonitorController;
 import com.codeaudit.code_audit_backend.service.ConnectionStatusService;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,8 @@ class EngineMonitorQueryTest {
         properties.setEnabled(true);
         MutableClock clock = new MutableClock(Instant.parse("2026-09-18T01:00:00Z"));
         service = new EngineRegistryService(instances, events, properties, new ReachableProbe(false), clock);
-        SystemMonitorController controller = new SystemMonitorController(mock(ConnectionStatusService.class), service);
+        SystemMonitorController controller = new SystemMonitorController(
+                mock(ConnectionStatusService.class), service, mock(ScanStageBaselineService.class));
         queryMvc = MockMvcBuilders.standaloneSetup(controller).build();
         ingestMvc = MockMvcBuilders.standaloneSetup(new EngineHeartbeatController(service, properties))
                 .addFilters(new com.codeaudit.code_audit_backend.security.EngineHeartbeatTokenFilter(properties))
@@ -120,7 +122,8 @@ class EngineMonitorQueryTest {
 
     @Test
     void missingJwtIsUnauthorizedOnShippedQueryPath() throws Exception {
-        SystemMonitorController controller = new SystemMonitorController(mock(ConnectionStatusService.class), service);
+        SystemMonitorController controller = new SystemMonitorController(
+                mock(ConnectionStatusService.class), service, mock(ScanStageBaselineService.class));
         MockMvc secured = MockMvcBuilders.standaloneSetup(controller)
                 .addFilters(new RequireBearerFilter())
                 .build();

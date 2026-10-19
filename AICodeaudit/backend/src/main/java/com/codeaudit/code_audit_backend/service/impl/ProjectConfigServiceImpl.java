@@ -26,7 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -157,6 +160,9 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         dto.setAiAuditModel(projectConfig.getAiAuditModel());
         dto.setAiRagModel(projectConfig.getAiRagModel());
         dto.setAiEmbeddingModel(projectConfig.getAiEmbeddingModel());
+        dto.setAiAuditFilterVulnTypes(projectConfig.getAiAuditFilterVulnTypes());
+        dto.setAiAuditFilterSeverities(projectConfig.getAiAuditFilterSeverities());
+        dto.setAiAuditFilterWebSource(projectConfig.getAiAuditFilterWebSource());
         dto.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfig.getSecurityAgentEnabled()));
         dto.setSecurityAgentAutoRun(Boolean.TRUE.equals(projectConfig.getSecurityAgentAutoRun()));
         dto.setSecurityAgentModules(SecurityAgentModules.normalizeCsv(projectConfig.getSecurityAgentModules()));
@@ -303,6 +309,20 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
         }
         if (projectConfigDTO.getAiEmbeddingModel() != null) {
             projectConfig.setAiEmbeddingModel(normalizeModelOverride(projectConfigDTO.getAiEmbeddingModel()));
+        }
+        // AI 审计高级范围过滤（类型/等级并集）：null = 请求未携带（不重置）；
+        // 空串/归一化后为空 = 显式清除（该维度不参与过滤）
+        if (projectConfigDTO.getAiAuditFilterVulnTypes() != null) {
+            projectConfig.setAiAuditFilterVulnTypes(
+                    normalizeFilterCsv(projectConfigDTO.getAiAuditFilterVulnTypes(), false));
+        }
+        if (projectConfigDTO.getAiAuditFilterSeverities() != null) {
+            projectConfig.setAiAuditFilterSeverities(
+                    normalizeFilterCsv(projectConfigDTO.getAiAuditFilterSeverities(), true));
+        }
+        if (projectConfigDTO.getAiAuditFilterWebSource() != null) {
+            projectConfig.setAiAuditFilterWebSource(
+                    normalizeWebSourceFilterMode(projectConfigDTO.getAiAuditFilterWebSource()));
         }
         if (projectConfigDTO.getSecurityAgentEnabled() != null) {
             projectConfig.setSecurityAgentEnabled(Boolean.TRUE.equals(projectConfigDTO.getSecurityAgentEnabled()));
@@ -453,6 +473,41 @@ public class ProjectConfigServiceImpl implements ProjectConfigService {
             return "CUSTOM";
         }
         return "ALL";
+    }
+
+    private static final Set<String> AI_AUDIT_FILTER_SEVERITIES =
+            new LinkedHashSet<>(Arrays.asList("CRITICAL", "HIGH", "MEDIUM", "LOW"));
+
+    /**
+     * AI 审计高级范围过滤 CSV 归一化：trim、统一大写、去重、保序；severityCodes 时仅保留
+     * 合法等级（CRITICAL/HIGH/MEDIUM/LOW）。等级/类型在闸门匹配侧均忽略大小写，
+     * 存储统一大写便于去重。归一化后为空返回 null（= 该维度不参与过滤）。
+     */
+    public static String normalizeFilterCsv(String value, boolean severityCodes) {
+        if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String item : value.split(",")) {
+            String code = item.trim();
+            if (code.isEmpty()) {
+                continue;
+            }
+            code = code.toUpperCase(java.util.Locale.ROOT);
+            if (severityCodes && !AI_AUDIT_FILTER_SEVERITIES.contains(code)) {
+                continue;
+            }
+            normalized.add(code);
+        }
+        return normalized.isEmpty() ? null : String.join(",", normalized);
+    }
+
+    /** Web 输入源过滤模式归一化：仅 ONLY_WEB / EXCLUDE_WEB，其余（含空）返回 null（= 不过滤）。 */
+    public static String normalizeWebSourceFilterMode(String value) {
+        if ("ONLY_WEB".equals(value) || "EXCLUDE_WEB".equals(value)) {
+            return value;
+        }
+        return null;
     }
 
     /** 尽力拉取失败明细序列化落库：空清单写 null（气泡不出现）。 */

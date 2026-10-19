@@ -74,8 +74,18 @@ class CsharpCallGraphPersistenceServiceTest {
         verify(methodCallGraphService).persistProjectCallGraph(
                 eq(17L), accumulatorCaptor.capture(), isNull(), eq("csharp-sast:42:CSHARP_SAST:main"));
         CallGraphProjectAccumulator accumulator = accumulatorCaptor.getValue();
-        assertEquals(2, accumulator.getNodeCount());
-        assertEquals(1, accumulator.getRelationshipCount());
+        // TODO-143：夹具的 unresolved 边（calleeLogicalId=null 且无同名方法可回填）不再丢弃——
+        // 保留为 csharp:unresolved 合成节点边（2 符号节点 + 1 合成 = 3）
+        assertEquals(3, accumulator.getNodeCount());
+        assertEquals(2, accumulator.getRelationshipCount());
+        boolean hasUnresolvedNode = false;
+        for (Map<String, Object> node : accumulator.getMethodNodesList()) {
+            if (Boolean.TRUE.equals(node.get("synthetic"))
+                    && String.valueOf(node.get("logicalId")).startsWith("csharp:unresolved:")) {
+                hasUnresolvedNode = true;
+            }
+        }
+        assertTrue(hasUnresolvedNode, "未解析调用应产 csharp:unresolved 合成节点");
         assertEquals("csharp", accumulator.getMethodNodesList().get(0).get("language"));
         assertEquals(MethodNeo4jIds.storageId(17L, "csharp:Home.cs#HomeController.Index"),
                 accumulator.getRelationshipsList().get(0).get("callerId"));
@@ -157,5 +167,48 @@ class CsharpCallGraphPersistenceServiceTest {
         verify(methodCallGraphService, never()).persistProjectCallGraph(
                 eq(9L), org.mockito.ArgumentMatchers.any(CallGraphProjectAccumulator.class),
                 isNull(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void unresolvedCalleeKeptAsSyntheticNodeEdgeWithLowConfidence() {
+        // TODO-143（对齐 Go <unresolved>/PHP php:unresolved）：callee 无法解析（扩展方法/LINQ
+        // metadata-only、委托目标无源码）不再静默丢边——保留为 csharp:unresolved 合成节点边
+        MethodCallGraphService methodCallGraphService = mock(MethodCallGraphService.class);
+        CsharpCallGraphPersistenceService service = new CsharpCallGraphPersistenceService(methodCallGraphService);
+
+        Map<String, Object> method = new HashMap<String, Object>();
+        method.put("kind", "method");
+        method.put("logicalId", "csharp:Svc.cs#QueryService.Run");
+        method.put("name", "Run");
+        method.put("className", "QueryService");
+        method.put("file", "Svc.cs");
+
+        Map<String, Object> unresolved = new HashMap<String, Object>();
+        unresolved.put("callerLogicalId", "csharp:Svc.cs#QueryService.Run");
+        unresolved.put("to", "Select"); // 无同名方法可回填（LINQ 扩展方法 metadata-only 场景）
+        unresolved.put("kind", "extension");
+        unresolved.put("line", Integer.valueOf(40));
+
+        Map<String, Object> facts = new HashMap<String, Object>();
+        facts.put("symbols", Collections.singletonList(method));
+        facts.put("calls", Collections.singletonList(unresolved));
+
+        service.persist(61L, "run-u1", service.buildGraph(facts));
+
+        ArgumentCaptor<CallGraphProjectAccumulator> captor =
+                ArgumentCaptor.forClass(CallGraphProjectAccumulator.class);
+        verify(methodCallGraphService).persistProjectCallGraph(
+                eq(61L), captor.capture(), isNull(), org.mockito.ArgumentMatchers.anyString());
+        CallGraphProjectAccumulator accumulator = captor.getValue();
+        assertEquals(2, accumulator.getNodeCount(), "真实方法 + 未解析合成节点");
+        assertEquals(1, accumulator.getRelationshipCount());
+        boolean hasSynthetic = false;
+        for (Map<String, Object> node : accumulator.getMethodNodesList()) {
+            if (Boolean.TRUE.equals(node.get("synthetic"))
+                    && String.valueOf(node.get("logicalId")).startsWith("csharp:unresolved:")) {
+                hasSynthetic = true;
+            }
+        }
+        assertTrue(hasSynthetic, "应存在 csharp:unresolved 合成节点");
     }
 }

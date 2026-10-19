@@ -198,6 +198,36 @@ class FindingEvidencePersistenceServiceTest {
     }
 
     @Test
+    void discoverySourceFollowsSastWhitelistNotAiBlacklist() {
+        // SAST 白名单引擎 → SAST；AI_MEM 及未登记白名单的 AI 通道 → LLM（反转语义锁定）
+        String[][] cases = {
+                {"INTERNAL_FAST", "SAST"},
+                {"JAVA_DEEP", "SAST"},
+                {"CODEQL", "SAST"},
+                {"AI_MEM", "LLM"},
+                {"AI_RAG", "LLM"},
+        };
+        for (String[] c : cases) {
+            UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
+            finding.setEngine(c[0]);
+            when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                    "run-1", "fp-1", c[0])).thenReturn(Optional.empty());
+            when(vulnerabilityService.addVulnerabilityReturnId(any(VulnerabilityDTO.class), eq(42L))).thenReturn(99L);
+
+            service.persist("run-1", finding, "{}", true);
+
+            ArgumentCaptor<VulnerabilityDTO> vulnerability = ArgumentCaptor.forClass(VulnerabilityDTO.class);
+            verify(vulnerabilityService, org.mockito.Mockito.times(1))
+                    .addVulnerabilityReturnId(vulnerability.capture(), eq(42L));
+            assertEquals(c[1], vulnerability.getValue().getDiscoverySource(),
+                    "engine=" + c[0] + " 的发现来源标注");
+
+            // 每个循环重置交互记录，captor 只捕获当轮 DTO
+            org.mockito.Mockito.clearInvocations(vulnerabilityService);
+        }
+    }
+
+    @Test
     void javaDeepFindingWithoutBreakdownGetsStaticFormulaInEvidenceJson() throws Exception {
         UnifiedFinding finding = finding(FindingVerdict.CANDIDATE);
         finding.setEngine("JAVA_DEEP");

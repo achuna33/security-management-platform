@@ -848,6 +848,10 @@ public class CallGraphParseService {
                 addBlacklistPrefix(blackList, prefix);
             }
             log.info("[黑名单] 项目 [{}] 未开启组件漏洞扫描，已排除依赖目录和嵌套归档", projectId);
+            // 盲区声明（TODO-142 待办②）：依赖目录不进图 = 其方法节点不存在，
+            // 途经依赖内部的调用链结构性断链（漏报边界），finding 为空不代表该路径安全
+            log.warn("[BLIND_SPOT] projectId={} 依赖目录前缀 {} 未纳入调用图：链路途经依赖内部类时将不可达"
+                    + "（开启组件漏洞扫描可消除该盲区）", projectId, java.util.Arrays.toString(DEPENDENCY_BLACKLIST_PREFIXES));
         }
         // 组件忽略名单的目录前缀并入黑名单（批量/嵌套归档路径统一生效；jar 名主干由流式回调另行拦截）；
         // CUSTOM 白名单模式下忽略名单不参与（白名单即完整规则）
@@ -855,6 +859,12 @@ public class CallGraphParseService {
                 && DependencyScanModes.isCustom(projectConfig.getDependencyScanMode());
         if (!customMode) {
             ComponentIgnoreMatcher componentIgnoreMatcher = loadComponentIgnoreMatcher();
+            if (!componentIgnoreMatcher.directoryPrefixes().isEmpty()) {
+                // 盲区声明（TODO-142 待办②）：被忽略组件处于链中间时（如公司公共库封装 sink），
+                // 链静默消失且无 finding——用户配置导致的合规漏报边界必须可观测
+                log.warn("[BLIND_SPOT] projectId={} 组件忽略名单目录前缀 {} 已并入黑名单：被忽略组件内的方法节点不存在，"
+                        + "途经链路将静默断链", projectId, componentIgnoreMatcher.directoryPrefixes());
+            }
             for (String prefix : componentIgnoreMatcher.directoryPrefixes()) {
                 addBlacklistPrefix(blackList, prefix);
             }

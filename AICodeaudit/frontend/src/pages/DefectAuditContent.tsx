@@ -496,6 +496,7 @@ const toSidebarItem = (defect: {
   callGraph?: string;
   type?: string;
   ruleType?: string;
+  chainCount?: number | null;
 }): DefectSidebarItem => {
   const location = resolveDefectDisplayLocation(defect);
   const typeCode = String(defect.ruleType || defect.type || '').trim();
@@ -503,10 +504,14 @@ const toSidebarItem = (defect: {
   // PHP 顶层脚本无真实方法名：侧栏标题补中文类型，避免「所有」下列表只剩文件名
   const method = (location.methodName || '').trim().toLowerCase();
   const fileScope = !method || method === 'file-scope' || method === 'php-file-scope';
-  const displayTitle =
-    fileScope && typeLabel
-      ? `${location.displayTitle} · ${typeLabel}`
-      : location.displayTitle;
+  let displayTitle = fileScope && typeLabel
+    ? `${location.displayTitle} · ${typeLabel}`
+    : location.displayTitle;
+  // finding 级去重：同漏洞编号折叠后代表行标注链路数，用户可知一条记录含多条链
+  const chainCount = Number(defect.chainCount);
+  if (Number.isFinite(chainCount) && chainCount > 1) {
+    displayTitle = `${displayTitle} ·${chainCount}链`;
+  }
   return {
     id: defect.id,
     file: location.className,
@@ -1193,11 +1198,12 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       }
     } else if (defect.id != null) {
       // 分页行不携带 callGraph（大字段按需加载）：点击时单条拉取后再走链路导航，
-      // 保证 calleeLogicalId 调用点锚定可用；父级的选中回填 effect 会另行补全记录
+      // 保证 calleeLogicalId 调用点锚定可用；父级的选中回填 effect 会另行补全记录。
+      // includeSiblingChains：列表按 finding 去重后，代表行聚合兄弟链为多路径子行
       void (async () => {
         try {
           const token = localStorage.getItem('token');
-          const res = await fetch(`/api/defects/${defect.id}/callGraph`,
+          const res = await fetch(`/api/defects/${defect.id}/callGraph?includeSiblingChains=1`,
             token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
           if (res.ok) {
             const body = await res.json() as { callGraph?: string | null };
