@@ -59,6 +59,34 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             .antMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**",
                     "/actuator/info", "/actuator/prometheus").permitAll()
             .antMatchers(HttpMethod.POST, EngineHeartbeatPaths.INGEST).permitAll()
+            // ── P0 授权面集中收口（2026-10 专家复审整改）───────────────────────────
+            // 方法级 @PreAuthorize 覆盖之外的 URL 层最低角色：48 个零注解 Controller 的
+            // 主要风险面在此兜底。CI token 端点（scan-tasks/audit-tasks/export/gate）
+            // 走 CiTokenAuthorizationSupport 的 scope+项目作用域授权，不在此列；
+            // 业务流（创建项目/扫描触发/聊天 SSE/批量扫描）保持登录即可。
+            // 1) 任意 Cypher 透传与图写入:仅 SUPER_ADMIN(读图业务端点保持登录即可)
+            .antMatchers(HttpMethod.POST, "/api/neo4j/execute-query")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN")
+            .antMatchers(HttpMethod.GET, "/api/neo4j/save-method-call-graph")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN")
+            // 2) 系统资产与规则管理(写):ADMIN+;批量扫描是业务流,先行放行
+            .antMatchers("/api/systems/batch-scan", "/api/systems/batch-scan/**").authenticated()
+            .antMatchers(HttpMethod.POST, "/api/systems/**", "/api/sast-rules/**",
+                            "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/component-ignore-rules/**")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            .antMatchers(HttpMethod.PUT, "/api/systems/**", "/api/sast-rules/**",
+                            "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/component-ignore-rules/**")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            // 3) 项目破坏性/配置变更操作:ADMIN+(创建项目保持登录即可)
+            .antMatchers(HttpMethod.DELETE, "/api/projects/**", "/api/systems/**",
+                            "/api/sast-rules/**", "/api/repositories/**", "/api/codeql-rules/**",
+                            "/api/component-ignore-rules/**")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            .antMatchers(HttpMethod.PUT, "/api/projects/**")
+                    .hasAnyAuthority("ROLE_SUPER_ADMIN", "ROLE_ADMIN")
+            // ── 收口结束 ────────────────────────────────────────────────────────
             .antMatchers(HttpMethod.GET, "/api/rbac/roles").authenticated()
             .antMatchers(HttpMethod.GET, "/api/rbac/me").authenticated()
             .antMatchers("/api/rbac/**").hasAnyAuthority("ROLE_SUPER_ADMIN", "perm:role:assign")

@@ -27,17 +27,20 @@ jobs:
 
       - name: Build shared modules
         run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
+        working-directory: AICodeaudit
 
       # 批次 2-6:审计结论正确性回归(verdict 闸门 / 跨扫描污染 / 采样误关闭 / 重扫快照 / fallback 降级)
       - name: Scan-orch regression suite
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
+        working-directory: AICodeaudit
           -Dtest='FindingVerdictGateTest,PhpFindingPersistenceServiceTest,CsharpFindingPersistenceServiceTest,NodeFindingPersistenceServiceTest,NodeRuleTypeConsistencyTest,StainTrackingEngineV2HopMemoTest,StainTrackingEngineV2DetailedTest,TaintResumeStoreTest,SastRuleNeo4jEngineResumeTest,SastCallChainQueryServicePerSinkCapTest,SastRuleExecutionResultCoverageTest,FindingMergeServiceAutoCloseGateTest,ScanResultSnapshotServiceTest,ScanPipelineWorkerTest,ScanPipelineWorkerNeo4jTest,GoDeepStaticAnalysisEngineTest,JavaDeepStaticAnalysisEngineFallbackTest,ScanTaskRecoveryRunnerTest,SingleMethodTaintAnalyzerOverloadTest,MethodReferenceCallEdgeTest,AiAuditConclusionHardeningTest,BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest'
 
       # 批次 1/7:平台安全止血 + 授权收口(技能授权 / 凭据脱敏 / JWT 弱密钥与 query-token / 聊天归属 / 证据护栏)
       - name: Backend regression suite
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false
+        working-directory: AICodeaudit
           -Dtest='JwtPropertiesTest,CredentialSerializationTest,EnvVariableControllerSanitizeTest,EnvVariableServiceImplTest,AuditSkillControllerTest,SecurityConfigSupplementPermitTest,DataInitializerAuditPromptUpgradeTest,JwtAuthenticationFilterUrlTokenTest,AIAuditControllerChatHistoryTest,EvidenceGuardTest,LoginRateLimiterTest,ProjectDeleteCrossStoreOrderTest,CiTokenProjectScopeTest,ActuatorExposureConfigTest,BatchBudgetAndDelimitingTest'
 
       # SCA 门禁（审计第二类"npm 16 high 无 SCA"整改）:前端生产依赖高危清零
@@ -47,16 +50,16 @@ jobs:
         with:
           node-version: '20'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: AICodeaudit/frontend/package-lock.json
 
       - name: Frontend dependency audit (prod, high gate)
         run: npm audit --audit-level=high --omit=dev
-        working-directory: frontend
+        working-directory: AICodeaudit/frontend
 
       # Flyway P1 门禁:迁移脚本命名规范(V{n}__desc.sql)与版本号严格递增(防跳号)
       - name: Flyway migration naming and version continuity
         run: |
-          ls backend/src/main/resources/db/migration/*.sql | sort | awk -F/ '{print $NF}' > /tmp/migs.txt
+          ls AICodeaudit/backend/src/main/resources/db/migration/*.sql | sort | awk -F/ '{print $NF}' > /tmp/migs.txt
           prev=0
           while read -r f; do
             echo "$f" | grep -qE '^V[0-9]+__[a-z0-9_]+\.sql$' || { echo "命名违规: $f"; exit 1; }
@@ -69,9 +72,9 @@ jobs:
       # 部署面校验:compose 语法 + docker.sock 不再挂载
       - name: Compose config validation
         run: |
-          docker compose -f docker-compose.yml -f docker-compose.codeql.yml config --quiet
-          docker compose -f docker-compose.standalone.yml config --quiet
-          ! grep -n "var/run/docker.sock" docker-compose.yml docker-compose.standalone.yml
+          docker compose -f AICodeaudit/docker-compose.yml -f AICodeaudit/docker-compose.codeql.yml config --quiet
+          docker compose -f AICodeaudit/docker-compose.standalone.yml config --quiet
+          ! grep -n "var/run/docker.sock" AICodeaudit/docker-compose.yml AICodeaudit/docker-compose.standalone.yml
 
   # Maven SCA(opt-in):OWASP dependency-check 需要 NVD API Key(组织级 secret)。
   # key 就绪后本 job 自动生效;Boot 2.7.18 EOL 升级受 Java 8 运行时约束
