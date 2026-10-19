@@ -61,20 +61,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String username = null;
         String token = null;
 
-        // 先从URL参数中获取token（兼容SSE EventSource无法设置请求头的场景）
+        // Authorization 头优先；URL 参数 token 仅对 SSE 订阅端点（EventSource 无法设置
+        // 请求头）放行——全站放行会让 JWT 进 URL，经访问日志/Referer/浏览器历史泄漏
+        //（2026-10 收口；非白名单路径的 query token 降级为未提供，走正常认证规则）
+        boolean sseSubscription = isSseSubscriptionRequest(request);
         String urlToken = request.getParameter("token");
-        if (urlToken != null && !urlToken.isEmpty()) {
-            try {
-                username = jwtUtil.extractUsername(urlToken);
-                token = urlToken;
-            } catch (Exception e) {
-                // token格式非法（如空串、非JWT字符串），返回401而非抛出500
-                log.warn("URL参数中的token解析失败 uri={} err={}", request.getRequestURI(), e.getMessage());
-                FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
-                return;
-            }
-        } else if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
-            // 从请求头中获取token
+        if (authorizationHeader != null && authorizationHeader.startsWith("Bearer ")) {
             token = authorizationHeader.substring(7);
             try {
                 username = jwtUtil.extractUsername(token);
@@ -82,6 +74,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 log.warn("Authorization头中的token解析失败 uri={} err={}", request.getRequestURI(), e.getMessage());
                 FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
                 return;
+            }
+        } else if (urlToken != null && !urlToken.isEmpty()) {
+            if (!sseSubscription) {
+                log.warn("拒绝 URL 参数 token（仅 SSE 订阅端点允许） uri={}", request.getRequestURI());
+            } else {
+                try {
+                    username = jwtUtil.extractUsername(urlToken);
+                    token = urlToken;
+                } catch (Exception e) {
+                    // token格式非法（如空串、非JWT字符串），返回401而非抛出500
+                    log.warn("URL参数中的token解析失败 uri={} err={}", request.getRequestURI(), e.getMessage());
+                    FilterErrorWriter.write(response, ErrorCode.UNAUTHORIZED);
+                    return;
+                }
             }
         }
 
@@ -111,5 +117,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         // 继续执行过滤器链；未认证请求由 Spring Security 的 permitAll / authenticated 规则处理
         filterChain.doFilter(request, response);
+    }
+
+    /**
+     * SSE 订阅请求：/api/ai-audit/ 前缀的 GET（hit-defects、execution/stream、
+     * report/generate-md、chat 等 EventSource 端点都挂在该前缀下）。
+     */
+    static boolean isSseSubscriptionRequest(HttpServletRequest request) {
+        if (!"GET".equalsIgnoreCase(request.getMethod())) {
+            return false;
+        }
+        String path = LicenseEnforcementFilter.resolveApiPath(request);
+        return path != null && path.startsWith("/api/ai-audit/");
     }
 }

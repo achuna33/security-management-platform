@@ -17,6 +17,9 @@ import java.util.Date;
 @EntityListeners(AuditingEntityListener.class)
 public class EnvVariable {
 
+    /** 读取端脱敏占位符：编辑表单原样提交该值时视为"不修改原值"。 */
+    public static final String MASKED_VALUE = "【系统密钥，不予显示】";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

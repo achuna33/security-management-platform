@@ -52,8 +52,8 @@ public class SecurityConfig extends WebSecurityConfigurerAdapter {
             .antMatchers(HttpMethod.GET, "/api/system/ui-icon").permitAll()
             .antMatchers(HttpMethod.POST, "/api/license/upload").permitAll()
             .antMatchers("/api/integrations/vuln-ops/systems/**").permitAll()
-            // 按漏洞编号查询污点追踪明细：对外只读接口，免 token
-            .antMatchers(HttpMethod.GET, "/api/taint-trace/vuln/**").permitAll()
+            // 污点追踪明细 /api/taint-trace/** 需登录：漏洞编号顺序可枚举，
+            // 免 token 会暴露全平台漏洞链与源码位置，不再对外只读
             // 微服务改造 M0：可观测端点。health 供容器探活；prometheus 供内网监控抓取
             //（仅 compose/K8s 内网可达；对外 token 化留待集群方案 §6.3 安全基线一并收口）
             .antMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**",

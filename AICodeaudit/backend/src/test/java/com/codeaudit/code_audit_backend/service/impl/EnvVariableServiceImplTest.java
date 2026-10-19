@@ -38,4 +38,30 @@ class EnvVariableServiceImplTest {
                 Arrays.asList("__MACOSX/", "WEB-INF/lib/", "BOOT-INF/lib/", "META-INF/"),
                 envVariableService.getValueAsList("Unzip_file_blackList"));
     }
+
+    @Test
+    void updateWithMaskedPlaceholderKeepsStoredValue() {
+        EnvVariable existing = new EnvVariable();
+        existing.setId(1L);
+        existing.setVarName("DIFY_API_KEY");
+        existing.setVarValue("sk-real-secret");
+        existing.setVarType("STRING");
+        existing.setEnabled(true);
+        when(envVariableRepository.findById(1L)).thenReturn(Optional.of(existing));
+        when(envVariableRepository.save(org.mockito.ArgumentMatchers.any(EnvVariable.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        // 编辑表单把脱敏占位符原样提交 = 不修改原值
+        EnvVariable incoming = new EnvVariable();
+        incoming.setVarName("DIFY_API_KEY");
+        incoming.setVarValue(EnvVariable.MASKED_VALUE);
+        incoming.setVarType("STRING");
+        incoming.setEnabled(true);
+
+        assertEquals("sk-real-secret", envVariableService.update(1L, incoming).getVarValue());
+
+        // 非占位符的正常新值照常写入
+        incoming.setVarValue("sk-rotated");
+        assertEquals("sk-rotated", envVariableService.update(1L, incoming).getVarValue());
+    }
 }

@@ -47,8 +47,11 @@ public class CredentialServiceImpl implements CredentialService {
         existing.setPurpose(credential.getPurpose());
         existing.setKind(credential.getKind());
         existing.setUsername(credential.getUsername());
-        existing.setPassword(credential.getPassword());
-        existing.setAccessKey(credential.getAccessKey());
+        // 读取端不再回显密钥，编辑表单提交的空值表示保留原密钥
+        existing.setPassword(StringUtils.hasText(credential.getPassword())
+                ? credential.getPassword() : existing.getPassword());
+        existing.setAccessKey(StringUtils.hasText(credential.getAccessKey())
+                ? credential.getAccessKey() : existing.getAccessKey());
         existing.setDefaultRepositoryUrl(credential.getDefaultRepositoryUrl());
 
         normalizeAndValidate(existing);

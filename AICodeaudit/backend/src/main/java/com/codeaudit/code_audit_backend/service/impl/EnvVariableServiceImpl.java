@@ -73,7 +73,9 @@ public class EnvVariableServiceImpl implements EnvVariableService {
 
         existing.setVarName(envVariable.getVarName());
         existing.setVarDescription(envVariable.getVarDescription());
-        existing.setVarValue(envVariable.getVarValue());
+        // 读取端脱敏的占位符原样提交 = 不修改原值（否则保存会把占位文本写进库）
+        existing.setVarValue(EnvVariable.MASKED_VALUE.equals(envVariable.getVarValue())
+                ? existing.getVarValue() : envVariable.getVarValue());
         // 更新值类型（STRING / JSON / LIST），使用 StringUtils 兼容 Java 8
         if (StringUtils.hasText(envVariable.getVarType())) {
             existing.setVarType(envVariable.getVarType());

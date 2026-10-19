@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.entity;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import javax.persistence.*;
@@ -22,9 +23,13 @@ public class Credential {
     @Column(length = 255)
     private String username;
 
+    /** 允许客户端写入（创建/更新），但任何 HTTP 响应都不回显。 */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @Column(length = 1024)
     private String password;
 
+    /** 允许客户端写入（创建/更新），但任何 HTTP 响应都不回显。 */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @Column(name = "access_key", columnDefinition = "TEXT")
     private String accessKey;
 

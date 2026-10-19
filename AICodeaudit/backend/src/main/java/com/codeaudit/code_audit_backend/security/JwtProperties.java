@@ -24,7 +24,10 @@ public class JwtProperties {
             "secret",
             "test",
             "password",
-            "123456"
+            "123456",
+            // 示例/源码中出现的固定密钥：复制 application.properties.example 原样启动必须被拦截
+            "your-local-dev-jwt-secret-at-least-32-chars",
+            INSECURE_DEV_FALLBACK
     ));
 
     /** From env JWT_SECRET or security.jwt.secret */
@@ -42,7 +45,8 @@ public class JwtProperties {
     @PostConstruct
     public void validateAndNormalize() {
         String normalized = secret != null ? secret.trim() : "";
-        if (!StringUtils.hasText(normalized)) {
+        boolean userProvided = StringUtils.hasText(normalized);
+        if (!userProvided) {
             if (allowInsecureDevSecret) {
                 normalized = INSECURE_DEV_FALLBACK;
             } else {
@@ -56,9 +60,17 @@ public class JwtProperties {
             throw new IllegalStateException(
                     "JWT 签名密钥过短：至少需要 " + minSecretLength + " 个字符");
         }
-        String lower = normalized.toLowerCase(Locale.ROOT);
-        if (DENYLIST.contains(lower)) {
-            throw new IllegalStateException("JWT 签名密钥不能使用默认值或弱口令");
+        if (userProvided) {
+            // 弱值/文档示例值只拦用户显式配置；allow-insecure-dev-secret=true 是显式的
+            // 本地不安全声明，豁免 dev fallback 常量（本地配置可直写该常量；example
+            // 文件值无条件拦截——防止复制示例配置直接上生产）
+            String lower = normalized.toLowerCase(Locale.ROOT);
+            boolean explicitInsecureFallback = allowInsecureDevSecret
+                    && INSECURE_DEV_FALLBACK.equals(normalized);
+            if (!explicitInsecureFallback && DENYLIST.contains(lower)) {
+                throw new IllegalStateException(
+                        "JWT 签名密钥不能使用文档示例值、默认值或弱口令，请生成随机密钥（如 openssl rand -base64 48）");
+            }
         }
         this.secret = normalized;
     }

@@ -62,6 +62,8 @@ public class AIAuditController {
 
     private static final Logger logger = LoggerFactory.getLogger(AIAuditController.class);
     private static final String INPUT_KEY_LLM_MODEL = "llm_model";
+    /** 会话归属权威解析（越权收口 2026-10）：忽略客户端传参身份。 */
+    private final com.codeaudit.code_audit_backend.security.CurrentUserResolver currentUserResolver;
     private final NativeAgentRuntime nativeAgentRuntime;
     private final EnvVariableRepository envVariableRepository;
     private final AiChatSessionRepository aiChatSessionRepository;
@@ -700,10 +702,8 @@ public class AIAuditController {
         emitter.onTimeout(() -> stopHeartbeat(streamHbTask));
         emitter.onError((ex) -> stopHeartbeat(streamHbTask));
 
-        // 以 projectId 为会话键，一个项目一个 session
-        final String resolvedUserId = projectId != null && projectId > 0
-                ? "project-" + projectId
-                : (userId != null && !userId.isEmpty() ? userId : "audit-user");
+        // 以 projectId 为会话键，一个项目一个 session；归属键服务端权威解析
+        final String resolvedUserId = resolveChatUserId(projectId);
         // 与主聊天共用同一会话，避免 stream-chat 与 chat 分裂成两个 conversation
         final String sharedChatScene = AiAuditRuntimeCacheService.SCENE_AUDIT_CHAT;
         AiChatSession streamSession = aiChatSessionService.resolveChatSession(
@@ -939,9 +939,7 @@ public class AIAuditController {
                            @RequestParam(required = false, defaultValue = "false") boolean newSession) {
         SseEmitter emitter = new SseEmitter(Long.MAX_VALUE);
 
-        final String chatUserId = projectId != null && projectId > 0
-                ? "project-" + projectId
-                : (userId != null && !userId.isEmpty() ? userId : "chat-user");
+        final String chatUserId = resolveChatUserId(projectId);
 
         // 多会话：newSession 强制新建（「新建会话」首条消息）；sessionId 精确路由；缺省回退最新 active
         AiChatSession chatSession = aiChatSessionService.resolveChatSession(
@@ -1518,9 +1516,7 @@ public class AIAuditController {
                                                               @RequestParam(required = false) Long pathId,
                                                               @RequestParam(required = false) String pathKeyHash,
                                                               @RequestParam(required = false) Long sessionId) {
-        String chatUserId = projectId != null && projectId > 0
-                ? "project-" + projectId
-                : (userId != null && !userId.isEmpty() ? userId : "chat-user");
+        String chatUserId = resolveChatUserId(projectId);
         Map<String, Object> result = new HashMap<>();
         String resolvedScene = resolvePathHistoryScene(normalizeScene(scene), pathId, pathKeyHash);
         // 单会话场景支持 sessionId 精确路由（多会话）；聚合场景（all/缺陷级）仍按 scene 展开
@@ -1658,9 +1654,7 @@ public class AIAuditController {
                                                                 @RequestParam(required = false) Long pathId,
                                                                 @RequestParam(required = false) String pathKeyHash,
                                                                 @RequestParam(required = false) Long sessionId) {
-        String chatUserId = projectId != null && projectId > 0
-                ? "project-" + projectId
-                : ((userId != null && !userId.isEmpty()) ? userId : "chat-user");
+        String chatUserId = resolveChatUserId(projectId);
         String resolvedScene = resolvePathHistoryScene(normalizeScene(scene), pathId, pathKeyHash);
         long pid = scopeId(projectId);
 
@@ -2136,6 +2130,24 @@ public class AIAuditController {
         return scene != null
                 && scene.startsWith(AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT_PREFIX)
                 && !scene.contains(":p:");
+    }
+
+    /**
+     * 会话归属键（越权收口 2026-10）：服务端认证身份权威解析，忽略客户端传参 userId——
+     * 旧口径按客户端 userId 归属，任意登录用户改参数即可读/删他人会话
+     * （prompt 含被审源码、assistant 含审计结论）。
+     * 项目级会话（project-N）保留协作共享语义；项目粒度 ACL 为后续独立工作。
+     */
+    String resolveChatUserId(Long projectId) {
+        if (projectId != null && projectId.longValue() > 0) {
+            return "project-" + projectId;
+        }
+        Long uid = currentUserResolver.resolveCurrentUserId();
+        if (uid != null) {
+            return "user-" + uid;
+        }
+        String username = LogUtils.resolveUsername();
+        return username != null && !username.isEmpty() ? username : "anonymous";
     }
 
     private Long parseDefectIdFromScene(String scene) {

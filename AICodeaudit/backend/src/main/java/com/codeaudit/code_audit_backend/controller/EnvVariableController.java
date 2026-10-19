@@ -10,6 +10,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
@@ -20,8 +21,10 @@ import java.util.stream.Collectors;
 
 /**
  * 环境变量管理 Controller
- * 提供 CRUD 接口
+ * 提供 CRUD 接口。变量含模型 Key / Dify 凭据等机密，仅限管理员管理；
+ * 名称命中敏感词的变量读取端一律脱敏。
  */
+@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
 @RestController
 @RequestMapping("/api/env-variables")
 public class EnvVariableController {
@@ -103,7 +106,7 @@ public class EnvVariableController {
     public ResponseEntity<?> create(@RequestBody EnvVariable envVariable) {
         try {
             EnvVariable created = envVariableService.create(envVariable);
-            return ResponseEntity.status(HttpStatus.CREATED).body(created);
+            return ResponseEntity.status(HttpStatus.CREATED).body(sanitize(created));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(ErrorCode.CONFLICT.getHttpStatus())
                     .body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, e.getMessage(), null));
@@ -120,7 +123,7 @@ public class EnvVariableController {
     public ResponseEntity<?> update(@PathVariable Long id, @RequestBody EnvVariable envVariable) {
         try {
             EnvVariable updated = envVariableService.update(id, envVariable);
-            return ResponseEntity.ok(updated);
+            return ResponseEntity.ok(sanitize(updated));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(ErrorCode.CONFLICT.getHttpStatus())
                     .body(ErrorResponses.toHttpBody(ErrorCode.CONFLICT, e.getMessage(), null));
@@ -159,7 +162,7 @@ public class EnvVariableController {
     public ResponseEntity<?> toggle(@PathVariable Long id) {
         try {
             EnvVariable updated = envVariableService.toggleEnabled(id);
-            return ResponseEntity.ok(updated);
+            return ResponseEntity.ok(sanitize(updated));
         } catch (RuntimeException e) {
             return ResponseEntity.status(ErrorCode.NOT_FOUND.getHttpStatus())
                     .body(ErrorResponses.toHttpBody(ErrorCode.NOT_FOUND, e.getMessage(), null));
@@ -169,8 +172,9 @@ public class EnvVariableController {
     }
 
     /**
-     * 读取端脱敏（设计文档 §4 残留清理）：系统密钥（*_ENC 密文 / DIFY_MODEL_API_KEY 明文遗留）
-     * 不在环境变量页回显。返回副本，避免 OSIV 会话内改写受管实体导致脏写回库。
+     * 读取端脱敏（设计文档 §4 残留清理）：系统密钥（*_ENC 密文 / Dify/模型 API_KEY /
+     * PASSWORD / SECRET / TOKEN 命名）不在环境变量页回显。
+     * 返回副本，避免 OSIV 会话内改写受管实体导致脏写回库。
      */
     static EnvVariable sanitize(EnvVariable source) {
         EnvVariable copy = new EnvVariable();
@@ -178,7 +182,7 @@ public class EnvVariableController {
         copy.setVarName(source.getVarName());
         boolean sensitive = SENSITIVE_VAR_PATTERN.matcher(
                 source.getVarName() == null ? "" : source.getVarName()).matches();
-        copy.setVarValue(sensitive ? "【系统密钥，不予显示】" : source.getVarValue());
+        copy.setVarValue(sensitive ? EnvVariable.MASKED_VALUE : source.getVarValue());
         copy.setVarType(source.getVarType());
         copy.setEnabled(source.isEnabled());
         copy.setVarDescription(source.getVarDescription());
@@ -188,7 +192,7 @@ public class EnvVariableController {
     }
 
     private static final Pattern SENSITIVE_VAR_PATTERN =
-            Pattern.compile("(?i).*(API_KEY_ENC|DIFY_MODEL_API_KEY).*");
+            Pattern.compile("(?i).*(API_KEY|API_KEY_ENC|PASSWORD|SECRET|TOKEN).*");
 
     private ResponseEntity<Map<String, Object>> error(String msg, Exception e) {
         String message = msg + (e.getMessage() != null ? ": " + e.getMessage() : "");

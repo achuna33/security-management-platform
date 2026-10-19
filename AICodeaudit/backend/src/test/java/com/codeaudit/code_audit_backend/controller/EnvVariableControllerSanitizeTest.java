@@ -37,6 +37,16 @@ class EnvVariableControllerSanitizeTest {
     }
 
     @Test
+    void difyApiKeyPasswordAndTokenAreMasked() {
+        assertEquals(EnvVariable.MASKED_VALUE, EnvVariableController.sanitize(
+                var("DIFY_API_KEY", "app-xyz")).getVarValue());
+        assertEquals(EnvVariable.MASKED_VALUE, EnvVariableController.sanitize(
+                var("Dify_Password", "p@ss")).getVarValue());
+        assertEquals(EnvVariable.MASKED_VALUE, EnvVariableController.sanitize(
+                var("INTEGRATION_SYNC_TOKEN", "tok-1")).getVarValue());
+    }
+
+    @Test
     void normalVariableKeepsValueAndReturnsCopy() {
         EnvVariable source = var("DIFY_LLM_MODEL_AUDIT", "deepseek-v4-flash");
         EnvVariable copy = EnvVariableController.sanitize(source);

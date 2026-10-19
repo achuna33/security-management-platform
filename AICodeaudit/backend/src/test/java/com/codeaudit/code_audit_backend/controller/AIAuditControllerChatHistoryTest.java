@@ -63,6 +63,8 @@ class AIAuditControllerChatHistoryTest {
     private AiChatSessionService chatSessionService;
     @Mock
     private NativeAgentRuntime nativeAgentRuntime;
+    @Mock
+    private com.codeaudit.code_audit_backend.security.CurrentUserResolver currentUserResolver;
 
     private AiAuditRuntimeCacheService runtimeCache;
     private AIAuditController controller;
@@ -71,6 +73,7 @@ class AIAuditControllerChatHistoryTest {
     void setUp() {
         runtimeCache = new AiAuditRuntimeCacheService();
         controller = new AIAuditController(
+                currentUserResolver,
                 nativeAgentRuntime,
                 mock(EnvVariableRepository.class),
                 sessionRepository,
@@ -284,6 +287,30 @@ class AIAuditControllerChatHistoryTest {
         // 不得按场景整批清除
         verify(sessionRepository, never()).findActiveByProjectAndScene(anyLong(), anyString());
         verify(sessionRepository, never()).deleteById(anyLong());
+    }
+
+    @Test
+    void chatHistoryOwnershipKeyIgnoresClientUserId() {
+        // 越权收口回归（2026-10）：会话归属键必须取服务端认证身份——
+        // 旧口径按客户端 userId 直查，任意登录用户改参数即可读/删他人会话
+        //（prompt 含被审源码、assistant 含审计结论）
+        when(currentUserResolver.resolveCurrentUserId()).thenReturn(5L);
+        AiChatSession mine = session(30L, "audit_chat", "conv-mine", 500L);
+        mine.setUserId("user-5");
+        when(sessionRepository.findActiveByScope(
+                eq("user-5"), anyLong(), anyLong(), eq("audit_chat")))
+                .thenReturn(new ArrayList<>(Collections.singletonList(mine)));
+        when(messageRepository.findBySessionIdOrderByMessageTimeAscIdAsc(30L))
+                .thenReturn(new ArrayList<>(Collections.singletonList(
+                        message(2L, 30L, "user", "prompt", "我的提问", 400L))));
+
+        // 客户端伪造他人 userId——必须被忽略
+        ResponseEntity<Map<String, Object>> resp =
+                controller.getChatHistory("victim-user", null, null, "audit_chat", null, null, null);
+
+        assertEquals(1, ((List<?>) resp.getBody().get("messages")).size());
+        verify(sessionRepository).findActiveByScope(
+                eq("user-5"), anyLong(), anyLong(), eq("audit_chat"));
     }
 
     // ── 消息级技能产物下载（data.export → 完整 CSV）────────────────────────────

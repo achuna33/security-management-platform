@@ -7,12 +7,18 @@ import com.codeaudit.common.error.ErrorResponses;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Git/云平台凭证管理。凭证含密码与 SSH 私钥等机密，仅限管理员管理；
+ * 读取端不回显密码/Key（实体字段 WRITE_ONLY），编辑时空值表示保留原密钥。
+ */
+@PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
 @RestController
 @RequestMapping("/api/credentials")
 @RequiredArgsConstructor

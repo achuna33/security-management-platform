@@ -175,11 +175,7 @@ public class DataInitializer implements ApplicationRunner {
         adminUser.setStatus(User.UserStatus.active);
 
         userService.registerUser(adminUser);
-        if (productionLike) {
-            log.warn("已创建管理员用户 {}，初始密码见上方日志或 .env 中的 {}", ADMIN_USERNAME, ADMIN_INITIAL_PASSWORD_ENV);
-        } else {
-            log.warn("开发环境：已创建默认管理员 {} / 123456，请勿用于生产", ADMIN_USERNAME);
-        }
+        log.warn("已创建管理员用户 {}，初始密码见上方日志或 .env 中的 {}", ADMIN_USERNAME, ADMIN_INITIAL_PASSWORD_ENV);
     }
 
     private String resolveInitialAdminPassword(boolean productionLike) {
@@ -193,15 +189,13 @@ public class DataInitializer implements ApplicationRunner {
             }
             return trimmed;
         }
-        if (productionLike) {
-            String generated = generateRandomPassword(20);
-            log.warn("============================================================");
-            log.warn("首次启动已创建 admin，初始密码（请立即登录修改）: {}", generated);
-            log.warn("建议在 .env 设置 {} 以便重装/多节点一致", ADMIN_INITIAL_PASSWORD_ENV);
-            log.warn("============================================================");
-            return generated;
-        }
-        return "123456";
+        // 非生产档同样随机生成：裸机/演示部署常以默认 profile 运行，固定口令等于公开后门
+        String generated = generateRandomPassword(20);
+        log.warn("============================================================");
+        log.warn("首次启动已创建 admin，初始密码（请立即登录修改）: {}", generated);
+        log.warn("建议在 .env 设置 {} 以便重装/多节点一致", ADMIN_INITIAL_PASSWORD_ENV);
+        log.warn("============================================================");
+        return generated;
     }
 
     private static String generateRandomPassword(int length) {

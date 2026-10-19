@@ -48,7 +48,18 @@ public class CiTokenAuthenticationFilter extends OncePerRequestFilter {
         }
 
         CiToken token = tokenEntity.get();
-        if (!ciTokenAuthorizationSupport.authorize(request, token)) {
+        // 作用域校验需要读取 JSON body 里的 projectId（触发扫描的真实形态），预读缓存并重放
+        HttpServletRequest effectiveRequest = request;
+        if ("POST".equalsIgnoreCase(request.getMethod())
+                && request.getContentType() != null
+                && request.getContentType().toLowerCase().contains("json")) {
+            try {
+                effectiveRequest = new CachedBodyHttpServletRequest(request);
+            } catch (IOException e) {
+                log.warn("CI token 请求体预读失败，按未解析处理: {}", e.getMessage());
+            }
+        }
+        if (!ciTokenAuthorizationSupport.authorize(effectiveRequest, token)) {
             FilterErrorWriter.write(response, ErrorCode.FORBIDDEN);
             return;
         }
@@ -57,6 +68,6 @@ public class CiTokenAuthenticationFilter extends OncePerRequestFilter {
         CiTokenAuthentication authentication = new CiTokenAuthentication(token.getId(), token.getProjectId(), scopes);
         SecurityContextHolder.getContext().setAuthentication(authentication);
         ciTokenService.touchLastUsed(token.getId());
-        filterChain.doFilter(request, response);
+        filterChain.doFilter(effectiveRequest, response);
     }
 }

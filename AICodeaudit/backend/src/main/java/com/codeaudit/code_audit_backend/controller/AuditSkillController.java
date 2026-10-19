@@ -22,6 +22,7 @@ import com.codeaudit.code_audit_backend.utils.LogUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -105,9 +106,11 @@ public class AuditSkillController {
 
     /**
      * 导入 ZIP 技能包（根或唯一一级子目录需含 skill.yml，可选 scripts/）。
+     * 技能包脚本等同服务端代码，导入/审核/试运行仅限管理员。
      *
      * @param force 同 id 已存在导入包时覆盖
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @PostMapping("/import")
     public ResponseEntity<Map<String, Object>> importSkillPackage(
             @RequestParam("file") MultipartFile file,
@@ -145,6 +148,7 @@ public class AuditSkillController {
      * 人工确认放行导入技能：确认即启用（同时打开平台级开关），并写审计日志。
      * 仅导入技能需要审核；内置技能随平台发布即受信。重复确认幂等成功。
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @PutMapping("/{skillId}/review")
     public ResponseEntity<Map<String, Object>> reviewSkill(@PathVariable String skillId) {
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -192,6 +196,7 @@ public class AuditSkillController {
     /**
      * 卸载导入的技能包（内置技能不可卸载）；同步清理其平台级开关，避免幽灵配置。
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @DeleteMapping("/{skillId}/import")
     public ResponseEntity<Map<String, Object>> uninstallSkillPackage(@PathVariable String skillId) {
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -221,8 +226,9 @@ public class AuditSkillController {
 
     /**
      * 脚本试运行：以请求体 JSON 作为 stdin 上下文执行技能包内脚本，返回 stdout 解析结果。
-     * pre_audit 钩子脚本亦可用本接口单独验证。
+     * pre_audit 钩子脚本亦可用本接口单独验证。脚本等同服务端代码执行，仅限管理员。
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @PostMapping("/{skillId}/scripts/{scriptName}/run")
     public ResponseEntity<Map<String, Object>> runSkillScript(
             @PathVariable String skillId,
@@ -301,7 +307,9 @@ public class AuditSkillController {
 
     /**
      * 批量设置平台级技能开关；enabled 传 null 表示批量还原为清单默认开关。
+     * 开关影响全部项目的审计行为，仅限管理员。
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @PutMapping("/configs/batch")
     public ResponseEntity<Map<String, Object>> updateConfigsBatch(
             @RequestBody SkillConfigBatchRequest body) {
@@ -342,6 +350,7 @@ public class AuditSkillController {
     /**
      * 设置平台级技能开关（全项目统一生效）；enabled 传 null 表示还原为清单默认开关。
      */
+    @PreAuthorize("hasAnyAuthority('ROLE_SUPER_ADMIN','ROLE_ADMIN')")
     @PutMapping("/{skillId}/config")
     public ResponseEntity<Map<String, Object>> updateConfig(
             @PathVariable String skillId,
