@@ -1,0 +1,5 @@
+-- P2 灰度批次（方案 §3.3 方案 b · §8 评审决定 #2）
+-- 本脚本不含 DDL：leader_lease 表与 audit_task.last_heartbeat_at 由实体 + ddl-auto
+-- 在 P2 共存期继续创建（新库/存量库均已覆盖）；P3 切 validate 前的某个 V(k)
+-- 再补幂等 CREATE TABLE 供"空库一键建全 schema"冒烟使用。
+-- V3 起为正式 schema 变更唯一入口：每条变更 PR 必须附 down 脚本或"无需 down"理由。
