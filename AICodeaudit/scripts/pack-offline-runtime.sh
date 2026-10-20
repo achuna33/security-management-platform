@@ -1,5 +1,5 @@
 #!/bin/sh
-# 打包 RHEL 系 Linux x86_64/aarch64 运行环境离线 RPM + uv + Weaviate + Python wheels
+# 打包 RHEL 系 Linux x86_64/aarch64 运行环境离线 RPM + uv + Python wheels
 # 在有网络的目标同系发行版上执行，产物供 install.sh 完全离线安装
 set -eu
 
@@ -47,34 +47,18 @@ MYSQL_RPM_DIR="$MYSQL_DIR/runtime-rpms"
 MYSQL_TAR="$MYSQL_DIR/mysql-${RUNTIME_TAG}-${RUNTIME_ARCH}.runtime-rpms.tar"
 TOOLS_DIR="$OUT_BASE/tools"
 UV_DIR="$TOOLS_DIR/uv-${RUNTIME_ARCH}"
-WEAVIATE_DIR="$OUT_BASE/weaviate/${RUNTIME_ARCH}"
 WHEELS_DIR="$OUT_BASE/python-wheels-${RUNTIME_ARCH}"
 JDK_DIR="$OUT_BASE/jdk"
 
-WEAVIATE_VERSION="${WEAVIATE_VERSION:-1.27.0}"
 UV_VERSION="${UV_VERSION:-0.6.14}"
 RUNTIME_CORE_PACKAGES_EL7="java-1.8.0-openjdk-headless curl git nginx iproute nmap-ncat postgresql-server postgresql-contrib redis"
 RUNTIME_CORE_PACKAGES_EL9="java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless curl git nginx iproute nmap-ncat python3 python3-pip python3.11 python3.11-pip postgresql-server postgresql-contrib redis nodejs"
 
-mkdir -p "$RPM_DIR" "$MYSQL_RPM_DIR" "$UV_DIR" "$WEAVIATE_DIR" "$WHEELS_DIR" "$JDK_DIR"
+mkdir -p "$RPM_DIR" "$MYSQL_RPM_DIR" "$UV_DIR" "$WHEELS_DIR" "$JDK_DIR"
 
 if [ "${FORCE_REPACK:-0}" = "1" ]; then
-  # 保留已手工/额外下载的 PostgreSQL 15 与依赖（EL7 离线必需，vault 默认只有 PG 9.2）
-  _keep_dir="${RPM_DIR}/.keep-pg15.$$"
-  mkdir -p "$_keep_dir"
-  for _pat in postgresql15*.rpm libicu*.rpm libzstd*.rpm; do
-    for _f in "$RPM_DIR"/$_pat; do
-      [ -f "$_f" ] || continue
-      mv "$_f" "$_keep_dir/" 2>/dev/null || true
-    done
-  done
   rm -f "$RPM_DIR"/*.rpm "$MYSQL_RPM_DIR"/*.rpm "$WHEELS_DIR"/*.whl 2>/dev/null || true
   rm -f "$MYSQL_TAR" "$MYSQL_DIR/checksums.sha256" 2>/dev/null || true
-  if ls "$_keep_dir"/*.rpm >/dev/null 2>&1; then
-    mv "$_keep_dir"/*.rpm "$RPM_DIR/" 2>/dev/null || true
-    release_info "已保留 PostgreSQL15/libicu/libzstd 离线 RPM"
-  fi
-  rmdir "$_keep_dir" 2>/dev/null || rm -rf "$_keep_dir" 2>/dev/null || true
 fi
 
 resolve_build_proxy() {
@@ -93,74 +77,9 @@ resolve_build_proxy() {
   printf '%s\n' "$_proxy"
 }
 
-# EL7 自带 PG 9.2 过旧；把 PGDG PostgreSQL 15 + libicu/libzstd 打进离线 RPM 目录
-ensure_postgresql15_offline_rpms() {
-  case "$RUNTIME_TAG" in
-    el7|centos7|rhel7|linux7) ;;
-    *) return 0 ;;
-  esac
-  [ "$RUNTIME_ARCH" = "x86_64" ] || {
-    release_info "跳过 PostgreSQL15 RPM（当前仅打入 el7/x86_64）"
-    return 0
-  }
-  _need=0
-  for _pat in postgresql15-15*.rpm postgresql15-libs-*.rpm postgresql15-server-*.rpm postgresql15-contrib-*.rpm; do
-    ls "$RPM_DIR"/$_pat >/dev/null 2>&1 || _need=1
-  done
-  ls "$RPM_DIR"/libicu-*.rpm >/dev/null 2>&1 || _need=1
-  ls "$RPM_DIR"/libzstd-*.rpm >/dev/null 2>&1 || _need=1
-  if [ "$_need" -eq 0 ]; then
-    release_info "PostgreSQL15/libicu/libzstd 离线 RPM 已就绪"
-    return 0
-  fi
-  if ! command -v curl >/dev/null 2>&1; then
-    release_err "缺少 curl，无法补全 PostgreSQL15 离线 RPM"
-    return 1
-  fi
-  _pg_ver="${PGDG_PG15_EL7_VER:-15.16-1PGDG.el7_9}"
-  _pg_base="${PGDG_PG15_EL7_BASE:-https://download.postgresql.org/pub/repos/yum/15/redhat/rhel-7-x86_64}"
-  release_info "下载 PostgreSQL 15 PGDG RPM -> $RPM_DIR"
-  for _pkg in \
-    "postgresql15-${_pg_ver}.x86_64.rpm" \
-    "postgresql15-libs-${_pg_ver}.x86_64.rpm" \
-    "postgresql15-server-${_pg_ver}.x86_64.rpm" \
-    "postgresql15-contrib-${_pg_ver}.x86_64.rpm"
-  do
-    [ -s "$RPM_DIR/$_pkg" ] && continue
-    curl --http1.1 -fL --retry 5 --retry-delay 2 -o "$RPM_DIR/$_pkg" "$_pg_base/$_pkg" || {
-      release_err "下载失败: $_pkg"
-      return 1
-    }
-  done
-  if ! ls "$RPM_DIR"/libzstd-*.rpm >/dev/null 2>&1; then
-    curl --http1.1 -fL --retry 5 -o "$RPM_DIR/libzstd-1.5.5-1.el7.x86_64.rpm" \
-      "https://archives.fedoraproject.org/pub/archive/epel/7/x86_64/Packages/l/libzstd-1.5.5-1.el7.x86_64.rpm" || {
-      release_err "下载失败: libzstd"
-      return 1
-    }
-  fi
-  if ! ls "$RPM_DIR"/libicu-*.rpm >/dev/null 2>&1; then
-    curl --http1.1 -fL --retry 5 -o "$RPM_DIR/libicu-50.2-4.el7_7.x86_64.rpm" \
-      "https://vault.centos.org/7.9.2009/updates/x86_64/Packages/libicu-50.2-4.el7_7.x86_64.rpm" || {
-      release_err "下载失败: libicu"
-      return 1
-    }
-  fi
-  release_info "PostgreSQL15 离线 RPM 已写入安装包目录"
-}
-
 download_rpms_in_container() {
   if [ "$RUNTIME_TAG" = "el7" ] || [ "$RUNTIME_TAG" = "centos7" ]; then
     release_info "在 CentOS 7 (${RUNTIME_ARCH}) 容器中下载 runtime RPM ..."
-    _keep_dir="${RPM_DIR}/.keep-pg15-dl.$$"
-    mkdir -p "$_keep_dir"
-    for _pat in postgresql15*.rpm libicu*.rpm libzstd*.rpm; do
-      for _f in "$RPM_DIR"/$_pat; do
-        [ -f "$_f" ] || continue
-        mv "$_f" "$_keep_dir/" 2>/dev/null || true
-      done
-    done
-    rm -f "$RPM_DIR"/*.rpm 2>/dev/null || true
     docker run --rm --platform "linux/${DOCKER_PLATFORM_ARCH}" \
       -e HTTP_PROXY= -e HTTPS_PROXY= -e ALL_PROXY= \
       -e http_proxy= -e https_proxy= -e all_proxy= \
@@ -178,10 +97,6 @@ download_rpms_in_container() {
         createrepo -q /out
         ls -1 /out/*.rpm 2>/dev/null | wc -l
       "
-    if ls "$_keep_dir"/*.rpm >/dev/null 2>&1; then
-      mv "$_keep_dir"/*.rpm "$RPM_DIR/" 2>/dev/null || true
-    fi
-    rmdir "$_keep_dir" 2>/dev/null || rm -rf "$_keep_dir" 2>/dev/null || true
     return 0
   fi
   release_info "在 Rocky Linux 9 (${RUNTIME_ARCH}) 容器中下载 runtime RPM ..."
@@ -195,7 +110,6 @@ download_rpms_in_container() {
       set -eu
       dnf install -y dnf-plugins-core createrepo_c >/dev/null
       dnf module enable -y nodejs:22 >/dev/null 2>&1 || true
-      dnf module enable -y postgresql:15 >/dev/null 2>&1 || true
       dnf module enable -y redis:7 >/dev/null 2>&1 || true
       cd /out
       dnf download --resolve --alldeps --allowerasing --exclude="*.i686" --destdir=/out \
@@ -214,7 +128,6 @@ download_rpms_native() {
   rm -f "$RPM_DIR"/*.rpm 2>/dev/null || true
   dnf install -y dnf-plugins-core createrepo_c >/dev/null
   dnf module enable -y nodejs:22 >/dev/null 2>&1 || true
-  dnf module enable -y postgresql:15 >/dev/null 2>&1 || true
   dnf module enable -y redis:7 >/dev/null 2>&1 || true
   _arch_exclude=""
   [ "$RUNTIME_ARCH" = "x86_64" ] && _arch_exclude='--exclude=*.i686'
@@ -309,29 +222,6 @@ pack_mysql_runtime_tar() {
   release_info "MySQL 离线包: $MYSQL_TAR"
 }
 
-download_weaviate() {
-  wa_tag="v${WEAVIATE_VERSION}"
-  dest="$WEAVIATE_DIR/weaviate"
-  if [ -x "$dest" ]; then
-    release_info "Weaviate 已存在: $dest"
-    return 0
-  fi
-  case "$RUNTIME_ARCH" in
-    aarch64) _wa_arch="arm64" ;;
-    *) _wa_arch="amd64" ;;
-  esac
-  for suffix in "linux-${_wa_arch}" "${_wa_arch}"; do
-    url="https://github.com/weaviate/weaviate/releases/download/${wa_tag}/weaviate-${wa_tag}-${suffix}"
-    release_info "下载 Weaviate: $url"
-    if curl -fsSL --retry 3 "$url" -o "$dest"; then
-      chmod +x "$dest"
-      return 0
-    fi
-  done
-  release_err "Weaviate 下载失败"
-  return 1
-}
-
 download_uv() {
   dest="$UV_DIR/uv"
   if [ -x "$dest" ]; then
@@ -410,16 +300,6 @@ if [ "${SKIP_RUNTIME_RPMS:-0}" != "1" ]; then
   fi
 fi
 
-# EL7：无论是否跳过 vault RPM 重下，都必须保证 PG15/libicu/libzstd 在安装包内
-case "$RUNTIME_TAG" in
-  el7|centos7|rhel7|linux7)
-    ensure_postgresql15_offline_rpms || {
-      release_err "PostgreSQL 15 离线 RPM 缺失，无法生成完全离线 EL7 安装包"
-      exit 1
-    }
-    ;;
-esac
-
 if [ "${SKIP_MYSQL_RPMS:-0}" != "1" ]; then
   if [ "${USE_DOCKER:-1}" = "1" ] && command -v docker >/dev/null 2>&1; then
     download_mysql_rpms_in_container || download_mysql_rpms_native || {
@@ -445,7 +325,6 @@ if [ "${OFFLINE_RPM_ONLY:-0}" = "1" ]; then
   exit 0
 fi
 
-download_weaviate || true
 download_uv || true
 download_python_wheels || true
 
@@ -484,15 +363,10 @@ case "$RUNTIME_ARCH" in
     ;;
 esac
 [ -x "$UV_DIR/uv" ] && ls -lh "$UV_DIR/uv"
-[ -x "$WEAVIATE_DIR/weaviate" ] && ls -lh "$WEAVIATE_DIR/weaviate"
 _wheel_count="$(ls "$WHEELS_DIR"/*.whl 2>/dev/null | wc -l | tr -d ' ')"
 echo "  Python wheels: ${_wheel_count:-0} 个"
 [ -x "$UV_DIR/uv" ] || {
   release_err "uv 离线二进制缺失"
-  exit 1
-}
-[ -x "$WEAVIATE_DIR/weaviate" ] || {
-  release_err "Weaviate 离线二进制缺失"
   exit 1
 }
 

@@ -13,10 +13,7 @@ BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh
 | 目录 | 内容 |
 |------|------|
 | `runtime-*/rpms/` | JDK/nginx/python/postgresql/redis/node 等 RPM（按发行版命名，如 `runtime-el9/`、`runtime-el7/`） |
-| `runtime-el7-*/rpms/postgresql15*` | CentOS7：PGDG PostgreSQL 15 + `libicu`/`libzstd`（系统自带 PG 9.2 不够） |
-| `postgresql-rootfs/<arch>/postgres15.tar.gz` | CentOS7：PostgreSQL 15 rootfs（安装时 chroot，完全离线必需） |
 | `tools/uv/` | uv 二进制 |
-| `weaviate/` | Weaviate 二进制 |
 | `python-wheels/` | poetry/uv/pip 离线 wheel |
 | `.offline-install` | 安装脚本离线模式标记 |
 

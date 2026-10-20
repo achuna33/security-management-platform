@@ -24,7 +24,6 @@ stop_pidfile backend
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl stop nginx 2>/dev/null || true
-  systemctl stop weaviate 2>/dev/null || true
 fi
 
 info "裸机服务已停止（数据库/Neo4j 仍运行，需单独 systemctl stop）"

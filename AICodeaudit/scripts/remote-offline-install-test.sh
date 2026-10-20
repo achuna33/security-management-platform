@@ -28,7 +28,6 @@ RUNTIME_TAG="$(runtime_tag)"
 ARCH="$(normalize_arch)"
 RUNTIME_RPMS="$ROOT/third-party/runtime-${RUNTIME_TAG}-${ARCH}/rpms"
 MYSQL_RPMS="$ROOT/third-party/mysql-${RUNTIME_TAG}-${ARCH}/runtime-rpms"
-SQUID_RPMS="$ROOT/third-party/squid/${ARCH}"
 INSTALLROOT="${OFFLINE_INSTALLROOT:-/var/tmp/aicodeaudit-offline-installroot}"
 
 [ "$(id -u)" -eq 0 ] || {
@@ -47,7 +46,7 @@ TARGET_PKG=dnf TARGET_ARCH="$ARCH" TARGET_RUNTIME_TAG="$RUNTIME_TAG" \
   sh "$ROOT/scripts/verify-offline-bundle.sh"
 sh "$ROOT/scripts/audit-native-offline.sh"
 
-for _repo in "$RUNTIME_RPMS" "$MYSQL_RPMS" "$SQUID_RPMS"; do
+for _repo in "$RUNTIME_RPMS" "$MYSQL_RPMS"; do
   [ -f "$_repo/repodata/repomd.xml" ] || {
     err "本地 RPM 仓库缺少 repodata: $_repo"
     exit 1
@@ -78,20 +77,16 @@ dnf install -y --installroot="$INSTALLROOT" --releasever=8 \
   --allowerasing --disablerepo='*' \
   --repofrompath=aicodeaudit-runtime,"file://$RUNTIME_RPMS" \
   --repofrompath=aicodeaudit-mysql,"file://$MYSQL_RPMS" \
-  --repofrompath=aicodeaudit-squid,"file://$SQUID_RPMS" \
   --setopt=aicodeaudit-runtime.gpgcheck=0 \
   --setopt=aicodeaudit-runtime.repo_gpgcheck=0 \
   --setopt=aicodeaudit-runtime.module_hotfixes=1 \
   --setopt=aicodeaudit-mysql.gpgcheck=0 \
   --setopt=aicodeaudit-mysql.repo_gpgcheck=0 \
   --setopt=aicodeaudit-mysql.module_hotfixes=1 \
-  --setopt=aicodeaudit-squid.gpgcheck=0 \
-  --setopt=aicodeaudit-squid.repo_gpgcheck=0 \
-  --setopt=aicodeaudit-squid.module_hotfixes=1 \
   java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless \
   curl git nginx iproute nmap-ncat \
   python3 python3-pip python3.11 python3.11-pip \
-  postgresql-server postgresql-contrib redis nodejs mysql-server squid
+  postgresql-server postgresql-contrib redis nodejs mysql-server
 rm -rf "$INSTALLROOT"
 info "RPM 空根事务通过"
 
@@ -113,7 +108,7 @@ CREDS="$INSTALL_DIR/install-credentials.env"
   err "缺少安装凭据文件: $CREDS"
   exit 1
 }
-for _key in MYSQL_PASSWORD NEO4J_PASSWORD DB_PASSWORD SECRET_KEY PLUGIN_DAEMON_KEY SANDBOX_API_KEY; do
+for _key in MYSQL_PASSWORD NEO4J_PASSWORD DB_PASSWORD SECRET_KEY; do
   _value="$(awk -F= -v k="$_key" '$1==k {print $2; found=1} END { if (!found) exit 1 }' "$CREDS" 2>/dev/null || true)"
   [ -n "$_value" ] || {
     err "安装凭据缺失或为空: $_key"

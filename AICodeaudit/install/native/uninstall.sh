@@ -9,8 +9,8 @@
 #   sh install/native/uninstall.sh --all           # --purge（历史别名）
 #   sh install/native/uninstall.sh --services      # 停止并禁用 MySQL/Neo4j/PostgreSQL/Redis
 #   sh install/native/uninstall.sh --packages      # 卸载上述系统包（需 root，慎用）
-#   sh install/native/uninstall.sh --db-data       # 另删 MySQL/Neo4j/PostgreSQL/Redis/Weaviate 数据（危险）
-#   sh install/native/uninstall.sh --runtime       # 另删离线安装的 /opt/java/jdk-21、/opt/weaviate 等
+#   sh install/native/uninstall.sh --db-data       # 另删 MySQL/Neo4j/PostgreSQL/Redis 数据（危险）
+#   sh install/native/uninstall.sh --runtime       # 另删离线安装的 /opt/java/jdk-21 等
 #   sh install/native/uninstall.sh --install-dir   # 最后删除当前 AICodeaudit 安装目录
 #   sh install/native/uninstall.sh --stack         # --services + --packages（移除依赖栈，不删数据库数据）
 #   sh install/native/uninstall.sh --full --yes    # 最大清理：应用/配置/数据/依赖/安装目录
@@ -48,10 +48,10 @@ usage() {
   --app-data     删除后端 uploads、logs（若存在）
   --purge        等同 --config --app-data
   --all          等同 --purge（历史别名）
-  --services     停止并禁用 mysqld neo4j postgresql redis（及 weaviate）
+  --services     停止并禁用 mysqld neo4j postgresql redis
   --packages     卸载 mysql-server neo4j postgresql-server redis 等系统包
-  --db-data      删除 MySQL/Neo4j/PostgreSQL/Redis/Weaviate 数据目录（危险）
-  --runtime      删除离线安装的 /opt/java/jdk-21、/opt/weaviate、相关 systemd 单元
+  --db-data      删除 MySQL/Neo4j/PostgreSQL/Redis 数据目录（危险）
+  --runtime      删除离线安装的 /opt/java/jdk-21、相关 systemd 单元
   --install-dir  删除当前 AICodeaudit 安装目录（最后执行）
   --stack        等同 --services --packages（移除依赖栈，不删数据库数据）
   --full         等同 --all --services --packages --db-data --runtime --install-dir
@@ -81,11 +81,11 @@ stop_system_services() {
     return 0
   fi
   info "停止并禁用系统服务..."
-  for _unit in weaviate neo4j postgresql redis mysqld mariadb mysql; do
+  for _unit in neo4j postgresql redis mysqld mariadb mysql; do
     run_privileged systemctl stop "$_unit" 2>/dev/null || true
     run_privileged systemctl disable "$_unit" 2>/dev/null || true
   done
-  info "已停止: weaviate mysqld/mariadb mysql neo4j postgresql redis（若曾安装）"
+  info "已停止: mysqld/mariadb mysql neo4j postgresql redis（若曾安装）"
 }
 
 remove_system_packages() {
@@ -122,15 +122,8 @@ remove_system_packages() {
 
 remove_runtime_artifacts() {
   info "清理离线运行时文件..."
-  if systemctl_available; then
-    run_privileged systemctl stop weaviate 2>/dev/null || true
-    run_privileged systemctl disable weaviate 2>/dev/null || true
-  fi
-  safe_rm_path /etc/systemd/system/weaviate.service
-  safe_rm_path /etc/weaviate/aicodeaudit.env
   safe_rm_path /etc/systemd/system/neo4j.service.d/aicodeaudit-java.conf
   safe_rm_path /etc/systemd/system/neo4j.service.d/aicodeaudit-java11.conf
-  safe_rm_path /opt/weaviate
   safe_rm_path /opt/java/jdk-21
   safe_rm_path /opt/neo4j
   safe_rm_path /usr/local/bin/java21
@@ -154,9 +147,7 @@ remove_database_data() {
     /var/log/neo4j \
     /var/lib/redis \
     /opt/neo4j/data \
-    /opt/neo4j/logs \
-    /opt/weaviate/data \
-    /var/lib/weaviate; do
+    /opt/neo4j/logs; do
     safe_rm_path "$_path"
   done
 }

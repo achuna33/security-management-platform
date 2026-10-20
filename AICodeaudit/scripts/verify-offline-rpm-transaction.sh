@@ -26,12 +26,7 @@ fi
 
 RUNTIME_RPMS="$THIRD_PARTY/runtime-${RUNTIME_TAG}-${TARGET_ARCH}/rpms"
 MYSQL_RPMS="$THIRD_PARTY/mysql-${RUNTIME_TAG}-${TARGET_ARCH}/runtime-rpms"
-SQUID_RPMS="$THIRD_PARTY/squid/${TARGET_ARCH}"
-if [ -d "$THIRD_PARTY/squid/${RUNTIME_TAG}-${TARGET_ARCH}" ]; then
-  SQUID_RPMS="$THIRD_PARTY/squid/${RUNTIME_TAG}-${TARGET_ARCH}"
-fi
 UV_DIR="$THIRD_PARTY/tools/uv-${TARGET_ARCH}"
-WEAVIATE_DIR="$THIRD_PARTY/weaviate/${TARGET_ARCH}"
 
 require_rpms() {
   _label="$1"
@@ -44,14 +39,9 @@ require_rpms() {
 
 require_rpms "runtime" "$RUNTIME_RPMS"
 require_rpms "MySQL" "$MYSQL_RPMS"
-require_rpms "Squid" "$SQUID_RPMS"
 
 [ -x "$UV_DIR/uv" ] || {
   release_err "uv 离线二进制缺失: $UV_DIR/uv"
-  exit 1
-}
-[ -x "$WEAVIATE_DIR/weaviate" ] || {
-  release_err "Weaviate 离线二进制缺失: $WEAVIATE_DIR/weaviate"
   exit 1
 }
 
@@ -68,9 +58,7 @@ release_info "断网验证 RPM 事务: $TEST_IMAGE / $TARGET_ARCH"
 docker run --rm --network none --platform "linux/${DOCKER_ARCH}" \
   -v "$RUNTIME_RPMS:/offline/runtime:ro" \
   -v "$MYSQL_RPMS:/offline/mysql:ro" \
-  -v "$SQUID_RPMS:/offline/squid:ro" \
   -v "$UV_DIR:/offline/uv:ro" \
-  -v "$WEAVIATE_DIR:/offline/weaviate:ro" \
   "$TEST_IMAGE" bash -lc '
     set -euo pipefail
 
@@ -87,7 +75,6 @@ docker run --rm --network none --platform "linux/${DOCKER_ARCH}" \
 
     check_duplicate_names runtime /offline/runtime
     check_duplicate_names mysql /offline/mysql
-    check_duplicate_names squid /offline/squid
 
     install_pkgs() {
       local repo="$1"
@@ -118,12 +105,7 @@ docker run --rm --network none --platform "linux/${DOCKER_ARCH}" \
     command -v mysqld >/dev/null
     command -v mysql >/dev/null
 
-    printf "[INFO] 安装 Squid RPM（网络已禁用）...\n"
-    install_pkgs squid squid
-    command -v squid >/dev/null
-
     /offline/uv/uv --version
-    timeout 10 /offline/weaviate/weaviate --help >/dev/null
 
-    printf "[OK] runtime/MySQL/Squid 离线事务与关键二进制验证通过\n"
+    printf "[OK] runtime/MySQL/uv 离线事务与关键二进制验证通过\n"
   '

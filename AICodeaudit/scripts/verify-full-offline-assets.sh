@@ -44,19 +44,11 @@ need_rpm_dir 'mysql-el9-aarch64/runtime-rpms'
 if [ "$REQUIRE_GLIBC217" = "1" ]; then
   need_rpm_dir 'runtime-el7-x86_64/rpms'
   need_rpm_dir 'mysql-el7-x86_64/runtime-rpms'
-  # CentOS7 系统 PG 9.2 不够：安装包必须带 PG15 rootfs + PGDG RPM（或至少 rootfs）
-  need_file 'postgresql-rootfs/x86_64/postgres15.tar.gz'
-  need_dir_file 'runtime-el7-x86_64/rpms/postgresql15-server-*.rpm'
-  need_dir_file 'runtime-el7-x86_64/rpms/postgresql15-libs-*.rpm'
-  need_dir_file 'runtime-el7-x86_64/rpms/libicu-*.rpm'
-  need_dir_file 'runtime-el7-x86_64/rpms/libzstd-*.rpm'
 fi
 need_dir_file 'mysql-*/*.rpm-bundle.tar'
 need_file 'codeql-linux64.zip'
 need_dir_file 'jdk/*.tar.gz'
 need_file 'neo4j/neo4j-community-5.26.28-unix.tar.gz'
-need_file 'weaviate/x86_64/weaviate'
-need_file 'weaviate/aarch64/weaviate'
 need_file 'tools/uv-x86_64/uv'
 need_file 'tools/uv-aarch64/uv'
 

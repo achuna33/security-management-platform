@@ -35,24 +35,10 @@ if [ "${BUILD_OFFLINE_FULL}" = "1" ]; then
   # RUNTIME_TAG 必须与 TARGET_RUNTIME_TAG 一致，否则默认会打成 el9，CentOS7/glibc2.17 无法安装
   TARGET_ARCH="$PACKAGE_ARCH" RUNTIME_TAG="$PACKAGE_RUNTIME_TAG" FORCE_REPACK=1 \
     sh "$SCRIPT_DIR/pack-offline-runtime.sh"
-  case "$PACKAGE_RUNTIME_TAG" in
-    el7|centos7|rhel7|linux7)
-      # EL7 系统 PG 过旧：把 PostgreSQL 15 rootfs 打进安装包（已存在且架构正确则跳过重拉）
-      TARGET_ARCH="$PACKAGE_ARCH" sh "$SCRIPT_DIR/pack-postgresql-rootfs.sh" || {
-        release_err "PostgreSQL 15 rootfs 打包失败（EL7 完全离线必需）"
-        exit 1
-      }
-      ;;
-  esac
 elif [ "${SKIP_OFFLINE_RUNTIME:-0}" != "1" ] \
   && [ ! -f "$ROOT_DIR/third-party/.offline-install" ]; then
   TARGET_ARCH="$PACKAGE_ARCH" RUNTIME_TAG="$PACKAGE_RUNTIME_TAG" \
     sh "$SCRIPT_DIR/pack-offline-runtime.sh" || true
-  case "$PACKAGE_RUNTIME_TAG" in
-    el7|centos7|rhel7|linux7)
-      TARGET_ARCH="$PACKAGE_ARCH" sh "$SCRIPT_DIR/pack-postgresql-rootfs.sh" || true
-      ;;
-  esac
 fi
 
 release_info "打包完整安装包（非 Docker）: ${PKG_NAME}.tar.gz"
@@ -141,7 +127,7 @@ target_arch=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "
 target_runtime_tag=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "$PACKAGE_RUNTIME_TAG")
 offline_bundle_scope=${OFFLINE_BUNDLE_SCOPE}
 rpm_transaction_verified=$([ "${SKIP_OFFLINE_TRANSACTION_TEST:-0}" = "1" ] && printf 0 || printf 1)
-required_components=runtime,mysql,postgresql,redis,nginx,nodejs,jdk8,jdk21,neo4j,weaviate,uv
+required_components=runtime,mysql,postgresql,redis,nginx,nodejs,jdk8,jdk21,neo4j,uv
 EOF
 
 if [ "$OFFLINE_BUNDLE_SCOPE" = "all" ]; then
@@ -186,7 +172,6 @@ mysql_offline=third-party/mysql-*/runtime-rpms/ or *.rpm-bundle.tar
 runtime_tag=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "$PACKAGE_RUNTIME_TAG")
 offline_bundle_scope=${OFFLINE_BUNDLE_SCOPE}
 neo4j_offline=third-party/neo4j/neo4j-community-*-unix.tar.gz
-weaviate=third-party/weaviate/<arch>/weaviate
 note=非 Docker 完整安装包；BUILD_OFFLINE_FULL=1 时目标机无需外网（含预构建离线依赖）
 EOF
 
@@ -200,7 +185,6 @@ cat >>"$STAGING/INSTALL.md" <<EOF
 - \`third-party/codeql-linux64.zip\` — CodeQL CLI（Linux 服务器）
 - \`third-party/mysql-*/\` — MySQL 离线 RPM（按目标发行版命名）
 - \`third-party/neo4j/neo4j-community-*-unix.tar.gz\` — Neo4j Community（unix 发行包）
-- \`third-party/weaviate/<arch>/\` — Weaviate 1.27.0
 
 目标机**无需外网**即可由 \`install.sh\` 离线安装（需 \`third-party/.offline-install\` 与预构建离线依赖）。
 
@@ -212,7 +196,7 @@ cat >>"$STAGING/INSTALL.md" <<EOF
 BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh
 \`\`\`
 
-含：runtime RPM、uv、Weaviate、Python wheels。
+含：runtime RPM、uv、Python wheels。
 
 安装完成后可执行：
 

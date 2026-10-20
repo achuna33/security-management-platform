@@ -1,5 +1,5 @@
 #!/bin/sh
-# 离线包定位：MySQL / Neo4j / JDK / Weaviate / uv / Python wheels 等压缩包
+# 离线包定位：MySQL / Neo4j / JDK / uv / Python wheels 等压缩包
 # 搜索顺序（优先级从高到低）：
 #   1. ROOT_DIR          — 与 install.sh 同级（推荐手动放置）
 #   2. INSTALL_DIR       — 与 install/native/*.sh 同级
@@ -832,100 +832,6 @@ install_jdk21_from_offline() {
   run_privileged ln -sfn "$_dest/bin/java" /usr/local/bin/java21 2>/dev/null || true
   info "JDK 21 已安装到 $_dest"
   return 0
-}
-
-# ── Weaviate 离线二进制 ───────────────────────────────────────
-find_weaviate_offline_binary() {
-  _base=""
-  for _base in $(offline_bundle_roots); do
-    _f=""
-    _arch=""
-    for _arch in $(offline_arch_aliases); do
-      for _f in \
-        "$_base/weaviate/$_arch/weaviate" \
-        "$_base/weaviate/weaviate-${_arch}" \
-        "$_base/weaviate/weaviate-"*"-linux-${_arch}" \
-        "$_base/weaviate-"*"-linux-${_arch}"
-      do
-        [ -f "$_f" ] || continue
-        printf '%s\n' "$_f"
-        return 0
-      done
-    done
-    _machine="$(offline_machine_arch)"
-    case "$_machine" in
-      x86_64|amd64)
-        for _f in \
-          "$_base/weaviate/weaviate" \
-          "$_base/weaviate/weaviate-"*"-linux-amd64" \
-          "$_base/weaviate-"*"-linux-amd64"
-        do
-          [ -f "$_f" ] || continue
-          printf '%s\n' "$_f"
-          return 0
-        done
-        ;;
-    esac
-  done
-  return 1
-}
-
-install_weaviate_from_offline() {
-  _src="$(find_weaviate_offline_binary || true)"
-  [ -n "${_src:-}" ] || return 1
-  info "使用离线 Weaviate: $_src"
-  run_privileged mkdir -p /opt/weaviate
-  if [ "$_src" != "/opt/weaviate/weaviate" ]; then
-    run_privileged cp "$_src" /opt/weaviate/weaviate
-  fi
-  run_privileged chmod +x /opt/weaviate/weaviate
-  run_privileged mkdir -p /etc/weaviate /var/lib/weaviate
-  _weaviate_key="${AICODEAUDIT_WEAVIATE_KEY:-WVF5YThaHlkYwhGUSmCRgsX3tD5ngdN8pkih}"
-  {
-    printf 'PERSISTENCE_DATA_PATH=/var/lib/weaviate\n'
-    printf 'QUERY_DEFAULTS_LIMIT=25\n'
-    printf 'AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true\n'
-    printf 'DEFAULT_VECTORIZER_MODULE=none\n'
-    printf 'CLUSTER_HOSTNAME=node1\n'
-    printf 'AUTHENTICATION_APIKEY_ENABLED=true\n'
-    printf 'AUTHENTICATION_APIKEY_ALLOWED_KEYS=%s\n' "$_weaviate_key"
-    printf 'AUTHENTICATION_APIKEY_USERS=admin@aicodeaudit.local\n'
-    printf 'AUTHORIZATION_ADMINLIST_ENABLED=true\n'
-    printf 'AUTHORIZATION_ADMINLIST_USERS=admin@aicodeaudit.local\n'
-    printf 'DISABLE_TELEMETRY=true\n'
-    printf 'ENABLE_TOKENIZER_GSE=false\n'
-    printf 'ENABLE_TOKENIZER_KAGOME_JA=false\n'
-    printf 'ENABLE_TOKENIZER_KAGOME_KR=false\n'
-  } | run_privileged tee /etc/weaviate/aicodeaudit.env >/dev/null
-  run_privileged chmod 600 /etc/weaviate/aicodeaudit.env 2>/dev/null || true
-  if systemctl_available 2>/dev/null || command -v systemctl >/dev/null 2>&1; then
-    sed "s|ROOT_DIR_PLACEHOLDER|${ROOT_DIR:-}|g" "$INSTALL_DIR/templates/weaviate.service" \
-      | run_privileged tee /etc/systemd/system/weaviate.service >/dev/null
-    run_privileged systemctl daemon-reload 2>/dev/null || true
-    enable_start_systemd weaviate.service 2>/dev/null || \
-      run_privileged systemctl enable --now weaviate 2>/dev/null || true
-  fi
-  if ! port_open 8080 2>/dev/null; then
-    # 无 systemd 或 systemctl 失败时：带上离线 env 直接拉起
-    run_privileged sh -c '
-      set -a
-      [ -f /etc/weaviate/aicodeaudit.env ] && . /etc/weaviate/aicodeaudit.env
-      set +a
-      nohup /opt/weaviate/weaviate --host 0.0.0.0 --port 8080 --scheme http \
-        >/var/log/weaviate.log 2>&1 &
-    '
-    sleep 2
-  fi
-  if wait_http "http://127.0.0.1:8080/v1/.well-known/ready" 45; then
-    return 0
-  fi
-  # 部分 Weaviate 版本 ready 长时间 503，但 /v1/meta 已可用
-  if wait_http "http://127.0.0.1:8080/v1/meta" 15; then
-    warn "Weaviate ready 未返回 200，但 /v1/meta 可用，继续安装"
-    return 0
-  fi
-  err "Weaviate 健康检查失败"
-  return 1
 }
 
 # ── uv 离线二进制 ─────────────────────────────────────────────

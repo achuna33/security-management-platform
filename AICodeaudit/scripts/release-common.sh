@@ -128,7 +128,7 @@ release_copy_mysql_tree() {
 }
 
 # 将所有已下载的离线资源打入发布包。
-# 仅排除构建缓存、Docker 镜像与已拆除组件的历史离线产物；这些不是裸机安装依赖。
+# 仅排除构建缓存与 Docker 镜像；这些不是裸机安装依赖。
 release_copy_all_offline_assets() {
   root="$1"
   staging="$2"
@@ -144,8 +144,6 @@ release_copy_all_offline_assets() {
     name="$(basename "$item")"
     case "$name" in
       .build-cache|docker-images) continue ;;
-      # 已拆除组件（Dify 栈）的历史离线产物不进入发布包
-      dify-offline-*|dify-rootfs|dify-sandbox|plugin-daemon|squid|python-wheels-plugins-*|plugin-python-requirements|DIFY-COMPONENTS.manifest) continue ;;
     esac
     cp -R "$item" "$dest/"
   done
@@ -290,69 +288,12 @@ release_copy_offline_runtime() {
     done
     [ "$_tools_copied" -eq 1 ] && release_info "已打入当前架构离线工具: third-party/tools/"
   fi
-  if [ -d "$root/third-party/weaviate" ]; then
-    mkdir -p "$staging/third-party/weaviate"
-    # 兼容扁平 weaviate/weaviate 与按架构 weaviate/<arch>/weaviate
-    if [ -f "$root/third-party/weaviate/weaviate" ]; then
-      cp "$root/third-party/weaviate/weaviate" "$staging/third-party/weaviate/"
-    fi
-    for _arch_dir in "$root"/third-party/weaviate/*; do
-      [ -d "$_arch_dir" ] || continue
-      _arch_name="$(basename "$_arch_dir")"
-      case "$_arch_name" in
-        x86_64|amd64|aarch64|arm64)
-          case "$_target_arch:$_arch_name" in
-            x86_64:x86_64|x86_64:amd64|aarch64:aarch64|aarch64:arm64) ;;
-            *) continue ;;
-          esac
-          mkdir -p "$staging/third-party/weaviate/$_arch_name"
-          if [ -f "$_arch_dir/weaviate" ]; then
-            cp "$_arch_dir/weaviate" "$staging/third-party/weaviate/$_arch_name/"
-            # 默认再放一份扁平路径，便于旧安装脚本查找
-            if [ ! -f "$staging/third-party/weaviate/weaviate" ] \
-              && { [ "$_arch_name" = "x86_64" ] || [ "$_arch_name" = "amd64" ]; }; then
-              cp "$_arch_dir/weaviate" "$staging/third-party/weaviate/weaviate"
-            fi
-          fi
-          ;;
-      esac
-    done
-    if [ -f "$staging/third-party/weaviate/weaviate" ] \
-      || ls "$staging"/third-party/weaviate/*/weaviate >/dev/null 2>&1; then
-      release_info "已打入 Weaviate: third-party/weaviate/"
-      copied=1
-    fi
-  fi
   _wheels_src="$root/third-party/python-wheels-${_target_arch}"
   if [ -d "$_wheels_src" ]; then
     mkdir -p "$staging/third-party/python-wheels-${_target_arch}"
     cp "$_wheels_src"/*.whl "$staging/third-party/python-wheels-${_target_arch}/" 2>/dev/null || true
     release_info "已打入 Linux ${_target_arch} Python wheels"
     copied=1
-  fi
-  # EL7 等老 glibc：PostgreSQL 15 rootfs（安装时 chroot，替代系统 PG 9.2）
-  _pg_src=""
-  if [ -f "$root/third-party/postgresql-rootfs/${_target_arch}/postgres15.tar.gz" ]; then
-    _pg_src="$root/third-party/postgresql-rootfs/${_target_arch}"
-  elif [ -f "$root/third-party/postgresql-rootfs/postgres15-${_target_arch}.tar.gz" ]; then
-    _pg_src="$root/third-party/postgresql-rootfs"
-  elif [ -f "$root/third-party/postgresql-rootfs/postgres15.tar.gz" ]; then
-    _pg_src="$root/third-party/postgresql-rootfs"
-  fi
-  if [ -n "$_pg_src" ]; then
-    mkdir -p "$staging/third-party/postgresql-rootfs/${_target_arch}"
-    if [ -f "$_pg_src/postgres15.tar.gz" ]; then
-      cp "$_pg_src/postgres15.tar.gz" "$staging/third-party/postgresql-rootfs/${_target_arch}/"
-      [ -f "$_pg_src/postgres15.tar.gz.sha256" ] \
-        && cp "$_pg_src/postgres15.tar.gz.sha256" "$staging/third-party/postgresql-rootfs/${_target_arch}/"
-    elif [ -f "$_pg_src/postgres15-${_target_arch}.tar.gz" ]; then
-      cp "$_pg_src/postgres15-${_target_arch}.tar.gz" \
-        "$staging/third-party/postgresql-rootfs/${_target_arch}/postgres15.tar.gz"
-    fi
-    if [ -f "$staging/third-party/postgresql-rootfs/${_target_arch}/postgres15.tar.gz" ]; then
-      release_info "已打入 PostgreSQL 15 rootfs: third-party/postgresql-rootfs/${_target_arch}/"
-      copied=1
-    fi
   fi
   if [ "$copied" -eq 0 ]; then
     release_info "未找到完整离线运行环境。生成: sh scripts/pack-offline-runtime.sh"
