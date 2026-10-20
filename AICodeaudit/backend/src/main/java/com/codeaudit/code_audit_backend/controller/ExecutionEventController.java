@@ -77,11 +77,12 @@ public class ExecutionEventController {
                     defectId);
             List<Map<String, Object>> logEvents = jdbcTemplate.queryForList(
                     "SELECT event_type, status, session_id, duration_ms, detail_json "
-                            + "FROM ai_audit_logs WHERE defect_id = ? AND event_type IN ("
-                            + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
-                            + "  'DEFECT_AUDIT_SKIPPED',"
-                            + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
-                            + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
+                    + "FROM ai_audit_logs WHERE defect_id = ? AND event_type IN ("
+                    + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
+                    + "  'DEFECT_AUDIT_SKIPPED',"
+                    + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
+                    + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                    + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
                             + "ORDER BY id DESC LIMIT 60",
                     defectId);
             Collections.reverse(logEvents);
@@ -120,12 +121,13 @@ public class ExecutionEventController {
             }
             List<Map<String, Object>> logEvents = jdbcTemplate.queryForList(
                     "SELECT event_type, status, duration_ms, detail_json "
-                            + "FROM ai_audit_logs WHERE project_id = ? AND event_type IN ("
-                            + "  'BATCH_START','BATCH_COMPLETE',"
-                            + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
-                            + "  'DEFECT_AUDIT_SKIPPED',"
-                            + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
-                            + "  'EDGE_INTAKE','PLAN_GATE_PASSED','PLAN_GATE_FAILED','AUDIT_PUBLISHED') "
+                    + "FROM ai_audit_logs WHERE project_id = ? AND event_type IN ("
+                    + "  'BATCH_START','BATCH_COMPLETE',"
+                    + "  'DEFECT_AUDIT_START','DEFECT_AUDIT_COMPLETE','DEFECT_AUDIT_FAILED',"
+                    + "  'DEFECT_AUDIT_SKIPPED',"
+                    + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
+                    + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                    + "  'EDGE_INTAKE','PLAN_GATE_PASSED','PLAN_GATE_FAILED','AUDIT_PUBLISHED') "
                             + "ORDER BY id DESC LIMIT 400",
                     projectId);
             Collections.reverse(logEvents);

@@ -85,6 +85,13 @@ public final class AiAuditLogEventType {
     /** S2 链级输出契约：repair 后仍违规，落 CHAIN_SUPERSET_VIOLATION 标记（details 记违规明细） */
     public static final String CHAIN_CONTRACT_VIOLATION = "CHAIN_CONTRACT_VIOLATION";
 
+    /** TODO-153/PR-B：枚举自证审计发现存量 SAST 链未被枚举包含（details 记 checked/missing/byReason） */
+    public static final String CHAIN_ENUM_MISSING_SAST = "CHAIN_ENUM_MISSING_SAST";
+    /** TODO-153/PR-B：链融合降级（reason=no-adjacency|empty-enumeration，期望集回退 INJECT） */
+    public static final String CHAIN_FUSION_DEGRADED = "CHAIN_FUSION_DEGRADED";
+    /** TODO-153/PR-B：图邻接缺席（GRAPH 请求但设施不可用；DC5 自动降级 INJECT） */
+    public static final String CHAIN_FUSION_UNAVAILABLE = "CHAIN_FUSION_UNAVAILABLE";
+
     /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
     public static final String EDGE_INTAKE = "EDGE_INTAKE";
     /** S6/TODO-074 INV-1 批末守门通过（mandatory 单元全部处置） */

@@ -271,6 +271,9 @@ public class HitDefectAuditOrchestrator {
     @org.springframework.beans.factory.annotation.Value("${ai.audit.chain-enum-source:INJECT}")
     private String chainEnumSource;
 
+    /** TODO-153/PR-B：GRAPH 枚举 sink 候选护栏（GraphChainSource 默认口径）。 */
+    private static final int CHAIN_ENUM_MAX_SINKS = 8;
+
     /** S5：图邻接（GRAPH 模式枚举源；缺席时 GRAPH 自动降级 INJECT）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider graphAdjacencyProvider;
@@ -2786,8 +2789,10 @@ public class HitDefectAuditOrchestrator {
             return llmCalls;
         }
         try {
+            // TODO-153/PR-B：repair 轮期望集与注入/校验同源（经 resolver）——
+            // 此前裸 findByVulnerabilityId，GRAPH 模式下 repair 期望集退回 INJECT 全量、与注入不一致
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
-                    auditChainStoreService.findByVulnerabilityId(defectId);
+                    resolveExpectedChains(defectId);
             if (expected == null || expected.isEmpty()) {
                 return llmCalls;
             }
@@ -2867,24 +2872,84 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * S5/TODO-073：期望链源统一入口——GRAPH 模式图枚举+折叠（构造保证 ⊇ 存量链），
-     * 邻接缺席或无存量链时自动降级 INJECT（存量链清单）。
+     * S5/TODO-073 + TODO-153/PR-B：期望链源统一入口——委托 {@code ChainExpectationResolver}：
+     * GRAPH 模式 = 枚举代表元 ∪ 缺失 SAST 链兜底（自证审计，缺失绝不静默），邻接缺席或
+     * 枚举空时自动降级 INJECT（存量链清单）。注入/校验/repair 轮共用本入口（同源）。
      */
     private java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> resolveExpectedChains(
             Long defectId) {
         java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> stored =
                 auditChainStoreService.findByVulnerabilityId(defectId);
-        if (com.codeaudit.code_audit_backend.audit.ai.chaincontract.GraphChainSource
-                .isGraphMode(chainEnumSource)
-                && graphAdjacencyProvider != null && stored != null && !stored.isEmpty()) {
-            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> enumerated =
-                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.GraphChainSource
-                            .enumerateAndFold(graphAdjacencyProvider, stored, "graph", null, 8);
-            if (!enumerated.isEmpty()) {
-                return enumerated;
-            }
+        if (stored == null || stored.isEmpty()) {
+            return stored;
         }
-        return stored;
+        com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainExpectationResolver.ChainExpectation expectation =
+                com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainExpectationResolver.resolve(
+                        stored, graphAdjacencyProvider, chainEnumSource, CHAIN_ENUM_MAX_SINKS, false);
+        recordChainFusionExpectationEvents(defectId, expectation);
+        return expectation.all;
+    }
+
+    /** TODO-153/PR-B：链融合期望集异常的响亮记录（缺失=failed、降级=failed、设施缺席=skipped）。 */
+    private void recordChainFusionExpectationEvents(
+            Long defectId,
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainExpectationResolver.ChainExpectation expectation) {
+        try {
+            if (expectation.degradeReason != null) {
+                boolean noAdjacency = com.codeaudit.code_audit_backend.audit.ai.chaincontract
+                        .ChainExpectationResolver.DEGRADE_NO_ADJACENCY.equals(expectation.degradeReason);
+                java.util.Map<String, Object> details = new java.util.LinkedHashMap<String, Object>();
+                details.put("reason", expectation.degradeReason);
+                details.put("source", expectation.source);
+                recordChainFusionEvent(defectId,
+                        noAdjacency
+                                ? AiAuditLogEventType.CHAIN_FUSION_UNAVAILABLE
+                                : AiAuditLogEventType.CHAIN_FUSION_DEGRADED,
+                        noAdjacency ? AiAuditLogEventType.STATUS_SKIPPED
+                                : AiAuditLogEventType.STATUS_FAILED,
+                        details);
+            }
+            com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainEnumerationAuditor.Report report =
+                    expectation.auditReport;
+            if (report != null && !report.isClean()) {
+                java.util.List<String> missingChainIds = new java.util.ArrayList<String>();
+                for (com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainEnumerationAuditor.Missing miss
+                        : report.missing) {
+                    if (miss.chain != null && miss.chain.getChainId() != null) {
+                        missingChainIds.add(miss.chain.getChainId());
+                    }
+                    if (missingChainIds.size() >= 5) {
+                        break; // detail 有界：前 5
+                    }
+                }
+                java.util.Map<String, Object> details = new java.util.LinkedHashMap<String, Object>();
+                details.put("checked", Integer.valueOf(report.checkedChains));
+                details.put("missing", Integer.valueOf(report.missing.size()));
+                details.put("byReason", report.byReason.toString());
+                details.put("missingChainIds", missingChainIds);
+                recordChainFusionEvent(defectId, AiAuditLogEventType.CHAIN_ENUM_MISSING_SAST,
+                        AiAuditLogEventType.STATUS_FAILED, details);
+            }
+        } catch (Exception e) {
+            log.warn("链融合事件记录失败 defectId={}：{}", defectId, e.getMessage());
+        }
+    }
+
+    /** 链融合事件（多字段 detail 版；与 recordChainContractEvent 同底座，失败不外抛）。 */
+    private void recordChainFusionEvent(Long defectId, String eventType, String status,
+                                        java.util.Map<String, Object> details) {
+        try {
+            AiAuditLogRecord record = AiAuditLogRecord.of(eventType, status)
+                    .operator(LogUtils.resolveUsername())
+                    .projectId(findingProjectId(defectId))
+                    .defectId(defectId);
+            for (java.util.Map.Entry<String, Object> entry : details.entrySet()) {
+                record = record.detail(entry.getKey(), entry.getValue());
+            }
+            aiAuditLogService.record(record);
+        } catch (Exception e) {
+            log.warn("链融合事件写入失败 defectId={} event={}: {}", defectId, eventType, e.getMessage());
+        }
     }
 
     /**

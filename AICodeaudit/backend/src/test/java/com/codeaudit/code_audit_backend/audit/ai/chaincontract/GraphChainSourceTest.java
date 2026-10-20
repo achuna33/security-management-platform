@@ -152,6 +152,67 @@ class GraphChainSourceTest {
         assertTrue(boundedNote.contains("DEPTH=12"));
     }
 
+    // ------------------------------------------------------------------
+    // TODO-153/PR-B：enumerateAndFoldWithAudit（带审计载体）
+    // ------------------------------------------------------------------
+
+    @Test
+    void 带审计枚举_全量代表元_sink口径与计数() {
+        List<AuditChain> stored = Collections.singletonList(storedChain("/api/x"));
+        com.codeaudit.code_audit_backend.analysis.chain.graph.GraphEnumerationResult outcome =
+                GraphChainSource.enumerateAndFoldWithAudit(ADJACENCY, stored, "graph", null, 8);
+
+        assertEquals(1, outcome.storedChainCount);
+        assertEquals(Collections.singletonList("com.foo.Dao#exec"), outcome.sinkKeysRequested,
+                "sink 候选取 terminal 口径规范键（修复 D3）");
+        assertEquals(1, outcome.sinkKeyTotal);
+        assertTrue(outcome.sinkKeysWithoutChains.isEmpty());
+        assertTrue(outcome.allChains.size() >= outcome.representatives.size(),
+                "全量（折叠前去重）≥ 代表元");
+        assertEquals(CoverageNote.Status.COMPLETE, outcome.coverage.getStatus());
+        // 旧入口委托新实现：结果一致
+        List<AuditChain> legacy = GraphChainSource.enumerateAndFold(ADJACENCY, stored, "graph", null, 8);
+        assertEquals(outcome.representatives.size(), legacy.size());
+    }
+
+    @Test
+    void 触界聚合_BOUNDED传染代表元_不再误报COMPLETE() {
+        // 30 个 caller 超默认分支界（maxBranchPerNode=25）→ BRANCH 触界
+        CallGraphAdjacency branchy = new CallGraphAdjacency() {
+            @Override
+            public List<CallerEdge> callersOf(String nodeKey) {
+                if (!"com.foo.Dao#exec".equals(nodeKey)) {
+                    return Collections.emptyList();
+                }
+                List<CallerEdge> edges = new ArrayList<CallerEdge>();
+                for (int i = 0; i < 30; i++) {
+                    edges.add(CallerEdge.builder().fromKey("com.foo.C" + i + "#c")
+                            .kind("STATIC_CALL").origin("SAST_SEEDED").heuristic(false).build());
+                }
+                return edges;
+            }
+
+            @Override
+            public EntryInfo entryInfoOf(String nodeKey) {
+                return "com.foo.C0#c".equals(nodeKey)
+                        ? EntryInfo.builder().entry(true).type("HTTP_ROUTE").ref("/api/c0").build()
+                        : EntryInfo.builder().entry(false).type("INTERNAL").build();
+            }
+        };
+        List<AuditChain> stored = Collections.singletonList(storedChain("/api/x"));
+        com.codeaudit.code_audit_backend.analysis.chain.graph.GraphEnumerationResult outcome =
+                GraphChainSource.enumerateAndFoldWithAudit(branchy, stored, "graph", null, 8);
+
+        assertEquals(CoverageNote.Status.BOUNDED, outcome.coverage.getStatus());
+        assertEquals(CoverageNote.BoundKind.BRANCH, outcome.coverage.getBoundKind());
+        assertTrue(!outcome.representatives.isEmpty());
+        for (AuditChain representative : outcome.representatives) {
+            assertEquals(CoverageNote.Status.BOUNDED, representative.getCoverage().getStatus(),
+                    "聚合 BOUNDED 必须传染代表元——折叠不得吞掉触界信息");
+        }
+        assertTrue(GraphChainSource.coverageNote(outcome.representatives).contains("BOUNDED"));
+    }
+
     @Test
     void 解析器_verdictsOnly判定数组_有效判定优先于chains回填() {
         String verdictsOnly = "{\"verdicts\":["
