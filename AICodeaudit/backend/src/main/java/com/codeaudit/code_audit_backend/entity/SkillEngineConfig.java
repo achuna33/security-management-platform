@@ -8,7 +8,7 @@ import javax.persistence.*;
 import java.util.Date;
 
 /**
- * 技能检测引擎配置（单例行）：skillMode 双模式（DIFY/SKILL）+ SKILL 模式直连 Provider 参数。
+ * 技能检测引擎配置（单例行）：skillMode 恒为 SKILL（Dify 已拆除）+ SKILL 模式直连 Provider 参数。
  * apiKey 经 SecurityAgentSecretCipher AES-GCM 加密落库。
  */
 @Data
@@ -23,9 +23,9 @@ public class SkillEngineConfig {
     @Id
     private Long id;
 
-    /** 审计执行模式：DIFY（默认，现状）/ SKILL（独立技能引擎，直连 Provider） */
+    /** 审计执行模式：恒为 SKILL（Dify 已拆除；历史值由 AuditSkillMode.parse 宽容映射）。 */
     @Column(name = "skill_mode", nullable = false, length = 16)
-    private String skillMode = "DIFY";
+    private String skillMode = "SKILL";
 
     /**
      * SKILL 模式模型配置来源：
@@ -58,7 +58,11 @@ public class SkillEngineConfig {
     @Column(name = "skill_max_tokens")
     private Integer skillMaxTokens = 0;
 
-    /** DIFY 全局模式下的 SKILL 灰度项目 ID 列表（逗号分隔） */
+    /**
+     * 历史灰度项目 ID 列表（逗号分隔）。
+     * @deprecated 灰度已无意义：Dify 已拆除、全部项目恒走 SKILL。DB 列保留不 DROP，字段仅作存量数据承载。
+     */
+    @Deprecated
     @Column(name = "skill_gray_project_ids_csv", length = 1024)
     private String skillGrayProjectIdsCsv = "";
 

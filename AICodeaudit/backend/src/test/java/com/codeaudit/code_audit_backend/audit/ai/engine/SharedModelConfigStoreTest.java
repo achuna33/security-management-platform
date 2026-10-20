@@ -129,7 +129,7 @@ class SharedModelConfigStoreTest {
         put(SharedModelConfigStore.DIFY_KEY_LLM_AUDIT, "qwen-plus");
         put(SharedModelConfigStore.DIFY_KEY_CUSTOM_MODEL, "legacy-model");
 
-        sharedStore.syncFromDifySettings();
+        sharedStore.syncFromEnvSettings();
 
         assertEquals("tongyi", get(SharedModelConfigStore.KEY_PROVIDER_ID));
         assertEquals("DASHSCOPE", get(SharedModelConfigStore.KEY_PROTOCOL));
@@ -142,7 +142,7 @@ class SharedModelConfigStoreTest {
 
         // 覆盖式（最近一次保存为准）：改 endpoint 再保存 → 新值生效，含 §6.2 分流
         put(SharedModelConfigStore.DIFY_KEY_ENDPOINT, "https://gw.example.com/compatible-mode/v1");
-        sharedStore.syncFromDifySettings();
+        sharedStore.syncFromEnvSettings();
         assertEquals("https://gw.example.com/compatible-mode/v1", get(SharedModelConfigStore.KEY_ENDPOINT));
         assertEquals("OPENAI_COMPATIBLE", get(SharedModelConfigStore.KEY_PROTOCOL));
     }
@@ -151,7 +151,7 @@ class SharedModelConfigStoreTest {
     void unmappableProviderWritesEmptyProtocolWithAlias() {
         put(SharedModelConfigStore.DIFY_KEY_PROVIDER, "some_dify_plugin");
         put(SharedModelConfigStore.DIFY_KEY_ENDPOINT, "https://host/v1");
-        sharedStore.syncFromDifySettings();
+        sharedStore.syncFromEnvSettings();
         assertEquals("", get(SharedModelConfigStore.KEY_PROTOCOL));
         assertEquals("some_dify_plugin", get(SharedModelConfigStore.KEY_ALIAS));
     }

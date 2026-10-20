@@ -1,5 +1,9 @@
 # AI 审计「技能流」可插拔框架设计方案
 
+> **历史说明（2026-10）**：本文档为设计史留存。Dify 已拆除，v1.3/v1.4 描述的
+> `skillMode=DIFY/SKILL` 双模式与项目灰度已收敛为单模式 `SKILL`（直连模型 Provider）；
+> §1、§12/§12.4 等 DIFY 分支均为历史设计，不代表当前实现。
+
 > 以 Dify 工作流为主干（Trunk），技能包（Skill Pack）为可插拔能力包。
 > 版本：v1.4（2026-09-01）｜实施分支：`codex/incremental-scan-v2`
 > v1.2：ZIP 技能包导入与 Python 脚本执行（pre_audit 钩子）。
@@ -333,6 +337,8 @@ stdin 上下文（字段按需裁剪，单字段 ≤ ai.skill.script-context-max
 + 技能段原文随 prompt 落库）。
 
 ## 12. 独立技能检测引擎（skillMode=DIFY/SKILL，v1.3）
+
+> 历史说明（2026-10）：Dify 已拆除，双模式与项目灰度已收敛为单模式 `SKILL`；本节及 §12.4 的 DIFY 分支仅作设计史保留。
 
 ### 12.1 动机与结论
 

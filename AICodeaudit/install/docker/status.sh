@@ -1,5 +1,5 @@
 #!/bin/sh
-# AICodeaudit 状态查看（macOS / Linux / POSIX sh）；Dify 已拆除
+# AICodeaudit 状态查看（macOS / Linux / POSIX sh）；AI 审计为自建 Agent
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"

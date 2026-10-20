@@ -52,7 +52,7 @@ env_example_file() {
   fi
 }
 
-# 运行时 .env（Dify 路径等）；打包安装优先 config/.env
+# 运行时 .env；打包安装优先 config/.env
 active_env_file() {
   if [ -f "$ROOT_DIR/.env" ]; then
     echo "$ROOT_DIR/.env"

@@ -33,7 +33,7 @@ public class SkillEngineConfigSourceCollector implements AiConfigSourceCollector
 
     @Override
     public String purpose() {
-        return "SKILL/DIFY 模式与直连参数";
+        return "SKILL 模式与直连参数";
     }
 
     @Override

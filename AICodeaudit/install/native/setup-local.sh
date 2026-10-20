@@ -10,7 +10,6 @@ INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 detect_install_layout
 
-MARKER_FILE="$INSTALL_DIR/.install-ai-enabled"
 EXAMPLE="$(config_example_file || true)"
 LOCAL="$(config_local_file)"
 
@@ -21,10 +20,6 @@ if [ $# -gt 0 ]; then
   warn "请勿使用参数，请执行: sh install/native/install.sh"
   exit 1
 fi
-
-ai_enabled() {
-  [ -f "$MARKER_FILE" ]
-}
 
 append_dev_license_defaults() {
   if grep -q 'license.enforcement.enabled' "$LOCAL" 2>/dev/null; then
@@ -84,7 +79,7 @@ fi
 if sync_backend_credentials_verbose; then
   info "后端配置已同步: $LOCAL"
 else
-  warn "部分凭据未写入，请确认已安装 MySQL/Neo4j/Dify"
+  warn "部分凭据未写入，请确认已安装 MySQL/Neo4j"
 fi
 
 ensure_native_log_directory
@@ -114,7 +109,7 @@ if [ "$RELEASE_LAYOUT" -eq 1 ]; then
 fi
 
 echo ""
-info "自建 Agent：在设置 → AI 模型配置填写 Endpoint 与 API Key，无需 Dify。"
+info "自建 Agent：在设置 → AI 模型配置填写 Endpoint 与 API Key。"
 
 if [ "${AICODEAUDIT_WIZARD:-}" != "1" ]; then
   echo ""

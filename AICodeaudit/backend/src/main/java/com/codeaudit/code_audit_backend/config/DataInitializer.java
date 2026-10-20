@@ -136,12 +136,6 @@ public class DataInitializer implements ApplicationRunner {
         }
 
         try {
-            syncDifyApiUrlFromRuntimeConfig();
-        } catch (Exception e) {
-            log.error("Error initializing DIFY_API_URL from runtime config: {}", e.getMessage());
-        }
-
-        try {
             initEnvVariableDefaults();
         } catch (Exception e) {
             log.error("Error initializing env variable defaults: {}", e.getMessage(), e);
@@ -208,137 +202,7 @@ public class DataInitializer implements ApplicationRunner {
         return sb.toString();
     }
 
-    /**
-     * 将外部配置注入的 DIFY_API_URL 同步到 env_variables；
-     * 生产 profile 下若库中为 localhost 等不可达地址则覆盖。
-     */
-    private void syncDifyApiUrlFromRuntimeConfig() {
-        String configured = firstNonBlank(
-                environment.getProperty("DIFY_API_URL"),
-                System.getenv("DIFY_API_URL"));
-        if (!StringUtils.hasText(configured)) {
-            return;
-        }
-        configured = configured.trim();
-        boolean productionLike = BootstrapProfiles.isProductionLike(environment);
-        String description = "Dify API 地址（含 /v1/chat-messages 等路径）";
-
-        Optional<EnvVariable> existing = envVariableRepository.findByVarName("DIFY_API_URL");
-        if (!existing.isPresent()) {
-            saveDifyApiUrlEnv(description, configured);
-            log.info("DIFY_API_URL 已从运行时配置写入 env_variables: {}", configured);
-            return;
-        }
-
-        EnvVariable ev = existing.get();
-        String current = ev.getVarValue();
-        if (shouldReplaceDifyApiUrl(current, configured, productionLike)) {
-            ev.setVarValue(configured);
-            envVariableRepository.save(ev);
-            log.info("DIFY_API_URL 已从运行时配置更新: {} -> {}", current, configured);
-        }
-    }
-
-    private boolean shouldReplaceDifyApiUrl(String current, String fromOs, boolean productionLike) {
-        if (!StringUtils.hasText(current)) {
-            return true;
-        }
-        String trimmed = current.trim();
-        if (trimmed.equals(fromOs)) {
-            return false;
-        }
-        if (productionLike) {
-            return DifyEnvDefaults.isLocalDevEndpoint(trimmed);
-        }
-        return DifyEnvDefaults.isLocalDevEndpoint(trimmed);
-    }
-
-    private void saveDifyApiUrlEnv(String description, String value) {
-        EnvVariable ev = new EnvVariable();
-        ev.setVarName("DIFY_API_URL");
-        ev.setVarValue(value);
-        ev.setVarDescription(description);
-        ev.setVarType("STRING");
-        ev.setEnabled(true);
-        envVariableRepository.save(ev);
-    }
-
     private void initEnvVariableDefaults() {
-        String nativeDifyUrl = firstNonBlank(
-                environment.getProperty("DIFY_API_URL"),
-                System.getenv("DIFY_API_URL"),
-                "http://127.0.0.1:5001/v1/chat-messages");
-
-        seedEnvVariableIfAbsent("DIFY_API_URL",
-                "Dify 应用 API 地址（含 /v1/chat-messages）。裸机安装默认使用本机 5001 端口。",
-                nativeDifyUrl, "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_API_KEY",
-                "全局 Dify App API Key（旧版/兜底）。项目工作流优先使用项目级 API Key。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("Dify_UserName",
-                "Dify Console 登录用户名；邮箱登录时可留空。",
-                "", "STRING", true);
-        String difyEmail = firstNonBlank(
-                environment.getProperty("DIFY_EMAIL"),
-                System.getenv("DIFY_EMAIL"));
-        String difyPassword = firstNonBlank(
-                environment.getProperty("DIFY_PASSWORD"),
-                System.getenv("DIFY_PASSWORD"));
-
-        seedOrFillBlankEnvVariable("Dify_Email",
-                "Dify Console 登录邮箱，用于模型同步、知识库创建/删除等 Console 操作。",
-                difyEmail, "STRING", true);
-        seedOrFillBlankEnvVariable("Dify_Password",
-                "Dify Console 登录密码，用于模型同步、知识库创建/删除等 Console 操作。",
-                difyPassword, "STRING", true);
-
-        seedEnvVariableIfAbsent("DIFY_MODEL_PROVIDER",
-                "Dify 模型 Provider 标识，默认 openai_api_compatible。",
-                "openai_api_compatible", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_MODEL_ENDPOINT",
-                "模型服务 API Endpoint，例如 OpenAI 兼容接口 Base URL。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_MODEL_API_KEY",
-                "模型 Provider API Key，用于同步到 Dify Provider。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_CUSTOM_MODEL_NAME",
-                "自定义模型名称，供 OpenAI 兼容 Provider 注册模型。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_MODEL_TYPE",
-                "模型类型：llm 或 text-embedding。",
-                "llm", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_MODEL_MODE",
-                "对话模型模式，默认 chat。",
-                "chat", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_LLM_MODEL_AUDIT",
-                "代码审计使用的 LLM 模型名；为空时使用 Dify 工作流默认模型。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_LLM_MODEL_RAG",
-                "RAG/知识库问答使用的 LLM 模型名；为空时使用 Dify 工作流默认模型。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_EMBEDDING_MODEL",
-                "知识库使用的 Embedding 模型名；为空时使用 Dify 默认配置。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_EMBEDDING_PROVIDER",
-                "知识库使用的 Embedding Provider；为空时使用 Dify 默认配置。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_MODEL_LEVEL_RAG",
-                "传入 RAG 工作流的 Model_LEVEL 输入变量，默认 RAG。",
-                "RAG", "STRING", true);
-
-        seedEnvVariableIfAbsent("DIFY_REPORT_API_KEY",
-                "审计报告生成专用 Dify API Key；为空时回退到 DIFY_API_KEY。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_REPORT_API_URL",
-                "审计报告生成专用 Dify API 地址；为空时回退到 DIFY_API_URL。",
-                "", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_CONNECT_TIMEOUT_MS",
-                "调用 Dify 的连接超时时间，单位毫秒。",
-                "10000", "STRING", true);
-        seedEnvVariableIfAbsent("DIFY_READ_TIMEOUT_MS",
-                "调用 Dify 的读取超时时间，单位毫秒；长文本 RAG 默认 300000。",
-                "300000", "STRING", true);
-
         seedEnvVariableIfAbsent("Branches_Overtime",
                 "Git 分支缓存有效期，单位秒。",
                 "3600", "STRING", true);
@@ -371,37 +235,6 @@ public class DataInitializer implements ApplicationRunner {
         ev.setVarType(StringUtils.hasText(type) ? type : "STRING");
         ev.setEnabled(enabled);
         envVariableRepository.save(ev);
-    }
-
-    private void seedOrFillBlankEnvVariable(String name, String description, String value, String type, boolean enabled) {
-        Optional<EnvVariable> existing = envVariableRepository.findByVarName(name);
-        if (existing.isPresent()) {
-            EnvVariable ev = existing.get();
-            if (StringUtils.hasText(value) && !StringUtils.hasText(ev.getVarValue())) {
-                ev.setVarValue(value);
-                if (!StringUtils.hasText(ev.getVarDescription())) {
-                    ev.setVarDescription(description);
-                }
-                ev.setVarType(StringUtils.hasText(type) ? type : "STRING");
-                ev.setEnabled(enabled);
-                envVariableRepository.save(ev);
-                log.info("{} 已从运行时配置补齐", name);
-            }
-            return;
-        }
-        seedEnvVariableIfAbsent(name, description, value, type, enabled);
-    }
-
-    private String firstNonBlank(String... values) {
-        if (values == null) {
-            return "";
-        }
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
     }
 
     private void initRbacDefaults() {

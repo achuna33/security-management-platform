@@ -2,7 +2,6 @@ package com.codeaudit.code_audit_backend.controller;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
-import com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditSkillMode;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
 import com.codeaudit.code_audit_backend.audit.ai.engine.LlmProtocol;
@@ -36,7 +35,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 技能检测引擎管理 API：skillMode 双模式配置（DIFY/SKILL）、SKILL 直连参数、连通性测试与模型列表。
+ * 技能检测引擎管理 API：skillMode 恒为 SKILL（Dify 已拆除）、SKILL 直连参数、连通性测试与模型列表。
  * 走默认 JWT 认证。
  */
 @RestController
@@ -49,7 +48,6 @@ public class SkillEngineController {
     private final SkillEngineInvoker skillEngineInvoker;
     private final SharedModelConfigResolver modelConfigResolver;
     private final SharedModelConfigStore sharedModelConfigStore;
-    private final AiModelConfigSyncStateService syncStateService;
 
     @GetMapping("/config")
     public ResponseEntity<Map<String, Object>> getConfig() {
@@ -237,7 +235,7 @@ public class SkillEngineController {
     private Map<String, Object> configView(SkillEngineConfig config) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("skillMode", config.getSkillMode());
-        view.put("skillModeLabel", AuditSkillMode.parse(config.getSkillMode(), AuditSkillMode.DIFY).getLabel());
+        view.put("skillModeLabel", AuditSkillMode.SKILL.getLabel());
         String source = config.getSkillModelSource() == null ? "SHARED" : config.getSkillModelSource();
         view.put("skillModelSource", source);
         view.put("skillProtocol", config.getSkillProtocol());
@@ -248,7 +246,6 @@ public class SkillEngineController {
         view.put("skillModel", config.getSkillModel());
         view.put("skillTemperature", config.getSkillTemperature());
         view.put("skillMaxTokens", config.getSkillMaxTokens());
-        view.put("skillGrayProjectIdsCsv", config.getSkillGrayProjectIdsCsv());
         // §7.7 就绪态与真实调用同源：SHARED 走解析链；DEDICATED 用本页配置判定
         SharedModelConfig resolved = modelConfigResolver.resolve(null);
         view.put("ready", resolved.isOk());
@@ -262,11 +259,6 @@ public class SkillEngineController {
         view.put("credentialsConfigured", resolved.isOk() ? resolved.isApiKeyConfigured()
                 : (SkillEngineConfigService.SOURCE_DEDICATED.equals(source) && hasKey));
         view.put("sharedKeysPresent", sharedModelConfigStore.sharedKeysPresent());
-        try {
-            view.put("difySyncStatus", syncStateService.currentStatus());
-        } catch (Exception e) {
-            view.put("difySyncStatus", null);
-        }
         view.put("batchModelOverrideHint",
                 SkillEngineConfigService.SOURCE_DEDICATED.equals(source)
                         ? "当前为独立配置：审计页批次模型选择不生效，实际以本页模型名为准"

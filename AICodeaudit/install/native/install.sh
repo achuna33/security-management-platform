@@ -1,5 +1,5 @@
 #!/bin/sh
-# 纯裸机一键安装：运行环境 + MySQL/Neo4j + 配置 + 启动（自建 Agent，不装 Dify）
+# 纯裸机一键安装：运行环境 + MySQL/Neo4j + 配置 + 启动（自建 Agent，直连模型供应商）
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -109,10 +109,6 @@ fi
 prompt_continue
 echo ""
 
-install_status_set dify skip
-info "已跳过 Dify 栈（自建 Agent 直连模型供应商）"
-echo ""
-
 # ── 2/4 MySQL + Neo4j ──
 info "【2/4】AICodeaudit 数据库（MySQL + Neo4j）"
 if run_step_with_retry db "数据库（MySQL + Neo4j）" step_db; then
@@ -161,7 +157,7 @@ fi
 
 info "========== 安装完成 =========="
 info "访问: http://127.0.0.1:8081/"
-info "自建 Agent: 设置 → AI 模型配置（直连上游，不部署 Dify）"
+info "自建 Agent: 设置 → AI 模型配置（直连上游模型供应商）"
 info "数据库密码汇总: $INSTALL_CREDENTIALS_FILE"
 info "状态: sh install/native/status-native.sh"
 info "停止: sh install/native/stop-native.sh"

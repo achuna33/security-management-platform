@@ -1,5 +1,5 @@
 #!/bin/sh
-# AICodeaudit 一键启动（macOS / Linux / POSIX sh）；AI 审计为自建 Agent，不含 Dify
+# AICodeaudit 一键启动（macOS / Linux / POSIX sh）；AI 审计为自建 Agent，直连模型供应商
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -1,80 +1,100 @@
 package com.codeaudit.code_audit_backend.service;
 
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsDTO;
 import com.codeaudit.code_audit_backend.dto.AiModelSettingsUpdateDTO;
 import com.codeaudit.code_audit_backend.entity.EnvVariable;
 import com.codeaudit.code_audit_backend.repository.EnvVariableRepository;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService;
+import com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.mock.env.MockEnvironment;
 
-import java.util.Optional;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class AiModelSettingsServiceTest {
+
+    /** Dify Console 下线后允许写入的唯一键集合（历史模型键，供解析回退）。 */
+    private static final Set<String> ALLOWED_WRITE_KEYS = new HashSet<String>(Arrays.asList(
+            "DIFY_MODEL_API_KEY", "DIFY_MODEL_PROVIDER", "DIFY_MODEL_ENDPOINT", "DIFY_CUSTOM_MODEL_NAME",
+            "DIFY_MODEL_TYPE", "DIFY_MODEL_MODE", "DIFY_LLM_MODEL_RAG", "DIFY_LLM_MODEL_AUDIT",
+            "DIFY_EMBEDDING_MODEL", "DIFY_EMBEDDING_PROVIDER"));
 
     @Mock
     private EnvVariableRepository envVariableRepository;
 
-    private MockEnvironment environment;
+    @Mock
+    private SharedModelConfigStore sharedModelConfigStore;
+
     private AiModelSettingsService service;
 
     @BeforeEach
     void setUp() {
-        environment = new MockEnvironment();
         when(envVariableRepository.findByVarName(anyString()))
                 .thenReturn(Optional.<EnvVariable>empty());
-        service = new AiModelSettingsService(envVariableRepository, environment,
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigStore.class),
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.AiModelConfigSyncStateService.class),
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver.class),
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.class),
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.service.aiprovider.AiModelRegistryCompatService.class),
-                org.mockito.Mockito.mock(
-                        com.codeaudit.code_audit_backend.service.aiprovider.AiModelRouter.class));
+        service = new AiModelSettingsService(envVariableRepository, sharedModelConfigStore,
+                mock(SharedModelConfigResolver.class), mock(SkillEngineInvoker.class),
+                mock(AiModelRegistryCompatService.class), mock(AiModelRouter.class));
     }
 
     @Test
-    void getSettingsUsesInstallationDifyUrl() {
-        environment.setProperty("DIFY_API_URL", "http://dify-nginx/v1/chat-messages");
+    void getSettingsExposesOnlyLocalModelFields() {
+        when(envVariableRepository.findByVarName("DIFY_MODEL_PROVIDER"))
+                .thenReturn(Optional.of(env("DIFY_MODEL_PROVIDER", "openai_api_compatible")));
+        when(envVariableRepository.findByVarName("DIFY_MODEL_ENDPOINT"))
+                .thenReturn(Optional.of(env("DIFY_MODEL_ENDPOINT", "https://api.example.com/v1")));
+        when(envVariableRepository.findByVarName("DIFY_LLM_MODEL_AUDIT"))
+                .thenReturn(Optional.of(env("DIFY_LLM_MODEL_AUDIT", "gpt-4o-mini")));
 
         AiModelSettingsDTO settings = service.getSettings();
 
-        assertEquals("http://dify-nginx/v1/chat-messages", settings.getDifyApiUrl());
-        assertEquals("http://dify-nginx", settings.getDifyBaseUrl());
+        assertEquals("openai_api_compatible", settings.getProvider());
+        assertEquals("https://api.example.com/v1", settings.getModelEndpoint());
+        assertEquals("gpt-4o-mini", settings.getLlmModelAudit());
     }
 
     @Test
-    void updateSettingsDoesNotPersistLegacyDifyAddress() {
-        environment.setProperty("DIFY_API_URL", "http://dify-nginx/v1/chat-messages");
+    void updateSettingsDoesNotPersistLegacyDifyConsoleKeys() {
         AiModelSettingsUpdateDTO update = new AiModelSettingsUpdateDTO();
-        update.setDifyBaseUrl("http://incorrect-host");
-        update.setDifyApiUrl("http://incorrect-host/v1/chat-messages");
-        update.setSyncToDify(false);
+        update.setProvider("openai_api_compatible");
+        update.setModelEndpoint("https://api.example.com/v1");
+        update.setModelApiKey("sk-test");
 
         service.updateSettings(update);
 
-        verify(envVariableRepository, never()).save(org.mockito.ArgumentMatchers.any(EnvVariable.class));
+        ArgumentCaptor<EnvVariable> captor = ArgumentCaptor.forClass(EnvVariable.class);
+        verify(envVariableRepository, atLeastOnce()).save(captor.capture());
+        for (EnvVariable saved : captor.getAllValues()) {
+            assertTrue(ALLOWED_WRITE_KEYS.contains(saved.getVarName()),
+                    "未预期的键写入（Console 专用键应已下线）: " + saved.getVarName());
+            assertFalse(saved.getVarName().startsWith("Dify_"), saved.getVarName());
+            assertFalse("DIFY_API_URL".equals(saved.getVarName()), saved.getVarName());
+        }
     }
 
     @Test
@@ -93,28 +113,20 @@ class AiModelSettingsServiceTest {
     }
 
     @Test
-    @MockitoSettings(strictness = Strictness.LENIENT)
-    void everyAdvertisedProviderHasASupportedRuntimeProtocol() {
-        for (Map<String, Object> provider : service.listProviders()) {
-            String providerId = String.valueOf(provider.get("provider"));
-            SharedModelConfigStore.ProviderMatch match = SharedModelConfigStore.matchProvider(providerId);
-            assertNotNull(match, "Advertised provider has no runtime mapping: " + providerId);
-            assertNotNull(match.protocol, "Advertised provider has no runtime protocol: " + providerId);
-        }
-    }
+    void listAvailableModelsReturnsConfiguredLocalModels() {
+        EnvVariable audit = env("DIFY_LLM_MODEL_AUDIT", "deepseek-v4-flash");
+        EnvVariable custom = env("DIFY_CUSTOM_MODEL_NAME", "qwen-plus");
+        when(envVariableRepository.findByVarName("DIFY_LLM_MODEL_AUDIT")).thenReturn(Optional.of(audit));
+        when(envVariableRepository.findByVarName("DIFY_CUSTOM_MODEL_NAME")).thenReturn(Optional.of(custom));
 
-    @Test
-    void getConsolePasswordForDisplayReturnsStoredPassword() {
-        EnvVariable password = new EnvVariable();
-        password.setVarName("Dify_Password");
-        password.setVarValue("console-secret");
-        password.setEnabled(true);
-        when(envVariableRepository.findByVarName("Dify_Password")).thenReturn(Optional.of(password));
+        List<Map<String, String>> models = service.listAvailableModels("llm");
 
-        Map<String, Object> result = service.getConsolePasswordForDisplay();
+        assertEquals(2, models.size());
+        assertEquals("deepseek-v4-flash", models.get(0).get("value"));
+        assertEquals("qwen-plus", models.get(1).get("value"));
 
-        assertTrue((Boolean) result.get("configured"));
-        assertEquals("console-secret", result.get("password"));
+        List<Map<String, String>> embeddings = service.listAvailableModels("text-embedding");
+        assertTrue(embeddings.isEmpty());
     }
 
     private static EnvVariable env(String name, String value) {

@@ -137,10 +137,6 @@ start_backend() {
 
 start_systemd_db
 
-if [ -f "$INSTALL_DIR/.install-ai-enabled" ]; then
-  info "检测到历史 Dify 标记，已跳过启动（自建 Agent 直连模型供应商）"
-fi
-
 configure_nginx || exit 1
 
 if [ -f "$(config_local_file)" ]; then

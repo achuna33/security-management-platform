@@ -168,9 +168,10 @@ public class SharedModelConfigStore {
 
     /**
      * 保存路径双写（覆盖式，最近一次保存为准，§5.2）：
+     * 从 env_variables 的历史模型键读取并双写共享中性键；
      * provider/协议/端点/模型随本次值覆盖；ENC 仅在明文 Key 存在时加密覆盖，绝不清空既有 ENC。
      */
-    public void syncFromDifySettings() {
+    public void syncFromEnvSettings() {
         sync(true);
     }
 

@@ -5,7 +5,6 @@ import {
   Col,
   Descriptions,
   Form,
-  Input,
   InputNumber,
   Row,
   Space,
@@ -25,7 +24,6 @@ import {
 const { Text, Paragraph } = Typography;
 
 interface EngineConfigView {
-  skillMode: 'DIFY' | 'SKILL';
   skillModelSource?: 'SHARED' | 'DEDICATED';
   readyMessage?: string;
   readyErrorCode?: string | null;
@@ -36,7 +34,6 @@ interface EngineConfigView {
   credentialsConfigured?: boolean;
   sharedKeysPresent?: boolean;
   batchModelOverrideHint?: string | null;
-  skillModeLabel?: string;
   skillProtocol: string;
   skillEndpoint: string;
   apiKeyConfigured: boolean;
@@ -44,7 +41,6 @@ interface EngineConfigView {
   skillModel: string;
   skillTemperature?: number;
   skillMaxTokens?: number;
-  skillGrayProjectIdsCsv?: string;
   ready?: boolean;
   testStatus?: string;
   testMessage?: string;
@@ -57,7 +53,6 @@ interface ConfigResponse {
 }
 
 interface FormValues {
-  skillMode: 'DIFY' | 'SKILL';
   skillModelSource: 'SHARED' | 'DEDICATED';
   skillProtocol: string;
   skillEndpoint: string;
@@ -65,12 +60,11 @@ interface FormValues {
   skillModel: string;
   skillTemperature?: number;
   skillMaxTokens?: number;
-  skillGrayProjectIdsCsv?: string;
 }
 
 /**
- * 技能检测引擎设置。Dify 模式已拆除：skillMode 恒为 SKILL（自建技能引擎直连 Provider），
- * 配置字段保留但不再作为可切换项。
+ * 技能检测引擎设置。技能引擎为单模式：SKILL（自建技能引擎直连模型 Provider），
+ * 不存在可切换的引擎模式。
  */
 const SkillEngineSettings: React.FC = () => {
   const [form] = Form.useForm<FormValues>();
@@ -85,14 +79,12 @@ const SkillEngineSettings: React.FC = () => {
       const resp = await get<ConfigResponse>('/api/ai-audit/skill-engine/config');
       setConfig(resp.config);
       form.setFieldsValue({
-        skillMode: resp.config.skillMode,
         skillModelSource: resp.config.skillModelSource ?? 'SHARED',
         skillProtocol: resp.config.skillProtocol,
         skillEndpoint: resp.config.skillEndpoint,
         skillModel: resp.config.skillModel,
         skillTemperature: resp.config.skillTemperature,
         skillMaxTokens: resp.config.skillMaxTokens,
-        skillGrayProjectIdsCsv: resp.config.skillGrayProjectIdsCsv,
         apiKey: undefined,
       });
     } catch (err) {
@@ -111,14 +103,12 @@ const SkillEngineSettings: React.FC = () => {
     setSaving(true);
     try {
       const body: Record<string, unknown> = {
-        skillMode: values.skillMode,
         skillModelSource: values.skillModelSource ?? 'SHARED',
         skillProtocol: values.skillProtocol,
         skillEndpoint: values.skillEndpoint ?? '',
         skillModel: values.skillModel ?? '',
         skillTemperature: values.skillTemperature,
         skillMaxTokens: values.skillMaxTokens,
-        skillGrayProjectIdsCsv: values.skillGrayProjectIdsCsv ?? '',
       };
       if (values.apiKey && values.apiKey.trim()) {
         body.apiKey = values.apiKey.trim();
@@ -178,7 +168,7 @@ const SkillEngineSettings: React.FC = () => {
 
   return (
     <Card
-      title="技能检测引擎（skillMode）"
+      title="技能检测引擎"
       extra={
         <Space>
           <Button icon={<ReloadOutlined />} onClick={loadConfig} loading={loading}>
@@ -191,16 +181,14 @@ const SkillEngineSettings: React.FC = () => {
       }
     >
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        当前仅 <b>SKILL</b> 直连模型提供商（自建技能引擎）。
+        技能引擎单模式：<b>SKILL</b>（直连模型 Provider），无其他引擎模式。
         后端直连 LLM Provider（OpenAI 兼容 / DashScope / Anthropic），技能流（规则/脚本/多轮补码）在引擎内运行。
       </Paragraph>
 
       {config ? (
         <Descriptions size="small" bordered column={3} style={{ marginBottom: 16 }}>
-          <Descriptions.Item label="当前模式">
-            <Tag color={config.skillMode === 'SKILL' ? 'geekblue' : 'green'}>
-              {config.skillMode} · {config.skillModeLabel}
-            </Tag>
+          <Descriptions.Item label="引擎模式">
+            <Tag color="geekblue">SKILL（单模式）</Tag>
           </Descriptions.Item>
           <Descriptions.Item label="SKILL 就绪">
             {config.ready ? <Tag color="green">endpoint+model 已配置</Tag> : <Tag>未配置</Tag>}
@@ -223,10 +211,6 @@ const SkillEngineSettings: React.FC = () => {
       ) : null}
 
       <Form form={form} layout="vertical">
-        {/* skillMode 恒为 SKILL（Dify 已拆除），保留隐藏字段随保存透传，不再作为可切换项展示 */}
-        <Form.Item name="skillMode" hidden>
-          <Input />
-        </Form.Item>
         <Row gutter={16}>
           <Col span={6}>
             <Form.Item

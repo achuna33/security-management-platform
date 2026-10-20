@@ -487,8 +487,7 @@ run_neo4j_admin() {
   return "$_rc"
 }
 
-# Dify 1.11+ API 需要 Python 3.11–3.12。
-# Web 预构建产物只需要 Node 运行时；仅在线构建时需要 Node 22+ 与 pnpm 10。
+# Python 3.11–3.12 用于离线 wheels 等打包辅助；Node 运行时用于前端构建（在线构建需 Node 22+ 与 pnpm 10）。
 resolve_python311_bin() {
   _bin=""
   for _bin in python3.12 python3.11; do
@@ -567,43 +566,6 @@ ensure_uv_installed() {
   fi
   command -v uv >/dev/null 2>&1
 }
-
-dify_api_has_uv_lock() {
-  _root="$1"
-  [ -f "$_root/api/uv.lock" ]
-}
-
-ensure_dify_python_build_deps() {
-  if aicodeaudit_offline_install 2>/dev/null; then
-    install_runtime_from_offline 2>/dev/null || true
-    command -v gcc >/dev/null 2>&1 && return 0
-    return 1
-  fi
-  _pkg="$(detect_pkg 2>/dev/null || true)"
-  prepare_container_network
-  case "$_pkg" in
-    dnf|yum)
-      run_privileged "$_pkg" install -y gcc python3.11-devel \
-        gmp-devel mpfr-devel libmpc-devel 2>/dev/null \
-        || run_privileged "$_pkg" install -y gcc python3-devel \
-        gmp-devel mpfr-devel libmpc-devel 2>/dev/null \
-        || return 1
-      ;;
-    apt)
-      run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        gcc python3.11-dev libgmp-dev libmpfr-dev libmpc-dev 2>/dev/null \
-        || return 1
-      ;;
-    brew)
-      run_brew install gmp mpfr libmpc 2>/dev/null || true
-      ;;
-    *)
-      command -v gcc >/dev/null 2>&1 || return 1
-      ;;
-  esac
-  return 0
-}
-
 node_major_at_least() {
   _min="$1"
   command -v node >/dev/null 2>&1 || return 1
@@ -614,7 +576,7 @@ ensure_node_runtime() {
   node_major_at_least 22
 }
 
-ensure_node_dify() {
+ensure_node_pnpm() {
   if node_major_at_least 22 && command -v pnpm >/dev/null 2>&1; then
     return 0
   fi
@@ -664,12 +626,4 @@ ensure_node_dify() {
     run_privileged npm install -g pnpm@10 2>/dev/null || npm install -g pnpm@10 2>/dev/null || true
   fi
   node_major_at_least 22 && command -v pnpm >/dev/null 2>&1
-}
-
-dify_log_tail() {
-  _log="$1"
-  _lines="${2:-15}"
-  if [ -f "$_log" ]; then
-    tail -n "$_lines" "$_log" 2>/dev/null | sed 's/^/    /'
-  fi
 }

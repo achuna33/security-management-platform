@@ -9,7 +9,6 @@ INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 detect_install_layout
 
-MARKER_FILE="$INSTALL_DIR/.install-ai-enabled"
 ok=0
 warn=0
 fail=0
@@ -31,10 +30,6 @@ check_fail() {
 
 info() {
   printf '\033[1;34m[INFO]\033[0m %s\n' "$*"
-}
-
-ai_enabled() {
-  [ -f "$MARKER_FILE" ]
 }
 
 info "AICodeaudit 本机安装前置检查"
@@ -149,7 +144,7 @@ fi
 
 info ""
 info "── AI（自建 Agent）──"
-check_ok "不检查 Dify 栈；模型凭据在设置 → AI 模型配置"
+check_ok "自建 Agent：模型凭据在 设置 → AI 模型配置"
 
 if port_open 8082; then
   check_ok "AICodeaudit 后端 8082"

@@ -63,10 +63,6 @@ run_one_step() {
   _key="$1"
   case "$_key" in
     runtime) run_step_with_retry runtime "运行环境" step_runtime ;;
-    dify)
-      info "Dify 栈已拆除，标记为 skip"
-      install_status_set dify skip
-      ;;
     mysql) run_step_with_retry mysql "MySQL" step_mysql ;;
     neo4j) run_step_with_retry neo4j "Neo4j" step_neo4j ;;
     db)
@@ -123,7 +119,7 @@ fi
 
 if [ $# -eq 0 ] || [ "$TARGET" = "failed" ]; then
   _found=0
-  for _step in runtime db mysql neo4j config start check dify; do
+  for _step in runtime db mysql neo4j config start check; do
     if install_status_is_failed "$_step"; then
       _found=1
       info "重试: $_step"

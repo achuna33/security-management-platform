@@ -1,5 +1,5 @@
 #!/bin/sh
-# 离线包定位：MySQL / Neo4j / Dify 等压缩包
+# 离线包定位：MySQL / Neo4j / JDK / Weaviate / uv / Python wheels 等压缩包
 # 搜索顺序（优先级从高到低）：
 #   1. ROOT_DIR          — 与 install.sh 同级（推荐手动放置）
 #   2. INSTALL_DIR       — 与 install/native/*.sh 同级
@@ -224,130 +224,6 @@ offline_binary_path_arch_compatible() {
     x86_64:*aarch64*|x86_64:*arm64*) return 1 ;;
   esac
   return 0
-}
-
-find_dify_plugin_daemon_binary() {
-  _base=""
-  for _base in $(offline_bundle_roots); do
-    _arch=""
-    for _arch in $(offline_arch_aliases); do
-      for _f in \
-        "$_base/plugin-daemon/$_arch/dify-plugin-daemon" \
-        "$_base/plugin-daemon/dify-plugin-daemon-$_arch" \
-        "$_base/dify-plugin-daemon-$_arch"
-      do
-        [ -f "$_f" ] || continue
-        printf '%s\n' "$_f"
-        return 0
-      done
-    done
-    # ARM 不允许回退到扁平路径：发布包中的扁平旧路径可能是 x86_64。
-    _machine="$(offline_machine_arch)"
-    case "$_machine" in
-      x86_64|amd64)
-        for _f in "$_base/plugin-daemon/dify-plugin-daemon" "$_base/dify-plugin-daemon"; do
-          [ -f "$_f" ] || continue
-          printf '%s\n' "$_f"
-          return 0
-        done
-        ;;
-    esac
-  done
-  return 1
-}
-
-find_dify_sandbox_dir() {
-  _machine="$(offline_machine_arch)"
-  case "$_machine" in
-    x86_64|amd64) _arches="x86_64 amd64" ;;
-    aarch64|arm64) _arches="aarch64 arm64" ;;
-    *) return 1 ;;
-  esac
-  for _base in $(offline_bundle_roots); do
-    for _arch in $_arches; do
-      for _dir in \
-        "$_base/dify-sandbox/$_arch" \
-        "$_base/sandbox/$_arch"; do
-        if [ -f "$_dir/rootfs.tar.gz" ]; then
-          printf '%s\n' "$_dir"
-          return 0
-        fi
-      done
-    done
-  done
-  return 1
-}
-
-find_squid_offline_rpms_dir() {
-  _machine="$(offline_machine_arch)"
-  case "$_machine" in
-    x86_64|amd64) _arches="x86_64 amd64" ;;
-    aarch64|arm64) _arches="aarch64 arm64" ;;
-    *) return 1 ;;
-  esac
-  for _base in $(offline_bundle_roots); do
-    _tag=""
-    for _tag in $(offline_runtime_tag_aliases); do
-      for _arch in $_arches; do
-        for _dir in \
-          "$_base/squid/${_tag}-${_arch}" \
-          "$_base/squid/${_arch}-${_tag}"
-        do
-          if [ -d "$_dir" ] && ls "$_dir"/*.rpm >/dev/null 2>&1 \
-            && offline_rpm_dir_arch_compatible "$_dir"; then
-            printf '%s\n' "$_dir"
-            return 0
-          fi
-        done
-      done
-    done
-    for _arch in $_arches; do
-      _dir="$_base/squid/$_arch"
-      if [ -d "$_dir" ] && ls "$_dir"/*.rpm >/dev/null 2>&1 \
-        && offline_rpm_dir_arch_compatible "$_dir"; then
-        printf '%s\n' "$_dir"
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
-install_squid_from_offline() {
-  _dir="$(find_squid_offline_rpms_dir || true)"
-  [ -n "${_dir:-}" ] || return 1
-  install_rpms_from_dir "$_dir" squid || return 1
-  configure_dify_squid
-}
-
-configure_dify_squid() {
-  command -v squid >/dev/null 2>&1 || return 1
-  [ -f "$INSTALL_DIR/templates/dify-squid.conf" ] || return 1
-  run_privileged mkdir -p /etc/squid /var/log/squid /var/spool/squid
-  run_privileged cp "$INSTALL_DIR/templates/dify-squid.conf" /etc/squid/squid.conf
-  run_privileged squid -z -f /etc/squid/squid.conf >/dev/null 2>&1 || true
-  if systemctl_available 2>/dev/null || command -v systemctl >/dev/null 2>&1; then
-    run_privileged systemctl enable squid 2>/dev/null || true
-    run_privileged systemctl restart squid 2>/dev/null || run_privileged systemctl start squid 2>/dev/null || true
-  fi
-  # systemctl 失败（容器无 dbus）时直接拉起
-  if ! port_open 3128 2>/dev/null; then
-    run_privileged squid -f /etc/squid/squid.conf -sY >/var/log/squid/native.log 2>&1 &
-    sleep 1
-  fi
-  if command -v wait_port >/dev/null 2>&1; then
-    wait_port 3128 "Squid SSRF proxy" 30
-  else
-    _i=0
-    while [ "$_i" -lt 30 ]; do
-      port_open 3128 2>/dev/null && return 0
-      # fallback without port_open helper
-      (echo >/dev/tcp/127.0.0.1/3128) >/dev/null 2>&1 && return 0
-      _i=$((_i + 1))
-      sleep 1
-    done
-    return 1
-  fi
 }
 
 offline_runtime_rpm_dir_candidates() {
@@ -779,90 +655,7 @@ EOF"
   return 0
 }
 
-# ── 完全离线安装检测 ──────────────────────────────────────────
-# 默认启用离线（AICODEAUDIT_OFFLINE=0 可显式允许联网回退）
-offline_read_dify_version() {
-  _ver=""
-  _ver="$(grep '^DIFY_VERSION=' "${ROOT_DIR:-}/config/env.example" 2>/dev/null \
-    | tail -n1 | sed 's/^DIFY_VERSION=//' | tr -d '\r' \
-    | sed 's/[[:space:]]+#.*$//' | sed "s/^['\"]//;s/['\"]$//")"
-  [ -n "$_ver" ] || _ver="$(grep '^DIFY_VERSION=' "${ROOT_DIR:-}/.env.example" 2>/dev/null \
-    | tail -n1 | sed 's/^DIFY_VERSION=//' | tr -d '\r' || true)"
-  [ -n "$_ver" ] || _ver="1.11.4"
-  printf '%s\n' "$_ver"
-}
-
-# Dify 离线 tar 是否已预构建 Python/Node 依赖
-dify_offline_tar_prebuilt() {
-  _ver="$(offline_read_dify_version)"
-  _tar="$(find_dify_offline_tarball "$_ver" 2>/dev/null || true)"
-  [ -n "${_tar:-}" ] || return 1
-  dify_offline_tar_arch_compatible "$_tar" || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '\.aicodeaudit-dify-deps-ready' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/\.aicodeaudit-dify-version$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/\.aicodeaudit-dify-arch$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/api/\.venv/bin/python$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/api/\.venv/bin/flask$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/api/\.venv/bin/celery$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/web/\.next/static/$' || return 1
-  tar -tzf "$_tar" 2>/dev/null | grep -q '/web/server\.js$'
-}
-
-dify_offline_tar_arch_compatible() {
-  _tar="$1"
-  _arch="$(offline_normalized_arch)"
-  _list="$(tar -tzf "$_tar" 2>/dev/null || true)"
-  [ -n "$_list" ] || return 1
-
-  _marker_member="$(printf '%s\n' "$_list" | grep '/\.aicodeaudit-dify-arch$' | head -n1 || true)"
-  if [ -n "$_marker_member" ]; then
-    _marker="$(tar -xOf "$_tar" "$_marker_member" 2>/dev/null | head -n1 | tr -d '\r' || true)"
-    if [ -n "$_marker" ]; then
-      case "$_arch:$_marker" in
-        x86_64:x86_64|aarch64:aarch64) return 0 ;;
-        *) return 1 ;;
-      esac
-    fi
-  fi
-
-  case "$_arch" in
-    aarch64)
-      printf '%s\n' "$_list" | grep -Eq 'x86_64-linux-gnu|linux-x64|linux-amd64|macosx|darwin' \
-        && return 1
-      printf '%s\n' "$_list" | grep -Eq 'aarch64-linux-gnu|linux-arm64|linux-aarch64'
-      ;;
-    x86_64)
-      printf '%s\n' "$_list" | grep -Eq 'aarch64-linux-gnu|linux-arm64|linux-aarch64|macosx|darwin' \
-        && return 1
-      printf '%s\n' "$_list" | grep -Eq 'x86_64-linux-gnu|linux-x64|linux-amd64'
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-dify_offline_tar_arch_value() {
-  _tar="$1"
-  _marker_member="$(tar -tzf "$_tar" 2>/dev/null | grep '/\.aicodeaudit-dify-arch$' | head -n1 || true)"
-  [ -n "$_marker_member" ] || return 1
-  tar -xOf "$_tar" "$_marker_member" 2>/dev/null | head -n1 | tr -d '\r'
-}
-
-dify_offline_tar_glibc_required() {
-  _tar="$1"
-  _marker_member="$(tar -tzf "$_tar" 2>/dev/null | grep '/\.aicodeaudit-dify-glibc-max$' | head -n1 || true)"
-  if [ -n "$_marker_member" ]; then
-    tar -xOf "$_tar" "$_marker_member" 2>/dev/null | head -n1 | tr -d '\r'
-    return 0
-  fi
-  _arch="$(dify_offline_tar_arch_value "$_tar" 2>/dev/null || true)"
-  case "$_arch" in
-    x86_64) printf '%s\n' 2.28 ;;
-    aarch64) printf '%s\n' 2.34 ;;
-  esac
-}
-
+# ── glibc / 版本比较辅助（runtime tag 兼容性诊断用） ─────────
 offline_glibc_version() {
   if command -v getconf >/dev/null 2>&1; then
     getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $NF; exit}'
@@ -881,39 +674,8 @@ offline_version_ge() {
   [ "$_first" = "$_need" ]
 }
 
-dify_offline_tar_has_macos_metadata() {
-  _ver="$(offline_read_dify_version)"
-  _tar="$(find_dify_offline_tarball "$_ver" 2>/dev/null || true)"
-  [ -n "${_tar:-}" ] || return 1
-  tar -tzf "$_tar" 2>/dev/null \
-    | grep -Eq '(^|/)(\.DS_Store|\._[^/]*|__MACOSX)(/|$)'
-}
-
-dify_rootfs_bundle_tarball() {
-  _component="$1"
-  _base=""
-  for _base in $(offline_bundle_roots); do
-    for _arch in $(offline_arch_aliases); do
-      for _f in \
-        "$_base/dify-rootfs/${_arch}/${_component}.tar.gz" \
-        "$_base/dify-rootfs/${_component}-${_arch}.tar.gz" \
-        "$_base/dify-rootfs/${_component}.tar.gz"
-      do
-        [ -f "$_f" ] || continue
-        printf '%s\n' "$_f"
-        return 0
-      done
-    done
-  done
-  return 1
-}
-
-dify_rootfs_bundle_complete() {
-  dify_rootfs_bundle_tarball api >/dev/null 2>&1 \
-    && dify_rootfs_bundle_tarball web >/dev/null 2>&1 \
-    && dify_rootfs_bundle_tarball plugin-daemon >/dev/null 2>&1
-}
-
+# ── 完全离线安装检测 ──────────────────────────────────────────
+# 默认启用离线（AICODEAUDIT_OFFLINE=0 可显式允许联网回退）
 aicodeaudit_offline_install() {
   case "${AICODEAUDIT_OFFLINE:-}" in
     0|no|false) return 1 ;;
@@ -924,10 +686,8 @@ aicodeaudit_offline_install() {
     [ -f "$_base/.offline-install" ] && return 0
   done
   find_runtime_el9_rpms_dir >/dev/null 2>&1 && return 0
-  dify_offline_tar_prebuilt >/dev/null 2>&1 && return 0
   find_mysql_offline_bundle >/dev/null 2>&1 && return 0
   find_neo4j_offline_tarball >/dev/null 2>&1 && return 0
-  find_dify_offline_tarball "$(offline_read_dify_version)" >/dev/null 2>&1 && return 0
   [ "${RELEASE_LAYOUT:-0}" = "1" ] && return 0
   return 1
 }
@@ -1120,7 +880,7 @@ install_weaviate_from_offline() {
   fi
   run_privileged chmod +x /opt/weaviate/weaviate
   run_privileged mkdir -p /etc/weaviate /var/lib/weaviate
-  _weaviate_key="${DIFY_WEAVIATE_KEY:-WVF5YThaHlkYwhGUSmCRgsX3tD5ngdN8pkih}"
+  _weaviate_key="${AICODEAUDIT_WEAVIATE_KEY:-WVF5YThaHlkYwhGUSmCRgsX3tD5ngdN8pkih}"
   {
     printf 'PERSISTENCE_DATA_PATH=/var/lib/weaviate\n'
     printf 'QUERY_DEFAULTS_LIMIT=25\n'
@@ -1129,9 +889,9 @@ install_weaviate_from_offline() {
     printf 'CLUSTER_HOSTNAME=node1\n'
     printf 'AUTHENTICATION_APIKEY_ENABLED=true\n'
     printf 'AUTHENTICATION_APIKEY_ALLOWED_KEYS=%s\n' "$_weaviate_key"
-    printf 'AUTHENTICATION_APIKEY_USERS=hello@dify.ai\n'
+    printf 'AUTHENTICATION_APIKEY_USERS=admin@aicodeaudit.local\n'
     printf 'AUTHORIZATION_ADMINLIST_ENABLED=true\n'
-    printf 'AUTHORIZATION_ADMINLIST_USERS=hello@dify.ai\n'
+    printf 'AUTHORIZATION_ADMINLIST_USERS=admin@aicodeaudit.local\n'
     printf 'DISABLE_TELEMETRY=true\n'
     printf 'ENABLE_TOKENIZER_GSE=false\n'
     printf 'ENABLE_TOKENIZER_KAGOME_JA=false\n'
@@ -1257,57 +1017,6 @@ find_python_wheels_dir() {
   return 1
 }
 
-# Dify 插件依赖 wheels（plugin-daemon uv pip install --no-index）
-find_plugin_python_wheels_dir() {
-  _base=""
-  _arch="$(offline_normalized_arch)"
-  for _base in $(offline_bundle_roots); do
-    for _d in \
-      "$_base/python-wheels-plugins-${_arch}" \
-      "$_base/plugin-python-wheels-${_arch}" \
-      "$_base/python-wheels-plugins"; do
-      if [ -d "$_d" ] && ls "$_d"/*.whl >/dev/null 2>&1; then
-        find "$_d" -maxdepth 1 -type f \
-          \( -name '*macosx*.whl' -o -name '*win*.whl' \) \
-          -print -quit 2>/dev/null | grep -q . && continue
-        case "$_arch" in
-          aarch64)
-            find "$_d" -maxdepth 1 -type f \
-              \( -name '*x86_64*.whl' -o -name '*amd64*.whl' \) \
-              -print -quit 2>/dev/null | grep -q . && continue
-            ;;
-          x86_64)
-            find "$_d" -maxdepth 1 -type f \
-              \( -name '*aarch64*.whl' -o -name '*arm64*.whl' \) \
-              -print -quit 2>/dev/null | grep -q . && continue
-            ;;
-        esac
-        printf '%s\n' "$_d"
-        return 0
-      fi
-    done
-  done
-  return 1
-}
-
-install_plugin_python_wheels_offline() {
-  # 拷贝到 plugin-daemon storage，便于 rootfs bind-mount 后 chroot 内可见
-  _dest_storage="${1:-}"
-  [ -n "$_dest_storage" ] || return 1
-  _src="$(find_plugin_python_wheels_dir || true)"
-  [ -n "${_src:-}" ] || return 1
-  _dst="$_dest_storage/python-wheels"
-  mkdir -p "$_dst"
-  # 增量同步：避免每次全量覆盖拖慢安装
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -a --delete "$_src"/ "$_dst"/ 2>/dev/null || cp -f "$_src"/*.whl "$_dst/"
-  else
-    cp -f "$_src"/*.whl "$_dst/"
-  fi
-  ls "$_dst"/*.whl >/dev/null 2>&1 || return 1
-  printf '%s\n' "$_dst"
-}
-
 install_pip_wheel_offline() {
   _pkg="$1"
   _wheels="$(find_python_wheels_dir || true)"
@@ -1358,58 +1067,6 @@ runtime_offline_bundle_complete() {
 
 find_runtime_el9_rpms_dir() {
   find_runtime_offline_rpms_dir
-}
-
-# Dify 离线 tar.gz（与 install.sh 同级或 third-party/）
-find_dify_offline_tarball() {
-  ver="${1:-1.11.4}"
-  _base=""
-  for _base in $(offline_bundle_roots); do
-    _f=""
-    for _arch in $(offline_arch_aliases); do
-      for _f in \
-        "$_base/dify-offline-${ver}-${_arch}.tar.gz" \
-        "$_base"/dify-offline-*"${_arch}"*.tar.gz
-      do
-        [ -f "$_f" ] || continue
-        case "$_f" in *.sha256) continue ;; esac
-        dify_offline_tar_arch_compatible "$_f" || continue
-        printf '%s\n' "$_f"
-        return 0
-      done
-    done
-    for _f in \
-      "$_base/dify-offline-${ver}.tar.gz" \
-      "$_base/dify-offline-"*.tar.gz
-    do
-      [ -f "$_f" ] || continue
-      case "$_f" in *.sha256) continue ;; esac
-      dify_offline_tar_arch_compatible "$_f" || continue
-      printf '%s\n' "$_f"
-      return 0
-    done
-  done
-  return 1
-}
-
-# Dify 离线已解压目录
-find_dify_offline_dir() {
-  ver="${1:-1.11.4}"
-  _base=""
-  for _base in $(offline_bundle_roots); do
-    _d=""
-    for _d in \
-      "$_base/dify" \
-      "$_base/dify-offline-${ver}" \
-      "$_base/dify-offline"
-    do
-      if [ -d "$_d/api" ]; then
-        printf '%s\n' "$_d"
-        return 0
-      fi
-    done
-  done
-  return 1
 }
 
 # EL7 离线闭包常夹带基础库小版本升级；目标机上 anaconda/旧包（libselinux-python、
@@ -1751,26 +1408,4 @@ install_runtime_from_offline() {
 
 install_runtime_el9_from_offline() {
   install_runtime_from_offline
-}
-
-# Dify 离线包依赖/构建产物检查
-dify_api_prebuilt() {
-  _root="$1"
-  [ -d "$_root/api/.venv" ]
-}
-
-dify_web_node_modules_ready() {
-  _root="$1"
-  [ -d "$_root/web/node_modules" ]
-}
-
-dify_web_build_ready() {
-  _root="$1"
-  [ -d "$_root/web/.next/static" ] \
-    && [ -f "$_root/web/server.js" ]
-}
-
-dify_offline_deps_prebuilt() {
-  _root="$1"
-  dify_api_prebuilt "$_root" && dify_web_build_ready "$_root"
 }

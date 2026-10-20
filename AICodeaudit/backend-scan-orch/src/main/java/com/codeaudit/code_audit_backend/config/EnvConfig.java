@@ -22,64 +22,28 @@ public final class EnvConfig {
                 environment != null ? environment.getProperty(key) : null,
                 System.getenv(key));
         if (StringUtils.hasText(runtimeValue)) {
-            return normalizeValue(key, runtimeValue);
+            return normalizeValue(runtimeValue);
         }
 
         if (envRepo != null) {
             try {
                 EnvVariable env = envRepo.findByVarName(key).orElse(null);
                 if (env != null && env.isEnabled() && StringUtils.hasText(env.getVarValue())) {
-                    return normalizeValue(key, env.getVarValue());
+                    return normalizeValue(env.getVarValue());
                 }
             } catch (Exception ignored) {
                 // fall through to default
             }
         }
 
-        return normalizeValue(key, defaultValue);
+        return normalizeValue(defaultValue);
     }
 
-    /** @deprecated 遗留 DIFY_* 键读取；新代码用 {@link #readValue}。 */
-    @Deprecated
-    public static String readDifyApiUrl(Environment environment,
-                                        EnvVariableRepository envRepo) {
-        return readValue(environment, envRepo, "DIFY_API_URL", DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
-    }
-
-    /** @deprecated 遗留 DIFY_* 键读取；新代码用 {@link #readValue}。 */
-    @Deprecated
-    public static String readDifyReportApiUrl(Environment environment,
-                                              EnvVariableRepository envRepo) {
-        return readValue(environment, envRepo, "DIFY_REPORT_API_URL", DifyEnvDefaults.LOCAL_DEV_CHAT_MESSAGES_URL);
-    }
-
-    private static String normalizeValue(String key, String value) {
+    private static String normalizeValue(String value) {
         if (!StringUtils.hasText(value)) {
             return value;
         }
-        String normalized = value.trim();
-        if ("DIFY_API_URL".equals(key) || "DIFY_REPORT_API_URL".equals(key)) {
-            if (normalized.contains("/v1/")) {
-                return normalized;
-            }
-            return normalizeBase(normalized) + "/v1/chat-messages";
-        }
-        return normalized;
-    }
-
-    private static String normalizeBase(String value) {
-        String base = value == null ? "" : value.trim();
-        while (base.endsWith("/")) {
-            base = base.substring(0, base.length() - 1);
-        }
-        int idx = base.indexOf("/v1/");
-        if (idx > 0) {
-            base = base.substring(0, idx);
-        }
-        if (base.endsWith("/v1")) {
-            base = base.substring(0, base.length() - 3);
-        }
-        return base;
+        return value.trim();
     }
 
     private static String firstNonBlank(String... values) {

@@ -48,8 +48,8 @@
 
 | 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
 |---|---|---|---|---|---|---|---|---|
-| `ai.audit.skill-mode` | 路由（审计执行模式 `DIFY`/`SKILL`） | `DIFY` | 全局 + 按项目（见下行） | properties | 技能引擎分离方案 | ZCode | 与 `ai.audit.orchestrator` 合并为单一编排开关 | M2 末 |
-| `ai.audit.skill-mode-gray-project-ids` | 灰度（DIFY 全局下按项目走 SKILL） | 空 | 按项目 ID 列表 | properties | 同上 | ZCode | 随上行合并 | M2 末 |
+| `ai.audit.skill-mode` | 路由（审计执行模式，**已收敛单模式** `SKILL`；历史值 `DIFY`/`SKILL_ENGINE` 宽容映射为 `SKILL`） | `SKILL` | 全局（单模式，无项目级灰度） | properties（`application.properties` 出厂 `SKILL`） | 技能引擎分离方案 | ZCode | 既有部署/日志中的历史值已兼容映射，观测一个版本稳定后删开关、固化单模式 | 下一大版本 |
+| `ai.audit.skill-mode-gray-project-ids` | 灰度（**已删除**：随 Dify 拆除，单模式后不再存在项目灰度） | 无（键已删除） | —（无灰度） | 无（已从 `application.properties` 移除） | 同上 | ZCode | 已删除（随 Dify 拆除，无需再收敛） | 已删除 |
 | `ai.audit.orchestrator` | 路由（编排归属 `JAVA`/`GO`，与 DIFY\|SKILL 正交） | `JAVA` | 按项目 | properties（契约已固化：contracts/ai-audit-v1 §4） | M2（实现随拆分落地） | ZCode | Go 编排全量且对拍达标后退役，Go 转默认 | M3 |
 | `ai.audit.native-inner-supplement` | 路由（点名补码内循环归属 NativeAgent；TODO-127 起外层循环不再与之互斥——内层图提前收束时由外层兜底服务遗留 requested_methods，AVUL-SAST-00016209） | `true` | 全局 | properties | 自建 Agent 加深 | ZCode | Runtime 内循环稳定后可去掉 false 回滚枝 | 下一大版本 |
 | `ai.audit.code-store-enabled` | 灰度（补码内容库查询层：内容库优先/归档兜底，docs/supplement-code-store-design.md v2.1） | `false` | 全局；true 时见下行白名单 | properties | TODO-014 批次保留性合入 | ZCode | `CodeStoreParityGateTest` 对拍连续达标后固化 true 或删除 | M2 末 |

@@ -1,10 +1,8 @@
-# 将安装向导保存的 MySQL / Neo4j / Dify 连接信息写入后端 application-local.properties
+# 将安装向导保存的 MySQL / Neo4j 连接信息写入后端 application-local.properties
 # 需已设置 INSTALL_DIR，并已 source paths.sh + detect_install_layout
 
 MYSQL_CREDS_FILE="${INSTALL_DIR}/.mysql-install.env"
 NEO4J_CREDS_FILE="${INSTALL_DIR}/.neo4j-install.env"
-DIFY_INSTALL_ENV="${INSTALL_DIR}/.dify-install.env"
-AI_MARKER="${INSTALL_DIR}/.install-ai-enabled"
 
 cred_trim() {
   printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
@@ -63,16 +61,6 @@ sync_neo4j_to_backend() {
   [ -n "$_pass" ] && sync_set_spring_prop "spring.neo4j.authentication.password" "$_pass" "$_local"
 }
 
-sync_dify_to_backend() {
-  _local="$1"
-  [ -f "$AI_MARKER" ] || return 0
-  sync_set_spring_prop "DIFY_API_URL" "http://127.0.0.1:5001/v1/chat-messages" "$_local"
-  _email="$(cred_trim "$(cred_read_key "$INSTALL_CREDENTIALS_FILE" DIFY_EMAIL || true)")"
-  _password="$(cred_trim "$(cred_read_key "$INSTALL_CREDENTIALS_FILE" DIFY_PASSWORD || true)")"
-  [ -n "$_email" ] && sync_set_spring_prop "DIFY_EMAIL" "$_email" "$_local"
-  [ -n "$_password" ] && sync_set_spring_prop "DIFY_PASSWORD" "$_password" "$_local"
-}
-
 # 将 .mysql-install.env / .neo4j-install.env 同步到 application-local.properties
 sync_backend_credentials() {
   _local="$(config_local_file)"
@@ -81,7 +69,6 @@ sync_backend_credentials() {
   fi
   sync_mysql_to_backend "$_local"
   sync_neo4j_to_backend "$_local"
-  sync_dify_to_backend "$_local"
   return 0
 }
 
@@ -101,11 +88,6 @@ sync_backend_credentials_verbose() {
     sync_neo4j_to_backend "$_local"
     _n=$((_n + 1))
     printf '%s\n' "  [OK] Neo4j 凭据 -> spring.neo4j.authentication.*"
-  fi
-  if [ -f "$AI_MARKER" ]; then
-    sync_dify_to_backend "$_local"
-    _n=$((_n + 1))
-    printf '%s\n' "  [OK] Dify API 地址与 Console 凭据 -> DIFY_API_URL / DIFY_EMAIL / DIFY_PASSWORD"
   fi
   if [ "$_n" -eq 0 ]; then
     printf '%s\n' "  [--] 无 install/native/.mysql-install.env 或 .neo4j-install.env"
@@ -225,16 +207,6 @@ verify_installed_credentials() {
     else
       printf '%s\n' "  [OK] Neo4j 凭据/URI 已同步且可连接"
     fi
-  fi
-
-  if [ -f "$AI_MARKER" ] && [ -f "$_local" ]; then
-    _url="$(read_spring_prop DIFY_API_URL "$_local")"
-    case "$_url" in
-      http://127.0.0.1:5001*|http://localhost:5001*) printf '%s\n' "  [OK] DIFY_API_URL 已配置" ;;
-      *)
-        printf '%s\n' "  [WARN] DIFY_API_URL 未指向本机 Dify（Dify PG/Redis 密码不同步到后端，属正常）"
-        ;;
-    esac
   fi
 
   return "$_issues"

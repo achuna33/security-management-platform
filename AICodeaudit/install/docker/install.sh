@@ -170,7 +170,7 @@ main() {
     sync_vuln_ops_env_from_aicodeaudit
   fi
 
-  info "剖面 ${COMPOSE_MODE}：不部署同栈 Dify（自建 Agent 直连模型供应商）"
+  info "剖面 ${COMPOSE_MODE}：AI 审计走自建 Agent（直连模型供应商）"
 
   app_port_check="$(read_env_var APP_PORT || echo 8081)"
   check_port_available "$app_port_check" "AICodeaudit"

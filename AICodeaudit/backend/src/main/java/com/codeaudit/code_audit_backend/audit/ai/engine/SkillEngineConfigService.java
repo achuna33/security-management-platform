@@ -10,14 +10,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.util.Collections;
 import java.util.Date;
-import java.util.HashSet;
-import java.util.Set;
 
 /**
- * 技能检测引擎配置服务：单例配置读写（apiKey 加密/掩码）+ 按项目解析生效 skillMode。
- * 启动缺省来自 @Value（ai.audit.skill-mode 等），DB 配置优先。
+ * 技能检测引擎配置服务：单例配置读写（apiKey 加密/掩码）。Dify 已拆除，skillMode 恒为 SKILL。
+ * 启动缺省来自 @Value（ai.audit.skill-mode），DB 配置优先。
  */
 @Service
 @Slf4j
@@ -32,11 +29,8 @@ public class SkillEngineConfigService {
     private final SkillEngineConfigRepository repository;
     private final SecurityAgentSecretCipher secretCipher;
 
-    @Value("${ai.audit.skill-mode:DIFY}")
+    @Value("${ai.audit.skill-mode:SKILL}")
     private String defaultSkillMode;
-
-    @Value("${ai.audit.skill-mode-gray-project-ids:}")
-    private String defaultGrayProjectIds;
 
     /** 读取单例配置（无则按启动缺省构造，不落库）。 */
     public SkillEngineConfig get() {
@@ -46,8 +40,7 @@ public class SkillEngineConfigService {
         }
         SkillEngineConfig bootstrap = new SkillEngineConfig();
         bootstrap.setId(SkillEngineConfig.SINGLETON_ID);
-        bootstrap.setSkillMode(AuditSkillMode.parse(defaultSkillMode, AuditSkillMode.DIFY).name());
-        bootstrap.setSkillGrayProjectIdsCsv(defaultGrayProjectIds != null ? defaultGrayProjectIds : "");
+        bootstrap.setSkillMode(AuditSkillMode.parse(defaultSkillMode, AuditSkillMode.SKILL).name());
         return bootstrap;
     }
 
@@ -61,7 +54,7 @@ public class SkillEngineConfigService {
         if (update.getSkillMode() != null) {
             AuditSkillMode mode = AuditSkillMode.parse(update.getSkillMode(), null);
             if (mode == null) {
-                throw new IllegalArgumentException("skillMode 非法（DIFY/SKILL）: " + update.getSkillMode());
+                throw new IllegalArgumentException("skillMode 非法（仅支持 SKILL）: " + update.getSkillMode());
             }
             config.setSkillMode(mode.name());
         }
@@ -100,9 +93,6 @@ public class SkillEngineConfigService {
         if (update.getSkillMaxTokens() != null) {
             config.setSkillMaxTokens(Math.max(0, update.getSkillMaxTokens()));
         }
-        if (update.getSkillGrayProjectIdsCsv() != null) {
-            config.setSkillGrayProjectIdsCsv(update.getSkillGrayProjectIdsCsv().trim());
-        }
         // §5.4 切换校验：基于「请求 + 持久化值」合并后的最终配置；DEDICATED 时端点与模型必须齐备（拒绝保存）
         boolean finalDedicated = SOURCE_DEDICATED
                 .equalsIgnoreCase(config.getSkillModelSource() == null ? "" : config.getSkillModelSource());
@@ -111,9 +101,8 @@ public class SkillEngineConfigService {
             throw new IllegalArgumentException("独立配置需填写端点与模型名（DEDICATED_CONFIG_INCOMPLETE）");
         }
         SkillEngineConfig saved = repository.save(config);
-        log.info("技能引擎配置已更新 skillMode={} source={} protocol={} model={} grayProjects={}",
-                saved.getSkillMode(), saved.getSkillModelSource(), saved.getSkillProtocol(), saved.getSkillModel(),
-                saved.getSkillGrayProjectIdsCsv());
+        log.info("技能引擎配置已更新 skillMode={} source={} protocol={} model={}",
+                saved.getSkillMode(), saved.getSkillModelSource(), saved.getSkillProtocol(), saved.getSkillModel());
         return saved;
     }
 
@@ -130,17 +119,9 @@ public class SkillEngineConfigService {
         repository.save(config);
     }
 
-    /** 按项目解析生效模式：全局 SKILL → SKILL；全局 DIFY 且项目在灰度名单 → SKILL；否则 DIFY。 */
+    /** 解析生效模式：Dify 已拆除，恒为 SKILL（保留方法签名以免调用点扩散）。 */
     public AuditSkillMode resolveSkillMode(Long projectId) {
-        SkillEngineConfig config = get();
-        AuditSkillMode mode = AuditSkillMode.parse(config.getSkillMode(), AuditSkillMode.DIFY);
-        if (mode == AuditSkillMode.SKILL) {
-            return AuditSkillMode.SKILL;
-        }
-        if (projectId != null && grayProjectIds(config).contains(projectId)) {
-            return AuditSkillMode.SKILL;
-        }
-        return AuditSkillMode.DIFY;
+        return AuditSkillMode.SKILL;
     }
 
     /** SKILL 模式是否具备直连条件（协议端点模型齐备）。 */
@@ -168,21 +149,6 @@ public class SkillEngineConfigService {
         return secretCipher.encrypt(plaintextApiKey);
     }
 
-    public Set<Long> grayProjectIds(SkillEngineConfig config) {
-        if (config == null || !StringUtils.hasText(config.getSkillGrayProjectIdsCsv())) {
-            return Collections.emptySet();
-        }
-        Set<Long> ids = new HashSet<>();
-        for (String part : config.getSkillGrayProjectIdsCsv().split(",")) {
-            try {
-                ids.add(Long.parseLong(part.trim()));
-            } catch (Exception ignored) {
-                // 非数字片段忽略
-            }
-        }
-        return ids;
-    }
-
     /** 配置更新载荷（apiKey 写入专用语义：null 不改、空串不改、__CLEAR__ 清除）。 */
     @Data
     public static class SkillEngineConfigUpdate {
@@ -194,6 +160,5 @@ public class SkillEngineConfigService {
         private String skillModel;
         private Double skillTemperature;
         private Integer skillMaxTokens;
-        private String skillGrayProjectIdsCsv;
     }
 }

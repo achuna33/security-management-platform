@@ -35,8 +35,8 @@ class SkillEngineConfigServiceTest {
     void setUp() {
         cipher = mock(SecurityAgentSecretCipher.class);
         service = new SkillEngineConfigService(repository, cipher);
+        // 存量配置可能仍是历史 "DIFY"：启动缺省按宽容映射处理
         ReflectionTestUtils.setField(service, "defaultSkillMode", "DIFY");
-        ReflectionTestUtils.setField(service, "defaultGrayProjectIds", "");
     }
 
     @Test
@@ -81,10 +81,23 @@ class SkillEngineConfigServiceTest {
     }
 
     @Test
-    void grayParsingIgnoresNoise() {
-        SkillEngineConfig config = new SkillEngineConfig();
-        config.setSkillGrayProjectIdsCsv(" 3, x, 7 ,");
-        assertEquals(java.util.Arrays.asList(3L, 7L), new java.util.ArrayList<>(service.grayProjectIds(config)));
+    void legacyDifyModeBootstrapsAsSkill() {
+        when(repository.findById(SkillEngineConfig.SINGLETON_ID)).thenReturn(Optional.empty());
+
+        assertEquals("SKILL", service.get().getSkillMode());
+        assertEquals(AuditSkillMode.SKILL, service.resolveSkillMode(3L));
+        assertEquals(AuditSkillMode.SKILL, service.resolveSkillMode(null));
+    }
+
+    @Test
+    void legacyDifyModeInUpdateIsStoredAsSkill() {
+        when(repository.findById(SkillEngineConfig.SINGLETON_ID)).thenReturn(Optional.empty());
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        SkillEngineConfigService.SkillEngineConfigUpdate update =
+                new SkillEngineConfigService.SkillEngineConfigUpdate();
+        update.setSkillMode("DIFY");
+
+        assertEquals("SKILL", service.update(update).getSkillMode());
     }
 
     @Test

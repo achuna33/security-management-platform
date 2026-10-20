@@ -9,7 +9,7 @@ const { Paragraph, Text } = Typography;
 /**
  * 「AI 模型配置」旧页（T7 降级）：模型四元组与模型选择已收敛到
  * 「模型与密钥」（注册表条目 + 用途绑定）。本页保留为迁移期入口说明，
- * 避免老书签/文档链接失效；历史 Dify Console 凭据随 Dify 拆除一并退役。
+ * 避免老书签/文档链接失效；模型配置统一在「模型与密钥」页维护。
  */
 const AiModelSettingsPanel: React.FC = () => {
   const navigate = useNavigate();
@@ -25,8 +25,7 @@ const AiModelSettingsPanel: React.FC = () => {
               统一在 设置→模型与密钥 管理：密钥只录一次，用途按需绑定条目。
             </span>
             <span>
-              存量配置已由系统自动迁移，无需手动搬移；本页原有的 Dify Console 凭据随 Dify
-              拆除一并退役。
+              存量配置已由系统自动迁移，无需手动搬移；模型配置统一在「模型与密钥」页维护。
             </span>
           </Space>
         }

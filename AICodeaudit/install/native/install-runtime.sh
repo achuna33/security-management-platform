@@ -1,5 +1,5 @@
 #!/bin/sh
-# 安装运行环境：JDK 8、curl、git、nginx、python3、Node（RHEL 主路径）
+# 安装运行环境：JDK 8/11/17/21、curl、git、nginx、python3、Node（RHEL 主路径）
 set -eu
 
 INSTALL_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ install_uv() {
     warn "离线模式：未找到 uv（third-party/tools/uv/）"
     return 1
   fi
-  warn "未安装 uv，Dify 1.11+ API 需手动: pip install uv"
+  warn "未安装 uv（离线包 tools/uv-* 未提供），可稍后重试: sh install/native/retry-install.sh runtime"
   return 1
 }
 
@@ -51,7 +51,7 @@ install_poetry() {
       command -v poetry >/dev/null 2>&1 && return 0
     fi
   fi
-  warn "未安装 Poetry，Dify API 需手动安装依赖"
+  warn "未安装 Poetry（离线 wheels 未提供），可稍后重试"
   return 1
 }
 
@@ -95,7 +95,7 @@ install_node_pnpm() {
   if command -v node >/dev/null 2>&1; then
     info "Node $(node -v)"
   else
-    warn "未安装 Node.js，Dify Web 需手动安装 Node 18+"
+    warn "未安装 Node.js（建议 Node 18+）"
     return 1
   fi
   return 0
@@ -172,14 +172,14 @@ install_runtime_rhel() {
   fi
 
   install_jdk21_from_offline || true
-  if ! ensure_node_dify; then
+  if ! ensure_node_pnpm; then
     if rhel_system_repos_available "$pm" || ! aicodeaudit_offline_install; then
       install_node_pnpm || true
     fi
-    if ! ensure_node_dify; then
+    if ! ensure_node_pnpm; then
       warn "Node 未就绪，尝试回退安装包内本地 RPM"
       supplement_runtime_from_offline || true
-      ensure_node_dify || true
+      ensure_node_pnpm || true
     fi
   fi
   install_uv || true
@@ -206,7 +206,7 @@ install_runtime_apt() {
     || run_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y \
     openjdk-8-jdk-headless openjdk-17-jdk-headless curl git nginx python3 python3-pip \
     python3.11 python3.11-venv netcat-openbsd
-  ensure_node_dify || install_node_pnpm || true
+  ensure_node_pnpm || install_node_pnpm || true
 }
 
 install_runtime_brew() {
@@ -255,14 +255,14 @@ install_runtime() {
     warn "未找到 Neo4j 匹配的 Java，安装时将按 Neo4j 版本自动补装"
   fi
   if resolve_python311_bin >/dev/null 2>&1; then
-    info "Python 3.11 (Dify API): $(resolve_python311_bin)"
+    info "Python 3.11: $(resolve_python311_bin)"
   else
-    warn "未找到 Python 3.11，Dify 安装时将自动补装"
+    warn "未找到 Python 3.11（离线 runtime RPM 可选）"
   fi
   if ensure_node_runtime; then
-    info "Node $(node -v)（Dify Web 预构建运行时）"
+    info "Node $(node -v)"
   else
-    warn "未找到 Node.js，Dify Web 无法启动"
+    warn "未找到 Node.js（离线 runtime RPM 可选）"
   fi
   return 0
 }

@@ -1,5 +1,5 @@
 # install / start / stop / status 共享的 Docker Compose 辅助函数
-# 使用前需设置 ROOT_DIR（自 2026-09 起自包含，不再依赖 dify-official.sh）
+# 使用前需设置 ROOT_DIR（自 2026-09 起自包含，不再依赖外部 AI 应用栈脚本）
 
 info()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[WARN]\033[0m %s\n' "$*"; }
@@ -230,7 +230,7 @@ ensure_vuln_ops_mysql_database() {
     >/dev/null 2>&1 || true
 }
 
-# COMPOSE_MODE 剖面（Dify 已拆除）：
+# COMPOSE_MODE 剖面（不含外部 AI 应用栈）：
 #   core         docker-compose.yml（仅代码审计）
 #   full | ai    同 core（兼容旧剖面名）
 #   standalone | platform  docker-compose.standalone.yml（代码审计 + 漏洞运营）
@@ -588,7 +588,7 @@ print_service_status() {
   fi
 
   echo "  剖面        : ${COMPOSE_MODE}"
-  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署 Dify）"
+  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署外部 AI 应用栈）"
 
   echo ""
   if [ "${app_ok:-0}" -eq 1 ]; then
@@ -611,7 +611,7 @@ print_access_summary() {
     echo "  漏洞运营    : http://localhost:${app_port}/vuln-ops/dashboard （嵌入模式，SSO）"
   fi
   echo "  License     : http://localhost:${app_port}/license  （首次须上传 .lic）"
-  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署 Dify）"
+  echo "  自建 Agent  : 设置 → AI 模型配置（直连上游，不部署外部 AI 应用栈）"
   admin_pw="$(read_env_var ADMIN_INITIAL_PASSWORD || true)"
   if [ -n "$admin_pw" ] && ! is_placeholder_admin_password "$admin_pw"; then
     echo "  管理员账号  : admin / ${admin_pw}  （请登录后立即修改密码）"
