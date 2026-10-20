@@ -30,7 +30,7 @@ func normalizeEventType(eventType string) string {
 	return strings.ToLower(strings.TrimSpace(eventType))
 }
 
-// unresolvedSelectorResidue Dify 回复模板引用未执行分支变量时,流式 answer 出现
+// unresolvedSelectorResidue 历史回复模板引用未执行分支变量时,流式 answer 出现
 // 「节点ID.变量名」占位符残片(如 1788001000007.json_text1776752651592.text),
 // 必须整段丢弃,否则拼接进正文落库污染 aiAuditResult。
 var unresolvedSelectorResidue = regexp.MustCompile(`^(?:\d{9,16}\.[A-Za-z_][A-Za-z0-9_]*)+$`)

@@ -1,4 +1,4 @@
-// Package stream 是 Dify 流式客户端(对应 Java DifyStreamClient,设计方案 §4.5):
+// Package stream 是 LLM 流式客户端(对应 Java 侧流式客户端,设计方案 §4.5):
 // SSE 调用 /v1/chat-messages 的语义最多、最需逐条对齐的组件。
 // 并发模型:每次调用 1 个执行 goroutine + 1 个空闲看门狗;取消走 context
 // (替代 Java StreamHandle.disconnect);错误文案逐字一致(前端有匹配逻辑,禁止改写)。
@@ -304,7 +304,7 @@ func (c *Client) attemptOnce(ctx context.Context, handle *Handle,
 }
 
 // processEventData 解析单条 SSE data 并触发回调;返回本条数据中的 conversation_id。
-// Dify 的事件类型在 JSON 的 "event" 字段中,SSE event: 行通常不存在。
+// 网关的事件类型在 JSON 的 "event" 字段中,SSE event: 行通常不存在。
 func (c *Client) processEventData(sseEventType, data string, cb Callbacks) string {
 	if data == "" {
 		return ""

@@ -8,7 +8,8 @@ import (
 	"com.codeaudit/go-audit-server/internal/config"
 )
 
-// Policy 旁路补码开关策略(对应 Java SupplementInDifyPolicy)。
+// Policy 补码开关策略(对应 Java 侧历史 SupplementInDifyPolicy；
+// 配置键名沿用历史遗留键 ai.audit.supplement-in-dify*，语义为“补码在进程内提供”)。
 //
 // 生效规则:
 //   - ai.audit.supplement-in-dify=true → 全项目开启
@@ -25,7 +26,7 @@ func NewPolicy(reader *config.Reader) *Policy {
 
 // GloballyEnabled 全局开关。
 func (p *Policy) GloballyEnabled() bool {
-	return p.reader.ReadBool(context.Background(), config.KeySupplementInDify, false)
+	return p.reader.ReadBool(context.Background(), config.KeySupplementInProcess, false)
 }
 
 // HasProjectAllowlist 白名单是否非空。
@@ -52,7 +53,7 @@ func (p *Policy) IsEnabled(projectID int64) bool {
 // parseAllowlist 解析逗号分隔的项目 ID 白名单;非法 token 跳过。
 func (p *Policy) parseAllowlist() []int64 {
 	raw := strings.TrimSpace(p.reader.ReadValue(context.Background(),
-		config.KeySupplementInDifyProjectID, ""))
+		config.KeySupplementInProcessProjectID, ""))
 	if raw == "" {
 		return nil
 	}

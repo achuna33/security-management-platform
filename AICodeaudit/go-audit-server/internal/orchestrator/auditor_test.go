@@ -20,8 +20,8 @@ import (
 	"com.codeaudit/go-audit-server/internal/supplement"
 )
 
-// fakeDify 按脚本顺序回放 SSE 响应,并记录每次请求的 query/inputs。
-type fakeDify struct {
+// fakeLLM 按脚本顺序回放 SSE 响应,并记录每次请求的 query/inputs。
+type fakeLLM struct {
 	server   *httptest.Server
 	mu       sync.Mutex
 	requests []map[string]any
@@ -29,9 +29,9 @@ type fakeDify struct {
 	stall    bool // 挂起不写任何数据(超时场景)
 }
 
-func newFakeDify(t *testing.T, script ...string) *fakeDify {
+func newFakeLLM(t *testing.T, script ...string) *fakeLLM {
 	t.Helper()
-	fake := &fakeDify{script: script}
+	fake := &fakeLLM{script: script}
 	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -67,13 +67,13 @@ func sse(events ...string) string {
 	return sb.String()
 }
 
-func (f *fakeDify) requestCount() int {
+func (f *fakeLLM) requestCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.requests)
 }
 
-func (f *fakeDify) requestAt(t *testing.T, index int) map[string]any {
+func (f *fakeLLM) requestAt(t *testing.T, index int) map[string]any {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,7 +121,7 @@ func openAuditArchive(t *testing.T) *auditcore.ZipArchive {
 	return archive
 }
 
-func newAuditor(fake *fakeDify, store *supplement.RuntimeStore, policy *supplement.Policy) *Auditor {
+func newAuditor(fake *fakeLLM, store *supplement.RuntimeStore, policy *supplement.Policy) *Auditor {
 	client := stream.New(fake.server.URL, "test-key")
 	client.SetRetryTiming(time.Millisecond, time.Millisecond)
 	return &Auditor{
@@ -173,7 +173,7 @@ func (r *recordingReporter) OnAnswerDelta(delta string) {
 func (r *recordingReporter) IsCancelled() bool { return r.cancelled }
 
 func TestAuditOneFirstRoundTerminal(t *testing.T) {
-	fake := newFakeDify(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"存在漏洞\",\"status\":\"success\",\"fix_suggestions\":\"修一下\"}","conversation_id":"c1"}`))
+	fake := newFakeLLM(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"存在漏洞\",\"status\":\"success\",\"fix_suggestions\":\"修一下\"}","conversation_id":"c1"}`))
 	reporter := &recordingReporter{}
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, baseOpts(), reporter)
@@ -184,7 +184,7 @@ func TestAuditOneFirstRoundTerminal(t *testing.T) {
 	if result.Conclusion != auditcore.ConclusionVulnerable {
 		t.Fatalf("conclusion mismatch: %q", result.Conclusion)
 	}
-	if result.DifyCalls != 1 || result.SupplementRounds != 0 || result.ConversationID != "c1" {
+	if result.LlmCalls != 1 || result.SupplementRounds != 0 || result.ConversationID != "c1" {
 		t.Fatalf("meta mismatch: %+v", result)
 	}
 	// 首轮 prompt:模板 + 占位符替换 + 中立模板(Go 语言)
@@ -203,7 +203,7 @@ func TestAuditOneFirstRoundTerminal(t *testing.T) {
 	if fake.requestAt(t, 0)["inputs"].(map[string]any)["scene"] != "defect_audit" {
 		t.Fatal("inputs must pass through")
 	}
-	if len(reporter.phases) != 1 || reporter.phases[0] != "dify" {
+	if len(reporter.phases) != 1 || reporter.phases[0] != "llm" {
 		t.Fatalf("phases mismatch: %v", reporter.phases)
 	}
 	if !strings.Contains(reporter.answers.String(), "存在漏洞") {
@@ -212,7 +212,7 @@ func TestAuditOneFirstRoundTerminal(t *testing.T) {
 }
 
 func TestAuditOneSupplementOuterLoop(t *testing.T) {
-	fake := newFakeDify(t,
+	fake := newFakeLLM(t,
 		sse(`{"event":"message","answer":"{\"is_vulnerable\":\"还不确定\",\"status\":\"processing\",\"need_more_information\":true,\"requested_methods\":[\"go:mod/pkg#Recv.Run func() string\"]}","conversation_id":"c2"}`),
 		sse(`{"event":"message","answer":"{\"is_vulnerable\":\"存在漏洞\",\"status\":\"success\"}","conversation_id":"c2"}`),
 	)
@@ -230,7 +230,7 @@ func TestAuditOneSupplementOuterLoop(t *testing.T) {
 	if !result.OK || result.Conclusion != auditcore.ConclusionVulnerable {
 		t.Fatalf("result mismatch: %+v", result)
 	}
-	if result.DifyCalls != 2 || result.SupplementRounds != 1 {
+	if result.LlmCalls != 2 || result.SupplementRounds != 1 {
 		t.Fatalf("meta mismatch: %+v", result)
 	}
 	// 再审 prompt:按需补充代码头 + 从归档提取的方法体 + 再审后缀
@@ -252,7 +252,7 @@ func TestAuditOneSupplementOuterLoop(t *testing.T) {
 
 func TestAuditOneGuidanceOnlyBreaksToReview(t *testing.T) {
 	script := sse(`{"event":"message","answer":"{\"is_vulnerable\":\"还不确定\",\"status\":\"processing\",\"need_more_information\":true}"}`)
-	fake := newFakeDify(t, script, script)
+	fake := newFakeLLM(t, script, script)
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, baseOpts(), &recordingReporter{})
 
@@ -269,13 +269,13 @@ func TestAuditOneGuidanceOnlyBreaksToReview(t *testing.T) {
 		!strings.Contains(result.AnswerToSave, ReasonModelUncertain) {
 		t.Fatalf("guarded answer malformed: %s", result.AnswerToSave)
 	}
-	if result.DifyCalls != 2 {
-		t.Fatalf("expected 2 dify calls (guidance cap), got %d", result.DifyCalls)
+	if result.LlmCalls != 2 {
+		t.Fatalf("expected 2 llm calls (guidance cap), got %d", result.LlmCalls)
 	}
 }
 
 func TestAuditOneWorkflowFailure(t *testing.T) {
-	fake := newFakeDify(t, sse(`{"event":"message","answer":"Dify 工作流执行失败：节点超时"}`))
+	fake := newFakeLLM(t, sse(`{"event":"message","answer":"Dify 工作流执行失败：节点超时"}`))
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, baseOpts(), &recordingReporter{})
 	if result.OK || result.ErrorCode != ErrAuditWorkflowFailed {
@@ -287,7 +287,7 @@ func TestAuditOneWorkflowFailure(t *testing.T) {
 }
 
 func TestAuditOneEmptyResponse(t *testing.T) {
-	fake := newFakeDify(t, sse(`{"event":"message_end","conversation_id":"c"}`))
+	fake := newFakeLLM(t, sse(`{"event":"message_end","conversation_id":"c"}`))
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, baseOpts(), &recordingReporter{})
 	if result.OK || result.ErrorCode != ErrAuditModelEmptyResponse {
@@ -296,7 +296,7 @@ func TestAuditOneEmptyResponse(t *testing.T) {
 }
 
 func TestAuditOneCancelled(t *testing.T) {
-	fake := newFakeDify(t)
+	fake := newFakeLLM(t)
 	reporter := &recordingReporter{cancelled: true}
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, baseOpts(), reporter)
@@ -304,12 +304,12 @@ func TestAuditOneCancelled(t *testing.T) {
 		t.Fatalf("expected cancelled: %+v", result)
 	}
 	if fake.requestCount() != 0 {
-		t.Fatal("cancelled audit must not call Dify")
+		t.Fatal("cancelled audit must not call LLM")
 	}
 }
 
 func TestAuditOneEvidenceGuardForcesReview(t *testing.T) {
-	fake := newFakeDify(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"不是漏洞\",\"status\":\"success\"}"}`))
+	fake := newFakeLLM(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"不是漏洞\",\"status\":\"success\"}"}`))
 	opts := baseOpts()
 	opts.EvidenceGuardEnabled = true
 	ctx := baseCtx() // Evidence nil → FINDING_EVIDENCE_MISSING
@@ -327,10 +327,10 @@ func TestAuditOneEvidenceGuardForcesReview(t *testing.T) {
 }
 
 func TestAuditOneTimeout(t *testing.T) {
-	fake := newFakeDify(t)
+	fake := newFakeLLM(t)
 	fake.stall = true
 	opts := baseOpts()
-	opts.DifyTimeoutSeconds = 1
+	opts.LlmTimeoutSeconds = 1
 	result := newAuditor(fake, nil, nil).AuditOne(context.Background(),
 		baseCtx(), nil, opts, &recordingReporter{})
 	if result.OK || result.ErrorCode != ErrAuditTimeout {
@@ -342,8 +342,8 @@ func TestAuditOneTimeout(t *testing.T) {
 }
 
 func TestAuditTokenRegisteredWhenPolicyEnabled(t *testing.T) {
-	fake := newFakeDify(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"不是漏洞\",\"status\":\"success\"}","conversation_id":"cx"}`))
-	reader := config.New(map[string]string{config.KeySupplementInDify: "true"}, nil, nil)
+	fake := newFakeLLM(t, sse(`{"event":"message","answer":"{\"is_vulnerable\":\"不是漏洞\",\"status\":\"success\"}","conversation_id":"cx"}`))
+	reader := config.New(map[string]string{config.KeySupplementInProcess: "true"}, nil, nil)
 	store := supplement.NewRuntimeStore(supplement.NewTokenService(reader))
 	policy := supplement.NewPolicy(reader)
 

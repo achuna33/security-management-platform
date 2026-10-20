@@ -25,7 +25,7 @@ func sortedKeys(m map[string]any) []string {
 var noProviderPattern = regexp.MustCompile(
 	`(?i)Model\s*id\s*:\s*([^,\n\r"]+)\s*,?\s*has no provider supported`)
 
-// HumanizeModelError 将 Dify / 模型供应商原始错误转为用户可读说明
+// HumanizeModelError 将网关 / 模型供应商原始错误转为用户可读说明
 // (与 Java humanizeModelError 逐字一致;文案是前端契约,禁止改写)。
 // 无法识别的原文原样返回(空串保持为空)。
 func HumanizeModelError(raw string) string {
@@ -139,6 +139,7 @@ func IsWorkflowFailureMessage(message string) bool {
 		return false
 	}
 	lower := strings.ToLower(trimmed)
+	// 历史错误文案检测:与 Java LlmErrorClassifier 对齐,文案本身属前端契约,保留不改。
 	return strings.Contains(trimmed, "工作流执行失败") ||
 		strings.Contains(trimmed, "没有可用的模型供应商") ||
 		strings.Contains(trimmed, "模型供应商 API Key") ||
@@ -152,7 +153,7 @@ func IsWorkflowFailureMessage(message string) bool {
 }
 
 // BuildReadableError 非 200 响应的可读错误(与 Java buildReadableError 逐字一致):
-// 优先 humanize 命中;否则带 HTTP 状态与 Dify code 前缀。
+// 优先 humanize 命中;否则带 HTTP 状态与网关 code 前缀。
 func BuildReadableError(responseCode int, errorBody string) string {
 	message := ""
 	code := ""

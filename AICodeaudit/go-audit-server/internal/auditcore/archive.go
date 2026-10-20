@@ -330,7 +330,7 @@ type LoadHints struct {
 }
 
 // MethodBlockSource 按签名取方法体的唯一取码源接缝(对应 Java SupplementSourceRouter)。
-// 双补码链路(编排外循环 / Dify HTTP 回调)统一经此;实现负责内容库优先、归档兜底。
+// 补码取码统一经此(编排外循环进程内调用;历史 HTTP 回调已下线);实现负责内容库优先、归档兜底。
 type MethodBlockSource interface {
 	// LoadMethodBlock 按签名取方法体。
 	LoadMethodBlock(projectID int64, archive Archive, signature string, hints LoadHints) (string, bool)

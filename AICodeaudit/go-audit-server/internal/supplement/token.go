@@ -110,7 +110,7 @@ func (s *TokenService) IssueWithPath(projectID, defectID, systemID int64, pathID
 }
 
 // Validate 校验并返回会话;过期/结构非法返回 nil。
-// 命中时滑动续期(上限签发 + 24h),避免 Dify 回调中途 401。
+// 命中时滑动续期(上限签发 + 24h),避免补码调用中途 401。
 func (s *TokenService) Validate(token string) *Session {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {

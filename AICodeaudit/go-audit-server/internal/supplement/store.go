@@ -16,8 +16,8 @@ type Binding struct {
 }
 
 // RuntimeStore 将 audit_token 映射到运行时上下文(对应 Java AuditSupplementRuntimeStore)。
-// 建设期仅新路径注册;默认审计不写入。进程内内存态——与 Java 双跑时的共享约束
-// 见 docs/go引擎/Go版Dify审计流程设计方案.md §八.1。
+// 仅补码域注册;默认审计不写入。进程内内存态——与 Java 双跑时的共享约束
+// 见 Go 侧历史设计文档 §八.1(跨进程消费需外置共享存储)。
 type RuntimeStore struct {
 	tokenService *TokenService
 

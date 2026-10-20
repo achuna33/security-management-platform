@@ -10,8 +10,8 @@ import (
 // MaxMethodsPerRound 每轮补码方法上限(与 Java MAX_METHODS_PER_ROUND 一致)。
 const MaxMethodsPerRound = 8
 
-// MethodService 旁路补码服务(对应 Java SupplementMethodService):
-// 对等实现编排外循环的按需取码逻辑,供 Dify HTTP 回调路径使用。
+// MethodService 补码服务(对应 Java SupplementMethodService):
+// 对等实现编排外循环的按需取码逻辑,供编排器在进程内调用(历史 HTTP 回调路径已下线)。
 type MethodService struct{}
 
 // NewMethodService 构造服务。

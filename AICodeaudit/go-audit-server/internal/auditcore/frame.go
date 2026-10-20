@@ -1,4 +1,4 @@
-// Package auditcore 承载 Dify 审计流程的纯逻辑组件:
+// Package auditcore 承载自建 Agent 审计流程的纯逻辑组件:
 // 调用链帧、hint 解析(语言 SPI)、补码片段格式化与归档取码。
 // 对应 Java 侧 audit/ai 包(CallChainFrame / MethodHintResolvers / CallChainCodeExtractor)。
 package auditcore

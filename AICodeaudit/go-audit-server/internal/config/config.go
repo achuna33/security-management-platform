@@ -1,4 +1,4 @@
-// Package config 对应 Java 侧 DifyRuntimeConfig 的读取顺序：
+// Package config 对应 Java 侧 EnvConfig 的读取顺序：
 // 进程属性(flag/配置文件) → 环境变量 → env_variables 表(接口注入,一期可不接) → 默认值。
 package config
 
@@ -13,7 +13,7 @@ type EnvVariableSource interface {
 	Lookup(ctx context.Context, key string) (string, bool)
 }
 
-// Reader 配置读取器;读取顺序与 Java DifyRuntimeConfig.readValue 一致。
+// Reader 配置读取器;读取顺序与 Java EnvConfig.readValue 一致。
 type Reader struct {
 	props map[string]string
 	env   func(string) string
@@ -69,11 +69,14 @@ func (r *Reader) ReadBool(ctx context.Context, key string, def bool) bool {
 }
 
 // 补码域配置键(Spring 属性名与环境变量名同键)。
+//
+// KeySupplementInProcess* 的字符串值沿用历史遗留键名 ai.audit.supplement-in-dify*
+// (历史键名，保留以兼容存量配置文件与部署环境变量；语义已改为“补码在进程内提供”)。
 const (
-	KeySupplementTokenTTLSeconds = "ai.audit.supplement-token-ttl-seconds"
-	KeySupplementTokenSecret     = "ai.audit.supplement-token-secret"
-	KeySupplementInDify          = "ai.audit.supplement-in-dify"
-	KeySupplementInDifyProjectID = "ai.audit.supplement-in-dify-project-ids"
+	KeySupplementTokenTTLSeconds    = "ai.audit.supplement-token-ttl-seconds"
+	KeySupplementTokenSecret        = "ai.audit.supplement-token-secret"
+	KeySupplementInProcess          = "ai.audit.supplement-in-dify"
+	KeySupplementInProcessProjectID = "ai.audit.supplement-in-dify-project-ids"
 )
 
 // 便于部署侧用环境变量风格覆盖的同义键(大写下划线)。

@@ -18,7 +18,7 @@ func TestPolicyDefaultDisabled(t *testing.T) {
 
 func TestPolicyGlobalEnable(t *testing.T) {
 	policy := NewPolicy(config.New(map[string]string{
-		config.KeySupplementInDify: "true",
+		config.KeySupplementInProcess: "true",
 	}, nil, nil))
 	if !policy.GloballyEnabled() || !policy.IsEnabled(99) {
 		t.Fatal("global switch must enable every project")
@@ -27,7 +27,7 @@ func TestPolicyGlobalEnable(t *testing.T) {
 
 func TestPolicyAllowlistGrayscale(t *testing.T) {
 	policy := NewPolicy(config.New(map[string]string{
-		config.KeySupplementInDifyProjectID: "12, 34, x, ",
+		config.KeySupplementInProcessProjectID: "12, 34, x, ",
 	}, nil, nil))
 	if !policy.HasProjectAllowlist() {
 		t.Fatal("expected non-empty allowlist")

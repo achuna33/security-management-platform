@@ -1,5 +1,5 @@
 // Package orchestrator 单缺陷 AI 审计会话(P3 后半,对应 Java HitDefectAuditOrchestrator
-// 的 auditOneFullOnce 主循环):stream 发起 Dify 会话 → 解析 16 字段答案 →
+// 的 auditOneFullOnce 主循环):stream 发起 LLM 会话 → 解析 16 字段答案 →
 // 需要补码时走 MethodService 外循环拼再审提示 → 终局规则(证据护栏/结论归一)收束。
 // 未迁入:分段模式(SEGMENTED)、技能引擎路由、会话持久化/落库、结构化补全重试(接缝见 README)。
 package orchestrator
@@ -41,16 +41,16 @@ type Options struct {
 	SystemID    int64
 	PathID      int64
 	PathKeyHash string
-	// UserID Dify 会话 user 标识(Java 约定 project-{id},由调用方拼装)。
+	// UserID LLM 会话 user 标识(Java 约定 project-{id},由调用方拼装)。
 	UserID string
-	// Inputs Dify 工作流 start 输入(scene/model 槽等);audit_token 由本包按灰度追加。
+	// Inputs 网关 start 输入(scene/model 槽等);audit_token 由补码开关追加。
 	Inputs map[string]any
 	// MaxIterations ai.audit.max-iterations,默认 3。
 	MaxIterations int
 	// SupplementMaxCharsPerRound ai.audit.supplement-max-chars-per-round,默认 24000。
 	SupplementMaxCharsPerRound int
-	// DifyTimeoutSeconds 单次 Dify 流式调用总超时,默认 180。
-	DifyTimeoutSeconds int
+	// LlmTimeoutSeconds 单次 LLM 流式调用总超时,默认 180。
+	LlmTimeoutSeconds int
 	// EvidenceGuardEnabled ai.audit.evidence-guard-enabled,默认 false。
 	EvidenceGuardEnabled bool
 }
@@ -62,8 +62,8 @@ func (o *Options) fillDefaults() {
 	if o.SupplementMaxCharsPerRound <= 0 {
 		o.SupplementMaxCharsPerRound = 24000
 	}
-	if o.DifyTimeoutSeconds <= 0 {
-		o.DifyTimeoutSeconds = 180
+	if o.LlmTimeoutSeconds <= 0 {
+		o.LlmTimeoutSeconds = 180
 	}
 }
 
@@ -98,9 +98,9 @@ type Result struct {
 	Parsed       *auditcore.ParsedAiAnswer
 	// ReviewReason 非空表示结论被强制改写为人工复核的原因。
 	ReviewReason string
-	// ConversationID 最终 Dify 会话 ID。
+	// ConversationID 最终 LLM 会话 ID。
 	ConversationID   string
-	DifyCalls        int
+	LlmCalls         int
 	SupplementRounds int
 }
 
@@ -122,7 +122,7 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 		inputs[key] = value
 	}
 
-	// 旁路补码灰度:注册 audit_token 进 Dify inputs(服务端按 token 还原上下文)
+	// 补码开关:注册 audit_token 进网关 inputs(服务端按 token 还原上下文)
 	var supplementSession *supplement.Session
 	if a.SupplementStore != nil && a.Policy != nil && a.Policy.IsEnabled(opts.ProjectID) {
 		supplementSession = a.SupplementStore.Register(
@@ -144,7 +144,7 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 	var lastFullAnswer string
 	var lastParsed *auditcore.ParsedAiAnswer
 
-	difyCalls := 0
+	llmCalls := 0
 	supplementRounds := 0
 	pendingDeltaChunk := ""
 	consecutiveGuidanceRounds := 0
@@ -153,7 +153,7 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 		if reporter.IsCancelled() {
 			return failed(ErrAuditCancelled, "审计已取消")
 		}
-		phase := "dify"
+		phase := "llm"
 		if iteration > 0 {
 			phase = "supplement_round"
 		}
@@ -167,8 +167,8 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 		}
 
 		outcome := a.invokeStream(ctx, prompt, inputs, opts.UserID,
-			conversationID, opts.DifyTimeoutSeconds, reporter)
-		difyCalls++
+			conversationID, opts.LlmTimeoutSeconds, reporter)
+		llmCalls++
 		if outcome.conversationID != "" {
 			conversationID = outcome.conversationID
 		}
@@ -178,15 +178,15 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 		if outcome.err != "" && !(timedOut && hasPartial) {
 			return failed(codeOr(outcome.errorCode, ErrAuditModelRequestFailed),
 				outcome.err).
-				withMeta(conversationID, difyCalls, supplementRounds)
+				withMeta(conversationID, llmCalls, supplementRounds)
 		}
 		if !hasPartial {
-			emptyHint := "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。"
+			emptyHint := "模型未返回有效内容。请确认所选模型供应商可用、模型可正常返回，并在后端日志中查看详情。"
 			if timedOut {
-				emptyHint = fmt.Sprintf("模型响应超时（%d 秒）且未返回有效内容，请稍后重试", opts.DifyTimeoutSeconds)
+				emptyHint = fmt.Sprintf("模型响应超时（%d 秒）且未返回有效内容，请稍后重试", opts.LlmTimeoutSeconds)
 			}
 			return failed(timedOutOr(emptyHint, timedOut), emptyHint).
-				withMeta(conversationID, difyCalls, supplementRounds)
+				withMeta(conversationID, llmCalls, supplementRounds)
 		}
 
 		lastFullAnswer = outcome.fullAnswer
@@ -211,16 +211,16 @@ func (a *Auditor) AuditOne(ctx context.Context, audit *auditcore.AuditContext,
 		}
 
 		result := a.finalize(opts, audit, lastFullAnswer, parsed)
-		return result.withMeta(conversationID, difyCalls, supplementRounds)
+		return result.withMeta(conversationID, llmCalls, supplementRounds)
 	}
 
 	// 轮次耗尽:回退保存最后一次有效回复,否则显式失败
 	if strings.TrimSpace(lastFullAnswer) != "" {
 		result := a.finalize(opts, audit, lastFullAnswer, lastParsed)
-		return result.withMeta(conversationID, difyCalls, supplementRounds)
+		return result.withMeta(conversationID, llmCalls, supplementRounds)
 	}
 	res := failed(ErrAuditMaxIterations, "达到最大补码轮次仍未得到可落库结论")
-	return res.withMeta(conversationID, difyCalls, supplementRounds)
+	return res.withMeta(conversationID, llmCalls, supplementRounds)
 }
 
 // resolveSupplement 补码外循环取码:与 Java resolveSupplementChunks 对齐——
@@ -390,9 +390,9 @@ func timedOutOr(_ string, timedOut bool) string {
 	return ErrAuditModelEmptyResponse
 }
 
-func (r Result) withMeta(conversationID string, difyCalls, supplementRounds int) Result {
+func (r Result) withMeta(conversationID string, llmCalls, supplementRounds int) Result {
 	r.ConversationID = conversationID
-	r.DifyCalls = difyCalls
+	r.LlmCalls = llmCalls
 	r.SupplementRounds = supplementRounds
 	return r
 }
@@ -406,7 +406,7 @@ func (noopReporter) IsCancelled() bool      { return false }
 
 // ---------------------------------------------------------------- 流式调用聚合
 
-// streamOutcome 单次流式调用聚合结果(对应 Java DifyStreamOutcome)。
+// streamOutcome 单次流式调用聚合结果(对应 Java LlmStreamOutcome)。
 type streamOutcome struct {
 	conversationID string
 	fullAnswer     string
@@ -415,7 +415,7 @@ type streamOutcome struct {
 	errorCode      string
 }
 
-// invokeStream 发起一次 Dify 流式调用并聚合 answer/thinking。
+// invokeStream 发起一次 LLM 流式调用并聚合 answer/thinking。
 // 事件选择/去重/终态后缀吸收与 Java invokeLlmStream + selectVisibleAnswerChunk 同语义。
 func (a *Auditor) invokeStream(parent context.Context, prompt string, inputs map[string]any,
 	userID, conversationID string, timeoutSeconds int, reporter Reporter) streamOutcome {
@@ -500,7 +500,7 @@ func (a *Auditor) invokeStream(parent context.Context, prompt string, inputs map
 	return outcome
 }
 
-// SelectVisibleAnswerChunk Dify 控制事件不是增量回答;workflow_finished 可能携带整段
+// SelectVisibleAnswerChunk 网关控制事件不是增量回答;workflow_finished 可能携带整段
 // 最终输出,只有尚未收到内容或能补齐已有前缀时才吸收(与 Java selectVisibleAnswerChunk 一致)。
 func SelectVisibleAnswerChunk(eventType, answer, message, accumulatedAnswer string) string {
 	normalizedEventType := strings.ToLower(strings.TrimSpace(eventType))

@@ -1,5 +1,6 @@
-// Package supplement 旁路补码(对应 Java audit/ai/supplement 包 + SupplementMethodController):
-// Dify HTTP 节点按需取码回调,含 token 签发/校验、运行时绑定与灰度门禁。
+// Package supplement 补码域(对应 Java audit/ai/supplement 包):
+// 供编排器在进程内按需取码,含 token 签发/校验、运行时绑定与开关门禁。
+// 历史 HTTP 补码回调契约已随 Dify 拆除下线(P4/TODO-157)。
 package supplement
 
 // Status 单条补码请求的解析结果状态(与 Java SupplementMethodStatus 枚举名一致,wire 直接输出)。

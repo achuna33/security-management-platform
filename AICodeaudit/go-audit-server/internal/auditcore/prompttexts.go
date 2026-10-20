@@ -1,5 +1,5 @@
 // Code generated from Java AuditPromptDefaults.java; DO NOT EDIT BY HAND.
-// 提示词模板是模型行为契约(与 Dify 工作流/落库规则联动),禁止改写文案。
+// 提示词模板是模型行为契约(与审计落库规则联动),禁止改写文案。
 package auditcore
 
 const LEGACY_JSON_ONLY_MARKER = "### 2. 输出格式要求（仅返回JSON，禁止任何额外文字）"

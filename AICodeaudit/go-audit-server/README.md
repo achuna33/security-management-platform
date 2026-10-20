@@ -1,12 +1,14 @@
 # go-audit-server
 
-自建 Agent 审计流程的 Go 编排服务（设计方案：`docs/go引擎/Go版自建Agent审计流程设计方案.md`，对应 Java 实现 `backend` Spring Boot 模块）。Dify 客户端已拆除。
+自建 Agent 审计流程的 Go 编排服务（对应 Java 实现 `backend` Spring Boot 模块）。Dify 客户端与历史 HTTP 补码回调契约已拆除。
 
-## 当前范围(P2 流式核心 + P3 单缺陷审计会话 + P4 旁路补码全量)
+## 当前范围(P2 流式核心 + P3 单缺陷审计会话 + P4 补码域组件)
 
-按路线图已落地**流式客户端**、**单缺陷审计会话(FULL_ONCE 主循环)**与**补码域全量组件**;
-补码回调契约与 Java 逐字段一致,Dify DSL 无需任何改动即可把
-`${SUPPLEMENT_CALLBACK_URL}` 指向本服务:
+按路线图已落地**流式客户端**、**单缺陷审计会话(FULL_ONCE 主循环)**与**补码域组件**。
+
+补码域组件（`internal/supplement`）供编排器在进程内直接调用；历史 HTTP 补码回调
+（`POST /api/ai-audit/supplement-methods`）与内部双跑观测端点已随 Dify 拆除下线（P4/TODO-157），
+**本服务当前 HTTP 面仅有 `/healthz`**。补码无 HTTP 契约（历史 `rest-supplement-methods-*` schema/fixture 已删除）。
 
 | 组件 | 位置 | 对应 Java |
 | --- | --- | --- |
@@ -20,14 +22,10 @@
 | Java 源码方法扫描(掩码+类栈+括号配对) | `internal/auditcore/javasource.go` | `DefaultCodeParser`(JavaParser) |
 | 补码片段格式化(帧代码块/XML/Go 源码/类源码/引导文案) | `internal/auditcore/chunks.go` | `CallChainCodeExtractor`、`AuditPromptDefaults` |
 | zip 归档会话 + 方法块取码(Go: go/parser;Java: JNI 键索引) | `internal/auditcore/archive.go` | `ProjectArchiveSession.resolveGoMethodBlock/resolveMethodBlock` |
-| 灰度门禁(全局/项目白名单) | `internal/supplement/policy.go` | `SupplementInDifyPolicy` |
+| 补码开关(全局/项目白名单,历史键名) | `internal/supplement/policy.go` | 历史 `SupplementInDifyPolicy` |
 | audit_token 签发/校验(HMAC-SHA256 + 滑动续期) | `internal/supplement/token.go` | `AuditSupplementTokenService` |
 | token → 运行时绑定(含只读 Peek) | `internal/supplement/store.go` | `AuditSupplementRuntimeStore` |
 | 按需取码(歧义拒猜/每轮 ≤8/去重/回退链) | `internal/supplement/service.go` | `SupplementMethodService` |
-| `POST /api/ai-audit/supplement-methods` | `internal/api/supplement_handler.go` | `SupplementMethodController` |
-| `GET /internal/supplement-bindings/{token}`(§4.7 互查) | `internal/api/internal_handler.go` | —(Go 侧新增,双跑观测) |
-
-契约 schema/示例:`AICodeaudit/contracts/ai-audit-v1/schema/rest-supplement-methods-*.schema.json`。
 
 ### 流式客户端语义(与 Java 逐条对齐,`internal/stream`)
 
@@ -67,9 +65,9 @@
   原因码 FINDING_EVIDENCE_MISSING/EVIDENCE_INCOMPLETE/CONTEXT_TRUNCATED/…)→
   非终局结论(MODEL_UNCERTAIN_NOT_TERMINAL/CONCLUSION_UNPARSEABLE 同样守卫)→
   其余按三值白名单归一。轮次耗尽回退保存最后有效回复,否则 AUDIT_MAX_ITERATIONS_EXHAUSTED。
-- **旁路灰度**:policy 开启时注册 audit_token 注入 Dify inputs(服务端按 token 还原上下文),
-  审计结束即撤销;HTTP 回调与外循环共享同一「已补签名」集合。
-- **超时/取消**:单次 Dify 调用总超时(默认 180s,超时断流);reporter 取消即中止。
+- **补码开关**:policy 开启时注册 audit_token 并绑定运行时上下文(进程内调用 `MethodService.Resolve`),
+  审计结束即撤销;与外循环共享同一「已补签名」集合。
+- **超时/取消**:单次 LLM 调用总超时(默认 180s,超时断流);reporter 取消即中止。
 
 ### 方法块取码语义(与 Java 权威实现同序)
 
@@ -90,14 +88,13 @@ go run ./cmd/server [-addr :8081]
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `ai.audit.supplement-in-dify` | `false` | 全局开关 |
-| `ai.audit.supplement-in-dify-project-ids` | 空 | 项目白名单(逗号分隔),全局关时灰度 |
+| `ai.audit.supplement-in-dify` | `false` | 历史键名(字符串保持不变,兼容存量配置):补码全局开关 |
+| `ai.audit.supplement-in-dify-project-ids` | 空 | 历史键名:项目白名单(逗号分隔),全局关时灰度 |
 | `ai.audit.supplement-token-ttl-seconds` | `1800` | token TTL(下限 60s;滑动续期,硬上限签发+24h) |
 | `ai.audit.supplement-token-secret` | dev secret | HMAC 密钥(生产必改) |
-| `ai.audit.internal-token` | 空 | 内部互查端点密钥;未配置时该端点关闭(404) |
 
-会话注册(P3 编排闭环接线前,可编程调用):`api.Server.RuntimeStore().Register(...)` 签发 token
-并绑定 `AuditContext + Archive`,Dify HTTP 节点持 token 回调取码。
+补码组件以包形式供编排器进程内调用:`supplement.NewRuntimeStore(...)` / `TokenService` /
+`MethodService` 直接 import 使用(历史 `api.Server.RuntimeStore()` accessor 已随回调端点删除)。
 
 ### 离线对拍 CLI
 
@@ -111,8 +108,8 @@ go run ./cmd/supplement-check -target project.zip \
 
 0. **编排剩余面**:批量批次(auditBatch 并发/日志/路径聚合/落库/事件发布)、分段模式(SEGMENTED)、
    技能引擎路由(SKILL)、会话持久化与结构化补全重试(structured repair)未迁入——
-   单缺陷会话已闭环,批次层消费 `orchestrator.Auditor.AuditOne` 即可;readiness/ensure 与
-   difysync 随 P1 补齐。
+   单缺陷会话已闭环,批次层消费 `orchestrator.Auditor.AuditOne` 即可;readiness/ensure 待迁入
+   (Java 侧已由 NativeAgentReadinessService 提供)。
 0b. **脚本源文件补码**(PHP/JS 整文件回传,Java loadScriptSourceSupplement)未实现,
    该形态 hint 目前走 Go 包目录回退后 OUT_OF_CLOSURE。
 1. **Java 源码解析**:Java 侧用 JavaParser 全量 AST;Go 侧为掩码+类栈+括号配对的轻量扫描器,
@@ -121,16 +118,14 @@ go run ./cmd/supplement-check -target project.zip \
 2. **.class 反编译与嵌套归档(jar-in-zip)**:未实现,未命中按归档缺失处理(OUT_OF_CLOSURE 文案)。
 3. **内容库(code store)**:一期 `ArchiveMethodBlockSource` 直接归档取码,行为等同 Java 侧
    `ai.audit.code-store-enabled=false`;接入时实现 `auditcore.MethodBlockSource` 即可。
-4. **双跑约束**:`RuntimeStore`/`TokenService` 为进程内内存态。按项目硬分流回调目标;
-   跨进程观测经 `GET /internal/supplement-bindings/{token}`(需配 `ai.audit.internal-token`);
-   token 跨进程消费仍需外置共享存储(设计文档 §八.1)。
+4. **双跑约束**:`RuntimeStore`/`TokenService` 为进程内内存态。HTTP 回调与内部观测端点已删除,
+   token/绑定不跨进程;如后续需要跨进程协作,需外置共享存储(设计文档 §八.1)。
 
 ## 测试
 
 ```bash
-go test ./...   # 单元 + 契约(handler 钉死字段/顺序/文案;错误路径 400/401/403;
-                # 内部端点鉴权/关闭;Go/Java 取码端到端含无模块前缀回归;
+go test ./...   # 单元:Go/Java 取码端到端含无模块前缀回归;
                 # stream:重试/会话重建/看门狗/取消/事件提取/文案向量全场景;
                 # 解析器:严格合约正反例/兜底矩阵/纠偏矩阵/谓词;
-                # 编排:fake-Dify 全链路(首轮终局/补码再审/引导帽/护栏/超时/取消/token 注册))
+                # 编排:fake LLM 服务全链路(首轮终局/补码再审/引导帽/护栏/超时/取消/token 注册))
 ```
