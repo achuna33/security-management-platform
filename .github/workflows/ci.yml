@@ -33,15 +33,15 @@ jobs:
       - name: Scan-orch regression suite
         run: >
           mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
-        working-directory: AICodeaudit
           -Dtest='FindingVerdictGateTest,PhpFindingPersistenceServiceTest,CsharpFindingPersistenceServiceTest,NodeFindingPersistenceServiceTest,NodeRuleTypeConsistencyTest,StainTrackingEngineV2HopMemoTest,StainTrackingEngineV2DetailedTest,TaintResumeStoreTest,SastRuleNeo4jEngineResumeTest,SastCallChainQueryServicePerSinkCapTest,SastRuleExecutionResultCoverageTest,FindingMergeServiceAutoCloseGateTest,ScanResultSnapshotServiceTest,ScanPipelineWorkerTest,ScanPipelineWorkerNeo4jTest,GoDeepStaticAnalysisEngineTest,JavaDeepStaticAnalysisEngineFallbackTest,ScanTaskRecoveryRunnerTest,SingleMethodTaintAnalyzerOverloadTest,MethodReferenceCallEdgeTest,AiAuditConclusionHardeningTest,BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest'
+        working-directory: AICodeaudit
 
       # 批次 1/7:平台安全止血 + 授权收口(技能授权 / 凭据脱敏 / JWT 弱密钥与 query-token / 聊天归属 / 证据护栏)
       - name: Backend regression suite
         run: >
           mvn -B -pl backend test -DfailIfNoTests=false
-        working-directory: AICodeaudit
           -Dtest='JwtPropertiesTest,CredentialSerializationTest,EnvVariableControllerSanitizeTest,EnvVariableServiceImplTest,AuditSkillControllerTest,SecurityConfigSupplementPermitTest,DataInitializerAuditPromptUpgradeTest,JwtAuthenticationFilterUrlTokenTest,AIAuditControllerChatHistoryTest,EvidenceGuardTest,LoginRateLimiterTest,ProjectDeleteCrossStoreOrderTest,CiTokenProjectScopeTest,ActuatorExposureConfigTest,BatchBudgetAndDelimitingTest'
+        working-directory: AICodeaudit
 
       # SCA 门禁（审计第二类"npm 16 high 无 SCA"整改）:前端生产依赖高危清零
       # （2026-10 整改基线:axios/react-router-dom/minimatch/brace-expansion 升级后 0 漏洞）
@@ -75,6 +75,67 @@ jobs:
           docker compose -f AICodeaudit/docker-compose.yml -f AICodeaudit/docker-compose.codeql.yml config --quiet
           docker compose -f AICodeaudit/docker-compose.standalone.yml config --quiet
           ! grep -n "var/run/docker.sock" AICodeaudit/docker-compose.yml AICodeaudit/docker-compose.standalone.yml
+
+  # TODO-157: 真机 MySQL 8 验证 Dify 遗留库表物理删除迁移。
+  # IT 默认 Assumptions 跳过，本 job 显式提供 URL/凭据后在真实 MySQL 上验证
+  # 升级路径（flag=false 搬移/清值 → flag=true DROP 8 列+孤儿表 → 复跑幂等）。
+  mysql-migration-it:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: dsh_it_root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pdsh_it_root --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+
+      - name: Build shared modules
+        run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
+        working-directory: AICodeaudit
+
+      - name: Dify legacy schema migration IT (MySQL 8)
+        run: >
+          mvn -B -pl backend -am test -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false
+          -Dtest=DifyRetiredColumnMigrationMysqlIT
+          -Ddify.mysql.it.url='jdbc:mysql://127.0.0.1:3306/?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC'
+          -Ddify.mysql.it.user=root
+          -Ddify.mysql.it.password=dsh_it_root
+        working-directory: AICodeaudit
+
+  # TODO-157: Go 编排服务（补码域组件为进程内库；HTTP 补码回调契约已随 Dify 拆除下线）。
+  go-audit-server:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+
+      - name: Build
+        run: go build ./...
+        working-directory: AICodeaudit/go-audit-server
+
+      - name: Test
+        run: go test ./...
+        working-directory: AICodeaudit/go-audit-server
 
   # Maven SCA(opt-in):OWASP dependency-check 需要 NVD API Key(组织级 secret)。
   # key 就绪后本 job 自动生效;Boot 2.7.18 EOL 升级受 Java 8 运行时约束
