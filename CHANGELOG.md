@@ -102,3 +102,12 @@
   资产；本地构建机同时清理 Dify 离线栈，释放约 18G（third-party 10G→6.2G、
   third-party-arm64 1.5G→320M、.tmp 17G→3.2G），redis/系统 postgresql/
   uv-wheels/codeql/neo4j/mysql/jdk 等既有资产保留。
+- **补码口彻底下线**（TODO-157）：HTTP 补码端点已删除（此前仅返回 410），
+  补码统一走进程内 `supplement_methods` 工具；技能配置不再包含
+  HTTP endpoint/tools 段。
+- **安装依赖再收窄**（TODO-157）：系统 PostgreSQL 不再是安装/打包必需
+  组件（应用与报告子系统仅用 MySQL），运行时依赖收敛为 MySQL + Neo4j
+  （redis 可选）；升级/卸载脚本仍保留旧环境 PostgreSQL 的遗留清理。
+- **历史文档索引**（TODO-157）：新增 `docs/历史文档索引.md`，集中列出
+  历史设计/台账、已删除文档与当前有效口径速查（模型配置/RAG 本地索引/
+  补码/单模式/安装依赖），README 文档表已挂接。
