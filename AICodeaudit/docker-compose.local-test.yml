@@ -9,7 +9,8 @@ services:
       - "18082:8082"
     environment:
       AI_AUDIT_AGENT_RUNTIME: "PI"
-      AI_AUDIT_CHAIN_CONTRACT_ENABLED: "true"
+      # TODO-153/PR-D：链融合模式跟随新键（SHADOW 默认；本地栈不再硬编码旧 ENFORCE 值）
+      AI_AUDIT_CHAIN_FUSION_MODE: "SHADOW"
       # T6 验收：22MB 级制品 ×14 检测器 180s 超时不足（task=334 实测超时丢 findings），
       # 本地测试栈放宽到 600s + 检测线程 4→8（Spring 松绑定 scan.artifact-detector.stage-timeout-seconds）
       SCAN_ARTIFACTDETECTOR_STAGETIMEOUTSECONDS: "600"

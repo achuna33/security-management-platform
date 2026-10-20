@@ -274,6 +274,24 @@ public class HitDefectAuditOrchestrator {
     /** TODO-153/PR-B：GRAPH 枚举 sink 候选护栏（GraphChainSource 默认口径）。 */
     private static final int CHAIN_ENUM_MAX_SINKS = 8;
 
+    /** TODO-153/PR-D：链融合模式设置（OFF/SHADOW/ENFORCE）；缺席时回退旧开关语义。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainFusionSettings chainFusionSettings;
+
+    /** TODO-153/PR-D：SHADOW 观察器（只观测不注入）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainFusionShadowObserver chainFusionShadowObserver;
+
+    /**
+     * 链融合注入闸（4 处早退统一判据）：ENFORCE 才注入/校验/repair/摘要。
+     * 设置 Bean 缺席（理论不发生）时回退旧开关——独立可回滚。
+     */
+    private boolean chainFusionInjectionEnabled() {
+        return chainFusionSettings != null
+                ? chainFusionSettings.injectionEnabled()
+                : chainContractEnabled;
+    }
+
     /** S5：图邻接（GRAPH 模式枚举源；缺席时 GRAPH 自动降级 INJECT）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider graphAdjacencyProvider;
@@ -388,6 +406,11 @@ public class HitDefectAuditOrchestrator {
                 .detail("defectIds", options.getDefectIds())
                 .detail("concurrencyMode", (adaptiveConcurrencyEnabled && concurrencyGovernor != null)
                         ? "ADAPTIVE" : "STATIC"));
+
+        // TODO-153/PR-D：SHADOW 批内计数/汇总重置（批开始）
+        if (chainFusionShadowObserver != null) {
+            chainFusionShadowObserver.resetBatch();
+        }
 
         reporter.onProcessing(0, 0, null, "workflow_sync");
         // §8.1#0 SKILL 模式批次不依赖 Dify 工作流就绪：完全跳过 ensureReady（DSL/API Key/可达性前置）
@@ -677,6 +700,10 @@ public class HitDefectAuditOrchestrator {
                     .detail("skipped", ctx.skipped.get())
                     .detail("failed", ctx.failed.get())
                     .detail("reauditRounds", ctx.reauditRounds)
+                    // TODO-153/PR-D：链融合批末汇总（SHADOW 与 ENFORCE 都写；OFF 不写）
+                    .detail("chainFusion", chainFusionShadowObserver != null && chainFusionSettings != null
+                            ? chainFusionShadowObserver.batchSummary(chainFusionSettings.mode().name())
+                            : java.util.Collections.singletonMap("mode", "OFF"))
                     .detail("rateLimitRecovered", ctx.rateLimitRecovered.get())
                     .detail("streamErrorRecovered", ctx.streamErrorRecovered.get())
                     .detail("coverageReport", planCoordinator.coverageReport()));
@@ -2682,7 +2709,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     private String appendChainContractSection(String prompt, Long defectId) {
-        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(prompt)) {
+        if (!chainFusionInjectionEnabled() || auditChainStoreService == null || !StringUtils.hasText(prompt)) {
             return prompt;
         }
         try {
@@ -2734,7 +2761,7 @@ public class HitDefectAuditOrchestrator {
      */
     private String enforceChainContract(Long defectId, String fullAnswer, String toSave,
                                         HitDefectAuditModelSnapshot modelSnapshot) {
-        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
+        if (!chainFusionInjectionEnabled() || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
             return toSave;
         }
         try {
@@ -2810,7 +2837,7 @@ public class HitDefectAuditOrchestrator {
                                             int defectTotal,
                                             int llmCalls,
                                             String fullAnswer) {
-        if (!chainContractEnabled || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
+        if (!chainFusionInjectionEnabled() || auditChainStoreService == null || !StringUtils.hasText(fullAnswer)) {
             return llmCalls;
         }
         try {
@@ -3139,7 +3166,8 @@ public class HitDefectAuditOrchestrator {
 
     /** S2 PR-3：双发布扩展载荷——chainSummary（每链最新判定计数），无链时 null（载荷不变）。 */
     private java.util.Map<String, Object> chainContractSummaryPayload(Long defectId) {
-        if (!chainContractEnabled || auditChainStoreService == null) {
+        // TODO-153/PR-D（整改 A1 条）：第 4 处早退——显式 OFF/SHADOW 下链摘要一并收敛
+        if (!chainFusionInjectionEnabled() || auditChainStoreService == null) {
             return null;
         }
         try {
@@ -3288,6 +3316,15 @@ public class HitDefectAuditOrchestrator {
                         .detail("path", path != null ? "multi" : "single"));
             } catch (Exception e) {
                 log.warn("AUDIT_PUBLISHED 事件记录失败 defectId={}：{}", defectId, e.getMessage());
+            }
+            // TODO-153/PR-D：SHADOW 观察——结论落库成功路径每缺陷恰一次（不注入/不 repair/不落 verdict）
+            if (chainFusionSettings != null && chainFusionSettings.shadow()
+                    && chainFusionShadowObserver != null) {
+                chainFusionShadowObserver.observe(defectId,
+                        path != null ? path.getProjectId() : findingProjectId(defectId),
+                        chainEnumSource, CHAIN_ENUM_MAX_SINKS,
+                        chainFusionSettings.shadowSampleRate(),
+                        chainFusionSettings.shadowMaxDefectsPerBatch());
             }
             return AuditOneResult.ok(llmCalls);
         } catch (Exception e) {

@@ -95,6 +95,8 @@ public final class AiAuditLogEventType {
     public static final String CHAIN_CONTRACT_TRUNCATED = "CHAIN_CONTRACT_TRUNCATED";
     /** TODO-153/PR-C：sink 候选超护栏截断（details 记 requested/cap/dropped） */
     public static final String CHAIN_SINK_TRUNCATED = "CHAIN_SINK_TRUNCATED";
+    /** TODO-153/PR-D：SHADOW 观察结果（details 记 stored/expected/missing/bounded/elapsedMs；零结论影响） */
+    public static final String CHAIN_FUSION_SHADOW_OBSERVED = "CHAIN_FUSION_SHADOW_OBSERVED";
 
     /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
     public static final String EDGE_INTAKE = "EDGE_INTAKE";

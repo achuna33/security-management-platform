@@ -83,6 +83,24 @@
 |---|---|---|---|---|---|---|---|---|
 | `analysis.polyglot-fanout-enabled` | 行为开关（制品事实驱动的次语言引擎 fan-out：用户未显式指定引擎时按制品语言探测派生次引擎任务，如 PHP+web/Vue → 追加 NODE_SAST） | `true` | 全局 | properties / `ANALYSIS_POLYGLOT_FANOUT_ENABLED` | TODO-098 | ZCode | 稳定一个观察期（真实项目 fan-out 命中率与误派生率达标）后转默认 `true` 固化删除开关 | TODO-098 验收后 |
 | `analysis.hygiene-rules-enabled` | 行为开关（卫生规则组第二检测面：TLS 校验关闭/弱随机/硬编码默认密钥/cookie 属性/调试开启，全引擎执行） | `true` | 全局 | properties / `ANALYSIS_HYGIENE_RULES_ENABLED` | TODO-099 | ZCode | 规则误报率经真实项目观测达标后转默认 `true` 固化删除开关 | TODO-099 验收后 |
+| `analysis.worker-chain-evidence.enabled` | 行为开关（多语言链证据总闸：C#/Node/Go finding 走 `worker-call-graph/v2` 信封落 `vulnerability.call_graph` 并经 `WorkerChainAdapter` 进 `audit_chain`；关闭=回落现状：C#/Node 无链、Go 走 finding.chains 快照，行为等价） | `false` | 全局 | properties / `ANALYSIS_WORKER_CHAIN_EVIDENCE_ENABLED` | 多语言链证据方案 PR-1 | ZCode | 三语言灰度（Go → C# → Node）各验证 `audit_chain`≥1 / AI prompt 含链段 / precision 回退≤2pp 后翻 `true` | 方案 §12.3 |
+| `analysis.csharp-chain-evidence.enabled` | 行为开关（C# 分语言灰度，总闸关闭时无效） | `false` | 全局 | properties / `ANALYSIS_CSHARP_CHAIN_EVIDENCE_ENABLED` | 多语言链证据方案 PR-3 | ZCode | 同总闸口径 | 同总闸 |
+| `analysis.node-chain-evidence.enabled` | 行为开关（Node 分语言灰度，总闸关闭时无效） | `false` | 全局 | properties / `ANALYSIS_NODE_CHAIN_EVIDENCE_ENABLED` | 多语言链证据方案 PR-4 | ZCode | 同总闸口径（Node 最后开：路径噪声与 sanitizer 保守降级需更多观察） | 同总闸 |
+| `analysis.go-chain-evidence.enabled` | 行为开关（Go 分语言灰度，总闸关闭时无效；含单节点同帧链补齐与 entry sourceKind 映射） | `false` | 全局 | properties / `ANALYSIS_GO_CHAIN_EVIDENCE_ENABLED` | 多语言链证据方案 PR-5 | ZCode | 同总闸口径（Go 最先开：改动最小，先验证数据面） | 同总闸 |
+
+## 4c. 链融合硬化与启用（TODO-153，`ai.audit.chain-*`，ChainFusionSettings）
+
+> 方案见 `outputs/链融合硬化与启用开发方案-2026-10-20.md`（terminal 口径身份/自证审计/同源 cap/三模式）。
+
+| 开关 | 类型 | 默认值 | 灰度范围 | 配置入口 | 引入 | 负责人 | 退役条件 | 最晚收敛 |
+|---|---|---|---|---|---|---|---|---|
+| `ai.audit.chain-fusion-mode` | 行为开关（链融合模式 OFF/SHADOW/ENFORCE：SHADOW 只观测不注入——枚举+对拍照常执行并记 `CHAIN_FUSION_SHADOW_OBSERVED`，结论零影响；ENFORCE 注入+校验+repair+verdict；未配置时按旧开关推导） | `SHADOW` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_MODE` | TODO-153 PR-D | ZCode | ENFORCE 稳定一个观察期（shadow 对拍 missing 归零/诊断端点数据吻合）后收敛 | ENFORCE 稳定后 |
+| `ai.audit.chain-fusion.shadow-max-defects-per-batch` | 调参（SHADOW 批内观察上限，超限跳过不记事件） | `200` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_SHADOW_MAX_DEFECTS_PER_BATCH` | TODO-153 PR-D | ZCode | 不适用 | — |
+| `ai.audit.chain-fusion.shadow-sample-rate` | 调参（SHADOW 采样率 0~1） | `1.0` | 全局 | properties / `AI_AUDIT_CHAIN_FUSION_SHADOW_SAMPLE_RATE` | TODO-153 PR-D | ZCode | 不适用 | — |
+| `ai.audit.chain-contract-enabled` | 行为开关（**deprecated**，TODO-153：链级输出契约旧总闸；仅当 `chain-fusion-mode` 未配置时生效——true→ENFORCE，否则 OFF） | `false` | 全局 | properties / `AI_AUDIT_CHAIN_CONTRACT_ENABLED` | TODO-070 | ZCode | ENFORCE 稳定后随 PR-F 清理删除 | ENFORCE 稳定后 |
+| `ai.audit.chain-enum-source` | 行为开关（期望链源 INJECT/GRAPH；GRAPH 走图枚举+自证审计，邻接缺席自动降级 INJECT） | `INJECT` | 全局 | properties / `AI_AUDIT_CHAIN_ENUM_SOURCE` | TODO-073 | ZCode | GRAPH 试点烘焙（通过率/成本增幅 ≤30%）后评估转默认 GRAPH | TODO-073 残留 |
+| `ai.audit.chain-inject-max` | 调参（单 finding 注入链上限；注入/校验/repair 同源 cap，截断记 `CHAIN_CONTRACT_TRUNCATED`） | `40` | 全局 | properties | TODO-070/TODO-153 PR-C | ZCode | 不适用 | — |
+| `ai.audit.chain-contract-repair-rounds` | 调参（repair 轮上限，0 关闭） | `1` | 全局 | properties | TODO-070 | ZCode | 不适用 | — |
 
 ## 5. 运维告警（P2 告警接线，`ops.alert.*`，AlertProperties）
 

@@ -243,9 +243,12 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      # ∪ 图黑板读侧开关（「一个引擎」S2/S9，2026-10-08 由临时注入固化为 compose 配置）：
-      # 链级输出契约（断点前沿注入/超集校验/修边守门）；关闭=回到纯点级审计
-      AI_AUDIT_CHAIN_CONTRACT_ENABLED: ${AI_AUDIT_CHAIN_CONTRACT_ENABLED:-true}
+      # ── 链融合模式（TODO-153/PR-D，DC5；新默认 SHADOW=只观测不注入，结论零影响）──
+      # OFF=kill switch / SHADOW=观测（默认）/ ENFORCE=正式注入+校验（现场显式设置）
+      AI_AUDIT_CHAIN_FUSION_MODE: ${AI_AUDIT_CHAIN_FUSION_MODE:-SHADOW}
+      # 旧开关（deprecated，TODO-153）：默认置空——显式配置 CHAIN_FUSION_MODE 时以新键优先；
+      # 现场确需 ENFORCE 的改用 AI_AUDIT_CHAIN_FUSION_MODE=ENFORCE 表达，不要再设本键
+      AI_AUDIT_CHAIN_CONTRACT_ENABLED: ${AI_AUDIT_CHAIN_CONTRACT_ENABLED:-}
       # Agent 运行时路由 NATIVE|PI|PI_SHADOW（S9 已翻转 PI，回退改 NATIVE）
       AI_AUDIT_AGENT_RUNTIME: ${AI_AUDIT_AGENT_RUNTIME:-PI}
       # 日志时间戳与「系统日志」按天查询均使用此时区（未设置时 JVM 默认 UTC，
