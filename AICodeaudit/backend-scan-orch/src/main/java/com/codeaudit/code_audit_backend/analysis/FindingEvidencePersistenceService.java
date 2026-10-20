@@ -3,6 +3,7 @@ package com.codeaudit.code_audit_backend.analysis;
 import com.codeaudit.common.security.HttpRequestSanitizer;
 import com.codeaudit.code_audit_backend.analysis.chain.adapter.ChainSnapshotAdapter;
 import com.codeaudit.code_audit_backend.analysis.chain.adapter.PhpMapperChainAdapter;
+import com.codeaudit.code_audit_backend.analysis.chain.adapter.WorkerChainAdapter;
 import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
 import com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
@@ -39,6 +40,10 @@ public class FindingEvidencePersistenceService {
     /** S3/TODO-071：∪ 图物化写入器（Neo4j 缺席时为 null，跳过——零影响）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.UnionGraphEdgeWriter unionGraphEdgeWriter;
+
+    /** TODO-153/PR-E：链落库分支计数器（可观测，H1–H5 归因；缺席时跳过打点）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.codeaudit.code_audit_backend.analysis.chain.store.ChainPersistenceStats chainPersistenceStats;
 
     /** S3：finding 污点链物化开关（增量 MERGE、失败容错；关=false 时行为与现状一致）。 */
     @org.springframework.beans.factory.annotation.Value("${ai.audit.union-graph-materialize-enabled:true}")
@@ -163,19 +168,39 @@ public class FindingEvidencePersistenceService {
     }
 
     /**
-     * S1/TODO-069：链落库统一挂载点。优先 finding.chains（Java Neo4j SAST / 制品检测器通道）；
-     * 为空且 callGraphJson 携带 mapperCallerGraph 时走 PHP 适配器（PHP 链在 callGraph 包络内，
-     * 不设 finding.chains）。两条路都为空则零写入（存量行为等价）；失败只告警不抛。
+     * S1/TODO-069：链落库统一挂载点。多语言链证据方案 PR-2 后优先级（同一 finding 只走一条，
+     * 避免双写 chainId）：
+     * <ol>
+     *   <li>v2 信封（schemaVersion 前缀 {@code worker-call-graph/}）→ WorkerChainAdapter
+     *       （C#/Node/Go 新通路——判别只认 schemaVersion，不再子串嗅探）；</li>
+     *   <li>finding.chains 非空 → ChainSnapshotAdapter（Java Neo4j SAST / Go worker 快照现状）；</li>
+     *   <li>callGraphJson 含 mapperCallerGraph → PhpMapperChainAdapter（PHP 现状，保持）；</li>
+     *   <li>其它 → 零写入（存量等价）。</li>
+     * </ol>
+     * 失败只告警不抛。
      *
      * @return 本次物化的链数（storeChains 按 chainId upsert，重放不重复）
      */
     private int persistAuditChains(UnifiedFinding finding, Long vulnerabilityId,
                                     Long findingEvidenceId, String callGraphJson) {
+        if (chainPersistenceStats != null) {
+            chainPersistenceStats.incrementAttempted();
+        }
+        boolean workerChainEnvelope = WorkerChainAdapter.isWorkerChainEnvelope(callGraphJson);
         List<Map<String, Object>> snapshots = finding.getChains();
-        boolean hasSnapshots = snapshots != null && !snapshots.isEmpty();
-        boolean phpEnvelope = !hasSnapshots && StringUtils.hasText(callGraphJson)
+        boolean hasSnapshots = !workerChainEnvelope && snapshots != null && !snapshots.isEmpty();
+        boolean phpEnvelope = !workerChainEnvelope && !hasSnapshots && StringUtils.hasText(callGraphJson)
                 && callGraphJson.contains("mapperCallerGraph");
-        if (!hasSnapshots && !phpEnvelope) {
+        if (!workerChainEnvelope && !hasSnapshots && !phpEnvelope) {
+            // TODO-153/PR-E（H4 归因）：callGraphJson 非空但非 v2 信封/无快照/无 mapperCallerGraph
+            // 记未知格式（附前 80 字符脱敏预览）；完全无输入记 skippedNoInput（H1 存量形态）
+            if (StringUtils.hasText(callGraphJson) && chainPersistenceStats != null) {
+                chainPersistenceStats.incrementSkippedUnknownFormat();
+                log.debug("链落库跳过（未知 callGraph 格式）ruleCode={} preview={}", finding.getRuleCode(),
+                        callGraphJson.length() > 80 ? callGraphJson.substring(0, 80) : callGraphJson);
+            } else if (chainPersistenceStats != null) {
+                chainPersistenceStats.incrementSkippedNoInput();
+            }
             return 0;
         }
         try {
@@ -185,21 +210,38 @@ public class FindingEvidencePersistenceService {
                     .line(finding.getLine())
                     .build();
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> materialized;
-            if (hasSnapshots) {
+            if (workerChainEnvelope) {
+                materialized = WorkerChainAdapter.fromCallGraphJson(callGraphJson, sink,
+                        finding.getRuleCode(), finding.getRuleVersion());
+                auditChainStoreService.storeChains(finding.getProjectId(), vulnerabilityId, findingEvidenceId,
+                        materialized);
+                if (chainPersistenceStats != null) {
+                    chainPersistenceStats.addEnvelopeChains(materialized.size());
+                }
+            } else if (hasSnapshots) {
                 auditChainStoreService.storeFromSnapshots(finding.getProjectId(), vulnerabilityId,
                         findingEvidenceId, snapshots, sink, finding.getRuleCode(), finding.getRuleVersion());
                 materialized = ChainSnapshotAdapter.fromSnapshots(snapshots, sink,
                         finding.getRuleCode(), finding.getRuleVersion());
+                if (chainPersistenceStats != null) {
+                    chainPersistenceStats.addSnapshotChains(materialized.size());
+                }
             } else {
                 materialized = PhpMapperChainAdapter.fromCallGraphJson(callGraphJson, sink,
                         finding.getRuleCode(), finding.getRuleVersion());
                 auditChainStoreService.storeChains(finding.getProjectId(), vulnerabilityId, findingEvidenceId,
                         materialized);
+                if (chainPersistenceStats != null) {
+                    chainPersistenceStats.addPhpMapperChains(materialized.size());
+                }
             }
             // S3/TODO-071：finding 污点链以 origin=SAST_SEEDED 物化入 ∪ 图（节点键 S1 canonical 对齐）
             materializeIntoUnionGraph(materialized, finding);
             return materialized.size();
         } catch (Exception chainError) {
+            if (chainPersistenceStats != null) {
+                chainPersistenceStats.incrementFailures();
+            }
             log.error("audit chain 落库失败（不阻塞 finding 主流程）ruleCode={} sink={}: {}",
                     finding.getRuleCode(), finding.getMethodName(), chainError.getMessage(), chainError);
             return 0;
@@ -234,6 +276,12 @@ public class FindingEvidencePersistenceService {
                 String callGraphJson = envelope.path("callGraph").isTextual()
                         ? envelope.path("callGraph").asText() : null;
                 int stored = persistAuditChains(finding, row.getVulnerabilityId(), row.getId(), callGraphJson);
+                if (stored == 0 && callGraphJson != null
+                        && callGraphJson.contains("go-call-graph/v1")) {
+                    // 存量回填专用：旧 go-call-graph/v1 信封退化为单链 relationship
+                    // （正常扫描路径不消费——flag 关闭时新扫描行为与现状等价）
+                    stored = replayLegacyGoEnvelope(finding, row, callGraphJson);
+                }
                 if (stored > 0) {
                     withChains++;
                     chains += stored;
@@ -247,6 +295,31 @@ public class FindingEvidencePersistenceService {
         result.put("withChains", Integer.valueOf(withChains));
         result.put("chains", Integer.valueOf(chains));
         return result;
+    }
+
+    /** 旧 go-call-graph/v1 信封的回填通道：退化为单链 relationship 后落库（幂等）。 */
+    private int replayLegacyGoEnvelope(UnifiedFinding finding, FindingEvidence row, String callGraphJson) {
+        try {
+            MethodRef sink = MethodRef.builder()
+                    .file(finding.getFile())
+                    .method(defaultText(finding.getMethodName(), "unknown-sink"))
+                    .line(finding.getLine())
+                    .build();
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> materialized =
+                    WorkerChainAdapter.fromLegacyRelationship(callGraphJson, sink,
+                            finding.getRuleCode(), finding.getRuleVersion());
+            if (materialized.isEmpty()) {
+                return 0;
+            }
+            auditChainStoreService.storeChains(finding.getProjectId(), row.getVulnerabilityId(),
+                    row.getId(), materialized);
+            materializeIntoUnionGraph(materialized, finding);
+            return materialized.size();
+        } catch (Exception chainError) {
+            log.warn("go-call-graph/v1 存量链回填失败（跳过）evidenceId={}：{}",
+                    row.getId(), chainError.getMessage());
+            return 0;
+        }
     }
 
     /** 漏洞编号：VN-日期-6 位随机十六进制（如 VN-20260903-7K3X9Q 风格），单次落库前生成。 */

@@ -46,4 +46,24 @@ public interface AuditChainRepository extends JpaRepository<AuditChainEntity, Lo
                     + "c.id, c.chainId, c.vulnerabilityId, c.sinkFile, c.sinkMethod) "
                     + "from AuditChainEntity c where c.projectId = ?1 order by c.id asc")
     List<com.codeaudit.code_audit_backend.repository.projection.ChainLightRow> findLightByProjectId(Long projectId);
+
+    /**
+     * TODO-152 P0 黑板图缓存签名探针：项目链数 + 最大链 id（单行 Object[]{count, maxId}，
+     * 空项目 maxId 为 null）。链增删/重扫换 id 即变签名；判定/边随链写入，另行由
+     * {@code AuditChainVerdictRepository.maxVerdictId} 覆盖。
+     */
+    @org.springframework.data.jpa.repository.Query(
+            "select count(c), max(c.id) from AuditChainEntity c where c.projectId = ?1")
+    List<Object[]> countAndMaxIdByProjectId(Long projectId);
+
+    // ------------------------------------------------------------------
+    // TODO-153/PR-E：链融合诊断计数（GET /api/ai-audit/chain-fusion/diagnostics）
+    // ------------------------------------------------------------------
+
+    long countByProjectId(Long projectId);
+
+    long countByProjectIdAndSource(Long projectId, String source);
+
+    /** BOUNDED 标注链数（coverage_json 非空即有标注；诊断端点 bounded 口径）。 */
+    long countByProjectIdAndCoverageJsonIsNotNull(Long projectId);
 }
