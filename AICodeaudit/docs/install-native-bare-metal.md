@@ -1,6 +1,6 @@
 # 纯裸机安装依赖（MySQL / Neo4j）
 
-Native 安装**不使用 Docker**，**不部署 Dify**。推荐 **一条命令** 由向导自动安装并启动：
+Native 安装**不使用 Docker**，也**不部署任何模型中间件**。推荐 **一条命令** 由向导自动安装并启动：
 
 ```bash
 sudo sh install/native/install.sh   # CentOS/RHEL/Rocky
@@ -16,7 +16,7 @@ sh install/native/install.sh        # macOS（Homebrew）
 | 3 | `application-local.properties` |
 | 4 | 启动服务 + `check-prereqs.sh` |
 
-审计走自建 Agent：在 **设置 → AI 模型配置** 填写 Endpoint 与 API Key。
+审计走自建 Agent：在 **设置 → 模型与密钥** 填写 Endpoint 与 API Key，backend 直连模型供应商，无需额外服务或端口。RAG 知识库为项目内本地索引（项目配置页构建），不需要外部向量库。
 
 **若系统已有 MySQL**（3306 已监听），向导会提示输入账号密码，验证后初始化 `aicodeaudit` 库。Neo4j 同理（7687）。
 
@@ -101,70 +101,26 @@ spring.neo4j.authentication.password=你的Neo4j密码
 
 ---
 
-## 3. Dify（裸机源码部署，无 Docker）
-
-Dify **官方推荐 Docker**；纯裸机须走 [Local Source Code Start](https://docs.dify.ai/en/self-host/advanced-deployments/local-source-code) 路线，在宿主机安装并配置：
-
-| 中间件 | 用途 |
-|--------|------|
-| PostgreSQL | Dify 主库 |
-| Redis | 队列 / 缓存 |
-| Weaviate（或替代向量库） | 知识库向量 |
-| Python 3.10+、Poetry | Dify API / Worker |
-| Node.js 18+、pnpm | Dify Web |
-
-### 建议步骤概要
-
-1. 克隆指定版本（与 AICodeaudit `.env` 中 `DIFY_VERSION` 对齐，如 `1.11.4`）：
-
-   ```bash
-   git clone --depth 1 --branch 1.11.4 https://github.com/langgenius/dify.git ../dify
-   ```
-
-2. 在宿主机安装 **PostgreSQL、Redis、Weaviate**（均使用系统包或官方安装包，不用 Docker）。
-
-3. 按 Dify 文档配置 `dify/api/.env`（数据库、Redis、向量库连接）。
-
-4. 分别启动 API、Worker、Web（多个终端或 systemd 单元）。
-
-5. 确认 API 可访问，例如：`http://127.0.0.1:5001`。
-
-6. 在 AICodeaudit 中配置：
-
-   ```properties
-   DIFY_API_URL=http://127.0.0.1:5001/v1/chat-messages
-   ```
-
-   并在系统设置中配置各项目 Dify API Key / 工作流。
-
-> **资源提示**：Dify 裸机全栈对内存要求较高（建议 ≥8GB 可用）。若仅需 SAST、项目管理，可暂不部署 Dify。
-
-### 不使用 Dify 时
-
-仅部署 MySQL + Neo4j + AICodeaudit 即可使用除 **AI 审计、RAG 知识库** 外的功能。
-
----
-
-## 4. 推荐安装顺序（裸机）
+## 3. 推荐安装顺序（裸机）
 
 ```text
 1. MySQL  → init-aicodeaudit.sql
 2. Neo4j  → 设密码、确认 bolt://localhost:7687
-3.（可选）Dify 源码 + PostgreSQL + Redis + 向量库
-4. sh install/native/setup-local.sh → 编辑 application-local.properties
-5. 启动 AICodeaudit JAR 或 mvn spring-boot:run
+3. sh install/native/setup-local.sh → 编辑 application-local.properties
+4. 启动 AICodeaudit JAR 或 mvn spring-boot:run
+5. 后台 设置 → 模型与密钥 填写 Endpoint / API Key（自建 Agent 直连，无需额外中间件）
 6. nginx 托管前端静态资源（Release 包内 frontend/）
 ```
 
 ---
 
-## 5. 与 Docker 版对比
+## 4. 与 Docker 版对比
 
 | 项 | 裸机 Native | Docker 版 |
 |----|-------------|-----------|
 | MySQL | 系统服务 | Compose 容器 |
 | Neo4j | 系统服务 | Compose 容器 |
-| Dify | 源码 + 多套中间件 | `install.sh` 拉取并 Compose |
+| AI 模型 | 后台设置页填 Endpoint / API Key | 同左，`install.sh` 不部署模型中间件 |
 | CodeQL | 建议 `local` + CLI | 默认 `docker` |
 
 ---
@@ -173,4 +129,3 @@ Dify **官方推荐 Docker**；纯裸机须走 [Local Source Code Start](https:/
 
 - [本机安装总览](install-native.md)
 - [安装方式选择](installation.md)
-- [Dify 源码启动（官方）](https://docs.dify.ai/en/self-host/advanced-deployments/local-source-code)

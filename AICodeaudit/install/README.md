@@ -37,7 +37,7 @@ sh install/native/install.sh         # macOS
 
 | 脚本 | 用途 |
 |------|------|
-| `install.sh` | 主向导（运行环境 + Dify + MySQL/Neo4j + 配置 + 启动） |
+| `install.sh` | 主向导（运行环境 + MySQL/Neo4j + 配置 + 启动） |
 | `start-native.sh` / `stop-native.sh` / `status-native.sh` | 服务管理 |
 | `check-prereqs.sh` | 环境检查（只读） |
 | `setup-local.sh` | 仅生成本地配置（开发时可单独用） |

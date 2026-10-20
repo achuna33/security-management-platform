@@ -211,7 +211,7 @@ def pull_and_export(ref: str, out_gz: Path) -> None:
             cmd += ["-xzf", str(path), "-C", str(rootfs)]
         else:
             cmd += ["-xf", str(path), "-C", str(rootfs)]
-        # Do not fail on IDE metadata / hardlink edge cases; Dify runtime files still extract.
+        # Do not fail on IDE metadata / hardlink edge cases; runtime files still extract.
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             print(f"[WARN] tar warnings/errors (continuing): {result.stderr[-400:]}", flush=True)

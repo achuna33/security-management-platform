@@ -50,7 +50,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `install.sh` / `install.bat` | 首次安装、拉 Dify、生成 `.env` |
+| `install.sh` / `install.bat` | 首次安装、生成 `.env` |
 | `start.sh` / `start.bat` | 启动 Compose |
 | `stop.sh` / `stop.bat` | 停止 |
 | `status.sh` / `status.bat` | 健康检查 |
@@ -58,7 +58,7 @@
 
 根目录 `install.sh` 等为 **4 行转发**，便于在仓库根执行；逻辑以本目录为准。
 
-已知问题见 [docker/ISSUES.md](docker/ISSUES.md)（原 `install/ISSUES.md`）。
+已知问题见 [docker/ISSUES.md](docker/ISSUES.md)（历史台账，仅供追溯；原 `install/ISSUES.md`）。
 
 ## install/native/ — 裸机实现
 

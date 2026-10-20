@@ -87,9 +87,8 @@ cp -R "$BUILD_DIR/frontend/"* "$STAGING/artifacts/frontend/"
 cp "$ROOT_DIR/scripts/install-codeql.sh" "$STAGING/scripts/"
 chmod +x "$STAGING/scripts/install-codeql.sh"
 
-# Compose 卷挂载目录占位 + Dify 离线包
+# Compose 卷挂载目录占位
 touch "$STAGING/tools/.gitkeep"
-release_copy_dify_offline "$ROOT_DIR" "$STAGING"
 
 # 一键启动（未安装则先 install）
 cp "$ROOT_DIR/one-click-start.sh" "$STAGING/"
@@ -98,7 +97,6 @@ chmod +x "$STAGING/one-click-start.sh" "$STAGING/一键启动.sh" 2>/dev/null ||
 
 GIT_SHA="$(release_git_sha "$ROOT_DIR")"
 BUILD_TIME="$(release_build_time)"
-DIFY_VER="$(release_dify_version "$ROOT_DIR")"
 
 cat >"$STAGING/MANIFEST.txt" <<EOF
 product=AICodeaudit
@@ -110,8 +108,6 @@ install=./install.sh
 one_click=./一键启动.sh
 artifacts=artifacts/backend/code-audit-backend.jar, artifacts/frontend/
 dockerfiles=docker/backend.Dockerfile.release, docker/frontend.Dockerfile.release
-dify_version=${DIFY_VER}
-dify_offline=third-party/dify-offline-${DIFY_VER}.tar.gz (if present)
 EOF
 
 sed "s/@VERSION@/${VERSION}/g" "$SCRIPT_DIR/templates/INSTALL-docker.md" >"$STAGING/INSTALL.md"

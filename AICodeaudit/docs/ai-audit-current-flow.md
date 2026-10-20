@@ -1,30 +1,33 @@
 # AI 审计现有流程总览
 
-本文档总结当前 `AIAudit` 页面与后端 `ai-audit` 模块的实际运行流程，覆盖主聊天、RAG 知识库、Dify 同步、状态流转与数据落库。
+本文档总结当前 `AIAudit` 页面与后端 `ai-audit` 模块的实际运行流程，覆盖主聊天、RAG 本地索引、模型调用、状态流转与数据落库。
 
 ## 1. 页面入口与上下文
 
-- 前端页面：`frontend/src/pages/AIAudit.tsx`
+- 前端页面：`frontend/src/pages/AIAudit.tsx`（AI 审计 / 对话）；RAG 知识库管理在 `frontend/src/pages/ProjectConfig.tsx`「系统知识库」区块
 - 后端主控制器：`backend/src/main/java/com/codeaudit/code_audit_backend/controller/AIAuditController.java`
-- RAG 控制器：`backend/src/main/java/com/codeaudit/code_audit_backend/controller/RagKnowledgeBaseController.java`
-- RAG 服务：`backend/src/main/java/com/codeaudit/code_audit_backend/audit/report/RagKnowledgeBaseService.java`
+- AI 运行时：`NativeAgentRuntime` + `SkillEngineInvoker`（直连模型供应商 HTTP）
+- 会话服务：`AiChatSessionService`（`backend-scan-orch/.../audit/ai/AiChatSessionService.java`）
+- RAG：`LocalRagIndexService`（构建）、`LocalKeywordRagRetriever`（检索）、`LocalRagIndexStore`（落盘）
 
 页面支持两种上下文进入方式：
 
 1. 从外部携带 `systemInfo`（systemId/projectId/userId 等）进入；
 2. 页面内手动选择系统与项目。
 
-Dify **user** 统一为 `project-{projectId}`；**scene / conversation** 按能力隔离：
+会话 `user_id` 统一为 `project-{projectId}`（无项目时为 `user-{id}` / 登录名 / `anonymous`）；**scene / session** 按能力隔离：
 
-| 能力 | DB scene | conversation 粒度 |
-|------|----------|-------------------|
-| 主聊天 | `audit_chat` | 每项目一条 |
+| 能力 | DB scene | 会话粒度 |
+|------|----------|----------|
+| 主聊天 | `audit_chat` | 一项目多会话，`sessionId` 精确路由 |
 | 批量漏洞 AI 审计 | `defect_audit:{漏洞ID}` | 每漏洞一条（同漏洞补码迭代共用） |
-| RAG 知识库构建 LLM | `rag_build` | 每项目一条（构建任务内多轮共用） |
+| 单漏洞调用链路径审计 | `defect_audit:{漏洞ID}:p:{路径哈希}` | 每路径一条 |
 
-## 2. 主聊天流程（系统级隔离 + 持久化）
+新建会话统一写 `ai_chat_sessions.provider = 'native'`；历史行（`provider` 为旧值）随迁移保留，仅作数据追溯。
 
-## 2.1 前端发送
+## 2. 主聊天流程（项目级隔离 + 多会话持久化）
+
+### 2.1 前端发送
 
 用户在聊天框发送消息后，前端通过 SSE 调用：
 
@@ -33,163 +36,132 @@ Dify **user** 统一为 `project-{projectId}`；**scene / conversation** 按能�
 携带参数：
 
 - `message`
-- `userId`
-- `systemId`
-- `projectId`
-- `conversationId`（可选，前端已保存时透传）
+- `userId`、`systemId`、`projectId`
+- `sessionId`（当前会话，精确路由；缺省回退项目下最近 active 会话）
+- `newSession=true`（「新建会话」首条消息强制新建）
+- `conversationId`（可选，仅当 DB 会话尚无 conversation_id 时作首次兜底）
 
-## 2.2 后端会话解析
+### 2.2 后端会话解析
 
-后端优先级（`AiChatSessionService`）：
+`AiChatSessionService.resolveChatSession(sessionId, newSession, ...)` 的优先级：
 
-1. 读取当前项目 + scene 的 DB 会话 `conversation_id`（主键：`projectId + scene`，`userId = project-{projectId}`）；
-2. 仅当 DB 为空时接受前端首次透传的 `conversationId`；
-3. 再兼容内存预热映射（重启后由 DB 回填）。
+1. `newSession=true` 或 `sessionId` 无命中时新建 `ai_chat_sessions` 行（`scene=audit_chat`）；
+2. 命中 `sessionId` 时直接复用该行；缺省时按项目 + scene 取最近活跃会话；
+3. `conversation_id` 以 DB 会话字段为权威，为空时才采纳前端首次透传值；
+4. 同一作用域出现多条 active 会话时仅保留一条，其余置 `archived`。
 
-之后调用 `DifyStreamClient.sendStreamingMessage(...)` 发起流式请求，并把 `thinking/answer/fullAnswer/conversation_id` 持续通过 SSE 回传前端。
+同一 `requestId` 的重复提交会被幂等拦截。
 
-## 2.3 落库策略
+### 2.3 模型调用（自建 NativeAgent）
 
-当前已将主聊天做成作用域持久化：
+后端把本轮交给 `NativeAgentRuntime`（scene=`CHAT`）：
 
-- 会话表：`ai_chat_sessions`
-- 消息表：`ai_chat_messages`
+- **chat Agent 工具循环**（`ai.audit.chat-agent-loop`，默认开）：经 `AgentGraphRunner` 多轮 function calling，模型可调用 `rag_search`、`get_project_context`、`list_findings`、`get_current_model`；`projectId` 由服务端权威注入，模型参数不可伪造跨项目检索；
+- **开关关闭时**走单发路径：`enrichWithRag` 预取知识库片段拼入 prompt，再由 `SkillEngineInvoker` 调模型；
+- `thinking / answer / conversation_id / session_id` 持续通过 SSE 回传，工具起止与轮次事件以 `tool` 事件外抛；
+- 模型失败经 `LlmErrorClassifier.humanize` 归一为可读错误；CHAT 场景有会话级 token 预算，超限提示新建会话；
+- 客户端断连时按 `requestId` 取消本轮 Agent 循环，已流出内容照常落库。
 
-关键点：
+### 2.4 落库策略
 
-- 同一作用域唯一键：`(user_id, system_id, project_id, scene)`
-- 流完成时保存用户消息与助手消息；
-- 若 Dify 报错，错误消息也按 assistant/error 形式落库；
-- `conversation_id` 与 `last_message_at` 同步更新。
+- 会话表：`ai_chat_sessions`；消息表：`ai_chat_messages`
+- 用户消息在发起 Agent 请求前即入库（防断连丢失）
+- 流结束时保存助手消息（含 thinking、模型快照、上下文元数据）；模型/网络错误也以 assistant/error 形式落库
+- `conversation_id`、`last_message_at` 同步更新
 
-## 2.4 前端历史恢复与切换
+### 2.5 前端历史恢复与切换
 
-切换系统/项目时，前端会调用：
+- `GET /api/ai-audit/chat/history?scene=audit_chat&sessionId=...` 按会话加载历史消息
+- 会话列表：`GET /api/ai-audit/projects/{projectId}/chat-sessions`
+- 重命名 / 删除单个会话：`PATCH` / `DELETE /api/ai-audit/chat-sessions/{sessionId}`
+- 清空当前作用域：`DELETE /api/ai-audit/chat/history`
 
-- `GET /api/ai-audit/chat/history`
-
-按作用域加载历史消息并恢复 `conversationId`。  
-点击清空会调用：
-
-- `DELETE /api/ai-audit/chat/history`
-
-只清理当前作用域的会话与消息，不影响其他系统/项目。
-
-## 2.5 批量漏洞 AI 审计（hit-defects）
+### 2.6 批量漏洞 AI 审计（hit-defects）
 
 - SSE：`GET /api/ai-audit/hit-defects`
-- 后台任务：`POST /api/ai-audit/hit-defects/jobs` + 同上接口带 `jobId` 订阅进度
-- 编排：`HitDefectAuditOrchestrator`（有界并发，默认 `ai.audit.dify-concurrency=4`）
+- 后台任务：`POST /api/ai-audit/hit-defects/jobs`、`GET /api/ai-audit/hit-defects/jobs/{jobId}`、`POST /api/ai-audit/hit-defects/jobs/{jobId}/cancel`
+- 编排：`HitDefectAuditOrchestrator`（有界并发，`ai.audit.llm-concurrency` 默认 4；单次模型超时 `ai.audit.llm-timeout-seconds`，配置缺省时代码兜底 180s、随包配置默认 600s；旧 `dify-*` 键仍兼容读取）
 
 常用参数：
 
 - `projectId`（必填）
-- `systemId`、`userId`（可选；Dify user 仍以 `project-{projectId}` 为准）
-- `skipAudited`、`force`、`concurrency`
+- `systemId`、`userId`（可选；会话 `user_id` 仍以 `project-{projectId}` 为准）
+- `skipAudited`、`force`、`concurrency`、`defectIds`
 
 **已废弃参数 `conversationId`**
 
-- 批量审计不再使用项目级单一 Dify 会话；每条漏洞在 `ai_chat_sessions.scene = defect_audit:{id}` 下自动创建/复用 conversation。
+- 批量审计不再使用项目级单一 conversation；每条漏洞在 `ai_chat_sessions.scene = defect_audit:{id}` 下自动创建/复用会话。
 - 请求若仍传 `conversationId`，后端记录 WARN 并**忽略**（兼容旧客户端，无效果）。
-- 主聊天 `GET /api/ai-audit/chat` 的 `conversationId` **仍然有效**，勿与 hit-defects 混用。
-- `GET /api/ai-audit/chat/history?scene=defect_audit` 会合并所有 `defect_audit:*` 消息；返回的 `conversationId` 仅表示最近活跃的一条 session，不能用于续跑整批审计。
+- 主聊天 `GET /api/ai-audit/chat` 的 `conversationId` 仅作首次兜底（见 2.2），勿与 hit-defects 混用。
+- `GET /api/ai-audit/chat/history?scene=defect_audit` 会合并所有 `defect_audit:*` 消息；返回的 `conversationId` 仅表示最近活跃的一条 session。
 
-## 3. RAG 知识库流程（创建/重建/上传/续建）
+## 3. RAG 知识库流程（本地索引）
 
-## 3.1 前端入口
+### 3.1 前端入口
 
-RAG 相关动作位于 `AIAudit` 左侧知识库模块：
+RAG 管理已收敛到**项目配置页「系统知识库」**区块（`RagKnowledgeBaseSection.tsx`）：
 
-- 创建：`/api/ai-audit/rag/create-stream`
-- 重建：`/api/ai-audit/rag/rebuild-stream`
-- 仅上传：`/api/ai-audit/rag/upload-stream`
-- 断点续建：`/api/ai-audit/rag/resume-stream`
+- 状态：`GET /api/ai-audit/rag/local/status?projectId=`
+- 构建 / 重建：`POST /api/ai-audit/rag/local/build?projectId=`
+- 删除：`DELETE /api/ai-audit/rag/local?projectId=`
 
-同时支持：
+构建为异步任务，前端轮询 status 展示 `buildStage` / `buildPercentage`。旧 AI 审计侧栏入口与 `rag/create|rebuild|upload|resume-stream` 等流式端点已随旧架构下线。
 
-- 状态查询：`/api/ai-audit/rag/status`
-- 历史查询：`/api/ai-audit/rag/history`
-- 检查点查询/清理：`/api/ai-audit/rag/checkpoint`
+### 3.2 核心执行链路（`LocalRagIndexService.build`）
 
-## 3.2 创建前配置
+1. 扫描项目源码包（`project_configs.file_uuid` 指向的 ZIP/目录）与已生成的 `kb/kb-{projectId}.md`，按路径黑名单过滤、单文件 ≤200KB；
+2. 本地分块：800 字符 / 80 重叠，单项目上限 5000 块；
+3. embedding：按项目级覆盖 →「RAG 嵌入模型」绑定解析 OpenAI 兼容 `/embeddings`，不可用或不支持的协议回退哈希向量；结果记录 `embeddingSource` / `embeddingModel`（查询侧沿用索引记录的模型，保证同空间）；
+4. 写入 `{uploadPath}/rag/{projectId}/index.json`，记录 `fileCount` / `chunkCount` / `updatedAt`。
 
-点击“创建知识库”会先走两步：
+全程纯本地，无 LLM 轮次、无外部向量库、无工作流 / DSL 同步。
 
-1. `GET /api/ai-audit/rag/create-preview` 读取默认配置；
-2. `POST /api/ai-audit/rag/create-config` 提交用户确认后的配置（索引模式、process_rule 等）。
+### 3.3 检索消费
 
-后端将配置暂存为 `pendingCreateOverrides`，在真正 `create-stream` 时消费并生效。
+`LocalKeywordRagRetriever` 读取本地索引，按分词重叠 + 向量相似度排序返回 `RagHit`：
 
-## 3.3 核心执行链路
+- **AI 对话**：作为 `rag_search` 工具由模型自主调用；
+- **调用链审计**：审计前预取少量片段拼入 prompt 作为背景，并明确「知识库仅作背景、结论必须以调用链为准」。
 
-`RagKnowledgeBaseService.createKnowledgeBaseInternal(...)` 和 `rebuildKnowledgeBaseInternal(...)` 的主过程：
+## 4. 模型与错误处理要点
 
-1. 构建/重建系统知识库 MD（支持多轮增强：语义轮次 / 读写态 / 传统迭代）；LLM 使用 `scene=rag_build` 会话（与漏洞审计隔离），轮次 prompt/摘要写入 `ai_chat_messages`；
-2. 创建或复用 Dify Dataset；
-3. 上传 MD 文档到 Dataset；
-4. 保存 `DIFY_DATASET_ID_<projectId>` 和 `DIFY_DOC_ID_<projectId>`；
-5. 回填章节状态元数据；
-6. 触发 Dify 工作流同步（系统级隔离 app）；
-7. 将同步结果通过 SSE 回传前端，并写入构建历史。
-
-## 3.4 MD Ready 两阶段机制
-
-为避免重复跑大模型，流程支持“先写盘后上传”分离：
-
-- MD 写盘成功后设置 `mdReady`；
-- 若后续上传失败，可跳过 LLM 轮次直接上传本地 MD；
-- 上传成功后清除 `mdReady` 标记。
-
-## 3.5 构建过程事件流
-
-RAG SSE 过程会发出状态/进度类事件（如 `status/progress/section_prompt/section_token/section_done/file_manifest/file_request/file_supplied/done/error`），前端会：
-
-- 在右侧主聊天流中展示关键阶段日志；
-- 将 RAG 提示/响应按分类追加到对话区域；
-- 对 workflow 同步成功/失败消息做实时显示。
-
-## 4. Dify 交互要点
-
-当前已实现的关键策略：
-
-- 模型可配置（审计模型与RAG模型分离）；
-- Dify 调用错误会记录后端日志，并以 assistant 消息返回前端；
-- workflow 层面的失败事件会被解析并透传；
-- 知识库上传成功后触发 DSL 同步与发布；
-- 系统级隔离：一套系统对应独立 Dify app 与 API Key（避免并发串扰）。
+- 模型配置统一在后台 **设置 → 模型与密钥**（AI 审计分组，`settings?tab=ai-providers`）：录入 Provider / Endpoint / API Key，再按用途（代码审计 / 交互对话 / RAG 生成 / RAG 嵌入）绑定条目；旧「AI 模型配置」页已收敛为迁移说明。
+- 审计与对话均由自建 Agent 直连模型供应商 HTTP，无独立模型中间层；旧应用 / API Key 配置已随拆除退役。
+- 模型调用错误由 `LlmErrorClassifier` 归类为可读消息，写入后端日志并以 assistant 消息返回前端，同时落库。
+- 并发与超时：`ai.audit.llm-concurrency`、`ai.audit.llm-timeout-seconds`（旧 `dify-*` 键兼容读取）。
 
 ## 5. 数据持久化现状
 
 当前 AI 审计相关持久化主要包括：
 
-1. 聊天会话与消息  
-   - `ai_chat_sessions`
-   - `ai_chat_messages`
+1. 聊天会话与消息
+   - `ai_chat_sessions`（scene / provider / conversation_id / title）
+   - `ai_chat_messages`（role / content / thinking / 模型快照 / 上下文元数据）
 
-2. RAG 构建全流程  
-   - `rag_build_history`（running/success/failed/partial 全生命周期）
-   - 包含过程日志、错误信息、workflow 同步结果、最终快照
+2. RAG 本地索引
+   - 索引文件：`{uploadPath}/rag/{projectId}/index.json`（chunk + 向量 + 元数据）
+   - `rag_kb_create_config`：检索参数（`process_rule_json`）
 
-3. 运行配置与关联ID  
-   - `env_variables`（数据集 ID、文档 ID、模型配置、流程标记等）
+3. 历史遗留（只读，新流程不再写入）
+   - `rag_build_history` / `rag_build_checkpoints`（旧构建过程记录，供追溯）
+   - `env_variables` 中的旧数据集 / 文档 / 工作流字段
 
 ## 6. 当前端到端时序（简版）
 
-1. 用户选择系统/项目；
-2. 前端加载该作用域聊天历史并恢复 conversationId；
-3. 用户发消息，后端按作用域复用/创建会话后调用 Dify 流式对话；
-4. 前端实时展示 thinking/answer；
+1. 用户选择系统 / 项目；
+2. 前端加载该作用域的会话列表与当前会话历史；
+3. 用户发消息，后端解析 / 创建会话后交 `NativeAgentRuntime`（chat 工具循环或单发）直连模型；
+4. 前端实时展示 thinking / answer 与工具事件；
 5. 流结束后会话与消息入库；
-6. 用户可发起 RAG 创建（先确认配置）；
-7. 后端生成 MD -> 上传 Dify -> 同步 workflow -> SSE 回传状态；
-8. RAG 结果与过程全量入库，前端可查询状态与历史。
+6. 用户可在项目配置页构建 / 重建本地 RAG 索引，前端轮询进度，索引落盘；
+7. 批量 AI 审计时预取知识库背景 + 调用链上下文，逐漏洞写入审计结论与会话消息。
 
 ## 7. 现状结论
 
 当前 AI 审计流程已具备：
 
-- 系统/项目级会话隔离；
-- 聊天与构建过程持久化；
-- Dify 流式交互与错误透传；
-- RAG 两阶段构建上传与可恢复重试；
-- workflow 同步状态可视化与历史追踪。
+- 系统 / 项目级会话隔离与多会话管理；
+- 聊天与审计过程持久化、断连取消与部分内容落库；
+- 自建 Agent 直连模型供应商，错误可读化与并发 / 超时可控；
+- RAG 本地索引：手动构建、纯本地方块与同源 embedding、无外部依赖；
+- 不再依赖外部工作流编排 / DSL / Dataset 中间层。

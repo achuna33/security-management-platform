@@ -1,17 +1,19 @@
 # GitHub Releases 发布与双安装版设计方案
 
+> **历史说明（2026-10）**：Dify 已从运行时、安装与打包链中拆除。本文档中涉及 Dify 的内容（源码拉取、离线包、中间件）均为历史设计；**当前发布物不再包含任何 Dify 相关产物**。AI 模型在后台「设置 → 模型与密钥」配置，由自建 Agent 直连模型供应商。
+
 ## 1. 目标
 
 | 目标 | 说明 |
 |------|------|
 | **制品上 Releases** | 用户从 [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github) 下载，无需克隆全仓库即可部署 |
-| **Docker 安装版** | 一条命令拉起 Compose（含可选 Dify），依赖宿主机 Docker |
+| **Docker 安装版** | 一条命令拉起 Compose（前端 + backend + MySQL + Neo4j + worker），依赖宿主机 Docker |
 | **非 Docker 安装版** | JAR + 前端静态资源 + 文档，本机 JDK / MySQL / Neo4j |
 | **版本可追溯** | Tag ↔ 构建提交 ↔ 附件 SHA256 ↔ Release Notes |
 
 不在 Releases 中打包的内容（保持现有策略）：
 
-- Dify 全量源码（体积大、有独立版本）；Docker 版安装时由 `install/docker` 脚本按 `DIFY_VERSION` 克隆
+- **历史**：Dify 全量源码 / 离线包 / 中间件 —— 2026-10 起已从运行时与打包链拆除，发布物不再包含
 - CodeQL CLI zip、`tools/codeql/`（见 `third-party/` 与安装文档）
 - License 私钥、`.env` 真实密码
 
@@ -112,7 +114,7 @@ aicodeaudit-native-1.0.0/
 │   └── assets/
 ├── config/
 │   ├── application.properties.example   # 生产外部配置模板
-│   └── env.example                      # MYSQL_PASSWORD、NEO4J、DIFY_API_URL 等
+│   └── env.example                      # MYSQL_PASSWORD、NEO4J_PASSWORD、JWT_SECRET 等
 └── install/native/
     ├── check-prereqs.sh
     └── setup-local.sh         # 可选：生成配置说明
@@ -121,7 +123,7 @@ aicodeaudit-native-1.0.0/
 ### 5.2 用户安装路径
 
 ```text
-1. 安装 JDK 8、MySQL、Neo4j（及可选 Dify）
+1. 安装 JDK 8、MySQL、Neo4j
 2. 解压 native 包
 3. 复制 config/env.example → 环境变量或 application 覆盖
 4. java -jar backend/code-audit-backend.jar
@@ -172,11 +174,11 @@ aicodeaudit-docker-1.0.0/
 ```bash
 tar xzf aicodeaudit-docker-1.0.0.tar.gz && cd aicodeaudit-docker-1.0.0
 cp .env.example .env
-./install.sh          # 拉 Dify + compose up --build
+./install.sh          # compose up --build（不再拉取模型中间件）
 ```
 
 **优点**：与仓库行为一致，无需 GHCR。  
-**缺点**：首次 `install.sh` 需 **git + 网络** 拉 Dify；本机需 **Docker 构建** backend/frontend。
+**缺点**：首次 `install.sh` 需 **Docker 构建** backend/frontend（git + 网络用于拉基础镜像）。
 
 ### 6.2 方案 B（Phase 2，推荐生产）：预构建镜像 + 精简 Compose
 
@@ -184,7 +186,7 @@ Release 附件改为「轻量包」+ GHCR 镜像：
 
 - `docker-compose.release.yml` 中 `image: ghcr.io/.../aicodeaudit-backend:1.0.0`，**去掉 build 段**
 - `install.sh` 增加 `--from-release`：不 `--build`，只 `compose pull && up`
-- Dify 仍通过 `dify-official.sh` 克隆（或文档说明使用外部 Dify + `--standalone`）
+- AI 模型由自建 Agent 直连模型供应商，安装时不拉取任何模型中间件；安装后在后台「设置 → 模型与密钥」配置
 
 **优点**：安装快、可复现。  
 **缺点**：需维护 GHCR 权限与 CI push。
@@ -194,8 +196,7 @@ Release 附件改为「轻量包」+ GHCR 镜像：
 | 维度 | Native 附件 | Docker 附件（A） | Docker 附件（B） |
 |------|-------------|------------------|------------------|
 | 是否含 JAR/静态站 | ✅ | ❌（现场 build） | ❌（用镜像） |
-| 是否含 Dify | ❌ | ❌（脚本克隆） | ❌ |
-| 宿主机依赖 | JDK、DB | Docker、git、curl | Docker、git（Dify） |
+| 宿主机依赖 | JDK、DB | Docker、git、curl | Docker、git |
 | 适合场景 | 裸机、内网无 Docker | 通用 Compose | 生产快速部署 |
 
 ---
@@ -225,7 +226,6 @@ SHA256 见同版本 `*.sha256` 文件。
 
 ### 组件版本
 
-- Dify（Docker 同栈默认拉取）：1.11.4
 - JDK（非 Docker）：8
 ```
 
@@ -310,8 +310,7 @@ jobs:
 
 1. **Docker Phase 1 是否包含完整 `backend/`、`frontend/` 源码**（tar 变大 ~数十 MB）还是仅 Dockerfile + 预构建镜像（Phase 2）？
 2. **版本号单一来源**：仅 `pom.xml` 还是增加根目录 `VERSION` 文件供前端/脚本读取？
-3. **Dify**：Release Notes 固定 `DIFY_VERSION` 还是允许安装时覆盖？
-4. **最低支持平台**：Native 是否区分 `linux-amd64` / `darwin-arm64`（JAR 通用，主要差在外层脚本与文档）？
+3. **最低支持平台**：Native 是否区分 `linux-amd64` / `darwin-arm64`（JAR 通用，主要差在外层脚本与文档）？
 
 ---
 

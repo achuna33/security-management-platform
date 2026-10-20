@@ -100,7 +100,7 @@ mkdir -p "$STAGING/backend" "$STAGING/frontend" "$STAGING/install/native/templat
 cp "$JAR" "$STAGING/backend/code-audit-backend.jar"
 cp -R "$FRONTEND_DIR/dist/." "$STAGING/frontend/"
 
-# 同步裸机安装辅助脚本（不含已拆除的 Dify 栈）。
+# 同步裸机安装辅助脚本（不含已拆除的旧运行时栈）。
 for file in install-deps-baremetal.sh start-native.sh stop-native.sh; do
   [ -f "$ROOT_DIR/install/native/$file" ] || continue
   cp "$ROOT_DIR/install/native/$file" "$STAGING/install/native/$file"
@@ -165,16 +165,6 @@ if [ -d "$INSTALL_ROOT/install/native" ] && [ -d "$UPDATE_SRC/install/native" ];
   done
 fi
 
-dify_env=""
-for candidate in "$INSTALL_ROOT/dify/api/.env" "$INSTALL_ROOT/AICodeaudit/dify/api/.env"; do
-  [ -f "$candidate" ] && dify_env="$candidate" && break
-done
-if [ -n "$dify_env" ] \
-  && grep -qE '^CONSOLE_API_URL=http://(127\.0\.0\.1|localhost)' "$dify_env" 2>/dev/null; then
-  warn "检测到 $dify_env 中 CONSOLE_API_URL 仍为 127.0.0.1/localhost"
-  warn "请改为实际访问地址后重启 Dify"
-fi
-
 if [ -x "$INSTALL_ROOT/install/native/restart.sh" ]; then
   info "重启服务..."
   bash "$INSTALL_ROOT/install/native/restart.sh" || true
@@ -203,7 +193,7 @@ cat >"$STAGING/APPLY.md" <<EOF
 
 - 后端应用：\`backend/code-audit-backend.jar\`
 - 前端静态资源：\`frontend/\`
-- 裸机安装场景的 Dify/安装辅助脚本补丁
+- 裸机安装场景的安装辅助脚本补丁
 
 更新脚本会自动备份原后端 JAR 为
 \`backend/code-audit-backend.jar.bak.<时间戳>\`，并将原前端目录备份为
@@ -232,7 +222,7 @@ cd /path/to/AICodeaudit
 bash /path/to/${PKG_NAME}/apply-update.sh /path/to/${PKG_NAME}
 \`\`\`
 
-脚本会覆盖后端和前端，尝试同步裸机 Dify 脚本，并重启服务。Docker 安装版不使用此更新脚本，请通过对应的 Docker 发布包升级。
+脚本会覆盖后端和前端，尝试同步裸机安装脚本，并重启服务。Docker 安装版不使用此更新脚本，请通过对应的 Docker 发布包升级。
 
 ## 回滚
 

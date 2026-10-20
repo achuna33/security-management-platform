@@ -1,6 +1,6 @@
 #!/bin/sh
 # 打包完整非 Docker 安装包 -> Releases/dist/AICodeaudit.tar.gz
-# 含：JAR/前端、Native 安装脚本、Dify 离线包、CodeQL（Linux）、一键启动
+# 含：JAR/前端、Native 安装脚本、CodeQL（Linux）、一键启动
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -28,11 +28,6 @@ if [ ! -f "$BUILD_DIR/backend/code-audit-backend.jar" ]; then
   exit 1
 fi
 
-if [ "${SKIP_DIFY_OFFLINE:-0}" != "1" ] \
-  && [ ! -f "$ROOT_DIR/third-party/dify-offline-$(release_dify_version "$ROOT_DIR")-${PACKAGE_ARCH}.tar.gz" ]; then
-  TARGET_ARCH="$PACKAGE_ARCH" sh "$SCRIPT_DIR/pack-dify-offline.sh"
-fi
-
 # 完全离线：默认在有 Docker 的 Rocky 9 构建机上预下载全部依赖
 BUILD_OFFLINE_FULL="${BUILD_OFFLINE_FULL:-1}"
 
@@ -42,21 +37,13 @@ if [ "${BUILD_OFFLINE_FULL}" = "1" ]; then
     sh "$SCRIPT_DIR/pack-offline-runtime.sh"
   case "$PACKAGE_RUNTIME_TAG" in
     el7|centos7|rhel7|linux7)
-      # CentOS 7：优先 Dify 官方镜像 rootfs（chroot，自带高版本 glibc），宿主仅需 glibc 2.17
-      if [ ! -f "$ROOT_DIR/third-party/dify-offline-$(release_dify_version "$ROOT_DIR")-${PACKAGE_ARCH}.tar.gz" ]; then
-        TARGET_ARCH="$PACKAGE_ARCH" sh "$SCRIPT_DIR/pack-dify-offline.sh" || true
-      fi
       # EL7 系统 PG 过旧：把 PostgreSQL 15 rootfs 打进安装包（已存在且架构正确则跳过重拉）
       TARGET_ARCH="$PACKAGE_ARCH" sh "$SCRIPT_DIR/pack-postgresql-rootfs.sh" || {
         release_err "PostgreSQL 15 rootfs 打包失败（EL7 完全离线必需）"
         exit 1
       }
       ;;
-    *)
-      TARGET_ARCH="$PACKAGE_ARCH" FORCE_REPACK=1 BUILD_OFFLINE_DEPS=1 sh "$SCRIPT_DIR/pack-dify-offline.sh"
-      ;;
   esac
-  TARGET_ARCH="$PACKAGE_ARCH" FORCE_REPACK=1 sh "$SCRIPT_DIR/pack-dify-rootfs.sh"
 elif [ "${SKIP_OFFLINE_RUNTIME:-0}" != "1" ] \
   && [ ! -f "$ROOT_DIR/third-party/.offline-install" ]; then
   TARGET_ARCH="$PACKAGE_ARCH" RUNTIME_TAG="$PACKAGE_RUNTIME_TAG" \
@@ -115,10 +102,6 @@ if [ -f "$ROOT_DIR/scripts/verify-full-offline-assets.sh" ]; then
   cp "$ROOT_DIR/scripts/verify-full-offline-assets.sh" "$STAGING/scripts/"
   chmod +x "$STAGING/scripts/verify-full-offline-assets.sh"
 fi
-if [ -f "$ROOT_DIR/scripts/pack-plugin-python-wheels.sh" ]; then
-  cp "$ROOT_DIR/scripts/pack-plugin-python-wheels.sh" "$STAGING/scripts/"
-  chmod +x "$STAGING/scripts/pack-plugin-python-wheels.sh"
-fi
 touch "$STAGING/tools/.gitkeep"
 
 # 离线依赖：
@@ -127,12 +110,10 @@ touch "$STAGING/tools/.gitkeep"
 if [ "$OFFLINE_BUNDLE_SCOPE" = "all" ]; then
   release_copy_all_offline_assets "$ROOT_DIR" "$STAGING"
 else
-  release_copy_dify_offline "$ROOT_DIR" "$STAGING"
   release_copy_codeql_offline "$ROOT_DIR" "$STAGING"
   release_copy_db_offline "$ROOT_DIR" "$STAGING"
   release_copy_offline_runtime "$ROOT_DIR" "$STAGING"
 fi
-release_write_dify_component_manifest "$ROOT_DIR" "$STAGING"
 
 (
   cd "$STAGING"
@@ -160,24 +141,11 @@ target_arch=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "
 target_runtime_tag=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "$PACKAGE_RUNTIME_TAG")
 offline_bundle_scope=${OFFLINE_BUNDLE_SCOPE}
 rpm_transaction_verified=$([ "${SKIP_OFFLINE_TRANSACTION_TEST:-0}" = "1" ] && printf 0 || printf 1)
-required_components=runtime,mysql,postgresql,redis,nginx,nodejs,jdk8,jdk21,neo4j,dify,plugin-daemon,sandbox,squid,weaviate,uv
+required_components=runtime,mysql,postgresql,redis,nginx,nodejs,jdk8,jdk21,neo4j,weaviate,uv
 EOF
 
 if [ "$OFFLINE_BUNDLE_SCOPE" = "all" ]; then
   sh "$STAGING/scripts/verify-full-offline-assets.sh" "$STAGING"
-fi
-
-STAGED_DIFY="$(find "$STAGING/third-party" -maxdepth 1 -type f \
-  -name "dify-offline-$(release_dify_version "$ROOT_DIR")*.tar.gz" \
-  -print -quit 2>/dev/null || true)"
-STAGED_DIFY_ROOTFS="$(find "$STAGING/third-party/dify-rootfs" -type f -name 'api.tar.gz' -print -quit 2>/dev/null || true)"
-if [ ! -f "$STAGED_DIFY" ] && [ ! -f "$STAGED_DIFY_ROOTFS" ]; then
-  release_err "发布包缺少 Dify 离线包: $STAGED_DIFY"
-  exit 1
-fi
-if [ -f "$STAGED_DIFY" ] && tar -tzf "$STAGED_DIFY" 2>/dev/null | grep -Eq '(^|/)(\.DS_Store|\._[^/]*|__MACOSX)(/|$)'; then
-  release_err "Dify 离线包包含 macOS 元数据，拒绝生成发布包: $STAGED_DIFY"
-  exit 1
 fi
 
 # 一键启动
@@ -202,7 +170,6 @@ exec sh "$ROOT/install/native/start-native.sh" "$@"
 EOF
 chmod +x "$STAGING/install.sh" "$STAGING/start.sh"
 
-DIFY_VER="$(release_dify_version "$ROOT_DIR")"
 GIT_SHA="$(release_git_sha "$ROOT_DIR")"
 BUILD_TIME="$(release_build_time)"
 
@@ -214,18 +181,13 @@ built_at=${BUILD_TIME}
 git_commit=${GIT_SHA}
 one_click=./一键启动.sh
 install=./install.sh
-dify_offline=third-party/dify-offline-*.tar.gz
 codeql=third-party/codeql-linux64.zip
 mysql_offline=third-party/mysql-*/runtime-rpms/ or *.rpm-bundle.tar
 runtime_tag=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "$PACKAGE_RUNTIME_TAG")
 offline_bundle_scope=${OFFLINE_BUNDLE_SCOPE}
 neo4j_offline=third-party/neo4j/neo4j-community-*-unix.tar.gz
-dify_components=DIFY-COMPONENTS.manifest
-sandbox=third-party/dify-sandbox/<arch>/dify-sandbox
-plugin_daemon=third-party/plugin-daemon/<arch>/dify-plugin-daemon
-ssrf_proxy=third-party/squid/<arch>/*.rpm
 weaviate=third-party/weaviate/<arch>/weaviate
-note=非 Docker 完整安装包；BUILD_OFFLINE_FULL=1 时目标机无需外网（含 Dify 预构建依赖）
+note=非 Docker 完整安装包；BUILD_OFFLINE_FULL=1 时目标机无需外网（含预构建离线依赖）
 EOF
 
 sed "s/@VERSION@/${VERSION}/g" "$SCRIPT_DIR/templates/INSTALL-native.md" >"$STAGING/INSTALL.md"
@@ -235,16 +197,12 @@ cat >>"$STAGING/INSTALL.md" <<EOF
 
 ## 本包已含离线依赖
 
-- \`third-party/dify-offline-${DIFY_VER}-${PACKAGE_ARCH}.tar.gz\` — Dify 当前架构预构建包（安装时无需 GitHub/PyPI/npm）
 - \`third-party/codeql-linux64.zip\` — CodeQL CLI（Linux 服务器）
 - \`third-party/mysql-*/\` — MySQL 离线 RPM（按目标发行版命名）
 - \`third-party/neo4j/neo4j-community-*-unix.tar.gz\` — Neo4j Community（unix 发行包）
-- \`third-party/dify-sandbox/<arch>/\` — Dify Sandbox 0.2.12
-- \`third-party/plugin-daemon/<arch>/\` — Dify plugin-daemon 0.5.2-local
-- \`third-party/squid/<arch>/\` — Squid SSRF Proxy 离线 RPM
 - \`third-party/weaviate/<arch>/\` — Weaviate 1.27.0
 
-目标机**无需外网**即可由 \`install.sh\` 离线安装（需 \`third-party/.offline-install\` 与预构建 Dify 包）。
+目标机**无需外网**即可由 \`install.sh\` 离线安装（需 \`third-party/.offline-install\` 与预构建离线依赖）。
 
 本包模式：\`${OFFLINE_BUNDLE_SCOPE}\`。当模式为 \`all\` 时，包内保留所有已下载的架构和发行版离线资源，安装器会按目标机架构及系统选择匹配内容。
 
@@ -254,7 +212,7 @@ cat >>"$STAGING/INSTALL.md" <<EOF
 BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh
 \`\`\`
 
-含：runtime RPM、uv、Weaviate、Python wheels、插件依赖 wheels（python-wheels-plugins-*）、Dify 预构建 .venv/node_modules。
+含：runtime RPM、uv、Weaviate、Python wheels。
 
 安装完成后可执行：
 

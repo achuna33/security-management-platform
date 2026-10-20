@@ -42,7 +42,6 @@ echo ""
 
 check_port "MySQL" 3306
 check_port "Neo4j" 7687
-check_port "Dify API" 5001
 check_port "AICodeaudit 后端" 8082
 check_port "前端/nginx" 8081
 

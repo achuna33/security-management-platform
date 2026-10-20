@@ -130,7 +130,7 @@ info "运行向导: docker exec -it $CONTAINER bash -c 'cd $INSTALL_DIR && sudo 
 if [ "${RUN_INSTALL:-0}" = "1" ]; then
   LOG="/tmp/aicodeaudit-native-install-$$.log"
   info "在容器内试跑一键安装（日志: $LOG）..."
-  warn "完整安装含 Dify 依赖，可能需 15–30 分钟"
+  warn "完整安装可能需 15–30 分钟"
   warn "随机凭据将写入 install/native/.logs/install.log"
   docker exec "$CONTAINER" bash -c "
     set -eu

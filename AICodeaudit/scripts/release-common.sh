@@ -99,36 +99,6 @@ release_rpm_tree_matches_target() {
   esac
 }
 
-release_dify_tar_matches_target() {
-  _tar="$1"
-  _arch="$(release_target_arch)"
-  _list="$(tar -tzf "$_tar" 2>/dev/null || true)"
-  [ -n "$_list" ] || return 1
-  _marker_member="$(printf '%s\n' "$_list" | grep '/\.aicodeaudit-dify-arch$' | head -n1 || true)"
-  if [ -n "$_marker_member" ]; then
-    _marker="$(tar -xOf "$_tar" "$_marker_member" 2>/dev/null | head -n1 | tr -d '\r' || true)"
-    if [ -n "$_marker" ]; then
-      [ "$_marker" = "$_arch" ]
-      return $?
-    fi
-  fi
-  case "$_arch" in
-    aarch64)
-      printf '%s\n' "$_list" | grep -Eq 'x86_64-linux-gnu|linux-x64|linux-amd64|macosx|darwin' \
-        && return 1
-      printf '%s\n' "$_list" | grep -Eq 'aarch64-linux-gnu|linux-arm64|linux-aarch64'
-      ;;
-    x86_64)
-      printf '%s\n' "$_list" | grep -Eq 'aarch64-linux-gnu|linux-arm64|linux-aarch64|macosx|darwin' \
-        && return 1
-      printf '%s\n' "$_list" | grep -Eq 'x86_64-linux-gnu|linux-x64|linux-amd64'
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
 release_copy_mysql_tree() {
   src_dir="$1"
   staging="$2"
@@ -157,58 +127,8 @@ release_copy_mysql_tree() {
   [ "$copied" -eq 1 ]
 }
 
-# 读取 .env.example 中的 DIFY_VERSION（默认 1.11.4）
-release_dify_version() {
-  root="${1:-$(release_root_dir)}"
-  if [ -n "${DIFY_VERSION:-}" ]; then
-    printf '%s\n' "$DIFY_VERSION"
-    return
-  fi
-  if [ -f "$root/.env.example" ]; then
-    ver="$(grep -E '^[[:space:]]*DIFY_VERSION=' "$root/.env.example" 2>/dev/null | tail -n1 \
-      | sed -E 's/^[[:space:]]*DIFY_VERSION=//' | tr -d '\r' | sed -E 's/^["'\'']|["'\'']$//g')"
-    if [ -n "$ver" ]; then
-      printf '%s\n' "$ver"
-      return
-    fi
-  fi
-  printf '%s\n' "1.11.4"
-}
-
-# 将 third-party/dify-offline-*.tar.gz 复制到发布暂存目录
-release_copy_dify_offline() {
-  root="$1"
-  staging="$2"
-  ver="$(release_dify_version "$root")"
-  arch="$(release_target_arch)"
-  src="$root/third-party/dify-offline-${ver}-${arch}.tar.gz"
-  mkdir -p "$staging/third-party"
-  if [ ! -f "$src" ]; then
-    src="$root/third-party/dify-offline-${ver}.tar.gz"
-  fi
-  if [ -f "$src" ] && release_dify_tar_matches_target "$src"; then
-    cp "$src" "$staging/third-party/"
-    if [ -f "${src}.sha256" ]; then
-      cp "${src}.sha256" "$staging/third-party/"
-    fi
-    release_info "已打入 Dify 离线包: third-party/dify-offline-${ver}.tar.gz"
-    return 0
-  fi
-  # 通配兜底
-  found="$(ls "$root"/third-party/dify-offline-*-"${arch}".tar.gz 2>/dev/null | head -n1 || true)"
-  if [ -n "$found" ] && [ -f "$found" ]; then
-    release_dify_tar_matches_target "$found" || return 1
-    cp "$found" "$staging/third-party/"
-    release_info "已打入 Dify 离线包: $(basename "$found")"
-    return 0
-  fi
-  release_info "未找到 Dify 离线包（可选）。生成: sh scripts/pack-dify-offline.sh"
-  touch "$staging/third-party/.gitkeep"
-  return 0
-}
-
 # 将所有已下载的离线资源打入发布包。
-# 仅排除构建缓存和 Docker 镜像；这些不是裸机安装依赖。
+# 仅排除构建缓存、Docker 镜像与已拆除组件的历史离线产物；这些不是裸机安装依赖。
 release_copy_all_offline_assets() {
   root="$1"
   staging="$2"
@@ -224,6 +144,8 @@ release_copy_all_offline_assets() {
     name="$(basename "$item")"
     case "$name" in
       .build-cache|docker-images) continue ;;
+      # 已拆除组件（Dify 栈）的历史离线产物不进入发布包
+      dify-offline-*|dify-rootfs|dify-sandbox|plugin-daemon|squid|python-wheels-plugins-*|plugin-python-requirements|DIFY-COMPONENTS.manifest) continue ;;
     esac
     cp -R "$item" "$dest/"
   done
@@ -408,60 +330,6 @@ release_copy_offline_runtime() {
     release_info "已打入 Linux ${_target_arch} Python wheels"
     copied=1
   fi
-  _plugin_wheels_src="$root/third-party/python-wheels-plugins-${_target_arch}"
-  if [ -d "$_plugin_wheels_src" ] && ls "$_plugin_wheels_src"/*.whl >/dev/null 2>&1; then
-    mkdir -p "$staging/third-party/python-wheels-plugins-${_target_arch}"
-    cp "$_plugin_wheels_src"/*.whl "$staging/third-party/python-wheels-plugins-${_target_arch}/" 2>/dev/null || true
-    if [ -d "$root/third-party/plugin-python-requirements" ]; then
-      mkdir -p "$staging/third-party/plugin-python-requirements"
-      cp -R "$root/third-party/plugin-python-requirements"/. "$staging/third-party/plugin-python-requirements/"
-    fi
-    release_info "已打入 Linux ${_target_arch} 插件依赖 wheels"
-    copied=1
-  fi
-  if [ -d "$root/third-party/plugin-daemon" ]; then
-    _plugin_src="$root/third-party/plugin-daemon/${_target_arch}"
-    if [ -d "$_plugin_src" ]; then
-      mkdir -p "$staging/third-party/plugin-daemon/${_target_arch}"
-      cp -R "$_plugin_src"/. "$staging/third-party/plugin-daemon/${_target_arch}/"
-      release_info "已打入 Dify plugin-daemon: third-party/plugin-daemon/${_target_arch}/"
-      copied=1
-    fi
-  fi
-  if [ -d "$root/third-party/dify-sandbox" ]; then
-    _sandbox_src="$root/third-party/dify-sandbox/${_target_arch}"
-    if [ -d "$_sandbox_src" ]; then
-      mkdir -p "$staging/third-party/dify-sandbox/${_target_arch}"
-      cp -R "$_sandbox_src"/. "$staging/third-party/dify-sandbox/${_target_arch}/"
-      release_info "已打入 Dify Sandbox 0.2.12: third-party/dify-sandbox/${_target_arch}/"
-      copied=1
-    fi
-  fi
-  if [ -d "$root/third-party/squid" ]; then
-    _squid_src=""
-    if [ -n "$_target_runtime_tag" ] && [ -d "$root/third-party/squid/${_target_runtime_tag}-${_target_arch}" ]; then
-      _squid_src="$root/third-party/squid/${_target_runtime_tag}-${_target_arch}"
-      _squid_dest_name="${_target_runtime_tag}-${_target_arch}"
-    elif [ -d "$root/third-party/squid/${_target_arch}-${_target_runtime_tag}" ]; then
-      _squid_src="$root/third-party/squid/${_target_arch}-${_target_runtime_tag}"
-      _squid_dest_name="${_target_arch}-${_target_runtime_tag}"
-    elif [ -d "$root/third-party/squid/${_target_arch}" ]; then
-      _squid_src="$root/third-party/squid/${_target_arch}"
-      _squid_dest_name="${_target_arch}"
-    fi
-    if [ -d "$_squid_src" ]; then
-      mkdir -p "$staging/third-party/squid/${_squid_dest_name}"
-      cp -R "$_squid_src"/. "$staging/third-party/squid/${_squid_dest_name}/"
-      release_info "已打入 Squid SSRF Proxy RPM: third-party/squid/${_squid_dest_name}/"
-      copied=1
-    fi
-  fi
-  if [ -d "$root/third-party/dify-rootfs/${_target_arch}" ]; then
-    mkdir -p "$staging/third-party/dify-rootfs/${_target_arch}"
-    cp -R "$root/third-party/dify-rootfs/${_target_arch}"/. "$staging/third-party/dify-rootfs/${_target_arch}/"
-    release_info "已打入 Dify 官方镜像 rootfs: third-party/dify-rootfs/${_target_arch}/"
-    copied=1
-  fi
   # EL7 等老 glibc：PostgreSQL 15 rootfs（安装时 chroot，替代系统 PG 9.2）
   _pg_src=""
   if [ -f "$root/third-party/postgresql-rootfs/${_target_arch}/postgres15.tar.gz" ]; then
@@ -499,34 +367,4 @@ release_file_sha256() {
   else
     LC_ALL=C LANG=C shasum -a 256 "$_file" | awk '{print $1}'
   fi
-}
-
-release_write_dify_component_manifest() {
-  root="$1"
-  staging="$2"
-  _manifest="$staging/DIFY-COMPONENTS.manifest"
-  {
-    printf 'dify.version=1.11.4\n'
-    printf 'dify.official_tag_object=b1106a03149fe76624bdb4b87c0549d88da3be96\n'
-    printf 'dify.official_commit=acfd34e8767c3f7c887f99c51763f6150ff21898\n'
-    printf 'plugin_daemon.version=0.5.2-local\n'
-    printf 'sandbox.version=0.2.12\n'
-    printf 'weaviate.version=1.27.0\n'
-    printf 'ssrf_proxy.implementation=squid\n'
-    printf 'target.arch=%s\n' "${OFFLINE_BUNDLE_SCOPE:-target}" 
-    printf 'offline.bundle.scope=%s\n' "${OFFLINE_BUNDLE_SCOPE:-target}"
-    printf 'stack.services=api,worker,worker_beat,web,plugin_daemon,sandbox,ssrf_proxy,postgresql,redis,weaviate,nginx\n'
-    for _file in \
-      "$staging"/third-party/dify-offline-1.11.4*.tar.gz \
-      "$staging"/third-party/dify-rootfs/*/*.tar.gz \
-      "$staging"/third-party/plugin-daemon/*/dify-plugin-daemon \
-      "$staging"/third-party/dify-sandbox/*/dify-sandbox \
-      "$staging"/third-party/weaviate/*/weaviate \
-      "$staging"/third-party/squid/*/*.rpm; do
-      [ -f "$_file" ] || continue
-      _rel="${_file#$staging/}"
-      printf 'sha256.%s=%s\n' "$_rel" "$(release_file_sha256 "$_file")"
-    done
-  } >"$_manifest"
-  release_info "已生成 Dify 组件清单: DIFY-COMPONENTS.manifest"
 }

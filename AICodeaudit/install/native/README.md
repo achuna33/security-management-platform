@@ -23,7 +23,7 @@ sh install/native/install.sh
 3. **本地配置**：生成 `application-local.properties`
 4. **启动与验证**：启动全部服务并运行 `check-prereqs.sh`
 
-Dify 栈已拆除。审计走自建 Agent，模型凭据在 **设置 → AI 模型配置**。
+安装过程不部署 AI 中间件；审计走自建 Agent，模型凭据在 **设置 → 模型与密钥**（旧「AI 模型配置」页已收敛到此）填写。
 
 安装成功后访问：
 
@@ -65,7 +65,7 @@ sh install/native/retry-install.sh all        # 按顺序重跑全部
 ## 前置建议（RHEL/CentOS）
 
 - root 或 sudo
-- 内存建议 ≥ 4GB（不含 Dify）
+- 内存建议 ≥ 4GB
 - 首次全装约 15–30 分钟
 
 ## 文档

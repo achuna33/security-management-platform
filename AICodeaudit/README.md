@@ -15,7 +15,7 @@
 
 ## 产品简介
 
-AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → AI 审计（技能引擎直连模型）** 串成一条链路：AI 为 SAST 补充调用链上下文，并以技能（SKILL）驱动代码审计；RAG 知识库对接 Dify Dataset，可与 [Dify](https://github.com/langgenius/dify) 同栈部署。
+AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → AI 审计（技能引擎直连模型）** 串成一条链路：AI 为 SAST 补充调用链上下文，并以技能（SKILL）驱动代码审计；RAG 知识库为**本地索引**（项目配置页按文件分块构建），不依赖外部向量服务。
 
 > **CodeQL**：已有扫描链路雏形（项目选引擎 → 执行 → SARIF 落库），但运维治理、任务队列、稳定性等尚未补齐，**暂不建议作为生产主扫描引擎**。详见 [CodeQL 集成现状](docs/codeql-integration-status.md)。
 
@@ -30,7 +30,7 @@ AICodeaudit 将 **内置 SAST → Neo4j 调用图 / 污点分析 → AI 审计�
 - **项目管理**：Git 拉取、分支管理、源码 / 字节码上传
 - **SAST**：内置规则引擎（主路径）；CodeQL 为实验性接入，见 [集成现状](docs/codeql-integration-status.md)
 - **调用图**：Neo4j 存储方法级调用关系，支撑链路追踪
-- **RAG 知识库**：对接 Dify Dataset，按章节生成可检索文档
+- **RAG 知识库**：本地索引，按文件分块生成可检索片段（项目配置页构建 / 重建）
 - **AI 审计**：以技能（SKILL）驱动代码审计——为 SAST 补充调用链上下文，基于调用图与 RAG 批量复核
 - **商业授权**：RSA 签名 `.lic`，生产环境强制验签
 
@@ -108,7 +108,7 @@ flowchart LR
 | 前端 | React 19、Vite、Ant Design |
 | 后端 | Spring Boot 2.7、MySQL、Neo4j |
 | 扫描 | 内置 SAST（主）；CodeQL 实验接入（docker / local，未完善） |
-| AI | 自建技能引擎直连模型提供商；RAG 对接 Dify Dataset API |
+| AI | 自建技能引擎直连模型提供商；RAG 为本地索引（无外部向量服务） |
 
 ---
 
@@ -120,7 +120,7 @@ flowchart LR
 cp .env.example .env          # 生产环境请修改默认密码
 chmod +x install.sh start.sh stop.sh status.sh
 ./install.sh --profile core   # 仅代码审计
-# ./install.sh                # 代码审计 + 同栈 Dify
+# ./install.sh                # 默认剖面（同 core，兼容旧名 full）
 ./start.sh                    # 日常启动
 ```
 
@@ -132,9 +132,10 @@ chmod +x install.sh start.sh stop.sh status.sh
 | 服务 | 地址 |
 |------|------|
 | AICodeaudit | http://localhost:8081 |
-| Dify | http://localhost:80（仅 full / full-stack 剖面） |
 
 Docker 管理员：`admin`（密码见 `.env` 的 `ADMIN_INITIAL_PASSWORD` 或首次启动日志）。本地开发：`admin` / `123456`。
+
+AI 审计不依赖独立服务：在后台 **设置 → 模型与密钥** 填写 Endpoint 与 API Key，由 backend 内置的自建 Agent 直连模型供应商。
 
 **License**：Docker 部署须先在 `/license` 上传 `.lic` 再登录。签发见 [tools/license-generator/README.md](tools/license-generator/README.md)。
 

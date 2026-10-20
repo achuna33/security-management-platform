@@ -115,7 +115,6 @@ export MYSQL_PASSWORD='你的MySQL密码'
 export NEO4J_PASSWORD='你的Neo4j密码'
 # 可选
 export JWT_SECRET='至少32字符的密钥'
-export DIFY_API_URL='http://127.0.0.1:5001/v1/chat-messages'
 
 java -jar code-audit-backend.jar
 ```

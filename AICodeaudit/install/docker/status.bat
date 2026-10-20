@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-REM AICodeaudit + Dify 状态查看（Windows）
+REM AICodeaudit 状态查看（Windows）
 
 set "ROOT_DIR=%~dp0..\.."
 pushd "%ROOT_DIR%"
@@ -30,12 +30,6 @@ if "!APP_OK!"=="1" (
   echo   AICodeaudit : 正常 ^(http://localhost:!APP_PORT_VAL!^)
 ) else (
   echo   AICodeaudit : 不可访问
-)
-call :check_http "http://127.0.0.1:80/" DIFY_OK
-if "!DIFY_OK!"=="1" (
-  echo   Dify        : 可访问 ^(http://localhost:80^)
-) else (
-  echo   Dify        : 不可访问
 )
 echo.
 

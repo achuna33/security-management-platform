@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 独立拉起补码内容库用的 MinIO（不依赖完整 docker-compose / Dify）。
+# 独立拉起补码内容库用的 MinIO（不依赖完整 docker-compose）。
 # 对齐 AICodeaudit/docker-compose.yml 的 minio 服务默认值。
 set -euo pipefail
 

@@ -13,7 +13,7 @@
 
 产品上的三段式流程在工程上需注意：
 
-1. **SAST 与知识库无自动串联**：知识库在 `AIAudit.tsx` 中由用户手动「创建/重建」，不随自动化审计触发。
+1. **SAST 与知识库无自动串联**：知识库在 `ProjectConfig.tsx` 的「系统知识库」区块由用户手动「构建/重建」，不随自动化审计触发。
 2. **调用链 AI 判定**：后端 `GET /api/ai-audit/hit-defects` 按 `call_graph` 组装调用链上下文，交技能引擎（SKILL 驱动、AI 模型执行）审计；前端在漏洞审计/漏洞列表页可触发「批量 AI 审计」，并展示 `ai_audit_conclusion`。
 
 ```mermaid
@@ -34,12 +34,11 @@ flowchart TB
   end
 
   subgraph phase2 [阶段二 知识库 手动]
-    RAGCreate[RAG create-stream]
-    LLM_MD[LLM 多轮生成 kb MD]
-    DifyKB[Dify Dataset 上传]
-    DSL[Dify 工作流 DSL 同步]
-    Upload --> LLM_MD
-    RAGCreate --> LLM_MD --> DifyKB --> DSL
+    RAGBuild[POST rag/local/build]
+    LocalChunk[本地分块 + 同源/哈希 embedding]
+    IndexFile[(rag/projectId/index.json)]
+    Upload --> LocalChunk
+    RAGBuild --> LocalChunk --> IndexFile
   end
 
   subgraph phase3 [阶段三 AI 判定]
@@ -49,7 +48,7 @@ flowchart TB
     AIResult[ai_audit_result / ai_audit_conclusion]
     VulnDB --> HitFilter
     HitFilter --> ChainExtract --> SkillEngine --> AIResult
-    DifyKB -.->|检索增强| SkillEngine
+    IndexFile -.->|检索增强| SkillEngine
   end
 
   phase0 --> phase1
@@ -57,7 +56,7 @@ flowchart TB
   phase2 --> phase3
 ```
 
-**推荐操作顺序**：配置上传 → 发起扫描（内置 SAST）→ AI 审计页「创建知识库」→ 漏洞审计「批量 AI 审计」或 AI 对话复核。
+**推荐操作顺序**：配置上传 → 发起扫描（内置 SAST）→ 项目配置页「系统知识库」构建/重建本地索引 → 漏洞审计「批量 AI 审计」或 AI 对话复核。
 
 ---
 
@@ -164,21 +163,22 @@ sequenceDiagram
 
 ---
 
-## 4. 阶段二：AI 知识库（RAG）
+## 4. 阶段二：AI 知识库（RAG，本地索引）
 
-- 页面：`AIAudit.tsx` 左侧「系统知识库」
-- **手动触发**：`create-stream` / `rebuild-stream` / `upload-stream` / `resume-stream`
-- 服务：`RagKnowledgeBaseService`
+- 页面：`ProjectConfig.tsx`「系统知识库」区块（组件 `RagKnowledgeBaseSection.tsx`）
+- **手动触发**：`POST /api/ai-audit/rag/local/build?projectId=`（构建 / 重建同一入口）
+- 状态 / 删除：`GET /api/ai-audit/rag/local/status?projectId=` / `DELETE /api/ai-audit/rag/local?projectId=`
+- 服务：`LocalRagIndexService`；索引落盘 `{uploadPath}/rag/{projectId}/index.json`
+- **纯本地构建、无 LLM/外部向量库依赖**；旧版知识库流式端点（`rag/create`、`rebuild`、`upload`、`resume-stream`）已随旧架构下线
 
 | 子阶段 | 输出 |
 |--------|------|
-| 读 ZIP（`fileUuid`） | 源码/文档片段 |
-| 种子 MD | `kb/kb-{projectId}.md` |
-| 语义 5 轮（默认） | 增强 MD + checkpoint |
-| 上传 Dify | `rag_dataset_id`, `dify_doc_id` |
-| DSL 同步 | `dify_api_key`, `dify_dsl_app_id` |
+| 扫描项目源码包（`fileUuid`）与已有 `kb/kb-{projectId}.md` | 文本文件清单（路径黑名单过滤、单文件 ≤200KB） |
+| 本地分块（800 字符 / 80 重叠，上限 5000 块） | 检索片段 `LocalRagChunk` |
+| 同源 embedding（供应商嵌入，不可用时回退哈希向量） | 向量 + `embeddingSource` / `embeddingModel` |
+| 写入本地索引 | `rag/{projectId}/index.json` |
 
-RAG **不读取** `vulnerabilities`；为 **项目级聊天** 提供检索上下文，非逐条漏洞判定输入。
+RAG **不读取** `vulnerabilities`，通过 `LocalKeywordRagRetriever` 消费：AI 对话侧由模型自主调用 `rag_search` 工具检索；调用链审计侧在提交前预取少量片段作为**背景**（prompt 明确「知识库仅作背景、结论以调用链为准」）。
 
 ---
 
@@ -222,7 +222,7 @@ RAG **不读取** `vulnerabilities`；为 **项目级聊天** 提供检索上下
 |------|----------|
 | 配置 | `POST /api/project-configs` |
 | SAST | `POST /api/scan-tasks`, `GET /api/audit-tasks/{id}/progress` |
-| 知识库 | `ai-audit/rag/create-stream` 等 |
+| 知识库 | `GET ai-audit/rag/local/status`、`POST ai-audit/rag/local/build`、`DELETE ai-audit/rag/local` |
 | 缺陷列表 | `GET /api/defects` |
 | 批量 AI | `GET /api/ai-audit/hit-defects` |
 | AI 对话 | `GET /api/ai-audit/chat` |
@@ -231,7 +231,7 @@ RAG **不读取** `vulnerabilities`；为 **项目级聊天** 提供检索上下
 
 ## 7. 实现差异摘要
 
-1. 知识库需手动创建，不随 SAST 自动触发。
+1. 知识库需在项目配置页手动构建，不随 SAST 自动触发。
 2. `audit_completed` 表示 SAST 完成，非 AI 审完。
 3. CodeQL 与内置引擎在 `hit`、污点、`call_graph` 形态上不同（见附录 A/B）。
-4. `hit-defects` 与 RAG 聊天是两条 AI 路径，可组合使用。
+4. `hit-defects` 与 AI 对话是两条 AI 路径，可组合使用。

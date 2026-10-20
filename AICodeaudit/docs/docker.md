@@ -65,7 +65,7 @@ Windows：`start.bat` / `status.bat` / `stop.bat`（剖面拼装以 POSIX `insta
 | 停止服务 | `./stop.sh` |
 | 仅重启（不重建镜像） | `./start.sh` 或 `./install.sh --no-build` |
 
-> Dify 已拆除。LLM 在 **设置 → AI 模型配置** 填写 Endpoint 与 API Key，由自建 Agent 直连。
+> Dify 已拆除。LLM 在 **设置 → 模型与密钥** 填写 Endpoint 与 API Key，由自建 Agent 直连。
 > 直接 `docker compose -f docker-compose.yml up -d --build` 即可，不要再叠加 `docker-compose.dify.yml`。
 
 手动启动核心栈：
@@ -84,7 +84,7 @@ docker compose -f docker-compose.yml up -d --build
 | AICodeaudit | http://localhost:8081（或 `.env` 中 `APP_PORT`） |
 | License（首次） | http://localhost:8081/license — 上传厂商 `.lic` 后再登录 |
 | 管理员账号 | `admin`（初始密码见 `.env` 中 `ADMIN_INITIAL_PASSWORD` 或首次 backend 启动日志） |
-| 自建 Agent | 设置 → AI 模型配置（直连上游，无独立端口） |
+| 自建 Agent | 设置 → 模型与密钥（直连上游，无独立端口） |
 
 ## 常用命令
 
@@ -144,7 +144,7 @@ backend 内置自建 Agent（AI 审计直连模型供应商 HTTP，无 Dify 中�
 
 1. **backend 一直未 healthy**：`docker compose logs backend`，常见为数据库密码不一致或首次初始化较慢（healthcheck `start_period` 约 3 分钟）。
 2. **neo4j 不健康**：`docker compose logs neo4j`，检查 `NEO4J_PASSWORD`。
-3. **AI 审计连不上模型供应商**：设置 → AI 模型配置，确认 Endpoint / API Key / 模型名；自建 Agent 从 backend 直连供应商。
+3. **AI 审计连不上模型供应商**：设置 → 模型与密钥，确认 Endpoint / API Key / 模型名；自建 Agent 从 backend 直连供应商。
 4. **CodeQL 失败**：确认宿主机 `docker ps` 正常。
 5. **端口占用**：修改 `APP_PORT`，例如 `9080`。
 6. **旧环境曾部署 Dify**：新版安装/启动不再拉起 Dify；`dify/docker` 占位目录已随 Dify 拆除从仓库删除（2026-10），旧环境残留容器可 `docker rm -f $(docker ps -aq --filter name=dify)` 后清理对应卷。

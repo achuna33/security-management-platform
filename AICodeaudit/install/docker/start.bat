@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-REM AICodeaudit + Dify 一键启动（Windows）
+REM AICodeaudit 一键启动（Windows）；AI 审计为自建 Agent，直连模型供应商
 REM 适用于已执行过 install\install.bat 的环境
 
 set "ROOT_DIR=%~dp0..\.."
@@ -45,19 +45,6 @@ call :ensure_jwt_secret
 call :ensure_admin_initial_password
 call :ensure_license_bootstrap_secret
 
-call :read_env_var DIFY_DOCKER_DIR
-if "!DIFY_DOCKER_DIR_VAL!"=="" (
-  echo [ERR] .env 未配置 DIFY_DOCKER_DIR，请先执行 install\install.bat
-  exit /b 1
-)
-call :validate_dify_docker_dir "!DIFY_DOCKER_DIR_VAL!"
-if errorlevel 1 exit /b 1
-for %%I in ("!DIFY_DOCKER_DIR_VAL!") do set "DIFY_DOCKER_ABS=%%~fI"
-if not exist "!DIFY_DOCKER_ABS!\.env" (
-  echo [ERR] Dify .env 不存在: !DIFY_DOCKER_ABS!\.env，请先 install\install.bat
-  exit /b 1
-)
-
 if "!DO_BUILD!"=="0" (
   call :ensure_images_exist
   if errorlevel 1 exit /b 1
@@ -87,34 +74,20 @@ if "!NO_WAIT!"=="0" (
 
 %COMPOSE% ps
 
-call :read_env_var DIFY_VERSION
-if "!DIFY_VERSION_VAL!"=="" set "DIFY_VERSION_VAL=1.11.4"
-
 echo.
 echo [INFO] ========== 启动完成 ==========
 echo   AICodeaudit : http://localhost:!APP_PORT_VAL!
 echo   License     : http://localhost:!APP_PORT_VAL!/license
-echo   Dify        : http://localhost:80  (官方版本 !DIFY_VERSION_VAL!)
+echo   AI 模型     : 登录后 设置 → 模型与密钥（注册表条目 + 用途绑定，直连模型供应商）
 call :read_env_var ADMIN_INITIAL_PASSWORD
 if defined ADMIN_INITIAL_PASSWORD_VAL (
   echo   管理员账号  : admin / !ADMIN_INITIAL_PASSWORD_VAL!  （请登录后立即修改密码）
 ) else (
   echo   管理员账号  : admin  （初始密码见 backend 日志或 .env ADMIN_INITIAL_PASSWORD）
 )
-if not "!DIFY_DOCKER_DIR_VAL!"=="" (
-  for %%I in ("!DIFY_DOCKER_DIR_VAL!") do echo   Dify 目录   : %%~fI
-)
 
 popd
 exit /b 0
-
-:validate_dify_docker_dir
-set "CHECK_DIR=%~1"
-for %%I in ("!CHECK_DIR!") do set "CHECK_ABS=%%~fI"
-if exist "!CHECK_ABS!\docker-compose.yaml" exit /b 0
-if exist "!CHECK_ABS!\docker-compose.yml" exit /b 0
-echo [ERR] DIFY_DOCKER_DIR 无效（缺少 compose 文件）: !CHECK_ABS!
-exit /b 1
 
 :ensure_images_exist
 set "MISSING="
@@ -138,16 +111,11 @@ exit /b 0
 
 :wait_for_app
 set "WAIT_PORT=%~1"
-echo [INFO] 等待服务就绪（AICodeaudit + Dify）...
+echo [INFO] 等待服务就绪...
 powershell -NoProfile -Command ^
-  "$p=%WAIT_PORT%; $appOk=$false; $difyOk=$false; 1..60 | ForEach-Object {" ^
+  "$p=%WAIT_PORT%; $appOk=$false; 1..60 | ForEach-Object {" ^
   "  if (-not $appOk) { try { $r=Invoke-WebRequest -Uri ('http://127.0.0.1:'+$p+'/api/license/status') -UseBasicParsing -TimeoutSec 5; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 400) { $appOk=$true; Write-Host '[INFO] AICodeaudit 已就绪' } } catch {} };" ^
-  "  if (-not $difyOk) { try { $r=Invoke-WebRequest -Uri 'http://127.0.0.1:80/' -UseBasicParsing -TimeoutSec 5; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 400) { $difyOk=$true; Write-Host '[INFO] Dify 已就绪' } } catch {} };" ^
-  "  if ($appOk -and $difyOk) { exit 0 }; Start-Sleep -Seconds 5 }; if (-not $appOk) { exit 2 } elseif (-not $difyOk) { exit 3 } else { exit 0 }"
-if errorlevel 3 (
-  echo [WARN] Dify 在 300s 内未响应，AI 审计功能可能不可用
-  exit /b 0
-)
+  "  if ($appOk) { exit 0 }; Start-Sleep -Seconds 5 }; if (-not $appOk) { exit 2 } else { exit 0 }"
 if errorlevel 1 (
   echo [ERR] AICodeaudit 在 300s 内未就绪，请检查: docker compose logs backend
   %COMPOSE% ps

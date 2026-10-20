@@ -18,10 +18,6 @@ BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh
 | `tools/uv/` | uv 二进制 |
 | `weaviate/` | Weaviate 二进制 |
 | `python-wheels/` | poetry/uv/pip 离线 wheel |
-| `python-wheels-plugins-<arch>/` | Dify 插件依赖 wheels（Python 3.12，断网安装插件必需） |
-| `plugin-python-requirements/` | 插件 wheels 依赖清单 |
-| `dify-rootfs/<arch>/` | Dify 官方镜像 rootfs（api/web/plugin-daemon） |
-| `dify-offline-*.tar.gz` | 含预构建 `.venv` + `node_modules` + `web/.next` |
 | `.offline-install` | 安装脚本离线模式标记 |
 
 CentOS 7 / glibc 2.17 示例：
@@ -33,25 +29,6 @@ BUILD_OFFLINE_FULL=1 TARGET_RUNTIME_TAG=el7 TARGET_ARCH=x86_64 \
 ```
 
 打包机上会下载的依赖都必须落入 `third-party/` 再打进 `AICodeaudit.tar.gz`；目标机安装不得再访问外网。
-
-> Dify 依赖预构建必须在 **Linux x86_64** 上完成（与目标机一致）。仅源码离线包仍会触发 PyPI/npm 下载。
-
----
-
-## Dify 离线安装包（推荐随发布包分发）
-
-生成（需能访问 GitHub，或指定本地源码）：
-
-```bash
-sh scripts/pack-dify-offline.sh
-# 完全离线（预构建 Python/Node 依赖，体积更大）：
-BUILD_OFFLINE_DEPS=1 FORCE_REPACK=1 sh scripts/pack-dify-offline.sh
-# 或: DIFY_OFFLINE_SRC=/path/to/dify sh scripts/pack-dify-offline.sh
-```
-
-产物：`third-party/dify-offline-<DIFY_VERSION>.tar.gz`（默认版本见 `.env.example` 的 `DIFY_VERSION`，当前为 **1.11.4**）。
-
-Docker / Native 安装脚本会**优先**使用该包，无需生产机访问 GitHub。`pack-all-releases.sh` / `pack-*-release.sh` 会自动打入发布包。
 
 ---
 

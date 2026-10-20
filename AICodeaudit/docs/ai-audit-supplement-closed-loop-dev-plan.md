@@ -1,5 +1,7 @@
 # AI 审计按需补码闭环：Dify 流程化开发方案
 
+> **历史说明（2026-10）**：Dify 已从运行时、安装与打包链拆除，补码现由自建 Agent 的进程内 `supplement_methods` 工具完成。本文档为 Dify 时代的开发方案，文中 Dify DSL/应用/脚本相关的命令与路径均不可再执行，仅供追溯。
+>
 > **文档类型**：开发方案 / 技术设计  
 > **文档状态**：提案（待评审）  
 > **过渡策略**：**平滑过渡**——并行建设新能力，**先不动现网补码逻辑**；全部功能迁移完成并完成功能/回归测试后，再一次性切换  
@@ -506,10 +508,12 @@ Dify HTTP 只传 `audit_token` + `requested_methods`，不传整包源码。
 
 ### 11.2 备用模版与流程切换（方案 A）
 
+> **2026-10 更新**：`scripts/dify-supplement-loop/` 已随 Dify 拆除、发布链清理一并删除，下述命令与路径均为历史记录，不可再执行；现网补码走自建 Agent 进程内工具。
+
 - 默认创建仍用 `AI代码审计应用.template.yml`；补码备用模版为 `AI代码审计应用.supplement.template.yml`。  
 - 固化：`EXPORT_DSL=1 node scripts/dify-supplement-loop/apply-supplement-loop-flow.mjs`（不 publish）。  
 - 白名单项目 ensure 强制按备用模版重同步，就绪态带 `dslFlavor=supplement`。  
-- 操作清单见 [`scripts/dify-supplement-loop/README-switch-test.md`](../scripts/dify-supplement-loop/README-switch-test.md)。
+- 操作清单见 `scripts/dify-supplement-loop/README-switch-test.md`（文件已删除，仅存历史名称）。
 
 ### 11.3 关键代码锚点
 

@@ -8,7 +8,7 @@
 
 | 文件 | 说明 |
 |------|------|
-| `install.sh` / `install.bat` | 首次安装、拉取 Dify、生成 `.env` |
+| `install.sh` / `install.bat` | 首次安装、生成 `.env`、构建并启动容器 |
 | `start.sh` / `start.bat` | 启动（默认不重建镜像） |
 | `status.sh` / `status.bat` | 容器与 HTTP 探测 |
 | `stop.sh` / `stop.bat` | 停止（`--volumes` 删数据卷） |
@@ -23,14 +23,18 @@ chmod +x install.sh start.sh stop.sh status.sh && ./install.sh
 ./start.sh
 ```
 
+## 模型与密钥
+
+安装过程不部署 AI 中间件。登录后到 **设置 → 模型与密钥**（旧「AI 模型配置」页已收敛到此）填写模型 Endpoint 与 API Key，自建 Agent 直连模型供应商。
+
 ## 参数摘要
 
 **install.sh**
 
 | 参数 | 说明 |
 |------|------|
-| `--standalone` | 仅 AICodeaudit，不含 Dify |
-| `--skip-dify` | 跳过拉取，使用 `.env` 中 `DIFY_DOCKER_DIR` |
+| `--profile MODE` | 部署剖面，写入 `.env` 的 `COMPOSE_MODE`：`core`（仅代码审计）/ `full`（同 core，兼容旧名）/ `standalone`（代码审计 + 漏洞运营，别名 `platform`）/ `full-stack`（代码审计 + 漏洞运营） |
+| `--standalone` | 同 `--profile standalone`（兼容旧参数） |
 | `--no-build` | 不重建镜像（等同 `./start.sh`） |
 
 **start.sh**

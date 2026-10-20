@@ -1,4 +1,4 @@
-# Vuln-ops overlay for full docker-compose.yml (Dify + AICodeaudit + 漏洞运营).
+# Vuln-ops overlay for full docker-compose.yml (AICodeaudit + 漏洞运营).
 # Usage (from AICodeaudit repo root):
 #   docker compose -f docker-compose.yml -f docker-compose.vuln-ops.yml up -d --build
 # Standalone 模式已内置 vuln-ops，无需此 overlay。

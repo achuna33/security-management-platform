@@ -45,15 +45,10 @@ RPM_DIR="$OUT_BASE/runtime-${RUNTIME_TAG}-${RUNTIME_ARCH}/rpms"
 MYSQL_DIR="$OUT_BASE/mysql-${RUNTIME_TAG}-${RUNTIME_ARCH}"
 MYSQL_RPM_DIR="$MYSQL_DIR/runtime-rpms"
 MYSQL_TAR="$MYSQL_DIR/mysql-${RUNTIME_TAG}-${RUNTIME_ARCH}.runtime-rpms.tar"
-SQUID_RPM_DIR="$OUT_BASE/squid/${RUNTIME_ARCH}"
-case "$RUNTIME_TAG" in
-  el7|centos7|rhel7|linux7) SQUID_RPM_DIR="$OUT_BASE/squid/el7-${RUNTIME_ARCH}" ;;
-esac
 TOOLS_DIR="$OUT_BASE/tools"
 UV_DIR="$TOOLS_DIR/uv-${RUNTIME_ARCH}"
 WEAVIATE_DIR="$OUT_BASE/weaviate/${RUNTIME_ARCH}"
 WHEELS_DIR="$OUT_BASE/python-wheels-${RUNTIME_ARCH}"
-PLUGIN_WHEELS_DIR="$OUT_BASE/python-wheels-plugins-${RUNTIME_ARCH}"
 JDK_DIR="$OUT_BASE/jdk"
 
 WEAVIATE_VERSION="${WEAVIATE_VERSION:-1.27.0}"
@@ -61,7 +56,7 @@ UV_VERSION="${UV_VERSION:-0.6.14}"
 RUNTIME_CORE_PACKAGES_EL7="java-1.8.0-openjdk-headless curl git nginx iproute nmap-ncat postgresql-server postgresql-contrib redis"
 RUNTIME_CORE_PACKAGES_EL9="java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless curl git nginx iproute nmap-ncat python3 python3-pip python3.11 python3.11-pip postgresql-server postgresql-contrib redis nodejs"
 
-mkdir -p "$RPM_DIR" "$MYSQL_RPM_DIR" "$SQUID_RPM_DIR" "$UV_DIR" "$WEAVIATE_DIR" "$WHEELS_DIR" "$PLUGIN_WHEELS_DIR" "$JDK_DIR"
+mkdir -p "$RPM_DIR" "$MYSQL_RPM_DIR" "$UV_DIR" "$WEAVIATE_DIR" "$WHEELS_DIR" "$JDK_DIR"
 
 if [ "${FORCE_REPACK:-0}" = "1" ]; then
   # 保留已手工/额外下载的 PostgreSQL 15 与依赖（EL7 离线必需，vault 默认只有 PG 9.2）
@@ -73,7 +68,7 @@ if [ "${FORCE_REPACK:-0}" = "1" ]; then
       mv "$_f" "$_keep_dir/" 2>/dev/null || true
     done
   done
-  rm -f "$RPM_DIR"/*.rpm "$MYSQL_RPM_DIR"/*.rpm "$SQUID_RPM_DIR"/*.rpm "$WHEELS_DIR"/*.whl 2>/dev/null || true
+  rm -f "$RPM_DIR"/*.rpm "$MYSQL_RPM_DIR"/*.rpm "$WHEELS_DIR"/*.whl 2>/dev/null || true
   rm -f "$MYSQL_TAR" "$MYSQL_DIR/checksums.sha256" 2>/dev/null || true
   if ls "$_keep_dir"/*.rpm >/dev/null 2>&1; then
     mv "$_keep_dir"/*.rpm "$RPM_DIR/" 2>/dev/null || true
@@ -98,7 +93,7 @@ resolve_build_proxy() {
   printf '%s\n' "$_proxy"
 }
 
-# EL7 自带 PG 9.2 无法跑 Dify；把 PGDG PostgreSQL 15 + libicu/libzstd 打进离线 RPM 目录
+# EL7 自带 PG 9.2 过旧；把 PGDG PostgreSQL 15 + libicu/libzstd 打进离线 RPM 目录
 ensure_postgresql15_offline_rpms() {
   case "$RUNTIME_TAG" in
     el7|centos7|rhel7|linux7) ;;
@@ -291,59 +286,6 @@ download_mysql_rpms_native() {
   createrepo_c --quiet "$MYSQL_RPM_DIR"
 }
 
-download_squid_rpms_in_container() {
-  if [ "$RUNTIME_TAG" = "el7" ] || [ "$RUNTIME_TAG" = "centos7" ]; then
-    release_info "在 CentOS 7 (${RUNTIME_ARCH}) 容器中下载 Squid RPM ..."
-    rm -f "$SQUID_RPM_DIR"/*.rpm 2>/dev/null || true
-    docker run --rm --platform "linux/${DOCKER_PLATFORM_ARCH}" \
-      -e HTTP_PROXY= -e HTTPS_PROXY= -e ALL_PROXY= \
-      -e http_proxy= -e https_proxy= -e all_proxy= \
-      -v "$SQUID_RPM_DIR:/out:rw" \
-      centos:7 bash -lc "
-        set -eu
-        printf '%s\n' \
-          '[base]' 'name=CentOS-7 - Base' 'baseurl=https://vault.centos.org/7.9.2009/os/x86_64/' 'gpgcheck=0' 'enabled=1' \
-          '[updates]' 'name=CentOS-7 - Updates' 'baseurl=https://vault.centos.org/7.9.2009/updates/x86_64/' 'gpgcheck=0' 'enabled=1' \
-          '[extras]' 'name=CentOS-7 - Extras' 'baseurl=https://vault.centos.org/7.9.2009/extras/x86_64/' 'gpgcheck=0' 'enabled=1' \
-          >/etc/yum.repos.d/CentOS-Base.repo
-        yum -y install yum-utils createrepo curl ca-certificates >/tmp/yum-install.log 2>&1
-        yumdownloader --resolve --archlist=x86_64,noarch --destdir=/out squid >/tmp/yumdownloader.log 2>&1
-        createrepo -q /out
-        ls -1 /out/*.rpm 2>/dev/null | wc -l
-      "
-    return 0
-  fi
-  release_info "在 Rocky Linux 9 (${RUNTIME_ARCH}) 容器中下载 Squid RPM ..."
-  rm -f "$SQUID_RPM_DIR"/*.rpm 2>/dev/null || true
-  _proxy="$(resolve_build_proxy)"
-  docker run --rm --platform "linux/${DOCKER_PLATFORM_ARCH}" \
-    -e HTTP_PROXY="$_proxy" -e HTTPS_PROXY="$_proxy" -e ALL_PROXY= \
-    -e http_proxy="$_proxy" -e https_proxy="$_proxy" -e all_proxy= \
-    -v "$SQUID_RPM_DIR:/out:rw" \
-    rockylinux:9 bash -lc '
-      set -eu
-      dnf install -y dnf-plugins-core createrepo_c >/dev/null
-      dnf download --resolve --alldeps --allowerasing --exclude="*.i686" --destdir=/out squid
-      createrepo_c --quiet /out
-      ls -1 /out/*.rpm 2>/dev/null | wc -l
-    '
-}
-
-download_squid_rpms_native() {
-  release_info "本机 dnf download Squid RPM -> $SQUID_RPM_DIR"
-  if ! command -v dnf >/dev/null 2>&1; then
-    release_err "需要 dnf（目标 RHEL 系发行版）或 Docker"
-    return 1
-  fi
-  rm -f "$SQUID_RPM_DIR"/*.rpm 2>/dev/null || true
-  dnf install -y dnf-plugins-core createrepo_c >/dev/null
-  _arch_exclude=""
-  [ "$RUNTIME_ARCH" = "x86_64" ] && _arch_exclude='--exclude=*.i686'
-  # shellcheck disable=SC2086
-  dnf download --resolve --alldeps --allowerasing $_arch_exclude --destdir="$SQUID_RPM_DIR" squid
-  createrepo_c --quiet "$SQUID_RPM_DIR"
-}
-
 pack_mysql_runtime_tar() {
   if ! find "$MYSQL_RPM_DIR" -maxdepth 1 -type f \
     \( -name 'mysql-server-*.rpm' -o -name 'mysql-community-server-*.rpm' \) \
@@ -454,16 +396,6 @@ download_python_wheels() {
       poetry uv pip setuptools wheel virtualenv platformdirs distlib filelock'
 }
 
-download_plugin_python_wheels() {
-  if [ -x "$SCRIPT_DIR/pack-plugin-python-wheels.sh" ]; then
-    TARGET_ARCH="$RUNTIME_ARCH" THIRD_PARTY_DIR="$OUT_BASE" \
-      sh "$SCRIPT_DIR/pack-plugin-python-wheels.sh"
-    return $?
-  fi
-  release_err "缺少 scripts/pack-plugin-python-wheels.sh"
-  return 1
-}
-
 if [ "${SKIP_RUNTIME_RPMS:-0}" != "1" ]; then
   if [ "${USE_DOCKER:-1}" = "1" ] && command -v docker >/dev/null 2>&1; then
     download_rpms_in_container || download_rpms_native || {
@@ -506,43 +438,22 @@ if [ "${SKIP_MYSQL_RPMS:-0}" != "1" ]; then
   }
 fi
 
-if [ "${SKIP_SQUID_RPMS:-0}" != "1" ]; then
-  if [ "${USE_DOCKER:-1}" = "1" ] && command -v docker >/dev/null 2>&1; then
-    download_squid_rpms_in_container || download_squid_rpms_native || {
-      release_err "Squid 离线 RPM 下载失败"
-      exit 1
-    }
-  else
-    download_squid_rpms_native || {
-      release_err "Squid 离线 RPM 下载失败"
-      exit 1
-    }
-  fi
-fi
-
 if [ "${OFFLINE_RPM_ONLY:-0}" = "1" ]; then
   release_info "仅构建 RPM 模式完成:"
   echo "  runtime: $(find "$RPM_DIR" -maxdepth 1 -type f -name '*.rpm' | wc -l | tr -d ' ')"
   echo "  MySQL:   $(find "$MYSQL_RPM_DIR" -maxdepth 1 -type f -name '*.rpm' | wc -l | tr -d ' ')"
-  echo "  Squid:   $(find "$SQUID_RPM_DIR" -maxdepth 1 -type f -name '*.rpm' | wc -l | tr -d ' ')"
   exit 0
 fi
 
 download_weaviate || true
 download_uv || true
 download_python_wheels || true
-download_plugin_python_wheels || {
-  release_err "插件依赖 wheels 下载失败（完全断网安装插件必需）"
-  exit 1
-}
 
 release_info "离线运行环境已就绪:"
 _rpm_count="$(ls -1 "$RPM_DIR"/*.rpm 2>/dev/null | wc -l | tr -d ' ')"
 _mysql_rpm_count="$(ls -1 "$MYSQL_RPM_DIR"/*.rpm 2>/dev/null | wc -l | tr -d ' ')"
-_squid_rpm_count="$(ls -1 "$SQUID_RPM_DIR"/*.rpm 2>/dev/null | wc -l | tr -d ' ')"
 echo "  RPM: ${_rpm_count:-0} 个"
 echo "  MySQL RPM: ${_mysql_rpm_count:-0} 个"
-echo "  Squid RPM: ${_squid_rpm_count:-0} 个"
 [ "${_rpm_count:-0}" -gt 0 ] || {
   release_err "runtime RPM 为空，拒绝标记为完全离线包"
   exit 1
@@ -575,23 +486,13 @@ esac
 [ -x "$UV_DIR/uv" ] && ls -lh "$UV_DIR/uv"
 [ -x "$WEAVIATE_DIR/weaviate" ] && ls -lh "$WEAVIATE_DIR/weaviate"
 _wheel_count="$(ls "$WHEELS_DIR"/*.whl 2>/dev/null | wc -l | tr -d ' ')"
-_plugin_wheel_count="$(ls "$PLUGIN_WHEELS_DIR"/*.whl 2>/dev/null | wc -l | tr -d ' ')"
 echo "  Python wheels: ${_wheel_count:-0} 个"
-echo "  Plugin wheels: ${_plugin_wheel_count:-0} 个"
-[ "${_plugin_wheel_count:-0}" -ge 30 ] || {
-  release_err "插件依赖 wheels 不足（需要 >=30）: $PLUGIN_WHEELS_DIR"
-  exit 1
-}
 [ -x "$UV_DIR/uv" ] || {
   release_err "uv 离线二进制缺失"
   exit 1
 }
 [ -x "$WEAVIATE_DIR/weaviate" ] || {
   release_err "Weaviate 离线二进制缺失"
-  exit 1
-}
-[ "${_squid_rpm_count:-0}" -gt 0 ] || {
-  release_err "Squid 离线 RPM 为空"
   exit 1
 }
 

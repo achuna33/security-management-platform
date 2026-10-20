@@ -1,12 +1,12 @@
 # 本机安装（非 Docker）
 
-在不使用 Docker Compose 的情况下，在本机安装 **JDK、MySQL、Neo4j、Dify** 与 AICodeaudit。**CentOS/RHEL/Rocky 推荐一条命令全装**：
+在不使用 Docker Compose 的情况下，在本机安装 **JDK、MySQL、Neo4j** 与 AICodeaudit。**CentOS/RHEL/Rocky 推荐一条命令全装**：
 
 ```bash
 sudo sh install/native/install.sh
 ```
 
-向导 5 步：运行环境 → Dify 栈 → MySQL/Neo4j → 本地配置 → 启动与验证。成功后访问 **http://127.0.0.1:8081/**。
+向导 4 步：运行环境 → MySQL/Neo4j → 本地配置 → 启动与验证。成功后访问 **http://127.0.0.1:8081/**。脚本**不部署任何模型中间件**，AI 模型在安装后于后台 **设置 → 模型与密钥** 填写。
 
 > **纯裸机（禁止 Docker）**：见 **[裸机依赖安装指南](install-native-bare-metal.md)**。  
 > 若允许 Docker，仍推荐 [Docker 一体化部署](docker.md)。
@@ -19,7 +19,6 @@ sudo sh install/native/install.sh
 | Maven / Node | 3.6+ / 18+ | 仅**源码开发**需要；打包版不要求 |
 | MySQL | 5.7+ / 8.x | 是 |
 | Neo4j | **5.26**（与 Docker `neo4j:5.26-community` 对齐） | 是（离线包优先；RHEL 系 yum/dnf 源） |
-| Dify | AI 功能 | 是（PG/Redis/Weaviate + 源码） |
 | nginx | 反代前端 | 是 |
 | CodeQL | 可选 | 否 |
 
@@ -32,7 +31,7 @@ sudo sh install/native/install.sh
 sh install/native/check-prereqs.sh
 ```
 
-**打包版**检查 Java、JAR、MySQL 3306、Neo4j 7687；**不要求** Maven/Node。启用 AI 时另检查 Dify `:5001` 等端口。
+**打包版**检查 Java、JAR、MySQL 3306、Neo4j 7687；**不要求** Maven/Node。AI 一项**不检查**模型服务端口——模型凭据在后台设置页维护。
 
 ## 服务管理
 
@@ -87,14 +86,11 @@ export MYSQL_PASSWORD='...'
 export NEO4J_PASSWORD='...'
 ```
 
-### Dify API
+### AI 模型（设置页配置，无需改配置文件）
 
-在 `application-local.properties` 或环境变量中设置：
+AI 审计与对话由 backend 内置的**自建 Agent 直连模型供应商**，安装脚本不部署任何模型中间件。启动后进入后台 **设置 → 模型与密钥**（旧「AI 模型配置」页已收敛到此）填写 Endpoint、API Key 与模型名即可，**无需**在 `application-local.properties` 中新增模型相关配置项。
 
-```properties
-# 示例：本机 Dify 默认 API 端口
-DIFY_API_URL=http://127.0.0.1:5001/v1/chat-messages
-```
+RAG 知识库为项目内**本地索引**（项目配置页构建 / 重建），纯本地分块，不需要外部向量库或 Embedding 服务。
 
 ### CodeQL（本机模式）
 
@@ -162,7 +158,6 @@ sh scripts/verify-native-rhel-install.sh
 | `MYSQL_ROOT_PASSWORD` | `spring.datasource.password` / `MYSQL_PASSWORD` |
 | `NEO4J_PASSWORD` | `spring.neo4j.authentication.password` / `NEO4J_PASSWORD` |
 | `JWT_SECRET` | `security.jwt.secret` / `JWT_SECRET` |
-| `DIFY_API_URL` | `DIFY_API_URL` |
 | `CODEQL_RUNNER_MODE=local` | `codeql.runner.mode=local` |
 | `LICENSE_BOOTSTRAP_SECRET` | `license.bootstrap.secret` |
 
@@ -175,14 +170,14 @@ sh scripts/verify-native-rhel-install.sh
 确认后端在 `8082` 监听；Vite 代理见 `frontend/vite.config.ts`。
 
 **Q: AI 审计不可用？**  
-检查 `DIFY_API_URL` 是否可达，Dify 工作流与 API Key 是否已在系统设置中配置。
+进入后台 **设置 → 模型与密钥**，确认 Endpoint、API Key、模型名已保存且可连通；模型调用由 backend 直连供应商，无需额外服务或端口。
 
 **Q: CodeQL 扫描失败？**  
 本机部署建议使用 `codeql.runner.mode=local` 并安装 CLI；勿在未安装 Docker 的环境使用默认 `docker` 模式。
 
 ## 相关文档
 
-- [纯裸机依赖：MySQL / Neo4j / Dify](install-native-bare-metal.md)
+- [纯裸机依赖：MySQL / Neo4j](install-native-bare-metal.md)
 - [安装方式总览](installation.md)
 - [Docker 部署](docker.md)
 - [backend/README.md](../backend/README.md)

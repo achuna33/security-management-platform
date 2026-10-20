@@ -8,7 +8,6 @@
 - `docker compose` 子命令
 - `curl`（健康检查）
 - 宿主机 Docker 守护进程已运行（CodeQL 默认使用 docker 模式）
-- **推荐**：包内已含 `third-party/dify-offline-*.tar.gz`，安装时**无需访问 GitHub**；若无离线包则需 `git` 在线拉取
 
 ## 一键启动（推荐）
 
@@ -21,7 +20,7 @@ chmod +x 一键启动.sh install.sh start.sh stop.sh status.sh
 ./一键启动.sh
 ```
 
-首次会自动 `cp .env.example .env`、安装（优先解压离线 Dify）并启动；之后再次执行仅启动。
+首次会自动 `cp .env.example .env`、安装并启动；之后再次执行仅启动。
 
 - 仅安装：`./一键启动.sh --install-only`
 - 小内存仅 AICodeaudit：`./一键启动.sh --standalone`
@@ -31,7 +30,7 @@ chmod +x 一键启动.sh install.sh start.sh stop.sh status.sh
 1. `cp .env.example .env` 并按需修改密码、`APP_PORT`
 2. `./install.sh` → `./start.sh`
 
-包内目录：`artifacts/backend/code-audit-backend.jar`、`artifacts/frontend/`、`third-party/dify-offline-*.tar.gz`。
+包内目录：`artifacts/backend/code-audit-backend.jar`、`artifacts/frontend/`。
 
 访问：AICodeaudit `http://localhost:8081`（以 `.env` 中 `APP_PORT` 为准）
 

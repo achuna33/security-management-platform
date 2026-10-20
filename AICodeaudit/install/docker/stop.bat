@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableDelayedExpansion
 
-REM AICodeaudit + Dify 一键停止（Windows）
+REM AICodeaudit 一键停止（Windows）
 
 set "ROOT_DIR=%~dp0..\.."
 pushd "%ROOT_DIR%"

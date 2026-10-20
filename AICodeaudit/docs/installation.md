@@ -5,7 +5,7 @@ AICodeaudit 提供两种部署路径，按环境选择其一即可。
 | 方式 | 适用场景 | 文档 | 入口脚本 |
 |------|----------|------|----------|
 | **Docker 一体化** | 生产/演示、不想在本机装 JDK/MySQL/Neo4j | [Docker 部署](docker.md) | `./install.sh`、`./start.sh` |
-| **本机安装（纯裸机）** | 禁止 Docker；一键装 MySQL/Neo4j/Dify | [裸机依赖指南](install-native-bare-metal.md) | `sudo sh install/native/install.sh` |
+| **本机安装（纯裸机）** | 禁止 Docker；一键装 JDK/MySQL/Neo4j | [裸机依赖指南](install-native-bare-metal.md) | `sudo sh install/native/install.sh` |
 
 ## 对比摘要
 
@@ -14,7 +14,7 @@ AICodeaudit 提供两种部署路径，按环境选择其一即可。
 | 依赖 | Docker、Compose、（可选）git | JDK 8、MySQL、Neo4j（向导可自动安装） |
 | 配置 | 仓库根目录 `.env` | `application-local.properties` + 环境变量 |
 | 启动 | `./start.sh` → 容器 | `install/native/start-native.sh`（或开发：`mvn` + `npm run dev`） |
-| Dify | 脚本拉取并同栈启动，或 `--standalone` | 向导默认安装 Dify 全栈 |
+| AI 模型 | 后台 **设置 → 模型与密钥** 填 Endpoint / API Key（自建 Agent 直连） | 同左；安装脚本不部署模型中间件 |
 | CodeQL | 默认 `docker` 模式（宿主机 Docker） | 推荐 `local` + `third-party/` CLI |
 | License | 生产强制（Compose 注入） | 开发可关闭 enforcement |
 
