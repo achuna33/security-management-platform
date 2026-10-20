@@ -1048,7 +1048,6 @@ $(find "$_rpmdir" -maxdepth 2 -type f -name '*.rpm' \
   ! -name '._*' \
   ! -name '*-debuginfo-*' ! -name '*-debugsource-*' \
   ! -name '*-devel-*' ! -name '*-devel.*.rpm' \
-  ! -name 'postgresql15*.rpm' \
   -print 2>/dev/null | LC_ALL=C sort)
 EOF
   if [ "$_skipped" -gt 0 ]; then
@@ -1107,7 +1106,7 @@ find_offline_rpm_by_name() {
   done <<EOF
 $(find "$_dir" -maxdepth 2 -type f -name "${_name}-*.rpm" \
   ! -name '._*' ! -name '*-debuginfo-*' ! -name '*-debugsource-*' \
-  ! -name '*-devel-*' ! -name 'postgresql15*.rpm' 2>/dev/null | LC_ALL=C sort)
+  ! -name '*-devel-*' 2>/dev/null | LC_ALL=C sort)
 EOF
   [ -n "$_hit" ] || return 1
   printf '%s\n' "$_hit"
@@ -1159,7 +1158,7 @@ collect_named_rpm_closure() {
           fi
         done <<EOF2
 $(find "$_dir" -maxdepth 2 -type f -name '*.rpm' \
-  ! -name '._*' ! -name '*-debuginfo-*' ! -name '*-devel-*' ! -name 'postgresql15*.rpm' \
+  ! -name '._*' ! -name '*-debuginfo-*' ! -name '*-devel-*' \
   2>/dev/null)
 EOF2
         if [ -n "$_prov" ]; then
