@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.chain.graph;
 
 import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
+import com.codeaudit.code_audit_backend.analysis.chain.identity.ChainIdentity;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
 import com.codeaudit.code_audit_backend.analysis.chain.model.ChainEdgeKind;
@@ -148,7 +149,8 @@ public class UnionGraphChainEnumerator {
                                String ruleKey, String ruleVersion) {
         List<MethodRef> nodes = new ArrayList<MethodRef>(entryToSink.size());
         for (String key : entryToSink) {
-            nodes.add(MethodRef.builder().method(key).build());
+            // 图节点键即引擎稳定身份：identityKey 承载（TODO-153/PR-A terminal 口径）
+            nodes.add(MethodRef.builder().method(key).identityKey(key).build());
         }
         List<AuditChainEdge> edges = new ArrayList<AuditChainEdge>(nodes.size() - 1);
         for (int i = 1; i < nodes.size(); i++) {
@@ -160,16 +162,16 @@ public class UnionGraphChainEnumerator {
                     .build());
         }
         EntryPoint entry = entryOf(entryToSink.get(0));
-        return AuditChain.builder()
-                .chainId(ChainNormalizer.chainId(sink, nodes))
+        return ChainIdentity.normalize(AuditChain.builder()
                 .sink(sink)
+                .terminalKey(entryToSink.get(entryToSink.size() - 1))
                 .ruleKey(ruleKey)
                 .ruleVersion(ruleVersion)
                 .edges(edges)
                 .entry(entry)
                 .eqClassKey(ChainNormalizer.equivalenceClassKey(entry, null, sink))
                 .source(ChainSource.SAST)
-                .build();
+                .build());
     }
 
     private EntryPoint entryOf(String nodeKey) {

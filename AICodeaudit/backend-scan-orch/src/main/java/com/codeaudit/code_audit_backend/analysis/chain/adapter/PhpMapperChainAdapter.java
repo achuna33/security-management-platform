@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.chain.adapter;
 
 import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
+import com.codeaudit.code_audit_backend.analysis.chain.identity.ChainIdentity;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
 import com.codeaudit.code_audit_backend.analysis.chain.model.BackEdgeRecord;
@@ -92,8 +93,9 @@ public final class PhpMapperChainAdapter {
             }
             // 同帧污点传播（入口与汇点同方法、entryReach 深度 0）：零边单节点链——sink 即节点本身。
             // 归一化会剔除同键自环，不能伪造 X→X 边；渲染侧（taintChain.ts）对单节点链标 SINK。
-            return AuditChain.builder()
-                    .chainId(ChainNormalizer.chainId(sink, nodes))
+            // TODO-153/PR-A：单节点链无末边可推导，terminalKey 显式取节点规范键（logicalId）
+            return ChainIdentity.normalize(AuditChain.builder()
+                    .terminalKey(ChainNormalizer.canonicalMethodKey(nodes.get(0)))
                     .sink(sink)
                     .ruleKey(ruleKey)
                     .ruleVersion(ruleVersion)
@@ -104,7 +106,7 @@ public final class PhpMapperChainAdapter {
                     .coverage(CoverageNote.builder().status(CoverageNote.Status.COMPLETE).build())
                     .source(ChainSource.SAST)
                     .backEdges(new ArrayList<BackEdgeRecord>())
-                    .build();
+                    .build());
         }
         ChainNormalizer.NormalizedPath path = ChainNormalizer.normalizePath(rawNodes);
         List<AuditChainEdge> edges = new ArrayList<AuditChainEdge>(nodes.size() - 1);
@@ -125,8 +127,7 @@ public final class PhpMapperChainAdapter {
                         .reason("entryReach 投影达上限截断")
                         .build()
                 : CoverageNote.builder().status(CoverageNote.Status.COMPLETE).build();
-        return AuditChain.builder()
-                .chainId(ChainNormalizer.chainId(sink, nodes))
+        return ChainIdentity.normalize(AuditChain.builder()
                 .sink(sink)
                 .ruleKey(ruleKey)
                 .ruleVersion(ruleVersion)
@@ -136,7 +137,7 @@ public final class PhpMapperChainAdapter {
                 .coverage(coverage)
                 .source(ChainSource.SAST)
                 .backEdges(new ArrayList<BackEdgeRecord>(path.getBackEdges()))
-                .build();
+                .build());
     }
 
     /** relationship（"php0->php1->…"）是节点序权威；逐键取 properties.logicalId。 */
@@ -156,7 +157,7 @@ public final class PhpMapperChainAdapter {
             if (!StringUtils.hasText(logicalId)) {
                 continue;
             }
-            MethodRef.MethodRefBuilder builder = MethodRef.builder().method(logicalId);
+            MethodRef.MethodRefBuilder builder = MethodRef.builder().method(logicalId).identityKey(logicalId);
             JsonNode line = properties.get("line");
             if (line != null && line.canConvertToInt()) {
                 builder.line(Integer.valueOf(line.asInt()));

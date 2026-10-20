@@ -68,5 +68,6 @@
     "fromKey" : "src/main/java/com/foo/orderservice.java#save(orderrequest)",
     "toKey" : "src/main/java/com/foo/ordercontroller.java#create(string,orderrequest)",
     "foldedAtIndex" : 2
-  } ]
+  } ],
+  "terminalKey" : "src/main/java/com/foo/orderdao.java#execUpdate(String)"
 }

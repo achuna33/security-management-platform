@@ -26,7 +26,10 @@ import java.time.LocalDateTime;
         @Index(name = "idx_audit_chain_vulnerability", columnList = "vulnerability_id"),
         @Index(name = "idx_audit_chain_evidence", columnList = "finding_evidence_id"),
         @Index(name = "idx_audit_chain_chain_id", columnList = "chain_id"),
-        @Index(name = "idx_audit_chain_eq_class", columnList = "eq_class_key")
+        @Index(name = "idx_audit_chain_eq_class", columnList = "eq_class_key"),
+        /** TODO-152 P0：project_id,id 覆盖索引——黑板按项目拉链（ORDER BY id）与图缓存
+            签名探针（count/max(id) by project）走索引序扫描，免全表扫 + 免排序。 */
+        @Index(name = "idx_audit_chain_project", columnList = "project_id, id")
 })
 public class AuditChainEntity {
 
@@ -49,9 +52,16 @@ public class AuditChainEntity {
     @Column(name = "finding_evidence_id")
     private Long findingEvidenceId;
 
-    /** sink 的 canonical 方法键（file#method(params) 或 logicalId 直通）。 */
+    /** sink 的 canonical 方法键（file#method(params) 或 logicalId 直通）——展示/证据口径。 */
     @Column(name = "sink_ref", length = 512)
     private String sinkRef;
+
+    /**
+     * 链末节点规范键（terminal 口径的 sinkRef，TODO-153/PR-A）——chainId 身份口径；
+     * 单节点链无末边可推导，靠本列还原。与 sink_ref 语义不同：sink_ref 是 finding sink 展示口径。
+     */
+    @Column(name = "terminal_key", length = 512)
+    private String terminalKey;
 
     @Column(name = "rule_key", length = 128)
     private String ruleKey;

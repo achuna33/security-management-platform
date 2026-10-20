@@ -14,7 +14,11 @@
     "chainId": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "链身份：SHA-256 十六进制 64 位，由 ChainNormalizer 生成，跨来源稳定"
+      "description": "链身份：SHA-256 十六进制 64 位，sinkRef 取链末节点规范键（terminal 口径，TODO-153/PR-A），跨来源稳定"
+    },
+    "terminalKey": {
+      "type": ["string", "null"],
+      "description": "链末节点规范键（terminal 口径 sinkRef，身份口径）；单节点链必需（无末边可推导），多节点链可由末边 to 推导，持久化用于还原（audit_chain.terminal_key）"
     },
     "vulnerabilityId": {
       "type": ["integer", "null"],
@@ -70,12 +74,16 @@
   "definitions": {
     "methodRef": {
       "type": "object",
-      "description": "方法引用；file 缺失时 method 存放引擎 logicalId（直通形态）",
+      "description": "方法引用；file 缺失时 method 存放引擎 logicalId（直通形态）；identityKey 为引擎原生稳定键（非空时优先参与身份，TODO-153/PR-A）",
       "properties": {
         "file": { "type": ["string", "null"] },
         "method": { "type": "string" },
         "paramTypes": { "type": ["array", "null"], "items": { "type": "string" } },
-        "line": { "type": ["integer", "null"] }
+        "line": { "type": ["integer", "null"] },
+        "identityKey": {
+          "type": ["string", "null"],
+          "description": "引擎原生稳定身份键（worker v2 logicalId / JVM logicalId）；非空时优先于 file#method 参与身份计算，只进身份不进展示；null 走既有逻辑"
+        }
       },
       "required": ["method"]
     },

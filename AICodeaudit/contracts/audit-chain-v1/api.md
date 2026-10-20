@@ -18,7 +18,8 @@
 
 ## 不变量（破坏即 major 版本升级）
 
-- `chainId = SHA-256(sinkRef + 归一化边序列)`，**行号不进身份**；同一条链跨来源（SAST 节点序列 / 图枚举 / LLM 结构化输出）归一化后 chainId 相同（INV-7）。
+- `chainId = SHA-256(sinkRef + 归一化边序列)`，**行号不进身份**；sinkRef 一律取**链末节点规范键**（terminal 口径，TODO-153/PR-A）：`terminalKey` → 末边 `to` →（单节点）sink；同一条链跨来源（SAST 节点序列 / 图枚举 / LLM 结构化输出）归一化后 chainId 相同（INV-7）。
+- `methodRef.identityKey`（可选）：引擎原生稳定键（worker v2 / JVM logicalId）；非空时优先于 `file#method(params)` 参与身份计算（只进身份不进展示）。
 - `edges` 已归一化（自环剔除、环折叠；折叠留痕进 `backEdges`，不进身份）。
 - `coverage` 在 GRAPH 枚举模式下缺失即校验失败（S5 验收口径）；BOUNDED 必须携带 boundKind。
 - `ChainVerdict.REFUTED` 必须携带 `refuteReason` 与至少一条 `evidenceRefs`（枚举层/判定层拆分，母方案 KD4 逃生门；`AuditChainStoreService.attachVerdict` 落库时强制）。

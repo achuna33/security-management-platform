@@ -116,6 +116,8 @@ class AuditChainStoreServiceTest {
         assertEquals(11L, stored.get(0).getId());
         assertEquals("SAST", stored.get(0).getSource());
         assertEquals("src/b.java#b", stored.get(0).getSinkRef());
+        // TODO-153/PR-A：terminalKey 持久化（模型缺失时自愈回填）
+        assertEquals("src/b.java#b", stored.get(0).getTerminalKey());
         // P2：边经 JDBC 真批量插入（链 id / seq / from_ref 等九列一行）
         org.mockito.ArgumentCaptor<List<Object[]>> batchCaptor =
                 org.mockito.ArgumentCaptor.forClass((Class) List.class);
@@ -209,6 +211,7 @@ class AuditChainStoreServiceTest {
         AuditChainEntity entity = new AuditChainEntity();
         entity.setId(11L);
         entity.setChainId("chain-x");
+        entity.setTerminalKey("com.foo.B.b()V");
         entity.setSinkFile("src/B.java");
         entity.setSinkMethod("b");
         entity.setSinkLine(9);
@@ -242,6 +245,8 @@ class AuditChainStoreServiceTest {
         assertEquals(1, models.size());
         AuditChain model = models.get(0);
         assertEquals("chain-x", model.getChainId());
+        // TODO-153/PR-A：terminalKey 往返还原
+        assertEquals("com.foo.B.b()V", model.getTerminalKey());
         assertEquals("src/B.java", model.getSink().getFile());
         assertEquals(1, model.getEdges().size());
         assertEquals("src/A.java", model.getEdges().get(0).getFrom().getFile());

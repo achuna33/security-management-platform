@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis.chain.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -16,9 +17,11 @@ import java.util.List;
  *   <li>同一条链无论来自 SAST 节点序列、图枚举还是 LLM 结构化输出，归一化后 chainId 相同；</li>
  *   <li>环折叠只记 {@link BackEdgeRecord}，不改身份。</li>
  * </ul>
+ * TODO-153/PR-A（terminal 口径）：chainId 的 sinkRef 一律取「链末节点的规范化键」
+ * （{@code terminalKey}），不取 finding 的 file+method——见 {@code ChainIdentity}。
  */
 @Data
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 public class AuditChain {
@@ -49,4 +52,12 @@ public class AuditChain {
 
     /** 环折叠留痕（诊断用，不进身份）。 */
     private List<BackEdgeRecord> backEdges;
+
+    /**
+     * 链末节点规范键（terminal 口径的 sinkRef）。单节点链必需（无末边可推导），
+     * 多节点链可由末边 to 推导；持久化到 {@code audit_chain.terminal_key} 用于还原。
+     * 缺失时 {@code ChainIdentity} 回退旧算法（finding sink）并告警，不抛异常。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String terminalKey;
 }

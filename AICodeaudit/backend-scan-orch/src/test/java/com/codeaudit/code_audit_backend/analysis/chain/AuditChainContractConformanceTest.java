@@ -102,8 +102,11 @@ class AuditChainContractConformanceTest {
                 .line(210)
                 .build();
         List<MethodRef> nodes = Arrays.asList(entry, service, sink);
+        // canonical 链的 sink 即末节点（terminal）→ terminal 口径 chainId 与旧算法同值；
+        // terminalKey 显式落字段以覆盖契约新字段（TODO-153/PR-A）
         return AuditChain.builder()
                 .chainId(ChainNormalizer.chainId(sink, nodes))
+                .terminalKey(ChainNormalizer.canonicalMethodKey(sink))
                 .sink(sink)
                 .ruleKey("sqli-001")
                 .ruleVersion("v3")

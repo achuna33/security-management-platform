@@ -2,6 +2,7 @@ package com.codeaudit.code_audit_backend.analysis.chain.store;
 
 import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
 import com.codeaudit.code_audit_backend.analysis.chain.adapter.ChainSnapshotAdapter;
+import com.codeaudit.code_audit_backend.analysis.chain.identity.ChainIdentity;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
 import com.codeaudit.code_audit_backend.analysis.chain.model.BackEdgeRecord;
@@ -136,6 +137,10 @@ public class AuditChainStoreService {
             entity.setVulnerabilityId(vulnerabilityId);
             entity.setFindingEvidenceId(findingEvidenceId);
             entity.setSinkRef(sinkRef(chain));
+            // TODO-153/PR-A：terminal 口径身份键持久化（模型缺失时自愈回填——遗留链归一化兜底）
+            entity.setTerminalKey(StringUtils.hasText(chain.getTerminalKey())
+                    ? chain.getTerminalKey()
+                    : ChainIdentity.terminalKey(chain));
             entity.setSinkFile(chain.getSink() == null ? null : chain.getSink().getFile());
             entity.setSinkMethod(chain.getSink() == null ? null : chain.getSink().getMethod());
             entity.setSinkLine(chain.getSink() == null ? null : chain.getSink().getLine());
@@ -393,6 +398,7 @@ public class AuditChainStoreService {
             AuditChain chain = new AuditChain();
             chain.setChainId(entity.getChainId());
             chain.setVulnerabilityId(entity.getVulnerabilityId());
+            chain.setTerminalKey(entity.getTerminalKey());
             chain.setSink(MethodRef.builder()
                     .file(entity.getSinkFile())
                     .method(entity.getSinkMethod())

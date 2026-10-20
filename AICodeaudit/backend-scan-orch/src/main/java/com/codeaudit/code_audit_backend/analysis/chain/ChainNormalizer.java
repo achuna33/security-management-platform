@@ -23,8 +23,9 @@ import java.util.TreeMap;
  * SAST 节点序列、图枚举路径、LLM 结构化输出在进入比较/合并/落库前都必须先过本类；
  * 任何来源差异（参数书写、泛型、可变参数、路径分隔符与大小写、行号、环）不得改变 chainId。
  * <ul>
- *   <li>canonical method key = {@code file#method(参数短名列表)}；file 缺失时以引擎
- *       logicalId 原样直通（引擎 codec 约定：logicalId 本身已是稳定身份）；</li>
+ *   <li>canonical method key 优先级（TODO-153/PR-A）：{@code identityKey}（引擎原生稳定键，
+ *       原样直通）→ {@code file#method(参数短名列表)} → file 缺失时以引擎 logicalId
+ *       原样直通（引擎 codec 约定：logicalId 本身已是稳定身份）；</li>
  *   <li>参数归一：泛型擦除、可变参数折叠为数组、去包名前缀取短名，同签名内短名冲突时回退全限定；</li>
  *   <li>路径归一：自环剔除、重复节点折叠为回边（A→B→C→B→D → A→B→C→D + backEdge(C→B)）；</li>
  *   <li>chainId = SHA-256(sinkRef ‖ 逐边归一化键)，不含行号（行号漂移只刷新证据不换身份）；</li>
@@ -63,10 +64,16 @@ public final class ChainNormalizer {
         }
     }
 
-    /** 方法身份键：file#method(params) 或 logicalId 直通。 */
+    /** 方法身份键：identityKey 直通 → file#method(params) → logicalId 直通（method 字段）。 */
     public static String canonicalMethodKey(MethodRef ref) {
         if (ref == null || isBlank(ref.getMethod())) {
             throw new IllegalArgumentException("method ref must carry a non-blank method");
+        }
+        // TODO-153/PR-A：引擎原生稳定键优先——原样直通（不做大小写/分隔符归一，保持引擎原样）；
+        // 空/空白回退既有 file#method / logicalId 直通逻辑
+        String identityKey = ref.getIdentityKey();
+        if (!isBlank(identityKey)) {
+            return identityKey.trim();
         }
         String method = ref.getMethod().trim();
         if (isBlank(ref.getFile())) {

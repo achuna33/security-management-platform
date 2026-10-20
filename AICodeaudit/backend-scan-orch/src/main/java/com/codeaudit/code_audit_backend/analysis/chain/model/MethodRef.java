@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.analysis.chain.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -11,6 +12,10 @@ import lombok.NoArgsConstructor;
  * file 缺失时（如 SAST 链快照仅携带 JVM logicalId），method 字段直接存放 logicalId，
  * 归一化时原样直通（见 {@code ChainNormalizer#canonicalMethodKey} 的引擎 codec 约定）。
  * line 只进证据不进身份：行号随版本漂移，不参与 chainId。
+ * <p>
+ * TODO-153/PR-A：{@code identityKey} 是引擎原生稳定身份键（worker v2 logicalId、JVM logicalId 等），
+ * 非空时优先于 file#method 参与身份计算（见 {@code ChainNormalizer#canonicalMethodKey}）；
+ * 只进身份不进展示。C# FILE_METHOD(_PARAMS) 形态不携带（身份走 file#method，S3 身份桥负责对齐）。
  */
 @Data
 @Builder
@@ -29,4 +34,8 @@ public class MethodRef {
 
     /** 行号（0 或 null 表示未知），仅作证据定位。 */
     private Integer line;
+
+    /** 引擎原生稳定身份键；非空时优先于 file#method 参与身份，null 走既有逻辑。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String identityKey;
 }

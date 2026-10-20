@@ -131,6 +131,12 @@ class UnionGraphChainEnumeratorTest {
         }
         assertTrue(enumerated.contains(sastChainId), "SAST 链必须被枚举包含（构造保证）");
         assertEquals(2, result.chains.size(), "含 SAST 未发现的 D 链——只能比 SAST 多");
+        // TODO-153/PR-A：terminal 口径——枚举链 terminalKey 非空且 ChainIdentity 重算与落值一致
+        for (AuditChain chain : result.chains) {
+            org.junit.jupiter.api.Assertions.assertNotNull(chain.getTerminalKey());
+            org.junit.jupiter.api.Assertions.assertEquals(chain.getChainId(),
+                    com.codeaudit.code_audit_backend.analysis.chain.identity.ChainIdentity.chainId(chain));
+        }
     }
 
     @Test

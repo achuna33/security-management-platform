@@ -254,6 +254,46 @@ class ChainNormalizerTest {
                 toRefs(once.getNodeKeys(), "REPLAY")).getNodeKeys());
     }
 
+    // ------------------------------------------------------------------
+    // TODO-153/PR-A：identityKey 优先级（引擎原生稳定键直通）
+    // ------------------------------------------------------------------
+
+    @Test
+    void identityKey非空优先_原样直通不做归一() {
+        MethodRef withId = MethodRef.builder()
+                .file("src/A.java").method("exec").identityKey("engine:native/Stable#Key ").build();
+        assertEquals("engine:native/Stable#Key", ChainNormalizer.canonicalMethodKey(withId),
+                "identityKey 仅 trim，不做大小写/分隔符归一（保持引擎原样）");
+    }
+
+    @Test
+    void identityKey空白回退_fileMethod口径不变() {
+        assertEquals(ChainNormalizer.canonicalMethodKey(ref("src/A.java", "exec", "String")),
+                ChainNormalizer.canonicalMethodKey(MethodRef.builder()
+                        .file("src/A.java").method("exec").paramTypes(Arrays.asList("String"))
+                        .identityKey("  ").build()),
+                "空白 identityKey 视同未携带，file#method(params) 口径不变");
+    }
+
+    @Test
+    void identityKey参与链身份_引擎键与file键同节点同id() {
+        MethodRef fileForm = ref("src/Sink.java", "exec");
+        MethodRef engineForm = MethodRef.builder()
+                .method("com.foo.Sink.exec()V").identityKey(fileFormIdentityKey()).build();
+        List<MethodRef> fileNodes = Arrays.asList(ref("src/Entry.java", "handle"), fileForm);
+        List<MethodRef> engineNodes = Arrays.asList(
+                MethodRef.builder().method("com.foo.Entry.handle()V")
+                        .identityKey("src/entry.java#handle").build(),
+                engineForm);
+        assertEquals(ChainNormalizer.chainId(fileForm, fileNodes),
+                ChainNormalizer.chainId(fileForm, engineNodes),
+                "identityKey 指向同一 canonical 键时，引擎形态与 file 形态节点同 id");
+    }
+
+    private static String fileFormIdentityKey() {
+        return "src/sink.java#exec";
+    }
+
     private static List<MethodRef> toRefs(List<String> keys, String tag) {
         java.util.List<MethodRef> refs = new java.util.ArrayList<MethodRef>(keys.size());
         for (String key : keys) {

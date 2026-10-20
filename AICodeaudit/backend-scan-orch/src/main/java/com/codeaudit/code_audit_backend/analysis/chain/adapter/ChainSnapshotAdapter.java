@@ -1,6 +1,7 @@
 package com.codeaudit.code_audit_backend.analysis.chain.adapter;
 
 import com.codeaudit.code_audit_backend.analysis.chain.ChainNormalizer;
+import com.codeaudit.code_audit_backend.analysis.chain.identity.ChainIdentity;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain;
 import com.codeaudit.code_audit_backend.analysis.chain.model.AuditChainEdge;
 import com.codeaudit.code_audit_backend.analysis.chain.model.BackEdgeRecord;
@@ -23,7 +24,8 @@ import java.util.Map;
  * <p>
  * 输入是 {@code UnifiedFinding.chains} 的元素结构（{@code TaintConfidencePolicy.ChainSnapshot.toMap()}）：
  * {@code nodes=List<String>（JVM logicalId，如 com.foo.Bar.baz()V）}，另有 verdict/sourceKind 等注解字段。
- * 节点不带 file 与参数形态，走 logicalId 直通（file=null），chainId 由 logicalId 序列决定——
+ * 节点不带 file 与参数形态，走 logicalId 直通（file=null，携带 identityKey）；
+ * chainId 统一由 {@code ChainIdentity} 以 terminal 口径计算（TODO-153/PR-A）——
  * 与图枚举（S3 节点键对齐后携带 file）比较时，logicalId 与 file 键的对齐由 S3 的身份桥负责，
  * 本适配器不改写节点内容。判定类字段（verdict/confidence 等）属 S2 判定层，此处不搬运。
  */
@@ -70,8 +72,8 @@ public final class ChainSnapshotAdapter {
             }
             String sourceKind = readString(snapshot, "sourceKind");
             EntryPoint entry = entryFrom(sourceKind);
-            chains.add(AuditChain.builder()
-                    .chainId(ChainNormalizer.chainId(sink, nodes))
+            // TODO-153/PR-A：身份统一走 ChainIdentity（terminal 口径），不再以 finding sink 作 sinkRef
+            chains.add(ChainIdentity.normalize(AuditChain.builder()
                     .sink(sink)
                     .ruleKey(ruleKey)
                     .ruleVersion(ruleVersion)
@@ -83,7 +85,7 @@ public final class ChainSnapshotAdapter {
                             .build())
                     .source(ChainSource.SAST)
                     .backEdges(new ArrayList<BackEdgeRecord>(path.getBackEdges()))
-                    .build());
+                    .build()));
         }
         return chains;
     }
@@ -102,7 +104,7 @@ public final class ChainSnapshotAdapter {
             if (value.isEmpty()) {
                 continue;
             }
-            nodes.add(MethodRef.builder().method(value).build());
+            nodes.add(MethodRef.builder().method(value).identityKey(value).build());
         }
         return nodes;
     }
