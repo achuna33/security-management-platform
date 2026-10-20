@@ -190,7 +190,7 @@ RAG **不读取** `vulnerabilities`，通过 `LocalKeywordRagRetriever` 消费�
 - 筛选：`hit=true`（或 `Hit_faile_to_ai=YES` 时含 `hit=false`），且 `call_graph` 非空
 - 提示词占位符：`{Type}` `{Slink}` `{RulePattern}` `{Stack}` `{Code}` `{CodeBlocks}`（见 `AuditPromptDefaults`）
 - 调用链代码：`CallChainCodeExtractor` 按 `call_graph.relationship` 顺序解析节点（类/方法/行号/签名），从项目 ZIP 提取 methodBlock；预算策略默认 `ai.audit.code-priority-mode=sink-centric`
-- AI 按需补码：`status=processing` 时 `method` 填完整 JNI 签名；后端 `resolveFrameByMethodHint` 匹配链帧，**累积**追加到下一轮「补充代码」；项目内无实现（如 JDK 类）则置空并返回说明
+- AI 按需补码（进程内 `supplement_methods` 工具，无 HTTP 回调）：`status=processing` 时 `method` 填完整 JNI 签名；后端 `resolveFrameByMethodHint` 匹配链帧，**累积**追加到下一轮「补充代码」；项目内无实现（如 JDK 类）则置空并返回说明
 - 落库：`ai_audit_result`、`ai_audit_conclusion`（来自 JSON `is_vulnerable`）
 
 | `ai_audit_conclusion` | 含义 |

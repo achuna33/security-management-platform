@@ -9,7 +9,7 @@
 | 主工程 | `AICodeaudit/` |
 | 约束基线 | 第一刀切流已合入工作区；本期拆除 Dify、暂停 RAG、安装/Compose 物理去掉 Dify 栈 |
 
-> **2026-10 现状注记**：本方案的拆除已落地（运行时/安装/Compose 均已去 Dify）；RAG 后续以**本地索引**恢复（`/api/ai-audit/rag/local/*`，项目配置页构建），文中「暂停 RAG / 检索节点本期不做」为当时约束；P2 命名残留清理即本文交付物：`difyCalls`→`llmCalls`、`/test-dify`→`/test-agent`、`supplementInDify`→`supplementInProcess`。
+> **2026-10 现状注记**：本方案的拆除已落地（运行时/安装/Compose 均已去 Dify）；RAG 后续以**本地索引**恢复（`/api/ai-audit/rag/local/*`，项目配置页构建），文中「暂停 RAG / 检索节点本期不做」为当时约束；P2 命名残留清理即本文交付物：`difyCalls`→`llmCalls`、`/test-dify`→`/test-agent`、`supplementInDify`→`supplementInProcess`；P4 已删除历史 HTTP 补码口 `POST /api/ai-audit/supplement-methods`（补码仅走进程内 `supplement_methods`）。
 
 ---
 

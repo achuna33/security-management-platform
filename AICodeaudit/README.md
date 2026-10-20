@@ -172,6 +172,7 @@ AICodeaudit/
 | [Java 高精度静态分析引擎架构](docs/java-high-precision-static-analysis-architecture.md) | 类型、别名、上下文敏感数据流与框架语义的完整演进方案 |
 | [PHP 商业级代码审计引擎可执行建设方案](docs/php-commercial-grade-sast-execution-guide.md) | 对标商业 PHP SAST 的架构、规则、污点追踪、里程碑与验收方案 |
 | [后端 README](backend/README.md) | 本地 Maven 启动 |
+| [历史文档索引](../docs/历史文档索引.md) | Dify 时代设计与台账（已归档，仅追溯） |
 
 ---
 

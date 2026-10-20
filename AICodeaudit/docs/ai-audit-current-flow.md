@@ -129,6 +129,7 @@ RAG 管理已收敛到**项目配置页「系统知识库」**区块（`RagKnowl
 - 审计与对话均由自建 Agent 直连模型供应商 HTTP，无独立模型中间层；旧应用 / API Key 配置已随拆除退役。
 - 模型调用错误由 `LlmErrorClassifier` 归类为可读消息，写入后端日志并以 assistant 消息返回前端，同时落库。
 - 并发与超时：`ai.audit.llm-concurrency`、`ai.audit.llm-timeout-seconds`（旧 `dify-*` 键兼容读取）。
+- 按需补码只走**进程内** `supplement_methods` 工具（NativeAgent 工具调用），不经过 HTTP 回调；历史 HTTP 补码口 `POST /api/ai-audit/supplement-methods` **已下线（端点已删除）**。
 
 ## 5. 数据持久化现状
 
