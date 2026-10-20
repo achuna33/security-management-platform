@@ -1272,7 +1272,15 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] PR-E（f6ab2216）：诊断与可观测——ChainPersistenceStats 七分支计数（H1–H5/H4 归因）；GET /api/ai-audit/chain-fusion/diagnostics（@PreAuthorize ADMIN；mode/链覆盖/判定覆盖/落库计数/对拍事件聚合，空态零值不抛）。
   - [x] PR-F（本提交）：不变量 Harness（ChainFusionInvariantTest INV-4 正/负/BOUNDED + ChainFusionModeGateTest OFF/SHADOW/ENFORCE/兼容/截断事件，CALLS_REAL_METHODS 门控级）+ scripts/verify-chain-fusion.sh 一键诊断 + 台账/分方案文档回写。
 - 验收对照：§7.1 代码级全部由测试锁定（跨源相等/单节点/sink 无关/身份优先/坏节点不抛/后缀对拍五分类/缺失并入对象断言/41 链 cap/模式四态/兼容映射/契约黄金同步）；§7.2 运行级（真实扫描 SHADOW 观察、ENFORCE 切换、断链演练、诊断对账）需测试环境——用 scripts/verify-chain-fusion.sh 留档。
-- 残留：① §7.2 运行级验收待测试环境真跑（SHADOW 事件/audit_chain 数据/ENFORCE 切换对照）；② 诊断端点数字与 SQL 直查对账（误差 0）随真跑；③ 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除。
+- §7.2 运行级实测（2026-10-20 本机 docker 栈，backend 重建部署 cd475767）：
+  - [x] 真实扫描产链：项目 68（若依，重扫前 0 链行）force 重扫 → `audit_chain` 新写 **215 行、terminal_key 100% 非空**（另 452 行为旧口径历史行，无 terminal_key 属预期）；`bounded=667` 与行数一致。
+  - [x] SHADOW 观察真实发生：项目 61 缺陷 92154 重审（5 条存量链）→ `CHAIN_FUSION_SHADOW_OBSERVED {stored:5, expected:9, source:GRAPH, missing:5, bounded:9, elapsedMs:24174}`——**forceGraph 生效**（enum-source=INJECT 下仍走枚举对拍，整改 A3 实证）；`ai_audit_result` 不含 `known_chains`（结论零影响，SHADOW 不注入实证）。
+  - [x] 自证审计真实分类：`CHAIN_ENUM_MISSING_SAST {checked:5, missing:5, byReason:{ENUM_BOUNDED=4, SINK_NOT_IN_GRAPH=1}, scope:shadow}`——遗留旧链（无 terminal_key）被后缀对拍捕获并入期望集（expected=9=4 代表元+5 兜底），不阻断。
+  - [x] 诊断端点对账误差 0：`fusion.missingSast=1`==SQL 直查 1；recentEvents 与 `ai_audit_logs` 聚合一致；`chains.total/bySource/byEntryType` 与库一致；`persistence` 计数器实测（attempted=106/snapshotChains=215/**skippedUnknownFormat=9（H4 信号实测出现：callGraph 为裸 sanitize 关系对象的历史形态）**/failures=0）。
+  - [x] 部署面发现并热修：PR-D 把旧键 compose 默认置空串导致 Spring 空串毒化布尔注入、启动崩溃循环（cd475767 热修：String 承载+容错解析，compose 不再透传 deprecated 键）。
+  - [ ] 未执行：ENFORCE 切换对照与 Neo4j 物理删边演练——本机另有会话并行使用该栈（16:13 起在扫项目 77/78），切 ENFORCE 会影响在途审计，留待独立窗口（ENFORCE 行为等价旧 chain-contract-enabled=true，已有 804 PASSED/292 VIOLATION 历史事件佐证）。
+  - 运行面新发现（转后续）：① force 重扫+指纹合并后项目 68 的链-漏洞关联断裂（215 新链中 184 行 vulnerability_id=NULL，其余指向合并中删除的旧漏洞行）——审计批次因此 0 缺陷可对拍，建议立独立 TODO 排查 persistVulnerability 与合并的时序；② 单缺陷 SHADOW 枚举耗时 24s（护栏已有，成本随批内缺陷数线性，灰度时关注 shadow-max-defects-per-batch）。
+- 残留：① ENFORCE 切换对照/删边演练（见上，留独立窗口）；② 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除；③ 链-漏洞关联断裂排查（新发现，建议另立编号）。
 
 ## 提交记录
 
