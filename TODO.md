@@ -92,6 +92,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] PR-3（2026-09-24）：`contracts/audit-chain-v1/`（audit-chain/chain-verdict 两 schema draft-07 + 黄金 fixtures + api.md + `AuditChainContractConformanceTest` JSON 树比对，`-Dcontract.update=true` 重生成）+ `PhpMapperChainAdapter`（mapperCallerGraph.chains 包络 → AuditChain，relationship 键序权威、sanitizers 进等价类键、truncated→BOUNDED(CHAINS)）+ 挂载点扩展（finding.chains 空 → 回退解析 callGraphJson PHP 包络）+ 生产路径回放测试（Java：ChainTrace→TaintTrackingReport→lookupChainSnapshots→adapter 24 条；PHP：真实 toFindingCallGraphJson 投影 24 条；零丢失、id 重放稳定、同批互异）。
   - 验证（PR-3 后累计）：八类 47/47 全绿（surefire 0 失败 0 错误 0 跳过）。
   - 残留（收口门槛）：① DB 内 Java/PHP 各 ≥20 条真实扫描链回放需测试服务器环境（本机无运行库数据）；② C#/Node/Go 引擎当前不产链——挂载点已通用，待引擎产链后零成本接入；③ 前端最小展示按方案属 S2 范围。
+  - TODO-153 关联（2026-10-20）：链身份桥已由 TODO-153 PR-A 以 terminal 口径统一（identityKey seam 预留 S3 file#method 升级）；①的真机回放口径并入 TODO-153 §7.2 运行级验收。
 
 ### TODO-070 [x] S2 链级审计输出与超集校验器（INV-4 v1 注入保底）
 - 负责人：本轮开发
@@ -118,6 +119,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，c68fdef）：CallGraphAdjacency 邻接缝 + UnionGraphChainEnumerator（四界如实标注/确定性/INV-4 图侧构造保证预演 7/7）+ Neo4jAdjacencyProvider + UnionGraphEdgeWriter。
   - [x] 深接线（2026-09-24）：finding 污点链物化入 ∪ 图——两条链构建路径统一 materializeIntoUnionGraph（origin=SAST_SEEDED + engine/ruleVersion 溯源，非 UNKNOWN 入口写 EXPOSES，失败只告警；开关 union-graph-materialize-enabled 默认 true）；写入器按 logicalId 合并 + key 回填（与存量图零平行节点）；scripts/neo4j/migrate-union-graph-v1.cypher 存量迁移（key 对齐/溯源回填/索引，幂等）+ 执行器。验证：物化 2 例 + FindingEvidence 9/9 + 候选服务零回归（Php/Csharp）+ 链/图 67/67 + backend 回归 15/15 全绿。
   - [ ] 真机验收（环境门槛）：迁移脚本在测试库执行并留档校验查询（key 覆盖率/溯源率/零重复）；≥3 个真实项目重扫后图侧 INV-4 预演（SAST 链 ⊆ enumerate(sink)）。
+  - TODO-153 关联（2026-10-20）：图侧 INV-4 预演的判定口径已由「构造保证自证」升级为 ChainEnumerationAuditor 后缀对拍（缺失五分类+事件+期望集兜底）；真机预演可直接消费 SHADOW 观察事件与诊断端点数据（TODO-153 PR-B/D/E），不再需要手工 SQL 对拍。
 
 ### TODO-072 [x] S4 修边工具与边级证据守门（INV-5）
 - 负责人：本轮开发
@@ -146,6 +148,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - [x] 核心（2026-09-24，30c49dd）：EquivalenceClassifier + VerdictsCompletenessVerifier，6/6。
   - [x] 深接线（2026-09-24）：chain-enum-source=INJECT|GRAPH 切源（resolveExpectedChains 统一链源：GRAPH 走 GraphChainSource 枚举+折叠，存量链末节点 logicalId 键做 sink 桥接，邻接缺席自动降级 INJECT）；GRAPH 判定侧切 verdicts-only 完备性（verdicts[] 解析 + effectiveDispositions 优先级）；前端等价类折叠展示（eqClassKey 透出 + foldChainDispositions + 抽屉折叠渲染 +N 展开）。验证：GraphChainSourceTest 5/5（构造保证含降级语义）+ backend 51/51 + scan-orch 18/18 + 前端 build ✓。
   - [ ] GRAPH 试点烘焙（环境门槛）：测试服务器按项目试点切 GRAPH，对照 INJECT 的链契约通过率/成本增幅 ≤30% 验收（方案 05 §6）；INJECT 模式回归基线已由现有测试保证。
+  - TODO-153 关联（2026-10-20）：GRAPH 期望集自证问题已修（枚举结果不再直接当期望集——后缀对拍+缺失兜底并入，绝不静默）；sink 桥接改 terminal 口径规范键（修复 D3）；试点烘焙的前置数据面（SHADOW 观察事件/诊断端点）已由 TODO-153 PR-B/D/E 就绪，环境窗口即可执行。
   - [x] verdictInherited/representativeOf 落库（2026-09-24）：模型+实体两列+服务全链路往返，VerdictInheritanceTest 2/2 + StoreService 10/10。
 
 ### TODO-074 [~] S6 审计计划器（范围定义权移交）
@@ -1258,6 +1261,18 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 验证：旧容器上新探针命令实打 `/healthz`=200（exit 0），旧探针 capabilities=401（exit 1），红绿对照；`docker compose up -d --build node-analysis-worker` 重建后 `State.Health.Status=healthy`、`FailingStreak=0`、探针 exit 0；重建后无心跳失败日志；镜像 linux/amd64 + arm64 Rosetta 与原容器一致。
 - 残留：其他部署环境需重建镜像方生效；提交号待回填「提交记录」表。
 
+### TODO-153 [~] 链融合硬化与启用——身份统一/自证审计/同源 cap/三模式默认 SHADOW（2026-10-20）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：`outputs/链融合硬化与启用开发方案-2026-10-20.md`（含本日整改 4 条：4 处早退/repair 轮同源/SHADOW×INJECT/部署现值）
+- 目标：把 S1–S5 从「代码级完成、默认关闭、运行零数据」推进到「默认可见（SHADOW）、可对拍（INV-4 真校验）、跨源身份可比（chainId 一致）」——修复 D1 身份错位/D2 期望集自证/D3 sink 键取值错/D4 cap 不同源。
+- 进度（六个 PR 全部代码级完成，每个独立可回滚）：
+  - [x] PR-A（481ba33e）：链身份统一——MethodRef.identityKey（引擎原生键优先直通）/AuditChain.terminalKey+audit_chain.terminal_key 列/ChainIdentity 唯一身份函数（terminal 口径：chainId 的 sinkRef 一律取链末节点规范键，finding sink 只进展示）；四路适配器（snapshot/PHP/worker v2/枚举器）统一委托 normalize；契约 audit-chain-v1 增两字段并重生成黄金（chainId 值不变证口径兼容）；ChainIdentityTest 8 例锁 INV-7 跨源相等。
+  - [x] PR-B（7fcf1fe6）：枚举自证审计——GraphEnumerationResult（折叠前全量/sink 键/零链产出 sink/聚合覆盖，BOUNDED 传染代表元修复 coverageNote 误报 COMPLETE）；GraphChainSource sink 候选改 terminal 口径（修 D3）+触界聚合；ChainEnumerationAuditor 后缀对拍（IDENTITY_UNRESOLVED/SINK_NOT_IN_GRAPH/ENUM_BOUNDED/NO_ENTRY_REACHABLE/IDENTITY_MISMATCH 五分类）；ChainExpectationResolver（GRAPH 期望集=代表元∪缺失兜底标 BOUNDED，绝不静默；降级 no-adjacency/empty-enumeration；forceGraph）；编排器 repair 轮改走同源 resolver（整改 A2）；新事件 3 类+白名单登记。
+  - [x] PR-C（6487b80c）：注入/校验同源 cap——ChainContractBudget 确定性稳定排序（缺失兜底链优先保留→入口曝光→chainId）；注入/校验/repair 三处同 cap，链数>40 不再机制性违规；CHAIN_CONTRACT_TRUNCATED/CHAIN_SINK_TRUNCATED 截断诚实事件；41 链用例（注入 40 校验 40 零违规+反证）。
+  - [x] PR-D（4d9498be）：双模 OFF/SHADOW/ENFORCE 默认 SHADOW——ChainFusionSettings 唯一解析点（显式优先/空按旧开关推导/非法回退 OFF）；编排器 4 处早退统一判 injectionEnabled（含 chainContractSummaryPayload 第 4 处，整改 A1）；ChainFusionShadowObserver（persistAuditAnswer 成功路径每缺陷一次 forceGraph 观察，CHAIN_FUSION_SHADOW_OBSERVED+批内护栏+批末 chainFusion 汇总）；部署现值处置（整改 A4：compose 旧键默认改空 deprecated、CHAIN_FUSION_MODE 直通默认 SHADOW、local-test 硬编码移除）；feature-flags.md 4c 节全量登记。
+  - [x] PR-E（f6ab2216）：诊断与可观测——ChainPersistenceStats 七分支计数（H1–H5/H4 归因）；GET /api/ai-audit/chain-fusion/diagnostics（@PreAuthorize ADMIN；mode/链覆盖/判定覆盖/落库计数/对拍事件聚合，空态零值不抛）。
+  - [x] PR-F（本提交）：不变量 Harness（ChainFusionInvariantTest INV-4 正/负/BOUNDED + ChainFusionModeGateTest OFF/SHADOW/ENFORCE/兼容/截断事件，CALLS_REAL_METHODS 门控级）+ scripts/verify-chain-fusion.sh 一键诊断 + 台账/分方案文档回写。
+- 验收对照：§7.1 代码级全部由测试锁定（跨源相等/单节点/sink 无关/身份优先/坏节点不抛/后缀对拍五分类/缺失并入对象断言/41 链 cap/模式四态/兼容映射/契约黄金同步）；§7.2 运行级（真实扫描 SHADOW 观察、ENFORCE 切换、断链演练、诊断对账）需测试环境——用 scripts/verify-chain-fusion.sh 留档。
+- 残留：① §7.2 运行级验收待测试环境真跑（SHADOW 事件/audit_chain 数据/ENFORCE 切换对照）；② 诊断端点数字与 SQL 直查对账（误差 0）随真跑；③ 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除。
 
 ## 提交记录
 

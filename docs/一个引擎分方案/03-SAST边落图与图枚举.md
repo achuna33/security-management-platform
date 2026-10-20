@@ -103,3 +103,23 @@ UnionGraphChainEnumerator.enumerate(sinkKey, bounds):
 
 - 前置：S1。后继：S4（LLM 边入同一图）、S5（枚举切源）、S6（邻域源）。
 - 既有：`docs/审计节点集群部署方案.md`（图存储容量规划随本方案 PR 评审同步）。
+
+## 9. TODO-153 补章：sink 候选键口径（2026-10-20）
+
+图枚举的 sink 候选桥接原取「存量链末边 `to.method` 裸值」（§4 遗留口径），对 worker v2
+FILE_METHOD 节点（method=方法名、身份在 file#method）会拿错键导致枚举空。TODO-153/PR-B 起：
+
+- sink 候选一律取 **terminal 口径规范键**（`ChainIdentity.terminalKey`：terminalKey 字段 →
+  末边 to 规范键 → sink），与 S1 chainId 身份口径、∪ 图节点键（迁移后 key=logicalId）三方一致；
+- 枚举结果携带 `GraphEnumerationResult`（折叠前全量/实际枚举 sink 键/零链产出 sink/跨 sink
+  聚合覆盖）；聚合 BOUNDED 传染代表元——触界信息不再被等价类折叠吞掉（coverageNote 不再
+  误报「COMPLETE（枚举空间已穷尽）」）。
+
+## 10. TODO-153 补章：自证审计（INV-4 真校验）
+
+「∪ 图枚举 ⊇ SAST 链」此前是构造保证的自证命题——枚举结果直接当期望集，从不检查存量链是否
+真的被枚举到。TODO-153/PR-B 起 `ChainEnumerationAuditor` 对每条存量 SAST 链做**节点序列后缀
+包含**对拍（SAST 链是 source→…→sink、枚举链是 entry→…→sink，后缀关系而非相等），缺失五分类
+（IDENTITY_UNRESOLVED / SINK_NOT_IN_GRAPH（含被 cap 与零链产出）/ ENUM_BOUNDED /
+NO_ENTRY_REACHABLE / IDENTITY_MISMATCH）并记 `CHAIN_ENUM_MISSING_SAST` 事件；缺失链标
+BOUNDED(SAST_CHAIN_NOT_ENUMERATED) 并入期望集兜底——**绝不静默，也绝不伪造进图**。
