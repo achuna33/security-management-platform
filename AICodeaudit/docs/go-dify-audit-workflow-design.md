@@ -1,11 +1,13 @@
 # Go 语言 Dify 审计流程对齐方案(设计文档)
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 - 日期:2026-09-09
 - 状态:待评审(v2)
 - 修订记录:
   - v1(2026-09-09):初稿。语言规则与签名规范经 Java 侧拼入 sys.query(AuditPromptBuilder 注入)。
   - v2(2026-09-09):按评审意见,**语言维度注入改为 DSL 语言分支方案**——同一套 DSL 模板,start 增加 `language` 输入变量 + 字典选择节点按语言注入提示词;Java 拼 query 保留为请求级动态内容(漏洞类型技能、scriptHints)的辅助轨道;主模板同步中立化。选型对比见 §3.1。
-  - v2.1(2026-09-09):①勘误 G3——`loadFullMethodBlock`(CallChainCodeExtractor 行 1037-1041)入口先经 `resolveMethodBlockForNode`(行 620 已有 `go:` 分流),补码全量取码对 `go:` 签名可用,原文"没有 go: 分流、返回 null"为事实错误;②路线让位:语言注入的终态选型以《multi-language-dify-audit-dsl-design.md》的**输入槽位方案**(`language` + `language_spec` 两个 start 变量)为准,本文"轨道一 DSL 字典节点"仅作过程存档、不再实施;本文 G2 匹配矩阵、G5 lang-go-rules v2.0 全文草稿、G6 立项仍为有效附录,实施时直接取用。
+  - v2.1(2026-09-09):①勘误 G3——`loadFullMethodBlock`(CallChainCodeExtractor 行 1037-1041)入口先经 `resolveMethodBlockForNode`(行 620 已有 `go:` 分流),补码全量取码对 `go:` 签名可用,原文"没有 go: 分流、返回 null"为事实错误;②路线让位:语言注入的终态选型以《multi-language-dify-audit-dsl-design.md》（该文档已随 Dify 拆除删除）的**输入槽位方案**(`language` + `language_spec` 两个 start 变量)为准,本文"轨道一 DSL 字典节点"仅作过程存档、不再实施;本文 G2 匹配矩阵、G5 lang-go-rules v2.0 全文草稿、G6 立项仍为有效附录,实施时直接取用。
 - 关联文档:`docs/ai-audit-supplement-closed-loop-dev-plan.md`(补码闭环)、`docs/ai-audit-current-flow.md`(会话/scene)、`docs/audit-prompt-template.md`(提示词模板)、`docs/go-language-support-design.md`(Go 引擎能力)、根目录《Go代码审计污点分析与SAST缺陷清单.md》
 
 ---
@@ -64,7 +66,7 @@ Go 主干**已经走通**:GoDeep worker → `go-call-graph/v1` 证据 → `CallC
 
 ### G3 补码归档回退链对 Go 断裂(P0)
 
-- (v2.1 勘误)`loadFullMethodBlock`(Orchestrator 行 1121、`SupplementMethodService` 行 112 均调用)**实际已支持 `go:`**:其入口(CallChainCodeExtractor 行 1037-1041)先走 `resolveMethodBlockForNode`,后者行 620 已分流 `resolveGoMethodBlock`。原文"没有 `go:` 分流、返回 null"为事实错误,实施时勿再造此分流;真正缺口仅为 fallback 候选变体与缓存/消歧(以《multi-language-dify-audit-dsl-design.md》G3 为准);
+- (v2.1 勘误)`loadFullMethodBlock`(Orchestrator 行 1121、`SupplementMethodService` 行 112 均调用)**实际已支持 `go:`**:其入口(CallChainCodeExtractor 行 1037-1041)先走 `resolveMethodBlockForNode`,后者行 620 已分流 `resolveGoMethodBlock`。原文"没有 `go:` 分流、返回 null"为事实错误,实施时勿再造此分流;真正缺口仅为 fallback 候选变体与缓存/消歧(以《multi-language-dify-audit-dsl-design.md》（该文档已随 Dify 拆除删除）G3 为准);
 - `buildFallbackSignatureCandidates`(Orchestrator 行 1312-1394 / SupplementMethodService 行 400-474)全部是 Java `$内部类`/`Impl 实现类` 变体,对 `go:` hint 无效;`looksLikeClassFqnHint` 正则要求 `X.Y.Z` 无括号,`go:xxx#yyy` 含 `:` 不匹配 → Go 连"整类源码回退"都没有;
 - `ProjectArchiveSession.resolveGoMethodBlock`(行 319-358)逐 ZIP 条目全文扫描、无方法级缓存(Java 有 ClassParseCache)、无参数签名消歧(同名方法靠行号,worker logicalId 明明带 `func(...)` 签名)。
 

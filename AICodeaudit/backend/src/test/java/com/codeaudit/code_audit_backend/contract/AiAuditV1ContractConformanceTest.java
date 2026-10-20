@@ -50,7 +50,6 @@ class AiAuditV1ContractConformanceTest {
             put("rest.supplement-methods.request", "rest-supplement-methods-request");
             put("rest.supplement-methods.response.ok", "rest-supplement-methods-response");
             put("rest.supplement-methods.response.error", "rest-supplement-methods-response");
-            put("rest.test-dify.response", "rest-test-dify-response");
             put("rest.chat-queue.response", "rest-chat-queue-response");
             put("rest.chat-queue.clear-response", "rest-chat-queue-clear-response");
             put("rest.chat-history.response", "rest-chat-history-response");

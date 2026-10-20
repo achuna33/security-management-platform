@@ -58,14 +58,6 @@ public class SkillEngineConfig {
     @Column(name = "skill_max_tokens")
     private Integer skillMaxTokens = 0;
 
-    /**
-     * 历史灰度项目 ID 列表（逗号分隔）。
-     * @deprecated 灰度已无意义：Dify 已拆除、全部项目恒走 SKILL。DB 列保留不 DROP，字段仅作存量数据承载。
-     */
-    @Deprecated
-    @Column(name = "skill_gray_project_ids_csv", length = 1024)
-    private String skillGrayProjectIdsCsv = "";
-
     /** 最近一次连通性测试结果：SUCCESS/FAILED */
     @Column(name = "test_status", length = 16)
     private String testStatus = "";

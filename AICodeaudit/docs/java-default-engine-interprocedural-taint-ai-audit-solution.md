@@ -1,5 +1,7 @@
 # Java 默认引擎跨方法污点语义与 AI 审计证据增强方案
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 > **文档状态**：P0 止血项已实施；P1 调用绑定、方法内 CFG/SSA、精确 List 常量索引、默认引擎零边/单方法 Sink 和附加检测器覆盖边界已实施；P2 allocation-site List、数组、receiver-sensitive 字段和跨方法对象摘要第一阶段已实施。2026-08-20 已补齐 AI 按需补码的运行时 JSON 抗污染、内部类 JNI 签名取码、所有审计视图的多轮展示，以及 `DEFAULT-P1-01`、`DEFAULT-P1-05`；static/singleton 状态、动态目标与 production-pipeline E2E 仍待完成
 >
 > **适用范围**：AICodeaudit Java 默认 SAST 引擎、污点证明、漏洞证据落库、批量 AI 审计

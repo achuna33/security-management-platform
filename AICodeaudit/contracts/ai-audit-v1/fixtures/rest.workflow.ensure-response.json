@@ -10,7 +10,7 @@
   "needsEnsure": false,
   "hasDataset": false,
   "difyDslAppId": "app-9f2c1d",
-  "supplementInDify": false,
+  "supplementInProcess": false,
   "dslFlavor": "standard",
   "success": true,
   "created": true,

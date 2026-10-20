@@ -6,8 +6,8 @@
   "type": "object",
   "required": [
     "ok",
-    "supplementInDifyGlobal",
-    "supplementInDifyFlag"
+    "supplementInProcessGlobal",
+    "supplementInProcessFlag"
   ],
   "additionalProperties": true,
   "properties": {
@@ -18,15 +18,15 @@
       "type": "string",
       "description": "失败时的错误文案(400 auditToken required / 401 invalid or expired / 403 disabled)"
     },
-    "supplementInDifyGlobal": {
+    "supplementInProcessGlobal": {
       "type": "boolean",
-      "description": "旁路补码全局开关"
+      "description": "进程内补码全局开关"
     },
-    "supplementInDifyFlag": {
+    "supplementInProcessFlag": {
       "type": "boolean",
-      "description": "= supplementInDifyGlobal,兼容旧字段名"
+      "description": "与 supplementInProcessGlobal 同值（历史兼容字段）"
     },
-    "supplementInDifyEffective": {
+    "supplementInProcessEffective": {
       "type": "boolean",
       "description": "项目级灰度生效结果(令牌解析成功后返回)"
     },

@@ -80,7 +80,7 @@ AI 代码补充流程已增加结构化按需请求合同：模型可返回 `nee
 缺陷审计前端已同步支持这套多轮协议：首轮 SSE `prompt` 补全“提问 #1”，后续 prompt 独立显示为
 “提问 #2/#3”；补码摘要列出方法完整签名，完整代码保存在该轮原始发送内容中。审计结束后无条件按
 `messageTime + id` 回读 `defect_audit:{defectId}` 的完整 `prompt/response` 历史，避免首轮已有原文时跳过后续消息。
-前端生产构建已通过；真实 Dify 多轮 UI 自动化仍应纳入 `production-pipeline-e2e` 门禁。
+前端生产构建已通过；真实模型多轮 UI 自动化仍应纳入 `production-pipeline-e2e` 门禁。
 
 这两条契约已分别保护 semantic-worker 和后端证据交界，但尚未在同一 runner 中启动
 真实 Neo4j/MySQL，也没有执行确定性 fake model，因此 `productionEquivalent` 仍不成立。

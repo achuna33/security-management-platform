@@ -32,8 +32,10 @@ export const AI_AUDIT_EVENT_LABELS: Record<string, string> = {
 
   MODEL_RESOLVED: '技能引擎模型解析',
 
-  WORKFLOW_ENSURE: 'Dify 工作流就绪',
-  TEST_DIFY: 'Dify 连通性测试',
+  WORKFLOW_ENSURE: '就绪检查（历史编码）',
+  // 历史事件编码：仅用于存量日志展示/筛选，新事件写 TEST_AGENT
+  TEST_DIFY: '连通性测试（历史编码）',
+  TEST_AGENT: 'Agent 连通性测试',
 
   CODE_STORE_IMPORT: '补码库导入',
 
@@ -89,6 +91,7 @@ export const AI_AUDIT_EVENT_FILTER_CODES: string[] = [
   'CHAT_REQUEST',
   'STREAM_CHAT',
   'WORKFLOW_ENSURE',
+  'TEST_AGENT',
   'TEST_DIFY',
   'DIFY_STREAM_COMPLETE',
   'DIFY_STREAM_FAILED',

@@ -13,12 +13,12 @@
 | POST | `/api/ai-audit/hit-defects/jobs` | JSON | 创建异步审计任务 → jobId | rest-hit-defects-job-create-response |
 | GET | `/api/ai-audit/hit-defects/jobs/{id}` | JSON | 任务状态查询（13 字段快照） | rest-hit-defects-job-status |
 | POST | `/api/ai-audit/hit-defects/jobs/{id}/cancel` | JSON | 取消任务（受理语义，终态以查询为准） | rest-hit-defects-job-cancel-response |
-| GET | `/api/ai-audit/workflow/readiness` | JSON | Dify 工作流就绪检查（hasApiKey/hasAuditModel/hasDataset/dslFlavor） | rest-workflow-readiness |
-| POST | `/api/ai-audit/workflow/ensure` | JSON | 确保/重建工作流并回写 API Key（readiness + success/created） | rest-workflow-ensure-response |
+| GET | `/api/ai-audit/workflow/readiness` | JSON | 自建 Agent 就绪检查（hasApiKey/hasAuditModel/dslFlavor） | rest-workflow-readiness |
+| POST | `/api/ai-audit/workflow/ensure` | JSON | 确保 Agent 模型配置就绪（readiness + success/created） | rest-workflow-ensure-response |
 | GET | `/api/ai-audit/stream-chat` | SSE | 会话式审计聊天（流式） | sse-stream-chat-* |
 | GET | `/api/ai-audit/chat` | SSE | 会话消息（流式，另有 heartbeat 帧） | sse-stream-chat-* |
 | POST | `/api/ai-audit/supplement-methods` | JSON | **Dify HTTP 节点补码回调**（Security permitAll + 短 TTL audit_token） | rest-supplement-methods-request / -response |
-| POST | `/api/ai-audit/test-dify` | JSON | Dify 连通性测试 | rest-test-dify-response |
+| POST | `/api/ai-audit/test-agent` | JSON | 自建 Agent 连通性测试（历史别名已删除，无 frozen schema） | — |
 | GET | `/api/ai-audit/chat-queue` | JSON（数组根） | 会话待发消息队列 | rest-chat-queue-response |
 | POST | `/api/ai-audit/chat-queue/clear` | JSON | 清空会话待发队列（`{status:"cleared"}`） | rest-chat-queue-clear-response |
 | GET | `/api/ai-audit/chat/history` | JSON | 会话历史（conversationId/scene/messages，无会话时 conversationId=null） | rest-chat-history-response |

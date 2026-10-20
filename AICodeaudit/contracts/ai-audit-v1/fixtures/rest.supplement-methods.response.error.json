@@ -1,6 +1,6 @@
 {
   "ok": false,
-  "supplementInDifyGlobal": true,
-  "supplementInDifyFlag": true,
+  "supplementInProcessGlobal": true,
+  "supplementInProcessFlag": true,
   "error": "invalid or expired auditToken"
 }

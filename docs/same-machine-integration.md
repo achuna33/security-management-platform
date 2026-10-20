@@ -48,7 +48,7 @@ cp .env.example .env
 
 访问：`http://localhost:8081` → 侧栏「漏洞运营」
 
-### 完整栈（AICodeaudit + Dify + 漏洞运营）
+### 完整栈（AICodeaudit + 漏洞运营）
 
 ```bash
 cd AICodeaudit

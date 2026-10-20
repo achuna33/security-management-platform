@@ -1,6 +1,6 @@
 # AI 漏洞审计提示词模板（Audit_prompt）
 
-与代码内 [`AuditPromptDefaults.java`](../backend/src/main/java/com/codeaudit/code_audit_backend/config/AuditPromptDefaults.java) 中 `DEFAULT_TEMPLATE` 一致，便于复制到环境变量 `Audit_prompt` 或 Dify 工作流。
+与代码内 [`AuditPromptDefaults.java`](../backend/src/main/java/com/codeaudit/code_audit_backend/config/AuditPromptDefaults.java) 中 `DEFAULT_TEMPLATE` 一致，便于复制到环境变量 `Audit_prompt`（自建 Agent 审计提示词模板）。
 
 **使用位置**
 

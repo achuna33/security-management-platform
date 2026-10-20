@@ -95,14 +95,14 @@ public class NativeAgentReadinessService {
             status.put("hasDataset", false);
         }
         if (ready) {
-            status.put("message", "自建 Agent 已就绪（直连模型，无需 Dify 工作流）");
+            status.put("message", "自建 Agent 已就绪（直连模型）");
         } else {
             String detail = resolved != null && StringUtils.hasText(resolved.getMessage())
                     ? resolved.getMessage()
                     : "请到 设置→模型与密钥 绑定代码审计用途并填写条目端点、API Key";
             status.put("message", detail);
         }
-        status.put("supplementInDify", false);
+        status.put("supplementInProcess", false);
         status.put("dslFlavor", "native");
         return status;
     }

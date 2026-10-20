@@ -10,7 +10,7 @@
   "needsEnsure": false,
   "hasDataset": false,
   "difyDslAppId": "",
-  "supplementInDify": false,
+  "supplementInProcess": false,
   "dslFlavor": "standard",
   "message": "项目尚未创建 Dify 工作流，请先配置代码审计模型后再创建"
 }

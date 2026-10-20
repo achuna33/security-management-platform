@@ -721,15 +721,13 @@ docker build -t go-analysis-worker .
 
 ### 16.3 Compose 前置条件
 
-`docker-compose.yml` 通过 `DIFY_DOCKER_DIR` include Dify 的 compose 文件和 `.env`。因此完整 Compose 校验前必须先准备对应目录，例如：
+`docker-compose.yml` **不再 include 任何外部模型栈，也不再读取 `DIFY_DOCKER_DIR`**（Dify 已于 2026-10 从安装/Compose 拆除）。完整 Compose 校验只需项目要求的数据库、JWT 与许可证环境变量：
 
 ```bash
-export DIFY_DOCKER_DIR=/path/to/dify/docker
-test -f "$DIFY_DOCKER_DIR/.env"
 docker compose config --quiet
 ```
 
-不含 Dify 的部署可直接使用 `docker-compose.standalone.yml`，但仍需提供项目要求的数据库、JWT 和许可证环境变量。
+漏洞运营叠加层使用 `docker-compose.standalone.yml`（或 `./install.sh --standalone`），无需额外的模型中间件目录。
 
 ## 17. Neo4j 写入约定
 

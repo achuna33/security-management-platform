@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "contracts/ai-audit-v1/schema/rest-workflow-readiness.schema.json",
   "title": "GET /api/ai-audit/workflow/readiness 响应 v1",
-  "description": "项目 Dify 工作流就绪状态(不创建)。来源:ProjectDifyWorkflowService#getReadiness",
+  "description": "项目自建 Agent 就绪状态(不创建)。来源:NativeAgentReadinessService#getReadiness",
   "type": "object",
   "required": [
     "projectId",
@@ -27,7 +27,7 @@
     },
     "hasApiKey": {
       "type": "boolean",
-      "description": "项目已持有 Dify App API Key"
+      "description": "项目已具备可用模型凭据"
     },
     "hasAuditModel": {
       "type": "boolean",
@@ -55,7 +55,7 @@
     },
     "needsEnsure": {
       "type": "boolean",
-      "description": "= !hasApiKey && hasAuditModel,可调 ensure 创建工作流"
+      "description": "= !hasApiKey && hasAuditModel,可调 ensure 完成模型配置"
     },
     "hasDataset": {
       "type": "boolean",
@@ -63,19 +63,19 @@
     },
     "difyDslAppId": {
       "type": "string",
-      "description": "项目存在时返回,缺省为空串"
+      "description": "历史字段,项目存在时返回,缺省为空串"
     },
-    "supplementInDify": {
+    "supplementInProcess": {
       "type": "boolean",
-      "description": "旁路补码灰度是否生效"
+      "description": "进程内补码是否生效"
     },
     "dslFlavor": {
       "type": "string",
-      "description": "DSL 模版 flavor(补码开启时为重同步目标 flavour)"
+      "description": "DSL flavor(历史字段,现固定 native)"
     },
     "needsSupplementResync": {
       "type": "boolean",
-      "description": "灰度补码开启时置 true,提示下次 ensure 将强制重同步"
+      "description": "历史字段(补码灰度已下线)"
     },
     "message": {
       "type": "string",

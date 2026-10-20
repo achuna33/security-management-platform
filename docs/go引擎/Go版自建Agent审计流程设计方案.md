@@ -6,6 +6,7 @@
 > Go NativeAgent 请按 [自建 Agent 体系设计开发方案](../自建Agent体系设计开发方案.md) 设计：
 > OpenAI / DashScope / Anthropic SSE、进程内补码、`ai_chat_sessions` 回放。不要再实现 Dify 客户端 / DSL 同步。
 > **与 Java 拆除 PR 并行**：本文档/设计不挡 Java PR-1～7。
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。P2 命名已收敛：`/test-dify` 别名移除（仅保留 `/test-agent`）、`difyCalls`→`llmCalls`、`supplementInDify`→`supplementInProcess`——下文 Go 契约示例中的旧字段名属历史，落地实现请按新名。
 
 **文档版本**: v1.1
 **设计日期**: 2026-09-07（2026-09-18 改为 NativeAgent）

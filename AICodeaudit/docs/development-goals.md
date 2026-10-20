@@ -1,7 +1,7 @@
 # AICodeaudit 后续开发目标
 
 > 基于当前系统定位与代码/文档现状整理，作为后续迭代的优先级参考。  
-> 系统定位：**SAST（内置 + CodeQL）→ 调用图/污点分析 → Dify 驱动的 RAG 知识库 + AI 漏洞复核** 的一体化 AI 代码审计平台（可与 Dify 同栈部署）。
+> 系统定位：**SAST（内置 + CodeQL）→ 调用图/污点分析 → 自建 Agent（直连模型供应商）审计 + 项目内本地 RAG 索引** 的一体化 AI 代码审计平台。
 
 **相关文档**
 
@@ -108,7 +108,7 @@ S1 Inspect 契约与能力位 → S2 Java 默认引擎正确性残留 → S3 单
 | ID | 目标 | 交付物 | 优先级 | 状态 | 台账 |
 |----|------|--------|--------|------|------|
 | ENG-1 | 调用图可用且可诊断 | AST 默认调用图、混合制品补边、增量影响面；高精度 points-to 图不在已交付范围 | P0 | **部分完成**（基线已交付；无 SSA/points-to） | J-01 |
-| ENG-2 | 调用链置信度标注 | 传给 Dify 的 `call_graph` 带来源与置信度字段 | P1 | 未开始 | — |
+| ENG-2 | 调用链置信度标注 | 传给审计 Agent 的 `call_graph` 带来源与置信度字段 | P1 | 未开始 | — |
 | ENG-3 | 污点结论可信 | 全参回退不得 PROVEN、sanitizer 行序、截断可见、生命周期有界缓存已交付；剩余：CFG 支配/别名、非 Web 假定源、断点续扫、框架扩包 | P0 | **部分完成** | J-01～J-05、O-03、O-04 |
 | ENG-3a | 补齐 V2 污点语义 | 字段/集合别名不得假 PROVEN；无完整 SSA/CFG | P0 | **部分完成**（TODO-031） | J-01 |
 | ENG-3b | 已识别非 Web 入口可 PROVEN | 包命中与 WebFlux/JPA/Security 不得 ASSUMED；假定源继续不得 PROVEN | P0 | **已完成**（TODO-031） | J-02 |
@@ -198,10 +198,10 @@ S1 Inspect 契约与能力位 → S2 Java 默认引擎正确性残留 → S3 单
 |----|------|--------|--------|------|
 | PLAT-1 | RBAC 端到端生效 | `schema.sql` 角色/菜单/权限与 Security、前端菜单联动 | P2 | 未开始 |
 | PLAT-2 | 操作审计日志查询 | 敏感操作（授权变更、删除知识库等）可检索 | P2 | 未开始 |
-| PLAT-3 | 统一运营指标 | 任务耗时、失败原因分布、RAG 成功率、Dify 延迟 | P2 | 未开始 |
-| PLAT-4 | docker-compose 可移植化 | Dify `include` 路径改为相对路径或环境变量；更新 [docker.md](docker.md) | P1 | 未开始 |
+| PLAT-3 | 统一运营指标 | 任务耗时、失败原因分布、RAG 索引构建成功率、模型调用延迟 | P2 | 未开始 |
+| PLAT-4 | docker-compose 可移植化 | Compose 中的路径/端口参数改为相对路径或环境变量（已无 Dify include）；更新 [docker.md](docker.md) | P1 | 未开始 |
 | PLAT-5 | CodeQL docker.sock 安全与配额 | 文档化风险；生产建议隔离执行环境 | P2 | 未开始 |
-| PLAT-6 | 重型组件部署 profile | MySQL + Neo4j + Dify + CodeQL 分 profile 或拆分部署指南 | P2 | 未开始 |
+| PLAT-6 | 重型组件部署 profile | MySQL + Neo4j + CodeQL 分 profile 或拆分部署指南 | P2 | 未开始 |
 | PLAT-7 | 引擎插件 SPI | `StaticAnalysisEngine` + capabilities/submit/collect；健康检查与 Inspect 对齐 | P2 | **部分完成**（接缝已有；Inspect/能力位诚实度走 ENG-4～ENG-8） |
 | PLAT-8 | 多语言扩展 | Go/PHP/JS/C# 引擎码已接入编排；深化与认证见 §4.3，不按「尚无首期语言」重做 | P2 | **部分完成** |
 
@@ -236,7 +236,7 @@ S1 Inspect 契约与能力位 → S2 Java 默认引擎正确性残留 → S3 单
 ## 九、原则（开发过程约束）
 
 1. **先稳定性与一致性，再高级可视化**（与 [development-plan.md](development-plan.md) 一致）。  
-2. **AI 输入质量优先**：调用图/RAG 质量直接决定 Dify 输出可信度。  
+2. **AI 输入质量优先**：调用图/RAG 质量直接决定 AI 输出可信度。  
 3. **功能上线三件套**：灰度开关 + 回滚方案 + 可度量验收指标。  
 4. **文档同步**：接口、数据字典、运维手册、用户操作指南随功能更新。  
 

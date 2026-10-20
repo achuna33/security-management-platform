@@ -73,7 +73,7 @@ public class AIAuditController {
     private final HitDefectAuditOrchestrator hitDefectAuditOrchestrator;
     private final AiAuditBatchJobService aiAuditBatchJobService;
     private final com.codeaudit.code_audit_backend.repository.AiAuditBatchJobRepository aiAuditBatchJobRepository;
-    private final NativeAgentReadinessService projectDifyWorkflowService;
+    private final NativeAgentReadinessService agentReadinessService;
 
     /** 11-跨缺陷复盘 Agent（可选装配）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -343,7 +343,7 @@ public class AIAuditController {
             err.put("ready", false);
             return ResponseEntity.status(ErrorCode.BAD_REQUEST.getHttpStatus()).body(err);
         }
-        return ResponseEntity.ok(projectDifyWorkflowService.getReadiness(projectId));
+        return ResponseEntity.ok(agentReadinessService.getReadiness(projectId));
     }
 
     /**
@@ -367,7 +367,7 @@ public class AIAuditController {
                 .llmModelRag(trimToNull(llmModelRag))
                 .llmModelRagProvider(trimToNull(llmModelRagProvider))
                 .build();
-        return ResponseEntity.ok(projectDifyWorkflowService.ensureReadyDetailed(projectId, modelSnapshot));
+        return ResponseEntity.ok(agentReadinessService.ensureReadyDetailed(projectId, modelSnapshot));
     }
 
     @PostMapping("/hit-defects/jobs")
@@ -647,8 +647,8 @@ public class AIAuditController {
         }
     }
 
-    @PostMapping({"/test-dify", "/test-agent"})
-    public ResponseEntity<Map<String, Object>> testDify(@RequestBody Map<String, String> request) {
+    @PostMapping("/test-agent")
+    public ResponseEntity<Map<String, Object>> testAgent(@RequestBody Map<String, String> request) {
         logger.info("Received request to test native agent");
 
         try {
@@ -660,7 +660,7 @@ public class AIAuditController {
             sendMessage(type, slink, stack, code);
 
             aiAuditLogService.record(AiAuditLogRecord.of(
-                            AiAuditLogEventType.TEST_DIFY, AiAuditLogEventType.STATUS_SUCCESS)
+                            AiAuditLogEventType.TEST_AGENT, AiAuditLogEventType.STATUS_SUCCESS)
                     .operator(LogUtils.resolveUsername())
                     .detail("type", type));
 
@@ -671,9 +671,9 @@ public class AIAuditController {
         } catch (Exception e) {
             logger.error("Failed to test agent: {}", e.getMessage());
             aiAuditLogService.record(AiAuditLogRecord.of(
-                            AiAuditLogEventType.TEST_DIFY, AiAuditLogEventType.STATUS_FAILED)
+                            AiAuditLogEventType.TEST_AGENT, AiAuditLogEventType.STATUS_FAILED)
                     .operator(LogUtils.resolveUsername())
-                    .error("test_dify_failed", e.getMessage()));
+                    .error("test_agent_failed", e.getMessage()));
             Map<String, Object> response = ErrorResponses.toHttpBody(
                     ErrorCode.BAD_GATEWAY, "Failed to send message to agent: " + e.getMessage(), null);
             return ResponseEntity.status(ErrorCode.BAD_GATEWAY.getHttpStatus()).body(response);
@@ -1966,7 +1966,7 @@ public class AIAuditController {
     }
 
     private String resolveLlmModelForScene(String scene) {
-        // 未来可在此扩展场景级显式覆盖，当前采用“场景配置 > Dify默认”策略。
+        // 未来可在此扩展场景级显式覆盖，当前采用“场景配置 > 系统默认”策略。
         if (AiAuditRuntimeCacheService.SCENE_RAG_CHAT.equals(scene)
                 || AiAuditRuntimeCacheService.SCENE_RAG_BUILD.equals(scene)) {
             return readEnabledEnv("DIFY_LLM_MODEL_RAG");
@@ -2068,7 +2068,7 @@ public class AIAuditController {
             }
         } else {
             persistChatMessage(session, "assistant", "error",
-                    "模型未返回有效内容。请确认 Dify 工作流已发布、所选模型供应商可用，并在 Dify 运行日志中查看详情。", null);
+                    "模型未返回有效内容。请确认所选模型供应商可用、模型可正常返回，并在后端日志中查看详情。", null);
             return null;
         }
     }
@@ -2225,7 +2225,7 @@ public class AIAuditController {
         evictDefectConversationCache(projectId, AiAuditRuntimeCacheService.SCENE_DEFECT_AUDIT);
     }
 
-    /** 失效 {projectId}+{scene} 及其子 scene（scene + ":..."）的内存 Dify 会话缓存。 */
+    /** 失效 {projectId}+{scene} 及其子 scene（scene + ":..."）的内存 LLM 会话缓存。 */
     private void evictDefectConversationCache(long projectId, String scene) {
         String prefix = AiAuditRuntimeCacheService.projectConvKey(projectId, scene);
         runtimeCache.getConversationIds().entrySet().removeIf(e ->

@@ -1,5 +1,7 @@
 # 扫描引擎方言契约 + Composer 提示词方案
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 - 日期: 2026-09-11
 - 状态: **已落地（方言契约 + Composer 权威源）**；否决「开审 HTTP 拉全文 language_spec」
 - 文档类型: 架构 / 技术设计
@@ -8,7 +10,7 @@
   - **扫描引擎** = 各语言 SAST Worker（`GO_DEEP` / `JAVA_DEEP` 等）
   - **不是** `security-agent-verifier`，也不是 Dify/LLM Agent
 - 关联文档:
-  - `docs/multi-language-dify-audit-dsl-design.md`（槽位拓扑；本文修订其「引擎不拥有 prompt」为「引擎不拥有 prose，可声明方言」）
+  - ~~`docs/multi-language-dify-audit-dsl-design.md`~~（原文为 Dify 时代多语言 DSL/槽位拓扑设计，已随 Dify 拆除删除；本文修订其「引擎不拥有 prompt」为「引擎不拥有 prose，可声明方言」）
   - `contracts/worker-v1/schema/capabilities-response.schema.json`（可选 `auditDialect`）
   - `docs/audit-prompt-template.md`
 

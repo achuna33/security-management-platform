@@ -1,5 +1,7 @@
 # Java 高精度静态分析引擎架构设计
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 > 文档状态：架构设计草案（可进入技术评审）  
 > 编写日期：2026-07-21  
 > 适用范围：AICodeaudit Java 源码、Java 字节码、JAR/WAR/Spring Boot 制品的 SAST 分析  

@@ -101,7 +101,7 @@ public class HitDefectAuditOrchestrator {
     private final CallChainSendModeSelector callChainSendModeSelector;
     private final AuditPromptBuilder auditPromptBuilder;
     private final EnvVariableRepository envVariableRepository;
-    private final NativeAgentReadinessService projectDifyWorkflowService;
+    private final NativeAgentReadinessService agentReadinessService;
     private final AiChatSessionService aiChatSessionService;
     private final AiAuditLogService aiAuditLogService;
     private final AuditSupplementRuntimeStore auditSupplementRuntimeStore;
@@ -395,11 +395,11 @@ public class HitDefectAuditOrchestrator {
             systemId = aiChatSessionService.resolveSystemIdByProject(projectId);
         }
         final Long batchSystemId = systemId;
-        final String difyUserId = projectId > 0 ? "project-" + projectId : "audit-user";
+        final String llmUserId = projectId > 0 ? "project-" + projectId : "audit-user";
         final String operator = LogUtils.resolveUsername();
         final long batchStartedAt = System.currentTimeMillis();
-        log.info("批量漏洞审计 projectId={} scene={} difyUser={} perDefectSession=true",
-                projectId, scene, difyUserId);
+        log.info("批量漏洞审计 projectId={} scene={} llmUser={} perDefectSession=true",
+                projectId, scene, llmUserId);
 
         HitDefectAuditModelSnapshot modelSnapshot = resolveModelSnapshot(options, projectConfig);
         aiAuditLogService.record(AiAuditLogRecord.of(AiAuditLogEventType.BATCH_START, AiAuditLogEventType.STATUS_RUNNING)
@@ -423,13 +423,13 @@ public class HitDefectAuditOrchestrator {
         }
 
         reporter.onProcessing(0, 0, null, "workflow_sync");
-        // §8.1#0 SKILL 模式批次不依赖 Dify 工作流就绪：完全跳过 ensureReady（DSL/API Key/可达性前置）
+        // §8.1#0 SKILL 模式批次不依赖历史工作流就绪：完全跳过 ensureReady（DSL/API Key/可达性前置）
         boolean batchSkillEngine = isSkillEngineMode(projectId);
         if (batchSkillEngine) {
-            log.info("skillMode=SKILL，批次跳过 Dify 工作流就绪检查 projectId={}", projectId);
+            log.info("skillMode=SKILL，批次跳过历史工作流就绪检查 projectId={}", projectId);
         }
         String workflowErr = batchSkillEngine ? null
-                : projectDifyWorkflowService.ensureReady(projectId, modelSnapshot);
+                : agentReadinessService.ensureReady(projectId, modelSnapshot);
         aiAuditLogService.record(AiAuditLogRecord.of(
                         AiAuditLogEventType.WORKFLOW_ENSURE,
                         workflowErr == null ? AiAuditLogEventType.STATUS_SUCCESS : AiAuditLogEventType.STATUS_FAILED)
@@ -522,18 +522,18 @@ public class HitDefectAuditOrchestrator {
         // 并发载体：自适应模式共享全局 ResizableSemaphore（governor 周期按 CPU/堆/429 AIMD 调整许可）；
         // 静态模式沿用原语义（用户值 ×2 钳制 / 默认值）。
         final boolean adaptiveConcurrency = adaptiveConcurrencyEnabled && concurrencyGovernor != null;
-        final Semaphore difySemaphore;
+        final Semaphore auditSemaphore;
         if (adaptiveConcurrency) {
-            difySemaphore = concurrencyGovernor.onBatchStart(projectId, sessionId, options.getConcurrency());
+            auditSemaphore = concurrencyGovernor.onBatchStart(projectId, sessionId, options.getConcurrency());
         } else {
             int concurrency = options.getConcurrency() > 0
                     ? Math.min(options.getConcurrency(), defaultAuditConcurrency * 2)
                     : defaultAuditConcurrency;
-            difySemaphore = new Semaphore(Math.max(1, concurrency));
+            auditSemaphore = new Semaphore(Math.max(1, concurrency));
         }
 
-        BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, difySemaphore,
-                operator, projectId, batchSystemId, sessionId, scene, difyUserId,
+        BatchDispatchContext ctx = new BatchDispatchContext(options, reporter, auditSemaphore,
+                operator, projectId, batchSystemId, sessionId, scene, llmUserId,
                 modelSnapshot, planCoordinator, auditTargets.size());
         ctx.budget = new BatchBudgetBreaker(batchMaxTotalTokens);
 
@@ -945,7 +945,7 @@ public class HitDefectAuditOrchestrator {
     static final class BatchDispatchContext {
         final HitDefectAuditOptions options;
         final HitDefectAuditProgressReporter reporter;
-        final Semaphore difySemaphore;
+        final Semaphore auditSemaphore;
         /** 批次级费用熔断（2026-10）：超限后未派发的 target 直接转人工复核，不再消耗模型调用 */
         BatchBudgetBreaker budget = new BatchBudgetBreaker(0);
         final String operator;
@@ -953,7 +953,7 @@ public class HitDefectAuditOrchestrator {
         final Long batchSystemId;
         final String sessionId;
         final String scene;
-        final String difyUserId;
+        final String llmUserId;
         final HitDefectAuditModelSnapshot modelSnapshot;
         final com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator;
         final int total;
@@ -975,20 +975,20 @@ public class HitDefectAuditOrchestrator {
         int reauditRounds;
 
         BatchDispatchContext(HitDefectAuditOptions options, HitDefectAuditProgressReporter reporter,
-                             Semaphore difySemaphore, String operator, Long projectId, Long batchSystemId,
-                             String sessionId, String scene, String difyUserId,
+                             Semaphore auditSemaphore, String operator, Long projectId, Long batchSystemId,
+                             String sessionId, String scene, String llmUserId,
                              HitDefectAuditModelSnapshot modelSnapshot,
                              com.codeaudit.code_audit_backend.audit.ai.plan.AuditBatchPlanCoordinator planCoordinator,
                              int total) {
             this.options = options;
             this.reporter = reporter;
-            this.difySemaphore = difySemaphore;
+            this.auditSemaphore = auditSemaphore;
             this.operator = operator;
             this.projectId = projectId;
             this.batchSystemId = batchSystemId;
             this.sessionId = sessionId;
             this.scene = scene;
-            this.difyUserId = difyUserId;
+            this.llmUserId = llmUserId;
             this.modelSnapshot = modelSnapshot;
             this.planCoordinator = planCoordinator;
             this.total = total;
@@ -1018,7 +1018,7 @@ public class HitDefectAuditOrchestrator {
             return null;
         }
         try {
-            ctx.difySemaphore.acquire();
+            ctx.auditSemaphore.acquire();
             try {
                 if (ctx.isCancelled()) {
                     return null;
@@ -1051,7 +1051,7 @@ public class HitDefectAuditOrchestrator {
                     ctx.planCoordinator.onDefectDispatch(vuln.getId());
                 }
                 result = auditOne(vuln, path, target.groupContextPaths(), ctx.archiveSession, ctx.projectId,
-                        ctx.scene, ctx.difyUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
+                        ctx.scene, ctx.llmUserId, ctx.batchSystemId, ctx.options.isForce(), ctx.modelSnapshot,
                         ctx.reporter, defectIndex, ctx.total);
                 AuditOneResult one = result;
                 long oneDuration = System.currentTimeMillis() - oneStartedAt;
@@ -1184,7 +1184,7 @@ public class HitDefectAuditOrchestrator {
                     }
                 }
             } finally {
-                ctx.difySemaphore.release();
+                ctx.auditSemaphore.release();
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
@@ -1403,14 +1403,14 @@ public class HitDefectAuditOrchestrator {
     private AuditOneResult auditOne(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
                                     List<VulnerabilityAuditPath> groupContextPaths,
                                     ProjectArchiveSession archiveSession, Long projectId,
-                                    String scene, String difyUserId, Long systemId, boolean forceReaudit,
+                                    String scene, String llmUserId, Long systemId, boolean forceReaudit,
                                     HitDefectAuditModelSnapshot modelSnapshot,
                                     HitDefectAuditProgressReporter reporter,
                                     int defectIndex, int defectTotal) {
         Long defectId = vuln.getId();
         List<ResolvedSkill> skills = resolveSkills(projectId, vuln);
         if (isScaVulnerability(vuln)) {
-            return auditOneSca(vuln, projectId, scene, difyUserId, systemId, forceReaudit, modelSnapshot,
+            return auditOneSca(vuln, projectId, scene, llmUserId, systemId, forceReaudit, modelSnapshot,
                     reporter, defectIndex, defectTotal, skills);
         }
         if (path != null && path.getId() != null) {
@@ -1446,10 +1446,10 @@ public class HitDefectAuditOrchestrator {
 
         CallChainSendPlan sendPlan = callChainSendModeSelector.plan(ctx);
         if (sendPlan.getMode() == CallChainSendMode.SEGMENTED) {
-            return auditOneSegmented(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+            return auditOneSegmented(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
                     systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
         }
-        return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+        return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
                 systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
     }
 
@@ -1457,7 +1457,7 @@ public class HitDefectAuditOrchestrator {
     private AuditOneResult auditOneFullOnce(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
                                             ProjectArchiveSession archiveSession,
                                             CallChainAuditContext ctx, CallChainSendPlan sendPlan,
-                                            Long projectId, String scene, String difyUserId, Long systemId,
+                                            Long projectId, String scene, String llmUserId, Long systemId,
                                             boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
                                             HitDefectAuditProgressReporter reporter,
                                             int defectIndex, int defectTotal,
@@ -1466,7 +1466,7 @@ public class HitDefectAuditOrchestrator {
         AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
         if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
             // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
-            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            // 重复进入同一 LLM 会话，且旧结论可能污染本轮判定
             aiChatSessionService.resetForReaudit(chatSession);
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
@@ -1554,7 +1554,7 @@ public class HitDefectAuditOrchestrator {
                     lastParsed = agentOut.getParsed();
                 }
             } else {
-                outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
+                outcome = invokeLlmStream(projectId, prompt, inputs, llmUserId,
                         conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
                 llmCalls++;
                 tokensIn += outcome.tokensIn;
@@ -1567,7 +1567,7 @@ public class HitDefectAuditOrchestrator {
             }
             log.info("漏洞 AI 审计 FULL_ONCE defectId={} iteration={} llmMs={} frames={} promptChars={} user={} conv={} innerGraph={}",
                     defectId, iteration, System.currentTimeMillis() - t0, ctx.getFrames().size(), prompt.length(),
-                    difyUserId, conversationId, innerGraph);
+                    llmUserId, conversationId, innerGraph);
 
             boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
@@ -1612,7 +1612,7 @@ public class HitDefectAuditOrchestrator {
             // （先于补码判定：内层图常以纯文本收束，其 requested_methods 要先经结构化补全显形）
             if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        inputs, difyUserId, conversationId, chatSession,
+                        inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
                 llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
@@ -1652,7 +1652,7 @@ public class HitDefectAuditOrchestrator {
             }
 
             // S2/TODO-070 PR-2：主路径链契约执法（违规必触发 repair 轮，仍脏由落库闸标记）
-            llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
+            llmCalls = runChainContractRepairRound(inputs, llmUserId, conversationId, chatSession,
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls,
                     lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer != null ? lastFullAnswer : outcome.fullAnswer,
@@ -1682,7 +1682,7 @@ public class HitDefectAuditOrchestrator {
     private AuditOneResult auditOneSegmented(VulnerabilityDTO vuln, VulnerabilityAuditPath path,
                                              ProjectArchiveSession archiveSession,
                                              CallChainAuditContext ctx, CallChainSendPlan sendPlan,
-                                             Long projectId, String scene, String difyUserId, Long systemId,
+                                             Long projectId, String scene, String llmUserId, Long systemId,
                                              boolean forceReaudit, HitDefectAuditModelSnapshot modelSnapshot,
                                              HitDefectAuditProgressReporter reporter,
                                              int defectIndex, int defectTotal,
@@ -1690,14 +1690,14 @@ public class HitDefectAuditOrchestrator {
         Long defectId = vuln.getId();
         List<List<CallChainFrame>> batches = sendPlan.getBatches();
         if (batches == null || batches.isEmpty()) {
-            return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, difyUserId,
+            return auditOneFullOnce(vuln, path, archiveSession, ctx, sendPlan, projectId, scene, llmUserId,
                     systemId, forceReaudit, modelSnapshot, reporter, defectIndex, defectTotal, skills);
         }
 
         AiChatSession chatSession = resolveOrCreateAuditSession(systemId, projectId, defectId, path);
         if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
             // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
-            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            // 重复进入同一 LLM 会话，且旧结论可能污染本轮判定
             aiChatSessionService.resetForReaudit(chatSession);
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
@@ -1739,7 +1739,7 @@ public class HitDefectAuditOrchestrator {
                         .withLlmCalls(llmCalls);
             }
 
-            // 已通过按需补码提供过完整代码的批次直接跳过（不消耗 Dify 轮次），避免同帧重复发送
+            // 已通过按需补码提供过完整代码的批次直接跳过（不消耗 LLM 轮次），避免同帧重复发送
             while (nextBatchIndex > 0 && nextBatchIndex < batches.size()
                     && filterSupplementedFrames(batches.get(nextBatchIndex), supplementedSignatures).isEmpty()) {
                 log.info("漏洞 AI 分段审计跳过已补码批次 defectId={} batchIndex={}/{}",
@@ -1801,7 +1801,7 @@ public class HitDefectAuditOrchestrator {
                     lastParsed = agentOut.getParsed();
                 }
             } else {
-                outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
+                outcome = invokeLlmStream(projectId, prompt, inputs, llmUserId,
                         conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
                 llmCalls++;
                 tokensIn += outcome.tokensIn;
@@ -1857,7 +1857,7 @@ public class HitDefectAuditOrchestrator {
             // 超时截断且无结构化结论、亦无是/否终局：直接补全，不再推进下一批
             if (timedOut && !parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        inputs, difyUserId, conversationId, chatSession,
+                        inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
                 llmCalls = repaired.llmCalls;
                 if (repaired.conversationId != null) {
@@ -1891,7 +1891,7 @@ public class HitDefectAuditOrchestrator {
                                 "[漏洞#" + defectId + "][补码] " + methodPrompt, null, modelSnapshot);
                         reporter.onPromptSent(defectId, methodPrompt);
                         LlmStreamOutcome suppOutcome = invokeLlmStream(projectId, methodPrompt, inputs,
-                                difyUserId, conversationId, defectId, reporter,
+                                llmUserId, conversationId, defectId, reporter,
                                 chatSession != null ? chatSession.getId() : null);
                         if (suppOutcome.error == null
                                 && suppOutcome.conversationId != null && !suppOutcome.conversationId.isEmpty()) {
@@ -1921,7 +1921,7 @@ public class HitDefectAuditOrchestrator {
                                 if (!lastParsed.hasStructuredConclusion()
                                         && !lastParsed.hasDefinitiveConclusion()) {
                                     StructuredRepairResult repaired = tryStructuredRepair(
-                                            inputs, difyUserId, conversationId, chatSession,
+                                            inputs, llmUserId, conversationId, chatSession,
                                             defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
                                     llmCalls = repaired.llmCalls;
                                     if (repaired.conversationId != null) {
@@ -1944,7 +1944,7 @@ public class HitDefectAuditOrchestrator {
                 String answerToSave = outcome.fullAnswer;
                 if (!parsed.hasStructuredConclusion() && !parsed.hasDefinitiveConclusion()) {
                     StructuredRepairResult repaired = tryStructuredRepair(
-                            inputs, difyUserId, conversationId, chatSession,
+                            inputs, llmUserId, conversationId, chatSession,
                             defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
                     llmCalls = repaired.llmCalls;
                     if (repaired.conversationId != null) {
@@ -1977,7 +1977,7 @@ public class HitDefectAuditOrchestrator {
             if (lastParsed == null
                     || (!lastParsed.hasStructuredConclusion() && !lastParsed.hasDefinitiveConclusion())) {
                 StructuredRepairResult repaired = tryStructuredRepair(
-                        inputs, difyUserId, conversationId, chatSession,
+                        inputs, llmUserId, conversationId, chatSession,
                         defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls);
                 llmCalls = repaired.llmCalls;
                 if (repaired.parsed != null && repaired.fullAnswer != null) {
@@ -1986,7 +1986,7 @@ public class HitDefectAuditOrchestrator {
                 }
             }
             // S2/TODO-070 PR-2：主路径链契约执法（违规必触发 repair 轮，仍脏由落库闸标记）
-            llmCalls = runChainContractRepairRound(inputs, difyUserId, conversationId, chatSession,
+            llmCalls = runChainContractRepairRound(inputs, llmUserId, conversationId, chatSession,
                     defectId, modelSnapshot, reporter, defectIndex, defectTotal, llmCalls, lastFullAnswer);
             return persistAuditAnswer(defectId, path, lastFullAnswer, lastParsed, ctx, archiveSession, supplementStats, modelSnapshot,
                     reporter, defectIndex, defectTotal, llmCalls, lastSupplementOutcome).withSendMeta(sendPlan).withTokens(tokensIn, tokensOut);
@@ -2293,7 +2293,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * Java 外循环的去重状态同步进补码会话，保证 Dify 旁路 HTTP 不重复补发已提供代码。
+     * Java 外循环的去重状态同步进补码会话，保证 历史旁路 HTTP 不重复补发已提供代码。
      */
     static void syncSessionSupplementSeeds(AuditSupplementSession session, Set<String> seeds) {
         if (session == null || session.getSupplementedSignatures() == null || seeds == null || seeds.isEmpty()) {
@@ -2303,7 +2303,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * TODO-121 S1/S2：按类名 basename 模糊回退（旧 Dify/native 批量路径；与
+     * TODO-121 S1/S2：按类名 basename 模糊回退（旧 native 批量路径；与
      * {@code SupplementMethodService#resolveViaClassBasename} 同语义——唯一命中整类回传 +
      * 位置修正标注，多命中回候选清单，未命中/已补过返回 null）。
      */
@@ -2837,7 +2837,7 @@ public class HitDefectAuditOrchestrator {
      * @return 更新后的 llmCalls（未触发 repair 原样返回）
      */
     private int runChainContractRepairRound(java.util.Map<String, Object> inputs,
-                                            String difyUserId,
+                                            String llmUserId,
                                             String conversationId,
                                             AiChatSession chatSession,
                                             Long defectId,
@@ -2867,7 +2867,7 @@ public class HitDefectAuditOrchestrator {
             com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.Result result =
                     com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractEnforcement.enforce(
                             expected, fullAnswer,
-                            violations -> tryChainContractRepair(finalInputs, difyUserId, finalConversationId,
+                            violations -> tryChainContractRepair(finalInputs, llmUserId, finalConversationId,
                                     finalSession, defectId, modelSnapshot, reporter, defectIndex,
                                     defectTotal, baseLlmCalls, violations),
                             chainContractRepairRounds);
@@ -2898,7 +2898,7 @@ public class HitDefectAuditOrchestrator {
 
     /** 链契约 repair 轮的 LLM 管线（镜像 tryStructuredRepair：同会话追问一轮，返回补齐全文）。 */
     private String tryChainContractRepair(java.util.Map<String, Object> inputs,
-                                          String difyUserId,
+                                          String llmUserId,
                                           String conversationId,
                                           AiChatSession chatSession,
                                           Long defectId,
@@ -2922,7 +2922,7 @@ public class HitDefectAuditOrchestrator {
         reporter.onPromptSent(defectId, repairPrompt);
         LlmStreamOutcome outcome = invokeLlmStream(
                 chatSession != null ? chatSession.getProjectId() : null,
-                repairPrompt, inputs, difyUserId, conversationId, defectId, reporter,
+                repairPrompt, inputs, llmUserId, conversationId, defectId, reporter,
                 chatSession != null ? chatSession.getId() : null);
         if (outcome.error != null || outcome.fullAnswer == null || outcome.fullAnswer.trim().isEmpty()) {
             return null;
@@ -3565,7 +3565,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     private AuditOneResult auditOneSca(VulnerabilityDTO vuln, Long projectId, String scene,
-                                       String difyUserId, Long systemId, boolean forceReaudit,
+                                       String llmUserId, Long systemId, boolean forceReaudit,
                                        HitDefectAuditModelSnapshot modelSnapshot,
                                        HitDefectAuditProgressReporter reporter,
                                        int defectIndex, int defectTotal,
@@ -3577,7 +3577,7 @@ public class HitDefectAuditOrchestrator {
                 systemId, projectId, defectId);
         if (forceReaudit || aiChatSessionService.hasPriorAuditState(chatSession)) {
             // 新一轮审计始终从干净会话开始：上一轮失败残留的 conversation 会让首轮完整 prompt
-            // 重复进入同一 Dify 会话，且旧结论可能污染本轮判定
+            // 重复进入同一 LLM 会话，且旧结论可能污染本轮判定
             aiChatSessionService.resetForReaudit(chatSession);
         }
         String conversationId = aiChatSessionService.resolveConversationId(chatSession, null);
@@ -3617,7 +3617,7 @@ public class HitDefectAuditOrchestrator {
                 skillEngine ? buildContextMetadata("SCA_ONCE", 1, prompt, 0) : null);
         reporter.onPromptSent(defectId, prompt);
 
-        LlmStreamOutcome outcome = invokeLlmStream(projectId, prompt, inputs, difyUserId,
+        LlmStreamOutcome outcome = invokeLlmStream(projectId, prompt, inputs, llmUserId,
                 conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
         if (outcome.error == null
                 && outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
@@ -4007,13 +4007,13 @@ public class HitDefectAuditOrchestrator {
      * LLM 调用统一走自建 Agent（单 turn，不含内循环补码）。
      */
     private LlmStreamOutcome invokeLlmStream(Long projectId, String prompt,
-                                              Map<String, Object> inputs, String difyUserId,
+                                              Map<String, Object> inputs, String llmUserId,
                                               String conversationId, Long defectId,
                                               HitDefectAuditProgressReporter reporter, Long historySessionId) {
         return invokeSkillEngineStream(projectId, prompt, defectId, reporter, historySessionId, inputs);
     }
 
-    /** SKILL 模式流式调用：增量实时上报（与 DIFY 路径事件形状一致），无服务端会话。 */
+    /** SKILL 模式流式调用：增量实时上报（与 历史路径事件形状一致），无服务端会话。 */
     private LlmStreamOutcome invokeSkillEngineStream(Long projectId, String prompt, Long defectId,
                                                       HitDefectAuditProgressReporter reporter,
                                                       Long sessionId, Map<String, Object> inputs) {
@@ -4112,7 +4112,7 @@ public class HitDefectAuditOrchestrator {
     }
 
     /**
-     * Dify 的 node_finished/workflow_finished 是工作流控制事件，不是增量回答。
+     * 历史工作流的 node_finished/workflow_finished 是控制事件，不是增量回答。
      * workflow_finished 可能携带整段最终输出，只有尚未收到内容或能补齐已有前缀时才吸收，
      * 否则会把相同 JSON 再拼一遍并破坏 requested_methods 的结构化解析。
      */
@@ -4174,7 +4174,7 @@ public class HitDefectAuditOrchestrator {
      */
     private StructuredRepairResult tryStructuredRepair(
             Map<String, Object> inputs,
-            String difyUserId,
+            String llmUserId,
             String conversationId,
             AiChatSession chatSession,
             Long defectId,
@@ -4201,7 +4201,7 @@ public class HitDefectAuditOrchestrator {
         long t0 = System.currentTimeMillis();
         LlmStreamOutcome outcome = invokeLlmStream(
                 chatSession != null ? chatSession.getProjectId() : null,
-                repairPrompt, inputs, difyUserId,
+                repairPrompt, inputs, llmUserId,
                 conversationId, defectId, reporter, chatSession != null ? chatSession.getId() : null);
         result.llmCalls = llmCallsSoFar + 1;
         if (outcome.conversationId != null && !outcome.conversationId.isEmpty()) {
@@ -4209,7 +4209,7 @@ public class HitDefectAuditOrchestrator {
             aiChatSessionService.persistConversationId(chatSession, outcome.conversationId);
         }
         reporter.onStreamMessageComplete(defectId);
-        log.info("漏洞 AI 结构化补全 defectId={} difyMs={} ok={} answerChars={}",
+        log.info("漏洞 AI 结构化补全 defectId={} llmMs={} ok={} answerChars={}",
                 defectId, System.currentTimeMillis() - t0,
                 outcome.error == null && outcome.fullAnswer != null,
                 outcome.fullAnswer != null ? outcome.fullAnswer.length() : 0);
@@ -4446,7 +4446,7 @@ public class HitDefectAuditOrchestrator {
 
     /**
      * 技能集非空时发送 skill_manifest；为空时不发送该 input，与现状一致
-     * （未在 Dify DSL 声明的 inputs 会被 Dify 静默忽略，阶段三主干槽化后再显式声明）。
+     * （未在历史 DSL 声明的 inputs 会被静默忽略，阶段三主干槽化后再显式声明）。
      */
     private void applySkillManifestInput(Map<String, Object> inputs, List<ResolvedSkill> skills) {
         if (inputs == null || skillPromptComposer == null || skills == null || skills.isEmpty()) {

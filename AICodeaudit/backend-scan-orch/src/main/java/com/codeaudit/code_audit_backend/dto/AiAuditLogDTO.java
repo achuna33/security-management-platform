@@ -18,8 +18,6 @@ public class AiAuditLogDTO {
     private String scene;
     private String conversationId;
     private Long durationMs;
-    /** 兼容旧前端；与 llmCalls 同值。 */
-    private Integer difyCalls;
     private Integer llmCalls;
     private String modelName;
     private String errorCode;

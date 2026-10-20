@@ -81,7 +81,7 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
                 nullToDash(record.getScene()),
                 nullToDash(record.getConversationId()),
                 nullToDash(record.getDurationMs()),
-                nullToDash(record.getDifyCalls()),
+                nullToDash(record.getLlmCalls()),
                 nullToDash(record.getModelName()),
                 nullToDash(record.getErrorCode()),
                 nullToDash(errorMessage),
@@ -183,7 +183,6 @@ public class AiAuditLogServiceImpl implements AiAuditLogService {
         dto.setScene(entity.getScene());
         dto.setConversationId(entity.getConversationId());
         dto.setDurationMs(entity.getDurationMs());
-        dto.setDifyCalls(entity.getLlmCalls());
         dto.setLlmCalls(entity.getLlmCalls());
         dto.setModelName(entity.getModelName());
         dto.setErrorCode(entity.getErrorCode());

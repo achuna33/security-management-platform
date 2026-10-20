@@ -1,8 +1,8 @@
 {
   "ok": true,
-  "supplementInDifyGlobal": true,
-  "supplementInDifyFlag": true,
-  "supplementInDifyEffective": true,
+  "supplementInProcessGlobal": true,
+  "supplementInProcessFlag": true,
+  "supplementInProcessEffective": true,
   "supplementText": "public User findByName(String name) { ... }",
   "guidance": "已补充 1/2 个方法，其余不在证据闭包内",
   "items": [

@@ -46,7 +46,7 @@ class NativeAgentReadinessServiceTest {
     private com.codeaudit.code_audit_backend.service.ProjectConfigService projectConfigService;
 
     @InjectMocks
-    private NativeAgentReadinessService projectDifyWorkflowService;
+    private NativeAgentReadinessService agentReadinessService;
 
     @Test
     void ensureReady_okWhenNativeModelResolves() {
@@ -56,7 +56,7 @@ class NativeAgentReadinessServiceTest {
         ok.setModel("glm-4.7");
         when(modelConfigResolver.resolve(isNull(), isNull(), isNull())).thenReturn(ok);
 
-        assertNull(projectDifyWorkflowService.ensureReady(1L, null));
+        assertNull(agentReadinessService.ensureReady(1L, null));
     }
 
     @Test
@@ -65,7 +65,7 @@ class NativeAgentReadinessServiceTest {
         when(modelConfigResolver.resolve(isNull(), isNull(), isNull()))
                 .thenReturn(SharedModelConfig.fail(ErrorCode.ENGINE_MODEL_UNRESOLVED, "未配置模型"));
 
-        assertEquals("未配置模型", projectDifyWorkflowService.ensureReady(1L, null));
+        assertEquals("未配置模型", agentReadinessService.ensureReady(1L, null));
     }
 
     @Test
@@ -76,7 +76,7 @@ class NativeAgentReadinessServiceTest {
         ok.setModel("deepseek-v4-flash");
         when(modelConfigResolver.resolve(any(), any(), any())).thenReturn(ok);
 
-        Map<String, Object> status = projectDifyWorkflowService.getReadiness(1L);
+        Map<String, Object> status = agentReadinessService.getReadiness(1L);
         assertTrue(Boolean.TRUE.equals(status.get("ready")));
         assertFalse(Boolean.TRUE.equals(status.get("needsEnsure")));
         assertEquals("NATIVE", status.get("engine"));

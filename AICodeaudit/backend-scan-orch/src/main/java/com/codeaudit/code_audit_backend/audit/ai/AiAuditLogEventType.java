@@ -28,9 +28,6 @@ public final class AiAuditLogEventType {
     public static final String STREAM_CHAT = "STREAM_CHAT";
     public static final String HIT_DEFECTS_SSE = "HIT_DEFECTS_SSE";
 
-    public static final String DIFY_STREAM_COMPLETE = "DIFY_STREAM_COMPLETE";
-    public static final String DIFY_STREAM_FAILED = "DIFY_STREAM_FAILED";
-
     /** 审计技能解析命中（details.skillIds 记录命中技能；details.skills 记逐技能明细、language/defectType 记触发上下文） */
     public static final String SKILL_RESOLVED = "SKILL_RESOLVED";
 
@@ -56,7 +53,8 @@ public final class AiAuditLogEventType {
     public static final String MODEL_RESOLVED = "MODEL_RESOLVED";
 
     public static final String WORKFLOW_ENSURE = "WORKFLOW_ENSURE";
-    public static final String TEST_DIFY = "TEST_DIFY";
+    /** 自建 Agent 连通性测试（历史连通性测试事件的继任者） */
+    public static final String TEST_AGENT = "TEST_AGENT";
 
     /** 补码内容库手动导入(docs/supplement-code-store-design.md §5.4;旁路触发仅日志) */
     public static final String CODE_STORE_IMPORT = "CODE_STORE_IMPORT";

@@ -41,7 +41,6 @@ type AiAuditLogRow = {
   scene?: string | null;
   conversationId?: string | null;
   durationMs?: number | null;
-  difyCalls?: number | null;
   llmCalls?: number | null;
   modelName?: string | null;
   errorCode?: string | null;
@@ -345,7 +344,7 @@ const AiAuditLogsPanel: React.FC<AiAuditLogsPanelProps> = ({ fixedProjectId = nu
               <Text type="secondary">模型 / 耗时 / LLM 调用</Text>
               <div>
                 {detail.modelName || '—'} · {detail.durationMs != null ? `${detail.durationMs}ms` : '—'} ·{' '}
-                {detail.llmCalls ?? detail.difyCalls ?? '—'}
+                {detail.llmCalls ?? '—'}
               </div>
             </div>
             <div>

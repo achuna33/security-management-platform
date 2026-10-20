@@ -1,5 +1,7 @@
 # SAST + SCA 融合方案与系统适配审查
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 > 版本：2026-06-09（产品决策更新，PR 功能暂不纳入）  
 > 状态：设计稿 + 现状差距审查（**SCA 尚未实现**）  
 > 关联：[code-audit-full-flow.md](./code-audit-full-flow.md) · [scan-async-architecture.md](./scan-async-architecture.md) · [development-goals.md](./development-goals.md) · [ci-integration.md](./ci-integration.md) · [ci-cd-design.md](./ci-cd-design.md)

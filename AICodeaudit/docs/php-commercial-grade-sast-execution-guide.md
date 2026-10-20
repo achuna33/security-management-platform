@@ -1,5 +1,7 @@
 # PHP 商业级代码审计引擎可执行建设方案
 
+> **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。
+
 ## 1. 文档信息
 
 | 项目 | 内容 |
@@ -1061,7 +1063,7 @@ Sanitizer 判断
 
 ### 15.4 AI 审计与 by-file 适配（V2 新增）
 
-- ~~PHP 注册多语言 AI 审计语言槽位~~（已完成 2026-09-11：`SIGNATURE_SPEC_PHP` 签名规范、`lang-php-rules.yml` v1.1.0 框架语义增强、`PhpMethodHintResolver` 补码解析 SPI，注册序 Go→PHP→Java，见 `multi-language-dify-audit-dsl-design.md` §6.4）。
+- ~~PHP 注册多语言 AI 审计语言槽位~~（已完成 2026-09-11：`SIGNATURE_SPEC_PHP` 签名规范、`lang-php-rules.yml` v1.1.0 框架语义增强、`PhpMethodHintResolver` 补码解析 SPI，注册序 Go→PHP→Java；原文见《多语言 Dify 审计 DSL 设计》§6.4，该文档已随 Dify 拆除删除）。
 - ~~by-file 查看接 `language-analysis-inspect` SPI（现仅 go/java），`.php` 文件可按文件回看符号与发现~~（已完成 2026-09-12：`LanguageInspectService` php 分支开放 `callGraph` tab（by-file 图读）；`Neo4jController` by-file 查询语言参数化（go/php 共用，含 basename 回退与 hasGraph 探测）；前端 `CodeAuditPage` 识别 `.php`（预览/图标/语言判定/兜底 tabs）——AST/跳转定义等 Worker 交互 tab 仍按能力位关闭）。
 
 ### 15.5 前端 PHP 管理接入状态（2026-09-12 补充）

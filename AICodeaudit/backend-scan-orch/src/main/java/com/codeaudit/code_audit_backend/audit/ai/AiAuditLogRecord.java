@@ -19,7 +19,7 @@ public class AiAuditLogRecord {
     private String scene;
     private String conversationId;
     private Long durationMs;
-    private Integer difyCalls;
+    private Integer llmCalls;
     private String modelName;
     private String errorCode;
     private String errorMessage;
@@ -77,13 +77,8 @@ public class AiAuditLogRecord {
         return this;
     }
 
-    public AiAuditLogRecord difyCalls(Integer difyCalls) {
-        this.difyCalls = difyCalls;
-        return this;
-    }
-
     public AiAuditLogRecord llmCalls(Integer llmCalls) {
-        this.difyCalls = llmCalls;
+        this.llmCalls = llmCalls;
         return this;
     }
 
@@ -116,8 +111,7 @@ public class AiAuditLogRecord {
     public String getScene() { return scene; }
     public String getConversationId() { return conversationId; }
     public Long getDurationMs() { return durationMs; }
-    public Integer getDifyCalls() { return difyCalls; }
-    public Integer getLlmCalls() { return difyCalls; }
+    public Integer getLlmCalls() { return llmCalls; }
     public String getModelName() { return modelName; }
     public String getErrorCode() { return errorCode; }
     public String getErrorMessage() { return errorMessage; }
