@@ -89,3 +89,16 @@
   Dify Console 客户端与 8 个管理端点；技能检测引擎收敛为单模式
   （SKILL 直连模型 Provider）；模型配置统一在「设置 → 模型与密钥」。
   旧日志/旧会话仍按历史值兼容展示。
+- **数据库升级：Dify 遗留列/表物理删除**（TODO-155）：升级后首次启动会先把
+  `dify_calls` 数据搬移至 `llm_calls`、清空 `projects.dify_api_key`，随后删除
+  8 个遗留列与孤儿表 `ai_model_config_sync_state`。稳妥升级路径：先以
+  `ai.dify.legacy-schema-drop=false` 启动完成搬移并核对数据，再重启让删除
+  真正执行（该开关即回滚口，默认 `true`）。
+- **API 与事件命名统一**（TODO-155）：`/test-dify` 改为 `/test-agent`；
+  事件类型 `TEST_DIFY` 改为 `TEST_AGENT`、`difyCalls` 改为 `llmCalls`、
+  `supplementInDify` 改为 `supplementInProcess`，`DIFY_STREAM_*` 事件下线。
+  历史日志记录仍按旧值兼容展示与筛选。
+- **发布与安装包再瘦身**（TODO-156）：发布/安装链不再携带 weaviate 与 PG15
+  资产；本地构建机同时清理 Dify 离线栈，释放约 18G（third-party 10G→6.2G、
+  third-party-arm64 1.5G→320M、.tmp 17G→3.2G），redis/系统 postgresql/
+  uv-wheels/codeql/neo4j/mysql/jdk 等既有资产保留。
