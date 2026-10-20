@@ -12,7 +12,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ChainFusionSettingsTest {
 
     private static ChainFusionSettings settings(String modeRaw, boolean legacyEnabled) {
-        return new ChainFusionSettings(modeRaw, legacyEnabled, "INJECT", 200, 1.0);
+        return settings(modeRaw, Boolean.toString(legacyEnabled));
+    }
+
+    private static ChainFusionSettings settings(String modeRaw, String legacyEnabledRaw) {
+        return new ChainFusionSettings(modeRaw, legacyEnabledRaw, "INJECT", 200, 1.0);
+    }
+
+    @Test
+    void 部署容错_旧开关环境变量显式置空不炸_按未配置处理() {
+        assertEquals(ChainFusionMode.OFF, settings("", "").mode(),
+                "空串 legacy（AI_AUDIT_CHAIN_CONTRACT_ENABLED= 显式置空）按未配置→OFF");
+        assertEquals(ChainFusionMode.OFF, settings(null, "   ").mode());
+        assertEquals(ChainFusionMode.ENFORCE, settings("", "true").mode(), "非空仍正常解析");
     }
 
     @Test

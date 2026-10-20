@@ -28,12 +28,14 @@ public class ChainFusionSettings {
 
     public ChainFusionSettings(
             @Value("${ai.audit.chain-fusion-mode:}") String modeRaw,
-            @Value("${ai.audit.chain-contract-enabled:false}") boolean legacyEnabled,
+            // String 承载：环境变量显式置空（AI_AUDIT_CHAIN_CONTRACT_ENABLED=）不得毒化布尔注入
+            @Value("${ai.audit.chain-contract-enabled:}") String legacyEnabledRaw,
             @Value("${ai.audit.chain-enum-source:INJECT}") String enumSource,
             @Value("${ai.audit.chain-fusion.shadow-max-defects-per-batch:200}") int shadowMaxDefects,
             @Value("${ai.audit.chain-fusion.shadow-sample-rate:1.0}") double shadowSampleRate) {
         this.modeRaw = modeRaw;
-        this.legacyEnabled = legacyEnabled;
+        this.legacyEnabled = StringUtils.hasText(legacyEnabledRaw)
+                && Boolean.parseBoolean(legacyEnabledRaw.trim());
         this.enumSource = enumSource;
         this.shadowMaxDefects = shadowMaxDefects;
         this.shadowSampleRate = shadowSampleRate;

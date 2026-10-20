@@ -235,9 +235,13 @@ public class HitDefectAuditOrchestrator {
     @Value("${ai.audit.prior-verdict-seed-enabled:true}")
     private boolean priorVerdictSeedEnabled;
 
-    /** S2/TODO-070 链级输出契约开关（默认关闭，关闭时行为与现状一致）。 */
-    @Value("${ai.audit.chain-contract-enabled:false}")
-    private boolean chainContractEnabled;
+    /**
+     * S2/TODO-070 链级输出契约开关（deprecated，TODO-153；String 承载——环境变量显式置空
+     * {@code AI_AUDIT_CHAIN_CONTRACT_ENABLED=} 时 Spring 不走默认值而把空串塞给 boolean 会导致
+     * 启动失败，故空串一律按未配置处理）。
+     */
+    @Value("${ai.audit.chain-contract-enabled:}")
+    private String chainContractEnabledRaw;
 
     /** S2 单 finding 注入链上限（超出截断并标注）。 */
     @Value("${ai.audit.chain-inject-max:40}")
@@ -289,7 +293,13 @@ public class HitDefectAuditOrchestrator {
     private boolean chainFusionInjectionEnabled() {
         return chainFusionSettings != null
                 ? chainFusionSettings.injectionEnabled()
-                : chainContractEnabled;
+                : legacyChainContractEnabled();
+    }
+
+    /** 旧开关解析：空串/空白按未配置（false），容错部署侧显式置空的环境变量。 */
+    private boolean legacyChainContractEnabled() {
+        return chainContractEnabledRaw != null
+                && Boolean.parseBoolean(chainContractEnabledRaw.trim());
     }
 
     /** S5：图邻接（GRAPH 模式枚举源；缺席时 GRAPH 自动降级 INJECT）。 */

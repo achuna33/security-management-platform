@@ -64,12 +64,12 @@ class ChainFusionModeGateTest {
         ReflectionTestUtils.setField(orchestrator, "aiAuditLogService", aiAuditLogService);
         ReflectionTestUtils.setField(orchestrator, "chainInjectMax", 40);
         ReflectionTestUtils.setField(orchestrator, "chainEnumSource", "INJECT");
-        ReflectionTestUtils.setField(orchestrator, "chainContractEnabled", false);
+        ReflectionTestUtils.setField(orchestrator, "chainContractEnabledRaw", "false");
     }
 
     private void mode(String modeRaw, boolean legacy) {
         ReflectionTestUtils.setField(orchestrator, "chainFusionSettings",
-                new ChainFusionSettings(modeRaw, legacy, "INJECT", 200, 1.0));
+                new ChainFusionSettings(modeRaw, Boolean.toString(legacy), "INJECT", 200, 1.0));
     }
 
     private static AuditChain chain(int index) {
@@ -132,7 +132,7 @@ class ChainFusionModeGateTest {
     @Test
     void 兼容_设置Bean缺席且旧开关true_等价ENFORCE() {
         ReflectionTestUtils.setField(orchestrator, "chainFusionSettings", (Object) null);
-        ReflectionTestUtils.setField(orchestrator, "chainContractEnabled", true);
+        ReflectionTestUtils.setField(orchestrator, "chainContractEnabledRaw", "true");
         when(auditChainStoreService.findByVulnerabilityId(99L)).thenReturn(chains(2));
         String result = append("BASE PROMPT", 99L);
         assertTrue(result.contains("known_chains"), "settings 缺席 + 旧开关 true → 注入（回滚安全）");
