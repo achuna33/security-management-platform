@@ -91,6 +91,10 @@ public final class AiAuditLogEventType {
     public static final String CHAIN_FUSION_DEGRADED = "CHAIN_FUSION_DEGRADED";
     /** TODO-153/PR-B：图邻接缺席（GRAPH 请求但设施不可用；DC5 自动降级 INJECT） */
     public static final String CHAIN_FUSION_UNAVAILABLE = "CHAIN_FUSION_UNAVAILABLE";
+    /** TODO-153/PR-C：注入/校验同源 cap 截断（details 记 total/cap/dropped/droppedChainIds） */
+    public static final String CHAIN_CONTRACT_TRUNCATED = "CHAIN_CONTRACT_TRUNCATED";
+    /** TODO-153/PR-C：sink 候选超护栏截断（details 记 requested/cap/dropped） */
+    public static final String CHAIN_SINK_TRUNCATED = "CHAIN_SINK_TRUNCATED";
 
     /** S4/TODO-072 边提议守门结果（details 记 proposed/injected/corroborated/rejected 计数） */
     public static final String EDGE_INTAKE = "EDGE_INTAKE";

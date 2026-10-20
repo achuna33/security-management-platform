@@ -11,6 +11,7 @@ import com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType;
 import com.codeaudit.code_audit_backend.analysis.chain.model.MethodRef;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -151,6 +152,37 @@ class ChainContractMechanicsTest {
                 ChainSupersetVerifier.verify(Collections.singletonList(c1), new ChainContractAnswer());
         assertEquals(Collections.singletonList(c1.getChainId()), empty.missingChainIds);
         assertEquals("missing=1", empty.summary());
+    }
+
+    @Test
+    void 截断同源_41条链_注入40校验40无违规() {
+        // TODO-153/PR-C（修复 D4）：注入集与校验期望集同一份 cap 后列表
+        List<AuditChain> all = new ArrayList<AuditChain>();
+        for (int i = 0; i < 41; i++) {
+            all.add(chain("src/F" + i + ".java", "m" + i));
+        }
+        List<AuditChain> capped = ChainContractBudget.cap(all, 40);
+        assertEquals(40, capped.size());
+        assertEquals(1, ChainContractBudget.droppedCount(all, 40));
+        assertEquals(1, ChainContractBudget.droppedChainIds(all, 40, 5).size());
+
+        // 注入段：cap 后列表进入 buildInjectionSection，count=40 且不再内部截断
+        String section = ChainContractPrompts.buildInjectionSection(capped, 40);
+        assertTrue(section.contains("<known_chains count=\"40\">"));
+        assertFalse(section.contains("truncated"));
+
+        // 校验：对 cap 内 40 条全部处置 → 无 missing 违规
+        ChainContractAnswer answer = new ChainContractAnswer();
+        answer.setChainsPresent(true);
+        for (AuditChain c : capped) {
+            answer.getChains().add(disposition(c.getChainId(), "CONFIRMED", null, 0));
+        }
+        assertTrue(ChainSupersetVerifier.verify(capped, answer).isEmpty(),
+                "同源 cap 下校验通过——被 cap 掉的链不要求处置");
+
+        // 反证（D4 场景）：校验若用全量 41 条则必违例
+        assertFalse(ChainSupersetVerifier.verify(all, answer).isEmpty(),
+                "全量期望 + cap 内处置 = 机制性违例（PR-C 要消灭的场景）");
     }
 
     // ------------------------------------------------------------------

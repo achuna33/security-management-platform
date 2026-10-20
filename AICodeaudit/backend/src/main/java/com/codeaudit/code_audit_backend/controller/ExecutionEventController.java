@@ -82,6 +82,7 @@ public class ExecutionEventController {
                     + "  'DEFECT_AUDIT_SKIPPED',"
                     + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
                     + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                    + "  'CHAIN_CONTRACT_TRUNCATED','CHAIN_SINK_TRUNCATED',"
                     + "  'EDGE_INTAKE','AUDIT_PUBLISHED') "
                             + "ORDER BY id DESC LIMIT 60",
                     defectId);
@@ -127,6 +128,7 @@ public class ExecutionEventController {
                     + "  'DEFECT_AUDIT_SKIPPED',"
                     + "  'CHAIN_CONTRACT_PASSED','CHAIN_CONTRACT_REPAIRED','CHAIN_CONTRACT_VIOLATION',"
                     + "  'CHAIN_ENUM_MISSING_SAST','CHAIN_FUSION_DEGRADED','CHAIN_FUSION_UNAVAILABLE',"
+                    + "  'CHAIN_CONTRACT_TRUNCATED','CHAIN_SINK_TRUNCATED',"
                     + "  'EDGE_INTAKE','PLAN_GATE_PASSED','PLAN_GATE_FAILED','AUDIT_PUBLISHED') "
                             + "ORDER BY id DESC LIMIT 400",
                     projectId);

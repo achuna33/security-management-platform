@@ -2686,10 +2686,20 @@ public class HitDefectAuditOrchestrator {
             return prompt;
         }
         try {
-            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains =
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> resolved =
                     resolveExpectedChains(defectId);
-            if (chains == null || chains.isEmpty()) {
+            if (resolved == null || resolved.isEmpty()) {
                 return prompt;
+            }
+            // TODO-153/PR-C：注入/校验同源 cap——注入集与校验期望集同一份 cap 后列表（确定性）
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> chains =
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractBudget
+                            .cap(resolved, chainInjectMax);
+            int dropped = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractBudget
+                    .droppedCount(resolved, chainInjectMax);
+            if (dropped > 0) {
+                recordChainFusionEvent(defectId, AiAuditLogEventType.CHAIN_CONTRACT_TRUNCATED,
+                        AiAuditLogEventType.STATUS_SKIPPED, truncationDetails(resolved, dropped));
             }
             String section = com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractPrompts
                     .buildInjectionSection(chains, chainInjectMax)
@@ -2700,6 +2710,19 @@ public class HitDefectAuditOrchestrator {
             log.warn("链清单注入失败（跳过，不影响审计）defectId={}：{}", defectId, e.getMessage());
             return prompt;
         }
+    }
+
+    /** TODO-153/PR-C：截断诚实事件 detail（total/cap/droppedChainIds 前 5）。 */
+    private java.util.Map<String, Object> truncationDetails(
+            java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> resolved,
+            int dropped) {
+        java.util.Map<String, Object> details = new java.util.LinkedHashMap<String, Object>();
+        details.put("total", Integer.valueOf(resolved.size()));
+        details.put("cap", Integer.valueOf(chainInjectMax));
+        details.put("dropped", Integer.valueOf(dropped));
+        details.put("droppedChainIds", com.codeaudit.code_audit_backend.audit.ai.chaincontract
+                .ChainContractBudget.droppedChainIds(resolved, chainInjectMax, 5));
+        return details;
     }
 
     /**
@@ -2715,8 +2738,10 @@ public class HitDefectAuditOrchestrator {
             return toSave;
         }
         try {
+            // TODO-153/PR-C：校验期望与注入同源（同一确定性 cap）——注入 40 条时校验也只对这 40 条负责
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
-                    resolveExpectedChains(defectId);
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractBudget
+                            .cap(resolveExpectedChains(defectId), chainInjectMax);
             if (expected == null || expected.isEmpty()) {
                 return toSave;
             }
@@ -2791,8 +2816,10 @@ public class HitDefectAuditOrchestrator {
         try {
             // TODO-153/PR-B：repair 轮期望集与注入/校验同源（经 resolver）——
             // 此前裸 findByVulnerabilityId，GRAPH 模式下 repair 期望集退回 INJECT 全量、与注入不一致
+            // TODO-153/PR-C：repair 明细只针对 cap 内链（与注入/校验同一确定性 cap）
             java.util.List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain> expected =
-                    resolveExpectedChains(defectId);
+                    com.codeaudit.code_audit_backend.audit.ai.chaincontract.ChainContractBudget
+                            .cap(resolveExpectedChains(defectId), chainInjectMax);
             if (expected == null || expected.isEmpty()) {
                 return llmCalls;
             }
@@ -2929,6 +2956,17 @@ public class HitDefectAuditOrchestrator {
                 details.put("missingChainIds", missingChainIds);
                 recordChainFusionEvent(defectId, AiAuditLogEventType.CHAIN_ENUM_MISSING_SAST,
                         AiAuditLogEventType.STATUS_FAILED, details);
+            }
+            // TODO-153/PR-C：sink 候选超护栏截断诚实记录（被丢弃 sink 的链不进期望集但必须可见）
+            if (expectation.enumeration != null
+                    && expectation.enumeration.sinkKeyTotal > expectation.enumeration.sinkKeysRequested.size()) {
+                java.util.Map<String, Object> sinkDetails = new java.util.LinkedHashMap<String, Object>();
+                sinkDetails.put("requested", Integer.valueOf(expectation.enumeration.sinkKeyTotal));
+                sinkDetails.put("cap", Integer.valueOf(expectation.enumeration.sinkKeysRequested.size()));
+                sinkDetails.put("dropped", Integer.valueOf(expectation.enumeration.sinkKeyTotal
+                        - expectation.enumeration.sinkKeysRequested.size()));
+                recordChainFusionEvent(defectId, AiAuditLogEventType.CHAIN_SINK_TRUNCATED,
+                        AiAuditLogEventType.STATUS_SKIPPED, sinkDetails);
             }
         } catch (Exception e) {
             log.warn("链融合事件记录失败 defectId={}：{}", defectId, e.getMessage());
