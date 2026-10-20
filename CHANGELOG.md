@@ -77,6 +77,10 @@
 - **月度集成分支**（TODO-104）：当月迭代主线滚动承载于
   `monthly/2026.10`，月末 tag 定稿并自动滚动创建下月分支。
 - 镜像构建弱网健壮性：maven 缓存挂载、下载重试、dockerignore 收敛。
+- **CI 门禁加厚**（TODO-158）：新增真机 MySQL 迁移 IT 任务（`mysql:8.0` service，
+  显式 `-Ddify.mysql.it.url` 运行 `DifyRetiredColumnMigrationMysqlIT`）与 Go 编排
+  服务构建/测试任务（Go 1.22）；同时修复既有两个回归套件步骤的 YAML 续行缩进
+  错误（此前 `-Dtest` 未真正传入 Maven）。
 
 ### 部署与安装
 
@@ -111,3 +115,9 @@
 - **历史文档索引**（TODO-157）：新增 `docs/历史文档索引.md`，集中列出
   历史设计/台账、已删除文档与当前有效口径速查（模型配置/RAG 本地索引/
   补码/单模式/安装依赖），README 文档表已挂接。
+- **Go 编排服务 HTTP 补码回调下线**（TODO-158）：删除
+  `POST /api/ai-audit/supplement-methods` 与
+  `GET /internal/supplement-bindings/{token}`，Go 侧 HTTP 面仅保留
+  `/healthz`；补码统一走进程内工具，跨语言错误文案逐字保留。
+- **旧离线包清理**（TODO-158）：移除随包附带的 16 个 PostgreSQL RPM
+  （约 33.8MiB）与 3 处 postgresql15 防御排除，离线包不再携带 PG 资产。
