@@ -7,6 +7,10 @@
 > OpenAI / DashScope / Anthropic SSE、进程内补码、`ai_chat_sessions` 回放。不要再实现 Dify 客户端 / DSL 同步。
 > **与 Java 拆除 PR 并行**：本文档/设计不挡 Java PR-1～7。
 > **历史说明（2026-10）**：Dify 已从运行时/安装/打包链拆除，本文档为当时设计留存，DIFY/DSL/Dataset/Console 相关内容不代表当前实现。P2 命名已收敛：`/test-dify` 别名移除（仅保留 `/test-agent`）、`difyCalls`→`llmCalls`、`supplementInDify`→`supplementInProcess`——下文 Go 契约示例中的旧字段名属历史，落地实现请按新名。
+> **P4 契约下线（2026-10，TODO-157）**：
+> - Java / Go 两侧的 HTTP 补码回调端点与 `rest-supplement-methods` 契约（2 schema + 3 fixture）均已删除；补码统一为**进程内工具 / 库调用**，文中 `${SUPPLEMENT_CALLBACK_URL}` 占位符已不存在。
+> - Go 编排服务当前对外的 HTTP 面**仅 `/healthz`**：`POST /api/ai-audit/supplement-methods`、`GET /internal/supplement-bindings/{token}` 均已删除；补码域组件保留为 Go 包（`internal/supplement` 等），供编排器**进程内**调用。
+> - 配置键 `ai.audit.supplement-in-dify` / `ai.audit.supplement-in-dify-project-ids` 为**历史键名**：Go 侧仅 Go 标识符改名，`.env` / 配置文件中的键值保留以兼容旧部署。
 
 **文档版本**: v1.1
 **设计日期**: 2026-09-07（2026-09-18 改为 NativeAgent）
