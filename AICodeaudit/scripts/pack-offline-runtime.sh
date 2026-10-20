@@ -51,8 +51,8 @@ WHEELS_DIR="$OUT_BASE/python-wheels-${RUNTIME_ARCH}"
 JDK_DIR="$OUT_BASE/jdk"
 
 UV_VERSION="${UV_VERSION:-0.6.14}"
-RUNTIME_CORE_PACKAGES_EL7="java-1.8.0-openjdk-headless curl git nginx iproute nmap-ncat postgresql-server postgresql-contrib redis"
-RUNTIME_CORE_PACKAGES_EL9="java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless curl git nginx iproute nmap-ncat python3 python3-pip python3.11 python3.11-pip postgresql-server postgresql-contrib redis nodejs"
+RUNTIME_CORE_PACKAGES_EL7="java-1.8.0-openjdk-headless curl git nginx iproute nmap-ncat redis"
+RUNTIME_CORE_PACKAGES_EL9="java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless curl git nginx iproute nmap-ncat python3 python3-pip python3.11 python3.11-pip redis nodejs"
 
 mkdir -p "$RPM_DIR" "$MYSQL_RPM_DIR" "$UV_DIR" "$WHEELS_DIR" "$JDK_DIR"
 
@@ -138,7 +138,7 @@ download_rpms_native() {
     java-17-openjdk-headless \
     curl git nginx iproute nmap-ncat \
     python3 python3-pip python3.11 python3.11-pip \
-    postgresql-server postgresql-contrib redis \
+    redis \
     nodejs
   createrepo_c --quiet "$RPM_DIR"
 }
@@ -340,8 +340,6 @@ echo "  MySQL RPM: ${_mysql_rpm_count:-0} 个"
 for _pattern in \
   'java-1.8.0-openjdk-headless-*.rpm' \
   'nginx-*.rpm' \
-  'postgresql-server-*.rpm' \
-  'postgresql-contrib-*.rpm' \
   'redis-*.rpm'; do
   if ! find "$RPM_DIR" -maxdepth 1 -type f -name "$_pattern" -print -quit | grep -q .; then
     release_err "runtime RPM 缺少: $_pattern"

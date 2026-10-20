@@ -12,7 +12,7 @@ BUILD_OFFLINE_FULL=1 sh scripts/pack-aicodeaudit-bundle.sh
 
 | 目录 | 内容 |
 |------|------|
-| `runtime-*/rpms/` | JDK/nginx/python/postgresql/redis/node 等 RPM（按发行版命名，如 `runtime-el9/`、`runtime-el7/`） |
+| `runtime-*/rpms/` | JDK/nginx/python/redis/node 等 RPM（按发行版命名，如 `runtime-el9/`、`runtime-el7/`） |
 | `tools/uv/` | uv 二进制 |
 | `python-wheels/` | poetry/uv/pip 离线 wheel |
 | `.offline-install` | 安装脚本离线模式标记 |

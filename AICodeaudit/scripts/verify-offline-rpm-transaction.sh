@@ -92,11 +92,9 @@ docker run --rm --network none --platform "linux/${DOCKER_ARCH}" \
     printf "[INFO] 安装 runtime RPM（网络已禁用）...\n"
     install_pkgs runtime \
       java-1.8.0-openjdk-headless curl git nginx iproute nmap-ncat \
-      postgresql-server postgresql-contrib redis
+      redis
 
     command -v nginx >/dev/null
-    command -v psql >/dev/null
-    command -v postgres >/dev/null
     command -v redis-server >/dev/null
     rpm -q java-1.8.0-openjdk-headless >/dev/null
 

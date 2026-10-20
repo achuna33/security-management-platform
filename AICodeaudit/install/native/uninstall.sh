@@ -7,9 +7,9 @@
 #   sh install/native/uninstall.sh --app-data      # 另删后端 uploads/logs
 #   sh install/native/uninstall.sh --purge         # --config + --app-data
 #   sh install/native/uninstall.sh --all           # --purge（历史别名）
-#   sh install/native/uninstall.sh --services      # 停止并禁用 MySQL/Neo4j/PostgreSQL/Redis
+#   sh install/native/uninstall.sh --services      # 停止并禁用 MySQL/Neo4j/Redis（postgresql 为历史遗留）
 #   sh install/native/uninstall.sh --packages      # 卸载上述系统包（需 root，慎用）
-#   sh install/native/uninstall.sh --db-data       # 另删 MySQL/Neo4j/PostgreSQL/Redis 数据（危险）
+#   sh install/native/uninstall.sh --db-data       # 另删 MySQL/Neo4j/Redis 数据（含历史遗留 postgresql，危险）
 #   sh install/native/uninstall.sh --runtime       # 另删离线安装的 /opt/java/jdk-21 等
 #   sh install/native/uninstall.sh --install-dir   # 最后删除当前 AICodeaudit 安装目录
 #   sh install/native/uninstall.sh --stack         # --services + --packages（移除依赖栈，不删数据库数据）
@@ -42,21 +42,24 @@ usage() {
 用法: sh install/native/uninstall.sh [选项]
 
   停止 AICodeaudit / nginx 进程，并按选项清理文件。
-  默认保留 MySQL、Neo4j、PostgreSQL、Redis 等系统服务及其数据。
+  默认保留 MySQL、Neo4j、Redis 等系统服务及其数据。
 
   --config       删除 application-local.properties 与 install/native/. *-install.env
   --app-data     删除后端 uploads、logs（若存在）
   --purge        等同 --config --app-data
   --all          等同 --purge（历史别名）
-  --services     停止并禁用 mysqld neo4j postgresql redis
-  --packages     卸载 mysql-server neo4j postgresql-server redis 等系统包
-  --db-data      删除 MySQL/Neo4j/PostgreSQL/Redis 数据目录（危险）
+  --services     停止并禁用 mysqld neo4j redis（postgresql 为历史遗留清理）
+  --packages     卸载 mysql-server neo4j redis 等系统包（postgresql 为历史遗留清理）
+  --db-data      删除 MySQL/Neo4j/Redis 数据目录（含历史遗留 postgresql，危险）
   --runtime      删除离线安装的 /opt/java/jdk-21、相关 systemd 单元
   --install-dir  删除当前 AICodeaudit 安装目录（最后执行）
   --stack        等同 --services --packages（移除依赖栈，不删数据库数据）
   --full         等同 --all --services --packages --db-data --runtime --install-dir
   --yes          跳过确认（适合脚本环境）
   -h, --help     显示帮助
+
+说明: PostgreSQL 相关清理仅为历史遗留（Dify 时代）兼容，当前安装链已不再安装 PG；
+      --services/--packages/--db-data 会顺带清理旧环境可能残留的 PG 服务与数据。
 EOF
 }
 
@@ -75,6 +78,7 @@ safe_rm_path() {
   fi
 }
 
+# 注: postgresql 仅为历史遗留（Dify 时代）清理；当前安装链不再安装 PG。
 stop_system_services() {
   if ! systemctl_available; then
     warn "无 systemd，跳过系统服务停止"
@@ -85,9 +89,10 @@ stop_system_services() {
     run_privileged systemctl stop "$_unit" 2>/dev/null || true
     run_privileged systemctl disable "$_unit" 2>/dev/null || true
   done
-  info "已停止: mysqld/mariadb mysql neo4j postgresql redis（若曾安装）"
+  info "已停止: mysqld/mariadb mysql neo4j redis（postgresql 为历史遗留，若曾安装）"
 }
 
+# 注: postgresql-server/postgresql-contrib 仅为历史遗留（Dify 时代）清理。
 remove_system_packages() {
   _pkg="$(detect_pkg 2>/dev/null || true)"
   info "卸载系统包..."
@@ -117,7 +122,7 @@ remove_system_packages() {
       return 1
       ;;
   esac
-  info "已尝试卸载 MySQL / Neo4j / PostgreSQL / Redis 系统包"
+  info "已尝试卸载 MySQL / Neo4j / Redis 系统包（postgresql 为历史遗留一并清理）"
 }
 
 remove_runtime_artifacts() {
@@ -136,6 +141,7 @@ remove_runtime_artifacts() {
   fi
 }
 
+# 注: /var/lib/pgsql、/var/lib/postgresql 为历史遗留（Dify 时代）数据目录。
 remove_database_data() {
   warn "准备删除数据库数据目录。此操作不可恢复。"
   stop_system_services

@@ -127,7 +127,7 @@ target_arch=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "
 target_runtime_tag=$([ "$OFFLINE_BUNDLE_SCOPE" = "all" ] && printf all || printf '%s' "$PACKAGE_RUNTIME_TAG")
 offline_bundle_scope=${OFFLINE_BUNDLE_SCOPE}
 rpm_transaction_verified=$([ "${SKIP_OFFLINE_TRANSACTION_TEST:-0}" = "1" ] && printf 0 || printf 1)
-required_components=runtime,mysql,postgresql,redis,nginx,nodejs,jdk8,jdk21,neo4j,uv
+required_components=runtime,mysql,redis,nginx,nodejs,jdk8,jdk21,neo4j,uv
 EOF
 
 if [ "$OFFLINE_BUNDLE_SCOPE" = "all" ]; then

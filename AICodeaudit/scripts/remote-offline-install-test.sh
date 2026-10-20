@@ -86,7 +86,7 @@ dnf install -y --installroot="$INSTALLROOT" --releasever=8 \
   java-1.8.0-openjdk-headless java-11-openjdk-headless java-17-openjdk-headless \
   curl git nginx iproute nmap-ncat \
   python3 python3-pip python3.11 python3.11-pip \
-  postgresql-server postgresql-contrib redis nodejs mysql-server
+  redis nodejs mysql-server
 rm -rf "$INSTALLROOT"
 info "RPM 空根事务通过"
 

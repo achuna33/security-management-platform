@@ -736,7 +736,7 @@ offline_preflight_check() {
   esac
 
   if ! runtime_offline_bundle_complete >/dev/null 2>&1; then
-    err "  [缺] runtime-<系统>-<架构>/rpms/（JDK8/nginx/postgresql/redis 等宿主运行依赖）"
+    err "  [缺] runtime-<系统>-<架构>/rpms/（JDK8/nginx/redis 等宿主运行依赖）"
     err "        $(offline_tag_diagnostics)"
     _fail=1
   fi
@@ -961,8 +961,6 @@ runtime_offline_bundle_complete() {
   for _pattern in \
     'java-1.8.0-openjdk-headless-*.rpm' \
     'nginx-*.rpm' \
-    'postgresql-server-*.rpm' \
-    'postgresql-contrib-*.rpm' \
     'redis-*.rpm'
   do
     find "$_dir" -maxdepth 1 -type f -name "$_pattern" -print -quit 2>/dev/null | grep -q . \
@@ -1308,7 +1306,7 @@ install_runtime_from_offline() {
   install_rpms_from_dir "$_dir" \
     java-1.8.0-openjdk-headless \
     curl git nginx iproute nmap-ncat \
-    postgresql-server postgresql-contrib redis
+    redis
   return $?
 }
 
