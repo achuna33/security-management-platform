@@ -1,11 +1,10 @@
-# 过渡态说明（阶段一）：本技能仅注册清单与提示词段，按需补码的实际执行仍走
-# SupplementInDifyPolicy / SupplementMethodService 既有链路；阶段二将其工具迁移至
-# /api/ai-audit/skill-tools/code-supplement/fetch_methods 统一网关后，此文件去掉本注释。
+# 现状说明（P4/TODO-157）：按需补码只走自建 Agent 进程内 supplement_methods 工具，
+# HTTP 补码口已删除；本技能仅提供补码使用要点（promptSection），不再声明 HTTP 工具。
 id: code-supplement
 name: 按需补码
-version: 1.0.0
-tier: TOOL
-description: 声明「缺方法体先请求、不盲目终局」的补码工具用法（执行链路阶段二并入统一网关）
+version: 2.0.0
+tier: PROMPT
+description: 声明「缺方法体先请求、不盲目终局」的补码使用要点（工具由进程内 supplement_methods 提供）
 enabledByDefault: false
 order: 900
 triggers: {}
@@ -15,7 +14,3 @@ promptSection: |
     使用 need_more_information=true + requested_methods 列出精确方法签名请求补码。
   - requested_methods 按签名给出（类名#方法名 或含参数签名），一次列全本轮所需，减少往返。
   - 收到补发代码后必须显式复核三条件，不得沿用补码前的暂定判断。
-tools:
-  - name: fetch_methods
-    description: 按方法签名取回源码（阶段二迁移至统一网关端点，现阶段经既有补码链路提供）
-    endpoint: /api/ai-audit/supplement-methods

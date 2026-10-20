@@ -47,9 +47,6 @@ class AiAuditV1ContractConformanceTest {
             put("rest.workflow.readiness.ready", "rest-workflow-readiness");
             put("rest.workflow.readiness.not-ready", "rest-workflow-readiness");
             put("rest.workflow.ensure-response", "rest-workflow-ensure-response");
-            put("rest.supplement-methods.request", "rest-supplement-methods-request");
-            put("rest.supplement-methods.response.ok", "rest-supplement-methods-response");
-            put("rest.supplement-methods.response.error", "rest-supplement-methods-response");
             put("rest.chat-queue.response", "rest-chat-queue-response");
             put("rest.chat-queue.clear-response", "rest-chat-queue-clear-response");
             put("rest.chat-history.response", "rest-chat-history-response");

@@ -17,7 +17,6 @@
 | POST | `/api/ai-audit/workflow/ensure` | JSON | 确保 Agent 模型配置就绪（readiness + success/created） | rest-workflow-ensure-response |
 | GET | `/api/ai-audit/stream-chat` | SSE | 会话式审计聊天（流式） | sse-stream-chat-* |
 | GET | `/api/ai-audit/chat` | SSE | 会话消息（流式，另有 heartbeat 帧） | sse-stream-chat-* |
-| POST | `/api/ai-audit/supplement-methods` | JSON | **Dify HTTP 节点补码回调**（Security permitAll + 短 TTL audit_token） | rest-supplement-methods-request / -response |
 | POST | `/api/ai-audit/test-agent` | JSON | 自建 Agent 连通性测试（历史别名已删除，无 frozen schema） | — |
 | GET | `/api/ai-audit/chat-queue` | JSON（数组根） | 会话待发消息队列 | rest-chat-queue-response |
 | POST | `/api/ai-audit/chat-queue/clear` | JSON | 清空会话待发队列（`{status:"cleared"}`） | rest-chat-queue-clear-response |
@@ -25,7 +24,7 @@
 | DELETE | `/api/ai-audit/chat/history` | JSON | 清空会话历史（`{status:"ok", scene}`） | rest-chat-history-clear-response |
 | GET | `/api/ai-audit/defects/{defectId}/paths` | JSON | 缺陷多路径审计列表（defectId/projectId/pathCount/paths） | rest-defects-paths-response |
 
-鉴权：JWT（supplement-methods 除外，见其请求体 audit_token 机制）。
+鉴权：JWT。按需补码已改为自建 Agent 进程内 `supplement_methods` 工具调用，不再有 HTTP 补码端点（历史 HTTP 补码口已删除，P4/TODO-157）。
 
 ## 1.1 AI 技能引擎 finding 提交契约
 
@@ -129,7 +128,7 @@ SSE fixture 包装约定：`{"sseEvent": "<事件名>", "data": {…真实载荷
 
 - [x] hit-defects job 状态对象 schema（jobs/{id} 响应，13 字段 + JobStatus 五值枚举）
 - [x] readiness 响应 schema（含项目不存在/未配置/可 ensure 三分支字段）
-- [x] supplement-methods 请求/响应 schema（auditToken 必填约束 + SupplementMethodStatus 六值枚举 + quota 对象）
+- [x] 按需补码走自建 Agent 进程内 `supplement_methods` 工具；历史 HTTP 补码请求/响应契约已下线删除（P4/TODO-157）
 - [x] SSE 事件 fixtures（answer/thinking/progress/done/error 语义类别全部落为真实事件名 golden，共 13 条）
 - [x] 对拍测试 `AiAuditV1ContractConformanceTest`（fixture↔schema 双向配对 + required/const/enum 校验，负向探针验证可拦截漂移）
 

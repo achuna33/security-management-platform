@@ -1,8 +1,0 @@
-{
-  "auditToken": "supp-8f3a2c1e-EXAMPLE",
-  "requestedMethods": [
-    "com.example.UserService#findByName(java.lang.String)",
-    "com.example.DbUtils#query(java.lang.String,java.lang.Object[])"
-  ],
-  "reason": "污点链 intermediate hop 缺失实现"
-}

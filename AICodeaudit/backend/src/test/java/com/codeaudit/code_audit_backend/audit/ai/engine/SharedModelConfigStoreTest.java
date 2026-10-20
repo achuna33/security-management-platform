@@ -123,11 +123,11 @@ class SharedModelConfigStoreTest {
 
     @Test
     void syncWritesProviderIdAndEncryptsApiKeyOverwriteSemantics() {
-        put(SharedModelConfigStore.DIFY_KEY_PROVIDER, "langgenius/tongyi/tongyi");
-        put(SharedModelConfigStore.DIFY_KEY_ENDPOINT, "");
-        put(SharedModelConfigStore.DIFY_KEY_API_KEY, "sk-plain");
-        put(SharedModelConfigStore.DIFY_KEY_LLM_AUDIT, "qwen-plus");
-        put(SharedModelConfigStore.DIFY_KEY_CUSTOM_MODEL, "legacy-model");
+        put(SharedModelConfigStore.LEGACY_KEY_PROVIDER, "langgenius/tongyi/tongyi");
+        put(SharedModelConfigStore.LEGACY_KEY_ENDPOINT, "");
+        put(SharedModelConfigStore.LEGACY_KEY_API_KEY, "sk-plain");
+        put(SharedModelConfigStore.LEGACY_KEY_LLM_AUDIT, "qwen-plus");
+        put(SharedModelConfigStore.LEGACY_KEY_CUSTOM_MODEL, "legacy-model");
 
         sharedStore.syncFromEnvSettings();
 
@@ -138,10 +138,10 @@ class SharedModelConfigStoreTest {
         assertTrue(get(SharedModelConfigStore.KEY_API_KEY_ENC).startsWith("v1:"));
         assertEquals("qwen-plus", get(SharedModelConfigStore.KEY_AUDIT_MODEL));
         // 明文 Key 从不搬移/删除
-        assertEquals("sk-plain", get(SharedModelConfigStore.DIFY_KEY_API_KEY));
+        assertEquals("sk-plain", get(SharedModelConfigStore.LEGACY_KEY_API_KEY));
 
         // 覆盖式（最近一次保存为准）：改 endpoint 再保存 → 新值生效，含 §6.2 分流
-        put(SharedModelConfigStore.DIFY_KEY_ENDPOINT, "https://gw.example.com/compatible-mode/v1");
+        put(SharedModelConfigStore.LEGACY_KEY_ENDPOINT, "https://gw.example.com/compatible-mode/v1");
         sharedStore.syncFromEnvSettings();
         assertEquals("https://gw.example.com/compatible-mode/v1", get(SharedModelConfigStore.KEY_ENDPOINT));
         assertEquals("OPENAI_COMPATIBLE", get(SharedModelConfigStore.KEY_PROTOCOL));
@@ -149,8 +149,8 @@ class SharedModelConfigStoreTest {
 
     @Test
     void unmappableProviderWritesEmptyProtocolWithAlias() {
-        put(SharedModelConfigStore.DIFY_KEY_PROVIDER, "some_dify_plugin");
-        put(SharedModelConfigStore.DIFY_KEY_ENDPOINT, "https://host/v1");
+        put(SharedModelConfigStore.LEGACY_KEY_PROVIDER, "some_dify_plugin");
+        put(SharedModelConfigStore.LEGACY_KEY_ENDPOINT, "https://host/v1");
         sharedStore.syncFromEnvSettings();
         assertEquals("", get(SharedModelConfigStore.KEY_PROTOCOL));
         assertEquals("some_dify_plugin", get(SharedModelConfigStore.KEY_ALIAS));
@@ -158,8 +158,8 @@ class SharedModelConfigStoreTest {
 
     @Test
     void migrateOnlyFillsMissingAndNeverOverwrites() {
-        put(SharedModelConfigStore.DIFY_KEY_PROVIDER, "zhipuai");
-        put(SharedModelConfigStore.DIFY_KEY_API_KEY, "sk-old");
+        put(SharedModelConfigStore.LEGACY_KEY_PROVIDER, "zhipuai");
+        put(SharedModelConfigStore.LEGACY_KEY_API_KEY, "sk-old");
         put(SharedModelConfigStore.KEY_ENDPOINT, "https://custom.example/v1");
         put(SharedModelConfigStore.KEY_API_KEY_ENC, cipher.encrypt("sk-existing"));
 
@@ -178,7 +178,7 @@ class SharedModelConfigStoreTest {
         put(SharedModelConfigStore.KEY_ALIAS, "tongyi");
         put(SharedModelConfigStore.KEY_API_KEY_ENC, cipher.encrypt("sk-x"));
         // 未写 PROVIDER_ID/PROTOCOL/ENDPOINT → 以别名重匹配补齐（§6.1 默认端点）
-        put(SharedModelConfigStore.DIFY_KEY_CUSTOM_MODEL, "qwen-turbo");
+        put(SharedModelConfigStore.LEGACY_KEY_CUSTOM_MODEL, "qwen-turbo");
 
         SharedModelConfig view = sharedStore.readShared();
         assertEquals("tongyi", view.getProviderId());

@@ -41,12 +41,12 @@ public class SharedModelConfigStore {
     /** 迁移版本标记（§8.3：幂等 + 状态可识别） */
     public static final String KEY_MIGRATION_STATE = "LLM_SHARED_MIGRATION_V1_STATE";
 
-    static final String DIFY_KEY_PROVIDER = "DIFY_MODEL_PROVIDER";
-    static final String DIFY_KEY_ENDPOINT = "DIFY_MODEL_ENDPOINT";
-    static final String DIFY_KEY_API_KEY = "DIFY_MODEL_API_KEY";
-    static final String DIFY_KEY_CUSTOM_MODEL = "DIFY_CUSTOM_MODEL_NAME";
-    static final String DIFY_KEY_LLM_AUDIT = "DIFY_LLM_MODEL_AUDIT";
-    static final String DIFY_KEY_LLM_RAG = "DIFY_LLM_MODEL_RAG";
+    static final String LEGACY_KEY_PROVIDER = "DIFY_MODEL_PROVIDER";
+    static final String LEGACY_KEY_ENDPOINT = "DIFY_MODEL_ENDPOINT";
+    static final String LEGACY_KEY_API_KEY = "DIFY_MODEL_API_KEY";
+    static final String LEGACY_KEY_CUSTOM_MODEL = "DIFY_CUSTOM_MODEL_NAME";
+    static final String LEGACY_KEY_LLM_AUDIT = "DIFY_LLM_MODEL_AUDIT";
+    static final String LEGACY_KEY_LLM_RAG = "DIFY_LLM_MODEL_RAG";
 
     // 协议默认 endpoint（§6.1；openai_api_compatible 通用网关无默认）
     static final String DEFAULT_ENDPOINT_ZHIPUAI = "https://open.bigmodel.cn/api/paas/v4";
@@ -183,8 +183,8 @@ public class SharedModelConfigStore {
     }
 
     private void sync(boolean overwrite) {
-        String explicitEndpoint = read(DIFY_KEY_ENDPOINT, "").trim();
-        String provider = read(DIFY_KEY_PROVIDER, "").trim();
+        String explicitEndpoint = read(LEGACY_KEY_ENDPOINT, "").trim();
+        String provider = read(LEGACY_KEY_PROVIDER, "").trim();
         ProviderMatch match = matchWithEndpoint(provider, explicitEndpoint);
         String effectiveEndpoint = match != null ? effectiveEndpoint(match, explicitEndpoint) : explicitEndpoint;
 
@@ -193,7 +193,7 @@ public class SharedModelConfigStore {
         // 协议未知时写空串（保留别名供错误提示），由解析层按 SHARED_PROVIDER_UNSUPPORTED 快速失败
         write(KEY_PROTOCOL, match != null ? match.protocol.name() : "", overwrite);
         write(KEY_ENDPOINT, effectiveEndpoint, overwrite);
-        String apiKey = read(DIFY_KEY_API_KEY, "").trim();
+        String apiKey = read(LEGACY_KEY_API_KEY, "").trim();
         if (StringUtils.hasText(apiKey) && (overwrite || !StringUtils.hasText(read(KEY_API_KEY_ENC, "")))) {
             try {
                 write(KEY_API_KEY_ENC, secretCipher.encrypt(apiKey), true);
@@ -201,9 +201,9 @@ public class SharedModelConfigStore {
                 log.warn("共享模型配置 API Key 加密失败，本次跳过密文副本更新: {}", e.getMessage());
             }
         }
-        String auditModel = firstNonBlank(read(DIFY_KEY_LLM_AUDIT, ""), read(DIFY_KEY_CUSTOM_MODEL, ""));
+        String auditModel = firstNonBlank(read(LEGACY_KEY_LLM_AUDIT, ""), read(LEGACY_KEY_CUSTOM_MODEL, ""));
         write(KEY_AUDIT_MODEL, auditModel, overwrite);
-        write(KEY_RAG_MODEL, read(DIFY_KEY_LLM_RAG, "").trim(), overwrite);
+        write(KEY_RAG_MODEL, read(LEGACY_KEY_LLM_RAG, "").trim(), overwrite);
     }
 
     /** 迁移状态（startedAt/finishedAt/status），供启动任务互斥与幂等（§8.3）。 */
@@ -318,7 +318,7 @@ public class SharedModelConfigStore {
                 view.setApiKey("");
             }
         }
-        view.setModel(firstNonBlank(read(KEY_AUDIT_MODEL, ""), read(DIFY_KEY_CUSTOM_MODEL, "")).trim());
+        view.setModel(firstNonBlank(read(KEY_AUDIT_MODEL, ""), read(LEGACY_KEY_CUSTOM_MODEL, "")).trim());
         if (StringUtils.hasText(providerId)) {
             view.setProviderBinding(providerBinding(providerId, view.getEndpoint()));
         }
