@@ -85,7 +85,12 @@ public class AgentGraphRunner {
     /** 工具上下文注入缝（可 null——无审计上下文的场景不注入）。 */
     private ToolContextEnricher toolContextEnricher;
     /** 工具输出字符上限（对齐 NATIVE 内循环 maxCharsPerRound，防工具直出撑爆上下文）。 */
-    private int maxToolOutputChars = 24000;
+    public static final int DEFAULT_MAX_TOOL_OUTPUT_CHARS = 24000;
+    private int maxToolOutputChars = DEFAULT_MAX_TOOL_OUTPUT_CHARS;
+    /** W2/TODO-167：上下文治理（null=关闭——默认，零行为漂移）。 */
+    private ContextGovernor contextGovernor;
+    /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run，丢弃 N-1 轮）。 */
+    private boolean errorRecoveryEnabled;
 
     public AgentGraphRunner(PiAgentLoop.TurnRunner turnRunner, AgentToolbox toolbox) {
         this.turnRunner = turnRunner;
@@ -109,6 +114,18 @@ public class AgentGraphRunner {
 
     public AgentGraphRunner setMaxToolOutputChars(int maxToolOutputChars) {
         this.maxToolOutputChars = maxToolOutputChars;
+        return this;
+    }
+
+    /** W2/TODO-167：上下文治理接线（null=关闭）。 */
+    public AgentGraphRunner setContextGovernor(ContextGovernor contextGovernor) {
+        this.contextGovernor = contextGovernor;
+        return this;
+    }
+
+    /** W3/TODO-168：单轮失败就地恢复开关（默认 false=现状）。 */
+    public AgentGraphRunner setErrorRecoveryEnabled(boolean errorRecoveryEnabled) {
+        this.errorRecoveryEnabled = errorRecoveryEnabled;
         return this;
     }
 
@@ -158,12 +175,30 @@ public class AgentGraphRunner {
         int llmCalls = 0;
         long tokensInTotal = 0;
         long tokensOutTotal = 0;
+        // W1/TODO-166：轮预算耗尽标记——只有「跑满轮数仍未自然收束」才置 true
+        // （emit_answer / 无工具轮 / 错误终止都算自然收束，不置位）
+        boolean turnBudgetExhausted = true;
+        // W3/TODO-168：就地恢复已用次数（上限 1——再失败按错误通道终止）
+        int errorRecoveryAttempts = 0;
         // 会话最近一份含方法点名的审计答案（解析失败保持上一份非空值），随工具分发注入
         com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser.ParsedAiAnswer latestParsed = null;
 
         for (int turn = 1; turn <= policy.getMaxTurns(); turn++) {
             if (graphListener != null) {
                 graphListener.onTurnStarted(turn);
+            }
+            // W2/TODO-167：发送前上下文治理——估算超窗先做载体保护压缩；
+            // 压缩后仍超窗（载体+近窗即超限）显式终止，优于 Provider 报模糊 400
+            if (contextGovernor != null) {
+                contextGovernor.beforeSend(messages);
+                if (contextGovernor.isOverflowAfterCompaction()) {
+                    NativeAgentOutcome overflow = OutcomeAdapter.toOutcome(messages, lastResult, null, llmCalls);
+                    overflow.setErrorCode(ContextGovernor.CONTEXT_OVERFLOW_CODE);
+                    overflow.setError("上下文压缩后仍超过窗口预算（载体+近窗即超限），显式终止");
+                    overflow.setTurnBudgetExhausted(false);
+                    overflow.setContextCompactions(contextGovernor.getCompactionCount());
+                    return overflow;
+                }
             }
             long turnStart = System.currentTimeMillis();
             boolean finalTurn = turn == policy.getMaxTurns();
@@ -172,11 +207,22 @@ public class AgentGraphRunner {
             Long turnElapsed = Long.valueOf(System.currentTimeMillis() - turnStart);
             llmCalls++;
             lastResult = result;
+            // W0/TODO-165：null 判定必须先于 token 记账——此前先解引用后判空，
+            // null 结果必然 NPE，且该 NPE 会被上层 PI→NATIVE 兜底吞掉降级，错误被双重掩盖
+            if (result == null) {
+                NativeAgentOutcome nullOutcome = OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
+                nullOutcome.setTurnBudgetExhausted(false); // 异常终止非预算耗尽
+                if (contextGovernor != null) {
+                    nullOutcome.setContextCompactions(contextGovernor.getCompactionCount());
+                }
+                return nullOutcome;
+            }
+            // W2/TODO-167：发送后权威回填（Provider promptTokens 校准估算系数）
+            if (contextGovernor != null) {
+                contextGovernor.afterReceive(result.getPromptTokens());
+            }
             tokensInTotal += result.getPromptTokens() != null ? result.getPromptTokens().longValue() : 0;
             tokensOutTotal += result.getCompletionTokens() != null ? result.getCompletionTokens().longValue() : 0;
-            if (result == null) {
-                return OutcomeAdapter.toOutcome(messages, null, null, llmCalls);
-            }
             if (graphListener != null) {
                 graphListener.onTurnCompleted(turn,
                         result.getPromptTokens() != null ? result.getPromptTokens().intValue() : 0,
@@ -184,6 +230,20 @@ public class AgentGraphRunner {
             }
             // 错误 / 超时：直接终止
             if (result.getError() != null && !result.getError().trim().isEmpty()) {
+                turnBudgetExhausted = false;
+                // W3/TODO-168：单次就地恢复（run-resume-enabled）——致命/超时错误不再
+                // 整 run 报废：已有工具轮的上下文仍在对话里，追加恢复指令继续用剩余轮次
+                // 收束；仅恢复一次，再次失败按既有错误通道终止
+                if (errorRecoveryEnabled && errorRecoveryAttempts < 1
+                        && turn < policy.getMaxTurns() && messages.size() > 2) {
+                    errorRecoveryAttempts++;
+                    String brief = result.getError().length() > 120
+                            ? result.getError().substring(0, 120) + "…" : result.getError();
+                    messages.add(AuditLlmMessage.user(
+                            "上一轮模型调用失败（" + brief + "）。请基于以上已获取的上下文继续完成审计，"
+                                    + "不要重复请求已读过的代码，直接给出最终 JSON 结论。"));
+                    continue;
+                }
                 break;
             }
             // 无工具调用（或单轮模式）：final-turn 收割通道
@@ -191,6 +251,7 @@ public class AgentGraphRunner {
             if (!hasToolCalls || policy.singleTurn()) {
                 messages.add(AuditLlmMessage.assistantTools(result.getFullAnswer(), result.getToolCalls()));
                 emitMessage(turn, messages.get(messages.size() - 1), result, turnElapsed);
+                turnBudgetExhausted = false;
                 break;
             }
             // assistant 轮（含 toolCalls）入列，然后逐个执行工具
@@ -236,13 +297,18 @@ public class AgentGraphRunner {
                 emitMessage(turn, messages.get(messages.size() - 1), null);
             }
             if (emitted) {
-                break; // emit_answer 已收束
+                turnBudgetExhausted = false; // emit_answer 已收束
+                break;
             }
         }
 
         NativeAgentOutcome outcome = OutcomeAdapter.toOutcome(messages, lastResult, emitAnswerArgs, llmCalls);
         outcome.setTokensIn(tokensInTotal);
         outcome.setTokensOut(tokensOutTotal);
+        outcome.setTurnBudgetExhausted(turnBudgetExhausted);
+        if (contextGovernor != null) {
+            outcome.setContextCompactions(contextGovernor.getCompactionCount());
+        }
         return outcome;
     }
 

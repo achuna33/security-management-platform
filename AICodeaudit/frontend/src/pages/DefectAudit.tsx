@@ -134,6 +134,11 @@ export type FetchSourceCodeOptions = {
   primaryLine?: number;
   /** 强制重新请求（跳过 LRU / 同 class 复用） */
   forceRefresh?: boolean;
+  /**
+   * 归档内真实文件路径（后端 entryName 直读）。
+   * C# 等源码项目 className 是类名片段、按 FQN 检索必然落空，须带路径直读条目。
+   */
+  entryName?: string;
 };
 
 type ProjectConfigLite = {
@@ -288,6 +293,7 @@ const DefectAudit: React.FC = () => {
       className,
       methodName: resolvedOptions.methodName,
       calleeLogicalId: resolvedOptions.calleeLogicalId,
+      entryName: resolvedOptions.entryName,
     });
 
     try {
@@ -298,9 +304,15 @@ const DefectAudit: React.FC = () => {
           return exact.callSiteLine;
         }
 
-        // 同 class 已加载：调用链跳转优先复用正文，只更新高亮
+        // 同 class 已加载：调用链跳转优先复用正文，只更新高亮。
+        // entryName 直读（类名片段）时同 className 可能对应不同文件，不复用
         const loaded = loadedSourceRef.current;
-        if (loaded && loaded.projectId === projectId && loaded.className === className) {
+        if (
+          loaded &&
+          !resolvedOptions.entryName &&
+          loaded.projectId === projectId &&
+          loaded.className === className
+        ) {
           // 无 calleeLogicalId 时可用前端按方法名定位次高亮，无需再拉整文件
           if (!resolvedOptions.calleeLogicalId) {
             return 0;
@@ -308,7 +320,8 @@ const DefectAudit: React.FC = () => {
           // 需要后端 callSiteLine：继续请求，但下方 apply 会跳过相同 content
         }
 
-        const classCached = getCachedContentForClass(projectId, className);
+        const classCached =
+          !resolvedOptions.entryName && getCachedContentForClass(projectId, className);
         if (classCached && !resolvedOptions.calleeLogicalId) {
           applySourceContent(projectId, className, classCached.content, classCached.decompiled);
           setCachedSource(cacheKey, {
@@ -339,6 +352,9 @@ const DefectAudit: React.FC = () => {
       }
       if (resolvedOptions.primaryLine && resolvedOptions.primaryLine > 0) {
         params.set('primaryLine', String(resolvedOptions.primaryLine));
+      }
+      if (resolvedOptions.entryName) {
+        params.set('entryName', resolvedOptions.entryName);
       }
       const token = localStorage.getItem('token');
       const response = await fetch(
@@ -1011,14 +1027,20 @@ const DefectAudit: React.FC = () => {
       key: 'discoverySource',
       width: 74,
       render: (source: string | null | undefined) => {
-        const isLlm = (source ?? 'SAST').toUpperCase() === 'LLM';
+        // TODO-159：三态 SAST/LLM/HYBRID（HYBRID=SAST 与 LLM 双源同 sink 合并，证据并集）
+        const value = (source ?? 'SAST').trim().toUpperCase() || 'SAST';
+        const meta = value === 'HYBRID'
+          ? { color: 'gold', label: 'HYBRID', tip: 'SAST 与 LLM 双源命中合并（证据并集）' }
+          : value === 'LLM'
+            ? { color: 'purple', label: 'LLM', tip: 'LLM Agent 巡检发现' }
+            : { color: 'blue', label: 'SAST', tip: 'SAST 规则引擎发现' };
         return (
           <Tag
-            color={isLlm ? 'purple' : 'blue'}
+            color={meta.color}
             style={{ fontSize: 10, padding: '0 5px', margin: 0 }}
-            title={isLlm ? 'LLM Agent 巡检发现' : 'SAST 规则引擎发现'}
+            title={meta.tip}
           >
-            {isLlm ? 'LLM' : 'SAST'}
+            {meta.label}
           </Tag>
         );
       }

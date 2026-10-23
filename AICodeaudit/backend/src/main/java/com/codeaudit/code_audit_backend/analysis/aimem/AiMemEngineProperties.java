@@ -69,6 +69,18 @@ public class AiMemEngineProperties {
     @Value("${analysis.ai-mem.walk-cache-max-bytes:134217728}")
     private long walkCacheMaxBytes;
 
+    /** W2/TODO-167：巡检循环上下文治理（与审计侧 ai.audit.context-ledger-enabled 同口径，默认关闭）。 */
+    @Value("${analysis.ai-mem.context-ledger-enabled:false}")
+    private boolean contextLedgerEnabled;
+
+    /** W2/TODO-167：巡检上下文窗口预算（token 估算）。 */
+    @Value("${analysis.ai-mem.context-window-tokens:131072}")
+    private long contextWindowTokens;
+
+    /** W2/TODO-167：收束轮答案预留（token）。 */
+    @Value("${analysis.ai-mem.context-reserve-tokens:8192}")
+    private long contextReserveTokens;
+
     public int getMaxFiles() {
         return Math.max(1, Math.min(maxFiles, 80));
     }
@@ -150,5 +162,17 @@ public class AiMemEngineProperties {
 
     public long getWalkCacheMaxBytes() {
         return walkCacheMaxBytes <= 0 ? 0 : Math.min(walkCacheMaxBytes, 1_073_741_824L);
+    }
+
+    public boolean isContextLedgerEnabled() {
+        return contextLedgerEnabled;
+    }
+
+    public long getContextWindowTokens() {
+        return contextWindowTokens > 0 ? contextWindowTokens : 131072L;
+    }
+
+    public long getContextReserveTokens() {
+        return contextReserveTokens >= 0 ? contextReserveTokens : 8192L;
     }
 }

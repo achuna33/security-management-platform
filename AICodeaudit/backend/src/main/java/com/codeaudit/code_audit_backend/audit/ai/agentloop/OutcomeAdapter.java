@@ -54,7 +54,17 @@ public final class OutcomeAdapter {
         }
         if (lastResult.isTimedOut()) {
             outcome.setError("模型响应超时");
-            outcome.setErrorCode("TIMEOUT");
+            // W3/TODO-168：超时但已有部分文本——不再整轮丢弃。标 TIMEOUT_PARTIAL 并保留
+            // 半截答案/思考/解析结果，处置按失败分类矩阵（AgentFailureClassifier）转
+            // 「需要人工复核」，而非让编排器按无产出失败重派烧钱
+            if (StringUtils.hasText(lastResult.getFullAnswer())) {
+                outcome.setErrorCode(AgentFailureClassifier.CODE_TIMEOUT_PARTIAL);
+                outcome.setFullAnswer(lastResult.getFullAnswer());
+                outcome.setFullThinking(lastResult.getFullThinking());
+                outcome.setParsed(AiAuditAnswerParser.parse(lastResult.getFullAnswer()));
+            } else {
+                outcome.setErrorCode(AgentFailureClassifier.CODE_TIMEOUT);
+            }
             return outcome;
         }
 

@@ -21,10 +21,14 @@
     "findings": { "type": ["array", "null"], "items": { "type": "object" } },
     "metrics": { "type": ["object", "null"], "additionalProperties": true },
     "artifacts": { "type": ["object", "null"], "additionalProperties": true },
-    "callGraph": { "type": ["object", "null"], "additionalProperties": true },
+    "callGraph": {
+      "type": ["object", "null"],
+      "description": "项目级调用图（nodes/edges，worker 产出；scan-orch 侧按 finding 组装 worker-call-graph/v2 信封落 vulnerability.call_graph，见 worker-call-graph-v2.schema.json）",
+      "additionalProperties": true
+    },
     "facts": {
       "type": ["object", "null"],
-      "description": "optional language facts document; Node uses node-facts-v1 in facts.schemaVersion",
+      "description": "optional language facts document; Node uses node-facts-v1 in facts.schemaVersion. findings 内允许加性携带 trace（源→传播→sink 全序列）与 chains（路径快照），required 不变",
       "additionalProperties": true
     },
     "warnings": { "type": ["array", "null"], "items": { "type": "object" } },

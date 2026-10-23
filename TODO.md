@@ -189,7 +189,7 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
 - 目标：在 S9 统一运行时上叠巡检纪律（UnitScopedTools 单元域白名单 + run_sast_rules 传感器 + 提交去重 NEW/VARIANT_OF/DUPLICATE）；基准 Harness（多语言种子含 SAST 规则外类别，GATEKEEPER vs PLAN+ROAM ×3 遍，召回/误报/超集合规/成本四指标）。开关 `ai.audit.roam-enabled` 默认 false。
 - 验收标准：方案 §6——巡检闭环可跑且不豁免 INV-4/INV-5；双模式基准报告可复现；G5 召回差如实落档（正负都收口）。
 - 依赖：TODO-073/074/075/**077**。收口：本项验收通过后 TODO-078 凭报告关闭。
-- 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。工具并入统一运行时与基准报告页已完成（2026-09-24：PI 路径 AgentGraphRunner→AgentToolbox ✓；BenchmarkReport.tsx 双模式对比表+四组指标+G5 结论数字 ✓）。残留：多语言种子语料（需人工构建标注）与 harness 真跑（需 LLM 环境与模型快照——环境门槛）。
+- 进度：核心已落地（2026-09-24）：SubmitDedupDecider（NEW/VARIANT_OF/DUPLICATE 判定核、变体界防刷报）+ BenchmarkMetrics（四组指标+召回增量负值如实落档）+ UnitScopedTools（单元域白名单 SCOPE_DENIED 留痕），10/10 全绿。工具并入统一运行时与基准报告页已完成（2026-09-24：PI 路径 AgentGraphRunner→AgentToolbox ✓；BenchmarkReport.tsx 双模式对比表+四组指标+G5 结论数字 ✓）。~~残留：多语言种子语料（需人工构建标注）~~——**已由 TODO-162/A4 PR-E 交付（2026-10-23）**：`eval/benchmark-seeds/` go/php/node 各 15 例（规则外 53–60%）+ `BenchmarkSeedCorpusTest` 结构锁；剩余残留仅 harness 真跑（LLM 环境首录夹具——随 TODO-162 后续项推进）。
 
 ### TODO-077 [x] S9 Agent 运行时统一（PiAgentLoop 取代 NativeAgentRuntime，平稳过渡）
 - 负责人：本轮开发
@@ -1282,9 +1282,171 @@ S3 与 J-05/O-03/O-04（完整 OWASP、detector≠主引擎）不在 S2 合同�
   - 运行面新发现（转后续）：① force 重扫+指纹合并后项目 68 的链-漏洞关联断裂（215 新链中 184 行 vulnerability_id=NULL，其余指向合并中删除的旧漏洞行）——审计批次因此 0 缺陷可对拍，建议立独立 TODO 排查 persistVulnerability 与合并的时序；② 单缺陷 SHADOW 枚举耗时 24s（护栏已有，成本随批内缺陷数线性，灰度时关注 shadow-max-defects-per-batch）。
 - 残留：① ENFORCE 切换对照/删边演练（见上，留独立窗口）；② 旧 `chain-contract-enabled` 键 ENFORCE 稳定后清理删除；③ 链-漏洞关联断裂排查（新发现，建议另立编号）。
 
+### TODO-159 [x] A1 发现来源三值化与跨引擎合并——HYBRID/链身份合并/下游来源维度（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：`AICodeaudit/开发设计方案-AI能力六项问题整改.md` §5 A1（P1 两条发现路径分治）
+- 目标：复用既有 `vulnerabilities.discovery_source`（VARCHAR，空视为 SAST，**无 DDL**），把二值 SAST/LLM 扩为三值（+HYBRID），补链身份级跨引擎合并与下游维度，使 S1~S10 G3「单一 finding 契约」从"二值标注"收敛为"一条流"。
+- 内容：
+  - 枚举扩展：`discoverySource ∈ {SAST, LLM, HYBRID}`；`HYBRID` 只能由合并服务写入，引擎侧仍只产 SAST/LLM（派生点 `FindingEvidencePersistenceService` 保持白名单二值 + 注释锁定）；空值语义保持视为 SAST（`resolveDiscoverySource()` 兜底）；
+  - 合并规则（保守）：同项目同 sinkRef（file#method+参数签名）**且同 chainId** → 合并一条（证据并集、source=HYBRID、指纹集不丢）；同 sink 不同链 → `VARIANT_OF`（保留两行、台账折叠展示）；无链 → file+line+sink 指纹合并；
+  - 下游维度：漏洞台账列表/导出/统计/报告增 `discoverySource` 过滤与列（`DefectAudit` 既有列样式对齐）；基准报告按来源双口径（复用 bySource）；
+  - 开关 `ai.audit.cross-stream-merge-enabled`（默认 false，按项目灰度）+ `contracts/feature-flags.md` 登记；
+  - 契约测试锁定「旧字段不变、来源取值只增」；合并幂等（INV-A6：同输入重复合并，行数与指纹集不变）。
+- 验收：①同项目 SAST+AI_MEM 双源同 sink 合并 1 行 HYBRID、证据叠加；②不同链 VARIANT_OF 折叠不合并；③幂等对拍；④台账/导出/统计/报告五处来源维度数值一致、旧 API 兼容；⑤前端 tsc 0 错 + build 过。
+- 依赖：无。估算 5–7 人日（评审口径：偏紧，允许 7–9）。
+- 进度（2026-10-21 代码级完成，开关默认 false 未放量）：
+  - [x] `DiscoverySources` 常量类（三值 + resolve 空值归 SAST + 契约锁 knownValues）；`FindingEvidencePersistenceService` 派生点加 INV-A1 注释锁（仍二值派生，HYBRID 只由合并服务写）；
+  - [x] `CrossStreamMergeService`（finding/ 包）：computeMergeView 纯函数分组（同 sinkRef+同 chainId 合并 / 双方无链按 file+line+method 兜底 / 同 sink 不同链 VARIANT_OF）+ mergeProject 幂等写入（主行标 HYBRID + 证据信封 crossStreamMerge 指针并集，**不删行**——吸取 TODO-153 链-漏洞关联断裂教训）+ countBySource 统计；主行选择稳定（已有 HYBRID > SAST 最小 id > 最小 id）；
+  - [x] 触发端点 `POST/GET /api/ai-audit/cross-stream-merge/{projectId}`（ADMIN；preview 不受开关限，执行受开关）；
+  - [x] 下游维度：repository `FILTER_CONDITIONS` 增 discoverySource（SAST 口径含 NULL/空串）+ `countByFilterGroupByDiscoverySource`；service/控制器/导出全链路贯通（列表分页 + byDiscoverySource 聚合 + 全量路径合并折叠【开关开时】+ CSV/XLSX/JSON 导出来源列）；feature-flags.md §3 登记 `ai.audit.cross-stream-merge-enabled`；
+  - [x] 前端：Vulnerabilities/ProjectVulnerabilityList 来源列 + 筛选；DefectAudit 来源列与详情三态化（HYBRID 金色 Tag）；共享筛选引擎 defectFilters/disectListPreferences 增 discoverySources（含前端 CSV 导出列）；类型注释同步；
+  - [x] 验证：scan-orch 32 例绿（CrossStreamMergeServiceTest 11 新例：合并/幂等/VARIANT_OF/无链兜底/开关关/同源不合/SCA 排除/主行选择/契约锁 + 适配分页 8 例 + 既有派生 13 例）；backend 25 例绿（含 H2 真跑新 JPQL 的 discoverySource 过滤语义 7 例）；前端 tsc 23 个均为存量基线零新增 + vite build 过。
+  - 顺带修复：在途遗留 BlackboardViewControllerGraphTest 构造器缺参（chainEvidenceStatsService）阻断 backend 测试编译——机械补 mock 对齐。
+- 残留：①分页路径（SQL 下推切片）不做合并折叠——折叠会破坏页大小一致性，需写步骤+标记列支撑，试点放量前评估（本期全量路径/导出/统计已折叠）；②扫描后自动触发接线（现为手动端点，试点时接 ScanTaskSucceededEvent）；③DefectAuditContent 的高级筛选 UI 增 discoverySources 下拉（列已有，筛选走共享引擎暂缺 UI）；④真实项目 preview 评估合并面（误并率）后再开试点。
+- 进度（2026-10-21 第三轮：全量补齐收口 [x]）：
+  - [x] ①分页折叠补齐：合并开关开 + 无任务快照口径 → 分页退化「全量折叠后内存分页」（合并正确性优先于 SQL 切片；开关默认关零成本）；
+  - [x] ②扫描后自动触发：`CrossStreamMergeOnScanListener`（ScanTaskSucceededEvent → mergeProject，开关门控、幂等、异常不传播）+ 4 例测试；
+  - [x] ③BenchmarkReport bySource 双口径：harness 写入透传优先，缺失时诚实声明 SAST 全样本/LLM 未测（A4 落地后产真值）；
+  - [x] ④VARIANT_OF 折叠展示兑现：DTO 增 variantCount（不落库展示位）→ DefectController 透传 → 前端两列表「+N 变体」徽标（tooltip 声明数据保留未合并）；
+  - [x] ⑤DefectAuditContent 高级筛选补 discoverySources 下拉 + 可移除条件令牌；
+  - [x] **配置类发现盲区修复（真机发现）**：sinkKey 对无 method 行（yml 密钥等）按 file#line 分组、equalsTrimmed null==null 相等——同位置双源兜底合并、同文件不同行视为不同漏洞不进变体组（+2 锁定用例）；
+  - [x] ⑥真机双源验证（项目 68 若依）：AI_MEM 巡检产 LLM 发现（ShiroConfig rememberMe 反序列化——SAST 未报，巡检增量价值实例；覆盖声明 PARTIAL+MODEL_SELF_PARTIAL，A2 顺带真机验证）→ 与 SAST 行构成天然双源（app-druid.yml:11/:47 两对）→ **preview 命中 2 组 0 误并 → merge 落 2 行 HYBRID + 证据指针并集 → 幂等重跑零写入 → 被合并行保留**；列表引擎快照口径 bySource {LLM:4, HYBRID:2} 正确；全平台视图 bySource {SAST:1873, LLM:4, HYBRID:2}；
+  - [x] 验证：scan-orch 全量 **973 例全绿**（+13：监听器 4/配置类合并 2/分页折叠与变体徽标 1/适配 6）；前端 tsc ≤基线零新增 + build 过。
+  - 部署注记：Docker 内 Maven Central 持续截断致 compose build 不可用——叠层镜像 backend/Dockerfile.verify（宿主离线打包 jar）保持运行；网络恢复后删 override 的 image 行回 compose build。force 扫描为项目级行替换语义（SAST/AI_MEM 互覆，证据行与台账不动）；双源共存走非 force 增量路径。
+- 收口残留（不阻塞 [x]，转 A5）：项目级混合折叠视图的产品入口——控制器 projectId 必解析项目默认引擎 → 单任务快照遮蔽混合口径（P1「两条路径分治」展示面本体），折叠剔除已由单测锁定，入口随 A5/TODO-163 互证收口。
+
+### TODO-160 [~] A2 覆盖口径统一与预算硬绑定——PARTIAL bound/预算触顶强制/报告出口强制（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A2（P2 覆盖声明不可证伪）
+- 目标：任何"AI 审过"必须带 `COMPLETE` 或 `PARTIAL + bound{reason, 界}`；预算触顶强制覆盖模型自报 COMPLETE；报告/导出无 scope 不得显示为 COMPLETE。
+- 内容：
+  - `auditSummary` 向后兼容扩展：`status` 枚举不变，新增 `bound = {reason: BUDGET_FILES|BUDGET_TURNS|BUDGET_TOKENS|BUDGET_TIME|MODEL_SELF_PARTIAL, limit, used, filesConsidered, filesRead, filesSkipped, passesClosed, passesTotal}`；`AuditSummaryValidator` 对 PARTIAL 强制 bound（缺失即结构错误，回落 AI_MEM_COVERAGE_MISSING 告警口径）；
+  - 预算硬绑定：引擎收束时用运行期预算（files/turns/token/时间）判定触顶，触顶强制写 `PARTIAL + bound.reason` 覆盖模型自报 COMPLETE；COMPLETE 授予条件 = passLedger 全关 + 预算未触顶 + validator 通过；
+  - 两套口径对齐：运行级 scope（auditSummary）+ 批次级 `CoverageLedger`（SkipReason ↔ bound.reason 映射表），报告只读结构化两段；
+  - 出口强制：批次报告/导出/任务详情/基准端点均带 scope；无 scope 历史任务显示「未声明覆盖（历史数据）」；
+  - 前端：`AuditTasks.tsx` 状态 Tag 升级覆盖卡（状态+原因+界+漏读清单）。
+  - 开关 `ai.audit.scope-report-enabled`（默认 false 灰度；关后字段照写、前端不展示）。
+- 验收：①三用例（正常 COMPLETE / BUDGET_FILES 触顶 / MODEL_SELF_PARTIAL）bound 完整；②对抗用例：触顶但模型自报 COMPLETE → 落库必须 PARTIAL（INV-A2）；③**预算临界用例（used≈limit 行为确定，评审新增）**；④PARTIAL 报告强制渲染原因与界，缺失即测试红；⑤旧数据兼容。
+- 依赖：无（与 159 可并行）。估算 4–6 人日。
+- 进度（2026-10-21 核心落地：bound schema + validator + 预算硬绑定引擎接线）：
+  - [x] `AuditSummaryBudgetBinder`（新）：触顶优先级 TOKENS>TIME>FILES>TURNS，与 `AiMemRunContext.checkAbort()` 同口径（`used > limit`，临界恰好用满允许 COMPLETE——行为确定可测）；触顶压过模型自报 COMPLETE（forcePartial 保留模型计数 + bound{reason, limit/used, filesConsidered/Read/Skipped, passesClosed/Total, budgetForced}）；模型自报 PARTIAL 缺 bound 补 MODEL_SELF_PARTIAL；已有 bound 不改写（幂等）；null/非 Map 输入不抛异常；
+  - [x] `AuditSummaryValidator`：bound 结构校验（reason 枚举 + 可选非负整数字段 + COMPLETE 不得携带 bound）+ `requireBoundForPartial` 存储断言（协议过渡期 validate() 对"PARTIAL 无 bound"宽容——Agent 提交层不改断，落库闸严格）；partialFallback/forcePartial 产物自带最小 bound（MODEL_SELF_PARTIAL+note）过存储闸；
+  - [x] `AiMemStaticAnalysisEngine` 收束处接线（llmAuditor 路径）：绑定在 isComplete 判定前；触顶时 degraded 置 `AI_MEM_BUDGET_*`；`AiMemRunContext` 补 getDeadlineMillis()；
+  - [x] feature-flags.md 登记 `ai.audit.scope-report-enabled`（默认 false）；
+  - [x] 验证：AuditSummaryBudgetBinderTest 12 例（三用例/对抗/临界 used==limit 与 ==limit+1/文件临界/时间界/bound 保留/非法 bound 红/存储闸红/fallback 带 bound）+ aimem 回归 62 例（引擎 15/审计器 13/解析器 18/passLedger 9/执行记录 7）全绿。
+- 进度（2026-10-21 第二轮：出口强制 + 口径对齐 + BUDGET_TURNS + 覆盖卡）：
+  - [x] BUDGET_TURNS 接线：PiAgentAuditor.AiMemAgentOutcome/AiMemAuditOutcome 透传 turnsUsed（Agent 循环 turnNo），引擎 budgetUsage 带 agentMaxTurns 判界（一次性 prompt 路径 null 不判）；
+  - [x] `CoverageScopeAligner`（新）：SkipReason↔bound.reason 映射表（BUDGET_SAMPLE_UNSELECTED→BUDGET_FILES、CONTEXT_OVERFLOW→BUDGET_TOKENS；BUDGET_DIFF_ONLY/ENGINE_ERROR/SUPERSET_VIOLATION_HOLD 诚实保留 batch-only 不强行对位）+ 两段式 scope 视图（运行级 status/bound/文件计数/未闭合计 + 批次级跳过计数原样/映射/batch-only 清单）；displayStatus 纪律：run scope 缺失 → UNDECLARED 绝不 COMPLETE；旧 PARTIAL 无 bound 显式 boundMissing 不伪造界；
+  - [x] 出口强制：BatchAuditReportService 增 coverageScope 段（analysis_runs 最新 AI_MEM auditSummary + BATCH_COMPLETE 携带的 CoverageLedger skipReasons 经映射对齐；查询失败降级 UNDECLARED 不阻断报告；受 `ai.audit.scope-report-enabled` 门控，latestBatch 顺带透传 coverageReport）；BenchmarkReportController latest 增 scope 块（harness 写入优先，缺失诚实 UNDECLARED——A4 落地后由 harness 产出）；任务详情侧 auditSummary+bound 经 progress 端点自动带出；
+  - [x] 前端覆盖卡：AuditTasks.tsx 审计覆盖块升级——PARTIAL 附 bound.reason 徽标（中文口径：文件/轮次/Token/时间预算触顶、模型自报未闭合；budgetForced 红标"预算触顶（覆盖模型自报）"）+ 界行（used/limit · 读取 x/y 文件 · 漏读 n · 未覆盖部分不代表无漏洞）；成功任务无 auditSummary 显示「未声明覆盖（历史数据）」灰标，不得当作覆盖完成；
+  - [x] 验证（第二轮）：backend 75 例绿（CoverageScopeAlignerTest 6 + BudgetBinder 12 + 引擎 15 + AgentLoop 23 + 审计器记录 11 + 批次报告 8）；前端 tsc 23=存量基线零新增 + vite build 过。
+- 残留：①AuditPlan.tsx 覆盖环与巡检 scope 分栏展示（方案 A2 前端第二处，随 A3 计划器试点一并做更顺）；②前端覆盖卡未接 scope-report-enabled 严格门控——无公开 flags 端点可读，bound 只在数据存在时渲染（只增信息不删信息、历史数据零影响），严格门控需先立 flags 暴露端点（另立小项）；③benchmark scope 为 UNDECLARED 兜底，真值待 A4 harness 写入。
+
+### TODO-161 [~] A3 计划器真跑（S6 收口）——SAST_ONLY 等价对拍/六源真项目验证/LLM_FINDING 源（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A3（P5 范围定义权仍在 SAST）
+- 内容：①`plan-enabled=true + plan-mode=SAST_ONLY` 试点 1 Java 项目，与开关关闭同输入对拍（批次结论/处置率/失败数一致）；②`STRUCTURED` 试点 2 项目（1 Java + 1 PHP/Go），mandatory 处置率 100%、来源 ≥2 类、计划页可查、成本增量记录；③`AuditPlanOrigin` +`LLM_FINDING`（从 `discovery_source='LLM'` 取，非 mandatory，本期仅枚举与台账可见，复核策略随 163）；④回退演练（两级开关）。
+- 验收：等价对拍差异=0；STRUCTURED 三指标达成；`HitDefectAuditOrchestratorCandidateTest` 等既有批次测试全绿。
+- 依赖：159（source）；建议 160 先完成。估算 6–8 人日（环境与对拍为主）。
+- 进度（2026-10-21 代码级 + SAST_ONLY 真机等价对拍完成）：
+  - [x] LLM_FINDING 源接入：`AuditPlanOrigin` +LLM_FINDING；`AuditBatchPlanCoordinator.begin` 按 discoverySource 分类（LLM→LLM_FINDING 非 mandatory；SAST/HYBRID/空→SAST_FINDING mandatory——HYBRID 主行承载 SAST 证据锚点，INV-1 义务不稀释）；派发清单不变（两类单元照样审计，等价性不受影响）；前端 `PLAN_ORIGIN_META` +LLM 巡检（计划页来源列/筛选数据驱动自动生效）；
+  - [x] 回归：AuditBatchPlanCoordinatorTest 7 例（新增 LLM 分类锁定：1:1 覆盖全候选 + LLM 非必选 + HYBRID 保持必选 + LLM 单元处置照样推进）/ AuditPlanServiceTest 6 / AuditPlanAndCoverageTest 7 / HitDefectAuditOrchestratorCandidateTest 18 全绿；前端 tsc 23=存量基线；
+  - [x] **SAST_ONLY 真机等价对拍（项目 68 若依 Java，INTERNAL 扫描，62 候选目标）**：
+    - 基线轮（plan off，job 48/BATCH_COMPLETE id 24739）：total=62 processed=62 skipped=0 failed=0，coverageReport 零记账（现状等价真机证据）；
+    - 对拍轮（AI_AUDIT_PLAN_ENABLED=true + SAST_ONLY，job 49/id 25167）：total=62 processed=62 skipped=0 failed=0——**处置面差异=0**；结论分布 24复核/11漏洞 vs 23复核/12漏洞（1 条"需人工复核↔存在漏洞"翻转=LLM 非确定性，非计划器系统差）；chainNodes 160 vs 176（SHADOW 链上下文浮动，同属非确定面）；
+    - 计划侧：audit_plan id=1（SAST_ONLY）→ COMPLETED，35/35 mandatory 全 AUDITED（**INV-1 处置率 100%**）；台账真值记账 coverageRate=1.0 / llmCalls=106 / tokensIn≈1.35M / tokensOut≈0.22M / duration≈85.8min；
+  - [x] 回退演练：override 移除 plan env（回默认 false）重启后，SSE 单条批次（defect 121565）正常处置且有结论，audit_plan 行数 1→1 **零计划创建**（开关关闭零操作真机证据）；
+  - 部署顺带：重建 backend 镜像修复在途 schema 漂移（旧镜像实体仍 select 已退役列 skill_gray_project_ids_csv 致批次 SQLGrammar 失败——TODO-155 删列迁移与旧实体并存的部署面问题，新镜像含最新工作树代码 A1/A2/A3 全量生效）。
+- 残留：①STRUCTURED 六源试点（第二项目 1 PHP/Go，验证非 SAST 单元真跑与 INV-2 来源 ≥2 类）——本轮仅 SAST_ONLY（等价面），STRUCTURED 待另选项目排期；②LLM_FINDING 单元真机观察——项目 68 无 LLM 行（llm_rows=0），待有巡检发现的项目；③计划页 UI 真机截图留档。
+
+### TODO-162 [~] A4 评测基线与 CI 门禁——baseline.json/CI job/LLM record-replay/多语言种子语料（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A4（P4 发现质量无基线）
+- 内容：①离线确定性基准 `benchmark/baseline.json`（precision/recall/F1+confusion matrix+样本哈希）+ `RegexSinkBenchmarkRunnerTest` 比对 + CI `benchmark-regression` job（观察期 continue-on-error 两周后转硬门禁）；②LLM 口径 record/replay（`AuditLlmClient` 测试装饰器，录 model id+snapshot id+response hash，replay 字节级一致 INV-A3）；③Go/PHP/Node 各 ≥15 例种子语料（含规则外类别 ≥30%）；④`BenchmarkReport.tsx` 增巡检 vs 守门人对比与 scope 口径，数字可导出 JSON。
+- 验收（评审调整）：标注口径**首期单人标注 + 20% 抽检双复核**（≥95% 全量双轮留第二版基线）；CI 红绿可复现；replay 一致性；G5 召回差正负都落档；离线口径单次 <15 分钟。**M0 B 计划：模型环境超 2 周未解决，live 口径降级 replay，不阻塞 161/163 验收。**
+- 依赖：M0 模型环境（缺则先离线口径）。估算 12–16 人日。
+- 进度（2026-10-23 开工前置裁决，A4 改动清单之"文档：benchmark 方案状态更新"完成）：
+  - [x] 方案合并与权威关系落档：`benchmark-precision-recall-基线实施方案.md` 升格为基准轨道**实施母方案**（并入本条 LLM 口径 §5/§6、实施现状更新——PR-A 已完成/PR-B 半完成/批次重排 PR-B'~E、byte-identical 确定性开工必验项、replay 夹具解锁 W5/TODO-170 的连带说明）；六项方案 §5 A4 加反向指向；两文互引不另立口径，台账以本条为主、交付时同步勾销 TODO-076 残留；
+- 进度二（2026-10-23 下午，PR-B'/C/D/E 代码级完成，`mvn -pl backend -am test` 全量 2474/0/0 BUILD SUCCESS）：
+  - [x] **PR-B' 图引擎口径 runner + baseline.json golden**：`BenchmarkTaintEngineRunner`（真解析器+真单方法污点核——DefaultCodeParser + SingleMethodTaintAnalyzer，与 INTERNAL_FAST 主路径同核、InternalFastBenchmarkGate 先例模式；六类 sink 建模，六个 API 误用类目如实记 recall=0）+ `BenchmarkGraphBaselineGateTest`（manifest 哈希防语料漂移、overall P/R 阈值门禁 MAX_DROP=0.05、建模类目活性、按 category 回退明细）+ 首版 golden `benchmark/baseline.json`（198 例确定性执行：precision=0.667、recall=0.058、tp=6/fp=3/fn=97/tn=92——浅链基准口径，precision 可信度高于 recall，与 regex 口径 0.42/0.13 对照即能力增量锚点）；
+  - [x] **PR-C CI 门禁**：`.github/workflows/ci.yml` 新增 `benchmark-regression` job（PR 必跑，纯 JVM 无服务依赖，PyYAML 校验过 + 本地逐步命令模拟全绿；continue-on-error 观察期纪律按 A4 §9）；头部过时注释（"语料不入库"）已更新；
+  - [x] **PR-D replay 夹具基建 + 报告增补**：`BenchmarkReplayClient`（backend main 无生产引用；系统属性 benchmark.replay.mode/dir 激活，record→replay 字节级一致 INV-A3、未命中显式失败禁止 live 穿透、模型漂移即失败、API Key 永不入夹具；6 测试绿）+ `BenchmarkReportController` 增 sampleVersion 透传与 `/benchmark/latest/export` JSON 导出端点 + 前端 `BenchmarkReport.tsx` 增覆盖口径卡（UNDECLARED 如实）/bySource 展示/样本版本/导出按钮（tsc 无新错、vite build ✓）；feature-flags.md 登记 replay 激活属性；
+  - [x] **PR-E 多语言种子语料**：`eval/benchmark-seeds/`（go/php/node 各 15 例共 45 例，规则外类别占比 53%/60%/60% ≥30%，source 字段区分规则同源/独立，labels.schema.json + README 含双人复核 SOP）+ `BenchmarkSeedCorpusTest` 5 例（规模/配比/schema 结构一致性/文件对应/safe 分母，CI 常绿锁定）；
+  - [ ] **偏差与后续**：①GATEKEEPER vs PLAN+ROAM 四指标 harness 真跑未做——需先用 record 模式录首批夹具（M0 模型环境，含 byte-identical 确定性供应商验证），harness 消费 replay 客户端+种子语料+BenchmarkMetrics 的接线随首录落地；②人工标注双人复核记录（本批为合成样本、标注即构造事实，SOP 已落 README，真实样本扩充时执行）；③CI benchmark job 观察期两周后转硬门禁。
+
+### TODO-163 [ ] A5 双引擎互证——LLM 源复核策略/SAST 传感器/hybrid 冲突队列（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A5（P3 双引擎互证不闭环）
+- 内容：①方向一：`source=LLM` 单元专用 evidence-only 复核策略（无链不伪造链、`{CodeBlocks}` 可空），结论 CONFIRMED/REFUTED/INCONCLUSIVE 落 finding 处置，`ai_audit_log` 记 `recheck_of_llm_finding`；②方向二：巡检工具集 +`run_sast_rules(scope)`/`get_finding(id)` 只读传感器（scope 白名单 + SCOPE_DENIED 留痕 + receipt 门禁同 audit_pass）；③hybrid 合并（159 服务扩展）+ 冲突队列——**冲突一律人工复核，不自动否决/不按置信度自动取舍（§13#5 本期拍板）**；④成本闸：token 预算 + **传感器调用次数上限与同 scope 结果缓存（评审新增，防 CPU/时长寿险）**；试点 token 增幅 ≤20%。
+- 验收：抽样复核闭环可追溯；双源合并 HYBRID 双证据可展开；越权/写操作被拒负例；抽样固定 seed 确定性；INV-A4（mandatory 处置率 100%）断言过。
+- 依赖：159/161/162。估算 8–10 人日。
+
+### TODO-164 [ ] A6 断链桥接与量化治理——断链率指标/桥接规则包/SHADOW→ENFORCE（2026-10-21）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：同上 §5 A6（P6 结构性断链）
+- 内容：①断链率指标（无法归属入口链数÷总链数 + sink 无调用者占比）进批次报告与 BenchmarkReport，作为每批对照基线；②桥接规则包按边类型分批（ROUTE_BINDING→REFLECTION→CALLBACK_REG→STORAGE_MEDIATED→EVAL_INCLUDE/MQ/定时），`analysis/chain/bridge/` SPI + `ai.audit.chain-bridge.types` 逐批开；③证据守门：模型提边 re-grep 复验，规则边标 RULE_BRIDGED，禁止降级模型自述（INV-A5）；④`chain-fusion-mode` SHADOW→ENFORCE 观察期判据（missing 归零或可解释/诊断端点吻合/批次通过率不降）。
+- 验收：2 真实项目断链率基线落档；每批下降记录（首期 ≥30% 相对下降，仅对已开类型）；桥接边 re-grep 命中率 100%、负例不入图；SHADOW 对拍后转 ENFORCE。
+- 依赖：162（可测量）；S3/S4/S5 稳定。估算 12–18 人日（按 3 批）。
+
+### TODO-165 [x] W0 Agent 运行时止血包——NPE 判空前移/取消穿透/keepTail 截断/chat 白名单单源（2026-10-23）
+- 负责人：本轮开发（ZCode 会话）；分支：`monthly/2026.10`；方案：`AICodeaudit/开发设计方案-Agent运行时韧性与收敛整改.md` §5 W0
+- 内容与进度（2026-10-23 代码级完成，无新开关）：
+  - [x] `AgentGraphRunner.run` 的 `result == null` 判定前移到 token 记账之前（原 174-179 先解引用后判空，null 必 NPE 且被 PI→NATIVE 兜底吞掉双重掩盖）；
+  - [x] 新增 `agentloop/AgentCancelledException`：PI 路径取消检查改抛专用类型；`runViaAgentGraph` catch 拆分（取消先行 rethrow，不落入「回退 NATIVE 重跑」——取消不得触发新 LLM 调用）；编排器两处 `nativeAgentRuntime.run` 调用点（`runNativeAuditGraph`/`invokeSkillEngineStream`）接球转 `failed(AUDIT_CANCELLED)`；
+  - [x] `AgentToolbox.capOutput` 增加 `ClipMode.HEAD_TAIL`（保头 25%+保尾 75%+中间截断标记）；`PiAgentLoop.clipToolOutput` 技能文档读取切换 HEAD_TAIL（兑现「must retain their tail」注释契约；grep 行截断经核实本已带 `...` 标记无需改）；
+  - [x] chat 工具白名单单一事实源：删除 `CHAT_AGENT_TOOL_WHITELIST` 硬编码副本，`forChat` 白名单改由 `chatAgentToolbox.toolNames()`（AgentToolbox 新增）派生。
+- 验收：`AgentRuntimeStopgapW0Test` 6 例全绿（含 INV-R0：取消后 `verifyNoInteractions(invoker)`）；agentloop 邻近 54 例全绿。
+- 依赖：无。
+
+### TODO-166 [x] W1 场景策略统一——PiScenePolicy 完整化/scene.* 配置族/巡检场景/轮预算耗尽标记（2026-10-23）
+- 负责人：同上；方案：同上 §5 W1
+- 内容与进度（2026-10-23 代码级完成，数值搬家零漂移）：
+  - [x] `PiScenePolicy` 扩展：`maxToolOutputChars`/`contextWindowTokens` 字段 + 全参工厂（`forScene` 4 参/`forChat` 3 参）+ `forInspection`（吸收 PiAgentLoop 构造器 2..64 钳制）；审计 24000/chat 8000/巡检 12000 均为旧常量搬家；
+  - [x] 配置族 `ai.audit.scene.audit.max-turns:16` / `ai.audit.scene.audit.tool-output-max-chars:24000`（默认=旧常量零漂移），NativeAgentRuntime 三条 PI 路径（audit/shadow-quiet/chat）统一从策略取输出上限；feature-flags.md 登记；
+  - [x] 轮预算耗尽标记（A2/TODO-160 BUDGET_TURNS seam）：`NativeAgentOutcome.turnBudgetExhausted`——仅「跑满轮数未自然收束」置位（emit_answer/无工具轮/错误终止不置位），`AgentGraphRunner` 全收束通道接线；
+  - [ ] 审计轮预算默认 2→6：**未调**（方案纪律：需 replay/试点对拍后单独拍板）。
+- 验收：`ScenePolicyUnificationW1Test` 7 例全绿（数值零漂移锁定 + forInspection 钳制 + 耗尽标记三态）。
+- 依赖：165。
+
+### TODO-167 [x] W2 上下文 token 账本与压缩——ContextBudgetLedger/ContextCompactor/Governor/RAG query 修复（2026-10-23）
+- 负责人：同上；方案：同上 §5 W2
+- 内容与进度（2026-10-23 代码级完成，默认关闭零漂移）：
+  - [x] `ContextBudgetLedger`：chars/4 启发式估算 + 发送后 promptTokens 权威回填 + 校准比例夹取 0.5..4；`needsCompaction`（窗口−预留）；
+  - [x] `ContextCompactor`：载体保护压缩——system+首条 user 载体+近 3 轮逐字、中段结构化摘要（每轮一行：工具名/字符数）；压缩边界扩展到 user/system（协议安全：不产生悬空 toolCallId）；
+  - [x] `ContextGovernor` 门面接线 `AgentGraphRunner`（发送前压缩/熔断、发送后回填；压缩后仍超窗显式 `CONTEXT_OVERFLOW` 终止）与 `PiAgentLoop`（同口径，PiAgentAuditor + `analysis.ai-mem.context-*` 三键）；chat/audit/shadow-quiet 三链路统一挂载；`NativeAgentOutcome.contextCompactions` 观测字段；
+  - [x] RAG query 修复：`enrichWithRag` 审计场景改头 600+尾 600 字符（原单侧保头致 Sink 段永远不参与检索）；
+  - [x] 开关 `ai.audit.context-ledger-enabled`（默认 false）+ 窗口/预留参数 + 巡检侧三键；feature-flags.md 登记。
+- 验收：`ContextLedgerW2Test` 8 例全绿（INV-R1/INV-R2：载体逐字保留、协议边界安全、关闭零漂移、熔断发生在首次模型调用前）。
+- 依赖：165。
+
+### TODO-168 [x] W3 失败分类与断点续跑——分类矩阵/TIMEOUT_PARTIAL/就地恢复/批任务续跑/SSE 闭锁/派发分片（2026-10-23）
+- 负责人：同上；方案：同上 §5 W3
+- 内容与进度（2026-10-23 代码级完成）：
+  - [x] `AgentFailureClassifier` 六类矩阵（CANCELLED/CONFIG/PROVIDER_TRANSIENT/PROVIDER_FATAL/TIMEOUT_PARTIAL/CONTEXT_OVERFLOW）+ 处置映射（复用 LlmErrorClassifier 词法）；
+  - [x] TIMEOUT_PARTIAL 语义落地并连带修复存量 bug：`OutcomeAdapter` 超时+半截答案不再丢弃（保留 answer/thinking/parsed + 专用错误码）；编排器超时码归一 `isTimeoutErrorCode`——原 wire 小写 `"timeout"` vs 运行时 `"TIMEOUT"` 大小写不匹配，致「超时有部分答案」放行从未生效（FULL_ONCE/SEGMENTED 两处修复）；
+  - [x] 单轮失败就地恢复（`ai.audit.run-resume-enabled` 默认关）：`AgentGraphRunner` 致命错误后追加恢复指令继续用剩余轮次收束（仅一次、需已有工具轮），不再整 run 报废；跨 run 种子机制就绪（`NativeAgentRequest.seedMessages` + `AgentConversationLogService.rebuildSeedMessages`：toolArgs 反序列化回 toolCalls、尾部截断边界安全）；
+  - [x] 批任务重启续跑（`ai.audit.batch-resume-on-startup` 默认关）：`AiAuditBatchJobStartupRecovery` 未取消的孤儿批次以 skipAudited=true 自动转续跑（resumedToJobId 留痕；失败回落标 failed）；
+  - [x] SSE 去自旋：`subscribeProgress` 的 1.5s `Thread.sleep` 轮询改「终态闭锁（onDone/onError delegate 即时释放）+ 10s 兜底查库」；
+  - [x] 派发分片（`ai.audit.dispatch-chunk-size:64`）：`auditBatch` 千级 target 不再一次性驻留千级 future，分片构建-join-下一片（defectIndex 全批单调、semaphore 语义不变）。
+- 偏差说明：①跨 run 断点续跑的编排器触发点未接线（机制+种子重建已就绪并有测试，接线到 FULL_ONCE 重试流需集成测试保护，后续项）；②异步退避（退避期释放 AIMD 许可）未做——需同步调用链异步化重构，风险不成比例，维持现状（已有 InterruptedException 处理）。
+- 验收：`FailureClassificationW3Test` 8 例全绿 + 既有 `ForcedReviewReasonDetailTest`/`HitDefectAuditStreamTimeoutKindTest`/`AiAuditBatchJobServiceCreateTest`/`AgentConversationLogService*` 全绿。
+- 依赖：166/167。
+
+### TODO-169 [~] W4 模型层韧性——流池有界化/影子采样+花费窗（2026-10-23；fallback 链降范围待产品决策）
+- 负责人：同上；方案：同上 §5 W4
+- 内容与进度（2026-10-23 部分完成）：
+  - [x] `AbstractSseLlmClient.STREAM_EXECUTOR` 有界化：无界 cachedThreadPool → 固定 `max(8, 2×CPU)` + 有界队列 256 + `CallerRunsPolicy`（饱和时调用线程内联，socket 连接/读超时仍兜底单次时长）；
+  - [x] 影子采样与花费窗：`ShadowSampleGate`（defectId 确定性哈希采样 + 滚动 60s token 帽）接线 `runShadowComparison`；`ai.audit.agent-shadow-sample-rate:1.0`（=现状全量零漂移）/`ai.audit.agent-shadow-max-tokens-per-window:200000`；feature-flags.md 登记；
+  - [ ] Provider fallback 链**降范围未实施**：核实发现 `AiProviderEntry` 无默认模型字段、每用途仅一个绑定——「换端点后用哪个模型」缺数据支撑，硬做会产出换端点即 404 的伪 fallback。需产品决策（条目增加 per-purpose 默认模型或用途级备用绑定）后另列实施。
+- 验收：`ModelResilienceW4Test` 6 例全绿（rate=1.0 零漂移、确定性比例近似 200±80、花费窗触帽、流池界）；PhaseCContractTest 等影子路径回归绿。
+- 依赖：168。
+
+### TODO-170 [ ] W5 运行时收敛——单循环内核/删 NATIVE/技能·prompt 单一注册表（前置 TODO-162）
+- 负责人：同上；方案：同上 §5 W5
+- 内容：PR-1 巡检迁移 AgentGraphRunner+InspectionScenePolicy（含末轮收束策略统一：保白名单工具而非清空）；PR-2 删 NATIVE 手卷内循环（兜底职责由 W3 分类矩阵承接）+ 三态开关退役；PR-3 技能单一注册表（tier: PROMPT_SECTION|PROGRESSIVE|SCRIPT，scenes 维度）；PR-4 prompt 注册表（版本化+占位符 schema 校验）。
+- 状态：**未开工**。按方案 §4 硬前置为 TODO-162（A4 record/replay 夹具）——无确定性等价裁判不动内核（2026-10-23 核实 A4 仍为方案未实施）。本轮已把 W0-W4 全部落在「收敛后保留侧」（AgentGraphRunner/场景策略/账本/分类器），为 W5 铺平。
+- 依赖：TODO-162；估算 15–20 人日。
+
+
 ## 提交记录
 
 | 日期 | 提交号 | 任务编号 | 本次完成内容 | 验证结果 | 下一步 |
+| 2026-10-23 | 待提交 | TODO-162（A4 PR-B'~E）/TODO-076 | 基准轨道四批交付（实施母方案 §7 批次）：**PR-B'** 图引擎口径 runner `BenchmarkTaintEngineRunner`（真解析器+单方法污点核，InternalFastBenchmarkGate 同核模式；六类 sink 建模、六类 API 误用如实 recall=0）+ `BenchmarkGraphBaselineGateTest`（manifest 哈希防漂移/P·R 阈值门禁 0.05/类目活性/回退明细）+ 首版 golden `benchmark/baseline.json`（198 例：P=0.667 R=0.058，浅链口径对照 regex 0.42/0.13）；**PR-C** ci.yml `benchmark-regression` job（纯 JVM 无服务，观察期 continue-on-error）；**PR-D** `BenchmarkReplayClient` record/replay 夹具客户端（INV-A3 字节级一致/未命中显式失败/模型漂移失败/API Key 永不入夹具/生产零引用）+ 控制器 sampleVersion 透传与 `/benchmark/latest/export` 导出端点 + 前端覆盖口径卡/bySource/样本版本/导出按钮；**PR-E** `eval/benchmark-seeds/` go/php/node 各 15 例共 45 例（规则外 53–60%≥30%，source 同源/独立双口径，schema+README 含双人复核 SOP）+ `BenchmarkSeedCorpusTest` 结构锁。新增 4 测试类 13 例；feature-flags 登记 replay 激活属性 | backend 全量三模块 `mvn -pl backend -am test` = 2474 tests / 0 fail / 0 error / 1 skip BUILD SUCCESS（JDK 8）；新测试 BenchmarkGraphBaselineGateTest 2 + BenchmarkSeedCorpusTest 5 + BenchmarkReplayClientTest 6 全绿且在全量内；CI job 本地逐步模拟（install→test 命令逐条）全绿 + PyYAML 校验过；前端 tsc 无新错（22 错全为存量基线）+ vite build ✓ 4.08s | M0 模型环境就绪后：record 首录夹具（先验 byte-identical 确定性供应商）→ GATEKEEPER vs PLAN_ROAM 四指标 harness 真跑接线（消费 replay 客户端+种子语料+BenchmarkMetrics）→ G5 召回差落档；CI benchmark job 两周观察期后转硬门禁；真实样本扩充时执行双人复核 SOP |
+| 2026-10-23 | 待提交 | TODO-165~169 | Agent 运行时韧性与收敛 W0–W4（方案：`AICodeaudit/开发设计方案-Agent运行时韧性与收敛整改.md`）：W0 止血包（AgentGraphRunner NPE 判空前移；AgentCancelledException 取消穿透不再触发 NATIVE 重跑；AgentToolbox ClipMode.HEAD_TAIL 技能契约文档保尾；chat 白名单改注册清单单源）；W1 场景策略统一（PiScenePolicy 扩展输出上限/窗口字段+forInspection；scene.audit.* 配置族零漂移；turnBudgetExhausted BUDGET_TURNS seam）；W2 上下文账本（ContextBudgetLedger 估算+权威回填校准；ContextCompactor 载体保护压缩防悬空 toolCallId；Governor 接线 audit/chat/shadow/巡检四链路；RAG query 头尾各 600 修复 Sink 段检索缺失；默认关）；W3 失败分类与续跑（AgentFailureClassifier 六类矩阵；OutcomeAdapter TIMEOUT_PARTIAL 保留半截答案+编排器超时码大小写归一修复存量放行失效 bug；单轮失败就地恢复+跨 run 种子机制 NativeAgentRequest.seedMessages/rebuildSeedMessages；孤儿批次 skipAudited 自动续跑；SSE 终态闭锁去 1.5s 自旋；派发 64 分片）；W4 模型层韧性（STREAM_EXECUTOR 有界化 max(8,2×CPU)+队列 256+CallerRuns；ShadowSampleGate 确定性采样+60s 花费窗）。新增 5 测试类 35 例；feature-flags.md 登记 9 键；application.properties 同步（13 新键默认值=现状） | backend 全量 `mvn -pl backend -am test` = 2468 tests / 0 fail / 0 error / 1 skip BUILD SUCCESS（JDK 8）；新增 AgentRuntimeStopgapW0Test 6 + ScenePolicyUnificationW1Test 7 + ContextLedgerW2Test 8 + FailureClassificationW3Test 8 + ModelResilienceW4Test 6 全绿；agentloop/orchestrator 邻近既有套件全绿 | W5（TODO-170）等 TODO-162 replay 夹具；W4 fallback 链待产品决策（条目 per-purpose 默认模型）；W1 轮预算 2→6 待对拍；跨 run 续跑编排器触发接线 |
 | 2026-10-20 | 1fc94502、346a3912、570871ac、aa282cae | TODO-158 | P5 收尾：CI 门禁（新增 mysql-migration-it job——mysql:8.0 service + 显式 -Ddify.mysql.it.url 真机跑 DifyRetiredColumnMigrationMysqlIT；新增 go-audit-server job——Go 1.22 build/test；顺带修复既有两个 regression suite 步骤 YAML 续行缩进错误，此前 -Dtest 未传入 maven）；Go 契约下线与命名收敛（删 POST /api/ai-audit/supplement-methods 与 GET /internal/supplement-bindings/{token}，HTTP 面仅 /healthz；KeySupplementInDify*→InProcess*、DifyCalls→LlmCalls/phase llm，跨语言错误文案逐字保留）；install 旧离线包清理（清 16 个 PG RPM/33.8MiB + 删 3 处 postgresql15 防御排除）；文档同步（Go 设计文档现状注记 + 历史文档索引）（5 files/+64/−555；19 files/+125/−201；1 file/+2/−3；2 files/+5/−1） | Lead 独立 go build ./... + go test ./... 全绿（GOCACHE=/tmp）；go vet 绿；CI YAML PyYAML 校验通过；verify-offline-bundle.sh el7 exit=0；find third-party -iname 'postgresql*'=0、install/scripts 中 postgresql15 引用=0 | CI 首次跑通后观察 mysql-migration-it/go-audit-server 稳定性；Go 命名收敛对 Java 侧 phase 对接影响复核；libicu/libzstd 等 PG15 副产通用库是否另清；历史正文继续收敛 |
 | 2026-10-20 | 3ec164b3、b9175d6c、d4935937 | TODO-157 | P4 收尾：真机 MySQL 迁移验证（新增 DifyRetiredColumnMigrationMysqlIT：默认 Assumptions 跳过、显式 -Ddify.mysql.it.url 时在真实 MySQL 8 跑完整升级路径——老结构→flag=false 搬移 dify_calls→llm_calls/清 projects.dify_api_key；flag=true DROP 8 列+孤儿表；复跑验幂等）；下线最后一个 HTTP 补码口（删除 SupplementMethodController/SupplementMethodsApiRequest 及只测 410 的测试，同步下线 contracts rest-supplement-methods 2 schema+3 fixture 并更新 api.md/契约对拍）；技能配置 code-supplement.yml 删失效 HTTP endpoint/tools 段（tier TOOL→PROMPT，补码只走进程内 supplement_methods）；常量收敛 DIFY_KEY_*→LEGACY_KEY_*（字符串值不变）；系统 PostgreSQL 从安装/打包必需链移除（运行时 RPM 校验/离线预检/事务校验/remote 测试列表去 PG，uninstall 遗留清理保留，打包元数据 required_components 去 postgresql）；历史文档索引与 README 挂接（docs/历史文档索引.md：15 篇历史设计/台账+当前口径速查，当前口径文档同步）（15 files/+267/−350；7 files/+23/−23；5 files/+80/−2） | 真机 docker mysql:8.0（127.0.0.1:13306）实跑 DifyRetiredColumnMigrationMysqlIT = 1 test/0 fail/0 skipped（flag=false 搬移清值→flag=true DROP 8 列+孤儿表→二次运行全 skipped 幂等）；普通 mvn test 下该 IT 自动 skip（缺 -Ddify.mysql.it.url）；mvn -o -pl backend -am -DskipTests compile BUILD SUCCESS；定向 23（含 IT skip）+ 41 + 38 + 35 tests 全绿；install/scripts 61 个 .sh 语法全过、verify-offline-bundle exit=0 | CI 增加显式 MySQL IT 任务（-Ddify.mysql.it.url）；Go 侧契约同步（若启用）；旧离线包目录重建时不再下载 PG；历史正文（索引之外）继续收敛 |
 | 2026-10-20 | fe4ae1b6 | TODO-156 | P3 资产链收尾：移除 weaviate/PG15 资产链（删 pack-postgresql-rootfs.sh，pack-offline-runtime/release-common/bundle/verify 相关链，install 侧 weaviate/PG15 引用，.env.example COMPOSE_PROFILES 置空）；删除本地 Dify 栈资产 30 个目标（third-party/third-party-arm64/.tmp），释放约 18.3G（third-party 10G→6.2G、third-party-arm64 1.5G→320M、.tmp 17G→3.2G）；保留 redis/系统 postgresql/uv-wheels/codeql/neo4j/mysql/jdk/oci-blobs/uv-cache（12 files/+19/−523） | 脚本语法全过；目标 grep 0（仅历史台账 ISSUES.md 提及）；删后 verify-offline-bundle exit=0 | 生产升级前先以 ai.dify.legacy-schema-drop=false 启动核对（P2 回滚口）再重启完成物理删除；对外公告 API/事件破坏性变更；历史标识符与文档继续收敛 |

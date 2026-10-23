@@ -89,6 +89,19 @@ interface ResultSummary {
 
 interface AuditCoverageSummary {
   status?: 'COMPLETE' | 'PARTIAL';
+  /** TODO-160：覆盖声明界——PARTIAL 必带（引擎预算绑定器写入；budgetForced=预算触顶压过模型自报 COMPLETE） */
+  bound?: {
+    reason?: 'BUDGET_FILES' | 'BUDGET_TURNS' | 'BUDGET_TOKENS' | 'BUDGET_TIME' | 'MODEL_SELF_PARTIAL' | string;
+    limit?: number;
+    used?: number;
+    filesConsidered?: number;
+    filesRead?: number;
+    filesSkipped?: number;
+    passesClosed?: number;
+    passesTotal?: number;
+    budgetForced?: boolean;
+    note?: string;
+  };
   inventory?: {
     filesDiscovered?: number;
     filesReviewed?: number;
@@ -190,6 +203,24 @@ interface SecurityAgentRun {
   completedAt?: string;
   createdAt?: string;
 }
+
+/** TODO-160：bound.reason 中文口径（覆盖卡徽标；与后端 AuditSummaryBudgetBinder 枚举一一对应）。 */
+const coverageBoundReasonLabel = (reason?: string): string => {
+  switch (reason) {
+    case 'BUDGET_FILES':
+      return '文件预算触顶';
+    case 'BUDGET_TURNS':
+      return '轮次预算触顶';
+    case 'BUDGET_TOKENS':
+      return 'Token 预算触顶';
+    case 'BUDGET_TIME':
+      return '时间预算触顶';
+    case 'MODEL_SELF_PARTIAL':
+      return '模型自报未闭合';
+    default:
+      return reason || '部分覆盖';
+  }
+};
 
 const AuditTasks: React.FC = () => {
   const navigate = useNavigate();
@@ -778,6 +809,19 @@ const AuditTasks: React.FC = () => {
                             <Tag color={task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? 'success' : 'warning'}>
                               {task.resultSummary.analysis.auditSummary.status === 'COMPLETE' ? '覆盖完成' : '部分覆盖'}
                             </Tag>
+                            {task.resultSummary.analysis.auditSummary.bound?.reason && (
+                              <Tag
+                                color={task.resultSummary.analysis.auditSummary.bound.budgetForced ? 'error' : 'default'}
+                                style={{ fontSize: 10, padding: '0 5px', margin: 0 }}
+                                title={
+                                  task.resultSummary.analysis.auditSummary.bound.budgetForced
+                                    ? '运行期预算触顶，覆盖模型自报的 COMPLETE（诚实降级）'
+                                    : '部分覆盖的结构化原因（bound.reason）'
+                                }
+                              >
+                                {coverageBoundReasonLabel(task.resultSummary.analysis.auditSummary.bound.reason)}
+                              </Tag>
+                            )}
                             {task.resultSummary.analysis.auditSummary.passLedger && (
                               <Text type="secondary">
                                 pass {task.resultSummary.analysis.auditSummary.passLedger.filter((item) => item.status === 'COMPLETE').length}/8
@@ -789,6 +833,29 @@ const AuditTasks: React.FC = () => {
                               </Text>
                             )}
                           </div>
+                          {task.resultSummary.analysis.auditSummary.bound && (
+                            <Text type="secondary" style={{ display: 'block', marginTop: 2 }}>
+                              界 {(() => {
+                                const bound = task.resultSummary.analysis.auditSummary.bound;
+                                const parts: string[] = [];
+                                if (bound?.limit != null && bound?.used != null) {
+                                  parts.push(`${bound.used}/${bound.limit}`);
+                                }
+                                if (bound?.filesRead != null && bound?.filesConsidered != null) {
+                                  parts.push(`读取 ${bound.filesRead}/${bound.filesConsidered} 文件`);
+                                }
+                                if (task.resultSummary.analysis.auditSummary.inventory?.filesUnread != null
+                                  && (task.resultSummary.analysis.auditSummary.inventory.filesUnread ?? 0) > 0) {
+                                  parts.push(`漏读 ${task.resultSummary.analysis.auditSummary.inventory.filesUnread}`);
+                                }
+                                if (bound?.budgetForced) {
+                                  parts.push('预算触顶（覆盖模型自报）');
+                                }
+                                return parts.length > 0 ? parts.join(' · ') : '未量化（模型自报）';
+                              })()}
+                              {' · '}未覆盖部分不代表无漏洞
+                            </Text>
+                          )}
                           <Text type="secondary">
                             文件 {task.resultSummary.analysis.auditSummary.inventory?.filesReviewed ?? 0}/
                             {task.resultSummary.analysis.auditSummary.inventory?.filesDiscovered ?? 0}
@@ -836,6 +903,15 @@ const AuditTasks: React.FC = () => {
                               ].join('；')}
                             />
                           )}
+                        </div>
+                      )}
+                      {!task.resultSummary.analysis?.auditSummary && task.status === 'success' && (
+                        // TODO-160 出口强制：成功任务无覆盖声明（早于协议的历史数据）——
+                        // 显示「未声明覆盖」，不得当作覆盖完成
+                        <div style={{ marginTop: 10 }}>
+                          <Tag color="default" title="本任务早于覆盖声明协议，不代表完整覆盖">
+                            未声明覆盖（历史数据）
+                          </Tag>
                         </div>
                       )}
                       {task.resultSummary.analysis?.degradedReason

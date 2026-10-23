@@ -159,7 +159,9 @@ public class SkillEngineInvoker {
     /**
      * @param chatModelScope true=聊天场景：SHARED 底座改用 RAG_LLM 绑定的完整配置
      *                       （端点+密钥+模型一起切换，支持跨 Provider）；
-     *                       false=审计/报告：沿用 AUDIT_LLM 共享配置 + snapshotModel 仅覆盖模型名。
+     *                       false=审计/报告：AUDIT_LLM 共享配置 + snapshotModel 覆盖模型名
+     *                       （快照模型属于其他条目时自动切换到该条目端点，见
+     *                       {@link SharedModelConfigResolver} 快照跨供应商保护）。
      */
     public EngineStreamOutcome stream(Long sessionId, String prompt, String snapshotModel,
                                       String snapshotProvider, String snapshotBinding,

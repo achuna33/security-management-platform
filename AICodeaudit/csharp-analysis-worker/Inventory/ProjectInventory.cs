@@ -16,7 +16,13 @@ public sealed class ProjectInventory
     public static ProjectInventory Scan(string projectPath, string frameworkHint = "auto", string scanModeHint = "auto")
     {
         var root = Path.GetFullPath(projectPath);
-        if (!Directory.Exists(root))
+        if (File.Exists(root) && root.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            // zip 制品支持（对齐 go/node worker 的自解压能力）：解到临时目录后扫描，
+            // findings 的 Rel() 路径相对解压根 = zip 内布局。ScanMode 探测照常。
+            root = ExtractZipToTemp(root);
+        }
+        else if (!Directory.Exists(root))
         {
             throw new ArgumentException("project path does not exist or is not a directory: " + projectPath);
         }
@@ -131,6 +137,15 @@ public sealed class ProjectInventory
     };
 
     public string Rel(string absolute) => PathUtil.Posix(Path.GetRelativePath(Root, absolute));
+
+    /** zip 解压到临时目录（worker 容器内 /tmp，随容器生命周期回收）。 */
+    private static string ExtractZipToTemp(string zipPath)
+    {
+        var target = Path.Combine(Path.GetTempPath(), "csharp-zip-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(target);
+        System.IO.Compression.ZipFile.ExtractToDirectory(zipPath, target);
+        return target;
+    }
 
     private static string ResolveScanMode(string hint, int cs, int dll, int aspx, int asp)
     {

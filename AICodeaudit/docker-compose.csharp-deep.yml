@@ -44,3 +44,6 @@ services:
       ANALYSIS_CSHARP_WORKER_HTTPENABLED: "true"
       ANALYSIS_CSHARP_WORKER_HTTPBASEURL: http://csharp-analysis-worker:18088
       ANALYSIS_CSHARP_WORKER_ENABLED: "true"
+      # 日志通道鉴权（宽松绑定 analysis.csharp.worker.http-token）；
+      # 缺此行则 backend 不带 token，worker /logs 按 fail-closed 一律 401
+      ANALYSIS_CSHARP_WORKER_HTTPTOKEN: ${CSHARP_WORKER_TOKEN:-}

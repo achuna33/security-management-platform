@@ -168,6 +168,8 @@ public class DefectController {
         defect.put("pathSinkConfirmed", vulnerability.getPathSinkConfirmed());
         defect.put("engine", vulnerability.getEngine());
         defect.put("discoverySource", vulnerability.getDiscoverySource() != null ? vulnerability.getDiscoverySource() : "SAST");
+        // TODO-159：VARIANT_OF 锚行变体数（合并开关开启的列表口径填充；null=无变体）
+        defect.put("variantCount", vulnerability.getVariantCount());
         defect.put("degradationReason", vulnerability.getDegradationReason());
         defect.put("entryReach", vulnerability.getEntryReach());
         // finding 级去重（groupByFinding）时代表行携带同漏洞编号折叠的链路行数

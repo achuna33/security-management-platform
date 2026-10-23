@@ -191,6 +191,32 @@ class PhpAnalysisWorkerClientTest {
     }
 
     @Test
+    void submitFailureWritesChannelFailureSegment() {
+        WorkerLogStore store = WorkerLogStore.forDirectory(
+                tempDir.resolve("php-worker-logs-test").toString());
+        PhpAnalysisWorkerClient local = new PhpAnalysisWorkerClient(properties, new ObjectMapper(), store);
+        RestTemplate template = new RestTemplate();
+        MockRestServiceServer.bindTo(template).build()
+                .expect(requestTo("http://php-worker:18087/worker/v2/analysis-runs"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"success\":false,\"errorCode\":\"WORKER_UNAVAILABLE\","
+                                + "\"message\":\"worker down\",\"retryable\":true}"));
+        local.setRemoteRestTemplateForTesting(template);
+
+        // 提交失败无 runId 可拉日志，但失败本身必须落盘（taskId=9 → task-9.log）
+        PhpWorkerRemoteException failure = assertThrows(PhpWorkerRemoteException.class,
+                () -> local.analyzeRemote(request()));
+
+        assertEquals("WORKER_UNAVAILABLE", failure.getErrorCode());
+        String content = store.read(WorkerLogStore.OWNER_TASK, "9", 100).get().getContent();
+        assertTrue(content.contains("=== engine=PHP_SAST source=submit ==="));
+        assertTrue(content.contains("HTTP worker 提交失败"));
+        assertTrue(content.contains("php-worker:18087"));
+    }
+
+    @Test
     void outputCaptureTruncatesAndDumpsDiagnosticBeyondLimit() throws Exception {
         // §14.8：输出超过上限时截断保留头部、总量统计正确、现场可落盘
         byte[] payload = new byte[128 * 1024];

@@ -15,22 +15,31 @@ public class AiMemAuditOutcome {
     private final String degradedReason;
     private final Map<String, Object> auditSummary;
     private final boolean coverageReported;
+    /** Agent 循环实际轮数（TODO-160/BUDGET_TURNS；一次性 prompt 路径为 null）。 */
+    private final Integer turnsUsed;
 
     public AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason) {
-        this(findings, degradedReason, null, false);
+        this(findings, degradedReason, null, false, null);
     }
 
     public AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason,
                              Map<String, Object> auditSummary) {
-        this(findings, degradedReason, auditSummary, true);
+        this(findings, degradedReason, auditSummary, true, null);
+    }
+
+    public AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason,
+                             Map<String, Object> auditSummary, Integer turnsUsed) {
+        this(findings, degradedReason, auditSummary, true, turnsUsed);
     }
 
     private AiMemAuditOutcome(List<UnifiedFinding> findings, String degradedReason,
-                              Map<String, Object> auditSummary, boolean coverageReported) {
+                              Map<String, Object> auditSummary, boolean coverageReported,
+                              Integer turnsUsed) {
         this.findings = findings;
         this.degradedReason = degradedReason;
         this.auditSummary = auditSummary;
         this.coverageReported = coverageReported;
+        this.turnsUsed = turnsUsed;
     }
 
     public List<UnifiedFinding> getFindings() {
@@ -47,5 +56,9 @@ public class AiMemAuditOutcome {
 
     public boolean isCoverageReported() {
         return coverageReported;
+    }
+
+    public Integer getTurnsUsed() {
+        return turnsUsed;
     }
 }

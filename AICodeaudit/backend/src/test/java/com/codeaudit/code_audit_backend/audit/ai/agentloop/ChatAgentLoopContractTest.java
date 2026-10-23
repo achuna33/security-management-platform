@@ -346,6 +346,40 @@ class ChatAgentLoopContractTest {
     }
 
     @Test
+    void get_current_model_服务端注入信息_如实格式化() {
+        AgentToolbox.Tool modelTool = ChatTools.currentModelTool();
+        Map<String, Object> info = new LinkedHashMap<String, Object>();
+        info.put("ok", Boolean.TRUE);
+        info.put("model", "glm-5.3");
+        info.put("providerId", "zhipuai");
+        info.put("protocol", "OPENAI_COMPATIBLE");
+        info.put("source", "SHARED");
+        info.put("modelNameSource", "SNAPSHOT");
+        info.put("endpointHost", "https://open.bigmodel.cn");
+        Map<String, Object> args = new HashMap<String, Object>();
+        args.put("projectId", 61L);
+        args.put("currentModelInfo", info);
+        String out = modelTool.execute(args);
+
+        assertTrue(out.contains("模型名称: glm-5.3"));
+        assertTrue(out.contains("供应商: zhipuai"));
+        assertTrue(out.contains("服务端点: https://open.bigmodel.cn"));
+        assertTrue(out.contains("不要依据训练记忆自述身份"));
+
+        // 解析失败 → 契约错误并如实报告（不编造模型名）
+        Map<String, Object> failInfo = new LinkedHashMap<String, Object>();
+        failInfo.put("ok", Boolean.FALSE);
+        failInfo.put("message", "共享模型凭据已失效");
+        Map<String, Object> failArgs = new HashMap<String, Object>();
+        failArgs.put("currentModelInfo", failInfo);
+        assertTrue(modelTool.execute(failArgs).startsWith("TOOL_ERROR: 当前模型配置解析失败"));
+
+        // 未注入（非 chat 循环路径）→ 契约错误而非静默
+        assertTrue(modelTool.execute(new HashMap<String, Object>())
+                .startsWith("TOOL_ERROR: currentModelInfo 未注入"));
+    }
+
+    @Test
     void get_project_context_透传聚合器_domain归一() {
         ChatContextAggregator aggregator = new ChatContextAggregator(null, null) {
             @Override

@@ -99,6 +99,12 @@ public sealed class RoslynAnalyzer
     {
         foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
         {
+            var type = method.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+            var owner = type?.Identifier.Text;
+            var controllerName = ControllerNameOf(owner);
+            var classRoutePrefix = ClassRoutePrefix(type, controllerName);
+
+            var attributeRoutes = new List<Dictionary<string, object?>>();
             foreach (var attr in method.AttributeLists.SelectMany(a => a.Attributes))
             {
                 var name = attr.Name.ToString();
@@ -121,16 +127,51 @@ public sealed class RoslynAnalyzer
                     uri = lit.Token.ValueText;
                 }
 
+                // P1 路由模型（多语言链证据）：类级 [Route] 前缀拼接 + [controller] token 解析
+                //（[Route("api/[controller]")]+[HttpGet("search")] → api/User/search）
+                if (uri != null && classRoutePrefix != null)
+                {
+                    uri = CombineRoute(classRoutePrefix, uri);
+                }
+                else if (uri == null && classRoutePrefix != null && !name.Contains("Route", StringComparison.OrdinalIgnoreCase))
+                {
+                    uri = classRoutePrefix;
+                }
+
                 var line = attr.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-                var owner = method.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.Text;
+                attributeRoutes.Add(new Dictionary<string, object?>
+                    {
+                        ["framework"] = "aspnet-core",
+                        ["httpMethod"] = http,
+                        ["uri"] = uri,
+                        ["action"] = owner == null ? method.Identifier.Text : owner + "." + method.Identifier.Text,
+                        ["file"] = relative,
+                        ["line"] = line
+                    });
+            }
+
+            if (attributeRoutes.Count > 0)
+            {
+                foreach (var route in attributeRoutes)
+                {
+                    facts.AddRoute(route);
+                }
+                continue;
+            }
+
+            // P1 路由模型：MVC 约定路由——Controller 后缀类型的公共 action（无任何
+            // Route/Http 特性、类无 [Route]）按默认模板 {controller}/{action} 产出，
+            // httpMethod=ANY（方法名前缀可细化：GET 查询其余任意，此处保守不猜）。
+            if (controllerName != null && classRoutePrefix == null && IsPublicAction(method))
+            {
                 facts.AddRoute(new Dictionary<string, object?>
                 {
-                    ["framework"] = "aspnet-core",
-                    ["httpMethod"] = http,
-                    ["uri"] = uri,
-                    ["action"] = owner == null ? method.Identifier.Text : owner + "." + method.Identifier.Text,
+                    ["framework"] = "aspnet-core-conventional",
+                    ["httpMethod"] = "ANY",
+                    ["uri"] = "/" + controllerName + "/" + method.Identifier.Text,
+                    ["action"] = (owner == null ? method.Identifier.Text : owner + "." + method.Identifier.Text),
                     ["file"] = relative,
-                    ["line"] = line
+                    ["line"] = method.GetLocation().GetLineSpan().StartLinePosition.Line + 1
                 });
             }
         }
@@ -166,6 +207,75 @@ public sealed class RoslynAnalyzer
                 ["line"] = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1
             });
         }
+    }
+
+    /** 控制器短名：FooController → Foo（约定路由/`[controller]` token 解析用）。 */
+    private static string? ControllerNameOf(string? typeName)
+    {
+        if (string.IsNullOrEmpty(typeName))
+        {
+            return null;
+        }
+        return typeName.EndsWith("Controller", StringComparison.Ordinal)
+            ? typeName.Substring(0, typeName.Length - "Controller".Length)
+            : null;
+    }
+
+    /** 类级 [Route] 前缀：解析字面量模板并替换 [controller]/[action] token。 */
+    private static string? ClassRoutePrefix(TypeDeclarationSyntax? type, string? controllerName)
+    {
+        if (type == null)
+        {
+            return null;
+        }
+        foreach (var attr in type.AttributeLists.SelectMany(a => a.Attributes))
+        {
+            if (!attr.Name.ToString().Contains("Route", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax lit)
+            {
+                return ResolveRouteTemplate(lit.Token.ValueText, controllerName);
+            }
+        }
+        return null;
+    }
+
+    /** 模板 token 解析：[controller] → 控制器短名（缺短名时保守返回原文）。 */
+    private static string? ResolveRouteTemplate(string? template, string? controllerName)
+    {
+        if (string.IsNullOrEmpty(template))
+        {
+            return null;
+        }
+        if (template.Contains("[controller]", StringComparison.OrdinalIgnoreCase) && controllerName != null)
+        {
+            return template.Replace("[controller]", controllerName, StringComparison.OrdinalIgnoreCase);
+        }
+        return template;
+    }
+
+    /** 路由段拼接：去重斜杠，保留模板参数段（{id} 等）原样。 */
+    private static string CombineRoute(string prefix, string suffix)
+    {
+        var left = prefix.TrimEnd('/');
+        var right = suffix.TrimStart('/');
+        if (right.Length == 0)
+        {
+            return left;
+        }
+        return left + "/" + right;
+    }
+
+    /** 约定路由的 action 资格：public 实例方法且非构造器/Dispose 生命周期。 */
+    private static bool IsPublicAction(MethodDeclarationSyntax method)
+    {
+        if (method.Modifiers.Any(m => m.Text is "private" or "protected" or "internal" or "static"))
+        {
+            return false;
+        }
+        return method.Identifier.Text is not ("Dispose" or "ConfigureServices" or "ToString" or "Equals" or "GetHashCode");
     }
 
     private static void ExtractCalls(CompilationUnitSyntax root, string relative, FactsDocument facts)

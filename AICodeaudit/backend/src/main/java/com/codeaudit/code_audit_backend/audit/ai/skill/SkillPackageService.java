@@ -19,6 +19,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -83,7 +84,7 @@ public class SkillPackageService {
         Path staging = Files.createTempDirectory("skill-import-");
         try {
             String rootDir = unzip(staging, zipBytes);
-            Path manifestPath = locateManifest(staging, rootDir);
+            Path manifestPath = locateManifestOrConvert(staging, rootDir);
             String manifestText = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
             SkillManifest manifest = SkillManifestParser.parse(manifestText,
                     file.getOriginalFilename() + "#skill.yml");
@@ -309,7 +310,88 @@ public class SkillPackageService {
                 return nested;
             }
         }
-        throw new IllegalArgumentException("ZIP 中未找到 skill.yml（应位于压缩包根或唯一一级子目录）");
+        return null;
+    }
+
+    /**
+     * 定位 skill.yml；缺失时兜底：若包内存在 Claude/DeepSeek harness 格式的 SKILL.md
+     * （frontmatter + 正文），解析 frontmatter 并以正文为 promptSection 自动生成 skill.yml
+     * （写在 SKILL.md 同目录，随包一并安装）。两种清单都缺失才报错。
+     */
+    private Path locateManifestOrConvert(Path staging, String singleRoot) throws IOException {
+        Path manifestPath = locateManifest(staging, singleRoot);
+        if (manifestPath != null) {
+            return manifestPath;
+        }
+        Path skillMd = locateSkillMd(staging, singleRoot);
+        if (skillMd == null) {
+            throw new IllegalArgumentException(
+                    "ZIP 中未找到 skill.yml（应位于压缩包根或唯一一级子目录；"
+                            + "也无 SKILL.md 可自动转换）");
+        }
+        log.info("未找到 skill.yml，检测到 SKILL.md，自动转换: {}", skillMd);
+        String converted = convertSkillMd(new String(Files.readAllBytes(skillMd), StandardCharsets.UTF_8));
+        Path generated = skillMd.getParent().resolve(SkillPackagePaths.MANIFEST_FILE_NAME);
+        Files.write(generated, converted.getBytes(StandardCharsets.UTF_8));
+        return generated;
+    }
+
+    /** 定位 SKILL.md：优先 zip 根，其次唯一一级子目录；不存在返回 null。 */
+    private Path locateSkillMd(Path staging, String singleRoot) {
+        Path rootSkillMd = staging.resolve(SkillPackagePaths.SKILL_MD_FILE_NAME);
+        if (Files.isRegularFile(rootSkillMd)) {
+            return rootSkillMd;
+        }
+        if (singleRoot != null && !singleRoot.isEmpty()) {
+            Path nested = staging.resolve(singleRoot).resolve(SkillPackagePaths.SKILL_MD_FILE_NAME);
+            if (Files.isRegularFile(nested)) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * SKILL.md → skill.yml 转换：解析 frontmatter（name/description 等），
+     * 正文整体作为 promptSection（PROMPT 级技能）。生成的清单仍走
+     * {@link SkillManifestParser#parse} 强校验，非法 id/空 frontmatter 在解析阶段拦截。
+     */
+    private String convertSkillMd(String skillMdText) {
+        String text = skillMdText.replace("\r\n", "\n");
+        if (!text.startsWith("---\n")) {
+            throw new IllegalArgumentException("SKILL.md 缺少 YAML frontmatter（应以 --- 开头）");
+        }
+        int end = text.indexOf("\n---", 4);
+        if (end < 0) {
+            throw new IllegalArgumentException("SKILL.md frontmatter 未闭合（缺少结束 ---）");
+        }
+        String frontMatter = text.substring(4, end);
+        String body = text.substring(Math.min(text.length(), end + 4)).replaceFirst("^\\s+", "");
+        Object parsed;
+        try {
+            parsed = new org.yaml.snakeyaml.Yaml().load(frontMatter);
+        } catch (org.yaml.snakeyaml.error.YAMLException e) {
+            throw new IllegalArgumentException("SKILL.md frontmatter YAML 语法错误: " + e.getMessage(), e);
+        }
+        if (!(parsed instanceof Map)) {
+            throw new IllegalArgumentException("SKILL.md frontmatter 必须是键值映射");
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fm = (Map<String, Object>) parsed;
+        Object name = fm.get("name");
+        Object description = fm.get("description");
+        if (name == null || name.toString().trim().isEmpty()) {
+            throw new IllegalArgumentException("SKILL.md frontmatter 缺少 name");
+        }
+        java.util.Map<String, Object> manifest = new java.util.LinkedHashMap<>();
+        manifest.put("id", name.toString().trim());
+        manifest.put("name", name.toString().trim());
+        manifest.put("version", "1.0.0");
+        manifest.put("tier", "PROMPT");
+        manifest.put("author", "SKILL.md 自动转换导入");
+        manifest.put("description", description != null ? description.toString() : "");
+        manifest.put("promptSection", body);
+        return new org.yaml.snakeyaml.Yaml().dump(manifest);
     }
 
     private void validateScriptsExist(SkillManifest manifest, Path packageRoot) {

@@ -18,7 +18,9 @@ import java.util.List;
  * <p>
  * chat Agent 工具循环（chat-agent-loop）经五参构造携带 chat 模型域偏好
  * （RAG_LLM 绑定 + 审计页快照三元组），completeStream/complete 转发到模型域重载；
- * 审计路径沿用单参构造，模型解析行为不变。
+ * 审计路径（NativeAgentRuntime 审计图）同样经五参构造携带快照三元组
+ * （chatModelScope=false，AUDIT_LLM 底座 + 快照反查条目切换），单参构造仅保留给
+ * 无快照语义的调用方（如内部测试）。
  */
 public class SkillEngineStreamingTurnRunner implements PiAgentLoop.TurnRunner {
 

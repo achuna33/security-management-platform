@@ -4,13 +4,23 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.HttpMethod;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.RestTemplate;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 
 class CsharpAnalysisWorkerClientTest {
 
@@ -63,5 +73,55 @@ class CsharpAnalysisWorkerClientTest {
         List<String> command = client.buildCliCommand(tempDir, tempDir.resolve("out.json"), request);
         assertTrue(command.contains("--rule-codes"));
         assertTrue(command.contains("csharp-xss"));
+    }
+
+    @Test
+    void cliSpawnFailureStillWritesChannelFailureLog(@TempDir Path project) {
+        CsharpWorkerProperties properties = new CsharpWorkerProperties();
+        properties.setEnabled(true);
+        properties.setCommand("/nonexistent/csharp-worker-bin");
+        properties.setScriptPath("/nonexistent/CsharpAnalysisWorker.dll");
+        WorkerLogStore store = WorkerLogStore.forDirectory(
+                tempDir.resolve("csharp-worker-logs-test").toString());
+        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(), store);
+        AnalysisRequest request = AnalysisRequest.builder().taskId(380L).build();
+        try {
+            client.analyze(project, request);
+            fail("spawn 失败应抛 IOException");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Cannot run program"));
+        }
+        String content = store.read(WorkerLogStore.OWNER_TASK, "380", 100).get().getContent();
+        assertTrue(content.contains("=== engine=CSHARP_SAST source=spawn ==="));
+        assertTrue(content.contains("CLI worker 进程启动失败"));
+        assertTrue(content.contains("Cannot run program"), "spawn 失败根因必须落盘（任务 #380 场景）");
+    }
+
+    @Test
+    void httpSubmitFailureWritesChannelFailureLog(@TempDir Path artifact) {
+        CsharpWorkerProperties properties = new CsharpWorkerProperties();
+        properties.setHttpEnabled(true);
+        properties.setHttpBaseUrl("http://csharp-analysis-worker:18088/");
+        WorkerLogStore store = WorkerLogStore.forDirectory(
+                tempDir.resolve("csharp-worker-logs-test").toString());
+        CsharpAnalysisWorkerClient client = new CsharpAnalysisWorkerClient(properties, new ObjectMapper(), store);
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer.bindTo(restTemplate).build()
+                .expect(requestTo("http://csharp-analysis-worker:18088/worker/v1/analysis-runs"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withServerError());
+        client.setRemoteRestTemplateForTesting(restTemplate);
+
+        AnalysisRequest request = AnalysisRequest.builder()
+                .taskId(380L)
+                .analysisRunId("380:CSHARP_SAST:main")
+                .build();
+        // 提交失败无 runId 可拉日志，但失败本身必须落盘
+        assertThrows(HttpServerErrorException.class, () -> client.analyzeRemote(request, artifact));
+
+        String content = store.read(WorkerLogStore.OWNER_TASK, "380", 100).get().getContent();
+        assertTrue(content.contains("=== engine=CSHARP_SAST source=submit ==="));
+        assertTrue(content.contains("HTTP worker 提交失败"));
+        assertTrue(content.contains("csharp-analysis-worker:18088"));
     }
 }

@@ -91,6 +91,16 @@ public final class AuditSummaryValidator {
                 return error;
             }
         }
+        if (summary.containsKey("bound")) {
+            error = validateBound(summary.get("bound"));
+            if (error != null) {
+                return error;
+            }
+        }
+        if ("COMPLETE".equalsIgnoreCase(String.valueOf(status).trim())
+                && summary.containsKey("bound")) {
+            return "auditSummary.status COMPLETE cannot carry a bound (bound describes why coverage is partial)";
+        }
         if ("COMPLETE".equalsIgnoreCase(String.valueOf(status).trim())) {
             Map<?, ?> inventory = (Map<?, ?>) summary.get("inventory");
             Map<?, ?> coverage = (Map<?, ?>) summary.get("coverage");
@@ -162,6 +172,73 @@ public final class AuditSummaryValidator {
                 && "COMPLETE".equalsIgnoreCase(String.valueOf(((Map<?, ?>) value).get("status")).trim());
     }
 
+    /**
+     * 存储边界断言（TODO-160/INV-A2）：PARTIAL 摘要必须携带 bound{reason, 界}，
+     * 缺失即返回错误文案（引擎绑定器 {@link AuditSummaryBudgetBinder} 负责在落库前补齐）。
+     * 协议过渡期 {@link #validate(Object)} 对"PARTIAL 无 bound"保持宽容（Agent 提交层不改断），
+     * 本方法只在引擎收束/落库闸调用。
+     */
+    static String requireBoundForPartial(Object value) {
+        if (!(value instanceof Map)) {
+            return null;
+        }
+        Map<?, ?> summary = (Map<?, ?>) value;
+        if (!"PARTIAL".equalsIgnoreCase(String.valueOf(summary.get("status")).trim())) {
+            return null;
+        }
+        if (!summary.containsKey("bound")) {
+            return "auditSummary.status PARTIAL requires bound{reason, ...} (engine budget binder must attach it)";
+        }
+        return validateBound(summary.get("bound"));
+    }
+
+    /** bound 结构校验（TODO-160）：reason ∈ 枚举；limit/used 与计数字段为非负整数（可选但出现即严格）。 */
+    private static String validateBound(Object value) {
+        if (!(value instanceof Map)) {
+            return "auditSummary.bound must be an object";
+        }
+        Map<?, ?> bound = (Map<?, ?>) value;
+        Object reason = bound.get("reason");
+        if (!(reason instanceof String) || !isKnownBoundReason((String) reason)) {
+            return "auditSummary.bound.reason must be one of BUDGET_FILES|BUDGET_TURNS|BUDGET_TOKENS|BUDGET_TIME|MODEL_SELF_PARTIAL";
+        }
+        String[] numericFields = {
+                "limit", "used", "filesConsidered", "filesRead", "filesSkipped",
+                "passesClosed", "passesTotal"
+        };
+        for (String field : numericFields) {
+            Object number = bound.get(field);
+            if (number == null) {
+                continue;
+            }
+            if (!(number instanceof Number) || ((Number) number).longValue() < 0
+                    || ((Number) number).doubleValue() != Math.rint(((Number) number).doubleValue())) {
+                return "auditSummary.bound." + field + " must be a non-negative integer when present";
+            }
+        }
+        Object forced = bound.get("budgetForced");
+        if (forced != null && !(forced instanceof Boolean)) {
+            return "auditSummary.bound.budgetForced must be a boolean when present";
+        }
+        Object note = bound.get("note");
+        if (note != null && !(note instanceof String)) {
+            return "auditSummary.bound.note must be a string when present";
+        }
+        return null;
+    }
+
+    private static boolean isKnownBoundReason(String value) {
+        if (value == null) {
+            return false;
+        }
+        String normalized = value.trim().toUpperCase(java.util.Locale.ROOT);
+        return AuditSummaryBudgetBinder.REASON_BUDGET_FILES.equals(normalized)
+                || AuditSummaryBudgetBinder.REASON_BUDGET_TURNS.equals(normalized)
+                || AuditSummaryBudgetBinder.REASON_BUDGET_TOKENS.equals(normalized)
+                || AuditSummaryBudgetBinder.REASON_BUDGET_TIME.equals(normalized)
+                || AuditSummaryBudgetBinder.REASON_MODEL_SELF_PARTIAL.equals(normalized);
+    }
+
     /** Honest compatibility fallback for older agents that submitted only findings. */
     static Map<String, Object> partialFallback(String reason) {
         Map<String, Object> summary = new LinkedHashMap<String, Object>();
@@ -189,7 +266,16 @@ public final class AuditSummaryValidator {
                 StringUtils.hasText(reason) ? reason : "coverage summary was not submitted"));
         summary.put("reviewPasses", new java.util.ArrayList<String>());
         summary.put("semanticCoverage", openSemanticCoverage(reason));
+        summary.put("bound", minimalBound(reason));
         return summary;
+    }
+
+    /** 过渡期兜底 bound：模型/引擎未闭合时只声明 MODEL_SELF_PARTIAL 与自由文本注记（无界数字可假造）。 */
+    private static Map<String, Object> minimalBound(String note) {
+        Map<String, Object> bound = new LinkedHashMap<String, Object>();
+        bound.put("reason", AuditSummaryBudgetBinder.REASON_MODEL_SELF_PARTIAL);
+        bound.put("note", StringUtils.hasText(note) ? note : "coverage summary was not submitted");
+        return bound;
     }
 
     /**
@@ -261,6 +347,9 @@ public final class AuditSummaryValidator {
         }
         if (validate(summary) != null) {
             return partialFallback(reason);
+        }
+        if (!summary.containsKey("bound")) {
+            summary.put("bound", minimalBound(reason));
         }
         return summary;
     }

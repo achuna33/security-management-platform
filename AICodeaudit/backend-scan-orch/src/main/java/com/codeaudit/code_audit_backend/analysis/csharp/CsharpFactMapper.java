@@ -6,6 +6,7 @@ import com.codeaudit.code_audit_backend.analysis.AnalysisEngineCodes;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisState;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import org.springframework.util.StringUtils;
@@ -104,7 +105,74 @@ public final class CsharpFactMapper {
         f.setTitle(text(row.get("message")));
         f.setDescription(text(row.get("message")));
         f.setRecommendation(text(row.get("fix")));
+        // 多语言链证据 PR-3（C2/Q2）：trace 全序列 → EvidenceStep（source/propagation/sink，
+        // 含 logicalId/file/line/paramTypes/className/signature）；sanitizers 随 finding 落证据。
+        f.setEvidence(traceToEvidence(row.get("trace"), text(row.get("sourceKind"))));
+        Object sanitizers = row.get("sanitizers");
+        if (sanitizers instanceof List && !((List<?>) sanitizers).isEmpty()) {
+            List<String> names = new ArrayList<String>();
+            for (Object item : (List<?>) sanitizers) {
+                if (item != null && String.valueOf(item).trim().length() > 0) {
+                    names.add(String.valueOf(item));
+                }
+            }
+            if (!names.isEmpty()) {
+                f.setSanitizers(names);
+            }
+        }
         return f;
+    }
+
+    /** worker trace 步（kind/file/line/expr/logicalId/methodName/paramTypes/role/className/signature）→ EvidenceStep。 */
+    private static List<EvidenceStep> traceToEvidence(Object traceObj, String sourceKind) {
+        if (!(traceObj instanceof List)) {
+            return null;
+        }
+        List<?> steps = (List<?>) traceObj;
+        if (steps.isEmpty()) {
+            return null;
+        }
+        List<EvidenceStep> evidence = new ArrayList<EvidenceStep>(steps.size());
+        int sequence = 0;
+        for (Object item : steps) {
+            if (!(item instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> step = (Map<?, ?>) item;
+            String kind = text(step.get("kind"));
+            if (kind == null) {
+                continue;
+            }
+            java.util.Map<String, Object> attributes = new java.util.LinkedHashMap<String, Object>();
+            copyTextIfPresent(attributes, step, "paramTypes");
+            copyTextIfPresent(attributes, step, "className");
+            if (sequence == 0 && sourceKind != null) {
+                // 首步携带 sourceKind：链证据入口解析的兜底（routes 未命中时 WEB_REQUEST→HTTP_ROUTE）
+                attributes.put("sourceKind", sourceKind);
+            }
+            EvidenceStep.EvidenceStepBuilder builder = EvidenceStep.builder()
+                    .sequence(Integer.valueOf(sequence++))
+                    .kind(kind)
+                    .role(text(step.get("role")))
+                    .file(text(step.get("file")))
+                    .line(asInt(step.get("line")))
+                    .methodName(text(step.get("methodName")))
+                    .methodSignature(text(step.get("signature")))
+                    .logicalId(text(step.get("logicalId")))
+                    .variable(text(step.get("expr")))
+                    .taintState("sink".equalsIgnoreCase(kind) ? "TAINTED" : null)
+                    .description(kind)
+                    .attributes(attributes.isEmpty() ? null : attributes);
+            evidence.add(builder.build());
+        }
+        return evidence.isEmpty() ? null : evidence;
+    }
+
+    private static void copyTextIfPresent(java.util.Map<String, Object> target, Map<?, ?> source, String key) {
+        Object value = source.get(key);
+        if (value != null) {
+            target.put(key, value);
+        }
     }
 
     @SuppressWarnings("unchecked")

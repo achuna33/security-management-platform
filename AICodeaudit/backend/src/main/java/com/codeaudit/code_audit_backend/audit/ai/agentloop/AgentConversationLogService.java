@@ -177,6 +177,92 @@ public class AgentConversationLogService {
         return repository.findByDefectIdAndRunIdOrderByTurnNumberAscIdAsc(defectId, runId);
     }
 
+    /**
+     * W3/TODO-168：断点续跑种子重建——取该缺陷最近一次运行（runId 非空）的完整对话，
+     * 按 turn/id 顺序重建为 AuditLlmMessage 列表（assistant 的 toolArgs 反序列化回
+     * toolCalls，保证 tool 消息不悬空）。无可用留痕返回空列表（调用方按无种子处理）。
+     *
+     * @param maxMessages 种子上限（防超长留痕把续跑首请求直接撑爆；尾部截断保留最近消息）
+     */
+    public List<AuditLlmMessage> rebuildSeedMessages(Long defectId, int maxMessages) {
+        if (repository == null || defectId == null) {
+            return java.util.Collections.emptyList();
+        }
+        com.codeaudit.code_audit_backend.model.AgentConversationLogEntity latest =
+                repository.findTopByDefectIdOrderByIdDesc(defectId);
+        if (latest == null || !StringUtils.hasText(latest.getRunId())) {
+            return java.util.Collections.emptyList();
+        }
+        List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> run =
+                findByRun(defectId, latest.getRunId());
+        if (run.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        int limit = Math.max(1, maxMessages);
+        int from = run.size() > limit ? run.size() - limit : 0;
+        // 尾部截断不得从 tool 消息开头起（悬空）：前移到 user/system 边界
+        while (from > 0 && !isUserOrSystem(run.get(from))) {
+            from--;
+        }
+        List<AuditLlmMessage> seeds = new java.util.ArrayList<AuditLlmMessage>(run.size() - from);
+        for (int i = from; i < run.size(); i++) {
+            AuditLlmMessage rebuilt = toMessage(run.get(i));
+            if (rebuilt != null) {
+                seeds.add(rebuilt);
+            }
+        }
+        return seeds;
+    }
+
+    private static boolean isUserOrSystem(com.codeaudit.code_audit_backend.model.AgentConversationLogEntity entity) {
+        return AuditLlmMessage.ROLE_USER.equals(entity.getRole())
+                || AuditLlmMessage.ROLE_SYSTEM.equals(entity.getRole());
+    }
+
+    /** 实体 → 消息重建（assistant 带 toolArgs 时反序列化 toolCalls）。 */
+    static AuditLlmMessage toMessage(com.codeaudit.code_audit_backend.model.AgentConversationLogEntity entity) {
+        if (entity == null || !StringUtils.hasText(entity.getRole())) {
+            return null;
+        }
+        AuditLlmMessage message = new AuditLlmMessage();
+        message.setRole(entity.getRole());
+        message.setContent(entity.getContent());
+        if (AuditLlmMessage.ROLE_TOOL.equals(entity.getRole())) {
+            message.setToolCallId(entity.getToolCallId());
+            message.setName(entity.getToolName());
+            return message;
+        }
+        if (AuditLlmMessage.ROLE_ASSISTANT.equals(entity.getRole())
+                && StringUtils.hasText(entity.getToolArgs())) {
+            java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall> calls =
+                    new java.util.ArrayList<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall>();
+            try {
+                com.alibaba.fastjson2.JSONArray array =
+                        com.alibaba.fastjson2.JSONArray.parseArray(entity.getToolArgs());
+                if (array != null) {
+                    for (int i = 0; i < array.size(); i++) {
+                        com.alibaba.fastjson2.JSONObject obj = array.getJSONObject(i);
+                        if (obj == null) {
+                            continue;
+                        }
+                        com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall call =
+                                new com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmToolCall();
+                        call.setId(obj.getString("id"));
+                        call.setName(obj.getString("name"));
+                        call.setArguments(obj.getString("arguments"));
+                        calls.add(call);
+                    }
+                }
+            } catch (Exception ignored) {
+                // 坏 toolArgs：按无工具调用的 assistant 消息降级
+            }
+            if (!calls.isEmpty()) {
+                message.setToolCalls(calls);
+            }
+        }
+        return message;
+    }
+
     /** v2：运行内增量（id > afterId）。 */
     public List<com.codeaudit.code_audit_backend.model.AgentConversationLogEntity> findByRunAfterId(
             Long defectId, String runId, Long afterId) {

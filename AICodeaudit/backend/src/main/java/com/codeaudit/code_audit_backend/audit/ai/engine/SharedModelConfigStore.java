@@ -57,6 +57,10 @@ public class SharedModelConfigStore {
     private final SecurityAgentSecretCipher secretCipher;
     private final AiModelRouter aiModelRouter;
 
+    /** findBindingByModelName 的查找顺序（确定性：审计用途优先）。 */
+    private static final AiPurpose[] SNAPSHOT_MODEL_LOOKUP_PURPOSES =
+            {AiPurpose.AUDIT_LLM, AiPurpose.RAG_LLM, AiPurpose.CHAT_LLM};
+
     /** Provider 匹配结果（§6 定稿输出）。 */
     public static final class ProviderMatch {
         public final String providerId;
@@ -266,6 +270,10 @@ public class SharedModelConfigStore {
         if (resolution == null) {
             return null;
         }
+        return viewFromResolution(resolution);
+    }
+
+    private static SharedModelConfig viewFromResolution(AiModelRouter.Resolution resolution) {
         SharedModelConfig view = new SharedModelConfig();
         view.setSource(SharedModelConfig.SOURCE_SHARED);
         view.setProviderId(AiModelRouter.providerIdOf(resolution.getEntry()));
@@ -279,6 +287,30 @@ public class SharedModelConfigStore {
         view.setModelNameSource(SharedModelConfig.MODEL_SOURCE_LLM_AUDIT_MODEL);
         view.setProviderBinding(AiModelRouter.providerBindingOf(resolution.getEntry()));
         return view;
+    }
+
+    /**
+     * 按模型名反查注册表用途绑定（快照跨供应商保护）：请求级快照模型不属于共享底座时，
+     * 以绑定模型名定位它真正归属的条目（端点+密钥+协议整体切换），避免"只换模型名、端点不变"
+     * 的跨供应商错配（如 deepseek 模型名打到智谱端点 → 400 模型不存在）。
+     * 查找顺序 AUDIT_LLM → RAG_LLM → CHAT_LLM，命中即返回；未命中返回 null（调用方回落原行为）。
+     */
+    public SharedModelConfig findBindingByModelName(String modelName) {
+        if (aiModelRouter == null || !StringUtils.hasText(modelName)) {
+            return null;
+        }
+        String target = modelName.trim();
+        for (AiPurpose purpose : SNAPSHOT_MODEL_LOOKUP_PURPOSES) {
+            AiModelRouter.Resolution resolution = aiModelRouter.resolveQuietly(purpose);
+            if (resolution == null || resolution.getBinding() == null) {
+                continue;
+            }
+            String bound = resolution.getBinding().getModelName();
+            if (target.equals(bound == null ? null : bound.trim())) {
+                return viewFromResolution(resolution);
+            }
+        }
+        return null;
     }
 
     /** 旧中性键读路径（迁移前/回滚期；含密文解密与 §6.1/§6.2 补齐）。 */

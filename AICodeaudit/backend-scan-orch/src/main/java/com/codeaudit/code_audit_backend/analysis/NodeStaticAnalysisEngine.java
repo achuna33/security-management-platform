@@ -120,9 +120,16 @@ public class NodeStaticAnalysisEngine implements StaticAnalysisEngine {
             lockfileHandoffService.remember(request.getTaskId(), NodeLockfileMapper.fromFacts(facts));
             AnalysisResult result = NodeFactMapper.toResult(request.getAnalysisRunId(), facts);
             Map<String, Object> graph = callGraphPersistenceService.buildGraph(facts);
+            // 多语言链证据 PR-4（N3）：routes 随项目图透传——WorkerChainEnvelopeBuilder
+            // 用 handlerLogicalId 做 finding 链入口的精确匹配
+            if (facts.get("routes") instanceof List && !((List<?>) facts.get("routes")).isEmpty()) {
+                graph.put("routes", facts.get("routes"));
+            }
             result.setCallGraph(graph);
             callGraphPersistenceService.persist(request.getProjectId(), request.getAnalysisRunId(), graph);
             findingPersistenceService.persist(request, result);
+            // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
+            findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);
             return new AnalysisHandle(request.getAnalysisRunId(), engineCode(), AnalysisState.COMPLETED,

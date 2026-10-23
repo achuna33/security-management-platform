@@ -97,7 +97,7 @@ func TestContractAnalysisResultFull(t *testing.T) {
 	if len(proven.Evidence) != 1 || proven.Evidence[0].Kind != "SOURCE" || proven.Evidence[0].TaintState != "TAINTED" {
 		t.Fatalf("evidence 不符: %+v", proven.Evidence)
 	}
-	if len(proven.Chains) != 1 || proven.ScoreBreakdown["base"].(float64) != 0.6 {
+	if len(proven.Chains) != 1 || proven.ScoreBreakdown["basePercent"].(float64) != 50 {
 		t.Fatalf("chains/scoreBreakdown 不符: %+v / %+v", proven.Chains, proven.ScoreBreakdown)
 	}
 	if result.Metrics.FailedFileCount != 1 || result.Metrics.StageMetrics["artifactCount"].(float64) != 96 {

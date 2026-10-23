@@ -448,6 +448,16 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
             findings = outcome.getFindings();
             degraded = outcome.getDegradedReason();
             auditSummary = outcome.getAuditSummary();
+            // TODO-160/INV-A2：预算硬绑定——运行期预算触顶强制 PARTIAL + bound{reason, 界}，
+            // 压过模型自报 COMPLETE；模型自报 PARTIAL 缺 bound 时补 MODEL_SELF_PARTIAL/触顶原因。
+            // 触顶口径与 context.checkAbort() 一致（used > limit），临界（恰好用满）允许 COMPLETE。
+            AuditSummaryBudgetBinder.BindResult bound = AuditSummaryBudgetBinder.bind(
+                    auditSummary, budgetUsage(context, outcome.getTurnsUsed()));
+            auditSummary = bound.summary;
+            if (bound.exhaustionReason != null) {
+                String budgetDegraded = "AI_MEM_BUDGET_" + bound.exhaustionReason;
+                degraded = StringUtils.hasText(degraded) ? degraded : budgetDegraded;
+            }
             if (!AuditSummaryValidator.isComplete(auditSummary)) {
                 degraded = StringUtils.hasText(degraded) ? degraded : "AI_MEM_COVERAGE_PARTIAL";
                 warnings = new ArrayList<AnalysisWarning>();
@@ -522,6 +532,22 @@ public class AiMemStaticAnalysisEngine implements StaticAnalysisEngine {
         metrics.put("tokensUnknown", context.isTokensUnknown());
         metrics.put("maxTokensPerRun", context.getMaxTokensTotal());
         return metrics;
+    }
+
+    /**
+     * 预算用量快照（TODO-160 覆盖声明绑定）：token/时间取运行期硬闸（run context），
+     * 文件数/轮次取引擎配置与 Agent 透传（一次性 prompt 路径 turnsUsed=null，不判 BUDGET_TURNS）。
+     */
+    private AuditSummaryBudgetBinder.BudgetUsage budgetUsage(AiMemRunContext context, Integer turnsUsed) {
+        return new AuditSummaryBudgetBinder.BudgetUsage(
+                context.getMaxTokensTotal(),
+                context.totalTokens(),
+                context.isTokensUnknown(),
+                context.getDeadlineMillis(),
+                System.currentTimeMillis(),
+                properties.getMaxFiles(),
+                turnsUsed,
+                turnsUsed != null ? properties.getAgentMaxTurns() : null);
     }
 
     /** 看门狗：run 时间预算强制 + 中断失联兜底 + 终态 TTL 淘汰 + 容量上限。 */

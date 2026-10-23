@@ -54,6 +54,9 @@ const formatLocalTime = (value?: string | null) => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
 };
 
+/** 可选用途不在总览列示：CHAT_LLM 未绑定自动回退 RAG 生成→审计模型，RAG_EMBEDDING 未绑定回退哈希向量 */
+const OVERVIEW_HIDDEN_PURPOSES = new Set(['CHAT_LLM', 'RAG_EMBEDDING']);
+
 interface BindingFormValues {
   entryId: number;
   modelName: string;
@@ -100,7 +103,7 @@ const AiConfigOverviewPanel: React.FC = () => {
         get<PurposeBinding[]>('/api/system/ai-providers/purpose-bindings'),
       ]);
       setEntries(entryList || []);
-      setBindings(bindingList || []);
+      setBindings((bindingList || []).filter((b) => !OVERVIEW_HIDDEN_PURPOSES.has(b.purpose)));
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : '加载 AI 配置总览失败');
       message.error('加载 AI 配置总览失败');
@@ -435,11 +438,7 @@ const AiConfigOverviewPanel: React.FC = () => {
         </Form.Item>
         <Form.Item
           label="模型"
-          extra={
-            bindingModal?.purpose === 'RAG_EMBEDDING'
-              ? '嵌入用途需条目支持 /embeddings（OpenAI 兼容）；不支持时检索回退哈希向量'
-              : '「获取列表」从所选条目的供应商实时拉取；列表不全时可直接输入模型名'
-          }
+          extra="「获取列表」从所选条目的供应商实时拉取；列表不全时可直接输入模型名"
           style={{ marginBottom: 0 }}
         >
           <Space.Compact style={{ width: '100%' }}>

@@ -77,7 +77,9 @@ public class AiMemLlmAuditor {
                     if (summary == null) {
                         summary = AuditSummaryValidator.partialFallback("agent omitted auditSummary");
                     }
-                    return new AiMemAuditOutcome(agentFindings, null, summary);
+                    // TODO-160：透传 Agent 轮数给引擎预算绑定（BUDGET_TURNS 界）
+                    return new AiMemAuditOutcome(agentFindings, null, summary,
+                            agentOutcome.getTurnsUsed());
                 }
                 // A provider can end the tool loop after emitting a useful
                 // checkpoint but before submit_findings.  Preserve those rows when

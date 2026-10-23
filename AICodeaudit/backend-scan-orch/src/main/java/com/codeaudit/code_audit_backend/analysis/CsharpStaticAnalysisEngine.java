@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -108,6 +110,11 @@ public class CsharpStaticAnalysisEngine implements StaticAnalysisEngine {
             Map<String, Object> facts = CsharpFactMapper.extractFacts(envelope);
             AnalysisResult result = CsharpFactMapper.toResult(request.getAnalysisRunId(), facts);
             Map<String, Object> graph = callGraphPersistenceService.buildGraph(facts);
+            // 多语言链证据 PR-3（C3）：routes 随项目图透传——WorkerChainEnvelopeBuilder
+            // 用它做 finding 所属方法的路由精确匹配（action=Type.Method + 文件一致性）
+            if (facts.get("routes") instanceof List && !((List<?>) facts.get("routes")).isEmpty()) {
+                graph.put("routes", facts.get("routes"));
+            }
             result.setCallGraph(graph);
             Map<String, Object> graphFacts = withAffectedFiles(facts, request.getChangedFiles());
             if (hasAffectedFiles(graphFacts)) {
@@ -117,6 +124,8 @@ public class CsharpStaticAnalysisEngine implements StaticAnalysisEngine {
                 callGraphPersistenceService.persist(request.getProjectId(), request.getAnalysisRunId(), graph);
             }
             findingPersistenceService.persist(request, result);
+            // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
+            findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);
             return new AnalysisHandle(request.getAnalysisRunId(), engineCode(), AnalysisState.COMPLETED,

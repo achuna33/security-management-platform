@@ -48,7 +48,7 @@ export type DefectAuditRecord = {
   aiAuditModelRagProvider?: string | null;
   findingId?: number;
   vulnNo?: string;
-  /** 发现来源：SAST / LLM（缺省 SAST） */
+  /** 发现来源：SAST / LLM / HYBRID（双源同 sink 合并，TODO-159；缺省 SAST） */
   discoverySource?: string | null;
   aiSuggestedStatus?: string;
   diffStatus?: string;

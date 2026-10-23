@@ -2,21 +2,60 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "node-facts-v1",
   "type": "object",
-  "required": ["schemaVersion", "project", "symbols", "routes", "calls", "parseErrors", "findings"],
+  "required": [
+    "schemaVersion",
+    "project",
+    "symbols",
+    "routes",
+    "calls",
+    "parseErrors",
+    "findings"
+  ],
   "properties": {
-    "schemaVersion": { "const": "node-facts-v1" },
+    "schemaVersion": {
+      "const": "node-facts-v1"
+    },
     "project": {
       "type": "object",
-      "required": ["language"],
+      "required": [
+        "language"
+      ],
       "properties": {
-        "language": { "const": "javascript" },
-        "framework": { "type": "string" }
+        "language": {
+          "const": "javascript"
+        },
+        "framework": {
+          "type": "string"
+        }
       }
     },
-    "symbols": { "type": "array" },
-    "routes": { "type": "array" },
-    "calls": { "type": "array" },
-    "findings": { "type": "array" },
-    "parseErrors": { "type": "array" }
-  }
+    "symbols": {
+      "type": "array"
+    },
+    "routes": {
+      "type": "array"
+    },
+    "calls": {
+      "type": "array"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "properties": {
+          "chains": {
+            "type": "array",
+            "description": "链证据快照（加性，v2 说明）：每条 {chainKey,nodes[{logicalId,file,line,name}],edges[{from,to,kind,callSiteLine}],entry{type,ref,logicalId},sanitizers,verdict,coverage}；collectFindings 的 entry→sink 栈展开；JS 无参数类型，节点身份 logicalId 直通（keyQuality=LOGICAL_ID），禁止伪造 paramTypes。required 不变，旧消费方忽略",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "parseErrors": {
+      "type": "array"
+    }
+  },
+  "description": " v2（加性）：findings[].trace 扩为全序列、新增 chains[]；schemaVersion 仍为 node-facts-v1（字段加性不升版本）。"
 }

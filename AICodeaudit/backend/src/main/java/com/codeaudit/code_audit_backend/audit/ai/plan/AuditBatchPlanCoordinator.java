@@ -69,9 +69,18 @@ public class AuditBatchPlanCoordinator {
                     }
                     List<String> evidence = new ArrayList<String>();
                     evidence.add("finding:" + defect.getId());
+                    // TODO-161/A3 来源分类：discoverySource=LLM 的巡检发现记 LLM_FINDING
+                    // （非 mandatory，复核策略随 A5 接入）；SAST/HYBRID/空 一律 SAST_FINDING
+                    // （mandatory——HYBRID 主行承载 SAST 证据锚点，INV-1 义务不被稀释）。
+                    // 派发清单不变（两类单元照样审计），SAST_ONLY 等价性不受影响。
+                    String discoverySource = defect.getDiscoverySource() == null ? ""
+                            : defect.getDiscoverySource().trim().toUpperCase(java.util.Locale.ROOT);
+                    com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin origin =
+                            "LLM".equals(discoverySource)
+                                    ? com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin.LLM_FINDING
+                                    : com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin.SAST_FINDING;
                     sastUnits.add(AuditPlanUnit.of("vuln:" + defect.getId(),
-                            com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin.SAST_FINDING,
-                            severityPriority(defect), evidence));
+                            origin, severityPriority(defect), evidence));
                 }
             }
             this.planId = planService.beginOrMerge(projectId, scene, mode, sastUnits, projectDir, diffFiles);

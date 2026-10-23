@@ -1,0 +1,4 @@
+# TODO-159 真机验证用（临时，不入库）：Docker 内 Maven Central 网络截断时的
+# 叠层镜像——宿主机离线打包 jar 覆盖运行时镜像的 /app/app.jar，其余层复用。
+FROM aicodeaudit-backend:newcode
+COPY backend/target/code-audit-backend-2026.10-SNAPSHOT.jar /app/app.jar

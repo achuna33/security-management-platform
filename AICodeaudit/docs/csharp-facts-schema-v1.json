@@ -492,10 +492,20 @@
             },
             "additionalProperties": true
           }
+        },
+        "chains": {
+          "type": "array",
+          "description": "链证据快照（加性，v2 说明）：每条 {chainKey,nodes[{logicalId,file,line,name,className,signature,paramTypes}],edges[{from,to,kind,callSiteLine}],entry,sanitizers,verdict,coverage}；与 trace 同源（TaintPathCollector 全序列），required 不变，旧消费方忽略",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "description": " v2 加性扩展：trace 扩为源→传播→sink 全序列（Roslyn IOperation 污点路径，TaintPathCollector）；新增 chains[]（结构化路径快照）。"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "description": " v2（加性）：findings[].trace 携带全序列、chains[] 结构化链；schemaVersion 仍为 csharp-facts-v1（字段加性不升版本）。"
 }

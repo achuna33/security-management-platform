@@ -1,0 +1,143 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://codeaudit.example/contracts/worker-v1/schema/worker-call-graph-v2.schema.json",
+  "title": "worker-call-graph/v2",
+  "description": "语言中立的 finding 级链证据信封（C#/Node/Go 共用）。chains[] 是权威结构：每条链自包含（entry/nodes/edges/sanitizers/verdict/coverage）；relationship/a/xN/paths[] 是兼容投影，属性值必须全为字符串（AI 侧 CallChainCodeExtractor 按 Map<String,String> 消费），不参与链身份。旧信封 php-call-graph/v1、go-call-graph/v1 不删除，adapter 侧兼容。设计见 outputs/多语言链证据与能力增强方案-2026-10-20.md §4。",
+  "type": "object",
+  "required": ["schemaVersion", "language", "engine"],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": "worker-call-graph/v2" },
+    "language": { "enum": ["csharp", "javascript", "go"] },
+    "engine": { "enum": ["CSHARP_SAST", "NODE_SAST", "GO_DEEP"] },
+    "sink": { "$ref": "#/definitions/sinkRef" },
+    "chains": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/chain" }
+    },
+    "relationship": { "type": "string", "description": "主链兼容投影（nodeKey0->nodeKey1->…）" },
+    "paths": {
+      "type": "array",
+      "description": "全链兼容投影（AI 多链）；每条与顶层 relationship 同构",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "pathsTruncated": { "type": "boolean" },
+    "workerGraph": {
+      "type": ["object", "null"],
+      "description": "per-finding 子图（链节点闭包 ∪ 证据节点；边帽 400），禁止逐 finding 复制全图",
+      "additionalProperties": true
+    },
+    "keyQuality": { "$ref": "#/definitions/keyQuality" }
+  },
+  "definitions": {
+    "sinkRef": {
+      "type": "object",
+      "required": ["logicalId"],
+      "additionalProperties": true,
+      "properties": {
+        "logicalId": { "type": "string", "minLength": 1 },
+        "file": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"], "minimum": 0 },
+        "name": { "type": ["string", "null"] }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "required": ["nodes"],
+      "additionalProperties": true,
+      "properties": {
+        "chainKey": {
+          "type": "string",
+          "description": "sha256(sinkId + 节点键序列)；证据侧稳定键，不与 S1 chainId 混用"
+        },
+        "entry": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "type": {
+              "enum": ["HTTP_ROUTE", "MQ_LISTENER", "CRON", "CLI", "RPC", "INTERNAL", "UNKNOWN"]
+            },
+            "ref": { "type": ["string", "null"] },
+            "logicalId": { "type": ["string", "null"] }
+          }
+        },
+        "sink": { "$ref": "#/definitions/sinkRef" },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/node" }
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/edge" }
+        },
+        "sanitizers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "verdict": {
+          "enum": ["PROVEN", "SANITIZED", "NOT_REACHABLE", "INCONCLUSIVE", "CANDIDATE"]
+        },
+        "coverage": { "$ref": "#/definitions/coverage" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["logicalId"],
+      "additionalProperties": true,
+      "properties": {
+        "logicalId": { "type": "string", "minLength": 1 },
+        "file": { "type": ["string", "null"] },
+        "line": { "type": ["integer", "null"], "minimum": 0 },
+        "name": { "type": ["string", "null"] },
+        "className": { "type": ["string", "null"] },
+        "signature": { "type": ["string", "null"] },
+        "paramTypes": {
+          "type": ["array", "null"],
+          "description": "参数类型短名/全名列表；JS 无类型时必须为 null（禁止伪造）",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to"],
+      "additionalProperties": true,
+      "properties": {
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 },
+        "kind": {
+          "enum": ["STATIC_CALL", "DYNAMIC_DISPATCH", "REFLECTION", "ROUTE_BINDING",
+                   "CALLBACK_REG", "STORAGE_MEDIATED", "EVAL_INCLUDE", "AGENT_INFERRED", "UNKNOWN"]
+        },
+        "callSiteLine": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["COMPLETE", "BOUNDED"] },
+        "boundKind": { "enum": ["DEPTH", "CHAINS", "BRANCH", "TIME"] },
+        "boundValue": { "type": ["integer", "string", "null"] },
+        "reason": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "BOUNDED" } } },
+          "then": { "required": ["boundKind", "boundValue", "reason"] }
+        }
+      ]
+    },
+    "keyQuality": {
+      "type": "object",
+      "required": ["level"],
+      "additionalProperties": true,
+      "properties": {
+        "level": { "enum": ["LOGICAL_ID", "FILE_METHOD", "FILE_METHOD_PARAMS"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

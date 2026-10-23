@@ -38,6 +38,7 @@ interface VulnerabilityDTO {
   sourceLink: string;
   slink: string;
   vulnNo?: string;
+  discoverySource?: string | null;
   aiAuditResult?: string;
   aiAuditConclusion?: string;
   hit?: boolean;
@@ -47,6 +48,19 @@ interface VulnerabilityDTO {
 interface ProjectOption {
   id: number;
   name: string;
+}
+
+/** 服务端分页响应（GET /api/vulnerabilities?page&size）：当前页切片 + 当前筛选口径的聚合。 */
+interface VulnerabilityFilterPage {
+  total: number;
+  page: number;
+  size: number;
+  bySeverity: Record<string, number> | null;
+  byStatus: Record<string, number> | null;
+  byType: Record<string, number> | null;
+  /** 发现来源 → 数量（TODO-159）：SAST/LLM/HYBRID，NULL/空已由后端归一为 SAST。 */
+  byDiscoverySource?: Record<string, number> | null;
+  items: VulnerabilityDTO[] | null;
 }
 
 interface CreateVulnerabilityForm {
@@ -66,6 +80,7 @@ interface FilterState {
   severity: string | undefined;
   status: string | undefined;
   type: string | undefined;
+  discoverySource: string | undefined;
   keyword: string;
 }
 
@@ -76,6 +91,19 @@ interface SavedFilterTemplate {
 }
 
 const FILTER_TEMPLATE_STORAGE_KEY = 'vulnerability_filter_templates_v1';
+
+/** 旧版全量数组响应降级用：按行属性计数（空值归 unknown，与后端聚合口径一致）。 */
+const countRowsBy = (
+  rows: VulnerabilityDTO[],
+  keyOf: (row: VulnerabilityDTO) => string | undefined
+): Record<string, number> => {
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    const key = keyOf(row) || 'unknown';
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+};
 
 // 漏洞管理页面组件
 const Vulnerabilities: React.FC = () => {
@@ -89,6 +117,12 @@ const Vulnerabilities: React.FC = () => {
   const [vulnerabilities, setVulnerabilities] = useState<VulnerabilityDTO[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  // 服务端分页后的当前筛选聚合（统计卡 + 类型下拉不再依赖全量行）
+  const [filterStats, setFilterStats] = useState<{
+    bySeverity: Record<string, number>;
+    byStatus: Record<string, number>;
+    byType: Record<string, number>;
+  }>({ bySeverity: {}, byStatus: {}, byType: {} });
   // 支持 /vulnerabilities?severity=high 直达筛选（仪表盘高危入口）
   const [filters, setFilters] = useState<FilterState>(() => {
     const severityParam = new URLSearchParams(window.location.search).get('severity') ?? undefined;
@@ -98,11 +132,14 @@ const Vulnerabilities: React.FC = () => {
         severityParam && ['high', 'medium', 'low'].includes(severityParam) ? severityParam : undefined,
       status: undefined as string | undefined,
       type: undefined as string | undefined,
+      discoverySource: undefined as string | undefined,
       keyword: ''
     };
   });
   const [savedTemplates, setSavedTemplates] = useState<SavedFilterTemplate[]>([]);
   const [newTemplateName, setNewTemplateName] = useState('');
+  // 关键字输入即时回显到本地 state，防抖 300ms 才提交到 filters 触发请求
+  const [keywordInput, setKeywordInput] = useState('');
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [form] = Form.useForm<CreateVulnerabilityForm>();
@@ -118,7 +155,7 @@ const Vulnerabilities: React.FC = () => {
   const [sourceCodeFileName, setSourceCodeFileName] = useState<string>('');
   const [sourceCodeLineNumber, setSourceCodeLineNumber] = useState<number>(0);
 
-  // 加载漏洞列表
+  // 加载漏洞列表（服务端分页：后端只返回当前页切片 + 当前筛选聚合）
   const loadVulnerabilities = async () => {
     setIsLoading(true);
     try {
@@ -128,12 +165,44 @@ const Vulnerabilities: React.FC = () => {
       if (filters.severity) params.append('severity', filters.severity);
       if (filters.status) params.append('status', filters.status);
       if (filters.type) params.append('type', filters.type);
+      if (filters.discoverySource) params.append('discoverySource', filters.discoverySource);
       if (filters.keyword.trim()) params.append('keyword', filters.keyword.trim());
+      params.append('page', String(pagination.current - 1));
+      params.append('size', String(pagination.pageSize));
 
-      const query = params.toString();
-      const data = await get<VulnerabilityDTO[]>(`/api/vulnerabilities${query ? `?${query}` : ''}`);
-      setVulnerabilities(data);
-      setPagination(prev => ({ ...prev, total: data.length }));
+      const data = await get<VulnerabilityFilterPage | VulnerabilityDTO[]>(
+        `/api/vulnerabilities?${params.toString()}`
+      );
+      // 旧版后端（未重启/未升级）不认识 page 参数，返回全量数组：
+      // 降级为前端统计 + antd 本地分页，保证页面可用不崩溃
+      if (Array.isArray(data)) {
+        setVulnerabilities(data);
+        setPagination(prev => ({ ...prev, total: data.length }));
+        setFilterStats({
+          bySeverity: countRowsBy(data, v => v.severity),
+          byStatus: countRowsBy(data, v => v.status),
+          byType: countRowsBy(data, v => v.type)
+        });
+        return;
+      }
+      const items = Array.isArray(data.items) ? data.items : [];
+      // total 守卫：响应缺失 total 时按当前页行数兜底，绝不让 undefined 进 state（统计卡会崩）
+      const total = typeof data.total === 'number' ? data.total : items.length;
+      // 删除末页最后一条后当前页可能越界为空：回退到实际末页重新拉取
+      if (items.length === 0 && total > 0 && pagination.current > 1) {
+        setPagination(prev => ({
+          ...prev,
+          current: Math.max(1, Math.ceil(total / prev.pageSize))
+        }));
+        return;
+      }
+      setVulnerabilities(items);
+      setPagination(prev => ({ ...prev, total }));
+      setFilterStats({
+        bySeverity: data.bySeverity ?? {},
+        byStatus: data.byStatus ?? {},
+        byType: data.byType ?? {}
+      });
     } catch (error) {
       console.error('Error loading vulnerabilities:', error);
       message.error('加载漏洞列表失败');
@@ -257,10 +326,20 @@ const Vulnerabilities: React.FC = () => {
     setSourceCodeLineNumber(0);
   };
 
-  // 页面加载时获取所有漏洞
+  // 页面加载时获取漏洞列表：筛选或翻页变化时重新拉取当前页
   useEffect(() => {
     loadVulnerabilities();
-  }, [filters]);
+  }, [filters, pagination.current, pagination.pageSize]);
+
+  // 关键字防抖提交：停顿 300ms 才进入 filters；与 filters 同步的变更（重置/模板）不重复触发
+  useEffect(() => {
+    if (keywordInput === filters.keyword) return;
+    const timer = setTimeout(() => {
+      setFilters(prev => ({ ...prev, keyword: keywordInput }));
+      setPagination(prev => ({ ...prev, current: 1 }));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [keywordInput, filters.keyword]);
 
   useEffect(() => {
     loadProjects();
@@ -282,19 +361,26 @@ const Vulnerabilities: React.FC = () => {
       severity: undefined,
       status: undefined,
       type: undefined,
+      discoverySource: undefined,
       keyword: ''
     });
+    setKeywordInput('');
+    setPagination(prev => ({ ...prev, current: 1 }));
   };
 
   const applyQuickFilter = (partial: Partial<FilterState>) => {
+    const nextKeyword = partial.keyword ?? '';
     setFilters({
       projectId: undefined,
       severity: undefined,
       status: undefined,
       type: undefined,
-      keyword: '',
+      discoverySource: undefined,
+      keyword: nextKeyword,
       ...partial
     });
+    setKeywordInput(nextKeyword);
+    setPagination(prev => ({ ...prev, current: 1 }));
   };
 
   const saveCurrentFilterTemplate = () => {
@@ -324,6 +410,8 @@ const Vulnerabilities: React.FC = () => {
     const template = savedTemplates.find(t => t.id === templateId);
     if (!template) return;
     setFilters(template.filters);
+    setKeywordInput(template.filters.keyword);
+    setPagination(prev => ({ ...prev, current: 1 }));
     message.success(`已应用模板：${template.name}`);
   };
 
@@ -338,10 +426,11 @@ const Vulnerabilities: React.FC = () => {
   const isTemplateActive = (template: SavedFilterTemplate) =>
     JSON.stringify(template.filters) === JSON.stringify(filters);
 
-  const typeOptions = useMemo(() => {
-    const types = vulnerabilities.map(v => v.type).filter(Boolean);
-    return Array.from(new Set(types));
-  }, [vulnerabilities]);
+  const typeOptions = useMemo(() => (
+    Object.entries(filterStats.byType)
+      .sort((a, b) => b[1] - a[1])
+      .map(([type]) => type)
+  ), [filterStats.byType]);
 
   // 描边式信号灯胶囊（替代实心 Tag，长时间扫读不刺眼）
   const pillStyle = (fg: string, bg: string, border: string): React.CSSProperties => ({
@@ -538,6 +627,36 @@ const Vulnerabilities: React.FC = () => {
       )
     },
     {
+      title: '来源',
+      dataIndex: 'discoverySource',
+      key: 'discoverySource',
+      width: 78,
+      render: (source: string | null | undefined, record: VulnerabilityDTO) => {
+        const resolved = (source ?? 'SAST').trim().toUpperCase() || 'SAST';
+        const meta = resolved === 'HYBRID'
+          ? { color: 'gold', tip: 'SAST 与 LLM 双源命中合并（证据并集）' }
+          : resolved === 'LLM'
+            ? { color: 'purple', tip: 'LLM Agent 巡检发现' }
+            : { color: 'blue', tip: 'SAST 规则引擎发现' };
+        return (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            <Tag color={meta.color} style={{ fontSize: 10, padding: '0 5px', margin: 0 }} title={meta.tip}>
+              {resolved}
+            </Tag>
+            {(record.variantCount ?? 0) > 0 && (
+              <Tag
+                color="default"
+                style={{ fontSize: 10, padding: '0 4px', margin: 0, cursor: 'default' }}
+                title={`同 sink 不同链的变体 ${record.variantCount} 条（VARIANT_OF：数据保留、独立证据，未合并）`}
+              >
+                +{record.variantCount}
+              </Tag>
+            )}
+          </span>
+        );
+      }
+    },
+    {
       title: 'AI结论',
       key: 'aiAudit',
       width: 150,
@@ -653,16 +772,16 @@ const Vulnerabilities: React.FC = () => {
         </Space>}
       />
 
-      {/* 漏洞统计（真实结果集即时统计） */}
+      {/* 漏洞统计（后端分页聚合，与当前筛选同口径） */}
       <Card className="workbench-risk-overview" style={{ ...ps.card, marginBottom: 24 }} styles={{ body: { padding: '22px 24px' } }}>
         <div className="workbench-risk-caption">当前筛选结果</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 16 }}>
           {[
-            { label: '漏洞总数', value: vulnerabilities.length, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
-            { label: '高危', value: vulnerabilities.filter(v => v.severity === 'high').length, color: tokens.color.risk.high.fg, filter: { severity: 'high' } as Partial<FilterState> },
-            { label: '中危', value: vulnerabilities.filter(v => v.severity === 'medium').length, color: tokens.color.risk.medium.fg, filter: { severity: 'medium' } as Partial<FilterState> },
-            { label: '低危', value: vulnerabilities.filter(v => v.severity === 'low').length, color: tokens.color.risk.low.fg, filter: { severity: 'low' } as Partial<FilterState> },
-            { label: '未处理', value: vulnerabilities.filter(v => v.status === 'open').length, color: tokens.color.status.error, filter: { status: 'open' } as Partial<FilterState> },
+            { label: '漏洞总数', value: pagination.total, color: tokens.color.text.primary, filter: {} as Partial<FilterState> },
+            { label: '高危', value: filterStats.bySeverity.high ?? 0, color: tokens.color.risk.high.fg, filter: { severity: 'high' } as Partial<FilterState> },
+            { label: '中危', value: filterStats.bySeverity.medium ?? 0, color: tokens.color.risk.medium.fg, filter: { severity: 'medium' } as Partial<FilterState> },
+            { label: '低危', value: filterStats.bySeverity.low ?? 0, color: tokens.color.risk.low.fg, filter: { severity: 'low' } as Partial<FilterState> },
+            { label: '未处理', value: filterStats.byStatus.open ?? 0, color: tokens.color.status.error, filter: { status: 'open' } as Partial<FilterState> },
           ].map((item) => (
             <button
               key={item.label}
@@ -693,8 +812,8 @@ const Vulnerabilities: React.FC = () => {
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
             <Input
               placeholder="关键字（文件/描述/建议）"
-              value={filters.keyword}
-              onChange={(e) => handleFilterChange('keyword', e.target.value)}
+              value={keywordInput}
+              onChange={(e) => setKeywordInput(e.target.value)}
               allowClear
               style={{ width: 240 }}
               prefix={<SearchOutlined />}
@@ -744,6 +863,17 @@ const Vulnerabilities: React.FC = () => {
               {typeOptions.map(type => (
                 <Option key={type} value={type}>{getVulnerabilityTypeLabel(type)}</Option>
               ))}
+            </Select>
+            <Select
+              placeholder="按来源筛选"
+              style={{ width: 120 }}
+              allowClear
+              value={filters.discoverySource}
+              onChange={(value) => handleFilterChange('discoverySource', value)}
+            >
+              <Option value="SAST">SAST 规则</Option>
+              <Option value="LLM">LLM 巡检</Option>
+              <Option value="HYBRID">双源合并</Option>
             </Select>
             <Button icon={<ReloadOutlined />} onClick={clearFilters}>
               重置
@@ -814,10 +944,7 @@ const Vulnerabilities: React.FC = () => {
           <Table
             size="middle"
             columns={columns}
-            dataSource={vulnerabilities.slice(
-              (pagination.current - 1) * pagination.pageSize,
-              pagination.current * pagination.pageSize
-            )}
+            dataSource={vulnerabilities}
             rowKey="id"
             pagination={{
               ...pagination,

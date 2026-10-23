@@ -41,6 +41,8 @@ public class AuditChainViewController {
 
     private final AuditChainStoreService auditChainStoreService;
     private final FindingEvidencePersistenceService findingEvidencePersistenceService;
+    /** PR-6 观测面：链证据指标看板（多语言链证据方案 §8.2 口径的持久层聚合）。 */
+    private final com.codeaudit.code_audit_backend.analysis.chain.ChainEvidenceStatsService chainEvidenceStatsService;
     /** TODO-130：链邻域实时查询（可选装配；缺 Neo4j 时端点降级返回空邻域）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.codeaudit.code_audit_backend.analysis.chain.graph.Neo4jAdjacencyProvider adjacencyProvider;
@@ -868,6 +870,16 @@ public class AuditChainViewController {
      * 同帧链（单节点零边）能力上线后的存量补建入口；幂等——storeChains 按 chainId upsert，
      * 已存在的链不重复。重扫同样会走新逻辑，本端点只服务「不想重扫就补看链」的场景。
      */
+    /**
+     * PR-6 观测面：项目级链证据指标（方案 §8.2 口径）——有链率（v2 信封 / AI paths 可见）、
+     * 链落库量与 entry/coverage 质量、同帧单节点链占比、信封体积分位、运行时坏链计数。
+     * 供链看板/黑板消费；SQL 聚合自 audit_chain / audit_chain_edge / vulnerabilities。
+     */
+    @GetMapping("/projects/{projectId}/chain-stats")
+    public ResponseEntity<Map<String, Object>> chainStats(@PathVariable("projectId") Long projectId) {
+        return ResponseEntity.ok(chainEvidenceStatsService.projectStats(projectId));
+    }
+
     @PostMapping("/projects/{projectId}/chains/replay")
     public ResponseEntity<Map<String, Object>> replayChains(@PathVariable("projectId") Long projectId) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();

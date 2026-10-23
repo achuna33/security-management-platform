@@ -13,7 +13,9 @@ import org.springframework.util.StringUtils;
  * <ul>
  *   <li>SHARED（默认）：凭据/协议/端点取共享中性键（§6.1/§6.2 已补齐分流）；
  *       模型名 ① 请求级快照 ② LLM_AUDIT_MODEL ③ DIFY_CUSTOM_MODEL_NAME ④ 快速失败；
- *       snapshot.provider 非空时做 providerId + endpoint 绑定校验（§7.1）；</li>
+ *       快照模型不属于共享底座时，先按注册表绑定反查其归属条目并整体切换端点/密钥
+ *       （防止"deepseek 模型名打到智谱端点"类跨供应商 400），再 snapshot.provider 非空时
+ *       做 providerId + endpoint 绑定校验（§7.1，对切换后的条目生效）；</li>
  *   <li>DEDICATED：完全取 skill_engine_config 独立档案，快照仅落库不参与解析（§7.2）。</li>
  * </ul>
  * 任何未配置/不可解析均快速失败并返回稳定 errorCode（§7.6），不静默降级、不静默用错模型。
@@ -91,7 +93,8 @@ public class SharedModelConfigResolver {
     /**
      * 聊天（chat/stream-chat）用途解析：SHARED 来源下底座取 RAG_LLM 绑定的完整配置
      * （端点+密钥+模型），跨 Provider 生效——平台设置中 RAG 条目测试通过即可使用；
-     * snapshotModel（项目级 RAG 覆盖）仅在底座上覆盖模型名。DEDICATED 与审计一致。
+     * snapshotModel（项目级 RAG 覆盖）先按注册表反查归属条目（不属于底座时整体切换），
+     * 再覆盖模型名。DEDICATED 与审计一致。
      */
     public SharedModelConfig resolveForChat(String snapshotModel, String snapshotProvider, String snapshotBinding) {
         SkillEngineConfig config = configService.get();
@@ -109,6 +112,20 @@ public class SharedModelConfigResolver {
 
     private SharedModelConfig resolveSharedBase(SharedModelConfig shared, String snapshotModel,
                                                 String snapshotProvider, String snapshotBinding) {
+        // 快照跨供应商保护：用户本次选择的模型名不属于共享底座时，切换到该模型在注册表绑定中
+        // 归属的条目（端点+密钥+协议一起换，"按用户选择的来"）；未选模型保持底座原样（默认走
+        // 设置里配置的模型）；模型名在任何绑定都找不到时维持"仅覆盖模型名"的既有行为。
+        if (StringUtils.hasText(snapshotModel)
+                && !snapshotModel.trim().equals(shared.getModel() == null ? "" : shared.getModel().trim())) {
+            SharedModelConfig owner = store.findBindingByModelName(snapshotModel);
+            if (owner != null && !sameEntry(owner, shared)) {
+                log.info("SKILL 快照模型切换到所属条目：snapshot={}（底座 provider={}, model={} → "
+                                + "条目 provider={}, model={}, 端点指纹={}）",
+                        snapshotModel.trim(), shared.getProviderId(), shared.getModel(),
+                        owner.getProviderId(), owner.getModel(), owner.getProviderBinding());
+                shared = owner;
+            }
+        }
         if (shared.getProtocol() == null) {
             String alias = StringUtils.hasText(shared.getProviderAlias()) ? shared.getProviderAlias() : "未知";
             return SharedModelConfig.fail(ErrorCode.SHARED_PROVIDER_UNSUPPORTED,
@@ -208,5 +225,14 @@ public class SharedModelConfigResolver {
 
     private boolean storeHasAuditModelKey() {
         return StringUtils.hasText(store.readAuditModel());
+    }
+
+    /** 两个共享视图是否指向同一 Provider 条目（绑定指纹优先，缺失时按 providerId+端点）。 */
+    private static boolean sameEntry(SharedModelConfig a, SharedModelConfig b) {
+        if (StringUtils.hasText(a.getProviderBinding()) && StringUtils.hasText(b.getProviderBinding())) {
+            return a.getProviderBinding().equals(b.getProviderBinding());
+        }
+        return a.getEndpoint() != null && a.getEndpoint().equals(b.getEndpoint())
+                && a.getProviderId() != null && a.getProviderId().equals(b.getProviderId());
     }
 }

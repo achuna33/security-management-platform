@@ -4,6 +4,8 @@ import com.codeaudit.code_audit_backend.audit.ai.AiAuditAnswerParser;
 import com.codeaudit.code_audit_backend.audit.ai.AiChatSessionService;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditChatHistoryReplayer;
 import com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfig;
+import com.codeaudit.code_audit_backend.audit.ai.engine.SharedModelConfigResolver;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker;
 import com.codeaudit.code_audit_backend.audit.ai.engine.SkillEngineInvoker.StreamDeltaListener;
 import com.codeaudit.code_audit_backend.audit.ai.rag.RagRetriever;
@@ -125,6 +127,38 @@ public class NativeAgentRuntime {
     @Value("${ai.audit.chat-agent-tool-output-max-chars:8000}")
     private int chatAgentToolOutputMaxChars;
 
+    /** W1/TODO-166：审计 PI 轮次硬上限（scene.* 配置族；默认 16=旧 forScene 钳制，零漂移）。 */
+    @Value("${ai.audit.scene.audit.max-turns:16}")
+    private int auditSceneMaxTurns;
+
+    /** W1/TODO-166：审计 PI 单工具输出上限（默认 24000=AgentGraphRunner 旧默认，零漂移）。 */
+    @Value("${ai.audit.scene.audit.tool-output-max-chars:24000}")
+    private int auditSceneToolOutputMaxChars;
+
+    /** W2/TODO-167：对话级上下文 token 账本与压缩（默认 false=零拦截零压缩，行为=现状）。 */
+    @Value("${ai.audit.context-ledger-enabled:false}")
+    private boolean contextLedgerEnabled;
+
+    /** W2/TODO-167：上下文窗口预算（token 估算）。 */
+    @Value("${ai.audit.context-window-tokens:131072}")
+    private long contextWindowTokens;
+
+    /** W2/TODO-167：收束轮答案预留（token）。 */
+    @Value("${ai.audit.context-reserve-tokens:8192}")
+    private long contextReserveTokens;
+
+    /** W3/TODO-168：单轮失败就地恢复（默认 false=现状：错误即终止整 run）。 */
+    @Value("${ai.audit.run-resume-enabled:false}")
+    private boolean runResumeEnabled;
+
+    /** W4/TODO-169：PI_SHADOW 影子采样比例（1.0=现状全量；灰度降 0.2 起步）。 */
+    @Value("${ai.audit.agent-shadow-sample-rate:1.0}")
+    private double agentShadowSampleRate;
+
+    /** W4/TODO-169：影子侧滚动 60s 花费窗 token 帽（≤0=不限）。 */
+    @Value("${ai.audit.agent-shadow-max-tokens-per-window:200000}")
+    private long agentShadowMaxTokensPerWindow;
+
     /** chat Agent 工具箱（Bean 名匹配 chatAgentToolbox；与审计工具箱互不复用）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AgentToolbox chatAgentToolbox;
@@ -133,9 +167,12 @@ public class NativeAgentRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AuditChatHistoryReplayer chatHistoryReplayer;
 
-    /** chat Agent 循环工具白名单（与 chatAgentToolbox 注册清单一致；防御性收口）。 */
-    private static final java.util.Set<String> CHAT_AGENT_TOOL_WHITELIST = new java.util.HashSet<String>(
-            java.util.Arrays.asList(RagSearchTool.NAME, "get_project_context", "list_findings"));
+    /** 共享模型配置解析器（get_current_model 工具的实时事实源；与 streamOnce 同一解析口径）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SharedModelConfigResolver modelConfigResolver;
+
+    /** chat Agent 循环工具白名单：W0/TODO-165 改由 chatAgentToolbox 注册清单派生（单一事实源），
+     *  静态硬编码副本已删除——注册新工具即自动进白名单，不再有两处清单漂移导致 UNKNOWN_TOOL。 */
 
     public NativeAgentRuntime(SkillEngineInvoker skillEngineInvoker,
                               SupplementMethodService supplementMethodService,
@@ -145,6 +182,15 @@ public class NativeAgentRuntime {
         this.supplementMethodsTool = new SupplementMethodsTool(supplementMethodService);
         this.ragSearchTool = new RagSearchTool(ragRetriever);
         this.aiChatSessionService = aiChatSessionService;
+    }
+
+    /** W2/TODO-167：治理器工厂（关闭时返回 null——循环内核按「治理关闭」零漂移运行）。 */
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor newContextGovernorOrNull() {
+        if (!contextLedgerEnabled) {
+            return null;
+        }
+        return new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
+                contextWindowTokens, contextReserveTokens);
     }
 
     /** TODO-121 S5a：可选注入审计日志服务（setter 注入，存量构造/测试零改动）。 */
@@ -245,6 +291,7 @@ public class NativeAgentRuntime {
      * S9 Phase C：影子对照——主路径 NATIVE（返回值），影子 PI（仅比对）。
      * 契约等价四维：schema 合法 / 错误码分布 / 链契约覆盖 / 时延偏差。
      * 影子失败不阻塞主路径（安全网）。
+     * W4/TODO-169：影子经 ShadowSampleGate 采样 + 花费窗——不再强制全量双跑。
      */
     private NativeAgentOutcome runShadowComparison(NativeAgentRequest request,
                                                    NativeAgentAuditContext ctx,
@@ -259,6 +306,13 @@ public class NativeAgentRuntime {
         }
         long nativeMs = System.currentTimeMillis() - nativeStart;
 
+        // W4/TODO-169：采样门（rate=1.0 且窗未触帽时零漂移全量；否则确定性采样）
+        if (!shadowSampleGate().allows(ctx != null ? ctx.getDefectId() : null, request.getSessionId())) {
+            log.debug("影子采样跳过（未命中采样或花费窗触帽）scene={} defectId={}",
+                    request.getScene(), ctx != null ? ctx.getDefectId() : null);
+            return nativeOutcome; // 主路径结果永远是权威
+        }
+
         NativeAgentOutcome piOutcome = null;
         long piMs = 0;
         try {
@@ -270,6 +324,7 @@ public class NativeAgentRuntime {
         }
 
         if (piOutcome != null) {
+            shadowSampleGate().record(piOutcome.getTokensIn(), piOutcome.getTokensOut());
             try {
                 ShadowComparison.compare(nativeOutcome, piOutcome, nativeMs, piMs);
             } catch (Exception compareError) {
@@ -279,16 +334,34 @@ public class NativeAgentRuntime {
         return nativeOutcome; // 主路径结果永远是权威
     }
 
+    private com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowSampleGate shadowSampleGate() {
+        if (shadowGate == null) {
+            synchronized (this) {
+                if (shadowGate == null) {
+                    shadowGate = new com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowSampleGate(
+                            agentShadowSampleRate, agentShadowMaxTokensPerWindow, 60_000L);
+                }
+            }
+        }
+        return shadowGate;
+    }
+
+    /** W4/TODO-169：影子采样门（懒建；rate/max 可配）。 */
+    private volatile com.codeaudit.code_audit_backend.audit.ai.agentloop.ShadowSampleGate shadowGate;
+
     /** 影子路径静默版（不递归影子）。 */
     private NativeAgentOutcome runViaAgentGraphQuiet(NativeAgentRequest request,
                                                      NativeAgentAuditContext ctx,
                                                      StreamDeltaListener listener) {
         PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
-                ctx != null ? ctx.getMaxInnerRounds() : 3);
+                ctx != null ? ctx.getMaxInnerRounds() : 3,
+                auditSceneMaxTurns, auditSceneToolOutputMaxChars);
         AgentGraphRunner runner = new AgentGraphRunner(
                 new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                         request.getSnapshotModel(), request.getSnapshotProvider(),
                         request.getSnapshotBinding()), auditAgentToolbox);
+        runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
+        runner.setContextGovernor(newContextGovernorOrNull()); // W2/TODO-167
         wireToolContext(runner, ctx);
         // S9 Phase B 会话种子桥：request 已携带 prompt（含历史拼装），此处不重复注入
         return runner.run(request.getPrompt(), request.getPrompt(), policy, listener, null, null);
@@ -322,11 +395,18 @@ public class NativeAgentRuntime {
                                                 StreamDeltaListener listener) {
         try {
             PiScenePolicy policy = PiScenePolicy.forScene(request.getScene(),
-                    ctx != null ? ctx.getMaxInnerRounds() : 3);
+                    ctx != null ? ctx.getMaxInnerRounds() : 3,
+                    auditSceneMaxTurns, auditSceneToolOutputMaxChars);
             AgentGraphRunner runner = new AgentGraphRunner(
                     new SkillEngineStreamingTurnRunner(skillEngineInvoker, false,
                             request.getSnapshotModel(), request.getSnapshotProvider(),
                             request.getSnapshotBinding()), auditAgentToolbox);
+            // W1/TODO-166：单工具输出上限收进场景策略单源
+            runner.setMaxToolOutputChars(policy.effectiveToolOutputChars(AgentGraphRunner.DEFAULT_MAX_TOOL_OUTPUT_CHARS));
+            // W2/TODO-167：上下文治理（默认关闭）
+            runner.setContextGovernor(newContextGovernorOrNull());
+            // W3/TODO-168：单轮失败就地恢复（默认关闭）
+            runner.setErrorRecoveryEnabled(runResumeEnabled);
             wireToolContext(runner, ctx);
             // 执行事件先行：recorder 生成 runId（执行事件与对话日志共用同一运行分组）
             final com.codeaudit.code_audit_backend.audit.ai.agentloop.AuditExecutionEventRecorder execRecorder =
@@ -365,10 +445,13 @@ public class NativeAgentRuntime {
                     policy, listener,
                     new AgentGraphRunner.GraphListener() {                        @Override
                         public void onTurnStarted(int turn) {
-                            // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知
+                            // S9 取消桥：逐轮回查——编排器取消经 reporter 传导后此处可感知。
+                            // W0/TODO-165：改抛专用类型，由下方 catch 先行放行穿透，
+                            // 不再落入「回退 NATIVE 重跑」兜底（取消不得触发新的 LLM 调用）
                             if (request.getAuditContext() != null
                                     && request.getAuditContext().isCancelled()) {
-                                throw new RuntimeException("AUDIT_CANCELLED");
+                                throw new com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException(
+                                        "AUDIT_CANCELLED");
                             }
                             execRecorder.turnStart(turn);
                         }
@@ -399,7 +482,7 @@ public class NativeAgentRuntime {
                         public void onTurnCompleted(int turn, int promptTokens, int completionTokens) {
                             execRecorder.turnEnd(turn, promptTokens, completionTokens);
                         }
-                    }, null);
+                    }, request.getSeedMessages()); // W3/TODO-168：断点续跑种子（null=常规）
             // S3 last-resort 安全网：模型以中间态收束但已点名方法时，服务端兜底补码再审一轮
             // （bounded 1 轮），避免可自动裁决的缺陷因工具链偶发失败被推入人工复核。
             outcome = applyLastResortSupplement(request, ctx, outcome, listener);
@@ -408,6 +491,10 @@ public class NativeAgentRuntime {
             log.info("S9 PI 路径完成 scene={} turns={} toolCalls 在 GraphListener 内记账 defectId={}",
                     request.getScene(), outcome.getLlmCalls(), ctx != null ? ctx.getDefectId() : null);
             return outcome;
+        } catch (com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException ace) {
+            // W0/TODO-165：取消穿透——不重试、不回退 NATIVE（取消后再跑一遍手卷内循环
+            // 等于用户点取消反而多付一次模型调用），直接上抛由编排器转 failed(AUDIT_CANCELLED)
+            throw ace;
         } catch (Exception e) {
             log.warn("S9 PI 路径失败（回退 NATIVE 手卷内循环）: {}", e.getMessage(), e);
             return runAuditGraph(request, ctx, listener);
@@ -564,7 +651,8 @@ public class NativeAgentRuntime {
 
     /**
      * chat Agent 工具循环（chat-agent-loop）：CHAT 场景经公共 AgentGraphRunner 多轮
-     * function calling——模型自主调用 rag_search / get_project_context / list_findings，
+     * function calling——模型自主调用 rag_search / get_project_context / list_findings /
+     * get_current_model，
      * thinking/answer delta 与工具起止事件实时外抛。与单发路径的消息组装同构
      * （历史 seed + 技能段前置当轮 user，无独立 system 消息）；不预取 RAG
      * （rag_search 已是模型可调工具，预取即重复检索）。
@@ -578,11 +666,16 @@ public class NativeAgentRuntime {
                 request.getSnapshotModel(), request.getSnapshotProvider(), request.getSnapshotBinding());
         AgentGraphRunner runner = new AgentGraphRunner(turnRunner, chatAgentToolbox.scopedView(bridge));
         runner.setMaxToolOutputChars(chatAgentToolOutputMaxChars);
+        runner.setContextGovernor(newContextGovernorOrNull()); // W2/TODO-167：chat 长会话同样过账本
         // projectId 服务端权威注入：模型传参一律作废（不得允许模型伪造跨项目检索）
         final Long projectId = request.getProjectId();
+        // 当前模型信息服务端权威注入（get_current_model 工具事实源）：与 streamOnce 的
+        // chatModelScope 同一解析口径（resolveForChat + 本轮快照），模型自述身份不可信
+        final Map<String, Object> currentModelInfo = resolveCurrentModelInfo(request);
         runner.setToolContextEnricher((toolName, modelArgs, latestParsed) -> {
             Map<String, Object> enriched = new java.util.LinkedHashMap<String, Object>(modelArgs);
             enriched.put("projectId", projectId);
+            enriched.put("currentModelInfo", currentModelInfo);
             return enriched;
         });
         // 中间轮文本采集（落库 thinking 拼接用）：MessageListener 收全部 assistant 正文，末条为最终答案
@@ -593,7 +686,10 @@ public class NativeAgentRuntime {
                 assistantTexts.add(message.getContent());
             }
         });
-        PiScenePolicy policy = PiScenePolicy.forChat(chatAgentMaxTurns, CHAT_AGENT_TOOL_WHITELIST);
+        // W0/TODO-165：白名单由注册清单派生（单一事实源）——注册即白名单；
+        // W1/TODO-166：输出上限经场景策略透传（chat-agent-tool-output-max-chars 仍为值来源）
+        PiScenePolicy policy = PiScenePolicy.forChat(chatAgentMaxTurns,
+                chatAgentToolbox.toolNames(), chatAgentToolOutputMaxChars);
         // 历史 seed：与单发路径同源（replayHistory 同截断/同跳过 error 消息），当前轮由 runner 追加
         java.util.List<AuditLlmMessage> seedMessages = new java.util.ArrayList<AuditLlmMessage>();
         if (chatHistoryReplayer != null && request.getSessionId() != null) {
@@ -612,6 +708,62 @@ public class NativeAgentRuntime {
         }
         outcome.setAgentTurns(assistantTexts.isEmpty() ? 1 : assistantTexts.size());
         return outcome;
+    }
+
+    /**
+     * 解析当前对话轮实际生效的模型信息（get_current_model 工具注入用）。
+     * 只输出可展示字段；API Key 永不进入工具面，端点仅保留 scheme+host（路径/查询串
+     * 可能携带部署敏感信息）。解析失败不阻断对话——工具如实报告失败原因。
+     */
+    private Map<String, Object> resolveCurrentModelInfo(NativeAgentRequest request) {
+        Map<String, Object> info = new LinkedHashMap<String, Object>();
+        info.put("ok", Boolean.FALSE);
+        if (modelConfigResolver == null) {
+            info.put("message", "模型配置解析器未装配");
+            return info;
+        }
+        try {
+            SharedModelConfig resolved = modelConfigResolver.resolveForChat(
+                    request.getSnapshotModel(), request.getSnapshotProvider(), request.getSnapshotBinding());
+            if (resolved == null || !resolved.isOk()) {
+                info.put("message", resolved != null && resolved.getMessage() != null
+                        ? resolved.getMessage() : "模型配置解析失败");
+                return info;
+            }
+            info.put("ok", Boolean.TRUE);
+            info.put("model", nz(resolved.getModel()));
+            info.put("providerId", nz(resolved.getProviderId()));
+            info.put("protocol", resolved.getProtocol() != null ? resolved.getProtocol().name() : "");
+            info.put("source", nz(resolved.getSource()));
+            info.put("modelNameSource", nz(resolved.getModelNameSource()));
+            info.put("endpointHost", endpointHost(resolved.getEndpoint()));
+        } catch (Exception e) {
+            log.warn("get_current_model 配置解析异常: {}", e.getMessage());
+            info.put("message", "模型配置解析异常：" + e.getMessage());
+        }
+        return info;
+    }
+
+    private static String nz(String s) {
+        return s != null ? s : "";
+    }
+
+    /** 端点仅保留 scheme+host（get_current_model 展示用；路径/查询串不外泄）。 */
+    private static String endpointHost(String endpoint) {
+        if (endpoint == null || endpoint.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            java.net.URI uri = new java.net.URI(endpoint.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme != null && host != null) {
+                return scheme + "://" + host;
+            }
+        } catch (java.net.URISyntaxException ignored) {
+            // 非 URL 形态的端点只回空串，不阻断工具
+        }
+        return "";
     }
 
     /**
@@ -647,7 +799,9 @@ public class NativeAgentRuntime {
         args.put("projectId", request.getProjectId());
         String query = prompt;
         if (audit && query.length() > 1200) {
-            query = query.substring(0, 1200);
+            // W2/TODO-167：审计 prompt 尾部是 Sink/规则/链契约段（最高价值检索锚点），
+            // 头部是任务指令——各取 600 字符，不再单侧保头导致 Sink 段永远不参与检索
+            query = query.substring(0, 600) + "\n…\n" + query.substring(query.length() - 600);
         }
         args.put("query", query);
         args.put("topK", Integer.valueOf(audit ? 2 : 3));

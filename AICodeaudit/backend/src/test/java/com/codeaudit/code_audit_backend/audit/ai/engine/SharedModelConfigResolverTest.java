@@ -14,6 +14,9 @@ import org.mockito.quality.Strictness;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** 模型解析器：SHARED 四级优先 / 快速失败指引；DEDICATED 独立档案。 */
@@ -60,6 +63,109 @@ class SharedModelConfigResolverTest {
         assertTrue(resolved.isOk());
         assertEquals("glm-4.7", resolved.getModel());
         assertEquals(LlmProtocol.DASHSCOPE, resolved.getProtocol());
+    }
+
+    @Test
+    void snapshotModelOwnedByOtherBindingSwitchesEndpoint() {
+        // 复现 AVUL-SAST-00016737：底座 AUDIT_LLM=智谱 glm-5.3，用户本次选择 RAG 绑定的
+        // deepseek-flash → 端点/密钥整体切到 DeepSeek 条目，而不是把模型名打到智谱端点
+        when(configService.get()).thenReturn(config("SHARED"));
+        SharedModelConfig glmBase = shared("https://open.bigmodel.cn/api/paas/v4",
+                LlmProtocol.OPENAI_COMPATIBLE, "glm-5.3");
+        glmBase.setProviderId("zhipuai");
+        glmBase.setProviderBinding(SharedModelConfigStore.providerBinding("zhipuai",
+                "https://open.bigmodel.cn/api/paas/v4"));
+        glmBase.setApiKey("sk-glm");
+        when(store.readSharedForSkill()).thenReturn(glmBase);
+
+        SharedModelConfig deepseekEntry = shared("https://api.deepseek.com/v1",
+                LlmProtocol.OPENAI_COMPATIBLE, "deepseek-flash");
+        deepseekEntry.setProviderId("deepseek");
+        deepseekEntry.setProviderAlias("deepseek");
+        deepseekEntry.setProviderBinding(SharedModelConfigStore.providerBinding("deepseek",
+                "https://api.deepseek.com/v1"));
+        deepseekEntry.setApiKeyConfigured(true);
+        deepseekEntry.setApiKey("sk-ds");
+        when(store.findBindingByModelName("deepseek-flash")).thenReturn(deepseekEntry);
+
+        SharedModelConfig resolved = resolver.resolve("deepseek-flash");
+        assertTrue(resolved.isOk());
+        assertEquals("deepseek-flash", resolved.getModel());
+        assertEquals("https://api.deepseek.com/v1", resolved.getEndpoint(), "端点应切到模型所属条目");
+        assertEquals("sk-ds", resolved.getApiKey(), "密钥应随条目切换");
+        assertEquals("deepseek", resolved.getProviderId());
+        assertEquals(SharedModelConfig.MODEL_SOURCE_SNAPSHOT, resolved.getModelNameSource());
+    }
+
+    @Test
+    void snapshotModelEqualToBaseModelSkipsLookup() {
+        when(configService.get()).thenReturn(config("SHARED"));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7"));
+        SharedModelConfig resolved = resolver.resolve("glm-4.7");
+        assertTrue(resolved.isOk());
+        assertEquals("glm-4.7", resolved.getModel());
+        assertEquals("https://h/v1", resolved.getEndpoint(), "快照与底座同模型不触发条目切换");
+        verify(store, never()).findBindingByModelName(anyString());
+    }
+
+    @Test
+    void snapshotModelOnSameEntryKeepsEndpoint() {
+        // 反查命中的条目与底座是同一 Provider 条目（指纹一致）→ 不切换，仅覆盖模型名
+        when(configService.get()).thenReturn(config("SHARED"));
+        SharedModelConfig base = shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7");
+        base.setProviderId("zhipuai");
+        base.setProviderBinding(SharedModelConfigStore.providerBinding("zhipuai", "https://h/v1"));
+        when(store.readSharedForSkill()).thenReturn(base);
+
+        SharedModelConfig sameEntryModel = shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7-air");
+        sameEntryModel.setProviderId("zhipuai");
+        sameEntryModel.setProviderBinding(SharedModelConfigStore.providerBinding("zhipuai", "https://h/v1"));
+        when(store.findBindingByModelName("glm-4.7-air")).thenReturn(sameEntryModel);
+
+        SharedModelConfig resolved = resolver.resolve("glm-4.7-air");
+        assertTrue(resolved.isOk());
+        assertEquals("glm-4.7-air", resolved.getModel());
+        assertEquals("https://h/v1", resolved.getEndpoint());
+    }
+
+    @Test
+    void unresolvableSnapshotKeepsNameOverrideBehavior() {
+        // 模型名在任何绑定都找不到（未注册的自定义模型名）→ 维持仅覆盖模型名的既有行为
+        when(configService.get()).thenReturn(config("SHARED"));
+        when(store.readSharedForSkill()).thenReturn(shared("https://h/v1", LlmProtocol.OPENAI_COMPATIBLE, "glm-4.7"));
+        when(store.findBindingByModelName(anyString())).thenReturn(null);
+        SharedModelConfig resolved = resolver.resolve("glm-4.9-custom");
+        assertTrue(resolved.isOk());
+        assertEquals("glm-4.9-custom", resolved.getModel());
+        assertEquals("https://h/v1", resolved.getEndpoint());
+    }
+
+    @Test
+    void rebasedProviderCheckValidatesAgainstSwitchedEntry() {
+        // 切换条目后 §7.1 校验对象是新条目：provider 匹配 DeepSeek → OK；仍是智谱 → 拒绝
+        when(configService.get()).thenReturn(config("SHARED"));
+        SharedModelConfig glmBase = shared("https://open.bigmodel.cn/api/paas/v4",
+                LlmProtocol.OPENAI_COMPATIBLE, "glm-5.3");
+        glmBase.setProviderId("zhipuai");
+        glmBase.setProviderBinding(SharedModelConfigStore.providerBinding("zhipuai",
+                "https://open.bigmodel.cn/api/paas/v4"));
+        when(store.readSharedForSkill()).thenReturn(glmBase);
+
+        SharedModelConfig deepseekEntry = shared("https://api.deepseek.com/v1",
+                LlmProtocol.OPENAI_COMPATIBLE, "deepseek-flash");
+        deepseekEntry.setProviderId("deepseek");
+        deepseekEntry.setProviderBinding(SharedModelConfigStore.providerBinding("deepseek",
+                "https://api.deepseek.com/v1"));
+        when(store.findBindingByModelName("deepseek-flash")).thenReturn(deepseekEntry);
+
+        SharedModelConfig ok = resolver.resolve("deepseek-flash", "deepseek",
+                SharedModelConfigStore.providerBinding("deepseek", "https://api.deepseek.com/v1"));
+        assertTrue(ok.isOk());
+        assertEquals("OK", ok.getProviderCheck());
+
+        SharedModelConfig mismatch = resolver.resolve("deepseek-flash", "zhipuai", null);
+        assertFalse(mismatch.isOk());
+        assertEquals(ErrorCode.SNAPSHOT_PROVIDER_MISMATCH.getCode(), mismatch.getErrorCode());
     }
 
     @Test

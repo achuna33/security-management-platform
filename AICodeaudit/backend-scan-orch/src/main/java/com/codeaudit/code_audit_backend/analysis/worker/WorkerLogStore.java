@@ -51,6 +51,11 @@ public class WorkerLogStore {
     public static final String OWNER_TASK = "task";
     public static final String OWNER_VULNINTEL = "vulnintel";
 
+    /** 通道失败分段 source（{@link #saveChannelFailure}）：与正常 http 分段互不覆盖。 */
+    public static final String SOURCE_SPAWN_FAILED = "spawn";
+    public static final String SOURCE_SUBMIT_FAILED = "submit";
+    public static final String SOURCE_LOG_PULL_FAILED = "log-pull";
+
     private static final Pattern UNSAFE_FILENAME_CHARS = Pattern.compile("[^A-Za-z0-9_-]");
     private static final Pattern FILENAME_PATTERN = Pattern.compile("^(task|vulnintel)-(.+)\\.log(\\.\\d+)?$");
 
@@ -168,6 +173,17 @@ public class WorkerLogStore {
 
     public static String segmentMarker(String engine, String source) {
         return "=== engine=" + safeToken(engine) + " source=" + safeToken(source) + " ===";
+    }
+
+    /**
+     * 通道失败事件落盘（无进程流的失败：CLI spawn 失败、HTTP 提交失败、日志拉取失败等）。
+     * 复用 {@link #saveHttpPull} 的脱敏/幂等分段/容量上限；source 用 SOURCE_SPAWN_FAILED /
+     * SOURCE_SUBMIT_FAILED / SOURCE_LOG_PULL_FAILED，与正常 http 分段互不覆盖。
+     */
+    public void saveChannelFailure(String owner, String id, String engine, String source, String detail) {
+        String body = "# event=channel-failure\n"
+                + (detail == null || detail.trim().isEmpty() ? "(无失败详情)" : detail.trim());
+        saveHttpPull(owner, id, engine, source, body, false);
     }
 
     // ------------------------------------------------------------------ 读路径

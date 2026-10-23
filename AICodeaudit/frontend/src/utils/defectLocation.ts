@@ -36,9 +36,43 @@ const simpleClassName = (value?: string): string => {
   return withoutExtension.split('.').pop() || withoutExtension;
 };
 
-const isFileScopeMethod = (methodName?: string): boolean => {
+export const isFileScopeMethod = (methodName?: string): boolean => {
   const normalized = (methodName || '').trim().toLowerCase();
   return normalized === 'file-scope' || normalized === 'php-file-scope';
+};
+
+/** 逻辑 id（lang:path#method[#line]）展示分解；非该形态返回 null。path/method 段不含 #。 */
+export const parseScopedLogicalId = (
+  raw?: string,
+): { lang: string; path: string; method: string; line?: number } | null => {
+  const value = (raw || '').trim();
+  const match = value.match(/^([a-z][a-z0-9]*):([^#]+)#([^#]+?)(?:#(\d+))?$/i);
+  if (!match) return null;
+  const [, lang, path, method, line] = match;
+  return { lang, path, method, line: line ? positiveLine(line) : undefined };
+};
+
+/**
+ * 「漏洞方法」字段展示归一（对齐 Java 的可读方法名规则）：
+ * - 逻辑 id 形态（js:path#file-scope#85）：file-scope 显示文件叶名+行号，否则显示 method()；
+ * - 裸 file-scope 字面量：回退文件叶名；
+ * - 其余按普通方法名补 ()。
+ */
+export const displayVulnerabilityMethod = (raw?: string, file?: string): string => {
+  const value = (raw || '').trim();
+  if (!value) return '';
+  const logical = parseScopedLogicalId(value);
+  if (logical) {
+    if (isFileScopeMethod(logical.method)) {
+      const leaf = logical.path.split('/').pop() || logical.path;
+      return logical.line ? `${leaf} L${logical.line}` : leaf;
+    }
+    return logical.method.includes('(') ? logical.method : `${logical.method}()`;
+  }
+  if (isFileScopeMethod(value)) {
+    return (file || '').split('/').pop() || file || '';
+  }
+  return displayMethodName(value);
 };
 
 const displayMethodName = (methodName?: string): string => {
@@ -70,17 +104,19 @@ const nodeInfo = (node: unknown): CallGraphNodeInfo => {
     nodeRecord.properties && typeof nodeRecord.properties === 'object'
       ? (nodeRecord.properties as Record<string, unknown>)
       : {};
-  // Go 深度引擎节点的 className 是包路径（如 go_vuln/vulnerabilities/04_ssrf），
-  // 定位/取源码必须用 file（完整 .go 文件路径）；Java 节点的 className 就是类名，保持原优先级。
-  const isGoNode = properties.language === 'go' || properties.language === 'GO';
-  const className =
-    isGoNode && typeof properties.file === 'string' && properties.file
+  // 链节点契约统一：非 JVM 引擎节点带 language+file，定位/取源码一律用完整文件路径
+  // （Go 包路径、PHP/C# 类名片段都无法走 FQN 检索）；Java 节点保持 className 原优先级。
+  const nodeLanguage =
+    typeof properties.language === 'string' ? properties.language.toLowerCase() : '';
+  const nonJvmFile =
+    nodeLanguage && nodeLanguage !== 'java' && nodeLanguage !== 'jvm'
+    && typeof properties.file === 'string' && properties.file
       ? properties.file
-      : typeof properties.className === 'string'
-        ? properties.className
-        : typeof properties.file === 'string'
-          ? properties.file
-          : '';
+      : '';
+  const className =
+    nonJvmFile
+    || (typeof properties.className === 'string' ? properties.className : '')
+    || (typeof properties.file === 'string' ? properties.file : '');
   const methodName =
     typeof properties.name === 'string'
       ? properties.name
@@ -225,15 +261,25 @@ export const resolveDefectDisplayLocation = (
     || normalizePath(record.file)
     || normalizePath(record.sourceLink)
     || '未知文件';
+  // 方法名为逻辑 id 形态（js:path#method[#line]）时拆解：file-scope 无真实方法、
+  // 行号取尾段——展示层不透出原始 logicalId（对齐 Java 的可读「类.方法()」规则）
+  let recordMethod = (record.methodName || '').trim();
+  let scopedLine = 0;
+  const scoped = parseScopedLogicalId(recordMethod);
+  if (scoped) {
+    recordMethod = isFileScopeMethod(scoped.method) ? '' : scoped.method;
+    scopedLine = scoped.line || 0;
+  }
   const graphLocations = callGraphLocations(record.callGraph);
   const primary = graphLocations?.primary || {
     className: fallbackClass,
-    methodName: record.methodName || '',
-    line: fallbackLine(record),
+    methodName: recordMethod,
+    line: fallbackLine(record) || scopedLine,
   };
   const resolvedClass = primary.className || fallbackClass;
-  const resolvedMethod = primary.methodName || record.methodName || '';
-  const resolvedLine = primary.line || (graphLocations && !graphLocations.primaryIsSink ? 0 : fallbackLine(record));
+  const resolvedMethod = primary.methodName || recordMethod || '';
+  const resolvedLine = primary.line
+    || (graphLocations && !graphLocations.primaryIsSink ? 0 : (fallbackLine(record) || scopedLine));
   const resolvedSimpleClass = simpleClassName(resolvedClass) || '未知位置';
   const formattedMethod = displayMethodName(resolvedMethod);
   const title = formattedMethod ? `${resolvedSimpleClass}.${formattedMethod}` : resolvedSimpleClass;

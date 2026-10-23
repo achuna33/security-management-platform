@@ -53,6 +53,8 @@ export const PLAN_ORIGIN_META: Record<string, { label: string; color: string }> 
   CALLGRAPH_NEIGHBORHOOD: { label: '调用图邻域', color: 'cyan' },
   HIGH_RISK_HEURISTIC: { label: '高风险启发式', color: 'orange' },
   INCREMENTAL_DIFF: { label: '增量变更', color: 'green' },
+  /** TODO-161/A3：巡检发现（discovery_source='LLM'）——非 mandatory，与漏洞列表 LLM 徽标同色 */
+  LLM_FINDING: { label: 'LLM 巡检', color: 'purple' },
 };
 
 export const PLAN_UNIT_STATUS_META: Record<string, { label: string; color: string }> = {

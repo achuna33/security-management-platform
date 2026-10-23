@@ -166,6 +166,10 @@ public class HitDefectAuditOrchestrator {
     /** 连续仅引导文案、无 requested_methods 的最大轮次，超过则提前终止补码循环。 */
     private static final int MAX_CONSECUTIVE_GUIDANCE_ROUNDS = 2;
 
+    /** W3/TODO-168：派发分片大小（千级 finding 批次的目标对象/future 驻留上限）。 */
+    @Value("${ai.audit.dispatch-chunk-size:64}")
+    private int dispatchChunkSize;
+
     @Value("${ai.audit.segment.max-rounds:8}")
     private int segmentMaxRounds;
 
@@ -596,14 +600,19 @@ public class HitDefectAuditOrchestrator {
                         dependencyCodeExemptedCount, dispatchTargets.size());
             }
             AtomicInteger orderCounter = new AtomicInteger(0);
-            List<CompletableFuture<Void>> futures = new ArrayList<>();
-            for (AuditTarget target : dispatchTargets) {
-                final int defectIndex = orderCounter.incrementAndGet();
-                futures.add(CompletableFuture.runAsync(
-                        () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
+            // W3/TODO-168：派发分片——千级 target 不再一次性驻留千级 future/任务对象，
+            // 分片构建-join-下一片；semaphore 并发语义不变，defectIndex 全批单调递增
+            int dispatchChunk = Math.max(16, dispatchChunkSize);
+            for (int from = 0; from < dispatchTargets.size(); from += dispatchChunk) {
+                int to = Math.min(from + dispatchChunk, dispatchTargets.size());
+                List<CompletableFuture<Void>> futures = new ArrayList<>(to - from);
+                for (AuditTarget target : dispatchTargets.subList(from, to)) {
+                    final int defectIndex = orderCounter.incrementAndGet();
+                    futures.add(CompletableFuture.runAsync(
+                            () -> dispatchOneTarget(ctx, target, defectIndex, 0), batchExecutor()));
+                }
+                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
             }
-
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
             if (archiveSession.isZipReady()) {
                 log.info("批量审计 ZIP 缓存统计 projectId={} cachedClasses={}",
@@ -863,6 +872,18 @@ public class HitDefectAuditOrchestrator {
     /** 补审冷却毫秒（当前为固定配置秒数；Retry-After 头透传为后续 TODO-117 方向的扩展点）。 */
     static long resolveReauditCooldownMs(int cooldownSeconds) {
         return Math.max(0, cooldownSeconds) * 1000L;
+    }
+
+    /**
+     * W3/TODO-168：超时码归一。编排器历史只认 wire 小写 "timeout"（AUDIT_TIMEOUT），
+     * 而运行时（SkillEngineInvoker 超时分支 / OutcomeAdapter）产出 "TIMEOUT" /
+     * "TIMEOUT_PARTIAL"——大小写不匹配曾致「超时但有部分答案」的放行从未生效，
+     * 半截答案一律按无产出失败重派。
+     */
+    static boolean isTimeoutErrorCode(String errorCode) {
+        return ErrorCode.AUDIT_TIMEOUT.getCode().equals(errorCode)
+                || com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentFailureClassifier.CODE_TIMEOUT.equals(errorCode)
+                || com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentFailureClassifier.CODE_TIMEOUT_PARTIAL.equals(errorCode);
     }
 
     /** 分片可中断等待：每 2 秒检查批次取消，被取消/中断返回 false。 */
@@ -1569,7 +1590,7 @@ public class HitDefectAuditOrchestrator {
                     defectId, iteration, System.currentTimeMillis() - t0, ctx.getFrames().size(), prompt.length(),
                     llmUserId, conversationId, innerGraph);
 
-            boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
+            boolean timedOut = isTimeoutErrorCode(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
@@ -1816,7 +1837,7 @@ public class HitDefectAuditOrchestrator {
                     defectId, round, nextBatchIndex, batches.size(),
                     System.currentTimeMillis() - t0, prompt.length(), innerGraph);
 
-            boolean timedOut = ErrorCode.AUDIT_TIMEOUT.getCode().equals(outcome.errorCode);
+            boolean timedOut = isTimeoutErrorCode(outcome.errorCode);
             boolean hasPartial = outcome.fullAnswer != null && !outcome.fullAnswer.trim().isEmpty();
 
             if (outcome.error != null && !(timedOut && hasPartial)) {
@@ -3944,27 +3965,34 @@ public class HitDefectAuditOrchestrator {
         Object bindingObj = inputs != null ? inputs.get(INPUT_KEY_LLM_MODEL_BINDING) : null;
         String bindingOverride = bindingObj != null && !String.valueOf(bindingObj).trim().isEmpty()
                 ? String.valueOf(bindingObj).trim() : null;
-        NativeAgentOutcome agentOut = nativeAgentRuntime.run(
-                NativeAgentRequest.auditGraph(
-                        chatSession != null ? chatSession.getId() : null,
-                        prompt, modelOverride, providerOverride, bindingOverride, agentCtx)
-                        .withToolEventListener(toolEventBridge(defectId, reporter)),
-                new SkillEngineInvoker.StreamDeltaListener() {
-                    @Override
-                    public void onThinkingDelta(String delta) {
-                        reporter.onStreamEvent(defectId, "message", delta, null);
-                    }
+        NativeAgentOutcome agentOut;
+        try {
+            agentOut = nativeAgentRuntime.run(
+                    NativeAgentRequest.auditGraph(
+                            chatSession != null ? chatSession.getId() : null,
+                            prompt, modelOverride, providerOverride, bindingOverride, agentCtx)
+                            .withToolEventListener(toolEventBridge(defectId, reporter)),
+                    new SkillEngineInvoker.StreamDeltaListener() {
+                        @Override
+                        public void onThinkingDelta(String delta) {
+                            reporter.onStreamEvent(defectId, "message", delta, null);
+                        }
 
-                    @Override
-                    public void onAnswerDelta(String delta) {
-                        reporter.onStreamEvent(defectId, "message", null, delta);
-                    }
+                        @Override
+                        public void onAnswerDelta(String delta) {
+                            reporter.onStreamEvent(defectId, "message", null, delta);
+                        }
 
-                    @Override
-                    public void onRetryNotice(String message) {
-                        reporter.onStreamEvent(defectId, "message", null, message);
-                    }
-                });
+                        @Override
+                        public void onRetryNotice(String message) {
+                            reporter.onStreamEvent(defectId, "message", null, message);
+                        }
+                    });
+        } catch (com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException ace) {
+            // W0/TODO-165：取消穿透至此——转为既有 AUDIT_CANCELLED 失败口径，
+            // 不让异常击穿 dispatchOneTarget 的 future 使整个批次 join 崩溃
+            agentOut = NativeAgentOutcome.failed("审计已取消", ErrorCode.AUDIT_CANCELLED.getCode());
+        }
         if (supplementedSignatures != null) {
             supplementedSignatures.addAll(agentCtx.getSupplementedSignatures());
         }
@@ -4033,25 +4061,30 @@ public class HitDefectAuditOrchestrator {
         if (nativeAgentRuntime == null) {
             engineOutcome = NativeAgentOutcome.failed("自建 Agent 未装配", ErrorCode.ENGINE_NOT_CONFIGURED.getCode());
         } else {
-            engineOutcome = nativeAgentRuntime.run(
-                    NativeAgentRequest.audit(sessionId, prompt, modelOverride, providerOverride, bindingOverride)
-                            .withToolEventListener(toolEventBridge(defectId, reporter)),
-                    new SkillEngineInvoker.StreamDeltaListener() {
-                        @Override
-                        public void onThinkingDelta(String delta) {
-                            reporter.onStreamEvent(defectId, "message", delta, null);
-                        }
+            try {
+                engineOutcome = nativeAgentRuntime.run(
+                        NativeAgentRequest.audit(sessionId, prompt, modelOverride, providerOverride, bindingOverride)
+                                .withToolEventListener(toolEventBridge(defectId, reporter)),
+                        new SkillEngineInvoker.StreamDeltaListener() {
+                            @Override
+                            public void onThinkingDelta(String delta) {
+                                reporter.onStreamEvent(defectId, "message", delta, null);
+                            }
 
-                        @Override
-                        public void onAnswerDelta(String delta) {
-                            reporter.onStreamEvent(defectId, "message", null, delta);
-                        }
+                            @Override
+                            public void onAnswerDelta(String delta) {
+                                reporter.onStreamEvent(defectId, "message", null, delta);
+                            }
 
-                        @Override
-                        public void onRetryNotice(String message) {
-                            reporter.onStreamEvent(defectId, "message", null, message);
-                        }
-                    });
+                            @Override
+                            public void onRetryNotice(String message) {
+                                reporter.onStreamEvent(defectId, "message", null, message);
+                            }
+                        });
+            } catch (com.codeaudit.code_audit_backend.audit.ai.agentloop.AgentCancelledException ace) {
+                // W0/TODO-165：取消穿透的防御性接球（本路径无 agentCtx，正常不走取消桥）
+                engineOutcome = NativeAgentOutcome.failed("审计已取消", ErrorCode.AUDIT_CANCELLED.getCode());
+            }
         }
         LlmStreamOutcome outcome = new LlmStreamOutcome();
         outcome.fullAnswer = engineOutcome.getFullAnswer();

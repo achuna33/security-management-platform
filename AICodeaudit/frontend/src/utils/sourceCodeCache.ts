@@ -18,6 +18,8 @@ export type SourceCacheKeyParts = {
   className: string;
   methodName?: string;
   calleeLogicalId?: string;
+  /** 归档内真实路径直读（C# 类名片段场景）：不同文件不得共用同 class 缓存 */
+  entryName?: string;
 };
 
 const MAX_ENTRIES = 16;
@@ -52,7 +54,8 @@ const isLargeEntry = (entry: SourceCodeCacheEntry): boolean =>
 export const buildSourceCacheKey = (parts: SourceCacheKeyParts): string => {
   const method = parts.methodName?.trim() || '';
   const callee = parts.calleeLogicalId?.trim() || '';
-  return `${parts.projectId}\u0000${parts.className}\u0000${method}\u0000${callee}`;
+  const entry = parts.entryName?.trim() || '';
+  return `${parts.projectId}\u0000${parts.className}\u0000${entry}\u0000${method}\u0000${callee}`;
 };
 
 export const buildClassCachePrefix = (projectId: string, className: string): string =>

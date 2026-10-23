@@ -1,6 +1,6 @@
 # 正确性回归门禁:push/PR 运行七个整改批次的回归测试子集与编译校验。
-# 这是 TODO-076 benchmark 门禁的第一阶段(正确性锁定);precision/recall 全量
-# 基线待标注语料入库后接入(语料当前在 .tmp 外部下载物中,不入库)。
+# TODO-162/A4 第二阶段已接入:benchmark-regression job 跑 regex/图引擎(单方法污点核)
+# 双口径 precision-recall golden 基线门禁(语料 198 例已入 backend-scan-orch test resources)。
 name: CI
 
 on:
@@ -75,6 +75,35 @@ jobs:
           docker compose -f AICodeaudit/docker-compose.yml -f AICodeaudit/docker-compose.codeql.yml config --quiet
           docker compose -f AICodeaudit/docker-compose.standalone.yml config --quiet
           ! grep -n "var/run/docker.sock" AICodeaudit/docker-compose.yml AICodeaudit/docker-compose.standalone.yml
+
+  # TODO-162/A4 · PR-C benchmark 回归门禁:分层抽样 198 例(已入 test resources)
+  # 上的双口径 golden 基线——regex Sink 基线(能力上限锚点)+ 图引擎(单方法污点核)
+  # baseline.json golden 比对(manifest 哈希防语料漂移、阈值回退即红、建模类目活性)
+  # + INTERNAL_FAST 质量门。纯 JVM 确定性执行,无需 DB/网络。
+  # 观察期纪律(A4 §9):continue-on-error 观察两周后转硬门禁(删除该行须记录理由)。
+  benchmark-regression:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: maven
+
+      - name: Build shared modules
+        run: mvn -B -q -pl backend-common,backend-scan-orch -am install -DskipTests -Dmaven.javadoc.skip=true
+        working-directory: AICodeaudit
+
+      - name: Benchmark baseline regression (regex + taint-core golden + internal-fast)
+        run: >
+          mvn -B -pl backend-scan-orch test -DfailIfNoTests=false
+          -Dtest='BenchmarkExpectedResultsTest,RegexSinkBenchmarkRunnerTest,BenchmarkGraphBaselineGateTest,InternalFastBenchmarkGateTest'
+        working-directory: AICodeaudit
 
   # TODO-157: 真机 MySQL 8 验证 Dify 遗留库表物理删除迁移。
   # IT 默认 Assumptions 跳过，本 job 显式提供 URL/凭据后在真实 MySQL 上验证

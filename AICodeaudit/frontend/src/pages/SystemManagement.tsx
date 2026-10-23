@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Table,
   Button,
@@ -1153,6 +1153,60 @@ const SystemManagement: React.FC = () => {
     [businessLines]
   );
 
+  // 表头与各业务线分组表体是多个独立渲染的 Table，各自持有横向滚动容器，
+  // 需要把所有容器的 scrollLeft 双向同步，滚动表体时表头才能跟随移动
+  const listScrollRootRef = useRef<HTMLDivElement | null>(null);
+
+  const syncListHorizontalScroll = useCallback(() => {
+    const containers = Array.from(
+      listScrollRootRef.current?.querySelectorAll<HTMLElement>(
+        '.system-list-header-only .ant-table-content, .system-list-group-table .ant-table-content'
+      ) ?? []
+    );
+    const [header] = containers;
+    if (!header) return;
+    containers.slice(1).forEach((container) => {
+      if (container.scrollLeft !== header.scrollLeft) {
+        container.scrollLeft = header.scrollLeft;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const root = listScrollRootRef.current;
+    if (!root) return undefined;
+    let syncing = false;
+    // scroll 事件不冒泡但会经过捕获阶段：在根节点捕获监听，
+    // 折叠面板重新展开后新挂载的分组表容器也能被覆盖到
+    const handleScroll = (event: Event) => {
+      const source = event.target as HTMLElement | null;
+      if (!source || syncing || !source.classList.contains('ant-table-content')) return;
+      const containers = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          '.system-list-header-only .ant-table-content, .system-list-group-table .ant-table-content'
+        )
+      );
+      syncing = true;
+      containers.forEach((container) => {
+        if (container !== source && container.scrollLeft !== source.scrollLeft) {
+          container.scrollLeft = source.scrollLeft;
+        }
+      });
+      // 用定时器而非 rAF 复位：页面渲染被节流（如后台标签）时 rAF 可能长期不执行，导致同步锁卡死
+      window.setTimeout(() => {
+        syncing = false;
+      }, 100);
+    };
+    root.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+    window.addEventListener('resize', syncListHorizontalScroll);
+    // 数据刷新/翻页后对齐一次，避免分组表停留在旧滚动位置
+    syncListHorizontalScroll();
+    return () => {
+      root.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', syncListHorizontalScroll);
+    };
+  }, [loading, filteredSystems.length, groupedByTeam, systemPage, systemPageSize, syncListHorizontalScroll]);
+
   const outlineButtonStyle: React.CSSProperties = {
     borderColor: tokens.color.border.default,
     color: tokens.color.text.secondary,
@@ -1665,7 +1719,7 @@ const SystemManagement: React.FC = () => {
               暂无系统数据
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
+            <div ref={listScrollRootRef} style={{ overflowX: 'auto' }}>
               <Table
                 className="system-list-header-only"
                 columns={columns}
@@ -1681,6 +1735,11 @@ const SystemManagement: React.FC = () => {
                 bordered={false}
                 defaultActiveKey={groupedByTeam.map((g) => g.key)}
                 style={{ background: 'transparent' }}
+                onChange={() => {
+                  // 折叠面板隐藏期间无法设置 scrollLeft，展开后需重新对齐到表头位置
+                  window.requestAnimationFrame(syncListHorizontalScroll);
+                  window.setTimeout(syncListHorizontalScroll, 400);
+                }}
                 items={groupedByTeam.map((g) => ({
                   key: g.key,
                   label: (

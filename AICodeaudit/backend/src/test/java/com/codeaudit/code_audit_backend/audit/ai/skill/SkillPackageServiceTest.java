@@ -106,6 +106,35 @@ class SkillPackageServiceTest {
     }
 
     @Test
+    void importZipConvertsSkillMdWithoutManifest() throws Exception {
+        String skillMd = String.join("\n",
+                "---",
+                "name: md-skill",
+                "description: SKILL.md 格式技能",
+                "---",
+                "",
+                "# 技能正文",
+                "",
+                "规则第一条。");
+        byte[] zip = zipOf("md-skill/SKILL.md", skillMd);
+        SkillManifest manifest = service.importZip(new MockMultipartFile(
+                "file", "md.zip", "application/zip", zip), false);
+        assertEquals("md-skill", manifest.getId());
+        assertEquals("SKILL.md 格式技能", manifest.getDescription());
+        assertTrue(manifest.hasPromptSection());
+        assertTrue(manifest.getPromptSection().contains("技能正文"));
+        assertTrue(Files.isRegularFile(tempDir.resolve("md-skill/skill.yml")));
+        assertTrue(Files.isRegularFile(tempDir.resolve("md-skill/SKILL.md")));
+    }
+
+    @Test
+    void importZipRejectsSkillMdWithoutFrontmatter() throws Exception {
+        byte[] zip = zipOf("SKILL.md", "# 只是正文，没有 frontmatter");
+        assertThrows(IllegalArgumentException.class, () -> service.importZip(
+                new MockMultipartFile("file", "bad-md.zip", "application/zip", zip), false));
+    }
+
+    @Test
     void importZipRejectsMissingScriptEntry() throws Exception {
         String manifestWithoutScript = String.join("\n",
                 "id: no-script",

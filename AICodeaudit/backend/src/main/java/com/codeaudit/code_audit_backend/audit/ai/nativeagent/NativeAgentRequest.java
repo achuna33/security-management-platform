@@ -32,6 +32,11 @@ public final class NativeAgentRequest {
     private final String chatSkillSection;
     /** 工具调用旁路监听（批量审计 job SSE 的 tool 事件桥；null = 无监听）。 */
     private final ToolEventListener toolEventListener;
+    /**
+     * W3/TODO-168：断点续跑种子消息（失败 run 的对话留痕重建；null=常规调用）。
+     * 非空时 PI 路径把它们作为 seedMessages 注入循环——已消耗的工具轮不重付。
+     */
+    private final java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> seedMessages;
 
     private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
                                String snapshotModel, String snapshotProvider, String snapshotBinding,
@@ -51,6 +56,15 @@ public final class NativeAgentRequest {
                                String snapshotModel, String snapshotProvider, String snapshotBinding,
                                NativeAgentAuditContext auditContext, Long projectId, String chatSkillSection,
                                ToolEventListener toolEventListener) {
+        this(scene, sessionId, prompt, snapshotModel, snapshotProvider, snapshotBinding,
+                auditContext, projectId, chatSkillSection, toolEventListener, null);
+    }
+
+    private NativeAgentRequest(Scene scene, Long sessionId, String prompt,
+                               String snapshotModel, String snapshotProvider, String snapshotBinding,
+                               NativeAgentAuditContext auditContext, Long projectId, String chatSkillSection,
+                               ToolEventListener toolEventListener,
+                               java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> seedMessages) {
         this.scene = scene == null ? Scene.CHAT : scene;
         this.sessionId = sessionId;
         this.prompt = prompt;
@@ -61,12 +75,20 @@ public final class NativeAgentRequest {
         this.projectId = projectId;
         this.chatSkillSection = chatSkillSection;
         this.toolEventListener = toolEventListener;
+        this.seedMessages = seedMessages;
     }
 
     /** 挂载工具调用监听（不可变对象：返回携带监听器的副本）。 */
     public NativeAgentRequest withToolEventListener(ToolEventListener listener) {
         return new NativeAgentRequest(scene, sessionId, prompt, snapshotModel, snapshotProvider,
-                snapshotBinding, auditContext, projectId, chatSkillSection, listener);
+                snapshotBinding, auditContext, projectId, chatSkillSection, listener, seedMessages);
+    }
+
+    /** W3/TODO-168：挂载续跑种子消息（不可变对象：返回携带种子的副本）。 */
+    public NativeAgentRequest withSeedMessages(
+            java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> seeds) {
+        return new NativeAgentRequest(scene, sessionId, prompt, snapshotModel, snapshotProvider,
+                snapshotBinding, auditContext, projectId, chatSkillSection, toolEventListener, seeds);
     }
 
     public static NativeAgentRequest audit(Long sessionId, String prompt,
@@ -149,6 +171,11 @@ public final class NativeAgentRequest {
 
     public ToolEventListener getToolEventListener() {
         return toolEventListener;
+    }
+
+    /** W3/TODO-168：续跑种子消息（null=常规调用）。 */
+    public java.util.List<com.codeaudit.code_audit_backend.audit.ai.engine.AuditLlmMessage> getSeedMessages() {
+        return seedMessages;
     }
 
     public boolean requireIntactContextChain() {

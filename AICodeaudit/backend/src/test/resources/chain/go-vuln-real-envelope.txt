@@ -1,0 +1,143 @@
+ENVELOPE_BEGIN
+{
+  "schemaVersion" : "worker-call-graph/v2",
+  "language" : "go",
+  "engine" : "GO_DEEP",
+  "sink" : {
+    "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+    "file" : "ctf/02_secretnotes/handler.go",
+    "line" : 39,
+    "name" : "CTF02Handler"
+  },
+  "chains" : [ {
+    "chainKey" : "b77b6a73a0d1d9c633ff1a703d13afd3cb4a5240b2ec87b010115fb823ea374d",
+    "entry" : {
+      "type" : "HTTP_ROUTE",
+      "ref" : "WEB_REQUEST",
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)"
+    },
+    "sink" : {
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "file" : "ctf/02_secretnotes/handler.go",
+      "line" : 19,
+      "name" : "CTF02Handler"
+    },
+    "nodes" : [ {
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "file" : "ctf/02_secretnotes/repository.go",
+      "line" : 24,
+      "signature" : "func func(username string) (*sql.Rows, error)",
+      "name" : "FindByUser",
+      "className" : "go_vuln/ctf/02_secretnotes.*NoteRepository"
+    }, {
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "file" : "ctf/02_secretnotes/handler.go",
+      "line" : 19,
+      "signature" : "func func(w http.ResponseWriter, r *http.Request)",
+      "name" : "CTF02Handler",
+      "className" : "go_vuln/ctf/02_secretnotes"
+    } ],
+    "edges" : [ {
+      "from" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "to" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "kind" : "STATIC_CALL"
+    } ],
+    "verdict" : "PROVEN",
+    "coverage" : {
+      "status" : "COMPLETE"
+    }
+  } ],
+  "relationship" : "w0->w1",
+  "w0" : {
+    "properties" : {
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "id" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "name" : "FindByUser",
+      "className" : "go_vuln/ctf/02_secretnotes.*NoteRepository",
+      "file" : "ctf/02_secretnotes/repository.go",
+      "line" : "24",
+      "signature" : "func func(username string) (*sql.Rows, error)",
+      "entryType" : "HTTP_ROUTE",
+      "routeUri" : "WEB_REQUEST"
+    }
+  },
+  "w1" : {
+    "properties" : {
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "id" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "name" : "CTF02Handler",
+      "className" : "go_vuln/ctf/02_secretnotes",
+      "file" : "ctf/02_secretnotes/handler.go",
+      "line" : "19",
+      "signature" : "func func(w http.ResponseWriter, r *http.Request)"
+    }
+  },
+  "paths" : [ {
+    "relationship" : "p0->p1",
+    "p0" : {
+      "properties" : {
+        "logicalId" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+        "id" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+        "name" : "FindByUser",
+        "className" : "go_vuln/ctf/02_secretnotes.*NoteRepository",
+        "file" : "ctf/02_secretnotes/repository.go",
+        "line" : "24",
+        "signature" : "func func(username string) (*sql.Rows, error)",
+        "entryType" : "HTTP_ROUTE",
+        "routeUri" : "WEB_REQUEST"
+      }
+    },
+    "p1" : {
+      "properties" : {
+        "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+        "id" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+        "name" : "CTF02Handler",
+        "className" : "go_vuln/ctf/02_secretnotes",
+        "file" : "ctf/02_secretnotes/handler.go",
+        "line" : "19",
+        "signature" : "func func(w http.ResponseWriter, r *http.Request)"
+      }
+    }
+  } ],
+  "pathsTruncated" : false,
+  "workerGraph" : {
+    "nodes" : [ {
+      "id" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#*NoteRepository.FindByUserfunc(username string) (*sql.Rows, error)",
+      "name" : "FindByUser",
+      "className" : "go_vuln/ctf/02_secretnotes.*NoteRepository",
+      "signature" : "func func(username string) (*sql.Rows, error)",
+      "language" : "go",
+      "file" : "ctf/02_secretnotes/repository.go",
+      "startLine" : 14,
+      "endLine" : 25,
+      "packageName" : "go_vuln/ctf/02_secretnotes",
+      "receiverType" : "*NoteRepository",
+      "modulePath" : "go_vuln"
+    }, {
+      "id" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "logicalId" : "go:go_vuln/ctf/02_secretnotes#CTF02Handlerfunc(w http.ResponseWriter, r *http.Request)",
+      "name" : "CTF02Handler",
+      "className" : "go_vuln/ctf/02_secretnotes",
+      "signature" : "func func(w http.ResponseWriter, r *http.Request)",
+      "language" : "go",
+      "file" : "ctf/02_secretnotes/handler.go",
+      "startLine" : 12,
+      "endLine" : 45,
+      "packageName" : "go_vuln/ctf/02_secretnotes",
+      "modulePath" : "go_vuln"
+    } ],
+    "edges" : [ ],
+    "workerGraphStats" : {
+      "totalNodes" : 832,
+      "totalEdges" : 798,
+      "subgraphNodes" : 2,
+      "subgraphEdges" : 0
+    }
+  },
+  "keyQuality" : {
+    "level" : "LOGICAL_ID",
+    "reason" : "SNAPSHOT_NODE_WITHOUT_FILE_META"
+  }
+}
+ENVELOPE_END

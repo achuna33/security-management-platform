@@ -202,12 +202,77 @@ public class AiAuditBatchJobService {
                 new SseHitDefectAuditProgressReporter(emitter, cancelled);
         jobReporter.addDelegate(sseReporter);
 
-        while (!cancelled.get() && !isTerminal(jobId)) {
-            Thread.sleep(1500);
-            if (cancelled.get()) {
-                requestCancel(jobId);
+        // W3/TODO-168：终态闭锁 + 10s 兜底查库——取代 1.5s 自旋轮询。
+        // 闭锁经终态 delegate 立即释放（onDone/onError 即时感知）；
+        // 兜底查库防 reporter 丢失（如进程重启后 DB 已终态）造成的永久挂起。
+        // 行为保持：客户端断开（cancelled）→ requestCancel。
+        final java.util.concurrent.CountDownLatch terminalLatch = new java.util.concurrent.CountDownLatch(1);
+        jobReporter.addDelegate(new HitDefectAuditProgressReporter() {
+            @Override
+            public void onStart(String sessionId, String scene) {
+            }
+
+            @Override
+            public void onStats(int total, Map<String, Long> byType) {
+            }
+
+            @Override
+            public void onProcessing(int defectCurrent, int defectTotal, Long defectId, String phase) {
+            }
+
+            @Override
+            public void onStreamEvent(Long activeDefectId, String event, String thinking, String answer) {
+            }
+
+            @Override
+            public void onStreamThinkingStart(Long activeDefectId) {
+            }
+
+            @Override
+            public void onStreamMessageComplete(Long activeDefectId) {
+            }
+
+            @Override
+            public void onPromptSent(Long activeDefectId, String prompt) {
+            }
+
+            @Override
+            public void onSaved(HitDefectAuditSavedPayload payload) {
+            }
+
+            @Override
+            public void onSkipped(HitDefectAuditIssuePayload payload) {
+            }
+
+            @Override
+            public void onFailed(HitDefectAuditIssuePayload payload) {
+            }
+
+            @Override
+            public void onDone(HitDefectAuditBatchResult result) {
+                terminalLatch.countDown();
+            }
+
+            @Override
+            public void onError(String message) {
+                terminalLatch.countDown();
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return false; // 被动观察者：不参与取消语义
+            }
+        });
+        while (!cancelled.get()) {
+            if (terminalLatch.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
                 break;
             }
+            if (isTerminal(jobId)) {
+                break;
+            }
+        }
+        if (cancelled.get()) {
+            requestCancel(jobId);
         }
     }
 

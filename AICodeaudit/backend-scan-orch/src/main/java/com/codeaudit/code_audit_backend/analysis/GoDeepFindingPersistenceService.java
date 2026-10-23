@@ -33,6 +33,19 @@ public class GoDeepFindingPersistenceService {
     @Value("${analysis.go-deep.evidence-only-verdicts:true}")
     private boolean evidenceOnlyVerdicts = true;
 
+    /**
+     * 多语言链证据方案 PR-5：Go 链证据 v2 信封开关（总闸 + 分语言闸，均默认 false）。
+     * 开启后 callGraphJson 由 go-call-graph/v1（单链 relationship + 全图 workerGraph）
+     * 切换为 worker-call-graph/v2（chains 权威 + per-finding 子图），经挂载点 v2 分支
+     * 进 audit_chain（单节点同帧链不再丢弃、entry 由 evidence sourceKind 映射）。
+     * 关闭 = 现状行为等价（finding.chains 快照通路不受影响）。
+     */
+    @Value("${analysis.worker-chain-evidence.enabled:true}")
+    private boolean workerChainEvidenceEnabled = false;
+
+    @Value("${analysis.go-chain-evidence.enabled:true}")
+    private boolean goChainEvidenceEnabled = false;
+
     public int persist(AnalysisRequest request, AnalysisResult result) {
         if (request == null || result == null || result.getFindings() == null) {
             return 0;
@@ -112,8 +125,24 @@ public class GoDeepFindingPersistenceService {
     /**
      * 保留 Worker 原始 nodes/edges，同时投影一条 finding 对应的 relationship 路径。
      * 现有 AI 提取器可以继续消费 relationship 结构，Go 结果因此无需改写成 Java/JNI 签名。
+     * <p>
+     * 多语言链证据 PR-5：开关开启时改产 worker-call-graph/v2（WorkerChainEnvelopeBuilder
+     * 从 finding.chains 快照 + evidence + workerGraph 组装，per-finding 子图瘦身），
+     * 兼容投影（relationship/paths[]）保持 AI 提取器零改动消费。
      */
     private String toFindingCallGraphJson(Map<String, Object> callGraph, UnifiedFinding finding) {
+        if (workerChainEvidenceEnabled && goChainEvidenceEnabled) {
+            // v2 不依赖全图在场：chains/evidence 也能产链（workerGraph 仅作补全与子图）
+            Map<String, Object> envelope = com.codeaudit.code_audit_backend.analysis.chain.adapter
+                    .WorkerChainEnvelopeBuilder.buildEnvelope(callGraph, finding, "go",
+                            AnalysisEngineCodes.GO_DEEP, null);
+            try {
+                return objectMapper.writeValueAsString(envelope);
+            } catch (JsonProcessingException e) {
+                log.warn("GO_DEEP worker-call-graph/v2 信封序列化失败，回落 v1: {}", e.getMessage());
+                // 序列化失败回落 v1 信封（链路不因信封故障断供）
+            }
+        }
         if (callGraph == null || callGraph.isEmpty()) {
             return null;
         }
@@ -214,5 +243,9 @@ public class GoDeepFindingPersistenceService {
 
     private String defaultText(String value, String fallback) {
         return StringUtils.hasText(value) ? value : fallback;
+    }
+    /** PR-6 观测面：透传运行级链证据摘要日志（引擎收尾调用）。 */
+    public void logChainEvidenceRunSummary(String analysisRunId) {
+        findingEvidencePersistenceService.logChainEvidenceRunSummary(analysisRunId);
     }
 }

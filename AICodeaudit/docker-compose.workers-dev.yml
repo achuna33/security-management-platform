@@ -1,0 +1,36 @@
+# 多语言链证据方案 §12.3 C#/Node 灰度（临时验证用,验完可撤）：
+# - C# worker：宿主机 dotnet publish 产物挂载替换 /app（镜像 :latest 即 dll 布局,
+#   entrypoint=dotnet CsharpAnalysisWorker.dll 不变）——携带 TaintPathCollector 全序列
+#   trace + Razor handler 种子 + CommandText 赋值 sink；
+# - Node worker：src 目录挂载（pipeline.js 携带结构化 chains）；
+# - backend：新 jar 挂载 + 三语言链证据开关。
+# 用法：docker compose -p aicodeaudit -f docker-compose.yml -f docker-compose.override.yml \
+#   -f docker-compose.node-deep.yml -f docker-compose.csharp-deep.yml \
+#   -f docker-compose.workers-dev.yml up -d backend csharp-analysis-worker node-analysis-worker
+services:
+  csharp-analysis-worker:
+    volumes:
+      - ./csharp-analysis-worker/publish-docker2:/app
+      - uploads_data:/app/uploads:ro
+  node-analysis-worker:
+    volumes:
+      - ./node-analysis-worker/src:/app/src
+  backend:
+    volumes:
+      - ./backend/target/code-audit-backend-2026.10-SNAPSHOT.jar:/app/app.jar:ro
+    environment:
+      # deprecated 变量在 base compose 默认空串,空 env 会覆盖 @Value 默认值导致
+      # boolean 转换失败(该开关已由 AI_AUDIT_CHAIN_FUSION_MODE 接管)——显式置 false
+      AI_AUDIT_CHAIN_CONTRACT_ENABLED: "false"
+      # node-deep overlay 的 NODE_ANALYSIS_WORKER_TOKEN 绑不上 analysis.node.worker.http-token
+      #（relaxed binding 需要 ANALYSIS_NODE_WORKER_HTTPTOKEN）——与 worker 的
+      # NODE_WORKER_TOKEN=change-me-node-worker 对齐,修复 HTTP 401
+      ANALYSIS_NODE_WORKER_HTTPTOKEN: change-me-node-worker
+      JAVA_OPTS: >-
+        -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled
+        -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m
+        -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/
+        -Danalysis.worker-chain-evidence.enabled=true
+        -Danalysis.go-chain-evidence.enabled=true
+        -Danalysis.csharp-chain-evidence.enabled=true
+        -Danalysis.node-chain-evidence.enabled=true

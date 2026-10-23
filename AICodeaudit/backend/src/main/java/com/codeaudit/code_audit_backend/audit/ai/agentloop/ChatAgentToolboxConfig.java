@@ -28,6 +28,7 @@ public class ChatAgentToolboxConfig {
         toolbox.register(AgentToolAdapter.fromAgentTool(new RagSearchTool(ragRetriever)));
         toolbox.register(ChatTools.projectContextTool(chatContextAggregator, projectContextProviderRegistry));
         toolbox.register(ChatTools.listFindingsTool(vulnerabilityRepository));
+        toolbox.register(ChatTools.currentModelTool());
         return toolbox;
     }
 }

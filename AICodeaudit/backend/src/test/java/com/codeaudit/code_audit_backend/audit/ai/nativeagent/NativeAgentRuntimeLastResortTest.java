@@ -58,11 +58,16 @@ class NativeAgentRuntimeLastResortTest {
     @Test
     void 中间态收束且有方法点名_服务端补码再审一轮() {
         // PI 图轮：模型直接给「还不确定 + requested_methods」且未调工具 → 图收束
+        //（AgentGraphRunner.executeTurn 走 completeTurn 通道）
         AuditLlmResult turn1 = new AuditLlmResult();
         turn1.setFullAnswer("{\"is_vulnerable\":\"还不确定～\",\"status\":\"processing\","
                 + "\"need_more_information\":true,"
                 + "\"requested_methods\":[\"com.example.vuln.service.FileUploadService\"]}");
-        when(skillEngineInvoker.completeTurn(any(), any(), isNull())).thenReturn(turn1);
+        turn1.setPromptTokens(100L);
+        turn1.setCompletionTokens(50L);
+        when(skillEngineInvoker.completeTurn(any(), any(), isNull(),
+                org.mockito.ArgumentMatchers.anyBoolean(), isNull(), isNull(), isNull()))
+                .thenReturn(turn1);
 
         // last-resort 增量轮：补码后模型给出终局
         SkillEngineInvoker.EngineStreamOutcome revised = new SkillEngineInvoker.EngineStreamOutcome();

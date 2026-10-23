@@ -74,6 +74,91 @@ class WorkerContractConformanceTest {
                 .build());
     }
 
+    /**
+     * 多语言链证据契约回归：C#/Node finding 携带结构化 chains（nodes/edges/entry/
+     * coverage/sanitizers）+ evidence（trace 全序列映射后的 EvidenceStep）+ sanitizers
+     * 的 result 级黄金——worker wire 只加性携带，锁定漂移。
+     */
+    @Test
+    void analysisResultWithChainsMatchesGoldenFixtures() throws Exception {
+        golden("analysis-result.csharp-with-chains.json", buildChainsResult("CSHARP_SAST",
+                "csharp:Controllers/UserController.cs#UserController.Search",
+                "csharp:Services/UserService.cs#UserService.Find",
+                "Controllers/UserController.cs", 33, 20,
+                java.util.Arrays.asList("HttpRequest", "string")));
+        golden("analysis-result.node-with-chains.json", buildChainsResult("NODE_SAST",
+                "js:handler.js#file-scope#7",
+                "js:lib/runCmd.js#runCmd",
+                "handler.js", 7, 6, null));
+    }
+
+    private static AnalysisResult buildChainsResult(String engine, String entryLogicalId,
+                                                    String sinkLogicalId, String entryFile,
+                                                    int entryLine, int sinkLine,
+                                                    List<String> paramTypes) {
+        Map<String, Object> entry = new LinkedHashMap<String, Object>();
+        entry.put("type", "HTTP_ROUTE");
+        entry.put("ref", "GET /run");
+        entry.put("logicalId", entryLogicalId);
+        Map<String, Object> entryNode = new LinkedHashMap<String, Object>();
+        entryNode.put("logicalId", entryLogicalId);
+        entryNode.put("file", entryFile);
+        entryNode.put("line", Integer.valueOf(entryLine));
+        if (paramTypes != null) {
+            entryNode.put("paramTypes", paramTypes);
+        }
+        Map<String, Object> sinkNode = new LinkedHashMap<String, Object>();
+        sinkNode.put("logicalId", sinkLogicalId);
+        sinkNode.put("line", Integer.valueOf(sinkLine));
+        Map<String, Object> edge = new LinkedHashMap<String, Object>();
+        edge.put("from", entryLogicalId);
+        edge.put("to", sinkLogicalId);
+        edge.put("kind", "STATIC_CALL");
+        edge.put("callSiteLine", Integer.valueOf(8));
+        Map<String, Object> chain = new LinkedHashMap<String, Object>();
+        chain.put("entry", entry);
+        chain.put("nodes", java.util.Arrays.asList(entryNode, sinkNode));
+        chain.put("edges", Collections.singletonList(edge));
+        chain.put("verdict", "PROVEN");
+        Map<String, Object> coverage = new LinkedHashMap<String, Object>();
+        coverage.put("status", "COMPLETE");
+        chain.put("coverage", coverage);
+
+        EvidenceStep source = EvidenceStep.builder()
+                .sequence(Integer.valueOf(0)).kind("source").role("SOURCE")
+                .file(entryFile).line(Integer.valueOf(entryLine))
+                .logicalId(entryLogicalId).build();
+        EvidenceStep sink = EvidenceStep.builder()
+                .sequence(Integer.valueOf(1)).kind("sink").role("SINK")
+                .line(Integer.valueOf(sinkLine))
+                .logicalId(sinkLogicalId).build();
+        UnifiedFinding finding = UnifiedFinding.builder()
+                .findingKey("fk-chains-1")
+                .engine(engine)
+                .ruleCode(engine.equals("CSHARP_SAST") ? "csharp-sql-injection" : "js-command-injection")
+                .ruleVersion("v1")
+                .type(engine.equals("CSHARP_SAST") ? "SQL_INJECTION" : "COMMAND_INJECTION")
+                .severity("HIGH")
+                .file("lib/sink.js")
+                .line(Integer.valueOf(sinkLine))
+                .methodName(sinkLogicalId)
+                .proofStatus(FindingVerdict.PROVEN)
+                .confidenceScore(0.95d)
+                .evidence(java.util.Arrays.asList(source, sink))
+                .chains(Collections.singletonList(chain))
+                .sanitizers(java.util.Arrays.asList("SqlParameter"))
+                .build();
+        return AnalysisResult.builder()
+                .analysisRunId("42:" + engine + ":main")
+                .state(AnalysisState.COMPLETED)
+                .completeness(AnalysisCompleteness.COMPLETE)
+                .engine(engine)
+                .findings(Collections.singletonList(finding))
+                .legacyRuleResults(Collections.<Long, List<Map<String, Object>>>emptyMap())
+                .metrics(AnalysisMetrics.builder().elapsedMs(1500L).build())
+                .build();
+    }
+
     @Test
     void analysisStatusFullMatchesGoldenFixture() throws Exception {
         golden("analysis-status.full.json", AnalysisStatus.builder()

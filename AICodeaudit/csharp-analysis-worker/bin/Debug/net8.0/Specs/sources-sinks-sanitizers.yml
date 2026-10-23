@@ -27,6 +27,12 @@ sinks:
     severity: high
     patterns:
       - "SqlCommand"
+      - "SqliteCommand"
+      - "SqliteConnection"
+      - "MySqlCommand"
+      - "NpgsqlCommand"
+      # 属性赋值形态（cmd.CommandText = $"...{taint}..."）——VisitSimpleAssignment 匹配
+      - "CommandText"
       - "ExecuteReader"
       - "ExecuteNonQuery"
       - "ExecuteScalar"

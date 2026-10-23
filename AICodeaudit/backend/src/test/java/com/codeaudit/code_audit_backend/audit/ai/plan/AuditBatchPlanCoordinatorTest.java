@@ -1,5 +1,6 @@
 package com.codeaudit.code_audit_backend.audit.ai.plan;
 
+import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanOrigin;
 import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanService;
 import com.codeaudit.code_audit_backend.analysis.plan.AuditPlanUnit;
 import com.codeaudit.code_audit_backend.dto.VulnerabilityDTO;
@@ -169,5 +170,46 @@ class AuditBatchPlanCoordinatorTest {
         degraded.begin(Collections.singletonList(defect(1L, "HIGH")));
         assertFalse(degraded.active());
         verify(failing, never()).markUnit(anyLong(), anyString(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void LLM_发现分类为非必选单元_派发清单不变() {
+        // TODO-161/A3：discoverySource=LLM 的巡检行 → LLM_FINDING（非 mandatory）；
+        // SAST/HYBRID/空 → SAST_FINDING（mandatory，INV-1 义务不稀释——HYBRID 主行承载 SAST 证据锚点）
+        AuditPlanService service = mock(AuditPlanService.class);
+        when(service.beginOrMerge(anyLong(), anyString(), anyString(), anyList(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull())).thenReturn(11L);
+        AuditBatchPlanCoordinator coordinator = new AuditBatchPlanCoordinator(
+                service, true, "SAST_ONLY", 7L, "defect_audit");
+
+        VulnerabilityDTO sast = defect(1L, "HIGH");                        // 空 source → SAST
+        VulnerabilityDTO llm = defect(2L, "MEDIUM");
+        llm.setDiscoverySource("LLM");
+        VulnerabilityDTO hybrid = defect(3L, "HIGH");
+        hybrid.setDiscoverySource("HYBRID");
+        VulnerabilityDTO legacyBlank = defect(4L, "LOW");
+        legacyBlank.setDiscoverySource(" ");
+        coordinator.begin(Arrays.asList(sast, llm, hybrid, legacyBlank));
+
+        verify(service).beginOrMerge(eq(7L), eq("defect_audit"), eq("SAST_ONLY"),
+                org.mockito.ArgumentMatchers.<List<AuditPlanUnit>>argThat(units -> {
+                    List<AuditPlanUnit> list = (List<AuditPlanUnit>) units;
+                    return list.size() == 4
+                            // 1:1 覆盖全部候选（派发清单不变，等价性不受影响）
+                            && "vuln:1".equals(list.get(0).getUnitKey())
+                            && "vuln:2".equals(list.get(1).getUnitKey())
+                            && "vuln:3".equals(list.get(2).getUnitKey())
+                            && "vuln:4".equals(list.get(3).getUnitKey())
+                            // 分类：LLM 行非必选；SAST/HYBRID/空白行必选
+                            && !list.get(1).isMandatory()
+                            && list.get(1).getOrigins().contains(AuditPlanOrigin.LLM_FINDING)
+                            && list.get(0).isMandatory() && list.get(2).isMandatory()
+                            && list.get(3).isMandatory()
+                            && list.get(2).getOrigins().contains(AuditPlanOrigin.SAST_FINDING);
+                }), any(), any());
+
+        // LLM 单元处置照样推进（skipped 也算处置）——台账可见
+        coordinator.onDefectDone(2L, false);
+        verify(service).markUnit(11L, "vuln:2", AuditPlanUnit.UnitStatus.AUDITED);
     }
 }

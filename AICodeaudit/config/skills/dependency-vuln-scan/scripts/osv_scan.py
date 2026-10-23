@@ -16,7 +16,8 @@
   pubspec.lock、Package.resolved、Podfile.lock、PEP 621 范围依赖
 
 用法：
-  python3 osv_scan.py [路径...] [--json] [--timeout 秒]
+  python3 osv_scan.py [路径...] [--json] [--csv 路径] [--no-csv] [--timeout 秒]
+  Markdown 模式默认把全量明细导出为 CSV（明细表只展示前 10 条）
 
 退出码：0 正常完成；2 未发现清单或无依赖；3 网络或 OSV 服务错误。
 """
@@ -25,6 +26,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import csv
+import io
 import json
 import math
 import os
@@ -60,8 +63,6 @@ class Dep:
     version: str
     dev: bool = False
     sources: set = field(default_factory=set)
-    # 版本口径：declared=清单声明版本；bom=父 POM/BOM dependencyManagement 解析（平台侧标注）
-    origin: str = "declared"
 
 
 # ---------------------------------------------------------------- 读取工具
@@ -469,16 +470,30 @@ def query_osv(deps: list[Dep], timeout: int) -> list[list[dict]]:
     if not ids:
         return trimmed
     details: dict[str, dict] = {}
+    failed: list[str] = []
 
     def get_one(vid: str):
-        with _open_with_fallback(f"https://api.osv.dev/v1/vulns/{vid}",
-                                 timeout, holder) as r:
-            return vid, json.load(r)
+        # 单条详情失败只降级不中断：重试后仍失败则沿用精简记录
+        for attempt in range(3):
+            try:
+                with _open_with_fallback(f"https://api.osv.dev/v1/vulns/{vid}",
+                                         timeout, holder) as r:
+                    return vid, json.load(r)
+            except Exception:  # noqa: BLE001
+                time.sleep(1.0 + attempt)
+        return vid, None
 
     workers = min(8, len(ids))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         for vid, rec in ex.map(get_one, sorted(ids)):
-            details[vid] = rec
+            if rec is None:
+                failed.append(vid)
+            else:
+                details[vid] = rec
+    if failed:
+        print(f"⚠️ {len(failed)} 条漏洞详情获取失败（网络抖动），"
+              f"这些条目将缺少 CVSS/修复版本：{', '.join(failed[:5])}"
+              f"{'...' if len(failed) > 5 else ''}", file=sys.stderr)
     return [[details.get(v.get("id"), v) for v in vulns] for vulns in trimmed]
 
 
@@ -564,10 +579,8 @@ def enrich(dep: Dep, vuln: dict) -> dict:
     aliases = vuln.get("aliases") or []
     cves = [a for a in aliases if a.startswith("CVE-")]
     osv_id = vuln.get("id") or ""
-    all_ids = [i for i in dict.fromkeys([osv_id] + aliases) if i]
 
     fixed: list[str] = []
-    introduced = ""
     for aff in vuln.get("affected") or []:
         pkg = aff.get("package") or {}
         if (pkg.get("name") or "").lower() != dep.name.lower():
@@ -579,29 +592,10 @@ def enrich(dep: Dep, vuln: dict) -> dict:
                 fx = ev.get("fixed")
                 if fx and _ver_gt(fx, dep.version) and fx not in fixed:
                     fixed.append(fx)
-                iv = ev.get("introduced")
-                if iv and not introduced:
-                    introduced = iv
     fixed.sort(key=_ver_key)
-
-    db_spec = vuln.get("database_specific") or {}
-    cwe = "; ".join(db_spec.get("cwe_ids") or [])
-    vector = ""
-    for sev in vuln.get("severity") or []:
-        if sev.get("type") == "CVSS_V3":
-            vector = (sev.get("score") or "").strip()
-            break
-    refs: list[str] = []
-    for ref in vuln.get("references") or []:
-        u = (ref.get("url") or "").strip()
-        if u and u not in refs:
-            refs.append(u)
-        if len(refs) >= 5:
-            break
 
     summary = (vuln.get("summary") or vuln.get("details") or "").strip()
     summary = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", summary))[:80]
-    detail = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", vuln.get("details") or summary))[:500]
 
     return {
         "ecosystem": dep.ecosystem,
@@ -611,18 +605,10 @@ def enrich(dep: Dep, vuln: dict) -> dict:
         "sources": sorted(dep.sources),
         "id": osv_id,
         "cves": cves,
-        "all_ids": all_ids,
         "label": label,
         "score": score,
-        "vector": vector,
-        "cwe": cwe,
         "fixed": fixed,
-        "introduced": introduced,
         "summary": summary,
-        "detail": detail,
-        "refs": refs,
-        "published": str(vuln.get("published") or "")[:10],
-        "modified": str(vuln.get("modified") or "")[:10],
         "url": f"https://osv.dev/vulnerability/{osv_id}" if osv_id else "",
     }
 
@@ -635,43 +621,100 @@ def sev_rank(f: dict) -> float:
 
 # ---------------------------------------------------------------- 渲染
 
+_EMOJI = {"严重": "🔴", "高危": "🟠", "中危": "🟡", "低危": "🔵"}
+_SEV_ORDER = ["严重", "高危", "中危", "低危", "未标注"]
+TABLE_PREVIEW_ROWS = 10  # 聊天报告里明细表只展示前 N 条，全量走 CSV
+
+
+def _badge(f: dict) -> str:
+    """聊天端可渲染的严重度徽章：emoji + 等级 + CVSS 分数，不依赖颜色。"""
+    label = f["label"] or "未标注"
+    emo = _EMOJI.get(label, "⚪")
+    if f["label"] and f["score"] is not None:
+        return f"{emo} **{label}** ({f['score']})"
+    return f"{emo} **{label}**"
+
+
+def render_csv(findings) -> str:
+    """全量漏洞明细的 CSV（utf-8-sig，Excel 打开中文不乱码）。"""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["severity", "cvss_score", "ecosystem", "package", "current_version",
+                "is_dev_dependency", "fixed_versions", "vulnerability_id", "cve_ids",
+                "summary", "reference", "source_manifests"])
+    for f in findings:
+        w.writerow([f["label"] or "未标注",
+                    f["score"] if f["score"] is not None else "",
+                    f["ecosystem"], f["name"], f["version"],
+                    "yes" if f["dev"] else "no",
+                    " / ".join(f["fixed"]), f["id"], "; ".join(f["cves"]),
+                    f["summary"], f["url"], "; ".join(f["sources"])])
+    return buf.getvalue()
+
+
 def render_markdown(roots, manifest_meta, unsupported, orphan_pkg_json,
-                    deps, findings) -> str:
+                    deps, findings, csv_path: str | None = None) -> str:
     lines: list[str] = []
-    lines.append("# 依赖漏洞扫描报告")
-    lines.append("")
-    lines.append(f"- 扫描范围：{'、'.join(str(r) for r in roots)}")
-    lines.append("- 数据源：OSV.dev（api.osv.dev 批量查询）")
-    manifests_line = "、".join(
-        f"{m['file']}（{m['deps']} 项{'，解析失败' if m['error'] else ''}）"
-        for m in manifest_meta)
-    lines.append(f"- 清单：{manifests_line}")
     n_dev = sum(1 for d in deps if d.dev)
-    lines.append(f"- 依赖总数：{len(deps)}（生产 {len(deps) - n_dev} / 开发 {n_dev}），"
-                 f"命中漏洞 {len(findings)} 个，涉及 "
-                 f"{len({(f['ecosystem'], f['name'], f['version']) for f in findings})} 个依赖")
-    for p in unsupported:
-        lines.append(f"- ⚠️ 发现 {p.name}：本脚本不解析，建议用对应本地审计工具覆盖")
-    for p in orphan_pkg_json:
-        lines.append(f"- ⚠️ {p} 没有锁文件（package-lock.json/yarn.lock），"
-                     f"锁定版本不可知，未纳入扫描")
-    lines.append("")
+    affected = {(f["ecosystem"], f["name"], f["version"]) for f in findings}
+    counts: dict[str, int] = {}
+    for f in findings:
+        key = f["label"] or "未标注"
+        counts[key] = counts.get(key, 0) + 1
+    by_dep: dict[tuple, list[dict]] = {}
+    for f in findings:
+        by_dep.setdefault((f["ecosystem"], f["name"], f["version"], f["dev"]), []).append(f)
 
-    if not findings:
-        lines.append("## 结论")
+    # 结论前置：标题带漏洞数与分布，紧跟最优先处理动作，元信息压缩其后
+    order = sorted(by_dep.items(),
+                   key=lambda kv: (-max(sev_rank(f) for f in kv[1]),
+                                   not any(f["fixed"] for f in kv[1]), kv[0][3], kv[0][1]))
+    n_fixable = sum(1 for fs in by_dep.values() if any(f["fixed"] for f in fs))
+    if findings:
+        dist = " · ".join(f"{_EMOJI.get(k, '⚪')} {k} {v}"
+                          for k, v in sorted(counts.items(),
+                                             key=lambda kv: _SEV_ORDER.index(kv[0])))
+        lines.append(f"## 🔍 依赖漏洞扫描报告：{len(findings)} 个漏洞（{dist}）")
         lines.append("")
-        lines.append("未发现已知漏洞。注意：OSV 只覆盖已公开披露的漏洞，"
-                     "且清单解析不到的传递依赖（如 pom.xml）不在覆盖范围内。")
-        return "\n".join(lines)
-
-    lines.append("## 漏洞明细")
+        lines.append(f"**结论**：共 **{len(findings)}** 个漏洞命中 **{len(affected)}** 个依赖，"
+                     f"**{n_fixable}** 个有修复版本可直接升级。最优先——")
+        for i, ((eco, name, ver, dev), fs) in enumerate(order[:2], 1):
+            top = max(fs, key=sev_rank)
+            top_fixed = top["fixed"][0] if top["fixed"] else None
+            arrow = f" → 升级至 `{top_fixed}`" if top_fixed else "（暂无修复版本，需评估缓解/替换）"
+            lines.append(f"{i}. **{name}** ({eco}) `{ver}`{arrow}（{_badge(top)}，共 {len(fs)} 个漏洞）")
+    else:
+        lines.append("## 🔍 依赖漏洞扫描报告：✅ 未发现已知漏洞")
+        lines.append("")
+        lines.append("OSV 仅覆盖已公开披露的漏洞，且清单解析不到的传递依赖（如 pom.xml）不在覆盖范围内。")
     lines.append("")
+    lines.append(f"**元信息**：范围 `{'、'.join(str(r) for r in roots)}` ｜ 数据源 OSV.dev ｜ "
+                 f"依赖 {len(deps)}（生产 {len(deps) - n_dev} / 开发 {n_dev}）")
+    manifests_line = "、".join(
+        f"`{Path(m['file']).name}`（{m['deps']} 项{'，解析失败' if m['error'] else ''}）"
+        for m in manifest_meta)
+    lines.append(f"**清单覆盖** {manifests_line}")
+    for p in unsupported:
+        lines.append(f"> ⚠️ `{p.name}` 本脚本不解析，建议用对应本地审计工具覆盖")
+    for p in orphan_pkg_json:
+        lines.append(f"> ⚠️ `{p}` 没有锁文件（package-lock.json/yarn.lock），锁定版本不可知，未纳入扫描")
+    lines.append("")
+    if not findings:
+        return "\n".join(lines)
+    if counts.get("未标注"):
+        lines.append("⚪ 未标注多来自 PyPI 通告缺失 CVSS，**不代表风险低**。")
+        lines.append("")
+
+    lines.append("### 漏洞明细")
+    lines.append("")
+    if csv_path:
+        lines.append(f"📥 **下载 CSV**（全部 {len(findings)} 条）：`{csv_path}`"
+                     f" —— 表格默认只展示最严重的前 {TABLE_PREVIEW_ROWS} 条")
+        lines.append("")
     lines.append("| 严重度 | 依赖 | 当前版本 | 修复版本 | 漏洞编号 | 简介 |")
     lines.append("|---|---|---|---|---|---|")
-    for f in findings:
-        sev = f"{f['label']} ({f['score']})" if (f["label"] and f["score"] is not None) \
-            else (f["label"] or "未标注")
-        dep_cell = f"{f['name']} ({f['ecosystem']}){' (dev)' if f['dev'] else ''}"
+    for f in findings[:TABLE_PREVIEW_ROWS]:
+        dep_cell = f"**{f['name']}** ({f['ecosystem']}){' ·dev' if f['dev'] else ''}"
         fixed = " / ".join(f["fixed"][:3]) if f["fixed"] else "—（暂无修复版本）"
         shown = []
         for i in ([f["cves"][0]] if f["cves"] else []) + ([f["id"]] if f["id"] else []):
@@ -679,42 +722,27 @@ def render_markdown(roots, manifest_meta, unsupported, orphan_pkg_json,
                 shown.append(i)
         # osv.dev 详情页支持 CVE/GHSA/PYSEC 等任意编号形式直接访问
         id_cell = ", ".join(f"[{i}](https://osv.dev/vulnerability/{i})" for i in shown[:2])
-        lines.append(f"| {sev} | {dep_cell} | {f['version']} | {fixed} | {id_cell} "
+        lines.append(f"| {_badge(f)} | {dep_cell} | {f['version']} | {fixed} | {id_cell} "
                      f"| {f['summary'].replace('|', ' ')} |")
+    if len(findings) > TABLE_PREVIEW_ROWS:
+        lines.append(f"| … | **其余 {len(findings) - TABLE_PREVIEW_ROWS} 条漏洞已省略**"
+                     f"（按严重度截断，完整列表见 CSV 导出） | | | | |")
     lines.append("")
 
-    counts: dict[str, int] = {}
-    for f in findings:
-        key = f["label"] or "未标注"
-        counts[key] = counts.get(key, 0) + 1
-    lines.append("## 汇总")
-    lines.append("")
-    lines.append("- " + " / ".join(f"{k} {v}" for k, v in counts.items()))
-    lines.append("- 未标注严重度多来自 PyPI 等通告缺失 CVSS，**不代表风险低**。")
-    lines.append("")
-
-    # 按依赖聚合给处理顺序：严重度高 → 有修复 → 生产依赖 优先
-    by_dep: dict[tuple, list[dict]] = {}
-    for f in findings:
-        by_dep.setdefault((f["ecosystem"], f["name"], f["version"], f["dev"]), []).append(f)
-    order = sorted(by_dep.items(),
-                   key=lambda kv: (-max(sev_rank(f) for f in kv[1]),
-                                   not any(f["fixed"] for f in kv[1]), kv[0][3], kv[0][1]))
-    lines.append("## 建议处理顺序")
+    lines.append("### 建议处理顺序")
     lines.append("")
     no_fix = []
     for i, ((eco, name, ver, dev), fs) in enumerate(order, 1):
         top = max(fs, key=sev_rank)
-        sev = top["label"] or "未标注"
         top_fixed = top["fixed"][0] if top["fixed"] else None
-        tag = f"（最高{sev}，共 {len(fs)} 个漏洞{'，dev 依赖' if dev else ''}）"
+        tag = f"（{_badge(top)}，共 {len(fs)} 个漏洞{'，dev 依赖' if dev else ''}）"
         if top_fixed:
-            lines.append(f"{i}. {name} ({eco}) {ver} → 升级至 {top_fixed}{tag}")
+            lines.append(f"{i}. **{name}** ({eco}) `{ver}` → 升级至 `{top_fixed}`{tag}")
         else:
             no_fix.append((name, eco, ver, fs))
     for name, eco, ver, fs in no_fix:
         ids = ", ".join(f["id"] for f in fs if f["id"])
-        lines.append(f"- 无修复版本：{name} ({eco}) {ver}（{ids}）——"
+        lines.append(f"- 无修复版本：**{name}** ({eco}) `{ver}`（{ids}）——"
                      f"上游暂未发布修复，需评估缓解措施或替代组件")
     return "\n".join(lines)
 
@@ -739,6 +767,9 @@ def main(argv=None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("paths", nargs="*", default=["."], help="要扫描的路径（默认当前目录）")
     ap.add_argument("--json", action="store_true", help="输出 JSON 而非 Markdown")
+    ap.add_argument("--csv", metavar="PATH",
+                    help="CSV 导出路径（默认：当前目录 dep-vuln-report-时间戳.csv）")
+    ap.add_argument("--no-csv", action="store_true", help="不导出 CSV（--json 模式本身不导出）")
     ap.add_argument("--timeout", type=int, default=30, help="OSV API 超时秒数")
     args = ap.parse_args(argv)
 
@@ -810,8 +841,14 @@ def main(argv=None) -> int:
         print(render_json(roots, manifest_meta, unsupported, orphan_pkg_json,
                           deps, findings))
     else:
+        csv_path = None
+        if not args.no_csv:
+            csv_file = (Path(args.csv).expanduser().resolve() if args.csv
+                        else Path.cwd() / f"dep-vuln-report-{time.strftime('%Y%m%d-%H%M%S')}.csv")
+            csv_file.write_text(render_csv(findings), encoding="utf-8-sig", errors="replace")
+            csv_path = str(csv_file)
         print(render_markdown(roots, manifest_meta, unsupported, orphan_pkg_json,
-                              deps, findings))
+                              deps, findings, csv_path=csv_path))
     return 0
 
 

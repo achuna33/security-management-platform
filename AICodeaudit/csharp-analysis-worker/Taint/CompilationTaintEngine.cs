@@ -58,6 +58,7 @@ public sealed class CompilationTaintEngine
 
         var depth = Math.Max(1, Math.Min(maxDepth, 12));
         var analyzed = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var state = new AnalysisVisitState();
         foreach (var tree in trees)
         {
             var model = _compilation.GetSemanticModel(tree, ignoreAccessibility: true);
@@ -66,9 +67,51 @@ public sealed class CompilationTaintEngine
             {
                 var symbol = model.GetDeclaredSymbol(method);
                 var relative = Rel(tree.FilePath);
-                AnalyzeMethod(method, symbol, model, facts, relative, depth, analyzed, null);
+                // 每个顶层方法独立一条帧路径根（多入口互不串扰）
+                AnalyzeMethod(method, symbol, model, facts, relative, depth, analyzed, state, null, null, null);
                 SyntaxProvenFlow.AnalyzeMethod(method, relative, _spec, facts);
             }
+        }
+    }
+
+    /**
+     * 跨函数重入记账（多语言链证据 PR-3/C1 修复）：
+     * 旧实现把「根分析去重」与「带污点重入」混用一个 analyzed 集——callee 先被
+     * sterile 根分析占用后，带 incoming 污点的重入永远被拒，跨函数 PROVEN 链
+     * 整体丢失。现在根分析（incoming==null）仍走 analyzed 一次性去重；
+     * 过程间重入按 (symbol, 污点参数集增量) 放行——同一污点参数组合只分析一次，
+     * 新增污点参数才重入（环路由参数集收敛 + 深度帽双重兜底）。
+     */
+    internal sealed class AnalysisVisitState
+    {
+        private readonly Dictionary<IMethodSymbol, HashSet<ISymbol>> _incomingSeen =
+            new(SymbolEqualityComparer.Default);
+
+        public bool TryAcquire(IMethodSymbol? symbol, HashSet<IMethodSymbol> rootAnalyzed,
+            HashSet<ISymbol>? incoming)
+        {
+            if (symbol == null)
+            {
+                return true;
+            }
+            if (incoming == null)
+            {
+                return rootAnalyzed.Add(symbol);
+            }
+            if (!_incomingSeen.TryGetValue(symbol, out var seen))
+            {
+                _incomingSeen[symbol] = new HashSet<ISymbol>(incoming, SymbolEqualityComparer.Default);
+                return true;
+            }
+            var anyNew = false;
+            foreach (var param in incoming)
+            {
+                if (seen.Add(param))
+                {
+                    anyNew = true;
+                }
+            }
+            return anyNew;
         }
     }
 
@@ -80,9 +123,12 @@ public sealed class CompilationTaintEngine
         string relative,
         int remainingDepth,
         HashSet<IMethodSymbol> analyzed,
-        HashSet<ISymbol>? incoming)
+        AnalysisVisitState state,
+        HashSet<ISymbol>? incoming,
+        TaintPathCollector? path,
+        SyntaxNode? callSite)
     {
-        if (symbol != null && !analyzed.Add(symbol))
+        if (!state.TryAcquire(symbol, analyzed, incoming))
         {
             return;
         }
@@ -105,10 +151,50 @@ public sealed class CompilationTaintEngine
             return;
         }
 
-        var tainted = incoming ?? new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        SeedSourceParameters(symbol, tainted);
-        new TaintWalker(_spec, facts, model, relative, remainingDepth, analyzed, tainted, this)
-            .Visit(operation);
+        var collector = path ?? new TaintPathCollector();
+        collector.Push(new TaintPathCollector.Frame
+        {
+            LogicalId = FrameLogicalId(method, relative),
+            File = relative,
+            Symbol = symbol,
+            CallSite = callSite
+        });
+        try
+        {
+            var tainted = incoming ?? new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var seeds = SeedSourceParameters(symbol, tainted);
+            MarkSeededParameters(collector, method, symbol, seeds);
+            new TaintWalker(_spec, facts, model, relative, remainingDepth, analyzed, state, tainted, this, collector)
+                .Visit(operation);
+        }
+        finally
+        {
+            collector.Pop();
+        }
+    }
+
+    /** 源参数种子登记为帧内源标记（跨帧链的入口 source 步定位）。 */
+    private static void MarkSeededParameters(TaintPathCollector collector,
+        MethodDeclarationSyntax method, IMethodSymbol? symbol, HashSet<ISymbol> tainted)
+    {
+        if (symbol == null || method.ParameterList.Parameters.Count == 0)
+        {
+            return;
+        }
+        var frame = collector.Current;
+        if (frame == null)
+        {
+            return;
+        }
+        foreach (var parameter in method.ParameterList.Parameters)
+        {
+            var match = symbol.Parameters.FirstOrDefault(p =>
+                string.Equals(p.Name, parameter.Identifier.Text, StringComparison.Ordinal));
+            if (match != null && tainted.Contains(match))
+            {
+                collector.MarkSource(frame, parameter);
+            }
+        }
     }
 
     internal void AnalyzeCallee(
@@ -116,7 +202,10 @@ public sealed class CompilationTaintEngine
         FactsDocument facts,
         int remainingDepth,
         HashSet<IMethodSymbol> analyzed,
-        HashSet<ISymbol> incoming)
+        AnalysisVisitState state,
+        HashSet<ISymbol> incoming,
+        TaintPathCollector path,
+        SyntaxNode callSite)
     {
         if (_compilation is null || remainingDepth <= 0 || callee.DeclaringSyntaxReferences.Length == 0)
         {
@@ -128,17 +217,31 @@ public sealed class CompilationTaintEngine
             return;
         }
         var model = _compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
-        AnalyzeMethod(syntax, callee, model, facts, Rel(syntax.SyntaxTree.FilePath), remainingDepth - 1, analyzed, incoming);
+        AnalyzeMethod(syntax, callee, model, facts, Rel(syntax.SyntaxTree.FilePath), remainingDepth - 1,
+            analyzed, state, incoming, path, callSite);
+    }
+
+    /** 帧身份与 TaintWalker.LogicalId 同口径：csharp:{relative}#{Type}.{Method}。 */
+    private static string FrameLogicalId(MethodDeclarationSyntax method, string relative)
+    {
+        var type = method.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault();
+        var typeName = type?.Identifier.Text ?? "Global";
+        return $"csharp:{relative}#{typeName}.{method.Identifier.Text}";
     }
 
     private static string Rel(string path) => path.Replace('\\', '/');
 
-    private static void SeedSourceParameters(IMethodSymbol? symbol, HashSet<ISymbol> tainted)
+    /** 种子源参数：入参为 HttpRequest/HttpContext、带 From* 绑定特性，或 Razor Pages
+     * handler（OnGet/OnPost/OnPostAsync… 的简单类型形参由模型绑定自 query/route/form）；
+     * 返回种子集（区别于 incoming）。 */
+    private static HashSet<ISymbol> SeedSourceParameters(IMethodSymbol? symbol, HashSet<ISymbol> tainted)
     {
+        var seeded = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         if (symbol is null)
         {
-            return;
+            return seeded;
         }
+        var isRazorHandler = IsRazorPageHandler(symbol.Name);
         foreach (var param in symbol.Parameters)
         {
             var typeName = param.Type.ToDisplayString();
@@ -146,19 +249,58 @@ public sealed class CompilationTaintEngine
                 || typeName.Contains("HttpContext", StringComparison.Ordinal))
             {
                 tainted.Add(param);
+                seeded.Add(param);
                 continue;
             }
+            var bound = false;
             foreach (var attr in param.GetAttributes())
             {
                 var n = attr.AttributeClass?.Name ?? "";
                 if (n.Contains("FromQuery") || n.Contains("FromBody") || n.Contains("FromRoute")
                     || n.Contains("FromHeader") || n.Contains("FromForm"))
                 {
-                    tainted.Add(param);
+                    bound = true;
                     break;
                 }
             }
+            // Razor Pages：handler 简单类型形参（string/int/…）全部按模型绑定视作 Web 输入
+            if (!bound && isRazorHandler && IsSimpleBindableType(typeName))
+            {
+                bound = true;
+            }
+            if (bound)
+            {
+                tainted.Add(param);
+                seeded.Add(param);
+            }
         }
+        return seeded;
+    }
+
+    private static bool IsRazorPageHandler(string methodName)
+    {
+        if (!methodName.StartsWith("On", StringComparison.Ordinal) || methodName.Length <= 2)
+        {
+            return false;
+        }
+        var verb = methodName.Substring(2);
+        foreach (var prefix in new[] { "Get", "Post", "Put", "Delete", "Patch", "Head" })
+        {
+            if (verb.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                // OnGet / OnPost / OnPostAsync 等合法 handler 名
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsSimpleBindableType(string typeName)
+    {
+        return typeName is "string" or "int" or "long" or "bool" or "double" or "float"
+            or "decimal" or "DateTime" or "Guid" or "System.DateTime" or "System.Guid"
+            || (typeName.EndsWith("?", StringComparison.Ordinal)
+                && IsSimpleBindableType(typeName.Substring(0, typeName.Length - 1)));
     }
 
     private static List<MetadataReference> LoadMetadataReferences()
@@ -195,8 +337,10 @@ public sealed class CompilationTaintEngine
         private readonly string _relative;
         private readonly int _remainingDepth;
         private readonly HashSet<IMethodSymbol> _analyzed;
+        private readonly AnalysisVisitState _state;
         private readonly HashSet<ISymbol> _tainted;
         private readonly CompilationTaintEngine _owner;
+        private readonly TaintPathCollector _path;
         private readonly HashSet<ISymbol> _sanitized = new(SymbolEqualityComparer.Default);
 
         public TaintWalker(
@@ -206,8 +350,10 @@ public sealed class CompilationTaintEngine
             string relative,
             int remainingDepth,
             HashSet<IMethodSymbol> analyzed,
+            AnalysisVisitState state,
             HashSet<ISymbol> tainted,
-            CompilationTaintEngine owner)
+            CompilationTaintEngine owner,
+            TaintPathCollector path)
         {
             _spec = spec;
             _facts = facts;
@@ -215,8 +361,10 @@ public sealed class CompilationTaintEngine
             _relative = relative;
             _remainingDepth = remainingDepth;
             _analyzed = analyzed;
+            _state = state;
             _tainted = tainted;
             _owner = owner;
+            _path = path;
         }
 
         public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
@@ -225,11 +373,33 @@ public sealed class CompilationTaintEngine
             if (IsTainted(operation.Value))
             {
                 TaintTarget(operation.Target);
+                // 属性赋值形态 sink（cmd.CommandText = $"...{taint}..."）——赋值目标
+                // 文本命中 sink 目录（含对象初始化器经 VisitSimpleAssignment 的路径）
+                var sink = MatchSink(operation.Syntax, null, null);
+                if (sink != null)
+                {
+                    var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
+                    Emit(sink, operation.Syntax, AssignmentTargetName(operation.Target), sanitized,
+                        operation.Value);
+                }
             }
             if (IsSanitizerSyntax(operation.Value.Syntax))
             {
                 ClearTarget(operation.Target);
             }
+        }
+
+        /** 赋值目标短名（cmd.CommandText → CommandText），仅作 sink 步展示名。 */
+        private static string? AssignmentTargetName(IOperation? target)
+        {
+            var text = target?.Syntax.ToString();
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            var dot = text.LastIndexOf('.');
+            var name = dot >= 0 ? text.Substring(dot + 1) : text;
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
         }
 
         public override void VisitVariableDeclarator(IVariableDeclaratorOperation operation)
@@ -267,7 +437,8 @@ public sealed class CompilationTaintEngine
             if (sink != null && (argTainted || instanceTainted))
             {
                 var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
-                Emit(sink, operation.Syntax, operation.TargetMethod?.Name, sanitized);
+                Emit(sink, operation.Syntax, operation.TargetMethod?.Name, sanitized,
+                    operation.Arguments.FirstOrDefault(a => IsTainted(a.Value))?.Value);
             }
 
             if (_remainingDepth > 1 && operation.TargetMethod != null
@@ -284,7 +455,8 @@ public sealed class CompilationTaintEngine
                 }
                 if (incoming.Count > 0)
                 {
-                    _owner.AnalyzeCallee(callee, _facts, _remainingDepth, _analyzed, incoming);
+                    _owner.AnalyzeCallee(callee, _facts, _remainingDepth, _analyzed, _state, incoming,
+                        _path, operation.Syntax);
                 }
             }
         }
@@ -300,20 +472,91 @@ public sealed class CompilationTaintEngine
             if (sink != null && operation.Arguments.Any(a => IsTainted(a.Value)))
             {
                 var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
-                Emit(sink, operation.Syntax, typeName, sanitized);
+                Emit(sink, operation.Syntax, typeName, sanitized,
+                    operation.Arguments.FirstOrDefault(a => IsTainted(a.Value))?.Value);
             }
         }
 
         public override void VisitPropertyReference(IPropertyReferenceOperation operation)
         {
             Visit(operation.Instance);
-            if (IsSource(operation) && operation.Property != null)
+            if (IsSource(operation))
             {
-                _tainted.Add(operation.Property);
+                // error-type（未引 AspNetCore 引用）下 Property 可为 null——文本命中即足以
+                // 登记源标记；符号污点仅在符号可解析时登记
+                if (operation.Property != null)
+                {
+                    _tainted.Add(operation.Property);
+                }
+                // 属性源登记为当前帧源标记（同帧链 source 步定位）
+                if (_path.Current != null)
+                {
+                    _path.MarkSource(_path.Current, operation.Syntax);
+                }
             }
         }
 
-        private void Emit(SinkEntry sink, SyntaxNode syntax, string? sinkName, bool sanitized)
+        /// <summary>
+        /// Invalid 降级（多语言链证据 P1 提级）：真实 C# 项目常无引用程序集——
+        /// `new SqlCommand(sql)` / `cmd.ExecuteNonQuery()` 的类型是 error-type，IOperation
+        /// 整体退化为 IInvalidOperation，VisitObjectCreation/VisitInvocation 不再触发，
+        /// PROVEN 由此前全靠 SyntaxProvenFlow 单步兜底（v2 全序列链失效）。
+        /// 此处限定「对象创建/调用表达式」两种语法形态做 sink 匹配（与 SyntaxProvenFlow
+        /// 同口径，避免任意表达式误报），污点经 children 判定——error-type 项目的
+        /// PROVEN 同样携带 source→sink 全序列 trace。跨函数重入需 TargetMethod，
+        /// Invalid 下不可得（P1 引用解析范畴），同帧链完整。
+        /// </summary>
+        public override void VisitInvalid(IInvalidOperation operation)
+        {
+            foreach (var child in operation.Children)
+            {
+                Visit(child);
+            }
+            if (operation.Syntax is not (ObjectCreationExpressionSyntax or InvocationExpressionSyntax))
+            {
+                return;
+            }
+            var sink = MatchSink(operation.Syntax, null, null);
+            if (sink == null)
+            {
+                return;
+            }
+            IOperation? taintedChild = null;
+            foreach (var child in operation.Children)
+            {
+                if (IsTainted(child))
+                {
+                    taintedChild = child;
+                    break;
+                }
+            }
+            if (taintedChild == null)
+            {
+                return;
+            }
+            var sanitized = sink.Type == "SQL_INJECTION" && MethodHasSqlParameter(operation.Syntax);
+            Emit(sink, operation.Syntax, InvalidCalleeName(operation.Syntax), sanitized, taintedChild);
+        }
+
+        /** Invalid 形态下的 sink 名：`new Type(...)` 取类型名；`a.B(...)` 取末段方法名。 */
+        private static string? InvalidCalleeName(SyntaxNode syntax)
+        {
+            var text = syntax.ToString();
+            if (text.StartsWith("new ", StringComparison.Ordinal))
+            {
+                var open = text.IndexOf('(');
+                var type = open > 4 ? text.Substring(4, open - 4).Trim() : null;
+                return string.IsNullOrEmpty(type) ? null : type;
+            }
+            var paren = text.IndexOf('(');
+            var head = paren > 0 ? text.Substring(0, paren) : text;
+            var dot = head.LastIndexOf('.');
+            var name = dot >= 0 ? head.Substring(dot + 1) : head;
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        }
+
+        private void Emit(SinkEntry sink, SyntaxNode syntax, string? sinkName, bool sanitized,
+            IOperation? taintedArg)
         {
             var line = syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             var logicalId = LogicalId(syntax);
@@ -322,6 +565,14 @@ public sealed class CompilationTaintEngine
             var sanitizers = sanitized
                 ? new List<string> { "SqlParameter" }
                 : new List<string>();
+            // C1：trace 全序列（source→各跨帧 propagation→sink）；帧内同帧传播由
+            // scan-orch 侧折叠，这里只落帧级真实路径（禁止发明帧内跳）
+            var sourceSyntax = TaintPathCollector.FindSourceSyntax(taintedArg, _spec);
+            var trace = _path.Snapshot(syntax, sinkName, sourceSyntax);
+            if (trace.Count == 0 && logicalId != null)
+            {
+                trace.Add(FindingBuilder.TraceStep("sink", _relative, line, sinkName, logicalId));
+            }
             _facts.AddFinding(FindingBuilder.Create(
                 sink.RuleCode, sink.Type, sink.Severity, verdict, confidence,
                 _relative, line,
@@ -335,10 +586,7 @@ public sealed class CompilationTaintEngine
                     ? "Keep using parameterized APIs."
                     : "Use parameterized APIs / encode output / validate paths.",
                 sanitizers,
-                new[]
-                {
-                    FindingBuilder.TraceStep("sink", _relative, line, sinkName, logicalId)
-                },
+                trace,
                 // TODO-138：sink 语句文本通常内联源表达式（如 Request.Headers[..]），供细档推断
                 syntax.ToString()));
         }
@@ -374,7 +622,11 @@ public sealed class CompilationTaintEngine
                 case IFieldReferenceOperation field:
                     return field.Field != null && _tainted.Contains(field.Field);
                 case IPropertyReferenceOperation prop:
-                    return IsSource(prop) || (prop.Property != null && _tainted.Contains(prop.Property));
+                    // 属性链接收者传播（request.Query["x"] 的索引器属性名为 Item，
+                    // 源在接收者 Query 上）：源属性、已污属性、污点接收者三者任一即污
+                    return IsSource(prop)
+                           || (prop.Property != null && _tainted.Contains(prop.Property))
+                           || IsTainted(prop.Instance);
                 case IConversionOperation conv:
                     return IsTainted(conv.Operand);
                 case IParenthesizedOperation paren:

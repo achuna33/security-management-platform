@@ -127,6 +127,11 @@ public class PiAgentAuditor {
                                     "errorMessage", error != null ? error.getMessage() : failed ? output : null));
                 }
             });
+            // W2/TODO-167：巡检循环上下文治理（默认关闭；开启后与审计侧同口径——超窗先压缩再发送）
+            if (properties.isContextLedgerEnabled()) {
+                loop.setContextGovernor(new com.codeaudit.code_audit_backend.audit.ai.agentloop.ContextGovernor(
+                        properties.getContextWindowTokens(), properties.getContextReserveTokens()));
+            }
             PiAgentLoop.RunResult runResult = loop.runWithSummary(request, catalog, tools, reporter, conversation);
             List<UnifiedFinding> findings = runResult.getFindings();
             log.info("Pi Agent 结束 submitted={} findings={}", tools.submitted(),
@@ -142,10 +147,10 @@ public class PiAgentAuditor {
             if (runResult.isSubmitted()) {
                 return new AiMemAgentOutcome(findings == null
                         ? java.util.Collections.<UnifiedFinding>emptyList() : findings,
-                        runResult.getAuditSummary(), true);
+                        runResult.getAuditSummary(), true, turnNo.get());
             }
             return new AiMemAgentOutcome(findings != null && !findings.isEmpty() ? findings : null,
-                    runResult.getAuditSummary(), false);
+                    runResult.getAuditSummary(), false, turnNo.get());
         } catch (AiMemRunAbortedException e) {
             // run 级中止（取消/预算）不是模型故障，不记模型失败日志，由引擎落终态
             recordScan(request, AiAuditLogEventType.STATUS_FAILED, e.getCode(), e.getMessage(),
@@ -170,12 +175,15 @@ public class PiAgentAuditor {
         private final List<UnifiedFinding> findings;
         private final Map<String, Object> auditSummary;
         private final boolean submitted;
+        /** Agent 循环实际用掉的轮数（TODO-160/BUDGET_TURNS：透传给引擎预算绑定）。 */
+        private final Integer turnsUsed;
 
         private AiMemAgentOutcome(List<UnifiedFinding> findings, Map<String, Object> auditSummary,
-                                  boolean submitted) {
+                                  boolean submitted, Integer turnsUsed) {
             this.findings = findings;
             this.auditSummary = auditSummary;
             this.submitted = submitted;
+            this.turnsUsed = turnsUsed;
         }
 
         List<UnifiedFinding> getFindings() {
@@ -188,6 +196,10 @@ public class PiAgentAuditor {
 
         boolean isSubmitted() {
             return submitted;
+        }
+
+        Integer getTurnsUsed() {
+            return turnsUsed;
         }
     }
 

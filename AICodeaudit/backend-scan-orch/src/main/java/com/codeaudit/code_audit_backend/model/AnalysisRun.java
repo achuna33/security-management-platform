@@ -93,7 +93,8 @@ public class AnalysisRun {
     @Column(name = "artifact_refs_json", columnDefinition = "TEXT")
     private String artifactRefsJson;
 
-    @Column(name = "warnings_json", columnDefinition = "TEXT")
+    // C# 深度分析的 BLIND_SPOT 告警明细（未解析调用边等）实测可超 TEXT 64KB，V3 起扩为 MEDIUMTEXT
+    @Column(name = "warnings_json", columnDefinition = "MEDIUMTEXT")
     private String warningsJson;
 
     @Column(name = "error_message", columnDefinition = "TEXT")

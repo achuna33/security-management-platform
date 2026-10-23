@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 public final class SkillPackagePaths {
 
     public static final String MANIFEST_FILE_NAME = "skill.yml";
+    /** Claude/DeepSeek 等 harness 导出的技能说明文件（frontmatter + 正文）。 */
+    public static final String SKILL_MD_FILE_NAME = "SKILL.md";
     public static final String META_FILE_NAME = "skill-import-meta.json";
 
     private static final String RUNTIME_DIR_RELATIVE = "config/skills";

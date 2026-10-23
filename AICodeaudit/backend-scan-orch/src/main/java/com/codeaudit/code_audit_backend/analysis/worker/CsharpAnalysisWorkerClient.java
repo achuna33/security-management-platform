@@ -55,12 +55,22 @@ public class CsharpAnalysisWorkerClient {
         List<String> command = buildCliCommand(projectDirectory, output, request);
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);
-        Process process = pb.start();
-        // 输出捕获与等待并发（排水防伪超时），有界落盘到 logs/worker/task-<taskId>.log
-        com.codeaudit.common.log.BoundedProcessLogCapture capture = workerLogStore
-                .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
-                        WorkerLogStore.taskLogId(request))
-                .start();
+        Process process;
+        com.codeaudit.common.log.BoundedProcessLogCapture capture;
+        try {
+            process = pb.start();
+            // 输出捕获与等待并发（排水防伪超时），有界落盘到 logs/worker/task-<taskId>.log
+            capture = workerLogStore
+                    .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
+                            WorkerLogStore.taskLogId(request))
+                    .start();
+        } catch (IOException spawnError) {
+            // spawn 失败（如环境缺 dotnet）也要留痕：否则日志抽屉只剩误导性"未接入日志通道"空态
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "CSHARP_SAST", WorkerLogStore.SOURCE_SPAWN_FAILED,
+                    "CLI worker 进程启动失败 command=" + command.get(0) + "\n" + spawnError);
+            throw spawnError;
+        }
         boolean completed;
         try {
             completed = process.waitFor(Math.max(1, properties.getTimeoutSeconds()), TimeUnit.SECONDS);
@@ -158,13 +168,27 @@ public class CsharpAnalysisWorkerClient {
         if (request.getAnalyzerOptions() != null) {
             body.put("analyzerOptions", request.getAnalyzerOptions());
         }
-        ResponseEntity<Map<String, Object>> submitted = remoteRestTemplate().exchange(
-                properties.normalizedEndpoint() + RUNS_PATH,
-                HttpMethod.POST,
-                new HttpEntity<Map<String, Object>>(body, headers()),
-                new ParameterizedTypeReference<Map<String, Object>>() { });
+        ResponseEntity<Map<String, Object>> submitted;
+        try {
+            submitted = remoteRestTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH,
+                    HttpMethod.POST,
+                    new HttpEntity<Map<String, Object>>(body, headers()),
+                    new ParameterizedTypeReference<Map<String, Object>>() { });
+        } catch (RuntimeException submitError) {
+            // 提交失败无 runId 可拉日志，但失败本身必须落盘（含 endpoint，便于定位连不通/401）
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "CSHARP_SAST", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交失败 endpoint=" + properties.normalizedEndpoint() + RUNS_PATH
+                            + "\n" + submitError);
+            throw submitError;
+        }
         Map<String, Object> handle = submitted.getBody();
         if (handle == null || handle.get("analysisRunId") == null) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "CSHARP_SAST", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交响应缺少 analysisRunId endpoint="
+                            + properties.normalizedEndpoint() + RUNS_PATH);
             throw new IOException("CSHARP worker did not return analysisRunId");
         }
         String runId = String.valueOf(handle.get("analysisRunId"));
@@ -203,7 +227,8 @@ public class CsharpAnalysisWorkerClient {
 
     /**
      * HTTP 通道日志拉取（ADR-5）：终态/超时尽力拉一次 worker 环形缓冲尾部，
-     * 经 WorkerLogStore 落盘（脱敏单点）。拉取失败不影响任务结果（降级为无该段日志）。
+     * 经 WorkerLogStore 落盘（脱敏单点）。拉取失败/拉到空日志均留痕（区分
+     * "拉到了但 worker 无输出"与"拉取本身失败"），不影响任务结果。
      */
     private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
         try {
@@ -216,10 +241,22 @@ public class CsharpAnalysisWorkerClient {
             if (text != null && !text.trim().isEmpty()) {
                 workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
                         WorkerLogStore.taskLogId(request), "CSHARP_SAST", "http", text, false);
+            } else {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "CSHARP_SAST", "http",
+                        "# worker 日志为空 runId=" + runId, false);
             }
         } catch (Exception ex) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "CSHARP_SAST", WorkerLogStore.SOURCE_LOG_PULL_FAILED,
+                    "worker 日志拉取失败 runId=" + runId + " reason=" + ex.getMessage());
             log.debug("[CSHARP_WORKER] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
         }
+    }
+
+    /** 测试注入点（MockRestServiceServer 绑定）。 */
+    void setRemoteRestTemplateForTesting(RestTemplate restTemplate) {
+        this.remoteRestTemplate = restTemplate;
     }
 
     static String sanitizeRunId(String raw) {

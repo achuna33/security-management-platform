@@ -1,0 +1,109 @@
+{
+  "analysisRunId" : "42:CSHARP_SAST:main",
+  "state" : "COMPLETED",
+  "completeness" : "COMPLETE",
+  "engine" : "CSHARP_SAST",
+  "analyzerVersion" : null,
+  "analysisLevel" : null,
+  "modelPackVersion" : null,
+  "profile" : null,
+  "requestedEngine" : null,
+  "effectiveEngine" : null,
+  "degradedReason" : null,
+  "findings" : [ {
+    "findingKey" : "fk-chains-1",
+    "projectId" : null,
+    "auditTaskId" : null,
+    "vulnerabilityId" : null,
+    "engine" : "CSHARP_SAST",
+    "engineVersion" : null,
+    "algorithmVersion" : null,
+    "ruleCode" : "csharp-sql-injection",
+    "ruleVersion" : "v1",
+    "title" : null,
+    "description" : null,
+    "recommendation" : null,
+    "rulePattern" : null,
+    "type" : "SQL_INJECTION",
+    "severity" : "HIGH",
+    "file" : "lib/sink.js",
+    "line" : 20,
+    "methodName" : "csharp:Services/UserService.cs#UserService.Find",
+    "proofStatus" : "PROVEN",
+    "confidenceScore" : 0.95,
+    "degradationReason" : null,
+    "evidence" : [ {
+      "sequence" : 0,
+      "kind" : "source",
+      "role" : "SOURCE",
+      "file" : "Controllers/UserController.cs",
+      "line" : 33,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "csharp:Controllers/UserController.cs#UserController.Search",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    }, {
+      "sequence" : 1,
+      "kind" : "sink",
+      "role" : "SINK",
+      "file" : null,
+      "line" : 20,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "csharp:Services/UserService.cs#UserService.Find",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    } ],
+    "scoreBreakdown" : null,
+    "chains" : [ {
+      "entry" : {
+        "type" : "HTTP_ROUTE",
+        "ref" : "GET /run",
+        "logicalId" : "csharp:Controllers/UserController.cs#UserController.Search"
+      },
+      "nodes" : [ {
+        "logicalId" : "csharp:Controllers/UserController.cs#UserController.Search",
+        "file" : "Controllers/UserController.cs",
+        "line" : 33,
+        "paramTypes" : [ "HttpRequest", "string" ]
+      }, {
+        "logicalId" : "csharp:Services/UserService.cs#UserService.Find",
+        "line" : 20
+      } ],
+      "edges" : [ {
+        "from" : "csharp:Controllers/UserController.cs#UserController.Search",
+        "to" : "csharp:Services/UserService.cs#UserService.Find",
+        "kind" : "STATIC_CALL",
+        "callSiteLine" : 8
+      } ],
+      "verdict" : "PROVEN",
+      "coverage" : {
+        "status" : "COMPLETE"
+      }
+    } ],
+    "sanitizers" : [ "SqlParameter" ]
+  } ],
+  "metrics" : {
+    "elapsedMs" : 1500,
+    "ruleGroupCount" : 0,
+    "candidateFindingCount" : 0,
+    "persistedFindingCount" : 0,
+    "evidenceRowPersistedCount" : 0,
+    "vulnerabilityRowPersistedCount" : 0,
+    "failedFileCount" : 0,
+    "failedRuleCount" : 0,
+    "timedOutStageCount" : 0,
+    "truncatedResultCount" : 0,
+    "persistenceFailureCount" : 0,
+    "stageMetrics" : null
+  },
+  "artifacts" : null,
+  "callGraph" : null,
+  "warnings" : null,
+  "legacyRuleResults" : { }
+}

@@ -51,6 +51,8 @@ public final class PiAgentLoop {
     private final TurnRunner turnRunner;
     private final int maxTurns;
     private final ExecutionListener executionListener;
+    /** W2/TODO-167：上下文治理（null=关闭，默认零漂移；巡检与审计同口径）。 */
+    private ContextGovernor contextGovernor;
 
     public PiAgentLoop(TurnRunner turnRunner, int maxTurns) {
         this(turnRunner, maxTurns, new ExecutionListener() { });
@@ -61,8 +63,15 @@ public final class PiAgentLoop {
         // A fixed 16/24-turn ceiling is too small for the required inventory
         // plus eight independent review passes.  Keep a hard safety bound,
         // but let deployment configuration use a larger budget.
-        this.maxTurns = Math.max(2, Math.min(maxTurns, 64));
+        // W1/TODO-166：巡检轮次钳制（2..64）收进 PiScenePolicy.forInspection 单一工厂
+        this.maxTurns = PiScenePolicy.forInspection(maxTurns).getMaxTurns();
         this.executionListener = executionListener;
+    }
+
+    /** W2/TODO-167：上下文治理接线（null=关闭）。 */
+    public PiAgentLoop setContextGovernor(ContextGovernor contextGovernor) {
+        this.contextGovernor = contextGovernor;
+        return this;
     }
 
     public List<UnifiedFinding> run(AnalysisRequest request, PiSkillCatalog catalog, PiAgentTools tools,
@@ -98,9 +107,20 @@ public final class PiAgentLoop {
             // boundary drops the last file batch exactly when a large audit
             // needs it most; the prompt asks for submission, while the tool
             // gate still enforces the final envelope and PARTIAL semantics.
+            // W2/TODO-167：发送前治理——超窗先压缩；压缩后仍超窗按既有致命错误口径终止
+            if (contextGovernor != null) {
+                contextGovernor.beforeSend(messages);
+                if (contextGovernor.isOverflowAfterCompaction()) {
+                    throw new IllegalStateException("技能引擎模型调用失败：上下文压缩后仍超过窗口预算（载体+近窗即超限）");
+                }
+            }
             AuditLlmResult result = turnRunner.complete(messages, toolDefs);
             if (result == null) {
                 throw new IllegalStateException("技能引擎模型调用失败：模型未返回响应");
+            }
+            // W2/TODO-167：发送后权威回填（promptTokens 校准估算系数）
+            if (contextGovernor != null) {
+                contextGovernor.afterReceive(result.getPromptTokens());
             }
             if (result.hasToolCalls() || result.hasAnswer()) {
                 appendMessage(messages, turn,
@@ -303,9 +323,15 @@ public final class PiAgentLoop {
         if (output == null) {
             return "";
         }
-        int limit = isSkillRead(call) ? MAX_SKILL_TOOL_OUTPUT_CHARS : MAX_TOOL_OUTPUT_CHARS;
+        boolean skillRead = isSkillRead(call);
+        int limit = skillRead ? MAX_SKILL_TOOL_OUTPUT_CHARS : MAX_TOOL_OUTPUT_CHARS;
         if (output.length() <= limit) {
             return output;
+        }
+        if (skillRead) {
+            // W0/TODO-165：技能/契约文档的输出契约在尾部——保头 25%+保尾 75% 两端保留，
+            // 兑现「must retain their tail」注释契约；此前单侧保头恰好裁掉契约段
+            return AgentToolbox.capOutput(output, limit, AgentToolbox.ClipMode.HEAD_TAIL);
         }
         return output.substring(0, limit) + "\n/* truncated */";
     }

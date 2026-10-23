@@ -165,13 +165,23 @@ public class PhpAnalysisWorkerClient {
         builder.environment().put(
                 "ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED",
                 properties.isFrameworkCveEnabled() ? "true" : "false");
-        Process process = builder.start();
-        // §14.8：输出与等待并发——先 waitFor 再读会在输出超过管道缓冲时把子进程写阻塞成伪超时；
-        // 统一走 BoundedProcessLogCapture：排水 + 有界落盘 logs/worker/task-<taskId>.log（脱敏单点）
-        com.codeaudit.common.log.BoundedProcessLogCapture capture = workerLogStore
-                .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
-                        WorkerLogStore.taskLogId(request))
-                .start();
+        Process process;
+        com.codeaudit.common.log.BoundedProcessLogCapture capture;
+        try {
+            process = builder.start();
+            // §14.8：输出与等待并发——先 waitFor 再读会在输出超过管道缓冲时把子进程写阻塞成伪超时；
+            // 统一走 BoundedProcessLogCapture：排水 + 有界落盘 logs/worker/task-<taskId>.log（脱敏单点）
+            capture = workerLogStore
+                    .newCapture(process.getInputStream(), WorkerLogStore.OWNER_TASK,
+                            WorkerLogStore.taskLogId(request))
+                    .start();
+        } catch (IOException spawnError) {
+            // spawn 失败也要留痕：否则日志抽屉只剩误导性"未接入日志通道"空态
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "PHP_SAST", WorkerLogStore.SOURCE_SPAWN_FAILED,
+                    "CLI worker 进程启动失败 command=" + command.get(0) + "\n" + spawnError);
+            throw spawnError;
+        }
         boolean completed;
         try {
             completed = process.waitFor(Math.max(1, properties.getTimeoutSeconds()), TimeUnit.SECONDS);
@@ -307,14 +317,28 @@ public class PhpAnalysisWorkerClient {
      * worker 在提交请求内同步执行，轮询通常一次命中 COMPLETED。
      */
     public Map<String, Object> analyzeRemote(AnalysisRequest request) {
-        Map<String, Object> handle = submitRemote(request);
+        Map<String, Object> handle;
+        try {
+            handle = submitRemote(request);
+        } catch (RuntimeException submitError) {
+            // 提交失败无 runId 可拉日志，但失败本身必须落盘（含 endpoint，便于定位连不通/401）
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "PHP_SAST", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交失败 endpoint=" + properties.normalizedEndpoint() + RUNS_PATH
+                            + "\n" + submitError);
+            throw submitError;
+        }
         String runId = text(handle.get("analysisRunId"));
         if (!StringUtils.hasText(runId)) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "PHP_SAST", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交响应缺少 analysisRunId endpoint="
+                            + properties.normalizedEndpoint() + RUNS_PATH);
             throw new IllegalStateException("PHP Worker 未返回 analysisRunId");
         }
         String state = text(handle.get("state"));
         if (!isTerminal(state)) {
-            state = awaitTerminal(runId);
+            state = awaitTerminal(runId, request);
         }
         if (!"COMPLETED".equals(state)) {
             pullAndSaveWorkerLogs(request, runId);
@@ -351,7 +375,8 @@ public class PhpAnalysisWorkerClient {
 
     /**
      * HTTP 通道日志拉取（ADR-5）：终态尽力拉一次 {runId}.log 尾部，经 WorkerLogStore
-     * 落盘（脱敏单点）。拉取失败不影响任务结果。响应为 JSON {content,...}。
+     * 落盘（脱敏单点）。拉取失败/拉到空日志均留痕（区分"拉到了但 worker 无输出"
+     * 与"拉取本身失败"），不影响任务结果。响应为 JSON {content,...}。
      */
     private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
         try {
@@ -367,8 +392,15 @@ public class PhpAnalysisWorkerClient {
                 workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
                         WorkerLogStore.taskLogId(request), "PHP_SAST", "http",
                         (String) content, false);
+            } else {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "PHP_SAST", "http",
+                        "# worker 日志为空 runId=" + runId, false);
             }
         } catch (Exception ex) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "PHP_SAST", WorkerLogStore.SOURCE_LOG_PULL_FAILED,
+                    "worker 日志拉取失败 runId=" + runId + " reason=" + ex.getMessage());
             log.debug("[PHP_WORKER] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
         }
     }
@@ -548,7 +580,8 @@ public class PhpAnalysisWorkerClient {
                 Void.class);
     }
 
-    private String awaitTerminal(String runId) {
+    /** 轮询到终态；抛出路径（终态带 message/超时）先拉一次 worker 日志，避免绕过日志落盘。 */
+    private String awaitTerminal(String runId, AnalysisRequest request) {
         long deadline = System.currentTimeMillis()
                 + Math.max(1, properties.getHttpPollTimeoutSeconds()) * 1000L;
         while (System.currentTimeMillis() <= deadline) {
@@ -556,12 +589,14 @@ public class PhpAnalysisWorkerClient {
             String state = text(status.get("state"));
             if (isTerminal(state)) {
                 if (!"COMPLETED".equals(state) && status.get("message") != null) {
+                    pullAndSaveWorkerLogs(request, runId);
                     throw new IllegalStateException(text(status.get("message")));
                 }
                 return state;
             }
             sleepQuietly(Math.max(100, properties.getHttpPollIntervalMillis()));
         }
+        pullAndSaveWorkerLogs(request, runId);
         throw new IllegalStateException("PHP Worker 等待超时: " + runId);
     }
 

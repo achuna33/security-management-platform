@@ -42,13 +42,27 @@ public class GoDeepWorkerClient {
 
     public AnalysisHandle submit(AnalysisRequest request) {
         assertRemoteConfigured();
-        ResponseEntity<AnalysisHandle> response = restTemplate().exchange(
-                properties.normalizedEndpoint() + RUNS_PATH,
-                HttpMethod.POST,
-                new HttpEntity<AnalysisRequest>(request, headers()),
-                AnalysisHandle.class);
-        AnalysisHandle body = response.getBody();
+        AnalysisHandle body;
+        try {
+            ResponseEntity<AnalysisHandle> response = restTemplate().exchange(
+                    properties.normalizedEndpoint() + RUNS_PATH,
+                    HttpMethod.POST,
+                    new HttpEntity<AnalysisRequest>(request, headers()),
+                    AnalysisHandle.class);
+            body = response.getBody();
+        } catch (RuntimeException submitError) {
+            // 提交失败无 runId 可拉日志，但失败本身必须落盘（含 endpoint，便于定位连不通/401）
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "GO_DEEP", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交失败 endpoint=" + properties.normalizedEndpoint() + RUNS_PATH
+                            + "\n" + submitError);
+            throw submitError;
+        }
         if (body == null || !StringUtils.hasText(body.getAnalysisRunId())) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "GO_DEEP", WorkerLogStore.SOURCE_SUBMIT_FAILED,
+                    "HTTP worker 提交响应缺少 analysisRunId endpoint="
+                            + properties.normalizedEndpoint() + RUNS_PATH);
             throw new IllegalStateException("GO_DEEP Worker 未返回 analysisRunId");
         }
         return body;
@@ -95,7 +109,8 @@ public class GoDeepWorkerClient {
 
     /**
      * HTTP 通道日志拉取：终态/超时尽力拉一次 worker 环形缓冲尾部，经 WorkerLogStore
-     * 落盘（脱敏单点）。拉取失败不影响任务结果。
+     * 落盘（脱敏单点）。拉取失败/拉到空日志均留痕（区分"拉到了但 worker 无输出"
+     * 与"拉取本身失败"），不影响任务结果。
      */
     private void pullAndSaveWorkerLogs(AnalysisRequest request, String runId) {
         try {
@@ -108,10 +123,22 @@ public class GoDeepWorkerClient {
             if (text != null && !text.trim().isEmpty()) {
                 workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
                         WorkerLogStore.taskLogId(request), "GO_DEEP", "http", text, false);
+            } else {
+                workerLogStore.saveHttpPull(WorkerLogStore.OWNER_TASK,
+                        WorkerLogStore.taskLogId(request), "GO_DEEP", "http",
+                        "# worker 日志为空 runId=" + runId, false);
             }
         } catch (Exception ex) {
+            workerLogStore.saveChannelFailure(WorkerLogStore.OWNER_TASK, WorkerLogStore.taskLogId(request),
+                    "GO_DEEP", WorkerLogStore.SOURCE_LOG_PULL_FAILED,
+                    "worker 日志拉取失败 runId=" + runId + " reason=" + ex.getMessage());
             log.debug("[GO_DEEP] 拉取 worker 日志失败 runId={}: {}", runId, ex.getMessage());
         }
+    }
+
+    /** 测试注入点（MockRestServiceServer 绑定；仅 analysis-runs 主链路模板）。 */
+    void setRestTemplateForTesting(RestTemplate restTemplate) {
+        this.restTemplate = restTemplate;
     }
 
     public AnalysisResult collect(String analysisRunId) {

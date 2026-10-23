@@ -18,7 +18,8 @@ export type DefectColumnKey =
   | 'aiSuggestedStatus'
   | 'status'
   | 'hit'
-  | 'inputSource';
+  | 'inputSource'
+  | 'discoverySource';
 
 export type DefectAdvancedFilterKey =
   | 'ruleTypes'
@@ -27,7 +28,8 @@ export type DefectAdvancedFilterKey =
   | 'aiConclusions'
   | 'hits'
   | 'suggestionMismatch'
-  | 'inputSourceMark';
+  | 'inputSourceMark'
+  | 'discoverySources';
 
 export type DefectQuickFilterKey =
   | 'high-pending'
@@ -50,6 +52,7 @@ export const DEFECT_COLUMN_OPTIONS: Array<{ key: DefectColumnKey; label: string 
   { key: 'status', label: '处理状态' },
   { key: 'hit', label: '分析判定' },
   { key: 'inputSource', label: '输入源' },
+  { key: 'discoverySource', label: '发现来源' },
 ];
 
 export const DEFECT_ADVANCED_FILTER_OPTIONS: Array<{
@@ -63,6 +66,7 @@ export const DEFECT_ADVANCED_FILTER_OPTIONS: Array<{
   { key: 'hits', label: '分析判定（污点）' },
   { key: 'suggestionMismatch', label: '建议状态不一致' },
   { key: 'inputSourceMark', label: 'Web 输入源' },
+  { key: 'discoverySources', label: '发现来源' },
 ];
 
 export const DEFECT_QUICK_FILTER_OPTIONS: Array<{

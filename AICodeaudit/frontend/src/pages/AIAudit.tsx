@@ -119,6 +119,7 @@ const TOOL_CARD_META: Record<string, { icon: string; label: string }> = {
   rag_search: { icon: '📚', label: '知识库检索' },
   get_project_context: { icon: '📦', label: '读取项目数据' },
   list_findings: { icon: '🗂️', label: '查询漏洞台账' },
+  get_current_model: { icon: '🤖', label: '查询当前模型' },
 };
 
 /** 消息级技能产物下载：后端把脚本声明的 data.export 渲染成完整 CSV（BOM/分节），鉴权 fetch + blob 落地 */
@@ -737,6 +738,8 @@ const AIAudit: React.FC = () => {
       });
       setIsSending(false);
       setStreamingSkillHit(undefined);
+      // 工具轨迹已转挂到最终消息；清掉流式态，避免对话结束后残留一个空白气泡
+      setStreamingToolTrace([]);
       activeChatRequestIdRef.current = null;
       activeChatFinalizeRef.current = null;
       es.close();
@@ -1075,6 +1078,8 @@ const AIAudit: React.FC = () => {
       defectStreamThinkingRef.current = '';
       setStreamingContent(null);
       setStreamingThinking(null);
+      setStreamingSkillHit(undefined);
+      setStreamingToolTrace([]);
       antdMessage.error(err);
       window.setTimeout(() => {
         fetchChatHistory({ force: true, scene: 'defect_audit' });
@@ -1104,6 +1109,8 @@ const AIAudit: React.FC = () => {
     setMessages([WELCOME_MSG]);
     setStreamingContent(null);
     setStreamingThinking(null);
+    setStreamingSkillHit(undefined);
+    setStreamingToolTrace([]);
     setChatSceneView('audit_chat');
     setInputValue('');
     inputRef.current?.focus();
@@ -1128,6 +1135,8 @@ const AIAudit: React.FC = () => {
     setConversationId(null);
     setStreamingContent(null);
     setStreamingThinking(null);
+    setStreamingSkillHit(undefined);
+    setStreamingToolTrace([]);
     setChatSceneView('audit_chat');
     // 批量审计会话：过程视图自取数据（job 状态 + 会话历史回放），不走聊天历史链路
     const target = chatSessions.find((s) => s.id === id);
@@ -1206,6 +1215,8 @@ const AIAudit: React.FC = () => {
     chatEsRef.current?.close();
     chatEsRef.current = null;
     sendingRef.current = false;
+    setStreamingSkillHit(undefined);
+    setStreamingToolTrace([]);
     lastLocalMessageAtRef.current = Date.now();
     chatBusyRef.current.hitDefects = true;
     setChatSceneView('defect_audit');
@@ -1303,6 +1314,9 @@ const AIAudit: React.FC = () => {
     pushModelMeta('审计模型', msg.modelSnapshot?.llmModelAudit, msg.modelSnapshot?.llmModelAuditProvider);
     pushModelMeta('RAG 模型', msg.modelSnapshot?.llmModelRag, msg.modelSnapshot?.llmModelRagProvider);
 
+    // 内容卡片仅在确有内容（thinking/正文/模型快照/错误）时渲染，杜绝空白卡片
+    const showCard = showThinking || modelMeta.length > 0 || Boolean(parsed.content) || isErrorMsg;
+
     return (
       <div key={msg.id} className={`audit-message-row ${isUser ? 'is-user' : ''}`}>
         <div className="audit-message-badge">
@@ -1391,6 +1405,7 @@ const AIAudit: React.FC = () => {
 
           {!isUser && msg.toolTrace && msg.toolTrace.length > 0 && renderToolTrace(msg.toolTrace)}
 
+          {showCard && (
           <div className={`audit-message-card ${isUser ? 'is-user' : ''} ${msg.category ? `is-${msg.category}` : ''}`}>
             {showThinking && (
               <details open={thinkingOpen} style={{ marginBottom: 10 }}>
@@ -1494,7 +1509,7 @@ const AIAudit: React.FC = () => {
                 </>
               )}
             </div>
-          </div>
+          </div>)}
         </div>
       </div>
     );

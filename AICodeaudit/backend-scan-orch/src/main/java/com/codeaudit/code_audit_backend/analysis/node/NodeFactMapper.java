@@ -5,6 +5,7 @@ import com.codeaudit.code_audit_backend.analysis.ConfidenceScoreDefaults;
 import com.codeaudit.code_audit_backend.analysis.AnalysisResult;
 import com.codeaudit.code_audit_backend.analysis.AnalysisState;
 import com.codeaudit.code_audit_backend.analysis.AnalysisWarning;
+import com.codeaudit.code_audit_backend.analysis.EvidenceStep;
 import com.codeaudit.code_audit_backend.analysis.FindingVerdict;
 import com.codeaudit.code_audit_backend.analysis.UnifiedFinding;
 import org.springframework.util.StringUtils;
@@ -70,6 +71,16 @@ public final class NodeFactMapper {
             }
             f.setScoreBreakdown(breakdown);
             f.setEngine("NODE_SAST");
+            // 多语言链证据 PR-4（N2）：trace 全序列 → EvidenceStep；chains 透传（结构化
+            // nodes/edges/entry/verdict/coverage——WorkerChainEnvelopeBuilder 形态一直连）；
+            // sanitizers 随 finding 落证据；sourceKind/sourceCategory 进首步 attributes。
+            f.setEvidence(traceToEvidence(row.get("trace"), text(row.get("sourceKind")),
+                    text(row.get("sourceCategory"))));
+            f.setChains(mapList(row.get("chains")));
+            List<String> sanitizers = stringList(row.get("sanitizers"));
+            if (sanitizers != null) {
+                f.setSanitizers(sanitizers);
+            }
             findings.add(f);
         }
         Map<String, Object> callGraph = new LinkedHashMap<String, Object>();
@@ -101,6 +112,81 @@ public final class NodeFactMapper {
         Set<String> sa = keys(a);
         Set<String> sb = keys(b);
         return sa.equals(sb);
+    }
+
+    /** worker trace 步（kind/file/line/logicalId）→ EvidenceStep；首步附 sourceKind/sourceCategory。 */
+    private static List<EvidenceStep> traceToEvidence(Object traceObj, String sourceKind, String sourceCategory) {
+        if (!(traceObj instanceof List)) {
+            return null;
+        }
+        List<?> steps = (List<?>) traceObj;
+        if (steps.isEmpty()) {
+            return null;
+        }
+        List<EvidenceStep> evidence = new ArrayList<EvidenceStep>(steps.size());
+        int sequence = 0;
+        for (Object item : steps) {
+            if (!(item instanceof Map)) {
+                continue;
+            }
+            Map<?, ?> step = (Map<?, ?>) item;
+            String kind = text(step.get("kind"));
+            if (kind == null) {
+                kind = "sink";
+            }
+            Map<String, Object> attributes = new LinkedHashMap<String, Object>();
+            if (sequence == 0) {
+                if (sourceKind != null) {
+                    attributes.put("sourceKind", sourceKind);
+                }
+                if (sourceCategory != null) {
+                    attributes.put("sourceCategory", sourceCategory);
+                }
+            }
+            evidence.add(EvidenceStep.builder()
+                    .sequence(Integer.valueOf(sequence++))
+                    .kind(kind)
+                    .role("source".equals(kind) ? "SOURCE"
+                            : "sink".equals(kind) ? "SINK" : "PROPAGATION")
+                    .file(text(step.get("file")))
+                    .line(asInt(step.get("line")))
+                    .methodName(text(step.get("logicalId")) == null ? null
+                            : text(step.get("logicalId")).substring(text(step.get("logicalId")).lastIndexOf('#') + 1))
+                    .logicalId(text(step.get("logicalId")))
+                    .variable(text(step.get("expr")))
+                    .taintState("sink".equals(kind) ? "TAINTED" : null)
+                    .description(kind)
+                    .attributes(attributes.isEmpty() ? null : attributes)
+                    .build());
+        }
+        return evidence.isEmpty() ? null : evidence;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> mapList(Object raw) {
+        if (!(raw instanceof List)) {
+            return null;
+        }
+        List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
+        for (Object item : (List<?>) raw) {
+            if (item instanceof Map) {
+                rows.add((Map<String, Object>) item);
+            }
+        }
+        return rows.isEmpty() ? null : rows;
+    }
+
+    private static List<String> stringList(Object raw) {
+        if (!(raw instanceof List)) {
+            return null;
+        }
+        List<String> values = new ArrayList<String>();
+        for (Object item : (List<?>) raw) {
+            if (item != null && String.valueOf(item).trim().length() > 0) {
+                values.add(String.valueOf(item));
+            }
+        }
+        return values.isEmpty() ? null : values;
     }
 
     private static Set<String> keys(List<Map<String, Object>> rows) {

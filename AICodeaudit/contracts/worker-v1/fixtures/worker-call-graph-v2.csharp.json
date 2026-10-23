@@ -1,0 +1,245 @@
+{
+  "schemaVersion": "worker-call-graph-v2-fixtures/csharp",
+  "description": "C#（CSHARP_SAST）信封用例：多链 PROVEN / 单节点 BOUNDED / SANITIZED / 违例负例。violations 里的条目不满足 worker-call-graph-v2.schema.json，契约测试按负例断言。",
+  "cases": [
+    {
+      "name": "multi-chain-proven",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "sink": {
+          "logicalId": "csharp:Controllers/UserController.cs#UserController.Search",
+          "file": "Controllers/UserController.cs",
+          "line": 42,
+          "name": "Search"
+        },
+        "chains": [
+          {
+            "chainKey": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "entry": {
+              "type": "HTTP_ROUTE",
+              "ref": "GET /api/user/search",
+              "logicalId": "csharp:Controllers/UserController.cs#UserController.Search"
+            },
+            "sink": {
+              "logicalId": "csharp:Controllers/UserController.cs#UserController.Search",
+              "file": "Controllers/UserController.cs",
+              "line": 42
+            },
+            "nodes": [
+              {
+                "logicalId": "csharp:Controllers/UserController.cs#UserController.Search",
+                "file": "Controllers/UserController.cs",
+                "line": 33,
+                "name": "Search",
+                "className": "UserController",
+                "signature": "Search(HttpRequest)",
+                "paramTypes": ["HttpRequest"]
+              },
+              {
+                "logicalId": "csharp:Services/UserService.cs#UserService.FindByName",
+                "file": "Services/UserService.cs",
+                "line": 20,
+                "name": "FindByName",
+                "className": "UserService",
+                "signature": "FindByName(string)",
+                "paramTypes": ["string"]
+              }
+            ],
+            "edges": [
+              {
+                "from": "csharp:Controllers/UserController.cs#UserController.Search",
+                "to": "csharp:Services/UserService.cs#UserService.FindByName",
+                "kind": "STATIC_CALL",
+                "callSiteLine": 34
+              }
+            ],
+            "sanitizers": [],
+            "verdict": "PROVEN",
+            "coverage": { "status": "COMPLETE" }
+          },
+          {
+            "chainKey": "ff3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b900",
+            "entry": {
+              "type": "HTTP_ROUTE",
+              "ref": "GET /api/user/search",
+              "logicalId": "csharp:Controllers/UserController.cs#UserController.Search"
+            },
+            "sink": {
+              "logicalId": "csharp:Controllers/UserController.cs#UserController.Search",
+              "file": "Controllers/UserController.cs",
+              "line": 42
+            },
+            "nodes": [
+              {
+                "logicalId": "csharp:Controllers/UserController.cs#UserController.Search",
+                "file": "Controllers/UserController.cs",
+                "line": 33,
+                "name": "Search",
+                "className": "UserController",
+                "paramTypes": ["HttpRequest"]
+              },
+              {
+                "logicalId": "csharp:Services/AuditService.cs#AuditService.Lookup",
+                "file": "Services/AuditService.cs",
+                "line": 12,
+                "name": "Lookup",
+                "className": "AuditService",
+                "paramTypes": ["string"]
+              }
+            ],
+            "edges": [
+              {
+                "from": "csharp:Controllers/UserController.cs#UserController.Search",
+                "to": "csharp:Services/AuditService.cs#AuditService.Lookup",
+                "kind": "STATIC_CALL",
+                "callSiteLine": 36
+              }
+            ],
+            "sanitizers": [],
+            "verdict": "PROVEN",
+            "coverage": { "status": "COMPLETE" }
+          }
+        ],
+        "relationship": "c0->c1",
+        "c0": { "properties": { "logicalId": "csharp:Controllers/UserController.cs#UserController.Search", "line": "33", "name": "Search", "file": "Controllers/UserController.cs" } },
+        "c1": { "properties": { "logicalId": "csharp:Services/UserService.cs#UserService.FindByName", "line": "20", "name": "FindByName", "file": "Services/UserService.cs" } },
+        "paths": [
+          { "relationship": "c0->c1", "c0": { "properties": { "logicalId": "csharp:Controllers/UserController.cs#UserController.Search", "line": "33" } }, "c1": { "properties": { "logicalId": "csharp:Services/UserService.cs#UserService.FindByName", "line": "20" } } },
+          { "relationship": "c0->c1", "c0": { "properties": { "logicalId": "csharp:Controllers/UserController.cs#UserController.Search", "line": "33" } }, "c1": { "properties": { "logicalId": "csharp:Services/AuditService.cs#AuditService.Lookup", "line": "12" } } }
+        ],
+        "pathsTruncated": false,
+        "workerGraph": {
+          "nodes": [
+            { "logicalId": "csharp:Controllers/UserController.cs#UserController.Search", "name": "Search", "file": "Controllers/UserController.cs" },
+            { "logicalId": "csharp:Services/UserService.cs#UserService.FindByName", "name": "FindByName", "file": "Services/UserService.cs" },
+            { "logicalId": "csharp:Services/AuditService.cs#AuditService.Lookup", "name": "Lookup", "file": "Services/AuditService.cs" }
+          ],
+          "edges": [
+            { "callerLogicalId": "csharp:Controllers/UserController.cs#UserController.Search", "calleeLogicalId": "csharp:Services/UserService.cs#UserService.FindByName", "line": 34 },
+            { "callerLogicalId": "csharp:Controllers/UserController.cs#UserController.Search", "calleeLogicalId": "csharp:Services/AuditService.cs#AuditService.Lookup", "line": 36 }
+          ]
+        },
+        "keyQuality": { "level": "FILE_METHOD_PARAMS", "reason": null }
+      },
+      "shouldValidate": true
+    },
+    {
+      "name": "single-node-bounded-no-taint-path",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "sink": {
+          "logicalId": "csharp:Controllers/ReportController.cs#ReportController.Render",
+          "file": "Controllers/ReportController.cs",
+          "line": 77
+        },
+        "chains": [
+          {
+            "entry": { "type": "UNKNOWN" },
+            "nodes": [
+              { "logicalId": "csharp:Controllers/ReportController.cs#ReportController.Render", "file": "Controllers/ReportController.cs", "line": 70 }
+            ],
+            "edges": [],
+            "verdict": "CANDIDATE",
+            "coverage": { "status": "BOUNDED", "boundKind": "DEPTH", "boundValue": 1, "reason": "NO_TAINT_PATH" }
+          }
+        ],
+        "relationship": "c0",
+        "c0": { "properties": { "logicalId": "csharp:Controllers/ReportController.cs#ReportController.Render", "line": "70" } },
+        "paths": [],
+        "pathsTruncated": false,
+        "keyQuality": { "level": "FILE_METHOD_PARAMS" }
+      },
+      "shouldValidate": true
+    },
+    {
+      "name": "sanitized-chain",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "sink": {
+          "logicalId": "csharp:Controllers/UserController.cs#UserController.Details",
+          "file": "Controllers/UserController.cs",
+          "line": 100
+        },
+        "chains": [
+          {
+            "entry": { "type": "HTTP_ROUTE", "ref": "GET /api/user/details" },
+            "nodes": [
+              { "logicalId": "csharp:Controllers/UserController.cs#UserController.Details", "file": "Controllers/UserController.cs", "line": 95, "paramTypes": ["HttpRequest"] }
+            ],
+            "edges": [],
+            "sanitizers": ["SqlParameter"],
+            "verdict": "SANITIZED",
+            "coverage": { "status": "COMPLETE" }
+          }
+        ],
+        "relationship": "c0",
+        "c0": { "properties": { "logicalId": "csharp:Controllers/UserController.cs#UserController.Details", "line": "95" } },
+        "pathsTruncated": false,
+        "keyQuality": { "level": "FILE_METHOD_PARAMS" }
+      },
+      "shouldValidate": true
+    }
+  ],
+  "violations": [
+    {
+      "name": "compat-projection-line-must-be-string",
+      "reason": "兼容投影属性值必须全字符串（line 为数字即违规）",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "chains": [],
+        "relationship": "c0",
+        "c0": { "properties": { "logicalId": "x", "line": 33 } }
+      }
+    },
+    {
+      "name": "bounded-without-bound-fields",
+      "reason": "BOUNDED 必带 boundKind+boundValue+reason",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "chains": [
+          {
+            "nodes": [{ "logicalId": "csharp:X#A" }],
+            "coverage": { "status": "BOUNDED" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "bad-entry-type-enum",
+      "reason": "entry.type 必须是 EntryPointType 枚举名",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "chains": [
+          {
+            "entry": { "type": "WEB" },
+            "nodes": [{ "logicalId": "csharp:X#A" }]
+          }
+        ]
+      }
+    },
+    {
+      "name": "node-without-logicalId",
+      "reason": "nodes[].logicalId 必填",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "csharp",
+        "engine": "CSHARP_SAST",
+        "chains": [
+          { "nodes": [{ "file": "A.cs", "line": 3 }] }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+{
+  "schemaVersion": "worker-call-graph-v2-fixtures/go",
+  "description": "Go（GO_DEEP）信封用例：P0 不改 worker——信封由 scan-orch 侧 WorkerChainEnvelopeBuilder 从 finding.chains（worker 快照）+ evidence + workerGraph 组装。用例覆盖：跨函数多节点 / 同帧 handler 单节点（此前被 ChainSnapshotAdapter 丢弃）/ entry 由 evidence sourceKind 映射 / 链截断。",
+  "cases": [
+    {
+      "name": "cross-function-multi-node",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "go",
+        "engine": "GO_DEEP",
+        "sink": { "logicalId": "demo/internal/db.QueryUser", "file": "internal/db/db.go", "line": 30, "name": "QueryUser" },
+        "chains": [
+          {
+            "chainKey": "0f1e2d3c4b5a69788796a5b4c3d2e1f0a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "entry": { "type": "HTTP_ROUTE", "ref": "WEB_REQUEST", "logicalId": "demo/internal/api.handler" },
+            "sink": { "logicalId": "demo/internal/db.QueryUser", "file": "internal/db/db.go", "line": 30 },
+            "nodes": [
+              { "logicalId": "demo/internal/api.handler", "file": "internal/api/api.go", "line": 20, "name": "api.handler" },
+              { "logicalId": "demo/internal/service.Lookup", "file": "internal/service/service.go", "line": 10, "name": "service.Lookup" },
+              { "logicalId": "demo/internal/db.QueryUser", "file": "internal/db/db.go", "line": 30, "name": "db.QueryUser" }
+            ],
+            "edges": [
+              { "from": "demo/internal/api.handler", "to": "demo/internal/service.Lookup", "kind": "STATIC_CALL", "callSiteLine": 22 },
+              { "from": "demo/internal/service.Lookup", "to": "demo/internal/db.QueryUser", "kind": "STATIC_CALL", "callSiteLine": 12 }
+            ],
+            "sanitizers": [],
+            "verdict": "PROVEN",
+            "coverage": { "status": "COMPLETE" }
+          }
+        ],
+        "relationship": "g0->g1->g2",
+        "g0": { "properties": { "logicalId": "demo/internal/api.handler", "line": "20", "name": "api.handler", "file": "internal/api/api.go" } },
+        "g1": { "properties": { "logicalId": "demo/internal/service.Lookup", "line": "10", "name": "service.Lookup", "file": "internal/service/service.go" } },
+        "g2": { "properties": { "logicalId": "demo/internal/db.QueryUser", "line": "30", "name": "db.QueryUser", "file": "internal/db/db.go" } },
+        "paths": [
+          { "relationship": "g0->g1->g2", "g0": { "properties": { "logicalId": "demo/internal/api.handler", "line": "20" } }, "g1": { "properties": { "logicalId": "demo/internal/service.Lookup", "line": "10" } }, "g2": { "properties": { "logicalId": "demo/internal/db.QueryUser", "line": "30" } } }
+        ],
+        "pathsTruncated": false,
+        "workerGraph": {
+          "nodes": [
+            { "logicalId": "demo/internal/api.handler", "name": "api.handler", "file": "internal/api/api.go" },
+            { "logicalId": "demo/internal/service.Lookup", "name": "service.Lookup", "file": "internal/service/service.go" },
+            { "logicalId": "demo/internal/db.QueryUser", "name": "db.QueryUser", "file": "internal/db/db.go" }
+          ],
+          "edges": [
+            { "callerLogicalId": "demo/internal/api.handler", "calleeLogicalId": "demo/internal/service.Lookup", "line": 22 },
+            { "callerLogicalId": "demo/internal/service.Lookup", "calleeLogicalId": "demo/internal/db.QueryUser", "line": 12 }
+          ]
+        },
+        "keyQuality": { "level": "LOGICAL_ID", "reason": "SNAPSHOT_NODE_WITHOUT_FILE_META" }
+      },
+      "shouldValidate": true
+    },
+    {
+      "name": "same-frame-handler-single-node",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "go",
+        "engine": "GO_DEEP",
+        "sink": { "logicalId": "demo/internal/api.handlerExec", "file": "internal/api/api.go", "line": 40 },
+        "chains": [
+          {
+            "entry": { "type": "HTTP_ROUTE", "ref": "WEB_REQUEST" },
+            "nodes": [
+              { "logicalId": "demo/internal/api.handlerExec", "file": "internal/api/api.go", "line": 38, "name": "api.handlerExec" }
+            ],
+            "edges": [],
+            "sanitizers": [],
+            "verdict": "PROVEN",
+            "coverage": { "status": "COMPLETE" }
+          }
+        ],
+        "relationship": "g0",
+        "g0": { "properties": { "logicalId": "demo/internal/api.handlerExec", "line": "38" } },
+        "pathsTruncated": false,
+        "keyQuality": { "level": "LOGICAL_ID" }
+      },
+      "shouldValidate": true
+    },
+    {
+      "name": "chains-capped-by-worker",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "go",
+        "engine": "GO_DEEP",
+        "sink": { "logicalId": "demo/internal/db.QueryUser", "file": "internal/db/db.go", "line": 30 },
+        "chains": [
+          {
+            "entry": { "type": "HTTP_ROUTE", "ref": "WEB_REQUEST" },
+            "nodes": [
+              { "logicalId": "demo/internal/api.handler" },
+              { "logicalId": "demo/internal/db.QueryUser" }
+            ],
+            "edges": [
+              { "from": "demo/internal/api.handler", "to": "demo/internal/db.QueryUser", "kind": "STATIC_CALL" }
+            ],
+            "verdict": "PROVEN",
+            "coverage": { "status": "BOUNDED", "boundKind": "CHAINS", "boundValue": 10, "reason": "WORKER_MAX_PATHS_PER_FINDING" }
+          }
+        ],
+        "relationship": "g0->g1",
+        "g0": { "properties": { "logicalId": "demo/internal/api.handler" } },
+        "g1": { "properties": { "logicalId": "demo/internal/db.QueryUser" } },
+        "pathsTruncated": true,
+        "keyQuality": { "level": "LOGICAL_ID" }
+      },
+      "shouldValidate": true
+    }
+  ],
+  "violations": [
+    {
+      "name": "empty-nodes-chain",
+      "reason": "chains[].nodes 至少 1 个节点",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "go",
+        "engine": "GO_DEEP",
+        "chains": [{ "nodes": [] }]
+      }
+    },
+    {
+      "name": "bad-edge-kind",
+      "reason": "edges[].kind 必须是 ChainEdgeKind 枚举子集",
+      "envelope": {
+        "schemaVersion": "worker-call-graph/v2",
+        "language": "go",
+        "engine": "GO_DEEP",
+        "chains": [
+          {
+            "nodes": [{ "logicalId": "a" }, { "logicalId": "b" }],
+            "edges": [{ "from": "a", "to": "b", "kind": "CALL" }]
+          }
+        ]
+      }
+    }
+  ]
+}

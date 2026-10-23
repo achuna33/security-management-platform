@@ -2,6 +2,21 @@ import { extractAiAuditConclusion } from './aiAuditContent';
 
 export type AiConclusionFilter = 'vulnerable' | 'not_vulnerable' | 'uncertain' | 'pending' | 'unaudited';
 export type HitFilter = 'proven' | 'candidate' | 'sanitized' | 'not_reachable' | 'inconclusive';
+/** TODO-159 发现来源：SAST（规则引擎，含空值缺省）/ LLM（Agent 巡检）/ HYBRID（双源同 sink 合并）。 */
+export type DiscoverySourceFilter = 'SAST' | 'LLM' | 'HYBRID';
+
+/** TODO-159：来源展示/筛选项。 */
+export const DISCOVERY_SOURCE_FILTER_OPTIONS: { label: string; value: DiscoverySourceFilter }[] = [
+  { label: 'SAST 规则', value: 'SAST' },
+  { label: 'LLM 巡检', value: 'LLM' },
+  { label: '双源合并', value: 'HYBRID' },
+];
+
+/** TODO-159：来源归一（空值/缺省按 SAST，与后端 discovery_source 口径一致）。 */
+export const normalizeDiscoverySource = (source?: string | null): DiscoverySourceFilter => {
+  const value = (source ?? '').trim().toUpperCase();
+  return value === 'LLM' || value === 'HYBRID' ? value : 'SAST';
+};
 /**
  * TODO-138 Web 输入源标记（攻击者可控性分层）：
  * WEB=污点数据源自 HTTP 请求面（参数/路径变量/请求体/Header/Cookie/上传）；
@@ -35,6 +50,8 @@ export type DefectFilterable = {
   pathSinkConfirmed?: number | null;
   /** TODO-138：Web 输入源标记（后端聚合；null/缺省按 UNKNOWN 口径） */
   inputSourceMark?: string | null;
+  /** TODO-159：发现来源（SAST/LLM/HYBRID；null/缺省按 SAST 口径） */
+  discoverySource?: string | null;
 };
 
 export type DefectFilterState = {
@@ -51,6 +68,8 @@ export type DefectFilterState = {
   pathPartial: boolean;
   /** TODO-138：Web 输入源标记筛选（空=全部） */
   inputSourceMark: InputSourceMarkFilter[];
+  /** TODO-159：发现来源筛选（空=全部；空值来源行归 SAST） */
+  discoverySources: DiscoverySourceFilter[];
 };
 
 export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
@@ -64,6 +83,7 @@ export const EMPTY_DEFECT_FILTERS: DefectFilterState = {
   pathMulti: false,
   pathPartial: false,
   inputSourceMark: [],
+  discoverySources: [],
 };
 
 export const AI_CONCLUSION_FILTER_OPTIONS: { label: string; value: AiConclusionFilter }[] = [
@@ -200,6 +220,7 @@ export const countActiveDefectFilters = (filters: DefectFilterState): number => 
   if (filters.pathMulti) count += 1;
   if (filters.pathPartial) count += 1;
   if (filters.inputSourceMark.length) count += 1;
+  if (filters.discoverySources.length) count += 1;
   return count;
 };
 
@@ -214,6 +235,7 @@ export const filterDefects = <T extends DefectFilterable>(
   const aiConclusionSet = new Set(filters.aiConclusions);
   const hitSet = new Set(filters.hits);
   const inputSourceMarkSet = new Set(filters.inputSourceMark);
+  const discoverySourceSet = new Set(filters.discoverySources);
 
   return defects.filter((item) => {
     const ruleType = item.ruleType || item.type || '';
@@ -224,6 +246,10 @@ export const filterDefects = <T extends DefectFilterable>(
     if (hitSet.size > 0 && !hitSet.has(classifyHit(item.hit, item.proofStatus))) return false;
     // TODO-138：输入源标记筛选（null/缺省按 UNKNOWN 口径）
     if (inputSourceMarkSet.size > 0 && !inputSourceMarkSet.has(normalizeInputSourceMark(item.inputSourceMark))) {
+      return false;
+    }
+    // TODO-159：发现来源筛选（null/缺省按 SAST 口径）
+    if (discoverySourceSet.size > 0 && !discoverySourceSet.has(normalizeDiscoverySource(item.discoverySource))) {
       return false;
     }
     if (

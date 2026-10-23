@@ -1,0 +1,15 @@
+# 多语言链证据方案 §12.3 Go 灰度（临时验证用,验完即撤）：
+# 宿主机新构建 jar 卷挂载替换镜像内 /app/app.jar + JAVA_OPTS 注入两个开关。
+# 用法：docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#       -f docker-compose.chain-evidence.yml -p aicodeaudit up -d backend
+services:
+  backend:
+    volumes:
+      - ./backend/target/code-audit-backend-2026.10-SNAPSHOT.jar:/app/app.jar:ro
+    environment:
+      JAVA_OPTS: >-
+        -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled
+        -XX:MaxMetaspaceSize=384m -XX:MaxDirectMemorySize=256m
+        -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/
+        -Danalysis.worker-chain-evidence.enabled=true
+        -Danalysis.go-chain-evidence.enabled=true

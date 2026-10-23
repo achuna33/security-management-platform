@@ -1,0 +1,25 @@
+INSERT  INTO
+    jimu_report_map
+(
+    ID
+    ,LABEL
+    ,NAME
+    ,DATA
+    ,CREATE_BY
+    ,CREATE_TIME
+    ,UPDATE_BY
+    ,UPDATE_TIME
+    ,DEL_FLAG
+)
+values
+    (
+     :jimuDragMap.id
+    ,:jimuDragMap.label
+    ,:jimuDragMap.name
+    ,:jimuDragMap.data
+    ,:jimuDragMap.createBy
+    ,:jimuDragMap.createTime
+    ,:jimuDragMap.updateBy
+    ,:jimuDragMap.updateTime
+    ,:jimuDragMap.delFlag
+    )

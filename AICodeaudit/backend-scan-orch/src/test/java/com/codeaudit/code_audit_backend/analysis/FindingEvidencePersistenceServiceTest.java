@@ -158,6 +158,85 @@ class FindingEvidencePersistenceServiceTest {
     }
 
     @Test
+    void workerChainV2Envelope优先于快照_同一finding只走一条() {
+        // 多语言链证据 PR-2：v2 信封在场时 finding.chains 快照不再消费（避免双写 chainId）
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setVulnerabilityId(5L);
+        Map<String, Object> snapshot = new LinkedHashMap<String, Object>();
+        snapshot.put("nodes", Arrays.asList("com.foo.A.a()V", "com.foo.B.b()V"));
+        finding.setChains(Collections.singletonList(snapshot));
+        String v2Envelope = "{\"schemaVersion\":\"worker-call-graph/v2\",\"language\":\"go\","
+                + "\"engine\":\"GO_DEEP\","
+                + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\",\"ref\":\"WEB_REQUEST\"},"
+                + "\"nodes\":[{\"logicalId\":\"demo.Handler\"},{\"logicalId\":\"demo.Query\"}],"
+                + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, v2Envelope, false);
+
+        // v2 分支：WorkerChainAdapter 产物经 storeChains 落库；快照路径不再触发
+        ArgumentCaptor<List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain>> chainsCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(auditChainStoreService).storeChains(eq(7L), eq(5L), any(), chainsCaptor.capture());
+        assertEquals(1, chainsCaptor.getValue().size());
+        assertEquals(1, chainsCaptor.getValue().get(0).getEdges().size());
+        verify(auditChainStoreService, never()).storeFromSnapshots(any(), any(), any(), anyList(),
+                any(MethodRef.class), any(), any());
+    }
+
+    @Test
+    void workerChainV2Envelope单节点链合法落库() {
+        // G3 修复：同帧单节点链（零边）不再被丢弃
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setVulnerabilityId(5L);
+        finding.setChains(null);
+        String v2Envelope = "{\"schemaVersion\":\"worker-call-graph/v2\",\"language\":\"go\","
+                + "\"engine\":\"GO_DEEP\","
+                + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\",\"ref\":\"WEB_REQUEST\"},"
+                + "\"nodes\":[{\"logicalId\":\"demo.HandlerExec\",\"file\":\"api.go\",\"line\":38}],"
+                + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-1", finding, v2Envelope, false);
+
+        ArgumentCaptor<List<com.codeaudit.code_audit_backend.analysis.chain.model.AuditChain>> chainsCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(auditChainStoreService).storeChains(eq(7L), eq(5L), any(), chainsCaptor.capture());
+        assertEquals(1, chainsCaptor.getValue().size());
+        assertTrue(chainsCaptor.getValue().get(0).getEdges().isEmpty());
+        assertEquals(com.codeaudit.code_audit_backend.analysis.chain.model.EntryPointType.HTTP_ROUTE,
+                chainsCaptor.getValue().get(0).getEntry().getType());
+    }
+
+    @Test
+    void 运行级链证据摘要_累计与消费() {
+        // PR-6 观测面：persist 累计 per-run 指标，logChainEvidenceRunSummary 消费后清零（幂等）
+        UnifiedFinding finding = finding(FindingVerdict.PROVEN);
+        finding.setVulnerabilityId(5L);
+        finding.setChains(null);
+        String v2Envelope = "{\"schemaVersion\":\"worker-call-graph/v2\",\"language\":\"go\","
+                + "\"engine\":\"GO_DEEP\",\"paths\":[],"
+                + "\"chains\":[{\"entry\":{\"type\":\"HTTP_ROUTE\"},"
+                + "\"nodes\":[{\"logicalId\":\"demo.Handler\"},{\"logicalId\":\"demo.Query\"}],"
+                + "\"verdict\":\"PROVEN\",\"coverage\":{\"status\":\"COMPLETE\"}}]}";
+        when(findingEvidenceRepository.findFirstByAnalysisRunIdAndFindingFingerprintAndEngineOrderByIdAsc(
+                "run-stats-1", "fp-1", "INTERNAL_FAST")).thenReturn(Optional.empty());
+
+        service.persist("run-stats-1", finding, v2Envelope, false);
+
+        Map<String, Object> summary = service.logChainEvidenceRunSummary("run-stats-1");
+        assertEquals(Long.valueOf(1), summary.get("findings"));
+        assertEquals(Long.valueOf(1), summary.get("withCallGraphV2"));
+        assertEquals(Long.valueOf(1), summary.get("chainsMaterialized"));
+        assertEquals(Double.valueOf(100.0d), summary.get("chainRatePercent"));
+        assertTrue(((Number) summary.get("envelopeCharsMax")).longValue() > 0);
+        // 消费后清零：再次调用返回 null（幂等）
+        assertTrue(service.logChainEvidenceRunSummary("run-stats-1") == null);
+    }
+
+    @Test
     void nullScoreAndNullVerdictBecomeCandidate045OnDtoAndEvidence() throws Exception {
         UnifiedFinding finding = finding(null);
         finding.setConfidenceScore(null);

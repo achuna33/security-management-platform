@@ -16,7 +16,10 @@ import java.time.LocalDateTime;
 @Data
 @Entity
 @Table(name = "audit_chain_edge", indexes = {
-        @Index(name = "idx_audit_chain_edge_chain", columnList = "chain_entity_id")
+        @Index(name = "idx_audit_chain_edge_chain", columnList = "chain_entity_id"),
+        /** TODO-152 P0：复合索引消边区间批查的 file sort（ORDER BY chain_entity_id, seq
+            以本索引为最左前缀，MySQL 走索引序免排序）。 */
+        @Index(name = "idx_audit_chain_edge_chain_seq", columnList = "chain_entity_id, seq")
 })
 public class AuditChainEdgeEntity {
 

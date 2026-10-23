@@ -75,7 +75,7 @@ class CsharpFindingPersistenceServiceTest {
     @Test
     void persistWritesSqlVulnerabilityWhenProven() {
         FindingEvidencePersistenceService evidence = mock(FindingEvidencePersistenceService.class);
-        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence);
+        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence, new com.fasterxml.jackson.databind.ObjectMapper());
         UnifiedFinding finding = new UnifiedFinding();
         finding.setRuleCode("csharp-sql-injection");
         finding.setType("SQL_INJECTION");
@@ -94,7 +94,7 @@ class CsharpFindingPersistenceServiceTest {
     @Test
     void persistSkipsFindingsNotInRequestRuleCodes() {
         FindingEvidencePersistenceService evidence = mock(FindingEvidencePersistenceService.class);
-        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence);
+        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence, new com.fasterxml.jackson.databind.ObjectMapper());
         UnifiedFinding xss = new UnifiedFinding();
         xss.setRuleCode("csharp-xss");
         xss.setType("XSS");
@@ -112,7 +112,7 @@ class CsharpFindingPersistenceServiceTest {
     @Test
     void persistMapsWorkerFactsProvenThroughMapperThenGatesSql() {
         FindingEvidencePersistenceService evidence = mock(FindingEvidencePersistenceService.class);
-        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence);
+        CsharpFindingPersistenceService service = new CsharpFindingPersistenceService(evidence, new com.fasterxml.jackson.databind.ObjectMapper());
         Map<String, Object> row = new HashMap<String, Object>();
         row.put("ruleCode", "csharp-sql-injection");
         row.put("type", "SQL_INJECTION");

@@ -145,12 +145,40 @@ public class AgentToolbox {
      * 超限截断并尾注提示，防止工具直出超长内容撑爆模型上下文。
      */
     public static String capOutput(String output, int maxChars) {
+        return capOutput(output, maxChars, ClipMode.HEAD);
+    }
+
+    /**
+     * W0/TODO-165：截断模式。HEAD=保头（既有语义，尾注提示）；
+     * HEAD_TAIL=保头 25% + 保尾 75%，中间插截断标记——技能/契约类文档的输出
+     * 契约（字段要求、提交格式）在尾部，单侧保头会恰好裁掉契约段。
+     */
+    public enum ClipMode { HEAD, HEAD_TAIL }
+
+    public static String capOutput(String output, int maxChars, ClipMode mode) {
         if (output == null || maxChars <= 0 || output.length() <= maxChars) {
             return output;
+        }
+        if (mode == ClipMode.HEAD_TAIL) {
+            String marker = "\n[...已截断 " + (output.length() - maxChars)
+                    + " 字符（保留头尾两段，中部省略）...]\n";
+            int bodyLimit = Math.max(0, maxChars - marker.length());
+            int headLen = Math.max(0, bodyLimit / 4);
+            int tailLen = Math.max(0, bodyLimit - headLen);
+            if (headLen + tailLen >= output.length()) {
+                return output;
+            }
+            return output.substring(0, headLen) + marker
+                    + output.substring(output.length() - tailLen);
         }
         String notice = "\n\n【工具输出已达字符上限（" + maxChars
                 + "），其余内容请在下一轮以更精确的点名继续请求】";
         int bodyLimit = Math.max(0, maxChars - notice.length());
         return output.substring(0, bodyLimit) + notice;
+    }
+
+    /** W0/TODO-165：注册清单即白名单的单一事实源——消除运行时侧硬编码副本的漂移面。 */
+    public java.util.Set<String> toolNames() {
+        return new java.util.LinkedHashSet<String>(tools.keySet());
     }
 }

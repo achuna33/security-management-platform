@@ -5,7 +5,9 @@ const path = require('path');
 const { extractIfArchive } = require('./zip');
 const { matchGadgets } = require('./gadgets');
 
-const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts']);
+// 多语言链证据 P1（事实包 node.md §4）：补 .jsx/.tsx 扫描覆盖（React/Next 主体面）；
+// .vue/.svelte 需 SFC 解析器，专项处理，不在此列
+const JS_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx']);
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const PROVEN = 1.0;
@@ -30,7 +32,7 @@ function loadTypescript() {
 const STATIC_ASSET_DIR_NAMES = new Set(['static', 'public', 'webjars', 'assets', 'vendor']);
 // 逃生口：确有项目把自有源码放 static/ 下时置 NODE_WORKER_KEEP_STATIC_ASSETS=true
 const KEEP_STATIC_ASSETS = String(process.env.NODE_WORKER_KEEP_STATIC_ASSETS || '').toLowerCase() === 'true';
-const MINIFIED_NAME_RE = /\.min\.(js|mjs|cjs|ts|mts|cts)$/i;
+const MINIFIED_NAME_RE = /\.min\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/i;
 
 function walkSourceFiles(root) {
   const out = [];
@@ -307,7 +309,7 @@ function analyzeProjectWithFiles(projectPath, root, files, options, ts, skippedS
   const maxDepth = capDepth(hasCandidates && options.maxCallDepth == null
       ? 12 : options.maxCallDepth);
   for (let i = 0; i < startIds.length; i++) {
-    collectFindings(startIds[i], summaries, functions, findings, 0, [], maxDepth);
+    collectFindings(startIds[i], summaries, functions, findings, 0, [], maxDepth, []);
   }
   dedupeFindings(findings);
   matchGadgets(functions, findings);
@@ -418,8 +420,15 @@ function detectFramework(root, functions) {
 }
 
 function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, parseErrors, importsByFile) {
-  const kind = file.endsWith('.ts') || file.endsWith('.mts') || file.endsWith('.cts')
-    ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  // N1：本文件内待认领的匿名回调路由（app.get('/x', (req,res)=>{})）
+  const pendingRoutes = [];
+  const kind = file.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : file.endsWith('.jsx')
+      ? ts.ScriptKind.JSX
+      : file.endsWith('.ts') || file.endsWith('.mts') || file.endsWith('.cts')
+        ? ts.ScriptKind.TS
+        : ts.ScriptKind.JS;
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
   collectTsImports(ts, sf, rel, importsByFile);
   function visit(node, owner) {
@@ -439,6 +448,15 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
         text: node.getText(sf),
         calls: [],
       };
+      // 路由挂载（N1 修复）：app.get('/x', (req,res)=>{}) 的回调在调用表达式之后才入表——
+      // markLastAnonymousHandler 先登记 pendingRoutes，此处按 file+line 认领路由
+      const pendingIdx = pendingRoutes.findIndex((r) => r.file === rel && r.line === start);
+      if (pendingIdx >= 0) {
+        const pending = pendingRoutes.splice(pendingIdx, 1)[0];
+        fn.isHandler = true;
+        fn.routeMethod = pending.method;
+        fn.routePath = pending.path;
+      }
       functions.push(fn);
       symbols.push({
         kind: ts.isArrowFunction(node) && name === 'file-scope' ? 'const-fn' : 'function',
@@ -449,25 +467,29 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
       });
       owner = fn;
     }
-    if (owner && ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf);
       const args = node.arguments.map((a) => a.getText(sf));
-      owner.calls.push({ callee: callee, args: args, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
-      const resolved = resolveCalleeName(callee);
-      if (resolved) {
-        calls.push({
-          callerLogicalId: owner.logicalId,
-          calleeLogicalId: null,
-          kind: 'call',
-          line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-          file: rel,
-          calleeText: callee,
-        });
+      const callLine = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+      // owner 判定解绑（N1 修复）：app.get('/x', cb) 常在模块顶层（owner=null），
+      // 路由挂载（pendingRoutes）不依赖 owner；仅调用记录需要归属函数
+      if (owner) {
+        owner.calls.push({ callee: callee, args: args, line: callLine });
+        const resolved = resolveCalleeName(callee);
+        if (resolved) {
+          calls.push({
+            callerLogicalId: owner.logicalId,
+            calleeLogicalId: null,
+            kind: 'call',
+            line: callLine,
+            file: rel,
+            calleeText: callee,
+          });
+        }
       }
       if (/^(app|router)\.(get|post|put|delete|patch|use|all)$/.test(callee)
           || /\.get$|\.post$|\.use$/.test(callee)) {
-        owner.isHandler = owner.isHandler;
-        markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args);
+        markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args, pendingRoutes);
       }
     }
     ts.forEachChild(node, (c) => visit(c, owner));
@@ -476,14 +498,27 @@ function extractWithTs(ts, root, file, rel, text, symbols, calls, functions, par
   markHandlersFromText(functions, text);
 }
 
-function markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args) {
+function markLastAnonymousHandler(functions, rel, node, sf, ts, callee, args, pendingRoutes) {
+  const m = callee.match(/\.(get|post|put|delete|patch|use|all)$/);
+  const method = m ? m[1].toUpperCase() : 'GET';
+  let path = null;
+  if (args[0] && /^['"`]/.test(args[0])) {
+    path = args[0].slice(1, -1);
+  }
+  // 回调入表晚于调用表达式：匿名回调路由登记 pending，函数 push 时按 file+line 认领；
+  // 具名回调引用（app.get('/x', handler)）无法预定位——保留旧行为标最近函数
+  const fnArg = node.arguments.find((a) => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+  if (fnArg) {
+    const line = sf.getLineAndCharacterOfPosition(fnArg.getStart(sf)).line + 1;
+    pendingRoutes.push({ file: rel, line: line, method: method, path: path || '/' });
+    return;
+  }
   const last = functions[functions.length - 1];
   if (!last) return;
-  const m = callee.match(/\.(get|post|put|delete|patch|use|all)$/);
   last.isHandler = true;
-  last.routeMethod = m ? m[1].toUpperCase() : 'GET';
-  if (args[0] && /^['"`]/.test(args[0])) {
-    last.routePath = args[0].slice(1, -1);
+  last.routeMethod = method;
+  if (path != null) {
+    last.routePath = path;
   }
 }
 
@@ -1194,10 +1229,64 @@ function sanitizerLabel(s, sanitizerFnNames) {
   return 'sanitize';
 }
 
-function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName, sourceKind, sourceCategory) {
+/**
+ * 链证据（多语言链证据方案 PR-4/N1）：finding 携带结构化 chains[]——
+ * nodes（logicalId/file/line/name）+ edges（from/to/kind/callSiteLine）+
+ * entry（handler 路由或 UNKNOWN）+ verdict + coverage。同帧 handler→sink 为单节点链。
+ */
+function frameNode(fn, lineOverride) {
+  return {
+    logicalId: fn.logicalId,
+    file: fn.file,
+    line: lineOverride || fn.startLine,
+    name: fn.name || fn.logicalId.split('#').pop(),
+  };
+}
+
+function handlerEntry(fn, functions) {
+  // 入口解析：handler 帧自带路由信息；否则回退查同文件带路由的 handler 帧
+  //（匿名回调注册场景：route 提取器把路由标到 file-scope 容器函数上，回调本体无路由）
+  let target = fn;
+  if ((!target.routeMethod || !target.routePath) && functions) {
+    const sameFile = functions.find((f) =>
+      f.isHandler && f.routePath && f.file === target.file && f.logicalId !== target.logicalId);
+    if (sameFile) {
+      target = sameFile;
+    } else {
+      const match = functions.find((f) => f.isHandler && f.logicalId === fn.logicalId);
+      if (match) target = match;
+    }
+  }
+  if (!target || !target.isHandler) return { type: 'UNKNOWN' };
+  const method = (target.routeMethod || 'GET').toUpperCase();
+  const path = target.routePath || '/';
+  return { type: 'HTTP_ROUTE', ref: method + ' ' + path, logicalId: target.logicalId };
+}
+
+function sameFrameChain(fn, verdict, functions) {
+  return {
+    entry: handlerEntry(fn, functions),
+    nodes: [frameNode(fn)],
+    edges: [],
+    verdict: verdict,
+    coverage: { status: 'COMPLETE' },
+  };
+}
+
+function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitizerName,
+  sourceKind, sourceCategory, chains, traceOverride) {
   const proven = verdict === 'PROVEN';
   const kind = sourceKind || 'UNKNOWN';
   const category = sourceCategory || null;
+  const chainList = chains && chains.length ? chains : [];
+  // 同帧 finding 默认单节点链（handler 帧）；过程间链由 collectFindings 传入
+  const effectiveChains = chainList.length ? chainList : [sameFrameChain(fn, verdict)];
+  const trace = traceOverride || [
+    { kind: 'source', file: loc.file, line: loc.line, logicalId: fn.logicalId, expr: null },
+  ];
+  if (!trace.length || trace[trace.length - 1].kind !== 'sink') {
+    trace.push({ kind: 'sink', file: loc.file, line: loc.line, logicalId: fn.logicalId, expr: null });
+  }
   return {
     ruleCode: ruleCode,
     type: type,
@@ -1207,7 +1296,8 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
     verdict: verdict,
     confidence: confidence,
     methodName: fn.logicalId,
-    trace: [{ file: loc.file, line: loc.line, logicalId: fn.logicalId }],
+    trace: trace,
+    chains: effectiveChains,
     sanitizers: verdict === 'SANITIZED' ? [sanitizerName || 'JSON.parse(JSON.stringify)'] : [],
     sourceKind: kind,
     sourceCategory: category,
@@ -1216,9 +1306,9 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
       propagationRatio: proven ? 1.0 : 0.0,
       gapCreditRatio: 0.0,
       sinkConfirmed: proven,
-      totalChains: 1,
-      completedChains: proven ? 1 : 0,
-      sinkConfirmedChains: proven ? 1 : 0,
+      totalChains: effectiveChains.length,
+      completedChains: effectiveChains.length,
+      sinkConfirmedChains: proven ? effectiveChains.length : 0,
       formula: 'staticVerdict',
       sourceKind: kind,
       sourceCategory: category,
@@ -1226,7 +1316,7 @@ function finding(ruleCode, type, severity, verdict, confidence, loc, fn, sanitiz
   };
 }
 
-function collectFindings(logicalId, summaries, functions, findings, depth, stack, maxDepth) {
+function collectFindings(logicalId, summaries, functions, findings, depth, stack, maxDepth, hopLines, originHttp) {
   const cap = maxDepth == null ? 8 : maxDepth;
   if (depth > cap) return;
   if (stack.indexOf(logicalId) >= 0) return;
@@ -1234,6 +1324,7 @@ function collectFindings(logicalId, summaries, functions, findings, depth, stack
   if (!sum) return;
   const fn = sum.fn;
   const nextStack = stack.concat([logicalId]);
+  const nextHops = (hopLines || []).concat([fn.startLine]);
   const calls = sum.calls || [];
   for (let i = 0; i < calls.length; i++) {
     const c = calls[i];
@@ -1247,13 +1338,52 @@ function collectFindings(logicalId, summaries, functions, findings, depth, stack
     for (let p = 0; p < argTaint.length; p++) {
       if (!argTaint[p] || !argTaint[p].length) continue;
       const sinks = (calleeSum.paramToSink && calleeSum.paramToSink[p]) || [];
+      if (!sinks.length) continue;
+      // N1 保守降级：只在入口跳判定「污点是否来自真实 HTTP 源」——深链第二跳起
+      // PARAM* 是常态（不是降级信号）；无源链（假定参数起步）不产假 PROVEN
+      const hopHasHttp = argTaint[p].some((k) => k.indexOf('PARAM') !== 0);
+      const hasHttp = depth === 0 ? hopHasHttp : originHttp;
+      const verdict = hasHttp ? 'PROVEN' : 'CANDIDATE';
+      const entry = handlerEntry(functions.find((f) => f.logicalId === stack[0]) || fn, functions);
+      // 链节点 = 栈展开（entry→…→caller）+ 本跳 callsite + sink 帧
+      const nodes = nextStack.concat([target.logicalId]).map((id, idx) => {
+        const frameFn = id === target.logicalId ? target
+          : functions.find((f) => f.logicalId === id) || fn;
+        return idx < nextStack.length ? frameNode(frameFn, nextHops[idx])
+          : frameNode(frameFn, sinks[0] && sinks[0].line);
+      });
+      const edges = [];
+      for (let e = 1; e < nodes.length; e++) {
+        edges.push({
+          from: nodes[e - 1].logicalId,
+          to: nodes[e].logicalId,
+          kind: 'STATIC_CALL',
+          callSiteLine: e < nextStack.length ? nextHops[e] : c.line,
+        });
+      }
+      const chain = {
+        entry: entry,
+        nodes: nodes,
+        edges: edges,
+        verdict: verdict,
+        coverage: { status: 'COMPLETE' },
+      };
+      const trace = nodes.map((n, idx) => ({
+        kind: idx === 0 ? 'source' : idx === nodes.length - 1 ? 'sink' : 'propagation',
+        file: n.file,
+        line: n.line,
+        logicalId: n.logicalId,
+      }));
       for (let s = 0; s < sinks.length; s++) {
         findings.push(finding(sinks[s].ruleCode, ruleType(sinks[s].ruleCode),
           sinks[s].ruleCode.indexOf('command') >= 0 || sinks[s].ruleCode.indexOf('code') >= 0 ? 'critical' : 'high',
-          'PROVEN', PROVEN, { file: target.file, line: sinks[s].line, methodName: target.logicalId }, fn));
+          verdict, verdict === 'PROVEN' ? PROVEN : CANDIDATE,
+          { file: target.file, line: sinks[s].line, methodName: target.logicalId }, fn,
+          null, hasHttp ? 'WEB_REQUEST' : 'ASSUMED_ALL_PARAMS', null, [chain], trace));
       }
     }
-    collectFindings(target.logicalId, summaries, functions, findings, depth + 1, nextStack, cap);
+    collectFindings(target.logicalId, summaries, functions, findings, depth + 1, nextStack, cap, nextHops,
+      depth === 0 ? argTaint.some((t) => t && t.some((k) => k.indexOf('PARAM') !== 0)) : originHttp);
   }
 }
 
@@ -1276,13 +1406,40 @@ function ruleType(code) {
 }
 
 function dedupeFindings(findings) {
-  const seen = new Set();
+  // N1：同键（ruleCode|file|line|verdict）finding 的多路径链合并（帽 8，
+  // 超限标 pathsTruncated）；同帧单节点链不与多节点链重复计数
+  const byKey = new Map();
   for (let i = findings.length - 1; i >= 0; i--) {
     const f = findings[i];
     const k = [f.ruleCode, f.file, f.line, f.verdict].join('|');
-    if (seen.has(k)) findings.splice(i, 1);
-    else seen.add(k);
+    const kept = byKey.get(k);
+    if (!kept) {
+      byKey.set(k, f);
+      continue;
+    }
+    if (f.chains && f.chains.length) {
+      const pathKeys = new Set(kept.chains.map(chainPathKeyOf));
+      for (const chain of f.chains) {
+        const pk = chainPathKeyOf(chain);
+        if (pathKeys.has(pk)) continue;
+        pathKeys.add(pk);
+        if (kept.chains.length >= 8) {
+          kept.pathsTruncated = true;
+          break;
+        }
+        kept.chains.push(chain);
+      }
+      kept.scoreBreakdown.totalChains = kept.chains.length;
+      kept.scoreBreakdown.completedChains = kept.chains.length;
+      kept.scoreBreakdown.sinkConfirmedChains = kept.verdict === 'PROVEN' ? kept.chains.length : 0;
+    }
+    findings.splice(i, 1);
   }
+}
+
+function chainPathKeyOf(chain) {
+  if (!chain || !chain.nodes) return '';
+  return chain.nodes.map((n) => n.logicalId).join('->');
 }
 
 module.exports = {

@@ -1,0 +1,16 @@
+
+.ceil[data-v-1f481e76] {
+    position: relative;
+}
+.tip-text[data-v-1f481e76] {
+    background: #303133;
+    color: #ffffff;
+    padding: 5px;
+    font-size: 14px;
+    position: absolute;
+    left: 0;
+    top: 0;
+    text-align: center;
+    z-index: 99999;
+}
+

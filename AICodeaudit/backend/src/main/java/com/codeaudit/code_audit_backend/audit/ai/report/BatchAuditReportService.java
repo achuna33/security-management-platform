@@ -41,6 +41,9 @@ public class BatchAuditReportService {
     private final com.codeaudit.code_audit_backend.analysis.chain.store.AuditChainStoreService chainStoreService;
     private final AuditDebriefService debriefService;
     private final JdbcTemplate jdbcTemplate;
+    /** TODO-160/A2：覆盖声明出口开关（默认关；关=报告不带 coverageScope 段，运行侧字段照写）。 */
+    @org.springframework.beans.factory.annotation.Value("${ai.audit.scope-report-enabled:false}")
+    private boolean scopeReportEnabled;
 
     public BatchAuditReportService(
             @Autowired(required = false) VulnerabilityService vulnerabilityService,
@@ -66,6 +69,11 @@ public class BatchAuditReportService {
             report.put("header", header);
             report.put("defects", buildDefectRows(groups));
             report.put("coverage", buildCoverage(projectId, batch));
+            if (scopeReportEnabled) {
+                // TODO-160/A2 出口强制：两段式覆盖声明（运行级 scope + 批次级台账映射）；
+                // 无 scope 的历史数据 displayStatus=UNDECLARED，绝不显示 COMPLETE
+                report.put("coverageScope", buildCoverageScope(projectId, batch));
+            }
             if (withDebrief && debriefService != null) {
                 Map<String, Object> section = buildDebriefSection(projectId, false);
                 if (Boolean.TRUE.equals(section.get("success"))) {
@@ -513,6 +521,8 @@ public class BatchAuditReportService {
                     copyIfPresent(batch, detail, "processed");
                     copyIfPresent(batch, detail, "skipped");
                     copyIfPresent(batch, detail, "failed");
+                    // TODO-160：批末覆盖报告（含 CoverageLedger skipReasons）进 batch 供口径对齐
+                    copyIfPresent(batch, detail, "coverageReport");
                 }
             }
         } catch (Exception e) {
@@ -524,6 +534,46 @@ public class BatchAuditReportService {
     // ------------------------------------------------------------------
     // 二、风险明细
     // ------------------------------------------------------------------
+
+    /**
+     * TODO-160/A2：两段式覆盖声明——运行级（analysis_runs 最新 AI_MEM auditSummary+bound）
+     * + 批次级（BATCH_COMPLETE 携带的 CoverageLedger skipReasons 经映射表对齐）。
+     * 查询失败不阻断报告（scope 段退化为 UNDECLARED）。
+     */
+    private Map<String, Object> buildCoverageScope(Long projectId, Map<String, Object> batch) {
+        Map<String, Object> runSummary = null;
+        if (jdbcTemplate != null) {
+            try {
+                List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                        "SELECT audit_summary_json FROM analysis_runs "
+                                + "WHERE project_id = ? AND engine LIKE 'AI_MEM%' "
+                                + "AND audit_summary_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+                        projectId);
+                if (!rows.isEmpty()) {
+                    JSONObject parsed = parseJson(rows.get(0).get("audit_summary_json"));
+                    if (parsed != null) {
+                        runSummary = new LinkedHashMap<String, Object>(parsed);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("覆盖声明运行级查询失败 projectId={}：{}", projectId, e.getMessage());
+            }
+        }
+        Map<String, Object> batchSkipReasons = null;
+        if (batch.get("coverageReport") instanceof Map) {
+            Object skipReasons = ((Map<?, ?>) batch.get("coverageReport")).get("skipReasons");
+            if (skipReasons instanceof Map) {
+                batchSkipReasons = new LinkedHashMap<String, Object>();
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) skipReasons).entrySet()) {
+                    if (entry.getKey() != null) {
+                        batchSkipReasons.put(String.valueOf(entry.getKey()), entry.getValue());
+                    }
+                }
+            }
+        }
+        return com.codeaudit.code_audit_backend.analysis.aimem.CoverageScopeAligner
+                .buildScopeView(runSummary, batchSkipReasons);
+    }
 
     private List<Map<String, Object>> buildDefectRows(List<DefectGroup> groups) {
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();

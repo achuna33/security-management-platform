@@ -31,5 +31,7 @@ services:
     environment:
       ANALYSIS_NODE_WORKER_HTTPENABLED: "true"
       ANALYSIS_NODE_WORKER_HTTPBASEURL: http://node-analysis-worker:18089
-      NODE_ANALYSIS_WORKER_TOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
+      # 日志/提交通道鉴权（宽松绑定 analysis.node.worker.http-token）；
+      # 先前误用 NODE_ANALYSIS_WORKER_TOKEN（绑到 node.analysis.worker.token，无人消费）→ 401
+      ANALYSIS_NODE_WORKER_HTTPTOKEN: ${NODE_ANALYSIS_WORKER_TOKEN:-change-me-node-worker}
       ANALYSIS_NODE_WORKER_FALLBACK_TO_COMPAT: "false"

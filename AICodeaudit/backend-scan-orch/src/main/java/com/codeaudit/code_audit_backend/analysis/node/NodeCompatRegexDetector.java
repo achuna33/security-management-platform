@@ -36,7 +36,7 @@ public final class NodeCompatRegexDetector {
             walk.filter(Files::isRegularFile).forEach((file) -> {
                 String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
                 if (!name.endsWith(".js") && !name.endsWith(".ts") && !name.endsWith(".mjs")
-                        && !name.endsWith(".cjs")) {
+                        && !name.endsWith(".cjs") && !name.endsWith(".jsx") && !name.endsWith(".tsx")) {
                     return;
                 }
                 try {

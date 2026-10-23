@@ -1,0 +1,108 @@
+{
+  "analysisRunId" : "42:NODE_SAST:main",
+  "state" : "COMPLETED",
+  "completeness" : "COMPLETE",
+  "engine" : "NODE_SAST",
+  "analyzerVersion" : null,
+  "analysisLevel" : null,
+  "modelPackVersion" : null,
+  "profile" : null,
+  "requestedEngine" : null,
+  "effectiveEngine" : null,
+  "degradedReason" : null,
+  "findings" : [ {
+    "findingKey" : "fk-chains-1",
+    "projectId" : null,
+    "auditTaskId" : null,
+    "vulnerabilityId" : null,
+    "engine" : "NODE_SAST",
+    "engineVersion" : null,
+    "algorithmVersion" : null,
+    "ruleCode" : "js-command-injection",
+    "ruleVersion" : "v1",
+    "title" : null,
+    "description" : null,
+    "recommendation" : null,
+    "rulePattern" : null,
+    "type" : "COMMAND_INJECTION",
+    "severity" : "HIGH",
+    "file" : "lib/sink.js",
+    "line" : 6,
+    "methodName" : "js:lib/runCmd.js#runCmd",
+    "proofStatus" : "PROVEN",
+    "confidenceScore" : 0.95,
+    "degradationReason" : null,
+    "evidence" : [ {
+      "sequence" : 0,
+      "kind" : "source",
+      "role" : "SOURCE",
+      "file" : "handler.js",
+      "line" : 7,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "js:handler.js#file-scope#7",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    }, {
+      "sequence" : 1,
+      "kind" : "sink",
+      "role" : "SINK",
+      "file" : null,
+      "line" : 6,
+      "methodName" : null,
+      "methodSignature" : null,
+      "logicalId" : "js:lib/runCmd.js#runCmd",
+      "variable" : null,
+      "taintState" : null,
+      "description" : null,
+      "attributes" : null
+    } ],
+    "scoreBreakdown" : null,
+    "chains" : [ {
+      "entry" : {
+        "type" : "HTTP_ROUTE",
+        "ref" : "GET /run",
+        "logicalId" : "js:handler.js#file-scope#7"
+      },
+      "nodes" : [ {
+        "logicalId" : "js:handler.js#file-scope#7",
+        "file" : "handler.js",
+        "line" : 7
+      }, {
+        "logicalId" : "js:lib/runCmd.js#runCmd",
+        "line" : 6
+      } ],
+      "edges" : [ {
+        "from" : "js:handler.js#file-scope#7",
+        "to" : "js:lib/runCmd.js#runCmd",
+        "kind" : "STATIC_CALL",
+        "callSiteLine" : 8
+      } ],
+      "verdict" : "PROVEN",
+      "coverage" : {
+        "status" : "COMPLETE"
+      }
+    } ],
+    "sanitizers" : [ "SqlParameter" ]
+  } ],
+  "metrics" : {
+    "elapsedMs" : 1500,
+    "ruleGroupCount" : 0,
+    "candidateFindingCount" : 0,
+    "persistedFindingCount" : 0,
+    "evidenceRowPersistedCount" : 0,
+    "vulnerabilityRowPersistedCount" : 0,
+    "failedFileCount" : 0,
+    "failedRuleCount" : 0,
+    "timedOutStageCount" : 0,
+    "truncatedResultCount" : 0,
+    "persistenceFailureCount" : 0,
+    "stageMetrics" : null
+  },
+  "artifacts" : null,
+  "callGraph" : null,
+  "warnings" : null,
+  "legacyRuleResults" : { }
+}

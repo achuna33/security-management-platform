@@ -109,6 +109,8 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
                     request.getProjectId(), request.getAnalysisRunId(), result.getCallGraph());
             int persistedCount = findingPersistenceService.persist(request, result);
             result.getMetrics().setPersistedFindingCount(persistedCount);
+            // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
+            findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);
             return AnalysisHandle.of(
@@ -180,6 +182,8 @@ public class GoDeepStaticAnalysisEngine implements StaticAnalysisEngine {
             result.getMetrics().setPersistedFindingCount(0);
             int persistedCount = findingPersistenceService.persist(request, result);
             result.getMetrics().setPersistedFindingCount(persistedCount);
+            // PR-6 观测面：运行级链证据摘要（有链率/物化链数/信封体积）
+            findingPersistenceService.logChainEvidenceRunSummary(request.getAnalysisRunId());
             ensureLegacyProjection(result);
             completedResults.put(request.getAnalysisRunId(), result);
             analysisRunService.complete(result);

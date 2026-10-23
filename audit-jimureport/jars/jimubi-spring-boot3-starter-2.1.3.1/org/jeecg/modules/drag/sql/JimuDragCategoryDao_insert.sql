@@ -1,0 +1,31 @@
+INSERT  INTO
+    jimu_report_category
+(
+    ID
+,NAME
+,PARENT_ID
+,IZ_LEAF
+,SOURCE_TYPE
+,CREATE_BY
+,CREATE_TIME
+,UPDATE_BY
+,UPDATE_TIME
+,TENANT_ID
+,DEL_FLAG
+,SORT_NO
+)
+values
+    (
+     :category.id
+    ,:category.name
+    ,:category.parentId
+    ,:category.izLeaf
+    ,:category.sourceType
+    ,:category.createBy
+    ,:category.createTime
+    ,:category.updateBy
+    ,:category.updateTime
+    ,:category.tenantId
+    ,:category.delFlag
+    ,:category.sortNo
+    )

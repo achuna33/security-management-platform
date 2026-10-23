@@ -53,7 +53,9 @@ services:
     environment:
       ANALYSIS_PHP_WORKER_HTTPENABLED: "true"
       ANALYSIS_PHP_WORKER_HTTPBASEURL: http://php-analysis-worker:18087
-      PHP_ANALYSIS_WORKER_TOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
+      # 日志/提交通道鉴权（宽松绑定 analysis.php.worker.http-token）；
+      # 先前误用 PHP_ANALYSIS_WORKER_TOKEN（绑到 php.analysis.worker.token，无人消费）→ 401
+      ANALYSIS_PHP_WORKER_HTTPTOKEN: ${PHP_ANALYSIS_WORKER_TOKEN:-change-me-php-worker}
       ANALYSIS_PHP_WORKER_FACTS_SHARDING: ${ANALYSIS_PHP_WORKER_FACTS_SHARDING:-true}
       ANALYSIS_PHP_WORKER_FALLBACKTODETECTOR: "true"
       ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED: ${ANALYSIS_PHP_WORKER_FRAMEWORK_CVE_ENABLED:-true}

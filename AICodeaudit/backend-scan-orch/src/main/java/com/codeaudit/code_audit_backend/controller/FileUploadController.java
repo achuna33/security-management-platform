@@ -1352,6 +1352,7 @@ public class FileUploadController {
         String bestClassMatch = null;
         String bestSimpleMatch = null;
         String bestJavaSourceMatch = null;
+        String bestSourceScriptMatch = null;
         List<String> nestedArchiveEntries = new ArrayList<String>();
         try (ZipFile zipFile = new ZipFile(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
@@ -1408,6 +1409,17 @@ public class FileUploadController {
                     if (JarClassEntryMatcher.entryMatchesSimpleName(normalized, simpleName, ".java")) {
                         bestJavaSourceMatch = JarClassEntryMatcher.pickShortestEntry(bestJavaSourceMatch, name);
                     }
+                    continue;
+                }
+
+                // 非 JVM 源码脚本兜底（最后一级）：按文件名主干 == 类简单名精确匹配，
+                // 服务 Go/JS/TS/C#/Python 等源码项目的类名/文件名检索；
+                // 同名多文件取最短路径，与上方 .class/.java 口径一致
+                if (bestSourceScriptMatch == null && isSourceScriptEntryName(name)) {
+                    String stem = sourceScriptStem(name);
+                    if (matchesSourceStem(stem, simpleName)) {
+                        bestSourceScriptMatch = name;
+                    }
                 }
             }
 
@@ -1453,7 +1465,51 @@ public class FileUploadController {
                 return bestSimpleMatch;
             }
         }
-        return bestJavaSourceMatch;
+        if (bestJavaSourceMatch != null) {
+            return bestJavaSourceMatch;
+        }
+        return bestSourceScriptMatch;
+    }
+
+    /** 非 JVM 源码脚本扩展（源码项目文件名兜底检索用；.java 走上方专门分支）。 */
+    private static final String[] SOURCE_SCRIPT_EXTENSIONS = {
+            ".go", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".cs", ".php", ".py"
+    };
+
+    private boolean isSourceScriptEntryName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        for (String ext : SOURCE_SCRIPT_EXTENSIONS) {
+            if (lower.endsWith(ext)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 去目录与扩展的文件名主干（"Pages/Vuln/A.cs" → "A"）。 */
+    private String sourceScriptStem(String name) {
+        String normalized = name.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        String base = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        String lower = base.toLowerCase(Locale.ROOT);
+        // Razor Pages 双扩展（X.cshtml.cs / X.razor.cs）：类名约定为 XModel/X，主干取 X
+        if (lower.endsWith(".cshtml.cs")) {
+            return base.substring(0, base.length() - ".cshtml.cs".length());
+        }
+        if (lower.endsWith(".razor.cs")) {
+            return base.substring(0, base.length() - ".razor.cs".length());
+        }
+        int dot = base.lastIndexOf('.');
+        return dot > 0 ? base.substring(0, dot) : base;
+    }
+
+    /** 源码文件主干与类简单名匹配；含 ASP.NET Razor Pages 的 XModel↔X.cshtml.cs 约定。 */
+    private boolean matchesSourceStem(String stem, String simpleName) {
+        if (stem.equals(simpleName)) {
+            return true;
+        }
+        return simpleName.length() > "Model".length() && simpleName.endsWith("Model")
+                && stem.equals(simpleName.substring(0, simpleName.length() - "Model".length()));
     }
 
     /** 嵌套归档内仅 FQCN 精确/后缀匹配（class 或 java），不做简单名兜底。 */
@@ -1514,12 +1570,24 @@ public class FileUploadController {
         }
         String trimmed = className.trim();
         String lower = trimmed.toLowerCase(Locale.ROOT);
+        // 源码项目直读扩展名单：Java 系之外补齐 Go/JS/TS/C#/Python 等，
+        // 覆盖"根目录无路径分隔的源码文件"（如 main.go / app.js）走路径提示直读，
+        // 否则落入 .class/.java 类名检索必然落空
         return trimmed.contains("/")
                 || trimmed.contains("\\")
                 || lower.endsWith(".java")
                 || lower.endsWith(".xml")
                 || lower.endsWith(".class")
-                || lower.endsWith(".php");
+                || lower.endsWith(".php")
+                || lower.endsWith(".go")
+                || lower.endsWith(".js")
+                || lower.endsWith(".mjs")
+                || lower.endsWith(".cjs")
+                || lower.endsWith(".ts")
+                || lower.endsWith(".tsx")
+                || lower.endsWith(".jsx")
+                || lower.endsWith(".cs")
+                || lower.endsWith(".py");
     }
 
     private boolean isNestedJarEntryName(String name) {

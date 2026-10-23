@@ -169,6 +169,32 @@ class WorkerLogStoreTest {
     }
 
     @Test
+    void saveChannelFailureWritesOwnSegmentAndIsIdempotent() {
+        WorkerLogStore store = store();
+        store.saveChannelFailure(WorkerLogStore.OWNER_TASK, "9", "CSHARP_SAST",
+                WorkerLogStore.SOURCE_SPAWN_FAILED,
+                "CLI worker 进程启动失败 command=dotnet\njava.io.IOException: first failure");
+        // 同 source 分段幂等覆盖
+        store.saveChannelFailure(WorkerLogStore.OWNER_TASK, "9", "CSHARP_SAST",
+                WorkerLogStore.SOURCE_SPAWN_FAILED, "second failure");
+        // 不同 source 分段互不覆盖
+        store.saveChannelFailure(WorkerLogStore.OWNER_TASK, "9", "CSHARP_SAST",
+                WorkerLogStore.SOURCE_LOG_PULL_FAILED, "401 Unauthorized");
+        store.saveChannelFailure(WorkerLogStore.OWNER_TASK, "9", "CSHARP_SAST",
+                WorkerLogStore.SOURCE_SUBMIT_FAILED, null);
+
+        String content = store.read(WorkerLogStore.OWNER_TASK, "9", 100).get().getContent();
+        assertTrue(content.contains("=== engine=CSHARP_SAST source=spawn ==="));
+        assertTrue(content.contains("second failure"));
+        assertFalse(content.contains("first failure"), "同 source 失败分段应被幂等覆盖");
+        assertTrue(content.contains("=== engine=CSHARP_SAST source=log-pull ==="));
+        assertTrue(content.contains("401 Unauthorized"));
+        assertTrue(content.contains("=== engine=CSHARP_SAST source=submit ==="));
+        assertTrue(content.contains("(无失败详情)"), "空 detail 仍应留下可见分段");
+        assertTrue(content.contains("# event=channel-failure"));
+    }
+
+    @Test
     void cliCaptureWritesThroughStoreLocation() throws Exception {
         WorkerLogStore store = store();
         com.codeaudit.common.log.BoundedProcessLogCapture capture = store.newCapture(

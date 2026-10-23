@@ -95,4 +95,9 @@ public class AiMemRunContext {
     public long getMaxTokensTotal() {
         return maxTokensTotal;
     }
+
+    /** 时间预算界（TODO-160 覆盖声明绑定用；0=未设置）。 */
+    public long getDeadlineMillis() {
+        return deadlineMillis;
+    }
 }

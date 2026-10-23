@@ -49,6 +49,63 @@ public class FindingEvidencePersistenceService {
     @org.springframework.beans.factory.annotation.Value("${ai.audit.union-graph-materialize-enabled:true}")
     private boolean unionGraphMaterializeEnabled;
 
+    /** PR-6 观测面：per-run 链证据累计（runId → 指标；引擎收尾 logChainEvidenceRunSummary 消费后移除）。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, ChainRunStats> RUN_CHAIN_STATS =
+            new java.util.concurrent.ConcurrentHashMap<String, ChainRunStats>();
+
+    /** 单次扫描运行的链证据指标（与 ChainPersistenceStats 的进程级口径互补：这里是运行级）。 */
+    static final class ChainRunStats {
+        final java.util.concurrent.atomic.AtomicLong findings = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong withCallGraphV2 = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong envelopeCharsTotal = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong envelopeCharsMax = new java.util.concurrent.atomic.AtomicLong();
+        final java.util.concurrent.atomic.AtomicLong chainsMaterialized = new java.util.concurrent.atomic.AtomicLong();
+
+        void recordFinding(String callGraphJson) {
+            findings.incrementAndGet();
+            if (callGraphJson != null && callGraphJson.contains("worker-call-graph/v2")) {
+                withCallGraphV2.incrementAndGet();
+                int length = callGraphJson.length();
+                envelopeCharsTotal.addAndGet(length);
+                envelopeCharsMax.accumulateAndGet(length, Math::max);
+            }
+        }
+
+        void recordChains(int count) {
+            chainsMaterialized.addAndGet(count);
+        }
+
+        Map<String, Object> snapshot() {
+            Map<String, Object> out = new LinkedHashMap<String, Object>();
+            out.put("findings", Long.valueOf(findings.get()));
+            out.put("withCallGraphV2", Long.valueOf(withCallGraphV2.get()));
+            out.put("chainsMaterialized", Long.valueOf(chainsMaterialized.get()));
+            long findings = this.findings.get();
+            long with = withCallGraphV2.get();
+            out.put("chainRatePercent", findings == 0 ? null : Double.valueOf(with * 100.0d / findings));
+            out.put("envelopeCharsAvg", with == 0 ? Long.valueOf(0)
+                    : Long.valueOf(envelopeCharsTotal.get() / with));
+            out.put("envelopeCharsMax", Long.valueOf(envelopeCharsMax.get()));
+            return out;
+        }
+    }
+
+    /** 引擎收尾调用：打 INFO 摘要日志并清理运行级累计（幂等：无记录时返回 null）。 */
+    public Map<String, Object> logChainEvidenceRunSummary(String analysisRunId) {
+        String runId = StringUtils.hasText(analysisRunId) ? analysisRunId : "unknown-run";
+        ChainRunStats stats = RUN_CHAIN_STATS.remove(runId);
+        if (stats == null) {
+            return null;
+        }
+        Map<String, Object> snapshot = stats.snapshot();
+        log.info("[链证据运行摘要] runId={} findings={} withCallGraphV2={} chainsMaterialized={} "
+                        + "chainRatePercent={} envelopeCharsAvg={} envelopeCharsMax={}",
+                runId, snapshot.get("findings"), snapshot.get("withCallGraphV2"),
+                snapshot.get("chainsMaterialized"), snapshot.get("chainRatePercent"),
+                snapshot.get("envelopeCharsAvg"), snapshot.get("envelopeCharsMax"));
+        return snapshot;
+    }
+
     @Transactional
     public Long persist(String analysisRunId,
                         UnifiedFinding finding,
@@ -111,8 +168,11 @@ public class FindingEvidencePersistenceService {
         if (!StringUtils.hasText(evidence.getVulnNo())) {
             evidence.setVulnNo(generateVulnNo());
         }
+        // PR-6 观测面：per-run 链证据指标累计（引擎收尾时 logChainEvidenceRunSummary 消费）
+        ChainRunStats stats = RUN_CHAIN_STATS.computeIfAbsent(runId, k -> new ChainRunStats());
+        stats.recordFinding(callGraphJson);
         findingEvidenceRepository.save(evidence);
-        persistAuditChains(finding, vulnerabilityId, evidence.getId(), callGraphJson);
+        stats.recordChains(persistAuditChains(finding, vulnerabilityId, evidence.getId(), callGraphJson));
         return vulnerabilityId;
     }
 
@@ -380,7 +440,9 @@ public class FindingEvidencePersistenceService {
                 finding.getProjectId(), dto.getFile(), dto.getLine(),
                 dto.getMethodName(), dto.getType(), slink));
         // 发现来源：白名单反转——SAST 规则引擎（含外部 SARIF）标记 SAST，其余（AI_MEM 及未来
-        // AI 检测通道）标记 LLM，避免新增 AI 通道被静默误标为 SAST
+        // AI 检测通道）标记 LLM，避免新增 AI 通道被静默误标为 SAST。
+        // INV-A1（TODO-159）：本派生点只产 SAST/LLM 二值；HYBRID 只能由
+        // CrossStreamMergeService（跨引擎合并服务）写入，此处不得扩展三值。
         dto.setDiscoverySource(AnalysisEngineCodes.isSastEngine(finding.getEngine()) ? "SAST" : "LLM");
         dto.setCallGraph(callGraphJson != null ? callGraphJson : toEvidenceJson(finding, null));
         return dto;

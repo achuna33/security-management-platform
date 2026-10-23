@@ -72,6 +72,7 @@ import {
 } from '../utils/vulnerabilityTypeDisplay';
 import {
   AI_CONCLUSION_FILTER_OPTIONS,
+  DISCOVERY_SOURCE_FILTER_OPTIONS,
   EMPTY_DEFECT_FILTERS,
   HIT_FILTER_OPTIONS,
   SEVERITY_FILTER_OPTIONS,
@@ -97,7 +98,7 @@ import {
   resolveNavigateTarget,
   type NavigateTarget,
 } from '../utils/javaSymbolNavigate';
-import { resolveDefectDisplayLocation } from '../utils/defectLocation';
+import { resolveDefectDisplayLocation, displayVulnerabilityMethod, isFileScopeMethod } from '../utils/defectLocation';
 import {
   findMethodDefinitionLine,
   jvmParamTypesOf,
@@ -380,6 +381,21 @@ type CallGraphNodeInfo = {
   line: number;
   /** JVM 逻辑签名（含参数描述符）；同名重载定位消歧用，非 JVM 形态为空串 */
   logicalId: string;
+  /** 节点源码文件归档路径（Go/PHP/C# 深度引擎节点携带；Java 节点常为空） */
+  file: string;
+};
+
+/** C# 深度链节点 className 是纯类名片段（归档检索必然落空），须用节点源码路径直读条目。
+ *  路径优先取 logicalId（csharp:<路径>#<方法>）：worker 链数据中节点 file 字段存在
+ *  错抄为调用方文件的情况（logicalId 始终正确），file 仅作缺省兜底。 */
+const csharpNodeEntryName = (hop: CallGraphNodeInfo): string | undefined => {
+  if (!hop.logicalId.startsWith('csharp:')) {
+    return undefined;
+  }
+  const marker = hop.logicalId.indexOf('#');
+  const path =
+    marker > 'csharp:'.length ? hop.logicalId.slice('csharp:'.length, marker) : '';
+  return path || hop.file || undefined;
 };
 
 const findMethodLineInCode = (code: string, methodName: string, afterLine = 0): number =>
@@ -430,18 +446,25 @@ const extractCallGraphNodeInfo = (node: {
   name?: string;
 } | null | undefined): CallGraphNodeInfo => {
   const properties = node?.properties || {};
-  // Go 深度引擎节点 className 是包路径，取源码须用完整 .go 文件路径（与 defectLocation.nodeInfo 保持一致）
-  const isGoNode = properties.language === 'go' || properties.language === 'GO';
-  const isPhpNode = properties.language === 'php' || properties.language === 'PHP';
-  const className = (isGoNode || isPhpNode) && typeof properties.file === 'string' && properties.file
-    ? properties.file
-    : typeof properties.className === 'string' ? properties.className : '';
+  // 链节点契约统一：非 JVM 引擎节点带 language+file，取源码须用完整文件路径
+  // （Go 包路径、PHP/C# 类名片段走 Java FQN 检索必然落空）；Java 节点维持 className。
+  // 兼容存量 C# 链数据（无 language 标记）：csharpNodeEntryName 以 logicalId 兜底。
+  const nodeLanguage =
+    typeof properties.language === 'string' ? properties.language.toLowerCase() : '';
+  const sourceFile =
+    nodeLanguage && nodeLanguage !== 'java' && nodeLanguage !== 'jvm'
+    && typeof properties.file === 'string' && properties.file
+      ? properties.file
+      : '';
+  const className = sourceFile
+    || (typeof properties.className === 'string' ? properties.className : '');
   return {
     className,
     methodName:
       (typeof properties.name === 'string' ? properties.name : '') || node?.name || '',
     line: resolveNodeLineNumber(properties),
     logicalId: typeof properties.logicalId === 'string' ? properties.logicalId : '',
+    file: typeof properties.file === 'string' ? properties.file : '',
   };
 };
 
@@ -876,6 +899,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           methodName: prevHop.methodName || undefined,
           calleeLogicalId: sinkLogicalId,
           primaryLine: prevHop.line > 0 ? prevHop.line : undefined,
+          entryName: csharpNodeEntryName(prevHop),
         }).then((fetchedCallSiteLine) => {
           if (isDecompiledSource(prevHop.className)) {
             // 反编译：有 AST 调用点行则以它为主高亮；否则退化为方法名 pending（文本定位）
@@ -927,6 +951,7 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
       // 始终带上 callee logicalId：反编译场景它是唯一精确锚定手段（后端 AST 调用点定位）
       calleeLogicalId: nextLogicalId,
       primaryLine: currentHop.line > 0 ? currentHop.line : undefined,
+      entryName: csharpNodeEntryName(currentHop),
     }).then((fetchedCallSiteLine) => {
       if (isDecompiledSource(filePath)) {
         // 反编译内容：调用表达式行（文本锚定）优先为主高亮；
@@ -1052,15 +1077,30 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
           }
 
           const properties = node.properties || {};
-          // Go 深度引擎节点 className 是包路径，展示与跳转须用完整 .go 文件路径
-          const isGoNode = properties.language === 'go' || properties.language === 'GO';
-          const className = isGoNode && typeof properties.file === 'string' && properties.file
-            ? properties.file
-            : typeof properties.className === 'string' ? properties.className : 'Unknown';
+          // 统一链节点契约：非 JVM 引擎节点带 language+file，展示与跳转用完整文件路径
+          const nodeLanguage =
+            typeof properties.language === 'string' ? properties.language.toLowerCase() : '';
+          const nodeFile =
+            typeof properties.file === 'string' && properties.file ? properties.file : '';
+          const rawClassName =
+            typeof properties.className === 'string' ? properties.className : '';
+          const className =
+            (nodeLanguage && nodeLanguage !== 'java' && nodeLanguage !== 'jvm' && nodeFile)
+            || rawClassName
+            || nodeFile
+            || '';
           const methodName =
             (typeof properties.name === 'string' ? properties.name : '') || node.name || '';
-          const displayText = methodName ? `${className}.${methodName}` : className;
-          const filePath = className !== 'Unknown' ? className : '';
+          // 展示对齐 Java「类.方法」规则：文件作用域节点（JS/Go 顶层、PHP file-scope）
+          // 的身份就是文件本身——显示文件叶名，不拼 Unknown.file-scope 字面量
+          const methodIsFileScope = isFileScopeMethod(methodName);
+          const classLeaf = className ? (className.split('/').pop() || className) : '';
+          const displayText = !className
+            ? (methodName && !methodIsFileScope ? methodName : '未知节点')
+            : (methodIsFileScope || !methodName)
+              ? classLeaf
+              : `${className}.${methodName}`;
+          const filePath = className || '';
 
           const handleNodeClick = () => {
             navigator.clipboard.writeText(displayText).then(() => {
@@ -1241,8 +1281,14 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
     // 未加载完成前未知真伪——统一先退化为方法名文本锚定，拉取后再升级
     const graphUsable = graphLineUsableFor(className);
     applyCodeHighlight(graphUsable ? lineNumber : 0, defect.methodName || undefined);
+    // C# 等源码项目：className 是类名片段（归档检索落空），用漏洞记录的真实文件路径直读
+    const csharpEntryName =
+      typeof defect.file === 'string' && /\.cs$/i.test(defect.file.trim())
+        ? defect.file.trim()
+        : undefined;
     void fetchSourceCode(projectId, className, {
       methodName: defect.methodName || undefined,
+      entryName: csharpEntryName,
     }).then(() => {
       if (!graphUsable && !isDecompiledSource(className) && lineNumber > 0) {
         // 拉取结果为原始源码：升级为漏洞精确行号
@@ -1533,6 +1579,16 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
         clear: () => setFilters((prev) => ({
           ...prev,
           hits: prev.hits.filter((item) => item !== value),
+        })),
+      });
+    });
+    filters.discoverySources.forEach((value) => {
+      tokens.push({
+        key: `discoverySource:${value}`,
+        label: DISCOVERY_SOURCE_FILTER_OPTIONS.find((item) => item.value === value)?.label ?? value,
+        clear: () => setFilters((prev) => ({
+          ...prev,
+          discoverySources: prev.discoverySources.filter((item) => item !== value),
         })),
       });
     });
@@ -2094,6 +2150,21 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                         onChange={(value) =>
                           setFilters((prev) => ({ ...prev, suggestionMismatch: value === 'mismatch' }))
                         }
+                      />
+                    </div>
+                  )}
+                  {showAdvancedFilter('discoverySources') && (
+                    <div className="defect-filter-field">
+                      <span className="defect-filter-field__label">发现来源</span>
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        size="small"
+                        maxTagCount="responsive"
+                        placeholder="全部来源"
+                        value={filters.discoverySources}
+                        options={DISCOVERY_SOURCE_FILTER_OPTIONS}
+                        onChange={(value) => setFilters((prev) => ({ ...prev, discoverySources: value }))}
                       />
                     </div>
                   )}
@@ -2753,7 +2824,11 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                             })()}
                           />
                           <InfoRow tokens={tokens} label="文件路径" value={selectedVulnerability.file || '未知'} />
-                          <InfoRow tokens={tokens} label="漏洞方法" value={selectedVulnerability.methodName || '未知'} />
+                          <InfoRow
+                            tokens={tokens}
+                            label="漏洞方法"
+                            value={displayVulnerabilityMethod(selectedVulnerability.methodName, selectedVulnerability.file) || '未知'}
+                          />
                           <InfoRow
                             tokens={tokens}
                             label="漏洞类型"
@@ -2763,14 +2838,20 @@ const DefectAuditContent: React.FC<DefectAuditContentProps> = (props) => {
                             tokens={tokens}
                             label="发现来源"
                             value={(() => {
-                              const isLlm = String(selectedVulnerability.discoverySource ?? 'SAST').toUpperCase() === 'LLM';
+                              // TODO-159：三态 SAST/LLM/HYBRID（HYBRID=双源同 sink 合并）
+                              const sourceValue = String(selectedVulnerability.discoverySource ?? 'SAST').trim().toUpperCase() || 'SAST';
+                              const meta = sourceValue === 'HYBRID'
+                                ? { color: 'gold', label: 'HYBRID', tip: 'SAST 与 LLM 双源命中合并（证据并集）' }
+                                : sourceValue === 'LLM'
+                                  ? { color: 'purple', label: 'LLM', tip: 'LLM Agent 巡检发现' }
+                                  : { color: 'blue', label: 'SAST', tip: 'SAST 规则引擎发现' };
                               return (
                                 <Tag
-                                  color={isLlm ? 'purple' : 'blue'}
+                                  color={meta.color}
                                   style={{ margin: 0 }}
-                                  title={isLlm ? 'LLM Agent 巡检发现' : 'SAST 规则引擎发现'}
+                                  title={meta.tip}
                                 >
-                                  {isLlm ? 'LLM' : 'SAST'}
+                                  {meta.label}
                                 </Tag>
                               );
                             })()}

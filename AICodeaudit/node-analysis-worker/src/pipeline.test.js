@@ -28,7 +28,66 @@ function run() {
   testCrossFileRequireBindsImportedCalleeNotSameNameDecoy();
   testCrossFileImportBindsImportedCalleeNotSameNameDecoy();
   testHeaderSourceCarriesCategory();
+  testCrossFileChainCarriesNodesEdgesAndRouteEntry();
+  testSameFrameHandlerChainIsSingleNode();
+  testJsxTsxFilesAreScannedAndChained();
   console.log('pipeline tests ok');
+}
+
+// 多语言链证据 PR-4（N1）：过程间 finding 的 chains[]——栈展开节点 + 调用点边 + 路由入口。
+function testCrossFileChainCarriesNodesEdgesAndRouteEntry() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'cross-file-require'));
+  const proven = (facts.findings || []).filter((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN'
+      && String(f.file || '').indexOf('runCmd.js') >= 0);
+  assert.ok(proven.length >= 1, '跨文件 exec 应在 lib/runCmd.js 产 PROVEN，got: '
+    + JSON.stringify(facts.findings));
+  const chain = proven[0].chains && proven[0].chains[0];
+  assert.ok(chain, 'finding 应携带 chains[0]: ' + JSON.stringify(proven[0]));
+  assert.strictEqual(chain.entry && chain.entry.type, 'HTTP_ROUTE');
+  assert.strictEqual(chain.entry && chain.entry.ref, 'GET /run');
+  assert.strictEqual(chain.nodes.length, 2, '链节点 = handler + sink 帧: '
+    + JSON.stringify(chain.nodes));
+  assert.ok(chain.nodes[0].logicalId.indexOf('handler.js') >= 0,
+    '首节点应为 handler 帧: ' + JSON.stringify(chain.nodes));
+  assert.ok(chain.nodes[1].logicalId.indexOf('runCmd.js') >= 0,
+    '末节点应为 sink 帧: ' + JSON.stringify(chain.nodes));
+  assert.ok(chain.nodes.every((n) => n.logicalId && n.file), '节点携带 logicalId+file');
+  assert.strictEqual(chain.edges.length, 1);
+  assert.ok(chain.edges[0].callSiteLine > 0, '边携带调用点行号');
+  assert.strictEqual(chain.edges[0].kind, 'STATIC_CALL');
+  // trace 全序列：2 帧链 source → sink；多帧链（deep-chain）source → propagation… → sink
+  const kinds = proven[0].trace.map((t) => t.kind);
+  assert.deepStrictEqual(kinds, ['source', 'sink']);
+  assert.strictEqual(proven[0].scoreBreakdown.totalChains, proven[0].chains.length);
+  const deep = analyzeProject(path.join(__dirname, '..', 'fixtures', 'chain-mid-hop'));
+  const deepFinding = (deep.findings || []).find((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN');
+  assert.ok(deepFinding, 'chain-mid-hop 三帧链应 PROVEN');
+  const deepChain = deepFinding.chains[0];
+  assert.ok(deepChain.nodes.length >= 3, '多跳链节点 ≥3: ' + JSON.stringify(deepChain.nodes));
+  const deepKinds = deepFinding.trace.map((t) => t.kind);
+  assert.strictEqual(deepKinds[0], 'source');
+  assert.ok(deepKinds.slice(1, -1).every((k) => k === 'propagation'),
+    '中间帧全为 propagation: ' + JSON.stringify(deepKinds));
+  assert.strictEqual(deepKinds[deepKinds.length - 1], 'sink');
+  assert.strictEqual(deepChain.edges.length, deepChain.nodes.length - 1);
+}
+
+// N1：同帧 handler→sink 单节点链（零边）——entry 来自 handler 路由。
+function testSameFrameHandlerChainIsSingleNode() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'express-exec'));
+  const proven = (facts.findings || []).filter((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN');
+  assert.ok(proven.length >= 1, 'express-exec 同帧 exec 应 PROVEN');
+  const chain = proven[0].chains && proven[0].chains[0];
+  assert.ok(chain, '同帧 finding 应携带单节点链');
+  assert.strictEqual(chain.nodes.length, 1, '同帧链单节点: ' + JSON.stringify(chain));
+  assert.strictEqual(chain.edges.length, 0);
+  assert.strictEqual(chain.entry && chain.entry.type, 'HTTP_ROUTE');
+  assert.strictEqual(chain.entry && chain.entry.ref, 'GET /run');
+  const kinds = proven[0].trace.map((t) => t.kind);
+  assert.deepStrictEqual(kinds, ['source', 'sink']);
 }
 
 function testDirectBasenameStillSanitized() {
@@ -143,3 +202,21 @@ function testHeaderSourceCarriesCategory() {
 }
 
 run();
+
+// 多语言链证据 P1（node.md §4）：.jsx/.tsx 扫描覆盖——.tsx 的 handler 产完整链，
+// .jsx 至少进入解析与符号提取（组件无 Web 源，按设计不产假定参数 finding）。
+function testJsxTsxFilesAreScannedAndChained() {
+  const facts = analyzeProject(path.join(__dirname, '..', 'fixtures', 'jsx-tsx'));
+  assert.strictEqual(facts.project.parser, 'typescript-api');
+  const files = new Set((facts.symbols || []).map((s) => s.file));
+  assert.ok(files.has('component.jsx'), '.jsx 应进入符号提取: ' + JSON.stringify([...files]));
+  assert.ok(files.has('api.tsx'), '.tsx 应进入符号提取');
+  const proven = (facts.findings || []).filter((f) =>
+    f.ruleCode === 'js-command-injection' && f.verdict === 'PROVEN');
+  assert.ok(proven.length >= 1, '.tsx handler 的 exec 应 PROVEN');
+  const chain = proven[0].chains && proven[0].chains[0];
+  assert.ok(chain, '.tsx finding 应携带链');
+  assert.strictEqual(chain.entry.type, 'HTTP_ROUTE');
+  assert.strictEqual(chain.entry.ref, 'GET /run');
+  assert.strictEqual(chain.nodes.length, 1, '.tsx 同帧链单节点');
+}

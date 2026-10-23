@@ -18,6 +18,10 @@ export interface BenchmarkReport {
   message?: string;
   fileName?: string;
   generatedAt?: number;
+  /** TODO-162/A4：覆盖口径声明（harness 写入；缺失时后端注入 UNDECLARED——不得宣称 COMPLETE）。 */
+  scope?: BenchmarkScope;
+  /** TODO-159/A1：按来源双口径（SAST/LLM 分列，防混算）。 */
+  bySource?: Record<string, { sampleScope?: string; note?: string }>;
   report?: {
     gatekeeper?: BenchmarkSummary;
     planRoam?: BenchmarkSummary;
@@ -27,7 +31,16 @@ export interface BenchmarkReport {
     runsPerMode?: number;
     modelSnapshot?: string;
     configFingerprint?: string;
+    /** TODO-162/A4：样本版本（语料 manifest 哈希等——数字可追溯）。 */
+    sampleVersion?: string;
   } | null;
+}
+
+/** 覆盖口径声明（A2/TODO-160 出口强制：COMPLETE/PARTIAL + bound，报告页如实展示）。 */
+export interface BenchmarkScope {
+  declared?: boolean;
+  displayStatus?: string;
+  note?: string;
 }
 
 export const MODE_LABELS: Record<string, string> = {

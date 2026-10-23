@@ -30,6 +30,13 @@ public final class NativeAgentOutcome {
     private java.util.List<String> intermediateTexts;
     /** chat Agent 循环实际执行轮次（含收束轮；0=非循环路径）。 */
     private int agentTurns;
+    /**
+     * W1/TODO-166：轮预算耗尽标记——循环跑满 maxTurns 仍未自然收束（无 emit_answer、
+     * 无无工具轮）。A2/TODO-160 的 BUDGET_TURNS 口径 seam：为 true 时覆盖声明不得记 COMPLETE。
+     */
+    private boolean turnBudgetExhausted;
+    /** W2/TODO-167：本 run 上下文压缩次数（治理关闭时为 0；观测/成本口径）。 */
+    private int contextCompactions;
 
     /** 模型点名方法但链路未取到码（补码链路失败信号）。 */
     public static final String SUPPLEMENT_OUTCOME_UNRESOLVED = "UNRESOLVED";
@@ -156,5 +163,21 @@ public final class NativeAgentOutcome {
 
     public void setAgentTurns(int agentTurns) {
         this.agentTurns = agentTurns;
+    }
+
+    public boolean isTurnBudgetExhausted() {
+        return turnBudgetExhausted;
+    }
+
+    public void setTurnBudgetExhausted(boolean turnBudgetExhausted) {
+        this.turnBudgetExhausted = turnBudgetExhausted;
+    }
+
+    public int getContextCompactions() {
+        return contextCompactions;
+    }
+
+    public void setContextCompactions(int contextCompactions) {
+        this.contextCompactions = contextCompactions;
     }
 }

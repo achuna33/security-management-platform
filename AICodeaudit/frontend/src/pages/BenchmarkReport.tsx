@@ -6,19 +6,21 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Button,
   Card,
   Col,
   Descriptions,
   Empty,
   Progress,
   Row,
+  Space,
   Spin,
   Statistic,
   Table,
   Tag,
   Typography,
 } from 'antd';
-import { ExperimentOutlined } from '@ant-design/icons';
+import { DownloadOutlined, ExperimentOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { get } from '../utils/api';
 import type { BenchmarkReport, BenchmarkSummary } from '../utils/benchmarkReport';
 import { deltaColor, deltaText, modeLabel, percent } from '../utils/benchmarkReport';
@@ -134,6 +136,35 @@ const BenchmarkReportPage: React.FC = () => {
 
   return (
     <div style={{ padding: '0 4px' }}>
+      {/* TODO-162/A4：覆盖口径声明（A2 出口强制——UNDECLARED 如实展示，不宣称 COMPLETE） */}
+      {data.scope && (
+        <Alert
+          style={{ marginBottom: 12 }}
+          type={data.scope.declared ? 'success' : 'warning'}
+          showIcon
+          icon={<InfoCircleOutlined />}
+          message={
+            <Space size={8} wrap>
+              <Tag color={data.scope.declared ? 'green' : 'orange'}>
+                覆盖口径：{data.scope.displayStatus ?? 'UNDECLARED'}
+              </Tag>
+              {data.scope.note && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {data.scope.note}
+                </Text>
+              )}
+              {data.bySource && (
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  按来源：{Object.entries(data.bySource)
+                    .map(([source, v]) => `${source}（${v.sampleScope ?? '--'}）`)
+                    .join(' · ')}
+                </Text>
+              )}
+            </Space>
+          }
+        />
+      )}
+
       {/* G5 召回增量（结论数字——正/负均展示） */}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Row gutter={[16, 12]} align="middle">
@@ -157,14 +188,33 @@ const BenchmarkReportPage: React.FC = () => {
               <Descriptions.Item label="种子数">{report.seedCount ?? '--'}</Descriptions.Item>
               <Descriptions.Item label="每模式跑批">{report.runsPerMode ?? '--'} 遍</Descriptions.Item>
               <Descriptions.Item label="模型快照">{report.modelSnapshot ?? '--'}</Descriptions.Item>
+              {/* TODO-162/A4：样本版本（manifest 哈希等——数字可追溯） */}
+              <Descriptions.Item label="样本版本">
+                {report.sampleVersion ? (
+                  <Text code style={{ fontSize: 11 }}>{report.sampleVersion}</Text>
+                ) : (
+                  '--'
+                )}
+              </Descriptions.Item>
             </Descriptions>
           </Col>
         </Row>
       </Card>
 
-      {/* 双模式对比表 */}
+      {/* 双模式对比表 + JSON 导出（A4：对外材料只能引用报告页数字，导出同源同值） */}
       <Card size="small" style={{ marginBottom: 12 }}>
-        <Title level={5} style={{ marginTop: 0, marginBottom: 12 }}>双模式对比</Title>
+        <Space style={{ marginBottom: 12, justifyContent: 'space-between', width: '100%' }}>
+          <Title level={5} style={{ margin: 0 }}>双模式对比</Title>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            onClick={() => {
+              window.open('/api/ai-audit/benchmark/latest/export', '_blank');
+            }}
+          >
+            导出 JSON
+          </Button>
+        </Space>
         <Table<MetricRow>
           size="small"
           dataSource={metricRows}

@@ -16,12 +16,76 @@ import java.util.Map;
  * <p>
  * 与审计工具箱（{@code auditAgentToolbox}）的分野：chat 工具不依赖缺陷审计上下文
  * （NativeAgentAuditContext/调用链），只做项目级只读检索——RAG 知识库、项目数据域、
- * 漏洞台账。projectId 一律由服务端 ToolContextEnricher 注入并覆盖模型传参
- * （模型参数不可信，不得跨项目检索）。
+ * 漏洞台账，外加当前对话模型配置查询。projectId 一律由服务端 ToolContextEnricher
+ * 注入并覆盖模型传参（模型参数不可信，不得跨项目检索）。
  */
 public final class ChatTools {
 
     private ChatTools() {
+    }
+
+    /**
+     * 当前对话模型查询：返回服务端实时解析的模型配置（模型名/供应商/协议/来源）。
+     * <p>
+     * 信息由服务端 ToolContextEnricher 以 {@code currentModelInfo} 键权威注入
+     * （与 projectId 同一收口：模型传参一律作废）——模型自述身份不可信
+     * （API 服务的模型看不到自身 model 参数，训练记忆自报常出错），本工具给模型
+     * 一个可核实的实时事实源，被问"你是什么模型"时据实回答。
+     */
+    public static AgentToolbox.Tool currentModelTool() {
+        return new AgentToolbox.Tool() {
+            @Override
+            public String name() {
+                return "get_current_model";
+            }
+
+            @Override
+            public String description() {
+                return "查询当前对话实际使用的 AI 模型与供应商（服务端实时配置的权威事实，不是你的训练记忆）。"
+                        + "当用户询问你是什么模型/哪家公司开发/当前用的什么模型时，必须先调用本工具，"
+                        + "并依据返回结果如实回答，不要凭记忆自报身份。";
+            }
+
+            @Override
+            public JSONObject parametersSchema() {
+                JSONObject schema = new JSONObject();
+                schema.put("type", "object");
+                schema.put("properties", new JSONObject());
+                return schema;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                Object info = args != null ? args.get("currentModelInfo") : null;
+                if (!(info instanceof Map)) {
+                    return "TOOL_ERROR: currentModelInfo 未注入（应由服务端注入）";
+                }
+                Map<?, ?> map = (Map<?, ?>) info;
+                Object ok = map.get("ok");
+                if (!Boolean.TRUE.equals(ok)) {
+                    return "TOOL_ERROR: 当前模型配置解析失败："
+                            + nz(String.valueOf(map.get("message")))
+                            + "（此时请如实告知无法确认当前模型，建议查看平台设置→模型与密钥）";
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("【当前对话模型（服务端权威配置，实时读取）】\n");
+                sb.append("- 模型名称: ").append(nz(String.valueOf(map.get("model")))).append("\n");
+                sb.append("- 供应商: ").append(nz(String.valueOf(map.get("providerId")))).append("\n");
+                sb.append("- 接入协议: ").append(nz(String.valueOf(map.get("protocol")))).append("\n");
+                sb.append("- 配置来源: ").append(nz(String.valueOf(map.get("source"))));
+                Object modelSource = map.get("modelNameSource");
+                if (modelSource != null && !String.valueOf(modelSource).trim().isEmpty()) {
+                    sb.append("（模型名来源: ").append(modelSource).append("）");
+                }
+                sb.append("\n");
+                Object host = map.get("endpointHost");
+                if (host != null && !String.valueOf(host).trim().isEmpty()) {
+                    sb.append("- 服务端点: ").append(host).append("\n");
+                }
+                sb.append("回答\"你是什么模型\"时请以上述服务端配置为准，不要依据训练记忆自述身份。");
+                return sb.toString();
+            }
+        };
     }
 
     /** 项目数据域检索：包装 ChatContextAggregator（与技能注入同一数据源，口径一致）。 */

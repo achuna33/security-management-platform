@@ -32,11 +32,34 @@ import java.util.concurrent.CountDownLatch;
 @Slf4j
 public abstract class AbstractSseLlmClient implements AuditLlmClient {
 
-    private static final ExecutorService STREAM_EXECUTOR = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(runnable, "skill-engine-llm-stream");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /**
+     * W4/TODO-169：有界流池——此前为无界 cachedThreadPool，Provider 挂起/慢流风暴时
+     * 线程可无限增殖。现改为固定上限 + 有界队列；饱和时以 CallerRuns 在调用线程
+     * 内联执行（sendBlocking 本即阻塞语义，且 socket 连接/读超时仍兜底单次调用时长）。
+     */
+    private static final ExecutorService STREAM_EXECUTOR = new java.util.concurrent.ThreadPoolExecutor(
+            streamPoolCoreThreads(),
+            streamPoolMaxThreads(),
+            60L, TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingQueue<Runnable>(streamPoolQueueCapacity()),
+            runnable -> {
+                Thread thread = new Thread(runnable, "skill-engine-llm-stream");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+
+    public static int streamPoolCoreThreads() {
+        return 4;
+    }
+
+    public static int streamPoolMaxThreads() {
+        return Math.max(8, 2 * Runtime.getRuntime().availableProcessors());
+    }
+
+    public static int streamPoolQueueCapacity() {
+        return 256;
+    }
 
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 120_000;
